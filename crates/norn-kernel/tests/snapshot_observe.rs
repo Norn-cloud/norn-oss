@@ -28,6 +28,7 @@ use norn_kernel::{
     TypeCatalog, World, load_slice, prepare_decision,
 };
 use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 
 type Cell = MemoryCell<ObservationEvent, JsonObject, JsonObject>;
@@ -497,139 +498,77 @@ fn immutable_submitted_order_accepts_changed_observed_fields_and_cancellation() 
     let provenance = provenance("immutable.source");
     let mut cell = cell();
 
-    let submitted = [ObservedLifecycleSnapshot {
-        property: PropertyId("status".to_owned()),
-        state: "submitted".to_owned(),
-        provenance: provenance.clone(),
-    }];
-    let original: JsonObject = serde_json::from_value(json!({ "amount": 5 })).unwrap();
-    let delivery = next_delivery(&mut cell, "immutable-submit-observation");
-    let slice = load_slice(&cell, [key.clone()]).unwrap();
-    commit_observed_snapshot(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("immutable-submit-observation", delivery.consumed()),
-        observed_snapshot(&key, &original, &submitted, &provenance),
-    )
-    .unwrap();
-    assert_eq!(
-        state(&cell, &key, "status"),
-        JsonValue::String("submitted".to_owned())
-    );
-    let command: DecisionOutput = serde_json::from_value(json!({
-        "facts": [{ "op": "set", "objectType": "test.SnapshotOrder",
-            "key": "SO-IMMUTABLE", "property": "amount", "value": 9 }],
-        "commands": [], "timers": []
-    }))
-    .unwrap();
-    let slice = load_slice(&cell, [key.clone()]).unwrap();
-    let refusal = prepare_decision::<std::convert::Infallible>(
-        &catalog,
-        &slice,
-        &unconsumed_turn("immutable-command-write"),
-        &command,
-    )
-    .unwrap_err();
-    assert_eq!(refusal.code(), "lifecycle.validation.immutable_state_write");
-    assert_eq!(state(&cell, &key, "amount"), JsonValue::from(5));
+    for (status, amount) in [("submitted", 5_i64), ("cancelled", 9)] {
+        let lifecycles = [ObservedLifecycleSnapshot {
+            property: PropertyId("status".to_owned()),
+            state: status.to_owned(),
+            provenance: provenance.clone(),
+        }];
+        let values = JsonObject::from([("amount".to_owned(), JsonValue::from(amount))]);
+        let delivery = next_delivery(&mut cell, status);
+        let slice = load_slice(&cell, [key.clone()]).unwrap();
+        commit_observed_snapshot(
+            &mut cell,
+            &catalog,
+            &slice,
+            &turn(status, delivery.consumed()),
+            observed_snapshot(&key, &values, &lifecycles, &provenance),
+        )
+        .unwrap();
+        assert_eq!(state(&cell, &key, "status"), JsonValue::from(status));
+        assert_eq!(state(&cell, &key, "amount"), JsonValue::from(amount));
 
-    let changed: JsonObject = serde_json::from_value(json!({ "amount": 9 })).unwrap();
-    let cancelled = [ObservedLifecycleSnapshot {
-        property: PropertyId("status".to_owned()),
-        state: "cancelled".to_owned(),
-        provenance: provenance.clone(),
-    }];
-    let delivery = next_delivery(&mut cell, "immutable-cancel-observation");
-    let slice = load_slice(&cell, [key.clone()]).unwrap();
-    commit_observed_snapshot(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn("immutable-cancel-observation", delivery.consumed()),
-        observed_snapshot(&key, &changed, &cancelled, &provenance),
-    )
-    .unwrap();
+        if status == "submitted" {
+            let command: DecisionOutput = serde_json::from_value(json!({
+                "facts":[{"op":"set", "objectType":key.object_type.as_str(),
+                          "key":key.key, "property":"amount", "value":9}],
+                "commands":[], "timers":[],
+            }))
+            .unwrap();
+            let slice = load_slice(&cell, [key.clone()]).unwrap();
+            let refusal = prepare_decision::<std::convert::Infallible>(
+                &catalog,
+                &slice,
+                &unconsumed_turn("change"),
+                &command,
+            )
+            .unwrap_err();
+            assert_eq!(refusal.code(), "lifecycle.validation.immutable_state_write");
+            assert_eq!(state(&cell, &key, "amount"), JsonValue::from(5));
+        }
+    }
 
-    assert_eq!(state(&cell, &key, "amount"), JsonValue::from(9));
-    assert_eq!(
-        state(&cell, &key, "status"),
-        JsonValue::String("cancelled".to_owned())
-    );
-    assert_cancel_observation_events(&cell.ledger()[1].events, &provenance);
-}
-
-fn assert_cancel_observation_events(events: &[ObservationEvent], provenance: &InstanceProvenance) {
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ObservationEvent::ObservedFact {
-            event: norn_kernel::FactEvent::Set { property, .. },
-            provenance: observed,
-            ..
-        } if property.as_str() == "amount" && observed == provenance
+    let events = &cell.ledger()[1].events;
+    assert!(events.iter().any(|event| matches!(event,
+        ObservationEvent::ObservedFact { event: FactEvent::Set { property, .. }, provenance: observed, .. }
+            if property.as_str() == "amount" && observed == &provenance
     )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ObservationEvent::ObservedTransition {
-            transition,
-            from,
-            to,
-            provenance: observed,
-            ..
-        } if transition.as_str() == "cancel"
-            && from == "submitted"
-            && to == "cancelled"
-            && observed == provenance
+    assert!(events.iter().any(|event| matches!(event,
+        ObservationEvent::ObservedTransition { transition, from, to, provenance: observed, .. }
+            if transition.as_str() == "cancel" && from == "submitted" && to == "cancelled" && observed == &provenance
     )));
     let modified: Vec<_> = events
         .iter()
-        .filter_map(|event| match event {
-            ObservationEvent::ObservedFact {
-                event:
-                    norn_kernel::FactEvent::Modified {
-                        before_version,
-                        after_version,
-                        before,
-                        after,
-                        changed_properties,
-                        ..
-                    },
-                provenance: observed,
-                ..
-            } if observed == provenance => Some((
-                before_version,
-                after_version,
-                before,
-                after,
-                changed_properties,
-            )),
-            ObservationEvent::ObservedFact { .. }
-            | ObservationEvent::ObservedTransition { .. }
-            | ObservationEvent::DataQualityFinding { .. }
-            | ObservationEvent::ObservedDeleted { .. }
-            | ObservationEvent::ObservedDeleteSuperseded { .. }
-            | ObservationEvent::ObservedRecreated { .. }
-            | ObservationEvent::DisputeResolved { .. } => None,
+        .filter(|event| {
+            matches!(
+                event,
+                ObservationEvent::ObservedFact {
+                    event: FactEvent::Modified { .. },
+                    ..
+                }
+            )
         })
         .collect();
-    assert_eq!(modified.len(), 1);
-    let (before_version, after_version, before, after, changed_properties) = modified[0];
-    assert_eq!(Some(*after_version), before_version.checked_next());
-    assert_eq!(
-        before.get("status"),
-        Some(&JsonValue::String("submitted".to_owned()))
-    );
-    assert_eq!(
-        after.get("status"),
-        Some(&JsonValue::String("cancelled".to_owned()))
-    );
-    assert_eq!(after.get("amount"), Some(&JsonValue::from(9)));
-    assert_eq!(
-        changed_properties
-            .iter()
-            .map(PropertyId::as_str)
-            .collect::<Vec<_>>(),
-        ["amount", "status"]
+    assert!(
+        matches!(modified.as_slice(), [ObservationEvent::ObservedFact {
+        event: FactEvent::Modified { before_version, after_version, before, after, changed_properties, .. },
+        provenance: observed, ..
+    }] if observed == &provenance
+        && Some(*after_version) == before_version.checked_next()
+        && before.get("status") == Some(&JsonValue::from("submitted"))
+        && after.get("status") == Some(&JsonValue::from("cancelled"))
+        && after.get("amount") == Some(&JsonValue::from(9))
+        && changed_properties.iter().map(PropertyId::as_str).eq(["amount", "status"]))
     );
 }
 
@@ -942,37 +881,46 @@ fn observe_delete(
 }
 
 #[test]
-fn an_observed_delete_reaches_its_on_delete_state_when_a_path_is_declared() {
+fn source_delete_records_reachable_and_already_reached_terminal_states() {
     let transitions = json!([{ "id": "cancel", "from": ["draft"], "to": "cancelled" }]);
-    let (object_type, key, mut cell) = delete_world(&transitions);
-    let events = observe_delete(&mut cell, &object_type, &key, Some("cancelled"));
-    assert!(
-        matches!(
-            &events[..],
-            [
-                ObservationEvent::ObservedTransition { transition, .. },
-                ObservationEvent::ObservedFact {
-                    event: FactEvent::Modified {
-                        before_version,
-                        after_version,
-                        changed_properties,
-                        ..
-                    },
-                    ..
-                },
-                ObservationEvent::ObservedDeleted { tombstoned: false, .. }
-            ] if transition.as_str() == "cancel"
-                && *before_version == FactVersion(1)
-                && *after_version == FactVersion(2)
-                && changed_properties == &[PropertyId("status".to_owned())]
-        ),
-        "{events:?}"
-    );
-    assert_eq!(
-        state(&cell, &key, "status"),
-        JsonValue::String("cancelled".to_owned())
-    );
-    assert!(!cell.load(&tombstone_key(&key)).unwrap().exists());
+    for already_cancelled in [false, true] {
+        let (object_type, key, mut cell) = delete_world(&transitions);
+        if already_cancelled {
+            let before = cell.load(&key).unwrap();
+            let mut values = before.values.unwrap();
+            values.insert("status".to_owned(), JsonValue::from("cancelled"));
+            cell.commit(crate::support::put_commit(
+                key.clone(),
+                before.version,
+                values,
+            ))
+            .unwrap();
+        }
+        let version = cell.load(&key).unwrap().version;
+        let events = observe_delete(&mut cell, &object_type, &key, Some("cancelled"));
+        let (last, transitions) = events.split_last().unwrap();
+        assert!(
+            matches!(last, ObservationEvent::ObservedDeleted { tombstoned: false, provenance, .. }
+                         if provenance.transform.as_deref() == Some("snapshot.delete"))
+        );
+        let after = cell.load(&key).unwrap().version;
+        if already_cancelled {
+            assert_eq!(transitions, []);
+            assert_eq!(after, version);
+        } else {
+            assert_eq!(after, version.checked_next().unwrap());
+            assert!(matches!(
+                transitions,
+                [ObservationEvent::ObservedTransition { transition, .. },
+                 ObservationEvent::ObservedFact { event: FactEvent::Modified {
+                     before_version, after_version, changed_properties, ..
+                 }, .. }] if transition.as_str() == "cancel" && *before_version == version
+                    && *after_version == after && changed_properties == &[PropertyId("status".to_owned())]
+            ));
+        }
+        assert_eq!(state(&cell, &key, "status"), JsonValue::from("cancelled"));
+        assert!(!cell.load(&tombstone_key(&key)).unwrap().exists());
+    }
 }
 
 #[test]
@@ -1063,108 +1011,117 @@ fn an_observed_create_keeps_unique_initialization_without_a_property_default() {
     }
 }
 
-#[test]
-fn a_source_delete_of_an_object_already_in_its_on_delete_state_is_still_recorded() {
-    let transitions = json!([{ "id": "cancel", "from": ["draft"], "to": "cancelled" }]);
-    let (object_type, key, mut cell) = delete_world(&transitions);
-    // Cancelled first by a command, then the source deletes it: no
-    // transition is needed, but the delete is recorded with its provenance.
-    let before = cell.load(&key).unwrap();
-    let mut values = before.values.clone().unwrap();
-    values.insert(
-        "status".to_owned(),
-        JsonValue::String("cancelled".to_owned()),
-    );
-    cell.commit(norn_kernel::CellCommit {
-        writes: vec![norn_kernel::FactWrite {
-            key: key.clone(),
-            expected: before.version,
-            mutation: norn_kernel::FactMutation::Put { values },
-        }],
-        ..norn_kernel::CellCommit::empty()
-    })
-    .unwrap();
-    let version = cell.load(&key).unwrap().version;
-    let events = observe_delete(&mut cell, &object_type, &key, Some("cancelled"));
-    assert!(
-        matches!(
-            &events[..],
-            [ObservationEvent::ObservedDeleted { tombstoned: false, provenance, .. }]
-                if provenance.transform.as_deref() == Some("snapshot.delete")
-        ),
-        "{events:?}"
-    );
-    assert_eq!(
-        cell.load(&key).unwrap().version,
-        version,
-        "nothing rewritten"
-    );
+#[derive(Clone, Copy, Debug)]
+enum SnapshotEdit {
+    Capture(i64),
+    Delete(Option<&'static str>),
 }
 
-#[test]
-fn an_observed_delete_without_a_declared_path_tombstones_and_a_recreate_lifts_it() {
-    let transitions = json!([{ "id": "approve", "from": ["draft"], "to": "approved" }]);
-    let (object_type, key, mut cell) = delete_world(&transitions);
-    let events = observe_delete(&mut cell, &object_type, &key, Some("cancelled"));
-    assert!(
-        matches!(
-            &events[..],
-            [ObservationEvent::ObservedDeleted {
-                tombstoned: true,
-                ..
-            }]
-        ),
-        "{events:?}"
-    );
-    let tombstone = cell.load(&tombstone_key(&key)).unwrap().values.unwrap();
-    assert_eq!(
-        tombstone.get("source"),
-        Some(&JsonValue::String(
-            "source:ERPNext/Sales Order/SO-0001".to_owned()
-        ))
-    );
-    assert_eq!(
-        tombstone.get("at"),
-        Some(&JsonValue::String("2026-09-30T09:00:00Z".to_owned()))
-    );
-    // The object keeps its values: nothing is erased.
-    assert_eq!(state(&cell, &key, "amount"), JsonValue::from(5_i64));
-    // Deleting again is a no-op; observing the record again recreates it.
-    assert_eq!(observe_delete(&mut cell, &object_type, &key, None), []);
+fn assert_tombstone_history(steps: &[SnapshotEdit]) {
+    let object_type = model(&json!([{ "id": "approve", "from": ["draft"], "to": "approved" }]));
     let catalog = TypeCatalog::new([&object_type]);
-    let values: JsonObject = serde_json::from_value(json!({ "amount": 7 })).unwrap();
+    let key = FactKey::new("test.SnapshotOrder", "SO-1");
+    let tombstone = tombstone_key(&key);
     let provenance = provenance("snapshot.subject");
-    let slice = load_slice(&cell, [key.clone(), tombstone_key(&key)]).unwrap();
-    let prepared = prepare_observed_snapshot(
-        &catalog,
-        &slice,
-        &unconsumed_turn("recreate"),
-        observed_snapshot(&key, &values, &[], &provenance),
-    )
-    .unwrap();
-    assert!(
-        prepared
-            .events
-            .iter()
-            .any(|event| matches!(event, ObservationEvent::ObservedRecreated { .. }))
-    );
-    let (commit, authorization) = prepared.into_parts();
-    cell.commit_observed(commit, authorization).unwrap();
-    assert!(!cell.load(&tombstone_key(&key)).unwrap().exists());
-    let before = cell.load(&tombstone_key(&key)).unwrap().version;
-    observe_delete(&mut cell, &object_type, &key, None);
-    let deleted_again = cell.load(&tombstone_key(&key)).unwrap();
-    assert!(deleted_again.exists());
-    assert!(deleted_again.version > before);
+    let mut cell = cell();
+    let mut amount = None;
+    let mut deleted = false;
+    let mut version = FactVersion::ABSENT;
+    for (index, &write) in steps.iter().enumerate() {
+        match write {
+            SnapshotEdit::Capture(value) => {
+                let count = cell.ledger().len();
+                let values = JsonObject::from([("amount".to_owned(), JsonValue::from(value))]);
+                seed_observed_snapshot(
+                    &mut cell,
+                    &catalog,
+                    &key,
+                    &values,
+                    &provenance,
+                    &format!("capture-{index}"),
+                );
+                assert_eq!(cell.ledger().len(), count.saturating_add(1));
+                let entry = cell.ledger().last().unwrap();
+                assert_eq!(
+                    entry
+                        .events
+                        .iter()
+                        .filter(|event| matches!(event, ObservationEvent::ObservedRecreated { .. }))
+                        .count(),
+                    usize::from(deleted),
+                );
+                if deleted {
+                    version = version.checked_next().unwrap();
+                }
+                amount = Some(value);
+                deleted = false;
+            }
+            SnapshotEdit::Delete(target) => {
+                let before = cell.load(&key).unwrap();
+                let events = observe_delete(&mut cell, &object_type, &key, target);
+                if amount.is_none() || deleted {
+                    assert_eq!(events, []);
+                } else {
+                    assert!(matches!(
+                        events.as_slice(),
+                        [ObservationEvent::ObservedDeleted {
+                            tombstoned: true,
+                            ..
+                        }]
+                    ));
+                    deleted = true;
+                    version = version.checked_next().unwrap();
+                }
+                assert_eq!(cell.load(&key).unwrap(), before);
+            }
+        }
+        let stored = cell.load(&tombstone).unwrap();
+        assert_eq!(stored.version, version);
+        assert_eq!(stored.exists(), deleted);
+        if let Some(tombstone) = stored.values {
+            assert_eq!(
+                tombstone.get("source"),
+                Some(&JsonValue::from("source:ERPNext/Sales Order/SO-0001"))
+            );
+            assert_eq!(
+                tombstone.get("at"),
+                Some(&JsonValue::from("2026-09-30T09:00:00Z"))
+            );
+        }
+        if let Some(amount) = amount {
+            assert_eq!(state(&cell, &key, "amount"), JsonValue::from(amount));
+        } else {
+            assert!(!cell.load(&key).unwrap().exists());
+        }
+    }
 }
 
 #[test]
-fn deleting_an_unknown_object_changes_nothing() {
-    let object_type = model(&json!([]));
-    let key = FactKey::new("test.SnapshotOrder", "SO-404");
-    let mut cell = cell();
-    assert_eq!(observe_delete(&mut cell, &object_type, &key, None), []);
-    assert!(!cell.load(&tombstone_key(&key)).unwrap().exists());
+fn observed_delete_and_recreate_follow_the_tombstone_history() {
+    use SnapshotEdit::{Capture, Delete};
+    assert_tombstone_history(&[
+        Delete(None),
+        Capture(5),
+        Delete(Some("cancelled")),
+        Delete(None),
+        Capture(7),
+        Delete(None),
+    ]);
+    hegel::Hegel::new(|tc| {
+        let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(18));
+        let steps: Vec<_> = (0..count)
+            .map(|_| {
+                let amount = tc.draw(gs::integers::<i64>().min_value(1).max_value(10));
+                tc.draw(gs::sampled_from(vec![
+                    Capture(amount),
+                    Delete(None),
+                    Delete(Some("cancelled")),
+                ]))
+            })
+            .collect();
+        assert_tombstone_history(&steps);
+    })
+    .run();
 }
 
 #[test]

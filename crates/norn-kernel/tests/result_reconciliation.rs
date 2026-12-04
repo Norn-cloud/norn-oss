@@ -41,6 +41,7 @@ use norn_kernel::{
     IdempotencyKey, LogicalTime,
 };
 use norn_testkit::cell_host::MemoryCell;
+use norn_testkit::hegel::{self, generators as gs};
 
 const TENANT: &str = "tenant_acme";
 const NOW: u64 = 1_790_000_000_000;
@@ -300,27 +301,6 @@ fn expect(fact: (&str, &str, u64)) -> norn_kernel::FactExpectation {
 // ---------------------------------------------------------------- freshness
 
 #[test]
-fn result_reconciliation_accepts_a_fresh_result_with_its_cas() {
-    let case = case("wasm");
-    let acceptance = accepted(run(&case));
-    assert_eq!(
-        acceptance.reads,
-        vec![
-            expect(("crm.Conversation", "conv-42", 7)),
-            expect(("crm.Message", "msg-42", 1)),
-        ]
-    );
-    assert!(acceptance.requires_cell_lane, "a predicate pin");
-    assert_eq!(acceptance.destination, None);
-    let recorded = acceptance.state.accepted.expect("accepted");
-    assert_eq!(
-        recorded.result_identity,
-        case.receipt.result_identity().expect("identity")
-    );
-    assert_eq!(acceptance.record.classification, None);
-}
-
-#[test]
 fn result_reconciliation_tolerates_unrelated_commits() {
     let mut case = case("wasm");
     case.view.set("crm.Conversation", "conv-99", 40);
@@ -337,113 +317,228 @@ fn result_reconciliation_tolerates_unrelated_commits() {
 }
 
 #[test]
-fn result_reconciliation_refuses_a_relevant_state_change_as_stale() {
-    let mut case = case("wasm");
-    case.view.set("crm.Conversation", "conv-42", 8);
-    let refused = refused(run(&case));
-    assert_eq!(refused.classification, Classification::Stale);
-    assert_eq!(
-        refused.reason,
-        RefusalReason::RelevantStateChanged {
-            changed: vec!["crm.Conversation/conv-42".to_owned()],
-        }
-    );
-    assert_eq!(refused.reschedule, Some(Generation(2)));
-    assert_eq!(refused.state.generation, Generation(2));
-    assert_eq!(refused.state.reschedules, 1);
-    assert_eq!(refused.state.accepted, None);
-}
-
-#[test]
-fn result_reconciliation_detects_phantom_insert_and_delete_under_a_predicate() {
-    let key = (
+fn relevant_state_checks_every_combination_of_changed_pins() {
+    let predicate = (
         "crm.Message".to_owned(),
         "conversation-unclassified".to_owned(),
     );
-    let mut inserted = case("wasm");
-    inserted
-        .view
-        .predicates
-        .get_mut(&key)
-        .expect("pinned")
-        .push(MemberPin {
-            key: "msg-43".to_owned(),
-            version: 1,
-        });
-    let mut deleted = case("wasm");
-    deleted
-        .view
-        .predicates
-        .get_mut(&key)
-        .expect("pinned")
-        .clear();
-    for (name, case) in [("insert", inserted), ("delete", deleted)] {
-        let refused = refused(run(&case));
-        assert_eq!(refused.classification, Classification::Stale, "{name}");
-        assert_eq!(
-            refused.reason,
-            RefusalReason::RelevantStateChanged {
-                changed: vec!["predicate:crm.Message/conversation-unclassified".to_owned()],
-            },
-            "{name}: the row versions are unchanged; only membership moved"
+    let mut pinned = case("wasm");
+    for collection in [false, true] {
+        if collection {
+            repin(&mut pinned, |invocation| {
+                invocation.dependency.collections.push(CollectionPin {
+                    object_type: "crm.Contact".to_owned(),
+                    epoch: 31,
+                });
+            });
+        }
+        for flags in 0..4 {
+            let [fact, epoch] = [1, 2].map(|bit| flags & bit != 0);
+            for membership in ["same", "insert", "delete", "update"] {
+                let mut case = pinned.clone();
+                let mut changed = Vec::new();
+                if fact {
+                    case.view.set("crm.Conversation", "conv-42", 8);
+                    changed.push("crm.Conversation/conv-42");
+                }
+                let members = case.view.predicates.get_mut(&predicate).expect("pinned");
+                match membership {
+                    "insert" => members.push(MemberPin {
+                        key: "msg-43".to_owned(),
+                        version: 1,
+                    }),
+                    "delete" => members.clear(),
+                    "update" => members[0].version = 2,
+                    _ => (),
+                }
+                if membership != "same" {
+                    changed.push("predicate:crm.Message/conversation-unclassified");
+                }
+                if epoch {
+                    case.view.epochs.insert("crm.Contact".to_owned(), 32);
+                    if collection {
+                        changed.push("collection:crm.Contact");
+                    }
+                }
+                let result = run(&case);
+                if changed.is_empty() {
+                    let acceptance = accepted(result);
+                    assert_eq!(
+                        acceptance.reads,
+                        [
+                            expect(("crm.Conversation", "conv-42", 7)),
+                            expect(("crm.Message", "msg-42", 1)),
+                        ]
+                    );
+                    assert!(acceptance.requires_cell_lane);
+                    assert_eq!(acceptance.destination, None);
+                    assert_eq!(
+                        acceptance.state.accepted.expect("accepted").result_identity,
+                        case.receipt.result_identity().expect("identity"),
+                    );
+                    assert_eq!(acceptance.record.classification, None);
+                } else {
+                    let refusal = refused(result);
+                    assert_eq!(refusal.classification, Classification::Stale);
+                    assert_eq!(
+                        refusal.reason,
+                        RefusalReason::RelevantStateChanged {
+                            changed: changed.into_iter().map(str::to_owned).collect(),
+                        }
+                    );
+                    assert_eq!(refusal.reschedule, Some(Generation(2)));
+                    assert_eq!(refusal.state.generation, Generation(2));
+                    assert_eq!(refusal.state.reschedules, 1);
+                    assert_eq!(refusal.state.accepted, None);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CompletionStep {
+    Fresh,
+    Retry,
+    Divergent,
+    Stale,
+    PriorGeneration,
+}
+
+fn assert_completion_history(steps: &[CompletionStep], retry_budget: u32) {
+    use CompletionStep::{Divergent, Fresh, PriorGeneration, Retry, Stale};
+    let mut case = case("wasm");
+    let policy = context(ReconcilePolicy {
+        max_reschedules: retry_budget,
+        ..ReconcilePolicy::DEFAULT
+    });
+    let mut generation = 1_u64;
+    let mut reschedules = 0_u32;
+    let mut winner = None;
+    let mut prior = case.receipt.clone();
+    for &step in steps {
+        if case.receipt.run.generation != generation {
+            prior = case.receipt.clone();
+            let state = case.state.clone();
+            repin(&mut case, |invocation| {
+                invocation.run.generation = generation;
+            });
+            case.state = state;
+        }
+        let mut receipt = case.receipt.clone();
+        match step {
+            Retry => {
+                receipt.attempt = 2;
+                receipt.resources.cpu_millis = 5;
+                "pool-eu-1/node-c".clone_into(&mut receipt.provenance.placement);
+            }
+            Divergent => {
+                receipt.attempt = 2;
+                if let FunctionOutcome::Success(success) = &mut receipt.outcome {
+                    success.summary.insert(
+                        "intent".to_owned(),
+                        RuntimeValue::String("order.cancel".to_owned()),
+                    );
+                    success.output_manifest =
+                        output_manifest_digest(&success.outputs, &success.summary).expect("digest");
+                }
+            }
+            PriorGeneration => receipt = prior.clone(),
+            Fresh | Stale => (),
+        }
+        case.view.set(
+            "crm.Conversation",
+            "conv-42",
+            if matches!(step, Stale) { 8 } else { 7 },
         );
+        let result = run_with(&case, &receipt, &policy, &ALLOW);
+        let before = case.state.clone();
+        if matches!(step, PriorGeneration) && generation > 1 {
+            let refusal = refused(result);
+            assert_eq!(refusal.classification, Classification::Superseded);
+            assert_eq!(
+                refusal.reason,
+                RefusalReason::Fenced {
+                    current: Generation(generation)
+                }
+            );
+            assert_eq!(refusal.reschedule, None);
+            assert_eq!(refusal.state, before);
+        } else if let Some(alternate) = winner {
+            let refusal = refused(result);
+            let classification = if alternate == matches!(step, Divergent) {
+                Classification::Duplicate
+            } else {
+                Classification::Superseded
+            };
+            assert_eq!(refusal.classification, classification, "{step:?}");
+            assert_eq!(refusal.reason, RefusalReason::AlreadyAccepted);
+            assert_eq!(refusal.reschedule, None);
+            assert_eq!(refusal.state, before);
+        } else if matches!(step, Stale) {
+            let refusal = refused(result);
+            assert_eq!(refusal.classification, Classification::Stale);
+            assert_eq!(
+                refusal.reason,
+                RefusalReason::RelevantStateChanged {
+                    changed: vec!["crm.Conversation/conv-42".to_owned()],
+                }
+            );
+            let expected = if reschedules < retry_budget {
+                generation = generation.checked_add(1).expect("bounded generation");
+                reschedules = reschedules.checked_add(1).expect("bounded retries");
+                Some(Generation(generation))
+            } else {
+                assert_eq!(refusal.state, before);
+                None
+            };
+            assert_eq!(refusal.reschedule, expected);
+            case.state = refusal.state;
+        } else {
+            let acceptance = accepted(result);
+            assert_eq!(
+                acceptance
+                    .state
+                    .accepted
+                    .as_ref()
+                    .expect("winner")
+                    .result_identity,
+                receipt.result_identity().expect("identity")
+            );
+            winner = Some(matches!(step, Divergent));
+            case.state = acceptance.state;
+        }
+        assert_eq!(case.state.generation, Generation(generation));
+        assert_eq!(case.state.reschedules, reschedules);
+        assert_eq!(case.state.accepted.is_some(), winner.is_some());
     }
 }
 
 #[test]
-fn result_reconciliation_honours_a_conservative_collection_epoch() {
-    let mut case = case("wasm");
-    repin(&mut case, |invocation| {
-        invocation.dependency.collections.push(CollectionPin {
-            object_type: "crm.Contact".to_owned(),
-            epoch: 31,
-        });
-    });
-    accepted(run(&case));
-    case.view.epochs.insert("crm.Contact".to_owned(), 32);
-    let refused = refused(run(&case));
-    assert_eq!(refused.classification, Classification::Stale);
-    assert_eq!(
-        refused.reason,
-        RefusalReason::RelevantStateChanged {
-            changed: vec!["collection:crm.Contact".to_owned()],
-        }
-    );
-}
-
-#[test]
-fn result_reconciliation_reschedules_stale_results_boundedly() {
-    let mut case = case("wasm");
-    case.view.set("crm.Conversation", "conv-42", 8);
-    let policy = ReconcilePolicy {
-        max_reschedules: 1,
-        ..ReconcilePolicy::DEFAULT
-    };
-    let first = refused(run_with(&case, &case.receipt, &context(policy), &ALLOW));
-    assert_eq!(first.reschedule, Some(Generation(2)));
-
-    // The duplicate stale delivery of generation 1 coalesces: it is fenced
-    // by the reschedule, not rescheduled again.
-    let mut after = case.clone();
-    after.state = first.state;
-    let duplicate = refused(run_with(&after, &after.receipt, &context(policy), &ALLOW));
-    assert_eq!(duplicate.classification, Classification::Superseded);
-    assert_eq!(
-        duplicate.reason,
-        RefusalReason::Fenced {
-            current: Generation(2)
-        }
-    );
-    assert_eq!(duplicate.reschedule, None);
-
-    // The rescheduled generation is stale again: the budget is spent.
-    repin(&mut after, |invocation| invocation.run.generation = 2);
-    after.state.reschedules = 1;
-    after.view.set("crm.Conversation", "conv-42", 9);
-    let exhausted = refused(run_with(&after, &after.receipt, &context(policy), &ALLOW));
-    assert_eq!(exhausted.classification, Classification::Stale);
-    assert_eq!(exhausted.reschedule, None, "never an unbounded retry loop");
-    assert_eq!(exhausted.state, after.state);
+fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
+    use CompletionStep::{Divergent, Fresh, PriorGeneration, Retry, Stale};
+    for order in permutations(&[0, 1, 2, 3]) {
+        let deliveries = [Fresh, Retry, Divergent, Fresh];
+        let steps: Vec<_> = order.into_iter().map(|index| deliveries[index]).collect();
+        assert_completion_history(&steps, 1);
+    }
+    assert_completion_history(&[Stale, PriorGeneration, Stale, Fresh, Divergent], 1);
+    hegel::Hegel::new(|tc| {
+        let budget = tc.draw(gs::integers::<u32>().max_value(4));
+        let steps = tc.draw(
+            gs::vecs(gs::sampled_from(vec![
+                Stale,
+                PriorGeneration,
+                Fresh,
+                Retry,
+                Divergent,
+            ]))
+            .min_size(1)
+            .max_size(20),
+        );
+        assert_completion_history(&steps, budget);
+    })
+    .run();
 }
 
 // ---------------------------------------------------- authorization, fences
@@ -503,139 +598,57 @@ fn result_reconciliation_fences_cancelled_and_superseded_generations() {
     assert_eq!(refused_future.reason, RefusalReason::NotOwned);
 }
 
-#[test]
-fn result_reconciliation_accepts_one_terminal_result_under_duplicates_and_reordering() {
-    let case = case("wasm");
-    let mut second_attempt = case.receipt.clone();
-    second_attempt.attempt = 2;
-    second_attempt.resources.cpu_millis = 5;
-    second_attempt.provenance.placement = "pool-eu-1/node-c".to_owned();
-    let mut divergent = case.receipt.clone();
-    divergent.attempt = 2;
-    if let FunctionOutcome::Success(success) = &mut divergent.outcome {
-        success.summary.insert(
-            "intent".to_owned(),
-            RuntimeValue::String("order.cancel".to_owned()),
-        );
-        success.output_manifest =
-            output_manifest_digest(&success.outputs, &success.summary).expect("digest");
-    }
-
-    let deliveries = [&case.receipt, &second_attempt, &divergent, &case.receipt];
-    // Every arrival order: exactly one accepted terminal result, and the
-    // rest are duplicates (same result identity) or superseded (another).
-    let orders: [[usize; 4]; 6] = [
-        [0, 1, 2, 3],
-        [1, 0, 3, 2],
-        [2, 0, 1, 3],
-        [3, 2, 1, 0],
-        [1, 2, 0, 3],
-        [2, 3, 0, 1],
-    ];
-    for order in orders {
-        let mut state = case.state.clone();
-        let mut accepted_count = 0_u32;
-        let mut winner = None;
-        for index in order {
-            let receipt = deliveries[index];
-            let current = Case {
-                state: state.clone(),
-                ..case.clone()
-            };
-            match run_with(
-                &current,
-                receipt,
-                &context(ReconcilePolicy::DEFAULT),
-                &ALLOW,
-            ) {
-                Reconciliation::Accepted(acceptance) => {
-                    accepted_count = accepted_count.saturating_add(1);
-                    winner = Some(receipt.result_identity().expect("identity"));
-                    state = acceptance.state;
-                }
-                Reconciliation::Refused(refused) => {
-                    assert_eq!(refused.reason, RefusalReason::AlreadyAccepted, "{order:?}");
-                    let same =
-                        winner.as_ref() == Some(&receipt.result_identity().expect("identity"));
-                    let expected = if same {
-                        Classification::Duplicate
-                    } else {
-                        Classification::Superseded
-                    };
-                    assert_eq!(refused.classification, expected, "{order:?}");
-                    assert_eq!(refused.state, state, "a refusal never changes the state");
-                }
-            }
-        }
-        assert_eq!(accepted_count, 1, "{order:?}");
-    }
-}
-
 // ------------------------------------------------ destination CAS (image A/B)
 
 #[test]
-fn result_reconciliation_supersedes_image_a_when_the_document_now_holds_b() {
-    let mut case = case("container");
-    // The document moved from image A (owner version 5) to image B (6)
-    // while the thumbnail of A was being computed.
-    case.view.set("dam.Document", "doc-9", 6);
-    let refused = refused(run(&case));
-    assert_eq!(refused.classification, Classification::Superseded);
-    assert_eq!(
-        refused.reason,
-        RefusalReason::DestinationMoved {
-            expected: 5,
-            current: 6
+fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
+    for version in [4, 5, 6] {
+        let mut case = case("container");
+        case.view.set("dam.Document", "doc-9", version);
+        let result = run(&case);
+        if version != 5 {
+            let refusal = refused(result);
+            assert_eq!(refusal.classification, Classification::Superseded);
+            assert_eq!(
+                refusal.reason,
+                RefusalReason::DestinationMoved {
+                    expected: 5,
+                    current: version
+                }
+            );
+            assert_eq!(refusal.reschedule, None);
+            assert_eq!(refusal.state, case.state);
+            continue;
         }
-    );
-    assert_eq!(
-        refused.reschedule, None,
-        "the new image has its own command"
-    );
-}
+        let acceptance = accepted(result);
+        let owner = expect(("dam.Document", "doc-9", 5));
+        assert_eq!(acceptance.destination.as_ref(), Some(&owner));
+        assert_eq!(acceptance.reads, []);
+        assert!(!acceptance.requires_cell_lane);
 
-#[test]
-fn result_reconciliation_applies_destination_cas_in_the_accepting_commit() {
-    let case = case("container");
-    let acceptance = accepted(run(&case));
-    assert_eq!(
-        acceptance.destination,
-        Some(expect(("dam.Document", "doc-9", 5)))
-    );
-    assert_eq!(acceptance.reads, []);
-    assert!(!acceptance.requires_cell_lane);
-
-    let thumbnail = |expected: u64| {
-        put_fact(
-            FactKey::new("dam.Document", "doc-9"),
-            FactVersion(expected),
-            RuntimeObject::new(),
-        )
-    };
-    let commit = acceptance
-        .commit::<(), (), ()>(vec![thumbnail(5)], Vec::new(), Vec::new())
-        .expect("the write carries the CAS");
-    assert_eq!(commit.reads, [], "the write itself is the CAS");
-    assert_eq!(commit.writes[0].expected, FactVersion(5));
-    let conflict = acceptance
-        .commit::<(), (), ()>(vec![thumbnail(6)], Vec::new(), Vec::new())
-        .expect_err("a write at another version contradicts the reconciliation");
-    assert_eq!(conflict.pinned, FactVersion(5));
-
-    // Without a write the expectation stays a read.
-    let commit = acceptance
-        .commit::<(), (), ()>(Vec::new(), Vec::new(), Vec::new())
-        .expect("commit");
-    assert_eq!(commit.reads, vec![expect(("dam.Document", "doc-9", 5))]);
-}
-
-#[test]
-fn result_reconciliation_refuses_a_receipt_of_other_inputs() {
-    let mut case = case("container");
-    case.receipt.input_identity = Digest(format!("sha256:{}", "a".repeat(64)));
-    let refused = refused(run(&case));
-    assert_eq!(refused.classification, Classification::Rejected);
-    assert_eq!(refused.reason, RefusalReason::InputsDiffer);
+        for expected in [4, 5, 6] {
+            let write = put_fact(
+                owner.key.clone(),
+                FactVersion(expected),
+                RuntimeObject::new(),
+            );
+            let commit = acceptance.commit::<(), (), ()>(vec![write], vec![], vec![]);
+            if expected == 5 {
+                let commit = commit.expect("the write itself carries the CAS");
+                assert_eq!(commit.reads, []);
+                assert_eq!(commit.writes[0].expected, FactVersion(5));
+            } else {
+                assert_eq!(
+                    commit.expect_err("the write must preserve the CAS").pinned,
+                    FactVersion(5)
+                );
+            }
+        }
+        let read_only = acceptance
+            .commit::<(), (), ()>(vec![], vec![], vec![])
+            .expect("commit");
+        assert_eq!(read_only.reads, [owner]);
+    }
 }
 
 #[test]
@@ -675,94 +688,103 @@ fn result_reconciliation_applies_the_deadline_policy() {
 }
 
 #[test]
-fn result_reconciliation_rejects_unbound_or_unauthenticated_receipts() {
-    let case = case("wasm");
-    let mut forged = case.receipt.clone();
-    forged.dispatch = Digest(format!("sha256:{}", "b".repeat(64)));
-    let binding = refused(run_with(
-        &case,
-        &forged,
-        &context(ReconcilePolicy::DEFAULT),
-        &ALLOW,
-    ));
-    assert_eq!(binding.classification, Classification::Rejected);
-    assert_eq!(
-        binding.reason,
-        RefusalReason::BindingMismatch {
-            member: "dispatch".to_owned()
-        }
-    );
-
-    let command = CommandId(case.receipt.command_id.clone());
-    for executor in [None, Some("pool.rogue")] {
-        let completion = Completion {
-            receipt: &case.receipt,
-            command: &command,
-            generation: Generation(1),
-            authenticated_executor: executor,
-        };
-        let outcome = reconcile(
-            &context(ReconcilePolicy::DEFAULT),
-            &case.dispatched,
-            &case.state,
-            &completion,
-            &ResultChecks {
-                authorizer: &ALLOW,
-                validator: &case.contract,
-            },
-            &case.view,
-        )
-        .expect("reconciles");
-        assert_eq!(refused(outcome).reason, RefusalReason::Unauthenticated);
-    }
-
-    let other_tenant = ReconcileContext {
-        tenant: "tenant_globex",
-        ..context(ReconcilePolicy::DEFAULT)
-    };
-    let scope = refused(run_with(&case, &case.receipt, &other_tenant, &ALLOW));
-    assert!(matches!(scope.reason, RefusalReason::OutOfScope { .. }));
-    let fork = ReconcileContext {
-        world: "fork-what-if-1",
-        ..context(ReconcilePolicy::DEFAULT)
-    };
-    let in_fork = refused(run_with(&case, &case.receipt, &fork, &ALLOW));
-    assert!(matches!(in_fork.reason, RefusalReason::OutOfScope { .. }));
-}
-
-#[test]
-fn result_reconciliation_rejects_receipts_that_break_their_contract() {
-    let case = case("wasm");
-    let mut zero_attempt = case.receipt.clone();
-    zero_attempt.attempt = 0;
-    let mut other_runtime = case.receipt.clone();
-    other_runtime.provenance.runtime = Digest(format!("sha256:{}", "c".repeat(64)));
-    let mut tampered = case.receipt.clone();
-    if let FunctionOutcome::Success(success) = &mut tampered.outcome {
-        success.summary.insert(
-            "intent".to_owned(),
-            RuntimeValue::String("refund".to_owned()),
-        );
-    }
-    for (receipt, reason) in [
-        (&zero_attempt, "function.receipt.attempt_out_of_range"),
-        (&other_runtime, "function.receipt.dispatch_mismatch"),
-        (&tampered, "function.receipt.output_manifest_mismatch"),
-    ] {
-        let refused = refused(run_with(
-            &case,
-            receipt,
-            &context(ReconcilePolicy::DEFAULT),
-            &ALLOW,
-        ));
-        assert_eq!(refused.classification, Classification::Rejected);
-        assert_eq!(
-            refused.reason,
-            RefusalReason::InvalidReceipt {
-                reason: reason.to_owned()
+fn completion_requires_a_bound_authenticated_in_scope_receipt() {
+    for profile in ["wasm", "container"] {
+        let case = case(profile);
+        let command = CommandId(case.receipt.command_id.clone());
+        for mutation in [
+            "dispatch",
+            "identity",
+            "attempt",
+            "runtime",
+            "summary",
+            "missing_executor",
+            "other_executor",
+            "tenant",
+            "world",
+        ] {
+            // The profile binding is valid before each independent change.
+            let mut receipt = case.receipt.clone();
+            let mut scope = context(ReconcilePolicy::DEFAULT);
+            let mut executor = Some(case.receipt.provenance.executor.as_str());
+            let other_digest = || Digest(format!("sha256:{}", "a".repeat(64)));
+            let invalid = |reason: &str| RefusalReason::InvalidReceipt {
+                reason: reason.into(),
+            };
+            let expected = match mutation {
+                "dispatch" => {
+                    receipt.dispatch = other_digest();
+                    Some(RefusalReason::BindingMismatch {
+                        member: "dispatch".into(),
+                    })
+                }
+                "identity" => {
+                    receipt.input_identity = other_digest();
+                    Some(RefusalReason::InputsDiffer)
+                }
+                "attempt" => {
+                    receipt.attempt = 0;
+                    Some(invalid("function.receipt.attempt_out_of_range"))
+                }
+                "runtime" => {
+                    receipt.provenance.runtime = other_digest();
+                    Some(invalid("function.receipt.dispatch_mismatch"))
+                }
+                "summary" => {
+                    let FunctionOutcome::Success(success) = &mut receipt.outcome else {
+                        panic!("expected successful fixture")
+                    };
+                    success
+                        .summary
+                        .insert("intent".into(), RuntimeValue::String("refund".into()));
+                    Some(invalid("function.receipt.output_manifest_mismatch"))
+                }
+                "missing_executor" => {
+                    executor = None;
+                    Some(RefusalReason::Unauthenticated)
+                }
+                "other_executor" => {
+                    executor = Some("pool.rogue");
+                    Some(RefusalReason::Unauthenticated)
+                }
+                "tenant" => {
+                    scope.tenant = "tenant_globex";
+                    None
+                }
+                "world" => {
+                    scope.world = "fork-what-if-1";
+                    None
+                }
+                _ => unreachable!(),
+            };
+            let completion = Completion {
+                receipt: &receipt,
+                command: &command,
+                generation: case.state.generation,
+                authenticated_executor: executor,
+            };
+            let outcome = reconcile(
+                &scope,
+                &case.dispatched,
+                &case.state,
+                &completion,
+                &ResultChecks {
+                    authorizer: &ALLOW,
+                    validator: &case.contract,
+                },
+                &case.view,
+            )
+            .expect("reconciles");
+            let refusal = refused(outcome);
+            if let Some(reason) = expected {
+                assert_eq!(refusal.reason, reason, "{profile}/{mutation}");
+                assert_eq!(refusal.classification, Classification::Rejected);
+            } else {
+                assert!(matches!(refusal.reason, RefusalReason::OutOfScope { .. }));
             }
-        );
-        assert_eq!(refused.state, case.state, "nothing advances");
+            assert_eq!(refusal.state, case.state);
+            assert_eq!(refusal.reschedule, None);
+        }
     }
 }
 
