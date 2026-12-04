@@ -969,59 +969,6 @@ fn byte_budget_includes_loaded_owned_row_link_values() {
     }
 }
 
-#[test]
-fn failed_row_guard_aborts_parent_rows_links_and_ledger_together() {
-    let definitions = types();
-    let catalog = entity_catalog(&definitions);
-    let mut cell = native_cell();
-    let action = action();
-    let blocked = json!({"collection": COLLECTION, "op": "add", "rowId": "blocked-row", "expectedVersion": "0", "values": { "label": "blocked", "quantity": 0 }});
-
-    let refusal = try_act(
-        &mut cell,
-        &catalog,
-        &action,
-        "guard-failure",
-        inp(
-            "0",
-            "must roll back",
-            &json!([add("good-row", "valid", 1), blocked]),
-        ),
-    )
-    .expect_err("the second row fails its trusted guard");
-    assert_ne!(refusal.code().len(), 0);
-    assert_eq!(cell.commits().expect("reads ledger"), []);
-    assert_eq!(
-        cell.load(&parent_key()).expect("parent remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load(&row_key("good-row"))
-            .expect("first row remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load(&row_key("blocked-row"))
-            .expect("blocked row remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load(&manifest_key()).expect("manifest remains absent"),
-        FactState::default()
-    );
-    let action_record_key = FactKey::new(ACTION_CALL_TYPE, "test.order.edit/guard-failure");
-    assert_eq!(
-        cell.load(&action_record_key)
-            .expect("ledger receipt remains absent"),
-        FactState::default()
-    );
-    assert_eq!(
-        cell.load_link(&LinkKey::new(parent_key(), COLLECTION, row_key("good-row")))
-            .expect("link remains absent"),
-        LinkState::default()
-    );
-}
-
 struct DenyChildLabel(&'static str);
 
 impl ActionAuthorizer for DenyChildLabel {
@@ -1040,59 +987,55 @@ impl ActionAuthorizer for DenyChildLabel {
 }
 
 #[test]
-fn authorization_denial_on_one_proposed_child_aborts_the_whole_commit() {
-    // Guard-failing and guard-passing denied proposals have the same refusal.
-    for quantity in [0, 2] {
-        let definitions = types();
-        let catalog = entity_catalog(&definitions);
+fn parent_row_refusals_leave_every_part_of_the_creation_absent() {
+    let definitions = types();
+    let catalog = entity_catalog(&definitions);
+    let action = action();
+    let cases: [(i64, &dyn ActionAuthorizer, bool); 3] = [
+        (0, &Allow, false),
+        (0, &DenyChildLabel("blocked"), true),
+        (2, &DenyChildLabel("blocked"), true),
+    ];
+    for (quantity, authorizer, denied) in cases {
         let mut cell = native_cell();
-        let action = action();
-        let denied = json!({"collection": COLLECTION, "op": "add", "rowId": "denied-row", "expectedVersion": "0", "values": { "label": "denied", "quantity": quantity }});
-
-        let refusal = commit_action(
-            &mut cell,
-            &catalog,
-            &call(
-                &action,
-                "child-policy-denial",
-                inp(
-                    "0",
-                    "must roll back",
-                    &json!([add("allowed-row", "allowed", 1), denied]),
-                ),
-            ),
-            &DenyChildLabel("denied"),
-        )
-        .expect_err("the authorizer denies one child's proposed state");
-        assert!(matches!(refusal, ActionRefusal::PermissionDenied { .. }));
-        assert_eq!(cell.commits().expect("reads ledger"), []);
-        assert_eq!(
-            cell.load(&parent_key()).expect("parent remains absent"),
-            FactState::default()
+        let key = "refused-create";
+        let input = inp(
+            "0",
+            "must roll back",
+            &json!([
+                add("good-row", "valid", 1),
+                add("blocked-row", "blocked", quantity),
+            ]),
         );
-        for row_id in ["allowed-row", "denied-row"] {
+        let refusal = commit_action(&mut cell, &catalog, &call(&action, key, input), authorizer)
+            .expect_err("one proposed child prevents the entire creation");
+        assert_ne!(refusal.code(), "");
+        assert_eq!(
+            matches!(refusal, ActionRefusal::PermissionDenied { .. }),
+            denied
+        );
+        assert_eq!(cell.commits().expect("ledger"), []);
+        for fact in [
+            parent_key(),
+            manifest_key(),
+            row_key("good-row"),
+            row_key("blocked-row"),
+            FactKey::new(ACTION_CALL_TYPE, format!("test.order.edit/{key}")),
+        ] {
             assert_eq!(
-                cell.load(&row_key(row_id)).expect("child remains absent"),
-                FactState::default()
-            );
-            assert_eq!(
-                cell.load_link(&LinkKey::new(parent_key(), COLLECTION, row_key(row_id)))
-                    .expect("child link remains absent"),
-                LinkState::default()
+                cell.load(&fact).expect("fact state"),
+                FactState::default(),
+                "{fact:?}"
             );
         }
-        assert_eq!(
-            cell.load(&manifest_key()).expect("manifest remains absent"),
-            FactState::default()
-        );
-        assert_eq!(
-            cell.load(&FactKey::new(
-                ACTION_CALL_TYPE,
-                "test.order.edit/child-policy-denial"
-            ))
-            .expect("action ledger receipt remains absent"),
-            FactState::default()
-        );
+        for row in ["good-row", "blocked-row"] {
+            let link = LinkKey::new(parent_key(), COLLECTION, row_key(row));
+            assert_eq!(
+                cell.load_link(&link).expect("link state"),
+                LinkState::default(),
+                "{link:?}"
+            );
+        }
     }
 }
 

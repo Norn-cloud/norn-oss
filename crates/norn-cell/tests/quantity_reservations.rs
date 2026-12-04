@@ -466,64 +466,54 @@ fn ordinary_event_cannot_claim_the_internal_quantity_transition_type() {
 }
 
 #[test]
-fn missing_quantity_ledger_refuses_redefinition_and_reopen() {
+fn quantity_open_requires_the_ledger_and_each_reservation_projection() {
     use norn_cell::engine::{NativeEngine, SqlEngine};
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    let mut cell: SqliteCell<String, String, String> =
-        SqliteCell::new(store, "tenant/dev", |_| "ok".into()).expect("host");
-    cell.commit_quantity_fenced(&define(), "define")
-        .expect("define");
-    cell.commit_quantity_fenced(&post(1, "fund", "fund", 20), "fund")
-        .expect("fund");
-    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
-    engine
-        .execute(
-            r#"DELETE FROM "_norn_quantity_ledger" WHERE "world"='main' AND "ledger"='stock'"#,
-            &[],
-        )
-        .expect("fault injection");
-    let before = cell.store().read().dump().expect("damaged state");
-    assert!(matches!(
-        cell.commit_quantity_fenced(&define(), "fresh-define"),
-        Err(CellError::Quantity(QuantityError::Corrupt))
-    ));
-    assert_eq!(before, cell.store().read().dump().expect("unchanged"));
-    drop(cell);
-    drop(engine);
-    assert!(matches!(
-        CellStore::open(&path, model(), StoreOptions::default()),
-        Err(CellError::Quantity(QuantityError::Corrupt))
-    ));
+
+    for (table, selection, has_hold) in [
+        ("_norn_quantity_ledger", "", false),
+        ("_norn_quantity_reservation", " AND id='hold'", true),
+    ] {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("cell.sqlite");
+        let store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
+        let mut cell: SqliteCell<String, String, String> =
+            SqliteCell::new(store, "tenant/dev", |_| "ok".into()).expect("host");
+        cell.commit_quantity_fenced(&define(), "define")
+            .expect("define");
+        cell.commit_quantity_fenced(&post(1, "fund", "fund", 20), "fund")
+            .expect("fund");
+        if has_hold {
+            cell.commit_quantity_fenced(&reserve(2, "hold", 10, 100), "hold")
+                .expect("reserve");
+        }
+
+        let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
+        engine
+            .execute(
+                &format!("DELETE FROM {table} WHERE world='main' AND ledger='stock'{selection}"),
+                &[],
+            )
+            .expect("remove projection");
+        if !has_hold {
+            let before = cell.store().read().dump().expect("damaged state");
+            assert!(matches!(
+                cell.commit_quantity_fenced(&define(), "fresh-define"),
+                Err(CellError::Quantity(QuantityError::Corrupt))
+            ));
+            assert_eq!(before, cell.store().read().dump().expect("unchanged"));
+        }
+        drop(cell);
+        drop(engine);
+        assert!(
+            matches!(
+                CellStore::open(&path, model(), StoreOptions::default()),
+                Err(CellError::Quantity(QuantityError::Corrupt))
+            ),
+            "reopen after removing {table}"
+        );
+    }
 }
 
-#[test]
-fn missing_reservation_projection_refuses_reopen() {
-    use norn_cell::engine::{NativeEngine, SqlEngine};
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    let mut cell: SqliteCell<String, String, String> =
-        SqliteCell::new(store, "tenant/dev", |_| "ok".into()).expect("host");
-    cell.commit_quantity_fenced(&define(), "define")
-        .expect("define");
-    cell.commit_quantity_fenced(&post(1, "fund", "fund", 20), "fund")
-        .expect("fund");
-    cell.commit_quantity_fenced(&reserve(2, "hold", 10, 100), "hold")
-        .expect("reserve");
-    drop(cell);
-    let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
-    engine.execute(
-        r#"DELETE FROM "_norn_quantity_reservation" WHERE "world"='main' AND "ledger"='stock' AND "id"='hold'"#,
-        &[],
-    ).expect("fault injection");
-    drop(engine);
-    assert!(matches!(
-        CellStore::open(&path, model(), StoreOptions::default()),
-        Err(CellError::Quantity(QuantityError::Corrupt))
-    ));
-}
 fn key(account: &str) -> QuantityKey {
     QuantityKey {
         account: account.into(),

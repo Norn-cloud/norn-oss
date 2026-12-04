@@ -22,7 +22,7 @@ use norn_cell::{
     RestoreError, StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue as Value};
-use norn_testkit::proptest::prelude::*;
+use norn_testkit::hegel::{Hegel, Settings, generators as gs};
 use serde_json::json;
 
 const SCOPE: &str = "org_demo/dev";
@@ -82,84 +82,6 @@ fn create(key: &str, at: u64) -> CommitBatch {
         )],
         ..CommitBatch::default()
     }
-}
-
-#[test]
-fn a_creation_stays_provable_after_an_install_changes_the_model() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&[
-        json!({ "id": "started_on", "type": { "kind": "text" }, "default": "1970-01-01" }),
-    ]));
-    assert_ne!(first.model_hash(), second.model_hash());
-
-    let mut store = CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-        .expect("first definitions");
-    store
-        .commit(&create("a", 15))
-        .expect("created under the first model");
-    store
-        .install_definitions(second.clone(), input(&second_set, 20), Some(1), SCOPE)
-        .expect("second definitions");
-    store
-        .commit(&create("b", 25))
-        .expect("created under the second model");
-    drop(store);
-
-    let reopened = CellStore::open(&path, second, StoreOptions::default())
-        .expect("a cell its own installs produced opens");
-    let read = reopened.read();
-    let ledger = read.ledger(0).expect("ledger");
-    let proven = ledger
-        .iter()
-        .filter(|entry| entry.event.get("op").and_then(Value::as_str) == Some("created"))
-        .map(|entry| read.verified_history_event(entry).expect("proof"))
-        .collect::<Vec<_>>();
-    assert_eq!(proven.len(), 2);
-    assert!(proven.iter().all(Option::is_some), "{proven:?}");
-}
-
-/// A row written before an install that adds a nullable member still reads
-/// as the row its version's proof commits to: quality reads of it answer.
-#[test]
-fn a_row_stays_proven_after_an_install_adds_a_nullable_member() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&[json!({
-        "id": "remark", "type": { "kind": "text" }, "constraints": { "nullable": true }
-    })]));
-
-    let mut store = CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-        .expect("first definitions");
-    store.commit(&create("a", 15)).expect("created");
-    store
-        .install_definitions(second, input(&second_set, 20), Some(1), SCOPE)
-        .expect("second definitions");
-
-    let read = store.read();
-    let row = read
-        .object(MAIN_WORLD, "install.Item", "a")
-        .expect("read")
-        .expect("row");
-    assert_eq!(row.values.get("remark"), Some(&Value::Null));
-    assert_eq!(
-        read.observation_findings(MAIN_WORLD, "install.Item", "a")
-            .expect("the row is the one its proof commits to"),
-        []
-    );
-    assert!(
-        !read
-            .observation_is_quarantined(MAIN_WORLD, &row)
-            .expect("quarantine")
-    );
 }
 
 /// [`create`], with `note` holding a value.
@@ -264,37 +186,75 @@ fn defaulted(grade: &str) -> [serde_json::Value; 2] {
     ]
 }
 
-/// a row written before an install that adds members with declared
-/// defaults holds those defaults, which its version's proof never named. It
-/// is still the row that proof commits to, so quality reads of it answer,
-/// also after a later install changes one default and keeps the
-/// materialized value.
 #[test]
-fn a_row_stays_proven_after_an_install_adds_defaulted_members() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&defaulted("standard")));
-    let (third, third_set) = definitions(&item(&defaulted("premium")));
+fn migrated_rows_remain_proven_under_their_writing_contract() {
+    let profiles = [
+        vec![json!({ "id":"started_on", "type":{"kind":"text"}, "default":"1970-01-01" })],
+        vec![json!({ "id":"remark", "type":{"kind":"text"}, "constraints":{"nullable":true} })],
+        defaulted("standard").to_vec(),
+    ];
+    let expected = [
+        vec![("started_on", Value::from("1970-01-01"))],
+        vec![("remark", Value::Null)],
+        vec![
+            ("grade", Value::from("standard")),
+            ("weight", Value::from(3_i64)),
+        ],
+    ];
+    for (profile, values) in profiles.into_iter().zip(expected) {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("cell.sqlite");
+        let (first, first_set) = definitions(&item(&[]));
+        let (second, second_set) = definitions(&item(&profile));
+        assert_ne!(first.model_hash(), second.model_hash());
+        let mut store =
+            CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
+        store.bind("scope", SCOPE).expect("bind");
+        store
+            .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
+            .expect("initial definitions");
+        store
+            .commit(&create("a", 15))
+            .expect("create under initial definitions");
+        store
+            .install_definitions(second.clone(), input(&second_set, 20), Some(1), SCOPE)
+            .expect("add members");
+        store
+            .commit(&create("b", 25))
+            .expect("create under expanded definitions");
+        assert_proven_migrated_rows(&store, &values);
+        let mut active = second;
+        if values.iter().any(|(id, _)| *id == "grade") {
+            let (next, set) = definitions(&item(&defaulted("premium")));
+            store
+                .install_definitions(next.clone(), input(&set, 30), Some(2), SCOPE)
+                .expect("change declared default");
+            assert_proven_migrated_rows(&store, &values);
+            active = next;
+        }
+        drop(store);
+        let reopened = CellStore::open(&path, active, StoreOptions::default()).expect("reopen");
+        assert_proven_migrated_rows(&reopened, &values);
+    }
+}
 
-    let mut store = CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-        .expect("first definitions");
-    store.commit(&create("a", 15)).expect("created");
-    let proven = |store: &CellStore, grade: &str| {
-        let read = store.read();
+fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
+    let read = store.read();
+    for key in ["a", "b"] {
         let row = read
-            .object(MAIN_WORLD, "install.Item", "a")
+            .object(MAIN_WORLD, "install.Item", key)
             .expect("read")
             .expect("row");
-        assert_eq!(row.values.get("grade"), Some(&Value::from(grade)));
-        let weight = serde_json::to_value(row.values.get("weight")).expect("json");
-        assert_eq!(weight.to_string().trim_matches('"'), "3");
+        for (property, expected) in values {
+            assert_eq!(
+                row.values.get(*property),
+                Some(expected),
+                "{key}.{property}"
+            );
+        }
         assert_eq!(
-            read.observation_findings(MAIN_WORLD, "install.Item", "a")
-                .expect("the row is the one its proof commits to"),
+            read.observation_findings(MAIN_WORLD, "install.Item", key)
+                .expect("proven row"),
             []
         );
         assert!(
@@ -303,31 +263,25 @@ fn a_row_stays_proven_after_an_install_adds_defaulted_members() {
                 .expect("quarantine")
         );
         assert!(
-            read.authoritative_object(MAIN_WORLD, "install.Item", "a")
+            read.authoritative_object(MAIN_WORLD, "install.Item", key)
                 .expect("authoritative read")
                 .is_some()
         );
-    };
-    store
-        .install_definitions(second, input(&second_set, 20), Some(1), SCOPE)
-        .expect("second definitions");
-    proven(&store, "standard");
-    // A row created under the second model names both members in its proof.
-    store.commit(&create("b", 25)).expect("created");
-    assert_eq!(
-        store
-            .read()
-            .observation_findings(MAIN_WORLD, "install.Item", "b")
-            .expect("proven"),
-        []
-    );
-    store
-        .install_definitions(third.clone(), input(&third_set, 30), Some(2), SCOPE)
-        .expect("third definitions");
-    proven(&store, "standard");
-    drop(store);
-    let reopened = CellStore::open(&path, third, StoreOptions::default()).expect("reopened");
-    proven(&reopened, "standard");
+    }
+    let creates = read
+        .ledger(0)
+        .expect("ledger")
+        .into_iter()
+        .filter(|entry| entry.event.get("op").and_then(Value::as_str) == Some("created"))
+        .collect::<Vec<_>>();
+    assert_eq!(creates.len(), 2);
+    for entry in creates {
+        assert!(
+            read.verified_history_event(&entry)
+                .expect("proof")
+                .is_some()
+        );
+    }
 }
 
 /// accepting an installed default proves nothing else. A member the
@@ -815,15 +769,6 @@ enum Step {
     Reopen,
 }
 
-fn step() -> impl Strategy<Value = Step> {
-    prop_oneof![
-        (0_u8..4, any::<bool>()).prop_map(|(key, partial)| Step::Create { key, partial }),
-        (0_u8..4).prop_map(|key| Step::Modify { key }),
-        Just(Step::Install),
-        Just(Step::Reopen),
-    ]
-}
-
 /// The model after `installs` migrations: `extra1`..`extraN`, each defaulted.
 fn migrated(installs: usize) -> (Model, String) {
     let extra = (1..=installs)
@@ -836,87 +781,140 @@ fn event(value: &serde_json::Value) -> Value {
     Value::from_json(value.clone()).expect("event")
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+/// Every admitted history remains provable under the model that wrote each event.
+#[test]
+fn interleaved_writes_and_installs_remain_provable_across_reopen() {
+    let choices = (0..4)
+        .flat_map(|key| {
+            [
+                Step::Create {
+                    key,
+                    partial: false,
+                },
+                Step::Create { key, partial: true },
+                Step::Modify { key },
+            ]
+        })
+        .chain([Step::Install, Step::Reopen])
+        .collect::<Vec<_>>();
+    Hegel::new(|tc| {
+        let steps = tc.draw(
+            gs::vecs(gs::sampled_from(choices.as_slice()))
+                .min_size(1)
+                .max_size(23),
+        );
+        assert_interleaved_history(steps);
+    })
+    .settings(
+        Settings::new()
+            .test_cases(48)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
 
-    /// After the first install, any interleaving of admitted creations,
-    /// modifications, definition installs and reopens leaves a cell that
-    /// opens, with every creation and modification still proven by the shared
-    /// history accessor.
-    #[test]
-    fn every_admitted_interleaving_reopens(steps in prop::collection::vec(step(), 1..24)) {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
-        let mut installs = 1_usize;
-        let (model, set) = migrated(0);
-        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-        store.bind("scope", SCOPE).expect("bind");
-        store.install_definitions(model, input(&set, 1), Some(0), SCOPE).expect("first definitions");
-        let mut clock = 10_u64;
-        for step in steps {
-            clock += 10;
-            match step {
-                Step::Create { key, partial } => {
-                    let key = format!("k{key}");
-                    if store.read().object(MAIN_WORLD, "install.Item", &key).expect("read").is_some() {
-                        continue;
+fn assert_interleaved_history(steps: Vec<Step>) {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("cell.sqlite");
+    let mut installs = 1_usize;
+    let (model, set) = migrated(0);
+    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
+    store.bind("scope", SCOPE).expect("bind");
+    store
+        .install_definitions(model, input(&set, 1), Some(0), SCOPE)
+        .expect("first definitions");
+    let mut clock = 10_u64;
+    for step in steps {
+        clock += 10;
+        match step {
+            Step::Create { key, partial } => {
+                let key = format!("k{key}");
+                if store
+                    .read()
+                    .object(MAIN_WORLD, "install.Item", &key)
+                    .expect("read")
+                    .is_some()
+                {
+                    continue;
+                }
+                let mut values = serde_json::Map::from_iter([("code".to_owned(), json!(key))]);
+                if !partial {
+                    values.insert("note".to_owned(), serde_json::Value::Null);
+                    values.insert("tier".to_owned(), json!("standard"));
+                    for n in 1..installs {
+                        values.insert(format!("extra{n}"), json!(format!("d{n}")));
                     }
-                    let mut values = serde_json::Map::from_iter([("code".to_owned(), json!(key))]);
-                    if !partial {
-                        values.insert("note".to_owned(), serde_json::Value::Null);
-                        values.insert("tier".to_owned(), json!("standard"));
-                        for n in 1..installs {
-                            values.insert(format!("extra{n}"), json!(format!("d{n}")));
-                        }
-                    }
-                    let mut batch = create(&key, clock);
-                    batch.events = vec![event(&json!({ "op": "created",
-                        "key": { "objectType": "install.Item", "key": key }, "values": values }))];
-                    store.commit(&batch).expect("an admitted creation");
                 }
-                Step::Modify { key } => {
-                    let key = format!("k{key}");
-                    let Some(record) = store.read().object(MAIN_WORLD, "install.Item", &key).expect("read") else {
-                        continue;
-                    };
-                    let code = format!("{key}-{clock}");
-                    let before = record.values.clone();
-                    let mut after = before.clone();
-                    after.insert("code".to_owned(), Value::from(code.as_str()));
-                    let mut batch = create(&key, clock);
-                    batch.writes = vec![put_row("install.Item", key.clone(), BTreeMap::from([("code".to_owned(), Value::from(code.as_str()))]))];
-                    let mut modified = event(&json!({ "op": "modified",
-                        "key": { "objectType": "install.Item", "key": key },
-                        "beforeVersion": record.version, "afterVersion": record.version + 1,
-                        "changedProperties": ["code"] }));
-                    let fields = modified.as_object_mut().expect("event object");
-                    fields.insert("before".to_owned(), Value::Object(before));
-                    fields.insert("after".to_owned(), Value::Object(after));
-                    batch.events = vec![modified];
-                    store.commit(&batch).expect("an admitted modification");
-                }
-                Step::Install => {
-                    let (model, set) = migrated(installs);
-                    store
-                        .install_definitions(model, input(&set, clock), Some(u64::try_from(installs).expect("small")), SCOPE)
-                        .expect("an admitted install");
-                    installs += 1;
-                }
-                Step::Reopen => {
-                    drop(store);
-                    store = CellStore::open(&path, migrated(installs - 1).0, StoreOptions::default())
-                        .expect("a cell its own admitted history produced opens");
-                }
+                let mut batch = create(&key, clock);
+                batch.events = vec![event(&json!({ "op": "created",
+                    "key": { "objectType": "install.Item", "key": key }, "values": values }))];
+                store.commit(&batch).expect("an admitted creation");
+            }
+            Step::Modify { key } => {
+                let key = format!("k{key}");
+                let Some(record) = store
+                    .read()
+                    .object(MAIN_WORLD, "install.Item", &key)
+                    .expect("read")
+                else {
+                    continue;
+                };
+                let code = format!("{key}-{clock}");
+                let before = record.values.clone();
+                let mut after = before.clone();
+                after.insert("code".to_owned(), Value::from(code.as_str()));
+                let mut batch = create(&key, clock);
+                batch.writes = vec![put_row(
+                    "install.Item",
+                    key.clone(),
+                    BTreeMap::from([("code".to_owned(), Value::from(code.as_str()))]),
+                )];
+                let mut modified = event(&json!({ "op": "modified",
+                    "key": { "objectType": "install.Item", "key": key },
+                    "beforeVersion": record.version, "afterVersion": record.version + 1,
+                    "changedProperties": ["code"] }));
+                let fields = modified.as_object_mut().expect("event object");
+                fields.insert("before".to_owned(), Value::Object(before));
+                fields.insert("after".to_owned(), Value::Object(after));
+                batch.events = vec![modified];
+                store.commit(&batch).expect("an admitted modification");
+            }
+            Step::Install => {
+                let (model, set) = migrated(installs);
+                store
+                    .install_definitions(
+                        model,
+                        input(&set, clock),
+                        Some(u64::try_from(installs).expect("small")),
+                        SCOPE,
+                    )
+                    .expect("an admitted install");
+                installs += 1;
+            }
+            Step::Reopen => {
+                drop(store);
+                store = CellStore::open(&path, migrated(installs - 1).0, StoreOptions::default())
+                    .expect("a cell its own admitted history produced opens");
             }
         }
-        drop(store);
-        let store = CellStore::open(&path, migrated(installs - 1).0, StoreOptions::default())
-            .expect("a cell its own admitted history produced opens");
-        let read = store.read();
-        for entry in read.ledger(0).expect("ledger") {
-            if matches!(entry.event.get("op").and_then(Value::as_str), Some("created" | "modified")) {
-                prop_assert!(read.verified_history_event(&entry).expect("proof").is_some(), "{:?}", entry.event);
-            }
+    }
+    drop(store);
+    let store = CellStore::open(&path, migrated(installs - 1).0, StoreOptions::default())
+        .expect("a cell its own admitted history produced opens");
+    let read = store.read();
+    for entry in read.ledger(0).expect("ledger") {
+        if matches!(
+            entry.event.get("op").and_then(Value::as_str),
+            Some("created" | "modified")
+        ) {
+            assert!(
+                read.verified_history_event(&entry)
+                    .expect("proof")
+                    .is_some(),
+                "{:?}",
+                entry.event
+            );
         }
     }
 }
