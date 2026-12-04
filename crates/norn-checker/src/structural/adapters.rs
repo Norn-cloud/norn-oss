@@ -24,6 +24,9 @@ use super::probe::{BoundaryProbe, ThresholdCliff};
 use super::prover::{RelationProof, RelationProver, SemanticRelation};
 use super::{IrSurface, TraceUnit};
 
+mod ordered_fold;
+use ordered_fold::FoldFingerprints;
+
 /// Named predicate extracted from an IR unit for pairwise semantic relation proving.
 #[derive(Debug, Clone)]
 pub(crate) struct ExtractedPredicate {
@@ -72,6 +75,7 @@ pub(crate) fn index_artifacts(
     predicates: &mut Vec<ExtractedPredicate>,
     decode_errors: &mut Vec<String>,
 ) {
+    let mut folds = FoldFingerprints::new(artifacts);
     for env in artifacts {
         let Ok(json_val) = serde_json::to_value(env.payload.to_json_value()) else {
             decode_errors.push(format!("{}: failed to serialize payload", env.artifact_id));
@@ -85,7 +89,7 @@ pub(crate) fn index_artifacts(
                 adapt_law(env, &json_val, index, predicates, decode_errors);
             }
             ArtifactPayload::Rule(_) => {
-                adapt_decision(env, &json_val, index, predicates);
+                adapt_decision(env, &json_val, index, predicates, &mut folds);
             }
             ArtifactPayload::Action(_) => {
                 adapt_action(env, &json_val, index, predicates, decode_errors);
@@ -410,6 +414,7 @@ fn adapt_decision(
     json_val: &JsonValue,
     index: &mut StructuralIndex,
     predicates: &mut Vec<ExtractedPredicate>,
+    folds: &mut FoldFingerprints<'_>,
 ) {
     let mut g = StructuralGraph::default();
     let root = g.add_node(format!(
@@ -442,6 +447,9 @@ fn adapt_decision(
                     attach_decision_table_node(env, node, &mut g, root, predicates)
                 }
                 "expressionNode" => attach_expression_node(node, &mut g, root),
+                "decisionNode" => {
+                    attach_child(&mut g, root, folds.node_label(env, node), "has_node")
+                }
                 "switchNode" => {
                     attach_switch_node(env, node, &mut g, root, predicates, &mut switch_branches)
                 }
