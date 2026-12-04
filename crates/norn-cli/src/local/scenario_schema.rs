@@ -309,6 +309,17 @@ fn upload_step_schema() -> Value {
                 { "required": ["text"] }, { "required": ["base64"] }, { "required": ["file"] }
             ]),
         );
+        obj.insert(
+            "dependentRequired".to_owned(),
+            json!({
+                "mappingSha256": ["mapping"],
+                "dataset": ["mapping"],
+                "source": ["mapping"],
+                "connectorInstance": ["mapping"],
+                "sourceVersion": ["mapping"],
+                "idColumn": ["mapping"],
+            }),
+        );
     }
     step
 }

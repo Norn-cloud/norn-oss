@@ -350,11 +350,22 @@ fn behavior(
 ) {
     for invariant in invariants {
         let mut data = shape(json!(invariant), &["id", "description", "message"]);
+        let norm = CanonicalNormalizer::normalize(invariant.expression.as_str());
         if let Some(fields) = data.as_object_mut() {
-            let digest = CanonicalNormalizer::normalize(invariant.expression.as_str()).digest;
-            fields.insert("expression".to_owned(), json!(digest));
+            fields.insert("expression".to_owned(), json!(norm.digest));
         }
-        attach(graph, owner, "invariant", &data);
+        let inv_node = attach(graph, owner, "invariant", &data);
+        for (path, slot) in &norm.var_map {
+            let prop_name = path
+                .strip_prefix("self.")
+                .unwrap_or(path)
+                .split('.')
+                .next()
+                .unwrap_or(path);
+            if let Some((_, &target)) = properties.iter().find(|(id, _)| id.as_str() == prop_name) {
+                graph.add_edge(inv_node, target, format!("ref:{slot}"));
+            }
+        }
     }
     for lifecycle in lifecycles {
         attach_lifecycle(graph, owner, properties, lifecycle);

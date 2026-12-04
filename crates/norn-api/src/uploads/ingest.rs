@@ -2,7 +2,7 @@
 //! mapping (hosted `POST /v1/uploads/{id}:ingest` and local `norn test` upload
 //! ingest).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
@@ -398,6 +398,28 @@ fn decode_csv_rows(
                     .position(|c| c.name == "name" || c.id == "name")
             }),
     };
+    let mut resolved_cols = Vec::with_capacity(table.columns.len());
+    let mut seen_fields = BTreeSet::new();
+    for col in &table.columns {
+        let field_name = if target
+            .field_types
+            .contains_key(&(dataset.to_owned(), col.name.clone()))
+        {
+            &col.name
+        } else {
+            &col.id
+        };
+        if !seen_fields.insert(field_name.as_str()) {
+            return Err(format!(
+                "duplicate CSV column resolving to field `{field_name}`"
+            ));
+        }
+        let kind = target
+            .field_types
+            .get(&(dataset.to_owned(), field_name.clone()))
+            .copied();
+        resolved_cols.push((field_name.as_str(), kind));
+    }
     let mut rows = Vec::with_capacity(table.rows.len());
     for (idx, cells) in table.rows.iter().enumerate() {
         let row_num = idx.saturating_add(1);
@@ -409,20 +431,11 @@ fn decode_csv_rows(
             .cloned()
             .unwrap_or(fallback_id);
         let mut payload = BTreeMap::new();
-        for (col, cell) in table.columns.iter().zip(cells.iter()) {
-            let field_name = if target
-                .field_types
-                .contains_key(&(dataset.to_owned(), col.name.clone()))
-            {
-                &col.name
-            } else {
-                &col.id
-            };
-            let kind = target
-                .field_types
-                .get(&(dataset.to_owned(), field_name.clone()))
-                .copied();
-            payload.insert(field_name.clone(), coerce_csv_cell(cell.as_deref(), kind));
+        for (&(field_name, kind), cell) in resolved_cols.iter().zip(cells.iter()) {
+            payload.insert(
+                field_name.to_owned(),
+                coerce_csv_cell(cell.as_deref(), kind),
+            );
         }
         rows.push(Row {
             dataset: dataset.to_owned(),

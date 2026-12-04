@@ -270,14 +270,14 @@ struct ScopedPrecondition<'a> {
 }
 
 fn read_covers_precondition(read_scope: &ReadRowScope, pre: &ScopedPrecondition<'_>) -> bool {
-    if read_scope.entitlement_bound {
-        return true;
-    }
     if !pre.domains.is_empty() {
         return pre
             .domains
             .iter()
-            .any(|domain| read_scope.domains.contains(domain));
+            .all(|domain| read_scope.domains.contains(domain));
+    }
+    if read_scope.entitlement_bound {
+        return true;
     }
     read_scope.has_principal_row_bound
 }
