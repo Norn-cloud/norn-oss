@@ -203,6 +203,7 @@ mod parity {
         authz::{Authorizer as _, ReadCapability, ReadRequest},
         kernel_set::{retained_artifacts, serving_model},
         local_cell::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks},
+        object_query::ObjectQueryParams,
         scope::{CellScope, ScopeQuery},
     };
     use norn_cell::{CellStore, SqliteCell, StoreOptions};
@@ -364,7 +365,7 @@ mod parity {
                 );
             }
             let page = local
-                .query_objects(&query, Some(&who), TILL, &Default::default())
+                .query_objects(&query, Some(&who), TILL, &ObjectQueryParams::default())
                 .ok()
                 .map(serde_json::to_value)
                 .transpose()?;
