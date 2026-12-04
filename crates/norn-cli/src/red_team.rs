@@ -53,16 +53,18 @@ pub(crate) fn check_with_red_team(
                 "truncated": false,
             }),
         };
-    let structural = match norn_checker_wasm::analyze_structural_json(artifacts_json)
-        .map_err(|error| error.to_string())
-        .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()))
-    {
-        Ok(report) => report,
-        Err(error) => serde_json::json!({
-            "status": "unavailable",
-            "error": error,
-        }),
-    };
+    let structural =
+        match norn_checker_wasm::analyze_structural_with_context_json(artifacts_json, context_json)
+            .map_err(|error| error.to_string())
+            .and_then(|json| {
+                serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
+            }) {
+            Ok(report) => report,
+            Err(error) => serde_json::json!({
+                "status": "unavailable",
+                "error": error,
+            }),
+        };
     let ontology_lint =
         match norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json)
             .map_err(|error| error.to_string())

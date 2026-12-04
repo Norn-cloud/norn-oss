@@ -2,6 +2,19 @@
   "_comment": "Native-vs-wasm parity cases. tests/parity.rs runs each natively; parity.mjs runs each against the built npm package and compares the output bytes. `artifacts`/`base` are repo-relative envelope files joined into JSON arrays; `inlineLayoutOn` adds legacy editor fields for layout regressions; `artifactsText` is raw argument text; `context` members are appended to the context object.",
   "cases": [
     {
+      "name": "structural-with-base",
+      "call": "analyzeStructural",
+      "artifactsText": "[{\"irVersion\":\"0.1\",\"artifactId\":\"purchasing.Supplier.entity.v2\",\"kind\":\"entity\",\"namespace\":\"purchasing\",\"name\":\"Supplier\",\"version\":\"0.1.0\",\"lifecycle\":\"draft\",\"scope\":{\"orgId\":\"org_demo\",\"environmentId\":\"dev\"},\"dependencies\":[],\"provenance\":{\"source\":\"authoring_sdk\",\"sourcePath\":\"fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json\"},\"payload\":{\"entityVersion\":\"2.0\",\"objectType\":{\"name\":\"purchasing.Supplier\",\"properties\":[{\"id\":\"display_name\",\"type\":{\"kind\":\"text\"},\"constraints\":{\"minLength\":1,\"maxLength\":200}},{\"id\":\"amount\",\"type\":{\"kind\":\"integer\"}}]}}}]",
+      "base": [
+        "fixtures/ir/entity-v2/artifact-set/party.interface.entity.json"
+      ]
+    },
+    {
+      "name": "structural-without-context",
+      "call": "analyzeStructural",
+      "artifactsText": "[]"
+    },
+    {
       "name": "retail-registry-clean",
       "call": "checkArtifactSet",
       "artifacts": [

@@ -21,8 +21,9 @@ use norn_checker::{
     ArtifactRef, EntityArtifactSetContext, decode_artifact_json, diagnostics_to_json,
 };
 use norn_checker_wasm::{
-    canonical_runtime_value_json, check_agent_json, check_artifact_set_json, check_expression_json,
-    evaluate_expression_json, function_contract_json, grades_sidecar_json, lifecycle_diagrams_json,
+    analyze_structural_with_context_json, canonical_runtime_value_json, check_agent_json,
+    check_artifact_set_json, check_expression_json, evaluate_expression_json,
+    function_contract_json, grades_sidecar_json, lifecycle_diagrams_json,
     renderer_capabilities_json, rule_grades_json, version_json,
 };
 use norn_expr::{EvaluationBudget, Expression, Value as ExprValue};
@@ -42,9 +43,8 @@ fn repo_root() -> PathBuf {
 }
 
 fn cases() -> Vec<Value> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parity/cases.json");
-    let text = std::fs::read_to_string(&path).expect("read cases.json");
-    let manifest: Value = serde_json::from_str(&text).expect("cases.json parses");
+    let manifest: Value =
+        serde_json::from_str(include_str!("parity/cases.json")).expect("cases.json parses");
     manifest["cases"].as_array().expect("cases array").clone()
 }
 
@@ -150,6 +150,9 @@ fn run(case: &Value) -> String {
         "checkArtifactSet" => check_artifact_set_json(&artifacts_text(case), &context_text(case)),
         "lifecycleDiagrams" => lifecycle_diagrams_json(&artifacts_text(case)),
         "ruleGrades" => rule_grades_json(&artifacts_text(case)),
+        "analyzeStructural" => {
+            analyze_structural_with_context_json(&artifacts_text(case), &context_text(case))
+        }
         "checkExpression" => check_expression_json(
             case["expr"].as_str().expect("expr"),
             &artifacts_text(case),
@@ -179,22 +182,11 @@ fn run(case: &Value) -> String {
     result.unwrap_or_else(|error| format!("error: {error}"))
 }
 
-fn outputs() -> Vec<(String, Value, String)> {
-    cases()
-        .into_iter()
-        .map(|case| {
-            let name = case["name"].as_str().expect("name").to_owned();
-            let output = run(&case);
-            (name, case, output)
-        })
-        .collect()
-}
-
 fn output_of(name: &str) -> String {
-    outputs()
-        .into_iter()
-        .find(|(case, _, _)| case == name)
-        .map_or_else(|| panic!("no case {name}"), |(_, _, output)| output)
+    cases()
+        .iter()
+        .find(|case| case["name"] == name)
+        .map_or_else(|| panic!("no case {name}"), run)
 }
 
 fn json_of(output: &str) -> Value {
@@ -203,24 +195,29 @@ fn json_of(output: &str) -> Value {
 
 #[test]
 fn writes_native_outputs_for_the_wasm_parity_run() {
-    let outputs = outputs();
-    let names: BTreeSet<&str> = outputs.iter().map(|(name, _, _)| name.as_str()).collect();
-    assert_eq!(names.len(), outputs.len(), "case names are unique");
+    let cases = cases();
+    let name = |case: &Value| case["name"].as_str().expect("name").to_owned();
+    assert_eq!(
+        cases.iter().map(name).collect::<BTreeSet<_>>().len(),
+        cases.len()
+    );
     if let Some(dir) = std::env::var_os(OUT_ENV) {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("output directory");
-        for (name, _, output) in &outputs {
-            std::fs::write(dir.join(format!("{name}.out")), output).expect("write output");
+        for case in &cases {
+            std::fs::write(dir.join(format!("{}.out", name(case))), run(case))
+                .expect("write output");
         }
     }
 }
 
 #[test]
 fn check_matches_the_checker_called_directly() {
-    for (name, case, output) in outputs() {
-        if case["call"] != "checkArtifactSet" || case.get("artifactsText").is_some() {
-            continue;
-        }
+    for case in cases()
+        .into_iter()
+        .filter(|case| case["call"] == "checkArtifactSet" && case.get("artifactsText").is_none())
+    {
+        let name = case["name"].as_str().expect("name");
         let decode = |key: &str| -> Vec<_> {
             serde_json::from_str::<Vec<Value>>(&array_text(&case, key))
                 .expect("fixture array parses")
@@ -257,7 +254,7 @@ fn check_matches_the_checker_called_directly() {
             flow_source_map.as_ref(),
         )
         .expect("receipt");
-        let abi = json_of(&output);
+        let abi = json_of(&run(&case));
         assert_eq!(
             abi["diagnostics"].to_string(),
             diagnostics_to_json(&direct.diagnostics).to_string(),

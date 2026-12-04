@@ -41,10 +41,36 @@ pub fn analyze_red_team_json(artifacts_json: &str) -> Result<String, AbiError> {
 ///
 /// Invalid JSON or undecodable artifact envelopes.
 pub fn analyze_structural_json(artifacts_json: &str) -> Result<String, AbiError> {
+    analyze_structural_with_context_json(artifacts_json, "null")
+}
+
+/// Run structural analysis with the optional `base` array from the checker context.
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn analyze_structural_with_context_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
-    let report = norn_checker::structural::analyze_structural(&envelopes).to_json_value();
+    let context = serde_json::from_str::<Option<StructuralContext>>(context_json)
+        .map_err(|error| AbiError::InvalidInput {
+            argument: "context",
+            detail: error.to_string(),
+        })?
+        .unwrap_or_default();
+    let base = envelopes_or_invalid("context.base", &context.base)?;
+    let report =
+        norn_checker::structural::analyze_structural_with_base(&envelopes, &base).to_json_value();
     serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
+#[derive(Default, serde::Deserialize)]
+struct StructuralContext {
+    #[serde(default)]
+    base: Vec<serde_json::Value>,
 }
 
 /// ONTOLOGY-LINT-1: run deterministic ontology lint and modeling-gap checks
