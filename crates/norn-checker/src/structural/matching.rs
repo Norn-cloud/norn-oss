@@ -22,9 +22,8 @@ enum Feature {
 impl Feature {
     fn detail(&self) -> String {
         match self {
-            Self::Node(label) => label.clone(),
+            Self::Node(label) | Self::Contract(label) => label.clone(),
             Self::Edge(source, role, target) => format!("{source} -[{role}]-> {target}"),
-            Self::Contract(label) => label.clone(),
         }
     }
 }

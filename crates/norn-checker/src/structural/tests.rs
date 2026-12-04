@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::*;
 
 #[allow(clippy::expect_used, reason = "test fixture envelope must decode")]
-fn entity(id: &str, kind: &str, props: Value, immutable: bool) -> ArtifactEnvelope {
+fn entity(id: &str, kind: &str, props: &Value, immutable: bool) -> ArtifactEnvelope {
     let mut def = json!({"name": id, "properties": props});
     if immutable {
         def["immutable"] = json!(true);
@@ -26,8 +26,13 @@ fn prop(id: &str, kind: &str) -> Value {
 #[allow(clippy::expect_used, reason = "test asserts expected structural match")]
 fn root_attributes_and_directed_edge_sources_change_advisory_similarity() {
     let artifacts = [
-        entity("demo.A", "objectType", json!([prop("item", "text")]), true),
-        entity("demo.B", "objectType", json!([prop("item", "text")]), false),
+        entity("demo.A", "objectType", &json!([prop("item", "text")]), true),
+        entity(
+            "demo.B",
+            "objectType",
+            &json!([prop("item", "text")]),
+            false,
+        ),
     ];
     let mut index = StructuralIndex::with_entity_shapes(entity::shapes(&artifacts));
     adapters::index_artifacts(
@@ -39,7 +44,7 @@ fn root_attributes_and_directed_edge_sources_change_advisory_similarity() {
     );
     let matches = index.near_duplicates(1);
     assert!(matches.first().expect("shared property").similarity_bps < 10_000);
-    assert!(index.exact_clusters().is_empty());
+    assert_eq!(index.exact_clusters(), []);
 
     let mut left = StructuralGraph::default();
     let source = left.add_node("first");
@@ -52,10 +57,10 @@ fn root_attributes_and_directed_edge_sources_change_advisory_similarity() {
     index.insert(IrSurface::Trace, "left", &left);
     index.insert(IrSurface::Trace, "right", &right);
     let matches = index.near_duplicates(1);
-    let matched = matches.first().expect("shared nodes");
-    assert_eq!(matched.similarity_bps, 6_000);
+    let found = matches.first().expect("shared nodes");
+    assert_eq!(found.similarity_bps, 6_000);
     assert_eq!(
-        matched
+        found
             .diff
             .missing_features
             .first()
@@ -98,13 +103,13 @@ fn containment_finds_specializations_and_checks_interface_reuse() {
     let base = entity(
         "demo.Contract",
         "interface",
-        json!([prop("code", "text")]),
+        &json!([prop("code", "text")]),
         false,
     );
     let candidate = entity(
         "demo.Record",
         "objectType",
-        json!([prop("code", "text"), prop("amount", "integer")]),
+        &json!([prop("code", "text"), prop("amount", "integer")]),
         false,
     );
     let report = analyze_structural_with_base(&[candidate], &[base]);
@@ -113,7 +118,7 @@ fn containment_finds_specializations_and_checks_interface_reuse() {
         (matched.base_coverage_bps, matched.similarity_bps),
         (10_000, 5_000)
     );
-    assert!(matched.diff.missing_features.is_empty());
+    assert_eq!(matched.diff.missing_features, []);
     assert_eq!(matched.diff.extra_features.len(), 1);
     assert!(
         matched
@@ -138,13 +143,13 @@ fn reuse_suggestion_requires_a_compatible_named_contract() {
     let candidate = entity(
         "demo.Record",
         "objectType",
-        json!([prop("one", "text"), prop("two", "integer")]),
+        &json!([prop("one", "text"), prop("two", "integer")]),
         false,
     );
     let incompatible = entity(
         "demo.Contract",
         "interface",
-        json!([
+        &json!([
             prop("one", "text"),
             prop("two", "integer"),
             prop("missing", "boolean")
@@ -154,7 +159,7 @@ fn reuse_suggestion_requires_a_compatible_named_contract() {
     let parent = entity(
         "demo.Parent",
         "objectType",
-        json!([prop("one", "text")]),
+        &json!([prop("one", "text")]),
         false,
     );
     let report = analyze_structural_with_base(&[candidate], &[incompatible, parent]);
@@ -187,8 +192,8 @@ fn similar_candidate_entities_report_both_sides_of_the_diff() {
         json!(props)
     };
     let report = analyze_structural(&[
-        entity("demo.Left", "objectType", with_extra("text"), false),
-        entity("demo.Right", "objectType", with_extra("boolean"), false),
+        entity("demo.Left", "objectType", &with_extra("text"), false),
+        entity("demo.Right", "objectType", &with_extra("boolean"), false),
     ]);
     let matched = report.near_duplicates.first().expect("similar entities");
     let weights = |features: &[FeatureCount]| features.iter().map(|f| f.count).sum::<usize>();

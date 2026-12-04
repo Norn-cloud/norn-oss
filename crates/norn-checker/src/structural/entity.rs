@@ -39,157 +39,11 @@ pub(super) fn shapes(artifacts: &[ArtifactEnvelope]) -> BTreeMap<String, EntityS
             };
             let value = serde_json::to_value(payload.to_json_value()).ok()?;
             match serde_json::from_value::<EntityRoot>(value).ok()? {
-                EntityRoot::V2(root) => {
-                    let def = root.object_type;
-                    let id = def.name.as_str().to_owned();
-                    let mut graph = StructuralGraph::default();
-                    let head = shape(
-                        json!(def),
-                        &[
-                            "name",
-                            "description",
-                            "properties",
-                            "links",
-                            "identity",
-                            "lifecycles",
-                            "invariants",
-                        ],
-                    );
-                    let owner = graph.add_node(format!(
-                        "objectType:immutable={}:lifecycle={}:authority={:?}:{head}",
-                        def.immutable,
-                        !def.lifecycles.is_empty(),
-                        root.mutation_authority
-                    ));
-                    let properties =
-                        members(&mut graph, owner, &def.properties, |p| (&p.id, json!(p)));
-                    for link in &def.links {
-                        let data = shape(json!(link), &["id", "description", "properties"]);
-                        let node = attach(&mut graph, owner, "link", &data);
-                        members(&mut graph, node, &link.properties, |p| (&p.id, json!(p)));
-                    }
-                    for key in &def.identity {
-                        let node = attach(
-                            &mut graph,
-                            owner,
-                            "key",
-                            &shape(json!(key), &["name", "properties"]),
-                        );
-                        for (position, property) in key.properties.iter().enumerate() {
-                            member_edge(
-                                &mut graph,
-                                node,
-                                &properties,
-                                property,
-                                &format!("component:{position}"),
-                            );
-                        }
-                    }
-                    behavior(
-                        &mut graph,
-                        owner,
-                        &properties,
-                        &def.invariants,
-                        &def.lifecycles,
-                    );
-                    let features = FeatureBag::contract(
-                        def.properties
-                            .iter()
-                            .map(|p| {
-                                contract_feature(
-                                    "property",
-                                    p.id.as_str(),
-                                    &json!(p.property_type),
-                                    &json!(p.constraints),
-                                )
-                            })
-                            .chain(def.links.iter().map(|link| {
-                                contract_feature(
-                                    "link",
-                                    link.id.as_str(),
-                                    &json!(link.target),
-                                    &json!(link.cardinality),
-                                )
-                            })),
-                    );
-                    Some((
-                        id,
-                        EntityShape {
-                            graph,
-                            contract: EntityContract {
-                                definition: Definition::Object(Box::new(def)),
-                                features,
-                            },
-                        },
-                    ))
-                }
-                EntityRoot::V2Interface(root) => {
-                    let def = root.interface;
-                    let id = def.name.as_str().to_owned();
-                    let mut graph = StructuralGraph::default();
-                    let head = shape(
-                        json!(def),
-                        &[
-                            "name",
-                            "description",
-                            "properties",
-                            "links",
-                            "lifecycles",
-                            "invariants",
-                        ],
-                    );
-                    let owner = graph.add_node(format!(
-                        "interface:lifecycle={}:{head}",
-                        !def.lifecycles.is_empty()
-                    ));
-                    let properties =
-                        members(&mut graph, owner, &def.properties, |p| (&p.id, json!(p)));
-                    for link in &def.links {
-                        attach(
-                            &mut graph,
-                            owner,
-                            "link",
-                            &shape(json!(link), &["id", "description"]),
-                        );
-                    }
-                    behavior(
-                        &mut graph,
-                        owner,
-                        &properties,
-                        &def.invariants,
-                        &def.lifecycles,
-                    );
-                    let features = FeatureBag::contract(
-                        def.properties
-                            .iter()
-                            .map(|p| {
-                                contract_feature(
-                                    "property",
-                                    p.id.as_str(),
-                                    &json!(p.property_type),
-                                    &json!(p.constraints),
-                                )
-                            })
-                            .chain(def.links.iter().map(|link| {
-                                contract_feature(
-                                    "link",
-                                    link.id.as_str(),
-                                    &json!(link.target),
-                                    &json!(link.cardinality),
-                                )
-                            })),
-                    );
-                    Some((
-                        id,
-                        EntityShape {
-                            graph,
-                            contract: EntityContract {
-                                definition: Definition::Interface(Box::new(def)),
-                                features,
-                            },
-                        },
-                    ))
-                }
+                EntityRoot::V2(root) => Some(object_shape(
+                    root.object_type,
+                    root.mutation_authority.as_ref(),
+                )),
+                EntityRoot::V2Interface(root) => Some(interface_shape(root.interface)),
                 EntityRoot::V1(_)
                 | EntityRoot::V2Extension(_)
                 | EntityRoot::V2PropertyTypes(_)
@@ -197,6 +51,157 @@ pub(super) fn shapes(artifacts: &[ArtifactEnvelope]) -> BTreeMap<String, EntityS
             }
         })
         .collect()
+}
+
+fn object_shape(
+    def: ObjectTypeDef,
+    mutation_authority: Option<&norn_ir::EntityMutationAuthority>,
+) -> (String, EntityShape) {
+    let id = def.name.as_str().to_owned();
+    let mut graph = StructuralGraph::default();
+    let head = shape(
+        json!(def),
+        &[
+            "name",
+            "description",
+            "properties",
+            "links",
+            "identity",
+            "lifecycles",
+            "invariants",
+        ],
+    );
+    let owner = graph.add_node(format!(
+        "objectType:immutable={}:lifecycle={}:authority={mutation_authority:?}:{head}",
+        def.immutable,
+        !def.lifecycles.is_empty(),
+    ));
+    let properties = members(&mut graph, owner, &def.properties, |p| (&p.id, json!(p)));
+    for link in &def.links {
+        let data = shape(json!(link), &["id", "description", "properties"]);
+        let node = attach(&mut graph, owner, "link", &data);
+        members(&mut graph, node, &link.properties, |p| (&p.id, json!(p)));
+    }
+    for key in &def.identity {
+        let node = attach(
+            &mut graph,
+            owner,
+            "key",
+            &shape(json!(key), &["name", "properties"]),
+        );
+        for (position, property) in key.properties.iter().enumerate() {
+            member_edge(
+                &mut graph,
+                node,
+                &properties,
+                property,
+                &format!("component:{position}"),
+            );
+        }
+    }
+    behavior(
+        &mut graph,
+        owner,
+        &properties,
+        &def.invariants,
+        &def.lifecycles,
+    );
+    let features = FeatureBag::contract(
+        def.properties
+            .iter()
+            .map(|p| {
+                contract_feature(
+                    "property",
+                    p.id.as_str(),
+                    &json!(p.property_type),
+                    &json!(p.constraints),
+                )
+            })
+            .chain(def.links.iter().map(|link| {
+                contract_feature(
+                    "link",
+                    link.id.as_str(),
+                    &json!(link.target),
+                    &json!(link.cardinality),
+                )
+            })),
+    );
+    (
+        id,
+        EntityShape {
+            graph,
+            contract: EntityContract {
+                definition: Definition::Object(Box::new(def)),
+                features,
+            },
+        },
+    )
+}
+
+fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
+    let id = def.name.as_str().to_owned();
+    let mut graph = StructuralGraph::default();
+    let head = shape(
+        json!(def),
+        &[
+            "name",
+            "description",
+            "properties",
+            "links",
+            "lifecycles",
+            "invariants",
+        ],
+    );
+    let owner = graph.add_node(format!(
+        "interface:lifecycle={}:{head}",
+        !def.lifecycles.is_empty()
+    ));
+    let properties = members(&mut graph, owner, &def.properties, |p| (&p.id, json!(p)));
+    for link in &def.links {
+        attach(
+            &mut graph,
+            owner,
+            "link",
+            &shape(json!(link), &["id", "description"]),
+        );
+    }
+    behavior(
+        &mut graph,
+        owner,
+        &properties,
+        &def.invariants,
+        &def.lifecycles,
+    );
+    let features = FeatureBag::contract(
+        def.properties
+            .iter()
+            .map(|p| {
+                contract_feature(
+                    "property",
+                    p.id.as_str(),
+                    &json!(p.property_type),
+                    &json!(p.constraints),
+                )
+            })
+            .chain(def.links.iter().map(|link| {
+                contract_feature(
+                    "link",
+                    link.id.as_str(),
+                    &json!(link.target),
+                    &json!(link.cardinality),
+                )
+            })),
+    );
+    (
+        id,
+        EntityShape {
+            graph,
+            contract: EntityContract {
+                definition: Definition::Interface(Box::new(def)),
+                features,
+            },
+        },
+    )
 }
 
 fn shape(mut value: Value, ignored: &[&str]) -> Value {
