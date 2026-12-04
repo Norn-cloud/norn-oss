@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::identifier_limits::{MAX_ACTION_ID_BYTES, MAX_OBJECT_TYPE_NAME_BYTES};
 use norn_ir::{ActionEffectProgram, Diagnostic, JsonValue};
 
+use crate::expression_diagnostics::ExpressionDiagnostics;
+
 use super::closed_schema::{ClosedSchemaProfile, ClosedSchemaUnions, validate_closed_schema};
 use super::helpers::{
     expect_object, identifier_too_long, invalid_diagnostic, is_exact_semantic_identity,
@@ -14,7 +16,7 @@ use super::helpers::{
 
 pub(super) fn validate_action_payload(
     value: &JsonValue,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     const CODE: &str = "action.validation.invalid_payload";

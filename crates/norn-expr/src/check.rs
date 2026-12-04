@@ -113,7 +113,7 @@ pub use guards::condition_null_guards;
 use guards::{
     CurrencyGuard, condition_currency_guards, guard_key, narrow_zen_assumed, null_guards,
 };
-use lowered::{lowered_cost, validate_lowered_source};
+use lowered::{lowered_cost, validate_lowered_source, within_budget};
 use units::{Operand, Operation, exact_type, expected_exact_type};
 pub(crate) use units::{decimal_destination, validate_exact_environment};
 
@@ -379,32 +379,59 @@ pub fn certify_expression_in(
     limits: &ResourceLimitProfile,
     tzdb: &crate::temporal::TzdbBundle,
 ) -> Result<(CheckedExpression, FuelCertificate), String> {
+    certify_expression_located(expression, env, expected, limits, tzdb)
+        .map_err(|error| error.message())
+}
+
+pub(crate) enum FuelAdmissionError {
+    Expression(Vec<Diagnostic>),
+    Certificate(String),
+}
+
+impl FuelAdmissionError {
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::Expression(errors) => format!("expression cost admission refused: {errors:?}"),
+            Self::Certificate(error) => error.clone(),
+        }
+    }
+}
+
+pub(crate) fn certify_expression_located(
+    expression: &Expression,
+    env: &ZenTypeEnv,
+    expected: &Type,
+    limits: &ResourceLimitProfile,
+    tzdb: &crate::temporal::TzdbBundle,
+) -> Result<(CheckedExpression, FuelCertificate), FuelAdmissionError> {
     let checked = check_expression_with_sources_and_root_bounds(
         expression, env, expected, limits, None, true, tzdb,
     )
     .map(|(checked, _)| checked)
-    .map_err(|errors| format!("expression cost admission refused: {errors:?}"))?;
+    .map_err(FuelAdmissionError::Expression)?;
     if checked.cost().units() == u64::MAX {
-        return Err("unknown or overflowing expression cost".into());
+        return Err(FuelAdmissionError::Certificate(
+            "unknown or overflowing expression cost".into(),
+        ));
     }
     let statement = norn_ir::canonical::domain_hash_hex(
         b"norn.expression-cost-statement/1\0",
         &(
             expression.source().as_bytes(),
             norn_ir::canonical::serialize(&env.to_canonical_value())
-                .map_err(|error| error.to_string())?,
+                .map_err(|error| FuelAdmissionError::Certificate(error.to_string()))?,
             norn_ir::canonical::serialize(
                 &expected.to_canonical_value(crate::env::TypeEnvVersion::V2),
             )
-            .map_err(|error| error.to_string())?,
+            .map_err(|error| FuelAdmissionError::Certificate(error.to_string()))?,
             limits,
         ),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| FuelAdmissionError::Certificate(error.to_string()))?;
     let certificate = FuelCertificate {
         units: checked.cost().units(),
         statement,
-        semantics: fuel_semantics()?,
+        semantics: fuel_semantics().map_err(FuelAdmissionError::Certificate)?,
     };
     Ok((checked, certificate))
 }
@@ -939,11 +966,11 @@ struct Analysis {
     inferred: Option<InferredType>,
     diagnostics: Vec<Diagnostic>,
     span: (u32, u32),
-    cost: Option<u64>,
+    cost: Option<cost::Assessment>,
     construction: Option<ConstructionSource>,
     exact: bool,
     notes: Vec<Diagnostic>,
-    runtime_source: Result<String, String>,
+    runtime_source: Result<sites::RuntimeSource, String>,
     cross_check_guards: Vec<Vec<String>>,
 }
 fn analyze_expression(
@@ -982,7 +1009,7 @@ fn analyze_expression(
             construction: None,
             exact: false,
             notes: Vec::new(),
-            runtime_source: Ok(source.to_owned()),
+            runtime_source: Ok(sites::RuntimeSource::unchanged(source)),
             cross_check_guards: Vec::new(),
         };
     }
@@ -1000,7 +1027,7 @@ fn analyze_expression(
     let cost = (inferred.is_some() && checker.diagnostics.is_empty()).then(|| {
         cost::Estimator::new(env, &checker.types, limits)
             .with_root_bounds(root_bounds)
-            .estimate(ast)
+            .assess(ast, metadata, limits.decide.fuel_units, |span| span)
     });
     let construction = construction_source(ast, metadata, source);
     let exact = checker.exact || expected_exact_type(expected, env);
@@ -1018,7 +1045,7 @@ fn analyze_expression(
         }
         sites::lower(ast, expected, env, metadata, source)
     } else {
-        Ok(source.to_owned())
+        Ok(sites::RuntimeSource::unchanged(source))
     };
 
     Analysis {
@@ -1145,7 +1172,7 @@ pub(super) fn check_guarded(
         }]
     })?;
     if options.exact_enabled && exact {
-        diagnostics.extend(validate_lowered_source(&runtime_source, span));
+        diagnostics.extend(validate_lowered_source(&runtime_source.text, span));
     }
     // Cross-check: zen's strict analysis must not report an error either.
     // The local checker has already proved every nullable use safe. ZEN's
@@ -1173,7 +1200,7 @@ pub(super) fn check_guarded(
             cost,
             exact,
             notes,
-            runtime_source,
+            runtime_source: runtime_source.text,
         },
         construction,
     ))
@@ -1238,27 +1265,6 @@ fn node_source_text<'s>(
     (!text.is_empty()).then_some(text)
 }
 
-/// `units` as a [`CostEstimate`] if it is within the decide fuel budget.
-fn within_budget(
-    units: u64,
-    limits: &ResourceLimitProfile,
-    span: (u32, u32),
-) -> Result<CostEstimate, Vec<Diagnostic>> {
-    if units <= limits.decide.fuel_units {
-        Ok(CostEstimate(units))
-    } else {
-        Err(vec![Diagnostic {
-            code: codes::COST_EXCEEDS_BUDGET,
-            message: format!(
-                "the worst-case cost on a conforming slice is {units} units, more than the \
-                 decide budget of {} units of `{}/{}`",
-                limits.decide.fuel_units, limits.id, limits.version
-            ),
-            span,
-        }])
-    }
-}
-
 /// The name of a unary test's subject, the column value it tests.
 pub const SUBJECT_VARIABLE: &str = "$";
 
@@ -1293,10 +1299,14 @@ pub(super) fn check_unary_with_bundle(
         }
         let mut checker = Checker::new(env, metadata, Some(subject), tzdb);
         checker.unary_test(ast);
-        let cost = checker
-            .diagnostics
-            .is_empty()
-            .then(|| cost::Estimator::new(env, &checker.types, limits).estimate(ast));
+        let cost = checker.diagnostics.is_empty().then(|| {
+            cost::Estimator::new(env, &checker.types, limits).assess(
+                ast,
+                metadata,
+                limits.decide.fuel_units,
+                |span| span,
+            )
+        });
         (checker.diagnostics, whole, cost)
     });
     let Some((diagnostics, span, cost)) = outcome else {
@@ -1315,7 +1325,14 @@ pub(super) fn check_unary_with_bundle(
     if !upstream.is_empty() {
         return Err(upstream);
     }
-    within_budget(cost.unwrap_or(u64::MAX), limits, span)
+    within_budget(
+        cost.unwrap_or(cost::Assessment {
+            units: u64::MAX,
+            hotspot: None,
+        }),
+        limits,
+        span,
+    )
 }
 
 /// zen's strict-analysis errors, as `expr.type.upstream` diagnostics.

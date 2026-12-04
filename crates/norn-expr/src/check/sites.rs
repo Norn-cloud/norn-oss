@@ -7,18 +7,69 @@ use zen_expression::lexer::{ArithmeticOperator, ComparisonOperator, Operator};
 
 use super::{AstMetadata, Diagnostic, Node, Type, ZenTypeEnv, address, bounds};
 
+pub(super) struct RuntimeSource {
+    pub text: String,
+    edits: Vec<(std::ops::Range<u32>, std::ops::Range<u32>)>,
+    operands: Vec<(u32, std::ops::Range<u32>)>,
+}
+
+impl RuntimeSource {
+    pub(super) fn unchanged(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            edits: Vec::new(),
+            operands: Vec::new(),
+        }
+    }
+
+    pub(super) fn authored_span(&self, (start, end): (u32, u32)) -> (u32, u32) {
+        for (start_in_runtime, authored) in &self.operands {
+            let end_in_runtime =
+                start_in_runtime.saturating_add(authored.end.saturating_sub(authored.start));
+            if start >= *start_in_runtime && end <= end_in_runtime {
+                return (
+                    authored
+                        .start
+                        .saturating_add(start.saturating_sub(*start_in_runtime)),
+                    authored
+                        .start
+                        .saturating_add(end.saturating_sub(*start_in_runtime)),
+                );
+            }
+        }
+        let authored_offset = |offset: u32, at_end: bool| {
+            let mut delta = 0;
+            for (runtime, authored) in &self.edits {
+                if offset <= runtime.start {
+                    break;
+                }
+                if offset < runtime.end {
+                    return if at_end { authored.end } else { authored.start };
+                }
+                delta = runtime.end.saturating_sub(authored.end);
+            }
+            offset.saturating_sub(delta)
+        };
+        (authored_offset(start, false), authored_offset(end, true))
+    }
+}
+
 pub(super) fn lower(
     root: &Node<'_>,
     expected: &Type,
     env: &ZenTypeEnv,
     metadata: &AstMetadata,
     source: &str,
-) -> Result<String, String> {
+) -> Result<RuntimeSource, String> {
     let mut edits = Vec::new();
     visit(root, expected, env, metadata, &mut edits)?;
     edits.sort_by_key(|(start, end, _, _, _)| (*start, *end));
     let mut output = String::new();
     let mut cursor = 0;
+    let mut ranges = Vec::new();
+    let mut operands = Vec::new();
+    let offset =
+        |index| u32::try_from(index).map_err(|error| format!("lowered offset overflow: {error}"));
     for (start, end, scale, mode, nullable) in edits {
         let start = usize::try_from(start)
             .map_err(|error| format!("exact site offset overflow: {error}"))?;
@@ -28,21 +79,31 @@ pub(super) fn lower(
             return Err("exact site has no faithful source span".into());
         }
         output.push_str(source.get(cursor..start).ok_or("invalid site span")?);
+        let runtime_start = offset(output.len())?;
+        let authored = offset(start)?..offset(end)?;
+        let operand = source.get(start..end).ok_or("invalid site span")?;
         if nullable {
             output.push_str("((");
-            output.push_str(source.get(start..end).ok_or("invalid site span")?);
+            operands.push((offset(output.len())?, authored.clone()));
+            output.push_str(operand);
             output.push_str(") == null ? null : ");
         }
         output.push_str("round((");
-        output.push_str(source.get(start..end).ok_or("invalid site span")?);
+        operands.push((offset(output.len())?, authored.clone()));
+        output.push_str(operand);
         write!(output, "), {scale}, '{mode}')").map_err(|error| error.to_string())?;
         if nullable {
             output.push(')');
         }
+        ranges.push((runtime_start..offset(output.len())?, authored));
         cursor = end;
     }
     output.push_str(source.get(cursor..).ok_or("invalid site span")?);
-    Ok(output)
+    Ok(RuntimeSource {
+        text: output,
+        edits: ranges,
+        operands,
+    })
 }
 fn visit(
     node: &Node<'_>,

@@ -13,6 +13,7 @@ use norn_ir::{
 
 use crate::entity_artifacts::EntityArtifactSetContext;
 use crate::envelope::invalid_diagnostic;
+use crate::expression_diagnostics::ExpressionDiagnostics;
 use crate::lifecycle_writes::finding;
 
 const CODE: &str = "rule.validation.invalid_source_command";
@@ -114,7 +115,7 @@ pub(crate) fn validate_connector_profile(
 /// Validate activation schemas, exact target bindings and pure expressions.
 pub(crate) fn validate(
     payload: &BTreeMap<String, JsonValue>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     let Some(value) = payload.get("sourceCommands") else {
@@ -205,7 +206,7 @@ fn validate_declaration(
     command: &RuleSourceCommand,
     index: usize,
     environment: Option<&ZenTypeEnv>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
     let path = format!("payload.sourceCommands[{index}]");
@@ -318,35 +319,45 @@ fn check_expression(
     expected: &Type,
     environment: &ZenTypeEnv,
     path: &str,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
     artifact_id: Option<&str>,
 ) {
-    let result = Expression::compile(source)
-        .map_err(|error| error.to_string())
-        .and_then(|expression| {
-            check_expression_with_root_bounds(
-                &expression,
-                environment,
-                expected,
-                &ResourceLimitProfile::norn_limits_v1(),
-                &crate::typed_roots::action_expression_root_bounds(environment),
-            )
-            .map(|_| ())
-            .map_err(|findings| {
-                findings
-                    .into_iter()
-                    .map(|finding| format!("{} ({})", finding.message, finding.code))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })
-        });
-    if let Err(error) = result {
-        diagnostics.push(invalid_diagnostic(
-            CODE,
-            format!("source command expression is invalid: {error}"),
-            path,
-            artifact_id,
-        ));
+    let expression = match Expression::compile(source) {
+        Ok(expression) => expression,
+        Err(error) => {
+            diagnostics.push(invalid_diagnostic(
+                CODE,
+                format!("source command expression is invalid: {error}"),
+                path,
+                artifact_id,
+            ));
+            return;
+        }
+    };
+    if let Err(findings) = check_expression_with_root_bounds(
+        &expression,
+        environment,
+        expected,
+        &ResourceLimitProfile::norn_limits_v1(),
+        &crate::typed_roots::action_expression_root_bounds(environment),
+    ) {
+        let (cost, other): (Vec<_>, Vec<_>) = findings
+            .into_iter()
+            .partition(|finding| finding.code == norn_expr::check::codes::COST_EXCEEDS_BUDGET);
+        diagnostics.push_findings(cost, source, path, "source command", CODE, artifact_id);
+        if !other.is_empty() {
+            let details = other
+                .into_iter()
+                .map(|finding| format!("{} ({})", finding.message, finding.code))
+                .collect::<Vec<_>>()
+                .join("; ");
+            diagnostics.push(invalid_diagnostic(
+                CODE,
+                format!("source command expression is invalid: {details}"),
+                path,
+                artifact_id,
+            ));
+        }
     }
 }
 
@@ -728,7 +739,14 @@ mod tests {
     fn diagnostics(value: Value) -> Vec<Diagnostic> {
         let payload = serde_json::from_value(value).expect("IR payload");
         let mut diagnostics = Vec::new();
-        validate(&payload, &mut diagnostics, Some("rule"));
+        validate(
+            &payload,
+            &mut ExpressionDiagnostics {
+                legacy: &mut diagnostics,
+                locations: &mut std::collections::BTreeMap::new(),
+            },
+            Some("rule"),
+        );
         diagnostics
     }
 

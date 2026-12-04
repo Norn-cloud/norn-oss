@@ -56,8 +56,7 @@ impl PartialEq<&str> for DiagnosticCode {
     }
 }
 
-/// A byte range in the authoring source a finding came from (for example the
-/// TypeScript definition the extractor compiled into IR).
+/// A byte range in an authoring source or within an IR expression string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceSpan {
     /// Inclusive start byte offset.
@@ -74,6 +73,10 @@ pub struct Span {
     pub pointer: String,
     /// Authoring-source byte range, when known.
     pub source: Option<SourceSpan>,
+    /// Authoring file path from artifact provenance, when known.
+    pub source_path: Option<String>,
+    /// Byte range within the expression string at the JSON pointer.
+    pub expression: Option<SourceSpan>,
 }
 
 impl Span {
@@ -83,6 +86,8 @@ impl Span {
         Self {
             pointer: pointer.into(),
             source: None,
+            source_path: None,
+            expression: None,
         }
     }
 
@@ -574,7 +579,21 @@ impl Diagnostic {
                 serde_json::Value::Null,
                 |source| serde_json::json!({ "start": source.start, "end": source.end }),
             );
-            serde_json::json!({ "pointer": span.pointer, "source": source })
+            let mut value = serde_json::json!({ "pointer": span.pointer, "source": source });
+            if let Some(fields) = value.as_object_mut() {
+                if let Some(path) = &span.source_path {
+                    fields.insert("sourcePath".to_owned(), serde_json::json!(path));
+                }
+                if let Some(expression) = span.expression {
+                    fields.insert(
+                        "expression".to_owned(),
+                        serde_json::json!({
+                            "start": expression.start, "end": expression.end
+                        }),
+                    );
+                }
+            }
+            value
         });
         let remediation = self
             .remediation

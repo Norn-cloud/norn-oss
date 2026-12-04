@@ -34,6 +34,7 @@ pub(crate) use helpers::{
 pub(crate) use policy::{is_access_policy_payload, is_modern_policy_payload};
 pub(crate) use rule::reject_rule_side_effect_fields;
 
+use crate::expression_diagnostics::{ExpressionDiagnostics, ExpressionLocations};
 use action::validate_action_payload;
 use connector::validate_connector_payload;
 use customization::validate_customization_payload;
@@ -84,7 +85,7 @@ pub fn validate_artifact(artifact: &ArtifactEnvelope) -> Result<(), Vec<Diagnost
         Ok((normalized, _layout)) => (normalized, Vec::new()),
         Err(findings) => (artifact.clone(), findings),
     };
-    let mut diagnostics = collect_artifact_diagnostics(&normalized);
+    let (mut diagnostics, _) = collect_artifact_diagnostics(&normalized);
     for diagnostic in layout_findings.into_iter().map(layout_finding_to_legacy) {
         if !diagnostics.iter().any(|existing| {
             existing.code == diagnostic.code
@@ -106,7 +107,9 @@ pub fn validate_artifact(artifact: &ArtifactEnvelope) -> Result<(), Vec<Diagnost
 
 /// Collect legacy Ring-0 envelope and typed-root diagnostics for one normalized artifact.
 #[must_use]
-pub(crate) fn collect_artifact_diagnostics(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
+pub(crate) fn collect_artifact_diagnostics(
+    artifact: &ArtifactEnvelope,
+) -> (Vec<Diagnostic>, ExpressionLocations) {
     let mut diagnostics = Vec::new();
 
     if artifact.ir_version != SUPPORTED_IR_VERSION {
@@ -168,9 +171,10 @@ pub(crate) fn collect_artifact_diagnostics(artifact: &ArtifactEnvelope) -> Vec<D
         &mut diagnostics,
         Some(artifact.artifact_id.as_str()),
     );
-    validate_kind_payload(artifact, &mut diagnostics);
+    let mut locations = ExpressionLocations::new();
+    validate_kind_payload(artifact, &mut diagnostics, &mut locations);
 
-    diagnostics
+    (diagnostics, locations)
 }
 
 fn layout_finding_to_legacy(diagnostic: crate::Diagnostic) -> Diagnostic {
@@ -216,7 +220,11 @@ fn required_field(path: &str) -> Diagnostic {
     }
 }
 
-fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diagnostic>) {
+fn validate_kind_payload(
+    artifact: &ArtifactEnvelope,
+    diagnostics: &mut Vec<Diagnostic>,
+    locations: &mut ExpressionLocations,
+) {
     let artifact_id = Some(artifact.artifact_id.as_str());
     let before = diagnostics.len();
     let code = artifact_payload_validation_code(&artifact.kind());
@@ -236,9 +244,9 @@ fn validate_kind_payload(artifact: &ArtifactEnvelope, diagnostics: &mut Vec<Diag
             }
         }
         ArtifactPayload::Derived(_) => validate_derived_payload(&payload, diagnostics, artifact_id),
-        ArtifactPayload::Action(_) => validate_action_payload(&payload, diagnostics, artifact_id),
+        ArtifactPayload::Action(_) => validate_action_payload(&payload, &mut ExpressionDiagnostics { legacy: diagnostics, locations }, artifact_id),
         ArtifactPayload::Rule(_) => {
-            validate_rule_payload(&payload, &artifact.dependencies, diagnostics, artifact_id);
+            validate_rule_payload(&payload, &artifact.dependencies, &mut ExpressionDiagnostics { legacy: diagnostics, locations }, artifact_id);
         }
         ArtifactPayload::Policy(_) => validate_policy_payload(&payload, diagnostics, artifact_id),
         ArtifactPayload::Connector(_) => {

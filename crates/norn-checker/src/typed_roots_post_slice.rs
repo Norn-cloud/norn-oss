@@ -9,6 +9,7 @@ use norn_ir::{
 };
 
 use crate::envelope::invalid_diagnostic;
+use crate::expression_diagnostics::{ExpressionDiagnostics, ExpressionLocations};
 use crate::typed_roots::{
     ACTION_CODE, action_derivation_target_type, action_expression_root_bounds,
     action_input_field_type, action_post_derivation_fields_prefix, bind_flat_input_aliases, codes,
@@ -107,6 +108,7 @@ pub(crate) fn check_action_slice_derivations(
     slice_fields: &BTreeMap<String, Type>,
     aggregate_fields: &BTreeMap<String, Type>,
     artifact_id: Option<&str>,
+    locations: &mut ExpressionLocations,
 ) -> Vec<Diagnostic> {
     let Some(split) = norn_expr::schema::first_slice_derivation_index(root) else {
         return Vec::new();
@@ -165,7 +167,10 @@ pub(crate) fn check_action_slice_derivations(
             &environment,
             &expected,
             artifact_id,
-            &mut diagnostics,
+            &mut ExpressionDiagnostics {
+                legacy: &mut diagnostics,
+                locations,
+            },
         ) {
             total_cost = total_cost.saturating_add(cost);
             fields.insert(derivation.field.clone(), refined);
@@ -191,7 +196,7 @@ fn check_single_post_slice_step(
     environment: &ZenTypeEnv,
     expected: &Type,
     artifact_id: Option<&str>,
-    diagnostics: &mut Vec<Diagnostic>,
+    diagnostics: &mut ExpressionDiagnostics<'_>,
 ) -> Option<(Type, u64)> {
     let path = format!("payload.derive[{index}].expression");
     let expression = match Expression::compile(derivation.expression.as_str()) {
@@ -221,19 +226,14 @@ fn check_single_post_slice_step(
             checked.cost().units(),
         )),
         Err(findings) => {
-            for finding in findings {
-                diagnostics.push(invalid_diagnostic(
-                    ACTION_CODE,
-                    format!(
-                        "derivation expression {:?} is invalid: {} ({})",
-                        derivation.expression.as_str(),
-                        finding.message,
-                        finding.code
-                    ),
-                    path.clone(),
-                    artifact_id,
-                ));
-            }
+            diagnostics.push_findings(
+                findings,
+                derivation.expression.as_str(),
+                &path,
+                "derivation",
+                ACTION_CODE,
+                artifact_id,
+            );
             None
         }
     }

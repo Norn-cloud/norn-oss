@@ -284,6 +284,7 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
             ((diagnostic.code.as_str() == "widget.validation.invalid_payload"
                 && diagnostic.message.starts_with("UI law:"))
                 || diagnostic.code.as_str() == "consistency.normative.conflict"
+                || diagnostic.code.as_str() == "labels.lint.missing_label"
                 || STATE_FINDINGS.contains(&diagnostic.code.as_str())
                 // A finding with its own run (one per stuck or violating pair) is distinct
                 // from another at the same pointer.

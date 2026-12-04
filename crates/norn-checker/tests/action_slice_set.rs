@@ -165,7 +165,12 @@ fn duplicated_input_aliases_and_costly_slices_still_exceed_decide_fuel() {
         assert!(
             found
                 .iter()
-                .any(|finding| finding.message.contains("expr.cost.exceeds_budget")),
+                .any(|finding| finding.code == "expr.cost.exceeds_budget"
+                    && finding
+                        .span
+                        .as_ref()
+                        .is_some_and(|span| span.pointer == "/payload/preconditions/0"
+                            && span.expression.is_some())),
             "aliases, with_slice={with_slice}: {found:?}"
         );
     }
@@ -181,7 +186,12 @@ fn duplicated_input_aliases_and_costly_slices_still_exceed_decide_fuel() {
         assert!(
             found
                 .iter()
-                .any(|finding| finding.message.contains("expr.cost.exceeds_budget")),
+                .any(|finding| finding.code == "expr.cost.exceeds_budget"
+                    && finding
+                        .span
+                        .as_ref()
+                        .is_some_and(|span| span.pointer == "/payload/preconditions/0"
+                            && span.expression.is_some())),
             "slice and input costs: {found:?}"
         );
     }

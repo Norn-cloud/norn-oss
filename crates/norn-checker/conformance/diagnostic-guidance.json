@@ -716,6 +716,10 @@
     "fix": "Set the artifact's scope.tenantId to the tenant of the layer it is checked in, or check the artifact in the layer it belongs to."
   },
   {
+    "code": "expr.cost.exceeds_budget",
+    "fix": "Simplify the highlighted sub-expression. Avoid repeated transforms or nested iteration, narrow the input collection with a declared bound, or compute a reusable intermediate value once."
+  },
+  {
     "code": "explain.selector.unknown_subject",
     "fix": "Name exactly one declaration of the definition set: an action by its artifact id or action id, a law by its artifact id or law id, or a concept by its type name. The kinds are action, law and concept."
   },

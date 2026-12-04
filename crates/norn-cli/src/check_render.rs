@@ -211,12 +211,30 @@ fn location(item: &Value, default_file: Option<&str>) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|pointer| !pointer.is_empty())
         .map(str::to_owned);
-    match (artifact, pointer) {
+    let target = match (artifact, pointer) {
         (Some(artifact), Some(pointer)) => Some(format!("{artifact} {pointer}")),
         (Some(artifact), None) => Some(artifact),
         (None, Some(pointer)) => Some(pointer),
         (None, None) => None,
+    };
+    if let Some(file) = item.pointer("/span/sourcePath").and_then(Value::as_str) {
+        let source = item.pointer("/span/source");
+        let start = source
+            .and_then(|span| span.get("start"))
+            .and_then(Value::as_u64);
+        let end = source
+            .and_then(|span| span.get("end"))
+            .and_then(Value::as_u64);
+        let file = match (start, end) {
+            (Some(start), Some(end)) => format!("{file} bytes {start}..{end}"),
+            _ => file.to_owned(),
+        };
+        return Some(match target {
+            Some(target) => format!("{file} ({target})"),
+            None => file,
+        });
     }
+    target
 }
 
 fn witness_summary(witness: &Value) -> String {
@@ -597,6 +615,19 @@ mod tests {
             text.contains("error NORN-FLOW-SYMBOL at src/task.ts:4:9: unknown symbol"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn expression_budget_refusal_renders_source_bytes_and_remediation() {
+        let raw = json!({"admitted": false, "diagnostics": [{
+            "code": "expr.cost.exceeds_budget", "severity": "error", "message": "over budget",
+            "artifactId": "demo.action", "span": {"pointer": "/payload/preconditions/0",
+                "sourcePath": "src/task.ts", "source": {"start": 4, "end": 9}}
+        }]})
+        .to_string();
+        let text = render(&raw, CheckFormat::Text, None);
+        assert!(text.contains("src/task.ts bytes 4..9 (demo.action /payload/preconditions/0)"));
+        assert!(text.contains("Simplify the highlighted sub-expression"));
     }
 
     #[test]

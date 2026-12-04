@@ -730,6 +730,7 @@ fn unary_tests_report_their_estimate() {
     let found = check_unary_with(&test, &env, &Type::Number.list(), &limits())
         .expect_err("131,071 numbers fit in 256 KiB");
     assert_eq!(found[0].code, codes::COST_EXCEEDS_BUDGET);
+    assert_eq!(found[0].span, (8, 13)); // `# > 1`
 }
 
 fn canonical_bytes(value: &Value) -> usize {
