@@ -24,8 +24,11 @@ use crate::definition_routes::authorize;
 use crate::object_review::get_object_findings;
 use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
-use crate::sources::KeptUpload;
-use crate::uploads::{self, S3Config, Store, UploadObject};
+use crate::sources::{KeptUpload, kept_upload};
+use crate::uploads::{
+    self, PinnedIngestReceipt, PinnedIngestRequest, PinnedUploadContext, S3Config, Store,
+    UploadObject,
+};
 
 /// Most versions of one subject inspected for the observation that wrote it,
 /// matching the SOURCE-AGREE-1 history bound. A longer history is refused
@@ -189,6 +192,65 @@ impl ScenarioCell {
                 Err(error)
             }
         }
+    }
+
+    /// Pipe retained verified upload bytes into an already-admitted `Norn.mapping`
+    /// through the shared pinned-ingest pipeline.
+    pub fn ingest_fixture_upload(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        upload_id: &str,
+        request: &PinnedIngestRequest,
+    ) -> Result<PinnedIngestReceipt, Refusal> {
+        let cell = &self.cell;
+        let actor = actor.ok_or_else(read_denied)?;
+        cell.scope()
+            .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())?;
+        with_actor(Some(actor), || {
+            authorize(
+                &cell.host,
+                scope,
+                Some(&actor.user_id),
+                Operation::SyncSource("upload".to_owned()),
+            )
+        })?;
+        let bytes = {
+            let objects = self.upload_objects.lock().map_err(Refusal::host)?;
+            objects.get(upload_id).cloned().ok_or_else(|| {
+                Refusal::new(
+                    StatusCode::NOT_FOUND,
+                    "upload.not_found",
+                    "no such retained upload",
+                    "no such retained upload",
+                )
+            })?
+        };
+        let _epoch = cell.definitions_epoch.read().map_err(Refusal::host)?;
+        let kept = kept_upload(&cell.host, upload_id)
+            .map_err(Refusal::host)?
+            .ok_or_else(|| {
+                Refusal::new(
+                    StatusCode::NOT_FOUND,
+                    "upload.not_found",
+                    "no such completed upload",
+                    "no such completed upload",
+                )
+            })?;
+        let sha256 = uploads::sha256_hex(&bytes);
+        let now_ms = cell.clock_ms();
+        let ctx = PinnedUploadContext {
+            upload_id: &kept.upload_id,
+            uri: &kept.uri,
+            file_name: &kept.file_name,
+            recorded_sha256: &kept.sha256,
+            actor: &actor.user_id,
+            started_ms: now_ms,
+            now_ms,
+            max_rows: norn_cell::mapping_page::MAX_PAGE_RECORDS,
+            budget: None,
+        };
+        uploads::ingest_pinned_upload(&cell.host, &ctx, request, &bytes, &sha256)
     }
 
     /// Capture a trusted local source fixture through the real Core 07 boundary.

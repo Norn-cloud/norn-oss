@@ -270,6 +270,34 @@ fn upload_step_schema() -> Value {
                 "as",
                 json!({ "type": "string", "minLength": 1, "description": "Bind uploadId, sha256 and size for later uploadInputs." }),
             ),
+            (
+                "mapping",
+                json!({ "type": "string", "minLength": 1, "description": "Optional admitted Norn.mapping artifact id to ingest the verified upload bytes through." }),
+            ),
+            (
+                "mappingSha256",
+                json!({ "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Optional Norn1 semantic digest pin for `mapping`." }),
+            ),
+            (
+                "dataset",
+                json!({ "type": "string", "description": "Dataset id in the mapping's pinned source schema (required for CSV and JSON array uploads)." }),
+            ),
+            (
+                "source",
+                json!({ "type": "string", "description": "Optional source system override for upload mapping ingest." }),
+            ),
+            (
+                "connectorInstance",
+                json!({ "type": "string", "description": "Optional connector instance override for upload mapping ingest." }),
+            ),
+            (
+                "sourceVersion",
+                json!({ "type": "string", "description": "Optional source version override for upload mapping ingest." }),
+            ),
+            (
+                "idColumn",
+                json!({ "type": "string", "description": "Optional CSV column header or id supplying source_id." }),
+            ),
         ],
         &["op", "fileName", "contentType", "sha256"],
         &[("outputContains", json!({ "type": "object" }))],
@@ -280,6 +308,17 @@ fn upload_step_schema() -> Value {
             json!([
                 { "required": ["text"] }, { "required": ["base64"] }, { "required": ["file"] }
             ]),
+        );
+        obj.insert(
+            "dependentRequired".to_owned(),
+            json!({
+                "mappingSha256": ["mapping"],
+                "dataset": ["mapping"],
+                "source": ["mapping"],
+                "connectorInstance": ["mapping"],
+                "sourceVersion": ["mapping"],
+                "idColumn": ["mapping"],
+            }),
         );
     }
     step

@@ -14,7 +14,7 @@ use norn_api::object_query::ObjectQueryParams;
 use norn_api::refusal::Refusal;
 use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
-use norn_api::uploads::{MAX_OBJECT_BYTES, check_upload_size};
+use norn_api::uploads::{MAX_OBJECT_BYTES, PinnedIngestRequest, check_upload_size};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use serde_json::Value;
 
@@ -114,6 +114,7 @@ pub(super) struct UploadStep {
     pub(super) content_type: String,
     pub(super) sha256: String,
     pub(super) bind: Option<String>,
+    pub(super) ingest: Option<PinnedIngestRequest>,
     pub(super) expect: StepExpect,
 }
 
@@ -631,11 +632,24 @@ fn run_upload_step(
             (&step.file_name, &step.content_type, &step.sha256),
             || read_upload_fixture(&step.fixture, &scenario.source_path),
         )
-        .map(|kept| {
-            norn_ir::runtime_object! {
+        .and_then(|kept| match &step.ingest {
+            None => Ok(norn_ir::runtime_object! {
                 "uploadId" => kept.upload_id,
                 "sha256" => kept.sha256,
                 "size" => kept.size,
+            }),
+            Some(request) => {
+                let receipt = cell.ingest_fixture_upload(
+                    &scope,
+                    step.actor.as_ref(),
+                    &kept.upload_id,
+                    request,
+                )?;
+                let mut wire = receipt.to_json();
+                if let Some(obj) = wire.as_object_mut() {
+                    obj.insert("size".to_owned(), Value::from(kept.size));
+                }
+                RuntimeValue::from_json_text(wire.to_string()).map_err(Refusal::host)
             }
         });
     check_upload_result(result.as_ref(), &step.expect)?;

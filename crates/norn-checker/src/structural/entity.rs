@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, DiagnosticSeverity, EntityRoot, InterfaceDef, Invariant,
-    Lifecycle, ObjectTypeDef, PropertyId,
+    Lifecycle, LifecycleOutcome, ObjectTypeDef, PropertyId, Transition, TransitionTrigger,
 };
 use serde_json::{Value, json};
 
@@ -11,6 +11,7 @@ use crate::entity_model::{EntityContext, EntityModel, check_entity_model};
 use super::StructuralGraph;
 use super::index::IndexedUnit;
 use super::matching::FeatureBag;
+use super::normalizer::CanonicalNormalizer;
 
 #[derive(Debug)]
 enum Definition {
@@ -69,36 +70,24 @@ fn object_shape(
             "identity",
             "lifecycles",
             "invariants",
+            "immutable",
         ],
     );
-    let owner = graph.add_node(format!(
-        "objectType:immutable={}:lifecycle={}:authority={mutation_authority:?}:{head}",
-        def.immutable,
-        !def.lifecycles.is_empty(),
-    ));
-    let properties = members(&mut graph, owner, &def.properties, |p| (&p.id, json!(p)));
-    for link in &def.links {
-        let data = shape(json!(link), &["id", "description", "properties"]);
-        let node = attach(&mut graph, owner, "link", &data);
-        members(&mut graph, node, &link.properties, |p| (&p.id, json!(p)));
-    }
-    for key in &def.identity {
-        let node = attach(
-            &mut graph,
-            owner,
-            "key",
-            &shape(json!(key), &["name", "properties"]),
-        );
-        for (position, property) in key.properties.iter().enumerate() {
-            member_edge(
-                &mut graph,
-                node,
-                &properties,
-                property,
-                &format!("component:{position}"),
-            );
-        }
-    }
+    let owner = graph.add_node("objectType");
+    attach_root_attrs(&mut graph, owner, &head, def.immutable, mutation_authority);
+    let lifecycle_props: BTreeSet<&PropertyId> =
+        def.lifecycles.iter().map(|lc| &lc.property).collect();
+    let properties = members(&mut graph, owner, &def.properties, |p| {
+        (
+            &p.id,
+            property_shape(
+                json!(p),
+                p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
+                lifecycle_props.contains(&p.id),
+            ),
+        )
+    });
+    attach_object_links_and_keys(&mut graph, owner, &def, &properties);
     behavior(
         &mut graph,
         owner,
@@ -138,6 +127,50 @@ fn object_shape(
     )
 }
 
+fn attach_object_links_and_keys(
+    graph: &mut StructuralGraph,
+    owner: usize,
+    def: &ObjectTypeDef,
+    properties: &BTreeMap<&PropertyId, usize>,
+) {
+    for link in &def.links {
+        let mut data = shape(json!(link), &["id", "description", "inverse", "properties"]);
+        if link.target == def.name
+            && let Some(fields) = data.as_object_mut()
+        {
+            fields.insert("target".to_owned(), json!("$self"));
+        }
+        let node = attach(graph, owner, "link", &data);
+        members(graph, node, &link.properties, |p| {
+            (
+                &p.id,
+                property_shape(
+                    json!(p),
+                    p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
+                    false,
+                ),
+            )
+        });
+    }
+    for key in &def.identity {
+        let mut data = shape(json!(key), &["name", "properties"]);
+        if let Some(series) = data.get_mut("namingSeries").and_then(Value::as_object_mut) {
+            series.remove("prefix");
+            series.remove("property");
+        }
+        let node = attach(graph, owner, "key", &data);
+        for (position, property) in key.properties.iter().enumerate() {
+            member_edge(
+                graph,
+                node,
+                properties,
+                property,
+                &format!("component:{position}"),
+            );
+        }
+    }
+}
+
 fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
     let id = def.name.as_str().to_owned();
     let mut graph = StructuralGraph::default();
@@ -152,11 +185,16 @@ fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
             "invariants",
         ],
     );
-    let owner = graph.add_node(format!(
-        "interface:lifecycle={}:{head}",
-        !def.lifecycles.is_empty()
-    ));
-    let properties = members(&mut graph, owner, &def.properties, |p| (&p.id, json!(p)));
+    let owner = graph.add_node("interface");
+    attach_root_attrs(&mut graph, owner, &head, false, None);
+    let lifecycle_props: BTreeSet<&PropertyId> =
+        def.lifecycles.iter().map(|lc| &lc.property).collect();
+    let properties = members(&mut graph, owner, &def.properties, |p| {
+        (
+            &p.id,
+            property_shape(json!(p), None, lifecycle_props.contains(&p.id)),
+        )
+    });
     for link in &def.links {
         attach(
             &mut graph,
@@ -204,6 +242,61 @@ fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
     )
 }
 
+fn attach_root_attrs(
+    graph: &mut StructuralGraph,
+    owner: usize,
+    head: &Value,
+    immutable: bool,
+    mutation_authority: Option<&norn_ir::EntityMutationAuthority>,
+) {
+    if immutable {
+        let node = graph.add_node("attr:immutable=true");
+        graph.add_edge(owner, node, "has_attr");
+    }
+    if let Some(authority) = mutation_authority {
+        let node = graph.add_node(format!("attr:authority={authority:?}"));
+        graph.add_edge(owner, node, "has_attr");
+    }
+    if let Some(fields) = head.as_object() {
+        let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        for key in keys {
+            if let Some(val) = fields.get(key) {
+                let empty = val.is_null()
+                    || val.as_bool() == Some(false)
+                    || val.as_array().is_some_and(Vec::is_empty)
+                    || val.as_object().is_some_and(serde_json::Map::is_empty);
+                if !empty {
+                    let node = graph.add_node(format!("attr:{key}={val}"));
+                    graph.add_edge(owner, node, "has_attr");
+                }
+            }
+        }
+    }
+}
+
+fn property_shape(raw: Value, computed: Option<&str>, is_lifecycle_prop: bool) -> Value {
+    let mut val = shape(raw, &["id", "description"]);
+    if let Some(computed) = computed
+        && let Some(fields) = val.as_object_mut()
+    {
+        let digest = CanonicalNormalizer::normalize(computed).digest;
+        fields.insert("computed".to_owned(), json!(digest));
+    }
+    if is_lifecycle_prop && let Some(fields) = val.as_object_mut() {
+        if let Some(ty) = fields.get_mut("type").and_then(Value::as_object_mut)
+            && ty.get("kind").and_then(Value::as_str) == Some("enum")
+            && let Some(count) = ty.get("values").and_then(Value::as_array).map(Vec::len)
+        {
+            ty.insert("values".to_owned(), json!({"arity": count}));
+        }
+        if fields.contains_key("default") {
+            fields.insert("default".to_owned(), json!(true));
+        }
+    }
+    val
+}
+
 fn shape(mut value: Value, ignored: &[&str]) -> Value {
     if let Some(fields) = value.as_object_mut() {
         for key in ignored {
@@ -229,15 +322,7 @@ fn members<'a, P>(
         .iter()
         .map(|property| {
             let (id, value) = describe(property);
-            (
-                id,
-                attach(
-                    graph,
-                    owner,
-                    "property",
-                    &shape(value, &["id", "description"]),
-                ),
-            )
+            (id, attach(graph, owner, "property", &value))
         })
         .collect()
 }
@@ -264,86 +349,167 @@ fn behavior(
     lifecycles: &[Lifecycle],
 ) {
     for invariant in invariants {
-        attach(
-            graph,
-            owner,
-            "invariant",
-            &shape(json!(invariant), &["id", "description"]),
-        );
+        let mut data = shape(json!(invariant), &["id", "description", "message"]);
+        let norm = CanonicalNormalizer::normalize(invariant.expression.as_str());
+        if let Some(fields) = data.as_object_mut() {
+            fields.insert("expression".to_owned(), json!(norm.digest));
+        }
+        let inv_node = attach(graph, owner, "invariant", &data);
+        for (path, slot) in &norm.var_map {
+            let prop_name = path
+                .strip_prefix("self.")
+                .unwrap_or(path)
+                .split('.')
+                .next()
+                .unwrap_or(path);
+            if let Some((_, &target)) = properties.iter().find(|(id, _)| id.as_str() == prop_name) {
+                graph.add_edge(inv_node, target, format!("ref:{slot}"));
+            }
+        }
     }
     for lifecycle in lifecycles {
-        let machine = attach(
-            graph,
-            owner,
-            "lifecycle",
-            &shape(
-                json!(lifecycle),
-                &[
-                    "property",
-                    "description",
-                    "initial",
-                    "terminal",
-                    "immutable",
-                    "transitions",
-                ],
-            ),
-        );
-        member_edge(graph, machine, properties, &lifecycle.property, "governs");
-        let states: BTreeMap<_, _> = lifecycle
-            .initial
+        attach_lifecycle(graph, owner, properties, lifecycle);
+    }
+}
+
+fn transition_shape(transition: &Transition) -> Value {
+    let mut data = shape(
+        json!(transition),
+        &[
+            "id",
+            "description",
+            "from",
+            "to",
+            "compensatedBy",
+            "guardRefusalCode",
+            "guards",
+        ],
+    );
+    if matches!(transition.trigger, Some(TransitionTrigger::Event { .. }))
+        && let Some(fields) = data.as_object_mut()
+    {
+        fields.insert("trigger".to_owned(), json!({"kind": "event"}));
+    }
+    if !transition.guards.is_empty()
+        && let Some(fields) = data.as_object_mut()
+    {
+        let mut digests: Vec<String> = transition
+            .guards
             .iter()
-            .chain(&lifecycle.terminal)
-            .chain(&lifecycle.immutable)
-            .chain(
-                lifecycle
-                    .transitions
-                    .iter()
-                    .flat_map(|t| t.from.iter().chain(std::iter::once(&t.to))),
-            )
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|state| {
-                let node = graph.add_node(format!(
+            .map(|g| CanonicalNormalizer::normalize(g.as_str()).digest)
+            .collect();
+        digests.sort_unstable();
+        fields.insert("guards".to_owned(), json!(digests));
+    }
+    data
+}
+
+fn attach_lifecycle_states<'a>(
+    graph: &mut StructuralGraph,
+    machine: usize,
+    lifecycle: &'a Lifecycle,
+) -> BTreeMap<&'a String, usize> {
+    let endings: BTreeMap<&str, &LifecycleOutcome> = lifecycle
+        .endings
+        .iter()
+        .map(|ending| (ending.state.as_str(), &ending.outcome))
+        .collect();
+    lifecycle
+        .initial
+        .iter()
+        .chain(&lifecycle.terminal)
+        .chain(&lifecycle.immutable)
+        .chain(
+            lifecycle
+                .transitions
+                .iter()
+                .flat_map(|t| t.from.iter().chain(std::iter::once(&t.to))),
+        )
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|state| {
+            let label = match endings.get(state.as_str()) {
+                Some(outcome) => format!(
+                    "state:initial={}:terminal={}:immutable={}:ending={outcome:?}",
+                    lifecycle.initial.contains(state),
+                    lifecycle.terminal.contains(state),
+                    lifecycle.immutable.contains(state),
+                ),
+                None => format!(
                     "state:initial={}:terminal={}:immutable={}",
                     lifecycle.initial.contains(state),
                     lifecycle.terminal.contains(state),
-                    lifecycle.immutable.contains(state)
-                ));
-                graph.add_edge(machine, node, "has_state");
-                (state, node)
-            })
-            .collect();
-        let transitions: BTreeMap<_, _> = lifecycle
-            .transitions
-            .iter()
-            .map(|transition| {
-                let node = attach(
-                    graph,
-                    machine,
-                    "transition",
-                    &shape(
-                        json!(transition),
-                        &["id", "description", "from", "to", "compensatedBy"],
-                    ),
-                );
-                for state in &transition.from {
-                    if let Some(&source) = states.get(state) {
-                        graph.add_edge(source, node, "from");
+                    lifecycle.immutable.contains(state),
+                ),
+            };
+            let node = graph.add_node(label);
+            graph.add_edge(machine, node, "has_state");
+            (state, node)
+        })
+        .collect()
+}
+
+fn attach_lifecycle(
+    graph: &mut StructuralGraph,
+    owner: usize,
+    properties: &BTreeMap<&PropertyId, usize>,
+    lifecycle: &Lifecycle,
+) {
+    let machine = graph.add_node("lifecycle");
+    graph.add_edge(owner, machine, "has_lifecycle");
+    member_edge(graph, machine, properties, &lifecycle.property, "governs");
+    let states = attach_lifecycle_states(graph, machine, lifecycle);
+    let events: BTreeMap<&str, usize> = lifecycle
+        .events
+        .iter()
+        .map(|event| {
+            let node = graph.add_node("lifecycle_event");
+            graph.add_edge(machine, node, "has_event");
+            for ignored in &event.ignored_in {
+                for state in &ignored.states {
+                    if let Some(&target) = states.get(state) {
+                        graph.add_edge(node, target, "ignored_in");
                     }
                 }
-                if let Some(&target) = states.get(&transition.to) {
-                    graph.add_edge(node, target, "to");
-                }
-                (&transition.id, node)
-            })
-            .collect();
-        for transition in &lifecycle.transitions {
-            if let Some(other) = &transition.compensated_by
-                && let (Some(&source), Some(&target)) =
-                    (transitions.get(&transition.id), transitions.get(other))
-            {
-                graph.add_edge(source, target, "compensated_by");
             }
+            (event.id.as_str(), node)
+        })
+        .collect();
+    let transitions: BTreeMap<_, _> = lifecycle
+        .transitions
+        .iter()
+        .map(|transition| {
+            let data = transition_shape(transition);
+            let node = attach(graph, machine, "transition", &data);
+            for state in &transition.from {
+                if let Some(&source) = states.get(state) {
+                    graph.add_edge(source, node, "from");
+                }
+            }
+            if let Some(&target) = states.get(&transition.to) {
+                graph.add_edge(node, target, "to");
+            }
+            if let Some(TransitionTrigger::Event { event }) = &transition.trigger
+                && let Some(&ev_node) = events.get(event.as_str())
+            {
+                graph.add_edge(node, ev_node, "triggered_by");
+            }
+            (&transition.id, node)
+        })
+        .collect();
+    for transition in &lifecycle.transitions {
+        if let Some(other) = &transition.compensated_by
+            && let (Some(&source), Some(&target)) =
+                (transitions.get(&transition.id), transitions.get(other))
+        {
+            graph.add_edge(source, target, "compensated_by");
+        }
+    }
+    for path_prop in &lifecycle.path_properties {
+        if let (Some(&via), Some(&target)) =
+            (states.get(&path_prop.via), states.get(&path_prop.target))
+        {
+            graph.add_edge(via, target, "must_precede");
         }
     }
 }

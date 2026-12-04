@@ -29,8 +29,13 @@ use crate::host::DevHost;
 use crate::pull::{PullProfile, Row, observation};
 
 mod completion;
+mod ingest;
 pub use completion::{
     UploadObject, check_upload_size, complete_upload, upload_id, upload_key_name,
+};
+pub use ingest::{
+    OutcomeSummary, PinnedIngestReceipt, PinnedIngestRequest, PinnedUploadContext,
+    ingest_pinned_upload, summarize_ingest_outcomes,
 };
 /// The largest object a load reads, in bytes.
 pub const MAX_OBJECT_BYTES: u64 = 20 * 1024 * 1024;
