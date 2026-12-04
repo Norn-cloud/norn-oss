@@ -13,8 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, EntityRoot, LawIR,
-    LawResponse, ObjectTypeDef, PolicyRoot, UpsertWriteMode, WidgetRoot,
+    ArtifactEnvelope, ArtifactPayload, EntityRoot, LawIR, LawResponse, ObjectTypeDef, PolicyRoot,
+    WidgetRoot,
 };
 use serde_json::Value as JsonValue;
 
@@ -24,7 +24,9 @@ use super::probe::{BoundaryProbe, ThresholdCliff};
 use super::prover::{RelationProof, RelationProver, SemanticRelation};
 use super::{IrSurface, TraceUnit};
 
+mod action;
 mod ordered_fold;
+use action::adapt_action;
 use ordered_fold::FoldFingerprints;
 
 /// Named predicate extracted from an IR unit for pairwise semantic relation proving.
@@ -636,181 +638,6 @@ fn unary_cell_to_expr(field: &str, cell: &str) -> String {
     } else {
         format!("{field} == {cell}")
     }
-}
-
-/// Surface 4: Action (`ActionRoot`).
-fn adapt_action(
-    env: &ArtifactEnvelope,
-    json_val: &JsonValue,
-    index: &mut StructuralIndex,
-    predicates: &mut Vec<ExtractedPredicate>,
-    decode_errors: &mut Vec<String>,
-) {
-    let Ok(action) = serde_json::from_value::<ActionRoot>(json_val.clone()) else {
-        decode_errors.push(format!("{}: failed to decode ActionRoot", env.artifact_id));
-        return;
-    };
-    let mut g = StructuralGraph::default();
-    let root = g.add_node(format!(
-        "action:idem={}:ledg={}:sod={}:writes={}:slice={}:agg={}:cmd={}:links={}:scope={}:sync={}:qty={}:comp={}:acc={}:int={}",
-        action.idempotent,
-        action.ledgered,
-        action.independent_of.len(),
-        action.writes.len(),
-        action.slice.len(),
-        action.aggregates.len(),
-        action.commands.len(),
-        action.create_links.len(),
-        action.scope_required.len(),
-        action.synchronous_rule.is_some(),
-        action.quantity_effect.is_some(),
-        action.compensation.is_some(),
-        action.access.is_some(),
-        action.interval.is_some(),
-    ));
-    attach_io_schemas(&mut g, root, json_val);
-    attach_action_effect(&mut g, root, &action, predicates);
-    for write in &action.writes {
-        attach_child(
-            &mut g,
-            root,
-            format!("write:change={:?}", write.change),
-            "writes",
-        );
-    }
-    for link in &action.create_links {
-        attach_child(
-            &mut g,
-            root,
-            format!("link:has_src={}", link.source.is_some()),
-            "creates_link",
-        );
-    }
-    for agg in &action.aggregates {
-        attach_child(
-            &mut g,
-            root,
-            format!(
-                "agg:filters={}:win={}",
-                agg.filter.len(),
-                agg.window.is_some()
-            ),
-            "aggregates",
-        );
-    }
-    for cmd in &action.commands {
-        attach_child(
-            &mut g,
-            root,
-            format!(
-                "cmd:op={:?}:fields={}:merges={}",
-                cmd.operation,
-                cmd.fields.len(),
-                cmd.child_merges.len()
-            ),
-            "commands",
-        );
-    }
-    for (idx, pre) in action.preconditions.iter().enumerate() {
-        let norm = CanonicalNormalizer::normalize(pre.as_str());
-        attach_child(&mut g, root, format!("pre:{}", norm.digest), "precondition");
-        predicates.push(ExtractedPredicate {
-            surface: IrSurface::Action,
-            bucket: action.action_id.clone(),
-            unit_id: format!("{}#pre:{idx}", action.action_id),
-            normalized: norm,
-        });
-    }
-    for derive in &action.derive {
-        let norm = CanonicalNormalizer::normalize(derive.expression.as_str());
-        attach_child(
-            &mut g,
-            root,
-            format!("derive:req={}:{}", derive.input_required, norm.digest),
-            "derives",
-        );
-    }
-    index.insert(IrSurface::Action, &action.action_id, &g);
-}
-
-fn attach_action_effect(
-    g: &mut StructuralGraph,
-    root: usize,
-    action: &ActionRoot,
-    predicates: &mut Vec<ExtractedPredicate>,
-) {
-    let label = match &action.effect_program {
-        None => "effect:none".to_owned(),
-        Some(ActionEffectProgram::UpsertInputObject { write_mode, .. }) => {
-            let mode = match write_mode {
-                UpsertWriteMode::Upsert => "upsert",
-                UpsertWriteMode::CreateOnly => "create_only",
-                UpsertWriteMode::DraftOnly { .. } => "draft_only",
-                UpsertWriteMode::UpdateOnly => "update_only",
-            };
-            format!("effect:upsert:mode={mode}")
-        }
-        Some(ActionEffectProgram::FireTransition {
-            accept_receipt,
-            set_fields,
-            ..
-        }) => format!(
-            "effect:fire_transition:receipt={}:set_fields={}",
-            accept_receipt
-                .as_ref()
-                .map_or(0, |r| r.result_bindings.len().saturating_add(1)),
-            set_fields.len()
-        ),
-        Some(ActionEffectProgram::MutateParentWithRows {
-            parent_delete_field,
-            collections,
-            ..
-        }) => {
-            let e_node = attach_child(
-                g,
-                root,
-                format!(
-                    "effect:mutate_parent_with_rows:del={}:cols={}",
-                    parent_delete_field.is_some(),
-                    collections.len()
-                ),
-                "effect",
-            );
-            for (c_idx, col) in collections.iter().enumerate() {
-                let col_node = attach_child(
-                    g,
-                    e_node,
-                    format!(
-                        "col:pre={}:der={}",
-                        col.preconditions.len(),
-                        col.derive.len()
-                    ),
-                    "has_collection",
-                );
-                for (p_idx, pre) in col.preconditions.iter().enumerate() {
-                    let norm = CanonicalNormalizer::normalize(pre.as_str());
-                    attach_child(
-                        g,
-                        col_node,
-                        format!("col_pre:{}", norm.digest),
-                        "precondition",
-                    );
-                    predicates.push(ExtractedPredicate {
-                        surface: IrSurface::Action,
-                        bucket: format!("{}#col:{c_idx}", action.action_id),
-                        unit_id: format!("{}#col:{c_idx}#pre:{p_idx}", action.action_id),
-                        normalized: norm,
-                    });
-                }
-                for expr in col.derive.values() {
-                    let norm = CanonicalNormalizer::normalize(expr.as_str());
-                    attach_child(g, col_node, format!("col_der:{}", norm.digest), "derives");
-                }
-            }
-            return;
-        }
-    };
-    attach_child(g, root, label, "effect");
 }
 
 /// Surface 5: Access Policy (`PolicyRoot` / `AccessIr`).

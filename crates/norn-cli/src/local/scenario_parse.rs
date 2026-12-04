@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use norn_api::local_cell::{FixtureDispatch, FixtureFault, LocalActor};
+use norn_api::uploads::PinnedIngestRequest;
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use super::pack::{PackInput, read_runtime_json_file};
@@ -453,6 +454,13 @@ fn parse_upload_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
             "base64",
             "file",
             "as",
+            "mapping",
+            "mappingSha256",
+            "dataset",
+            "source",
+            "connectorInstance",
+            "sourceVersion",
+            "idColumn",
             "expect",
         ],
         ctx,
@@ -472,17 +480,14 @@ fn parse_upload_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         }
     };
     let sha256 = req_string(obj, "sha256", ctx)?;
-    if sha256.len() != 64
-        || !sha256
-            .bytes()
-            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !is_lower_hex_sha256(&sha256) {
         return Err(format!("{ctx}: `sha256` must be 64 lowercase hex digits"));
     }
     let bind = opt_string(obj, "as", ctx)?;
     if bind.as_deref() == Some("") {
         return Err(format!("{ctx}: upload binding `as` must be nonempty"));
     }
+    let ingest = parse_upload_ingest(obj, &sha256, ctx)?;
     Ok(ScenarioStep::Upload(Box::new(UploadStep {
         actor: parse_opt_actor(obj, ctx)?,
         scope: parse_step_scope(obj, ctx)?,
@@ -491,12 +496,65 @@ fn parse_upload_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         fixture,
         sha256,
         bind,
+        ingest,
         expect: parse_expect(
             obj,
             &["ok", "refusalCode", "diagnosticCode", "outputContains"],
             ctx,
         )?,
     })))
+}
+
+fn is_lower_hex_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn parse_upload_ingest(
+    obj: &RuntimeObject,
+    sha256: &str,
+    ctx: &str,
+) -> Result<Option<PinnedIngestRequest>, String> {
+    let mapping = opt_string(obj, "mapping", ctx)?;
+    let mapping_sha256 = opt_string(obj, "mappingSha256", ctx)?;
+    let dataset = opt_string(obj, "dataset", ctx)?;
+    let source = opt_string(obj, "source", ctx)?;
+    let connector_instance = opt_string(obj, "connectorInstance", ctx)?;
+    let source_version = opt_string(obj, "sourceVersion", ctx)?;
+    let id_column = opt_string(obj, "idColumn", ctx)?;
+    let Some(mapping) = mapping else {
+        if mapping_sha256.is_some()
+            || dataset.is_some()
+            || source.is_some()
+            || connector_instance.is_some()
+            || source_version.is_some()
+            || id_column.is_some()
+        {
+            return Err(format!(
+                "{ctx}: upload ingest options (`dataset`, `source`, `connectorInstance`, `mappingSha256`, `sourceVersion`, `idColumn`) require `mapping`"
+            ));
+        }
+        return Ok(None);
+    };
+    if mapping.trim().is_empty() {
+        return Err(format!("{ctx}: `mapping` must be nonempty"));
+    }
+    if let Some(pin) = &mapping_sha256
+        && !is_lower_hex_sha256(pin)
+    {
+        return Err(format!(
+            "{ctx}: `mappingSha256` must be 64 lowercase hex digits"
+        ));
+    }
+    Ok(Some(PinnedIngestRequest {
+        mapping,
+        mapping_sha256,
+        dataset,
+        source,
+        connector_instance,
+        sha256: Some(sha256.to_owned()),
+        source_version,
+        id_column,
+    }))
 }
 
 fn parse_retain_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {

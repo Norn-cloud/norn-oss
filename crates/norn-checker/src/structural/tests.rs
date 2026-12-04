@@ -247,3 +247,149 @@ fn posting_and_result_budget_omissions_are_visible() {
     );
     assert_eq!(stats["budgetExhausted"], true);
 }
+
+#[test]
+#[allow(
+    clippy::expect_used,
+    reason = "test asserts near-identical entities are scored and matched"
+)]
+fn near_identical_entities_with_header_link_and_lifecycle_differences_are_not_pruned() {
+    let make = |name: &str, immutable: bool, mid: &str, inv_role: &str, extra: bool| {
+        let mut props = vec![
+            prop("id", "text"),
+            prop("account_code", "text"),
+            prop("run_date", "date"),
+            prop("currency", "text"),
+            json!({"id": "total_amount", "type": {"kind": "decimal", "scale": 2}}),
+            json!({"id": "status", "type": {"kind": "enum", "values": [{"value": "draft"}, {"value": mid}, {"value": "completed"}]}}),
+        ];
+        if extra {
+            props.push(prop("source_run_id", "text"));
+        }
+        let def = json!({
+            "name": name, "immutable": immutable, "properties": props,
+            "identity": [{"name": "primary", "properties": ["id"]}],
+            "links": [{"id": "account", "target": "cash.Account",
+                "cardinality": {"to": "one", "from": "many"}, "inverse": inv_role}],
+            "invariants": [{"id": "non_neg", "expression": "self.total_amount >= 0", "message": "non-negative"}],
+            "lifecycles": [{
+                "property": "status", "initial": ["draft"], "terminal": ["completed"],
+                "endings": [{"state": "completed", "outcome": "completed"}],
+                "transitions": [
+                    {"id": "start", "from": ["draft"], "to": mid},
+                    {"id": "finish", "from": [mid], "to": "completed"}
+                ]
+            }]
+        });
+        crate::decode_artifact_json(&json!({
+            "irVersion": "0.1", "artifactId": name, "kind": "entity", "namespace": "cash",
+            "name": name, "version": "0.1.0", "lifecycle": "draft",
+            "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk", "sourcePath": "cash.ts"},
+            "payload": {"entityVersion": "2.0", "objectType": def}
+        }))
+        .expect("cash entity")
+    };
+    let run = make("cash.CashRun", false, "running", "cash_runs", false);
+    let replay = make("cash.CashReplay", true, "replaying", "cash_replays", true);
+    let report = analyze_structural(&[run, replay]);
+    assert!(report.is_complete(), "{:?}", report.decode_errors);
+    assert_eq!(report.near_duplicate_stats.compared, 1);
+    let matched = report
+        .near_duplicates
+        .first()
+        .expect("CashRun and CashReplay must not be pruned");
+    assert!(
+        matched.similarity_bps >= DEFAULT_NEAR_DUPLICATE_BPS && matched.similarity_bps < 10_000,
+        "{matched:?}"
+    );
+}
+
+#[test]
+#[allow(
+    clippy::expect_used,
+    reason = "test fixture action envelope must decode"
+)]
+fn unrelated_lifecycle_and_upsert_actions_on_distinct_entities_do_not_score_10000_bps() {
+    let action_env = |id: &str, payload: Value| {
+        crate::decode_artifact_json(&json!({
+            "irVersion": "0.1", "artifactId": format!("{id}.action"), "kind": "action",
+            "namespace": "demo", "name": id, "version": "0.1.0", "lifecycle": "draft",
+            "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk", "sourcePath": "demo.ts"},
+            "payload": payload
+        }))
+        .expect("action envelope")
+    };
+    let transition = |id: &str, kind: &str, lc: &str, tr: &str| {
+        action_env(
+            id,
+            json!({
+                "actionId": id, "scopeRequired": ["orgId"], "idempotent": true, "ledgered": true,
+                "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+                "outputSchema": {"type": "object", "properties": {}},
+                "writes": [{"entityKind": kind, "change": "modified"}],
+                "effectProgram": {"kind": "fire_transition", "objectKind": kind, "objectIdField": "id",
+                    "entityArtifactId": format!("{kind}.entity"), "entityArtifactVersion": "0.1.0",
+                    "lifecycle": lc, "transition": tr}
+            }),
+        )
+    };
+    let create = |id: &str, kind: &str| {
+        action_env(
+            id,
+            json!({
+                "actionId": id, "scopeRequired": ["orgId"], "idempotent": true, "ledgered": true,
+                "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "code": {"type": "string"}}, "required": ["id", "code"]},
+                "outputSchema": {"type": "object", "properties": {}},
+                "writes": [{"entityKind": kind, "change": "created"}],
+                "effectProgram": {"kind": "upsert_input_object", "objectKind": kind, "objectIdField": "id",
+                    "entityArtifactId": format!("{kind}.entity"), "entityArtifactVersion": "0.1.0",
+                    "writeMode": {"kind": "create_only"}}
+            }),
+        )
+    };
+    let base = [
+        transition(
+            "warehouse.shipment.close",
+            "warehouse.Shipment",
+            "status",
+            "close",
+        ),
+        create("warehouse.shipment.create", "warehouse.Shipment"),
+    ];
+    let candidate = [
+        transition(
+            "payroll.run.approve",
+            "payroll.PayrollRun",
+            "state",
+            "approve",
+        ),
+        create("payroll.run.create", "payroll.PayrollRun"),
+        transition(
+            "warehouse.shipment.close_copy",
+            "warehouse.Shipment",
+            "status",
+            "close",
+        ),
+    ];
+    let report = analyze_structural_with_base(&candidate, &base);
+    assert!(report.is_complete(), "{:?}", report.decode_errors);
+    assert!(
+        !report
+            .base_matches
+            .iter()
+            .any(|m| m.candidate_id.starts_with("payroll.") && m.similarity_bps == 10_000),
+        "unrelated actions must never score 10,000 bps: {:?}",
+        report.base_matches
+    );
+    assert!(
+        report.base_matches.iter().any(|m| {
+            m.candidate_id == "warehouse.shipment.close_copy"
+                && m.base_id == "warehouse.shipment.close"
+                && m.similarity_bps == 10_000
+        }),
+        "genuine duplicate on same entity must still score 10,000 bps: {:?}",
+        report.base_matches
+    );
+}

@@ -135,6 +135,42 @@ fn scenario_upload_binds_verified_metadata_to_an_action() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult {
+    let scratch = Scratch::new("upload-ingest")?;
+    scratch.write("capture.ts", OBSERVATION_TS)?;
+    let csv = "id,quantity\nvalid,7\ninvalid,-1\n";
+    let sha = norn_api::uploads::sha256_hex(csv.as_bytes());
+    let (owner, reader) = (
+        json!({"userId": "owner", "roles": ["owner"]}),
+        json!({"userId": "reader", "roles": ["member"]}),
+    );
+    let up = |text: &str, mapping: &str, extra: Value, expect: Value| {
+        let mut s = json!({"op": "upload", "actor": owner, "fileName": "r.csv", "contentType": "text/csv", "text": text, "sha256": sha, "mapping": mapping, "dataset": "Rows", "expect": expect});
+        if let (Some(dst), Some(src)) = (s.as_object_mut(), extra.as_object()) {
+            dst.extend(src.clone());
+        }
+        s
+    };
+    let scenario = scratch.write("upload-ingest.json", &json!({
+        "name": "upload-ingest", "org": "org_demo", "env": "dev", "pack": {"source": "capture.ts"},
+        "steps": [
+            up(csv, "capture.mapping", json!({"as": "batch"}), json!({"outputContains": {"rows": 2, "landed": 1, "quarantined": 1, "mapping": "capture.mapping", "sha256": sha}})),
+            {"op": "get_object", "type": "capture.Row", "id": "valid", "actor": reader, "expect": {"ok": true, "fields": {"id": "valid", "quantity": 7}}},
+            quarantine_step("invalid", Some(&reviewer()), true, 1),
+            up(csv, "missing.mapping", json!({}), json!({"refusalCode": "upload.mapping_not_admitted"})),
+            up(csv, "capture.mapping", json!({"mappingSha256": "0".repeat(64)}), json!({"refusalCode": "upload.mapping_mismatch"})),
+            up("id,quantity\ntampered,9\n", "capture.mapping", json!({}), json!({"refusalCode": "upload.changed"})),
+            {"op": "get_object", "type": "capture.Row", "id": "tampered", "actor": reader, "expect": {"ok": false, "refusalCode": "object.not_found"}},
+            {"op": "action", "actionId": "capture.create", "idempotencyKey": "k-bind", "actor": reader, "input": {"quantity": 2}, "uploadInputs": {"id": "batch.uploadId"}, "expect": {"assertReceipt": true}}
+        ]
+    }).to_string())?;
+    let output = execute_test(&args_for(vec![scenario]));
+    assert_eq!(output.exit_code, 0, "{output:?}");
+    assert!(run_one(&scratch, &json!({"name": "bad", "org": "org_demo", "env": "dev", "steps": [{"op": "upload", "fileName": "a.csv", "contentType": "text/csv", "text": "a\n1\n", "sha256": sha, "dataset": "Rows"}]}))?.contains("require `mapping`"));
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn scenario_upload_refuses_tampering_oversize_path_escapes_and_invalid_scope() -> TestResult {
