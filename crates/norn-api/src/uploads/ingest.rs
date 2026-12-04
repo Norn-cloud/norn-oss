@@ -644,10 +644,10 @@ pub fn ingest_pinned_upload<E: SqlEngine>(
     sha256: &str,
 ) -> Result<PinnedIngestReceipt, Refusal> {
     if ctx.recorded_sha256 != sha256
-        || !request
+        || request
             .sha256
             .as_deref()
-            .is_none_or(|expected| expected == ctx.recorded_sha256)
+            .is_some_and(|expected| expected != ctx.recorded_sha256)
         || sha256_hex(body) != sha256
     {
         return Err(upload_refusal(
