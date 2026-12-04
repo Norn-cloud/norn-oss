@@ -22,7 +22,7 @@
     reason = "FEED-MODE-1 integration regressions"
 )]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, sync::OnceLock};
 
     use super::super::hosted_read::Mapping;
     use super::super::rest::{self, admit_and_model, rest_catalog, root};
@@ -42,7 +42,7 @@ mod tests {
     use norn_api::sources::{Sources, Step, Trigger};
     use norn_cell::engine::NativeEngine;
     use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome};
+    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
     use norn_checker::mapping::{SourceDocument, compile_mapping_artifact};
     use norn_ir::feed::{FeedMode, FieldPatch, VersionKind, compose_object_patches, reduce_object};
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
@@ -139,15 +139,7 @@ mod tests {
 
     fn open_host(artifacts: &[ArtifactEnvelope]) -> DevHost<NativeEngine> {
         let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
-        let mut store = CellStore::open_in_memory(model.clone()).expect("store");
-        store
-            .install_definitions(model, input, Some(0), &scope.key())
-            .expect("install");
-        DevHost::from_store(store, scope, |_| BTreeMap::new())
+        rest::installed_host(model, input, rest::cell_scope())
             .expect("host")
             .with_authorizer(AllowAll)
     }
@@ -436,7 +428,13 @@ mod tests {
     }
 
     fn assert_holding_patch_sequence(patches: &[HoldingPatch]) {
-        let host = open_host(&erpnext_patch_artifacts());
+        static CATALOG: OnceLock<(Model, InstalledDefinitionInput)> = OnceLock::new();
+        let (model, input) = CATALOG.get_or_init(|| {
+            admit_and_model(&erpnext_patch_artifacts()).expect("admitted patch catalog")
+        });
+        let host = rest::installed_host(model.clone(), input.clone(), rest::cell_scope())
+            .expect("host")
+            .with_authorizer(AllowAll);
         seed_full_erpnext_snapshot(&host);
         let key = "demo/holding/owner/north/gold";
         let read = || {

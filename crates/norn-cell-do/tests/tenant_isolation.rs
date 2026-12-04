@@ -140,7 +140,7 @@ fn signed(signer: &SigningKey, kind: &str, org: &str, role: &str) -> String {
 }
 
 fn user(org: &str, role: &str) -> String {
-    signed(&key(), "user", org, role)
+    signed(key(), "user", org, role)
 }
 
 /// The host's token resolver, counting every verification a request asks
@@ -773,7 +773,7 @@ fn outsiders() -> &'static [Option<String>] {
                 Some(user("org_a", "admin")),
                 Some(user("org_a", "member")),
                 Some(user("org_a", "viewer")),
-                Some(signed(&key(), "service", "org_a", "owner")),
+                Some(signed(key(), "service", "org_a", "owner")),
                 // B's own organization, signed by a key B's issuer never published.
                 Some(signed(&forged, "user", &b, "owner")),
                 Some("Bearer nonsense".to_owned()),

@@ -7,8 +7,9 @@
     missing_docs,
     reason = "synthetic mapped-link correspondence"
 )]
+use super::common::SeededStore;
 use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{CellStore, MAIN_WORLD, SqliteCell, StoreOptions};
+use norn_cell::{CellStore, LedgerEntry, MAIN_WORLD, SqliteCell, StoreOptions};
 use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use norn_kernel::{FactKey, LinkKey, ObservationEvent, ObservationId, Observed};
 use serde_json::{Value, json};
@@ -16,21 +17,43 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    sync::OnceLock,
 };
 
 type Cell = SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject>;
 #[path = "support/mapped_cell.rs"]
 mod mapped_cell;
-use mapped_cell::{fixture_artifacts, root};
+use mapped_cell::{Fixture, fixture_artifacts, root};
 fn setup(path: &Path) -> Cell {
-    setup_with(path, |_| {})
+    setup_variant(path, false)
+}
+
+fn setup_variant(path: &Path, many: bool) -> Cell {
+    setup_store(|| variant_seed(many).open(path))
+}
+
+fn variant_seed(many: bool) -> &'static SeededStore {
+    static BASE: OnceLock<SeededStore> = OnceLock::new();
+    static MANY: OnceLock<SeededStore> = OnceLock::new();
+    if many {
+        MANY.get_or_init(|| {
+            SeededStore::capture(|path| {
+                Fixture::new(|artifacts| many_holding(artifacts)).open(path)
+            })
+        })
+    } else {
+        BASE.get_or_init(|| SeededStore::capture(|path| Fixture::new(|_| {}).open(path)))
+    }
 }
 
 fn setup_with(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Cell {
+    setup_store(|| mapped_cell::store(path, edit))
+}
+
+fn setup_store(open: impl FnOnce() -> CellStore) -> Cell {
     // Every plan in these tests is also checked against the wide journal scope.
     norn_cell::check_link_plans_against_wide_scope(true);
-    let store = mapped_cell::store(path, edit);
-    SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell")
+    SqliteCell::new(open(), "org_demo/dev", |_| BTreeMap::new()).expect("cell")
 }
 fn fixture(system: &str) -> Value {
     serde_json::from_str(
@@ -473,7 +496,7 @@ fn obs_link_withdrawal_preserves_unbacked_authored_edges() {
 #[test]
 fn obs_link_mixed_clear_and_assert_preserve_other_contributors_without_oscillation() {
     let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup_with(&directory.path().join("clear.sqlite"), |a| many_holding(a));
+    let mut cell = setup_variant(&directory.path().join("clear.sqlite"), true);
     let source = fixture("erpnext");
     let rows = source["snapshot"].as_array().expect("rows");
     for row in rows {
@@ -804,7 +827,7 @@ proptest::proptest! {
     ) {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("shadow.sqlite");
-        let mut cell = if many { setup_with(&path, |artifacts| many_holding(artifacts)) } else { setup(&path) };
+        let mut cell = setup_variant(&path, many);
         let source = fixture("erpnext");
         let rows = source["snapshot"].as_array().expect("rows").clone();
         let parties = ["demo/party/owner", "demo/party/custodian", "demo/party/customer", "clear"];
@@ -886,7 +909,7 @@ fn raw_in(row: &Value, event: &str, partition: &str) -> (Observed<RuntimeValue>,
 /// with its version, values and source lineage; links; link claims; the
 /// ledger's events; and the pending (quarantined) source rows.
 /// Page rows themselves are delivery framing and are left out.
-fn end_state(cell: &Cell) -> Vec<String> {
+fn end_state(cell: &Cell, ledger: &[LedgerEntry]) -> Vec<String> {
     let reader = cell.store().read();
     let mut state = Vec::new();
     let budget = || {
@@ -934,10 +957,8 @@ fn end_state(cell: &Cell) -> Vec<String> {
     // records' object events in page order and then the page's link-claim
     // events, where one by one interleaves them per record; the ordering
     // that matters inside a commit is `claims_follow_their_referents`.
-    let mut events: Vec<String> = reader
-        .ledger(0)
-        .expect("ledger")
-        .into_iter()
+    let mut events: Vec<String> = ledger
+        .iter()
         .map(|entry| format!("event {:?}", entry.event))
         .collect();
     events.sort();
@@ -953,42 +974,38 @@ fn end_state(cell: &Cell) -> Vec<String> {
 /// OBS-PAGE-1: within a commit no event precedes an event it depends on: a
 /// link-claim event comes after the object events of both its endpoints
 /// that the same commit creates or changes.
-fn claims_follow_their_referents(cell: &Cell) -> Result<(), String> {
-    let text = |value: &RuntimeValue, path: &[&str]| -> Option<String> {
+fn claims_follow_their_referents(ledger: &[LedgerEntry]) -> Result<(), String> {
+    fn text<'a>(value: &'a RuntimeValue, path: &[&str]) -> Option<&'a str> {
         let mut at = value;
         for step in path {
             at = at.get(step)?;
         }
-        at.as_str().map(str::to_owned)
+        at.as_str()
+    }
+    let is_claim = |entry: &LedgerEntry| {
+        text(&entry.event, &["event", "key", "objectType"])
+            == Some(norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE)
     };
-    let ledger = cell
-        .store()
-        .read()
-        .ledger(0)
-        .map_err(|error| error.to_string())?;
+    let mut last_event = BTreeMap::new();
     for (index, entry) in ledger.iter().enumerate() {
-        if text(&entry.event, &["event", "key", "objectType"]).as_deref()
-            != Some(norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE)
+        if !is_claim(entry)
+            && let Some(key) = text(&entry.event, &["event", "key", "key"])
         {
+            last_event.insert((entry.commit_seq, key), index);
+        }
+    }
+    for (index, entry) in ledger.iter().enumerate() {
+        if !is_claim(entry) {
             continue;
         }
         for side in ["source_key", "target_key"] {
             let Some(key) = text(&entry.event, &["event", "values", side]) else {
                 continue;
             };
-            let later =
-                ledger
-                    .iter()
-                    .enumerate()
-                    .skip(index.saturating_add(1))
-                    .any(|(_, other)| {
-                        other.commit_seq == entry.commit_seq
-                            && text(&other.event, &["event", "key", "objectType"]).as_deref()
-                                != Some(norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE)
-                            && text(&other.event, &["event", "key", "key"]).as_deref()
-                                == Some(key.as_str())
-                    });
-            if later {
+            if last_event
+                .get(&(entry.commit_seq, key))
+                .is_some_and(|&last| last > index)
+            {
                 return Err(format!(
                     "commit {}: claim at {index} precedes an event of {key}",
                     entry.commit_seq
@@ -1026,14 +1043,8 @@ type Step = (u8, u8, u8);
 
 /// Both cells of an OBS-PAGE-EQUIV run, `many` choosing the to-many `peers` relation.
 fn equiv_cells(directory: &Path, many: bool) -> (Cell, Cell) {
-    let open = |name: &str| {
-        let path = directory.join(name);
-        if many {
-            setup_with(&path, |artifacts| many_holding(artifacts))
-        } else {
-            setup(&path)
-        }
-    };
+    let seed = variant_seed(many);
+    let open = |name: &str| setup_store(|| seed.open_unsynced(&directory.join(name)));
     (open("single.sqlite"), open("paged.sqlite"))
 }
 
@@ -1122,8 +1133,12 @@ fn deliver_page(cell: &mut Cell, raws: &[Observed<RuntimeValue>], input: &Mappin
 
 /// OBS-PAGE-EQUIV over committed end state, explained when it fails.
 fn same_end_state(single: &Cell, paged: &Cell) -> Result<(), String> {
-    claims_follow_their_referents(paged)?;
-    let (single, paged) = (end_state(single), end_state(paged));
+    let paged_ledger = ledger(paged);
+    claims_follow_their_referents(&paged_ledger)?;
+    let (single, paged) = (
+        end_state(single, &ledger(single)),
+        end_state(paged, &paged_ledger),
+    );
     if single == paged {
         return Ok(());
     }
@@ -1135,6 +1150,10 @@ fn same_end_state(single: &Cell, paged: &Cell) -> Result<(), String> {
         only(&single, &paged),
         only(&paged, &single),
     ))
+}
+
+fn ledger(cell: &Cell) -> Vec<LedgerEntry> {
+    cell.store().read().ledger(0).expect("ledger")
 }
 
 proptest::proptest! {
@@ -1892,7 +1911,10 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
         |_| BTreeMap::new(),
     )
     .expect("cell");
-    assert_eq!(end_state(&restored), end_state(&cell));
+    assert_eq!(
+        end_state(&restored, &ledger(&restored)),
+        end_state(&cell, &ledger(&cell))
+    );
     assert_eq!(
         restored.store().read().dump().expect("dump"),
         cell.store().read().dump().expect("dump")

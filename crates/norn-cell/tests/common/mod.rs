@@ -11,6 +11,8 @@
 use std::path::{Path, PathBuf};
 
 use norn_cell::Model;
+#[cfg(feature = "native")]
+use norn_cell::{CellStore, StoreOptions};
 use norn_ir::{ObjectTypeDef, PropertyTypeDef};
 use norn_projections::SqliteDdlInput;
 
@@ -78,6 +80,57 @@ pub fn model_of(object_types: &[ObjectTypeDef]) -> Model {
         property_types: &[],
     })
     .expect("projects")
+}
+
+/// Copy a closed, fully installed SQLite fixture into each case's own file.
+#[cfg(feature = "native")]
+pub(crate) struct SeededStore {
+    model: Model,
+    sqlite: Vec<u8>,
+}
+
+#[cfg(feature = "native")]
+impl SeededStore {
+    pub(crate) fn capture(install: impl FnOnce(&Path) -> CellStore) -> Self {
+        Self::capture_with(|path| (install(path), ())).0
+    }
+
+    pub(crate) fn capture_with<T>(install: impl FnOnce(&Path) -> (CellStore, T)) -> (Self, T) {
+        let dir = tempfile::tempdir().expect("seed directory");
+        let path = dir.path().join("seed.sqlite");
+        let (store, evidence) = install(&path);
+        let model = store.model().clone();
+        drop(store);
+        let sqlite = std::fs::read(path).expect("closed seed file");
+        (Self { model, sqlite }, evidence)
+    }
+
+    pub(crate) fn open(&self, path: &Path) -> CellStore {
+        self.copy_to(path);
+        CellStore::open(path, self.model.clone(), StoreOptions::default())
+            .expect("open installed seed")
+    }
+
+    pub(crate) fn open_unsynced(&self, path: &Path) -> CellStore {
+        self.copy_to(path);
+        open_unsynced_store(path, self.model.clone())
+    }
+
+    fn copy_to(&self, path: &Path) {
+        use std::io::Write as _;
+        std::fs::File::create_new(path)
+            .expect("fresh database path")
+            .write_all(&self.sqlite)
+            .expect("copy installed seed");
+    }
+}
+
+/// Open a file for tests that exercise transaction rollback or orderly reopen.
+#[cfg(feature = "native")]
+pub(crate) fn open_unsynced_store(path: &Path, model: Model) -> CellStore {
+    let engine = norn_cell::engine::NativeEngine::open_unsynced(path, StoreOptions::default())
+        .expect("open test database");
+    CellStore::from_engine(engine, model).expect("admit test database")
 }
 
 /// Copy the store file at `from` (with its `-wal` and `-journal` siblings,

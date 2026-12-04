@@ -17,7 +17,10 @@ use norn_ir::{
     ArtifactEnvelope, Decimal, MetricDefinition, ObjectTypeDef, QuestionIR, RuntimeValue as V,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 #[path = "../support/governed.rs"]
 pub(crate) mod governed;
@@ -37,8 +40,7 @@ pub(crate) fn object_type() -> ObjectTypeDef {
     .expect("typed model")
 }
 
-pub(crate) fn fixture() -> (CellStore, QuestionPlan, QueryContext) {
-    let object = object_type();
+fn conversion_artifact(object: &ObjectTypeDef) -> ArtifactEnvelope {
     let mut artifact: Value = serde_json::from_str::<Value>(include_str!(
         "../../../../fixtures/ir/metrics/ontology.json"
     ))
@@ -49,9 +51,18 @@ pub(crate) fn fixture() -> (CellStore, QuestionPlan, QueryContext) {
     artifact["namespace"] = json!("demo");
     artifact["provenance"] = json!({"source":"import","sourcePath":"synthetic:scrap-yield-k1.csv"});
     artifact["payload"] = json!({"entityVersion":"2.0","objectType":object});
-    let artifact: ArtifactEnvelope = serde_json::from_value(artifact).expect("typed artifact");
+    serde_json::from_value(artifact).expect("typed artifact")
+}
+
+fn fixture_definition() -> &'static (Model, QuestionPlan) {
+    static FIXTURE: OnceLock<(Model, QuestionPlan)> = OnceLock::new();
+    FIXTURE.get_or_init(admit_fixture)
+}
+
+fn admit_fixture() -> (Model, QuestionPlan) {
+    let object = object_type();
     let catalog =
-        ScopedView::uniform(&[artifact], &std::collections::BTreeSet::new()).into_catalog();
+        ScopedView::uniform(&[conversion_artifact(&object)], &BTreeSet::new()).into_catalog();
     let model = Model::from_definitions(&[object], &[]).expect("model");
     let mut out: MetricDefinition = serde_json::from_str(include_str!(
         "../../../../fixtures/ir/metrics/net-sales.definition.json"
@@ -106,10 +117,20 @@ pub(crate) fn fixture() -> (CellStore, QuestionPlan, QueryContext) {
         max_age_ms: norn_ir::WholeNumber(5_000),
     };
     let plan = admit(&[out, input, ratio], &question, &catalog, 100).expect("admitted question");
+    (model, plan)
+}
+
+pub(crate) fn fixture_model() -> (Model, QuestionPlan, QueryContext) {
+    let (model, plan) = fixture_definition();
+    (model.clone(), plan.clone(), context())
+}
+
+pub(crate) fn fixture() -> (CellStore, QuestionPlan, QueryContext) {
+    let (model, plan, context) = fixture_model();
     (
         CellStore::open_in_memory(model).expect("cell"),
         plan,
-        context(),
+        context,
     )
 }
 
@@ -248,20 +269,15 @@ pub(crate) fn load_batch() -> CommitBatch {
 }
 
 pub(crate) fn loss_plan() -> QuestionPlan {
-    let (store, base, _) = fixture();
-    let mut artifact: Value = serde_json::from_str::<Value>(include_str!(
-        "../../../../fixtures/ir/metrics/ontology.json"
-    ))
-    .expect("artifact")[0]
-        .clone();
-    artifact["artifactId"] = json!("demo.Conversion.entity.v2");
-    artifact["name"] = json!(TYPE);
-    artifact["namespace"] = json!("demo");
-    artifact["payload"] = json!({"entityVersion":"2.0","objectType":store.model().object_types().next().expect("conversion")});
-    let decoded = serde_json::from_value::<norn_ir::ArtifactEnvelope>(artifact);
-    assert!(decoded.is_ok(), "typed model: {decoded:?}");
-    let typed: Vec<_> = decoded.into_iter().collect();
-    let catalog = ScopedView::uniform(&typed, &std::collections::BTreeSet::new()).into_catalog();
+    static LOSS: OnceLock<QuestionPlan> = OnceLock::new();
+    LOSS.get_or_init(admit_loss).clone()
+}
+
+fn admit_loss() -> QuestionPlan {
+    let (model, base) = fixture_definition();
+    let object = model.object_types().next().expect("conversion");
+    let catalog =
+        ScopedView::uniform(&[conversion_artifact(object)], &BTreeSet::new()).into_catalog();
     let mut metric = base
         .definitions()
         .iter()

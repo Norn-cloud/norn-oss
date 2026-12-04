@@ -22,10 +22,13 @@ use norn_api::pull::{Limits, Pull, PullProfile, observation};
 use norn_api::scope::CellScope;
 use norn_api::sources::{ClaimError, HttpRequest, Sources, Step, Trigger};
 use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{CellStore, MappingOutcome};
+use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
 const EXTRACTED_AT_MS: u64 = 1_794_484_800_000;
@@ -51,7 +54,10 @@ fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
 }
 
 fn host() -> DevHost<norn_cell::engine::NativeEngine> {
-    host_with(&artifacts())
+    static CATALOG: OnceLock<(Model, InstalledDefinitionInput)> = OnceLock::new();
+    let (model, input) =
+        CATALOG.get_or_init(|| admit_and_model(&artifacts()).expect("admitted REST catalog"));
+    rest::installed_host(model.clone(), input.clone(), cell_scope()).expect("host")
 }
 
 fn host_with(artifacts: &[ArtifactEnvelope]) -> DevHost<norn_cell::engine::NativeEngine> {
@@ -63,11 +69,7 @@ fn host_in(
     scope: CellScope,
 ) -> DevHost<norn_cell::engine::NativeEngine> {
     let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
-    let mut store = CellStore::open_in_memory(model.clone()).expect("store");
-    store
-        .install_definitions(model, input, Some(0), &scope.key())
-        .expect("installed");
-    DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
+    rest::installed_host(model, input, scope).expect("host")
 }
 
 /// Pull every feed of `system` from its recordings; the rows as cell inputs.

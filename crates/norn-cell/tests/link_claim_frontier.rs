@@ -618,11 +618,15 @@ fn install_defs(
 /// #1028: >1,000 monotonic link updates on one `(source, role)` keep O(1) frontier.
 #[test]
 fn link_claim_frontier_scales_past_1000_monotonic_updates_on_one_source() {
-    let (_dir, path, mut c) = new_cell(|_| {});
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let fixture = mapped_cell::Fixture::new(|_| {});
+    let store = fixture.open_with(&path, super::common::open_unsynced_store);
+    let mut c = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
     norn_cell::check_link_plans_against_wide_scope(false);
-    let line = seed_snap(&mut c)[6].clone();
-    for step in 1..=1_050_u32 {
-        let mut row = line.clone();
+    let mut row = seed_snap(&mut c)[6].clone();
+    // The first even count past 1,000 also keeps the final target fixed.
+    for step in 1..=1_002_u32 {
         let tgt = if step % 2 == 1 {
             "demo/party/custodian"
         } else {

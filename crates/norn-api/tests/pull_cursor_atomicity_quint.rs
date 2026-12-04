@@ -14,7 +14,7 @@
     reason = "state-machine conformance checks fail loudly on any invariant divergence"
 )]
 mod tests {
-    use super::super::cursor_fault::{FaultEngine, FaultableHost, TempDb, faultable_host};
+    use super::super::cursor_fault::{FaultEngine, TempDb, faultable_host};
     use super::super::rest;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
@@ -26,9 +26,8 @@ mod tests {
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceLease};
-    use norn_cell::{MappingOutcome, StoreOptions};
-    use norn_ir::provenance::UtcTimestamp;
-    use norn_ir::{ArtifactEnvelope, RuntimeValue};
+    use norn_cell::{InstalledDefinitionInput, MappingOutcome, Model};
+    use norn_ir::{ArtifactKind, RuntimeValue, provenance::UtcTimestamp};
     use norn_kernel::Observed;
     use serde_json::json;
 
@@ -40,18 +39,18 @@ mod tests {
     const DATASET: &str = "Party";
     const MAX_PAGES: u64 = 3;
 
-    fn rest_artifacts() -> Vec<ArtifactEnvelope> {
-        rest::source_catalog(&["erpnext"]).expect("ERPNext catalog")
-    }
-
-    fn open_host(artifacts: &[ArtifactEnvelope], path: &Path, install: bool) -> FaultableHost {
-        faultable_host(artifacts, Some(path), install).expect("faultable REST host")
+    fn rest_fixture() -> (Model, InstalledDefinitionInput) {
+        let artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
+        rest::admit_and_model(&artifacts).expect("admitted fixture")
     }
 
     /// Direct SQLite inspection of `_norn_inbox` row count so the oracle verifies
     /// zero leaked rows on rollback and zero duplicate rows on idempotent replay.
     fn sqlite_inbox_row_count(path: &Path) -> u64 {
-        let engine = NativeEngine::open(path, StoreOptions::default()).expect("inspector sqlite");
+        inbox_row_count(&NativeEngine::open_read_only(path).expect("inspector sqlite"))
+    }
+
+    fn inbox_row_count(engine: &NativeEngine) -> u64 {
         let rows = engine
             .query("SELECT COUNT(*) FROM \"_norn_inbox\"", &[])
             .expect("count _norn_inbox");
@@ -145,7 +144,7 @@ mod tests {
             }
         }
 
-        fn check_invariants(&self, host: &DevHost<FaultEngine>, db_path: &Path) {
+        fn check_invariants(&self, host: &DevHost<FaultEngine>, inspector: &NativeEngine) {
             // 1. leaseGenerationMonotonic
             let lease = host.source_lease(CONNECTION_ID).expect("lease read");
             if let Some(lease) = &lease {
@@ -164,7 +163,7 @@ mod tests {
             }
 
             // 2. cursorInboxAtomic & 3. noDoubleCapture against real _norn_inbox row count
-            let actual_inbox = sqlite_inbox_row_count(db_path);
+            let actual_inbox = inbox_row_count(inspector);
             assert_eq!(
                 actual_inbox, self.expected_inbox_rows,
                 "cursorInboxAtomic/noDoubleCapture violated: _norn_inbox has {actual_inbox} rows, expected {}",
@@ -242,9 +241,10 @@ mod tests {
     }
 
     struct FsmState<'a> {
-        artifacts: &'a [ArtifactEnvelope],
+        model: &'a Model,
         profile: &'a PullProfile,
         db_path: &'a Path,
+        inspector: NativeEngine,
         host: DevHost<FaultEngine>,
         fail_cursor: Arc<AtomicBool>,
         fail_ledger: Arc<AtomicBool>,
@@ -314,7 +314,7 @@ mod tests {
                     stats.forward_faults_rolled_back.saturating_add(1);
             } else {
                 let captured = result.expect("valid forward capture must commit");
-                let after_inbox = sqlite_inbox_row_count(self.db_path);
+                let after_inbox = inbox_row_count(&self.inspector);
                 assert!(
                     after_inbox > self.oracle.expected_inbox_rows,
                     "cursorInboxAtomic: admitted forward capture must persist _norn_inbox rows"
@@ -359,7 +359,8 @@ mod tests {
                 }
             }
             if with_reopen {
-                let (reopened, fc, fl) = open_host(self.artifacts, self.db_path, false);
+                let (reopened, fc, fl) = faultable_host(self.model, Some(self.db_path), None)
+                    .expect("reopen faultable REST host");
                 self.host = reopened;
                 self.fail_cursor = fc;
                 self.fail_ledger = fl;
@@ -409,23 +410,44 @@ mod tests {
                     }
                 }
             }
-            self.oracle.check_invariants(&self.host, self.db_path);
+            self.oracle.check_invariants(&self.host, &self.inspector);
         }
     }
 
     #[test]
     fn sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants() {
-        let artifacts = rest_artifacts();
+        let mut artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
+        // Keep the installed model and ERPNext REST artifacts on every reopen.
+        // The studio, locale and other connector packs are unrelated to this trace.
+        artifacts.retain(|artifact| {
+            matches!(
+                artifact.kind(),
+                ArtifactKind::Entity
+                    | ArtifactKind::Law
+                    | ArtifactKind::Action
+                    | ArtifactKind::Policy
+            ) || ["core.", "std.", "erpnext.rest.", "norn.connect."]
+                .into_iter()
+                .any(|prefix| artifact.artifact_id.starts_with(prefix))
+        });
+        let (model, input) = rest::admit_and_model(&artifacts).expect("admitted cursor fixture");
         let profile = erpnext_profile();
         let mut stats = CoverageStats::default();
+        let fixture = TempDb::new("fsm-fixture").expect("temporary fixture database");
+        let (installed, _, _) =
+            faultable_host(&model, Some(fixture.path()), Some(input)).expect("installed fixture");
+        drop(installed);
 
         for seed in 1_u64..=12 {
             let db = TempDb::new(&format!("fsm-{seed}")).expect("temporary database");
-            let (host, fail_cursor, fail_ledger) = open_host(&artifacts, db.path(), true);
+            std::fs::copy(fixture.path(), db.path()).expect("isolated copy of installed fixture");
+            let (host, fail_cursor, fail_ledger) =
+                faultable_host(&model, Some(db.path()), None).expect("initial host");
             let mut fsm = FsmState {
-                artifacts: &artifacts,
+                model: &model,
                 profile: &profile,
                 db_path: db.path(),
+                inspector: NativeEngine::open_read_only(db.path()).expect("inspector sqlite"),
                 host,
                 fail_cursor,
                 fail_ledger,
@@ -456,10 +478,11 @@ mod tests {
 
     #[test]
     fn sqlite_negative_mutants_are_refuted_by_engine_and_invariant_oracle() {
-        let artifacts = rest_artifacts();
+        let (model, input) = rest_fixture();
         let profile = erpnext_profile();
         let db = TempDb::new("mutants").expect("temporary database");
-        let (host, fail_cursor, fail_ledger) = open_host(&artifacts, db.path(), true);
+        let (host, fail_cursor, fail_ledger) =
+            faultable_host(&model, Some(db.path()), Some(input)).expect("initial host");
 
         // M1 (unfencedCapture) + M5 (staleRelease) + M6 (resetGenOnRelease):
         let lease1 = host
@@ -537,7 +560,7 @@ mod tests {
             1
         );
         drop(host);
-        let (reopened, _, _) = open_host(&artifacts, db.path(), false);
+        let (reopened, _, _) = faultable_host(&model, Some(db.path()), None).expect("reopen host");
         let recovered = reopened
             .recover_pending_source_pages(CONNECTION_ID)
             .expect("post-reopen recovery");

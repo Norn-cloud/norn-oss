@@ -138,26 +138,28 @@ fn seed(path: &Path, slot: i64, s: &Slot) {
     }
 }
 
-/// How many of a slot's rows are still pending.
-fn pending(path: &Path, slot: i64, kind: &str) -> usize {
+fn pending_counts(engine: &NativeEngine) -> BTreeMap<String, usize> {
     // Read the table itself: the store's typed reader refuses the corrupt
     // rows a failing slot is made of.
-    let engine = NativeEngine::open(path, StoreOptions::default()).unwrap();
     engine
-        .query(r#"SELECT "timer_id" FROM "_norn_timer""#, &[])
+        .query(
+            r#"SELECT "timer_id", COUNT(*) FROM "_norn_timer" GROUP BY "timer_id""#,
+            &[],
+        )
         .unwrap()
-        .iter()
-        .filter(|row| {
-            matches!(row.first(), Some(SqlValue::Text(id))
-                if (0..ROWS).any(|n| *id == row_id(slot, kind, n)))
+        .into_iter()
+        .filter_map(|row| match row.as_slice() {
+            [SqlValue::Text(id), SqlValue::Integer(count)] => {
+                Some((id.clone(), usize::try_from(*count).unwrap()))
+            }
+            _ => None,
         })
-        .count()
+        .collect()
 }
 
 /// The retry records (TIMER-RETRY-1), item -> (attempts, eligibility),
 /// read from the table as the cell left it.
-fn retries(path: &Path) -> BTreeMap<String, (i64, u64)> {
-    let engine = NativeEngine::open(path, StoreOptions::default()).unwrap();
+fn retries(engine: &NativeEngine) -> BTreeMap<String, (i64, u64)> {
     engine
         .query(
             r#"SELECT "item","attempts","eligible_at" FROM "_norn_due_retry""#,
@@ -180,8 +182,7 @@ fn retries(path: &Path) -> BTreeMap<String, (i64, u64)> {
 }
 
 /// The timers consumed by the commits after `after`, in commit order.
-fn consumed_since(path: &Path, after: i64) -> (Vec<String>, i64) {
-    let engine = NativeEngine::open(path, StoreOptions::default()).unwrap();
+fn consumed_since(engine: &NativeEngine, after: i64) -> (Vec<String>, i64) {
     let rows = engine
         .query(
             r#"SELECT "commit_seq", json_extract("receipt", '$.consumed.timerId') FROM "_norn_receipt" WHERE "commit_seq" > ?1 ORDER BY "commit_seq""#,
@@ -226,7 +227,7 @@ fn kind_rank(kind: &str) -> u8 {
 /// since commit `seen` are the model's tried slots in its order (original
 /// deadline, kind, slot), row by row; returns the last commit read.
 fn check_order(
-    path: &Path,
+    engine: &NativeEngine,
     old: &BTreeMap<i64, Slot>,
     new: &BTreeMap<i64, Slot>,
     failed: &[String],
@@ -245,7 +246,7 @@ fn check_order(
             .flat_map(|(i, s)| (0..ROWS).map(|row| row_id(**i, &s.kind, row)))
             .collect()
     };
-    let (consumed, last) = consumed_since(path, seen);
+    let (consumed, last) = consumed_since(engine, seen);
     assert_eq!(
         failed.iter().map(|why| failed_row(why)).collect::<Vec<_>>(),
         rows(false),
@@ -279,6 +280,7 @@ fn hosted_timers_quint_traces() {
                 seed(&path, slot, s);
             }
         }
+        let inspector = NativeEngine::open_read_only(&path).unwrap();
         let name = file.display();
         let mut seen = 0_i64;
         for (step, pair) in states.windows(2).enumerate() {
@@ -300,7 +302,7 @@ fn hosted_timers_quint_traces() {
             let work = run_due(&cell, LogicalTime::from_millis(ms(at))).unwrap();
             passes += 1;
             seen = check_order(
-                &path,
+                &inspector,
                 &old,
                 &new,
                 &work.failed,
@@ -328,10 +330,16 @@ fn hosted_timers_quint_traces() {
                 wake_ms(after),
                 "{name} step {step}: the wake the pass returns"
             );
-            let retries = retries(&path);
+            let retries = retries(&inspector);
+            let pending = pending_counts(&inspector);
             for (&slot, s) in &new {
                 assert_eq!(
-                    pending(&path, slot, &s.kind),
+                    (0..ROWS)
+                        .map(|row| pending
+                            .get(&row_id(slot, &s.kind, row))
+                            .copied()
+                            .unwrap_or(0))
+                        .sum::<usize>(),
                     if s.live { ROWS } else { 0 },
                     "{name} step {step}: slot {slot} rows"
                 );

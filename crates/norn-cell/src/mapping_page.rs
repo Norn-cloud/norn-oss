@@ -287,7 +287,7 @@ impl<E: SqlEngine> CellStore<E> {
             return Err(CellError::OutOfRange("mapping page records"));
         }
         Self::validate_page_framing(raws, input, false)?;
-        let model = self.model().clone();
+        let model = self.model();
         let catalog = TypeCatalog::new(model.object_types()).with_interfaces(model.interfaces());
         let canonical = CommitModel::new(&catalog);
         self.write_tx(|| {
@@ -323,7 +323,7 @@ impl<E: SqlEngine> CellStore<E> {
         };
         let digest = crate::source_cursor::page_digest(advance, input, raws)?;
         let legacy_v2 = crate::source_cursor::page_digest_v2(advance, raws)?;
-        let model = self.model().clone();
+        let model = self.model();
         let catalog = TypeCatalog::new(model.object_types()).with_interfaces(model.interfaces());
         let canonical = CommitModel::new(&catalog);
         self.write_tx(|| {
@@ -417,7 +417,7 @@ impl<E: SqlEngine> CellStore<E> {
     ) -> Result<CapturedPage, CellError> {
         let single = std::slice::from_ref(raw);
         Self::validate_page_framing(single, input, true)?;
-        let model = self.model().clone();
+        let model = self.model();
         let catalog = TypeCatalog::new(model.object_types()).with_interfaces(model.interfaces());
         let canonical = CommitModel::new(&catalog);
         self.write_tx(|| {
@@ -481,7 +481,7 @@ impl<E: SqlEngine> CellStore<E> {
             return Err(CellError::OutOfRange("mapping page records"));
         }
         Self::validate_page_framing(raws, input, false)?;
-        let model = self.model().clone();
+        let model = self.model();
         let catalog = TypeCatalog::new(model.object_types()).with_interfaces(model.interfaces());
         let canonical = CommitModel::new(&catalog);
         self.write_tx(|| {
@@ -687,7 +687,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         members: &[(String, MappingBundle)],
         source_fence: crate::source_cursor::SourceReportFence<'_>,
     ) -> Result<(), CellError> {
-        let model = self.store().model().clone();
+        let model = self.store().model();
         let catalog = TypeCatalog::new(model.object_types())
             .with_interfaces(model.interfaces())
             .with_property_types(model.property_types())

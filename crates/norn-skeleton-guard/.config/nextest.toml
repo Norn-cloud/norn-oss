@@ -1,7 +1,7 @@
 [profile.ci]
 fail-fast = false
 retries = 0
-slow-timeout = { period = "120s" }
+slow-timeout = { period = "30s" }
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -9,20 +9,28 @@ path = "junit.xml"
 [[profile.ci.overrides]]
 filter = '''
   test(=provision::a_fault_anywhere_in_provisioning_leaves_nothing_half_made) |
+  test(=question_steps::question_guard_follows_the_sync_and_authority_model) |
+  test(=question_steps::approval_cannot_drive_a_question_after_pinned_inputs_drift) |
+  test(=suites::link_claim_frontier::link_claim_frontier_scales_past_1000_monotonic_updates_on_one_source) |
+  test(=suites::kernel_quint::quantity_v2_quint_traces) |
   test(=pull_cursor_atomicity_quint::tests::sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants) |
   test(=mapping_links::obs_page_equiv_pages_equal_one_by_one) |
-  test(=suites::definitions_install::data_quarantine_redelivery_persists_one_finding_and_correction_recovers) |
-  test(=suites::definitions_install::obs_recovery_upgrade_uses_each_findings_retained_model) |
+  test(=suites::definitions_install::observations::obs_recovery_upgrade_uses_each_findings_retained_model) |
   test(=pull_rest::mapping_edits_racing_loads_never_commit_a_mixed_snapshot) |
-  test(=suites::definitions_install::mapping_bundle_processing_replay_has_one_bundle_and_finding) |
-  test(=suites::definitions_install::feed_conflict_replay_preserves_first_capture_and_one_finding) |
+  test(=suites::definitions_install::observations::mapping_bundle_processing_replay_has_one_bundle_and_finding) |
+  test(=suites::definitions_install::observations::feed_conflict_replay_preserves_first_capture_and_one_finding) |
   test(=suites::scrap_yield_incremental::generated_changes_match_recompute_through_reorder_duplicate_and_restart) |
   test(=tenant_isolation::another_tenants_principal_at_b_learns_nothing) |
   test(=retail_truth_slice::s1_read_only_combined_management_view_across_two_cells) |
-  test(=suites::definitions_install::obs_evidence_redelivery_persists_one_law_finding_after_restart) |
+  test(=suites::definitions_install::observations::observed_law_failures_remain_quarantined_across_retries_until_correction) |
   test(=source_freshness::tests::empty_polls_over_4096_after_rebind_preserve_pinned_trace_and_reject_stale) |
   test(=suites::restatement_activation::activated_deltas_equal_full_recompute_through_redelivery_and_restart) |
   test(=mapping_links::obs_link_narrowed_plans_equal_wide_plans) |
   test(=dataset_laws::the_fuel_bound_pays_the_typed_property_charge)
 '''
 priority = 100
+
+[[profile.ci.overrides]]
+filter = 'test(=provision::a_fault_anywhere_in_provisioning_leaves_nothing_half_made)'
+# The sweep runs up to four independent cases at once.
+threads-required = 4

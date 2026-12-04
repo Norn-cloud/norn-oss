@@ -220,7 +220,27 @@ opt-level = 2
 [profile.test.package.sha2]
 opt-level = 2
 
+# Hosted tests verify real signatures on each request, including the full
+# tenant isolation matrix. Keep the curve arithmetic optimized in that path.
+[profile.test.package.curve25519-dalek]
+opt-level = 2
+
 [profile.test.package.serde_json]
+opt-level = 2
+
+# Source capture and hosted request traces spend much of their time scanning
+# retained JSON and normalizing strings. Keep the parsing dependencies
+# optimized along with serde_json.
+[profile.test.package.memchr]
+opt-level = 2
+
+[profile.test.package.unicode-normalization]
+opt-level = 2
+
+[profile.test.package."schemars@1.2.3"]
+opt-level = 2
+
+[profile.test.package.dyn-clone]
 opt-level = 2
 
 [profile.test.package.rust_decimal]

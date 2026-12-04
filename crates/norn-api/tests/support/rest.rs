@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use norn_api::pull::PullProfile;
-use norn_api::scope::CellScope;
+use norn_api::{pull::PullProfile, scope::CellScope};
 use norn_cell::{InstalledDefinitionInput, Model};
 use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
@@ -198,4 +197,20 @@ pub(crate) fn admit_and_model(
         .and_then(|model| model.with_governing_laws(artifacts))
         .map_err(|error| format!("{error:?}"))?;
     Ok((model, input))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn installed_host(
+    model: Model,
+    input: InstalledDefinitionInput,
+    scope: CellScope,
+) -> FixtureResult<norn_api::host::DevHost<norn_cell::engine::NativeEngine>> {
+    use norn_api::host::DevHost;
+    use norn_cell::CellStore;
+
+    let mut store = CellStore::open_in_memory(model.clone()).map_err(|error| error.to_string())?;
+    store
+        .install_definitions(model, input, Some(0), &scope.key())
+        .map_err(|error| error.to_string())?;
+    DevHost::from_store(store, scope, |_| BTreeMap::new()).map_err(|error| format!("{error:?}"))
 }

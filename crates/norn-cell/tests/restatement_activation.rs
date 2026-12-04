@@ -53,8 +53,8 @@ fn action(transition: &str) -> ActionRoot {
     serde_json::from_value(artifact["payload"].clone()).expect("typed action")
 }
 fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
-    let (base, plan, mut context) = fixture();
-    let mut types: Vec<_> = base.model().object_types().cloned().collect();
+    let (base, plan, mut context) = fixture_model();
+    let mut types: Vec<_> = base.object_types().cloned().collect();
     types.push(entity());
     types.extend(
         norn_cell::kernel_record_types()
