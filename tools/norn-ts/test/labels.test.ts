@@ -34,9 +34,15 @@ test("typed LEXICON-1, BI/forecast/scenario, goals/optimize, and norn.datalog.v1
   expect((lex.artifact as any).payload.glossary[0].term === "Norn" && (lex.artifact as any).payload.entries[0].plural.en.one === "{n} bill").toBe(true)
   const harmKpi = BI.kpi({ id: "kpi.harm", title: "ER Harm", questionId: "q.harm", metricExpr: "er.harm", unitCode: "1", grain: "day" })
   const biSpec = BI.lowerBiSpec({ kpis: [harmKpi], forecasts: [BI.forecast({ id: "f.harm", targetKpiId: "kpi.harm", horizonSteps: 14, grain: "day", quantiles: [0.1, 0.5, 0.9] })], scenarios: [BI.scenario({ id: "s.1", title: "Staffing", goalProgramId: "gp.moh", levers: [{ variableExpr: "er.nurses", unitCode: "1", minValue: 5, maxValue: 50, baselineValue: 20 }], trackedKpiIds: ["kpi.harm"] })] }) as any
-  const gp = G.lowerGoalProgram(G.goalProgram({ goals: [G.goal({ id: "g.safe", title: "Safety", scopeOwner: "moh", priorityTier: "safety_harm_floor" })], objectives: [BI.kpiToObjective(harmKpi, { id: "o.1", goalId: "g.safe", scopeOwner: "moh", direction: "minimize", priorityTier: "safety_harm_floor" })], constraints: [G.constraint({ id: "c.1", goalId: "g.safe", scopeOwner: "moh", predicateExpr: "er.harm <= 0", priorityTier: "safety_harm_floor", nonCompensatory: true, sourceArtifactId: "law.safe" })], contributions: [] })) as any
+  const safety = { id: "c.1", goalId: "g.safe", scopeOwner: "moh", metricExpr: "er.harm", predicateExpr: "er.harm <= 0", upperBound: 0, unitCode: "1", priorityTier: "safety_harm_floor", sourceArtifactId: "law.safe" } as const
+  const objective = { id: "o.1", goalId: "g.safe", scopeOwner: "moh", direction: "minimize", targetValue: 0, priorityTier: "safety_harm_floor" } as const
+  const edge = { id: "edge", sourceGoalId: "g.local", targetGoalId: "g.safe", effect: "hurts" } as const
+  const gp = G.lowerGoalProgram(G.goalProgram({ goals: [G.goal({ id: "g.safe", title: "Safety", scopeOwner: "moh", priorityTier: "safety_harm_floor" }), G.goal({ id: "g.local", title: "Local", scopeOwner: "er", priorityTier: "operational_target" })], objectives: [BI.kpiToObjective(harmKpi, objective)], constraints: [G.constraint({ ...safety, nonCompensatory: true })], contributions: [G.contribution(edge)] }))
+  expect(gp).toEqual({ goalTiers: { "g.safe": "safety_harm_floor", "g.local": "operational_target" }, objectives: [{ ...objective, metricExpr: "er.harm", unitCode: "1", weight: 1 }], constraints: [{ ...safety, nonCompensatory: true }], contributions: [edge] })
+  // @ts-expect-error Exercise the runtime check for untyped callers.
+  expect(() => G.constraint({ ...safety, nonCompensatory: false })).toThrow("must be nonCompensatory: true")
   const dl = DL.lowerDatalogProgram(DL.coiHierarchyAndCycleProgram()) as any
-  expect(biSpec.forecasts[0].horizonSteps === 14 && gp.goalTiers["g.safe"] === "safety_harm_floor" && dl.version === "norn.datalog.v1" && dl.rules.some((r: any) => r.id === "coi_cycle_rule")).toBe(true)
+  expect(biSpec.forecasts[0].horizonSteps === 14 && dl.version === "norn.datalog.v1" && dl.rules.some((r: any) => r.id === "coi_cycle_rule")).toBe(true)
 })
 
 test("a label for an undeclared property is refused at compile time", () => {
@@ -81,4 +87,16 @@ test("a description without a label is a compile error, and label text is lowere
   const party = loose.find(a => a.artifactId === "sales.Party.interface.labels").payload.entries[0]
   expect(party.label).toEqual({ en: "Caf\u00e9", ar: "\u062f\u064e\u0651" })
   expect(party.label.en.normalize("NFC")).toBe(party.label.en)
+}, 30_000)
+
+test.skipIf(!checker)("Rust admits the compiled goals pack with its laws and actions", () => {
+  const artifacts = compile(readFileSync(join(TOOL_ROOT, "../../registry/packs/goals/goals.ts"), "utf8"))
+  expect(artifacts.map(a => a.artifactId)).toEqual(expect.arrayContaining([
+    "goals.Goal.entity", "goals.Objective.entity", "goals.Constraint.entity", "goals.Contribution.entity",
+    "goals.Constraint.safety_non_compensatory.law", "goals.Objective.non_negative_weight.law", "goals.Objective.valid_bounds.law",
+    "goals.constraint.register.action", "goals.objective.register.action",
+  ]))
+  const checked = checker!.checkArtifactSet(artifacts)
+  expect(checked.diagnostics.diagnostics).toEqual([])
+  expect(checked.admitted).toBe(true)
 }, 30_000)
