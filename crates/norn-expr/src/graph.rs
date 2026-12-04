@@ -172,7 +172,7 @@ pub fn bind_located(
 
 fn exact_expression_node(
     graph: &norn_ir::jdm::JdmGraph,
-) -> Result<(usize, &str, &norn_ir::jdm::ExpressionNodeContent), BindError> {
+) -> Result<(usize, &str, &norn_ir::jdm::JdmExpressionContent), BindError> {
     if graph.nodes.len() != 3 || graph.edges.len() != 2 {
         return Err(
             "exact schema profile requires one expression node between input and output".into(),
