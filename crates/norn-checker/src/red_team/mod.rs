@@ -42,7 +42,6 @@ mod sod;
 mod write_policies;
 mod writes;
 
-#[cfg(test)]
 mod tests;
 
 pub use governance::{
