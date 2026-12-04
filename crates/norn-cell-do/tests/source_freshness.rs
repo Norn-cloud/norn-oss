@@ -160,8 +160,14 @@ pub(crate) mod tests {
         systems: &[&str],
         path: Option<&Path>,
     ) -> (CellStore<NativeEngine>, CellScope) {
-        let artifacts = catalog_artifacts(systems);
-        let (model, input) = admit_and_build_install(&artifacts, 1);
+        static ERPNEXT: std::sync::OnceLock<(norn_cell::Model, InstalledDefinitionInput)> =
+            std::sync::OnceLock::new();
+        let prepare = || admit_and_build_install(&catalog_artifacts(systems), 1);
+        let (model, input) = if systems == ["erpnext"] {
+            ERPNEXT.get_or_init(prepare).clone()
+        } else {
+            prepare()
+        };
         let scope = CellScope {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
@@ -1718,20 +1724,15 @@ pub(crate) mod tests {
             );
         }
         let watermark = order_watermark_json(cursor.0, cursor.1);
-        commit_connection_polls(
-            &mut store,
-            &scope,
-            (first..=last).map(|step| {
-                connection_poll_batch(
-                    &scope,
-                    CONNECTION,
-                    MAPPING,
-                    "ok",
-                    &watermark,
-                    T0.saturating_add(step),
-                )
-            }),
-        );
+        let mut batch = connection_poll_batch(&scope, CONNECTION, MAPPING, "ok", &watermark, T0);
+        let mut cell =
+            super::governed::Governed::new(store, scope.key(), |command| command.payload.clone())
+                .expect("governed cell");
+        for step in first..=last {
+            batch.logical_time = T0.saturating_add(step);
+            super::governed::commit_on(&mut cell, &batch).expect("commit connection poll");
+        }
+        let mut store = cell.into_store();
         if let Some(at) = binding {
             let cursor_json = order_cursor_json(cursor.0, cursor.1);
             seed_order_cursor_binding(&mut store, CONNECTION, &cursor_json, T0.saturating_add(at));

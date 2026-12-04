@@ -44,7 +44,7 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         if observation_id != format!("mapping-bundle:{}", bundle.digest) {
             return Err(CellError::MappingBundleMismatch);
         }
-        let model = self.store().model().clone();
+        let model = self.store().model();
         let catalog = TypeCatalog::new(model.object_types())
             .with_interfaces(model.interfaces())
             .with_property_types(model.property_types())

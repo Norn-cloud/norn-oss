@@ -196,7 +196,7 @@ pub(crate) struct MappingPlanCache {
     /// The last fully verified install: the raw bytes of every row the
     /// verification read, with what it proved (the set's canonical digest and
     /// the journal's install record).
-    verified: Option<(Vec<u8>, String, crate::store::DefinitionInstallRecord)>,
+    verified: Option<(Vec<u8>, String, Arc<crate::store::DefinitionInstallRecord>)>,
     /// INGEST-DERIVE-ONCE-1: bundles this store derived, by digest, with the
     /// exact plan they were derived under. A bundle equal to one derived under
     /// the very plan a recheck verifies is that recheck's derivation: the
@@ -401,18 +401,18 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 .verified
                 .as_ref()
                 .filter(|(seen, ..)| *seen == fingerprint)
-                .map(|(_, digest, installation)| (digest.clone(), installation.clone()))
+                .map(|(_, digest, installation)| (digest.clone(), Arc::clone(installation)))
         });
         let (set_digest, installation) = if let Some(known) = known {
             known
         } else {
             let proved = (
                 digest(&installed)?,
-                self.retained_definition_install(&installed)?,
+                Arc::new(self.retained_definition_install(&installed)?),
             );
             if let Some(cache) = self.mapping_plans {
                 let mut cache = cache.borrow_mut();
-                cache.verified = Some((fingerprint, proved.0.clone(), proved.1.clone()));
+                cache.verified = Some((fingerprint, proved.0.clone(), Arc::clone(&proved.1)));
             }
             proved
         };
@@ -458,7 +458,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             compiled: compile_mapping_artifact(mapping, &artifacts, &[]),
             artifact_pins,
             definitions_digest: semantic_definitions_digest(&artifacts)?,
-            model_snapshot: installation.model,
+            model_snapshot: installation.model.clone(),
         });
         if let Some(cache) = self.mapping_plans {
             let mut cache = cache.borrow_mut();

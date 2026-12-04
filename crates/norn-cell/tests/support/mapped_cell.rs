@@ -61,61 +61,69 @@ pub(crate) fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
 
 /// A store at `path` with the artifacts installed after `edit`, its scope bound.
 pub(crate) fn store(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> CellStore {
-    let mut artifacts = fixture_artifacts();
-    edit(&mut artifacts);
-    artifacts.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let diagnostics = norn_checker::check_artifact_set(
-        &candidate,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
-    assert!(
-        diagnostics
+    Fixture::new(edit).open(path)
+}
+
+/// Admitted definitions shared by tests that build the same catalog.
+pub(crate) struct Fixture {
+    model: Model,
+    input: InstalledDefinitionInput,
+}
+
+impl Fixture {
+    pub(crate) fn new(edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Self {
+        let mut artifacts = fixture_artifacts();
+        edit(&mut artifacts);
+        artifacts.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
+        let (base, candidate): (Vec<_>, Vec<_>) = artifacts
             .iter()
-            .all(|d| d.severity != norn_ir::DiagnosticSeverity::Error),
-        "{diagnostics:#?}"
-    );
-    let mut types: Vec<ObjectTypeDef> = vec![];
-    let mut interfaces: Vec<InterfaceDef> = vec![];
-    let mut properties: Vec<PropertyTypeDef> = vec![];
-    for artifact in &artifacts {
-        let payload = serde_json::to_value(artifact).expect("artifact")["payload"].clone();
-        if let Some(value) = payload.get("objectType") {
-            types.push(serde_json::from_value(value.clone()).expect("object"));
+            .cloned()
+            .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
+        let diagnostics = norn_checker::check_artifact_set(
+            &candidate,
+            &norn_checker::EntityArtifactSetContext {
+                registry: &BTreeSet::new(),
+                base: &base,
+                tenant: None,
+            },
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.severity != norn_ir::DiagnosticSeverity::Error),
+            "{diagnostics:#?}"
+        );
+        let mut types: Vec<ObjectTypeDef> = vec![];
+        let mut interfaces: Vec<InterfaceDef> = vec![];
+        let mut properties: Vec<PropertyTypeDef> = vec![];
+        for artifact in &artifacts {
+            let payload = serde_json::to_value(artifact).expect("artifact")["payload"].clone();
+            if let Some(value) = payload.get("objectType") {
+                types.push(serde_json::from_value(value.clone()).expect("object"));
+            }
+            if let Some(value) = payload.get("interface") {
+                interfaces.push(serde_json::from_value(value.clone()).expect("interface"));
+            }
+            if let Some(value) = payload.get("propertyTypes") {
+                properties.extend(
+                    serde_json::from_value::<Vec<PropertyTypeDef>>(value.clone())
+                        .expect("properties"),
+                );
+            }
         }
-        if let Some(value) = payload.get("interface") {
-            interfaces.push(serde_json::from_value(value.clone()).expect("interface"));
+        if !types
+            .iter()
+            .any(|t| t.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE)
+        {
+            types.push(norn_cell::observed_tombstone_record_type());
         }
-        if let Some(value) = payload.get("propertyTypes") {
-            properties.extend(
-                serde_json::from_value::<Vec<PropertyTypeDef>>(value.clone()).expect("properties"),
-            );
-        }
-    }
-    if !types
-        .iter()
-        .any(|t| t.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE)
-    {
-        types.push(norn_cell::observed_tombstone_record_type());
-    }
-    let model = Model::from_definitions_with_interfaces(&types, &properties, &interfaces)
-        .expect("model")
-        .with_governing_laws(&artifacts)
-        .expect("laws");
-    let mut store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
-    // Bound before the first commit, so every exported record carries it.
-    store.bind("scope", "org_demo/dev").expect("scope");
-    store
-        .install_definitions(
+        let model = Model::from_definitions_with_interfaces(&types, &properties, &interfaces)
+            .expect("model")
+            .with_governing_laws(&artifacts)
+            .expect("laws");
+        Self {
             model,
-            InstalledDefinitionInput {
+            input: InstalledDefinitionInput {
                 canonical_set: String::from_utf8(
                     norn_ir::canonical::canonical_json_of(&artifacts).expect("set"),
                 )
@@ -133,9 +141,26 @@ pub(crate) fn store(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) 
                 installed_at: 1_793_702_400_000,
                 layout: None,
             },
-            None,
-            "org_demo/dev",
-        )
-        .expect("install");
-    store
+        }
+    }
+
+    pub(crate) fn open(&self, path: &Path) -> CellStore {
+        self.open_with(path, |path, model| {
+            CellStore::open(path, model, StoreOptions::default()).expect("store")
+        })
+    }
+
+    pub(crate) fn open_with(
+        &self,
+        path: &Path,
+        open: impl FnOnce(&Path, Model) -> CellStore,
+    ) -> CellStore {
+        let mut store = open(path, self.model.clone());
+        // Bound before the first commit, so every exported record carries it.
+        store.bind("scope", "org_demo/dev").expect("scope");
+        store
+            .install_definitions(self.model.clone(), self.input.clone(), None, "org_demo/dev")
+            .expect("install");
+        store
+    }
 }

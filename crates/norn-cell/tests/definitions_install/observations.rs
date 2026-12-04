@@ -1,26 +1,38 @@
+use super::super::common::{SeededStore, open_unsynced_store};
 use super::{
     storage::{CountedEngine, WriteCounter},
     *,
 };
 
-fn purity_quality_host(
-    path: &std::path::Path,
-) -> norn_cell::SqliteCell<
+type QualityCell = norn_cell::SqliteCell<
     norn_kernel::ObservationEvent,
-    norn_kernel::cell_host::JsonObject,
-    norn_kernel::cell_host::JsonObject,
-> {
-    purity_quality_host_with_severity(path, "error")
+    norn_ir::RuntimeObject,
+    norn_ir::RuntimeObject,
+>;
+
+fn purity_quality_host(path: &Path) -> QualityCell {
+    static ERROR: OnceLock<SeededStore> = OnceLock::new();
+    quality_cell(
+        ERROR
+            .get_or_init(|| SeededStore::capture(|path| install_purity_store(path, "error")))
+            .open(path),
+    )
 }
 
-fn purity_quality_host_with_severity(
-    path: &std::path::Path,
-    severity: &str,
-) -> norn_cell::SqliteCell<
-    norn_kernel::ObservationEvent,
-    norn_kernel::cell_host::JsonObject,
-    norn_kernel::cell_host::JsonObject,
-> {
+fn warning_quality_host(path: &Path) -> QualityCell {
+    static WARNING: OnceLock<SeededStore> = OnceLock::new();
+    quality_cell(
+        WARNING
+            .get_or_init(|| SeededStore::capture(|path| install_purity_store(path, "warning")))
+            .open(path),
+    )
+}
+
+fn quality_cell(store: CellStore) -> QualityCell {
+    QualityCell::new(store, SCOPE, |_| BTreeMap::new()).expect("host")
+}
+
+fn install_purity_store(path: &Path, severity: &str) -> CellStore {
     let object = json!({"name":"quality.Measurement", "properties":[{"id":"purity", "type":{"kind":"decimal", "scale":6}}]});
     let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(json!([{"irVersion":"0.1", "artifactId":"quality.Measurement.entity", "kind":"entity", "namespace":"quality", "name":"Measurement", "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"}, "dependencies":[], "provenance":{"source":"authoring_sdk"}, "payload":{"entityVersion":"2.0", "objectType":object}}, {"irVersion":"0.1", "artifactId":"quality.purity.law", "kind":"law", "namespace":"quality", "name":"purity", "version":"0.1.0", "lifecycle":"draft", "scope":{"orgId":"org_demo", "environmentId":"dev"}, "dependencies":[{"artifactId":"quality.Measurement.entity", "kind":"entity", "version":"0.1.0", "required":true}], "provenance":{"source":"authoring_sdk"}, "payload":{ "lawVersion":"0.1", "id":"purity_in_range", "owner":"quality.controls", "severity":severity, "rationale":"Purity must be within zero and one", "provenance":{"source":"authoring_sdk"}, "subject":"quality.Measurement", "scope":{"root":{"kind":"entity", "id":"quality.Measurement"}, "objectTypes":["quality.Measurement"]}, "modality":{"kind":"always"}, "response":{"kind":"predicate", "expression":"self.purity >= 0 and self.purity <= 1"} }}])).expect("typed synthetic declarations");
     assert_eq!(
@@ -48,18 +60,10 @@ fn purity_quality_host_with_severity(
     store
         .install_definitions(model, input, Some(0), "org_demo/dev")
         .expect("admitted definitions");
-    norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("host")
+    store
 }
 
-fn capture_purity(
-    cell: &mut norn_cell::SqliteCell<
-        norn_kernel::ObservationEvent,
-        norn_kernel::cell_host::JsonObject,
-        norn_kernel::cell_host::JsonObject,
-    >,
-    delivery: &str,
-    purity: &str,
-) {
+fn capture_purity(cell: &mut QualityCell, delivery: &str, purity: &str) {
     capture_purity_with_retry(cell, delivery, purity, true);
 }
 
@@ -133,7 +137,11 @@ fn capture_purity_with_retry(
     ));
 }
 
-fn tighten_purity_law(cell: QualityCell, path: &Path) -> QualityCell {
+fn install_quality_upgrade(path: &Path) -> (CellStore, String) {
+    let mut cell = purity_quality_host(path);
+    capture_purity(&mut cell, "original", "1.20");
+    let original = quality_review(&cell)[0].id.clone();
+
     let previous = cell.store().defs(None).expect("installed");
     let mut artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_str(&previous.canonical_set).expect("artifacts");
@@ -159,11 +167,30 @@ fn tighten_purity_law(cell: QualityCell, path: &Path) -> QualityCell {
     store
         .install_definitions(model, input, Some(previous.version), "org_demo/dev")
         .expect("upgrade");
-    QualityCell::new(store, SCOPE, |_| BTreeMap::new()).expect("driver")
+    let mut cell = quality_cell(store);
+    assert_eq!(
+        quality_review(&cell)[0].status,
+        norn_ir::DataQualityFindingStatus::Open
+    );
+    capture_purity(&mut cell, "still-invalid", "1.30");
+    assert!(
+        quality_review(&cell)
+            .iter()
+            .all(|f| f.status == norn_ir::DataQualityFindingStatus::Open)
+    );
+    (cell.into_store(), original)
+}
+
+fn quality_review(cell: &QualityCell) -> Vec<norn_ir::DataQualityFinding> {
+    cell.store()
+        .read()
+        .observation_findings(MAIN_WORLD, "quality.Measurement", "MEAS-1")
+        .expect("version-bound review")
 }
 
 #[test]
 fn obs_recovery_upgrade_uses_each_findings_retained_model() {
+    let (seed, original) = SeededStore::capture_with(install_quality_upgrade);
     hegel::hegel(|tc| {
         let fraction = tc.draw(
             hegel::generators::integers::<u16>()
@@ -172,41 +199,13 @@ fn obs_recovery_upgrade_uses_each_findings_retained_model() {
         );
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("upgrade.sqlite");
-        let mut cell = purity_quality_host(&path);
-        capture_purity(&mut cell, "original", "1.20");
-        let original = cell
-            .store()
-            .read()
-            .observation_findings(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-            .expect("findings")[0]
-            .clone();
-        let mut cell = tighten_purity_law(cell, &path);
-        let review = |cell: &norn_cell::SqliteCell<
-            norn_kernel::ObservationEvent,
-            norn_kernel::cell_host::JsonObject,
-            norn_kernel::cell_host::JsonObject,
-        >| {
-            cell.store()
-                .read()
-                .observation_findings(MAIN_WORLD, "quality.Measurement", "MEAS-1")
-                .expect("version-bound review")
-        };
-        assert_eq!(
-            review(&cell)[0].status,
-            norn_ir::DataQualityFindingStatus::Open
-        );
-        capture_purity(&mut cell, "still-invalid", "1.30");
-        assert!(
-            review(&cell)
-                .iter()
-                .all(|f| f.status == norn_ir::DataQualityFindingStatus::Open)
-        );
+        let mut cell = quality_cell(seed.open(&path));
         capture_purity(&mut cell, "passes-old-law", &format!("0.{fraction:03}"));
-        let findings = review(&cell);
+        let findings = quality_review(&cell);
         assert_eq!(
             findings
                 .iter()
-                .find(|f| f.id == original.id)
+                .find(|f| f.id == original)
                 .expect("original retained")
                 .status,
             norn_ir::DataQualityFindingStatus::Resolved
@@ -225,7 +224,7 @@ fn obs_recovery_upgrade_uses_each_findings_retained_model() {
         );
         capture_purity(&mut cell, "passes-both-laws", "0.40");
         assert!(
-            review(&cell)
+            quality_review(&cell)
                 .iter()
                 .all(|f| f.status == norn_ir::DataQualityFindingStatus::Resolved)
         );
@@ -236,7 +235,7 @@ fn obs_recovery_upgrade_uses_each_findings_retained_model() {
                 .expect("recovered")
                 .is_some()
         );
-        assert_recovered_finding_is_anchored(&cell, &path, &original.id);
+        assert_recovered_finding_is_anchored(&cell, &path, &original);
     });
 }
 
@@ -426,6 +425,12 @@ fn obs_evidence_legacy_candidates_do_not_block_a_verified_producer() {
 }
 
 fn mapping_bundle_store(path: &Path) -> CellStore {
+    static SEED: OnceLock<SeededStore> = OnceLock::new();
+    SEED.get_or_init(|| SeededStore::capture(install_mapping_bundle_store))
+        .open(path)
+}
+
+fn install_mapping_bundle_store(path: &Path) -> CellStore {
     let cell = purity_quality_host(path);
     let previous = cell.store().defs(None).expect("installed");
     let mut artifacts: Vec<norn_ir::ArtifactEnvelope> =
@@ -564,30 +569,51 @@ norn_testkit::proptest::proptest! {
     }
 }
 
-norn_testkit::proptest::proptest! {
-    #[test]
-    fn mapping_bundle_processing_replay_has_one_bundle_and_finding(deliveries in 2usize..5) {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("mapped.sqlite");
-        let mut store = mapping_bundle_store(&path);
-        let raw = bundle_raw("MEAS-1", "1.20");
-        let input = bundle_input();
-        let model = store.model().clone();
-        for index in 0..deliveries {
-            let (id, inserted) = store.inject_mapping_bundle(&raw, &input).expect("capture");
-            norn_testkit::proptest::prop_assert_eq!(inserted, index == 0);
-            let mut cell = norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("driver");
-            norn_testkit::proptest::prop_assert_eq!(cell.process_mapping_bundle(&id).expect("processing"), index == 0);
-            let reader = cell.store().read();
-            let findings = reader.observation_findings(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("review");
-            norn_testkit::proptest::prop_assert_eq!(findings.len(), 1);
-            norn_testkit::proptest::prop_assert!(reader.authoritative_object(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("projection").is_none());
-            norn_testkit::proptest::prop_assert!(reader.object(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("raw").is_some());
-            let persisted = reader.ledger_page(0, 100).expect("history").into_iter().filter(|e| e.event.get("op").and_then(Value::as_str) == Some("data_quality_finding")).count();
-            norn_testkit::proptest::prop_assert_eq!(persisted, 1);
-            drop(cell);
-            store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("restart");
-        }
+#[test]
+fn mapping_bundle_processing_replay_has_one_bundle_and_finding() {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("mapped.sqlite");
+    let mut store = mapping_bundle_store(&path);
+    let raw = bundle_raw("MEAS-1", "1.20");
+    let input = bundle_input();
+    let model = store.model().clone();
+    // The two- and three-delivery histories are prefixes of the four-delivery
+    // history. Check the same state and restart after every delivery.
+    for index in 0..4 {
+        let (id, inserted) = store.inject_mapping_bundle(&raw, &input).expect("capture");
+        assert_eq!(inserted, index == 0);
+        let mut cell =
+            norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("driver");
+        assert_eq!(
+            cell.process_mapping_bundle(&id).expect("processing"),
+            index == 0
+        );
+        let reader = cell.store().read();
+        let findings = reader
+            .observation_findings(MAIN_WORLD, "quality.Measurement", "MEAS-1")
+            .expect("review");
+        assert_eq!(findings.len(), 1);
+        assert!(
+            reader
+                .authoritative_object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
+                .expect("projection")
+                .is_none()
+        );
+        assert!(
+            reader
+                .object(MAIN_WORLD, "quality.Measurement", "MEAS-1")
+                .expect("raw")
+                .is_some()
+        );
+        let persisted = reader
+            .ledger_page(0, 100)
+            .expect("history")
+            .into_iter()
+            .filter(|e| e.event.get("op").and_then(Value::as_str) == Some("data_quality_finding"))
+            .count();
+        assert_eq!(persisted, 1);
+        drop(cell);
+        store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("restart");
     }
 }
 
@@ -2074,11 +2100,6 @@ fn r2_blocker3a_hidden_disputed_row_in_predicate_slice_refuses_as_target_not_fou
     );
 }
 
-type QualityCell = norn_cell::SqliteCell<
-    norn_kernel::ObservationEvent,
-    norn_ir::RuntimeObject,
-    norn_ir::RuntimeObject,
->;
 const MEASUREMENT: &str = "quality.Measurement";
 const MEASUREMENT_ID: &str = "MEAS-1";
 
@@ -2168,82 +2189,102 @@ fn assert_quarantined(cell: &QualityCell, severity: norn_ir::DataQualitySeverity
 fn observed_law_failures_remain_quarantined_across_retries_until_correction() {
     use hegel::generators as gs;
     use norn_ir::DataQualitySeverity::{Error, Warning};
+    let check = |purity: &str, deliveries| {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("error.sqlite");
+        assert_law_recovery(
+            purity_quality_host(&path),
+            &path,
+            purity,
+            deliveries,
+            Error,
+            "0.80",
+        );
+        let path = dir.path().join("warning.sqlite");
+        assert_law_recovery(
+            warning_quality_host(&path),
+            &path,
+            purity,
+            deliveries,
+            Warning,
+            "0.50",
+        );
+    };
+    // Exercise every delivery count for the fixed spelling once. The generated
+    // cases independently vary the spelling and history length.
+    for deliveries in 2..=5 {
+        check("1.20", deliveries);
+    }
     hegel::hegel(|tc| {
         let fraction = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
         let deliveries = tc.draw(gs::integers::<usize>().min_value(2).max_value(5));
-        for (level, severity, corrected) in [("error", Error, "0.80"), ("warning", Warning, "0.50")]
-        {
-            for purity in ["1.20".to_owned(), format!("1.{fraction:03}")] {
-                let dir = tempfile::tempdir().expect("directory");
-                let path = dir.path().join("quality.sqlite");
-                let mut cell = purity_quality_host_with_severity(&path, level);
-                assert_native_law_refusal(&mut cell, &purity);
-                let mut previous = None;
-                for delivery in 0..deliveries {
-                    capture_purity(&mut cell, &format!("delivery-{delivery}"), &purity);
-                    let model = cell.store().model().clone();
-                    drop(cell);
-                    cell = QualityCell::open(&path, model, StoreOptions::default(), SCOPE, |_| {
-                        BTreeMap::new()
-                    })
-                    .expect("restart");
-                    let id = assert_quarantined(&cell, severity);
-                    if let Some(prior) = previous.replace(id.clone()) {
-                        assert_eq!(prior, id);
-                    }
-                }
-                capture_purity(&mut cell, "corrected", corrected);
-                let reader = cell.store().read();
-                assert!(
-                    reader
-                        .authoritative_object(MAIN_WORLD, MEASUREMENT, MEASUREMENT_ID)
-                        .expect("authority")
-                        .is_some()
-                );
-                let findings = reader
-                    .observation_findings(MAIN_WORLD, MEASUREMENT, MEASUREMENT_ID)
-                    .expect("resolved finding");
-                assert_eq!(findings.len(), 1);
-                assert_eq!(
-                    findings[0].status,
-                    norn_ir::DataQualityFindingStatus::Resolved
-                );
-                let persisted = purity_finding_events(&cell);
-                assert_eq!(persisted.len(), 1);
-                assert_eq!(
-                    persisted[0]
-                        .event
-                        .get("fact")
-                        .and_then(|fact| fact.get("status"))
-                        .and_then(Value::as_str),
-                    Some("open")
-                );
-            }
-        }
+        check(&format!("1.{fraction:03}"), deliveries);
     });
+}
+
+fn assert_law_recovery(
+    mut cell: QualityCell,
+    path: &Path,
+    purity: &str,
+    deliveries: usize,
+    severity: norn_ir::DataQualitySeverity,
+    corrected: &str,
+) {
+    assert_native_law_refusal(&mut cell, purity);
+    let mut previous = None;
+    for delivery in 0..deliveries {
+        capture_purity(&mut cell, &format!("delivery-{delivery}"), purity);
+        let model = cell.store().model().clone();
+        drop(cell);
+        cell = QualityCell::open(path, model, StoreOptions::default(), SCOPE, |_| {
+            BTreeMap::new()
+        })
+        .expect("restart");
+        let id = assert_quarantined(&cell, severity);
+        if let Some(prior) = previous.replace(id.clone()) {
+            assert_eq!(prior, id);
+        }
+    }
+    capture_purity(&mut cell, "corrected", corrected);
+    let reader = cell.store().read();
+    assert!(
+        reader
+            .authoritative_object(MAIN_WORLD, MEASUREMENT, MEASUREMENT_ID)
+            .expect("authority")
+            .is_some()
+    );
+    let findings = reader
+        .observation_findings(MAIN_WORLD, MEASUREMENT, MEASUREMENT_ID)
+        .expect("resolved finding");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        findings[0].status,
+        norn_ir::DataQualityFindingStatus::Resolved
+    );
+    let persisted = purity_finding_events(&cell);
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(
+        persisted[0]
+            .event
+            .get("fact")
+            .and_then(|fact| fact.get("status"))
+            .and_then(Value::as_str),
+        Some("open")
+    );
 }
 
 norn_testkit::proptest::proptest! {
     #[test]
     fn feed_conflict_replay_preserves_first_capture_and_one_finding(fraction in 1u16..1000, deliveries in 2i64..5) {
+        static SEED: OnceLock<(SeededStore, (String, norn_cell::ObjectRecord))> = OnceLock::new();
+        let (seed, (accepted_id, before)) =
+            SEED.get_or_init(|| SeededStore::capture_with(prepare_feed_conflict));
+        let before = before.clone();
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("conflict.sqlite");
-        let mut store = mapping_bundle_store(&path);
+        let mut store = seed.open_unsynced(&path);
         let input = bundle_input();
-        let original = bundle_raw("MEAS-1", "0.90");
-        let (accepted_id, _) = store.inject_mapping_bundle(&original, &input).expect("original");
         let model = store.model().clone();
-        let mut cell = norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("driver");
-        cell.process_mapping_bundle(&accepted_id).expect("apply first");
-        drop(cell);
-        store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("second mapping context");
-        let mut alternate = input.clone(); alternate.mapping = "quality.alternate".into();
-        let (second_id, _) = store.inject_mapping_bundle(&original, &alternate).expect("second role");
-        let mut cell = norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("driver");
-        cell.process_mapping_bundle(&second_id).expect("apply second role");
-        let before = cell.store().obj(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("object");
-        drop(cell);
-        store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("restart");
         let mut expected_id = None;
         for attempt in 0..deliveries {
             let mut raw = bundle_raw("MEAS-1", &format!("1.{fraction:03}"));
@@ -2257,7 +2298,7 @@ norn_testkit::proptest::proptest! {
             let observed: norn_kernel::Observed<Value> = norn_ir::runtime::decode(&pending[0].observed).expect("envelope");
             let conflict: norn_cell::mapping_conflict::MappingConflict = norn_ir::runtime::decode(&observed.input).expect("typed finding");
             store.read().recheck_mapping_conflict(&conflict).expect("recomputed evidence");
-            norn_testkit::proptest::prop_assert_eq!(&conflict.accepted_bundle_id, &accepted_id);
+            norn_testkit::proptest::prop_assert_eq!(&conflict.accepted_bundle_id, accepted_id);
             norn_testkit::proptest::prop_assert_eq!(conflict.finding.status, norn_ir::DataQualityFindingStatus::Open);
             let mut forged = conflict.clone(); forged.finding.message.push('!');
             norn_testkit::proptest::prop_assert!(matches!(store.read().recheck_mapping_conflict(&forged), Err(CellError::MappingBundleMismatch)));
@@ -2285,10 +2326,10 @@ norn_testkit::proptest::proptest! {
             norn_testkit::proptest::prop_assert!(norn_kernel::CellHost::load(&cell, &governed).is_err());
             let page = cell.store().read().authoritative_page(MAIN_WORLD, "quality.Measurement", None, 10).expect("aggregate population");
             norn_testkit::proptest::prop_assert_eq!(page.quarantine_count, 2);
-            norn_testkit::proptest::prop_assert_eq!(page.records, []);
+            norn_testkit::proptest::prop_assert!(page.records.is_empty());
             norn_testkit::proptest::prop_assert_eq!(cell.store().read().observation_findings(MAIN_WORLD, "quality.Measurement", "MEAS-1").expect("review").len(), 1);
             drop(cell);
-            store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("restart");
+            store = open_unsynced_store(&path, model.clone());
         }
         let mut correction = bundle_raw("MEAS-1", "0.80");
         correction.input.as_object_mut().expect("raw").insert("event_id".into(), Value::from("2"));
@@ -2299,4 +2340,34 @@ norn_testkit::proptest::proptest! {
         norn_testkit::proptest::prop_assert_eq!(cell.store().read().object_at_version(MAIN_WORLD, "quality.Measurement", "MEAS-1", before.version).expect("immutable first version"), Some(before));
 
     }
+}
+
+fn prepare_feed_conflict(path: &Path) -> (CellStore, (String, norn_cell::ObjectRecord)) {
+    let mut store = mapping_bundle_store(path);
+    let original = bundle_raw("MEAS-1", "0.90");
+    let mut input = bundle_input();
+    let (accepted_id, _) = store
+        .inject_mapping_bundle(&original, &input)
+        .expect("original");
+    let model = store.model().clone();
+    let driver = |store| {
+        norn_cell::SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("driver")
+    };
+    let mut cell = driver(store);
+    cell.process_mapping_bundle(&accepted_id)
+        .expect("apply first");
+    drop(cell);
+    store = CellStore::open(path, model, StoreOptions::default()).expect("second mapping context");
+    input.mapping = "quality.alternate".into();
+    let (second_id, _) = store
+        .inject_mapping_bundle(&original, &input)
+        .expect("second role");
+    let mut cell = driver(store);
+    cell.process_mapping_bundle(&second_id)
+        .expect("apply second role");
+    let before = cell
+        .store()
+        .obj(MAIN_WORLD, "quality.Measurement", "MEAS-1")
+        .expect("object");
+    (cell.into_store(), (accepted_id, before))
 }

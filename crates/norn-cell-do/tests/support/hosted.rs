@@ -79,8 +79,9 @@ pub(crate) fn document(response: &Response) -> (u16, Value) {
     (response.status, json_of(response))
 }
 
-pub(crate) fn key() -> SigningKey {
-    SigningKey::from_bytes(&[1; 32])
+pub(crate) fn key() -> &'static SigningKey {
+    static KEY: std::sync::OnceLock<SigningKey> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| SigningKey::from_bytes(&[1; 32]))
 }
 
 pub(crate) fn jwks() -> String {
@@ -100,7 +101,7 @@ pub(crate) fn sign_with(signer: &SigningKey, claims: &Value) -> String {
 }
 
 pub(crate) fn sign_bearer(claims: &Value) -> String {
-    sign_with(&key(), claims)
+    sign_with(key(), claims)
 }
 
 pub(crate) fn bearer(

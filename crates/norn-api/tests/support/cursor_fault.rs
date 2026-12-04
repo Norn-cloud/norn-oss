@@ -4,10 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use norn_api::host::DevHost;
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
-use norn_cell::{CellError, CellStore, StoreOptions};
-use norn_ir::ArtifactEnvelope;
+use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, StoreOptions};
 
-use super::rest::{admit_and_model, cell_scope};
+use super::rest::cell_scope;
 
 pub(crate) struct TempDb {
     _directory: tempfile::TempDir,
@@ -124,11 +123,10 @@ impl SqlEngine for FaultEngine {
 pub(crate) type FaultableHost = (DevHost<FaultEngine>, Arc<AtomicBool>, Arc<AtomicBool>);
 
 pub(crate) fn faultable_host(
-    artifacts: &[ArtifactEnvelope],
+    model: &Model,
     path: Option<&Path>,
-    install: bool,
+    input: Option<InstalledDefinitionInput>,
 ) -> Result<FaultableHost, String> {
-    let (model, input) = admit_and_model(artifacts)?;
     let fail_cursor_write = Arc::new(AtomicBool::new(false));
     let fail_ledger_write = Arc::new(AtomicBool::new(false));
     let inner = match path {
@@ -145,9 +143,9 @@ pub(crate) fn faultable_host(
     let mut store =
         CellStore::from_engine(engine, model.clone()).map_err(|error| error.to_string())?;
     let scope = cell_scope();
-    if install {
+    if let Some(input) = input {
         store
-            .install_definitions(model, input, Some(0), &scope.key())
+            .install_definitions(model.clone(), input, Some(0), &scope.key())
             .map_err(|error| error.to_string())?;
     }
     let host = DevHost::from_store(store, scope, |_| std::collections::BTreeMap::new())

@@ -73,7 +73,8 @@ mod tests {
     }
 
     fn open_faultable_host(artifacts: &[ArtifactEnvelope], path: Option<&Path>) -> FaultableHost {
-        faultable_host(artifacts, path, true).expect("faultable REST host")
+        let (model, input) = admit_and_model(artifacts).expect("admitted fixture");
+        faultable_host(&model, path, Some(input)).expect("faultable REST host")
     }
 
     fn open_native_host_at(artifacts: &[ArtifactEnvelope], path: &Path) -> DevHost<NativeEngine> {

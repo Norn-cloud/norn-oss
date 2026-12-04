@@ -66,9 +66,7 @@ fn progress(store: &CellStore, context: &mut QueryContext, at: u64) {
 
 impl Run {
     fn new(path: &Path, writes: Vec<FactWriteRow>) -> Self {
-        let (seed, plan, mut context) = fixture();
-        let model = seed.model().clone();
-        drop(seed);
+        let (model, plan, mut context) = fixture_model();
         let mut store =
             CellStore::open(path, model.clone(), StoreOptions::default()).expect("open");
         store

@@ -8,7 +8,7 @@ use crate::hosted::request as http_request;
 use crate::hosted::root;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::governed::GovernedCommit as _;
 use norn_api::analytics_routes::{
@@ -30,7 +30,7 @@ use norn_cell::compute::{ALL_MEMBERS, Freshness};
 use norn_cell::engine::NativeEngine;
 use norn_cell::flow_run::RunStarter;
 use norn_cell::{
-    CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD,
+    CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD, Model,
     ObjectRecord, StoreOptions,
 };
 use norn_cell_do::connect::Connect;
@@ -527,9 +527,17 @@ impl QuestionCell {
         extra_artifacts: &[ArtifactEnvelope],
         pre_commit: Option<PreCommitHook<'_>>,
     ) -> Self {
-        let mut artifacts = catalog_artifacts(with_erpnext, with_markings);
-        artifacts.extend(extra_artifacts.iter().cloned());
-        let (model, input) = crate::source_freshness::tests::admit_and_build_install(&artifacts, 1);
+        static ERPNEXT: OnceLock<(Model, InstalledDefinitionInput)> = OnceLock::new();
+        let prepare = || {
+            let mut artifacts = catalog_artifacts(with_erpnext, with_markings);
+            artifacts.extend(extra_artifacts.iter().cloned());
+            crate::source_freshness::tests::admit_and_build_install(&artifacts, 1)
+        };
+        let (model, input) = if with_erpnext && !with_markings && extra_artifacts.is_empty() {
+            ERPNEXT.get_or_init(prepare).clone()
+        } else {
+            prepare()
+        };
         let scope = crate::hosted::scope("org_demo", "dev");
         let mut store = match db_path {
             Some(path) => {
@@ -1062,13 +1070,25 @@ impl GuardModel {
 }
 
 #[test]
+#[allow(
+    clippy::expect_used,
+    reason = "each generated case copies the installed fixture"
+)]
 fn question_guard_follows_the_sync_and_authority_model() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let seed_path = directory.path().join("seed.sqlite");
+    {
+        let cell = QuestionCell::open_with(true, false, Some(&seed_path), &[], None);
+        cell.install_order_line_question(60_000, None);
+        cell.install_guard_flow(None);
+    }
     crate::hosted::assert_hegel(2, |tc| {
         use norn_testkit::hegel::generators::integers;
 
-        let cell = QuestionCell::open(true, false);
-        cell.install_order_line_question(60_000, None);
-        cell.install_guard_flow(None);
+        let case = tempfile::tempdir_in(directory.path()).expect("case directory");
+        let path = case.path().join("cell.sqlite");
+        std::fs::copy(&seed_path, &path).expect("copy installed question and flow");
+        let cell = QuestionCell::reopen_at(&path);
         let fresh = tc.draw(integers::<u64>().min_value(5).max_value(59));
         let stale = tc.draw(integers::<u64>().min_value(61).max_value(180));
         let resync = stale.saturating_add(1);
@@ -1304,30 +1324,47 @@ fn assert_approval_settles_definition_changed(cell: &QuestionCell, run_id: &str,
     );
 }
 
-type ParkedDrift = (&'static str, fn() -> QuestionCell, fn(&QuestionCell));
+type ParkedDrift = (
+    &'static str,
+    Option<fn() -> QuestionCell>,
+    fn(&QuestionCell),
+);
+
+fn prepare_parked_drift(cell: &QuestionCell) {
+    cell.install_order_line_question(60_000, None);
+    cell.install_decide_then_question_flow();
+    cell.sync_erpnext(T0);
+}
 
 /// Each pinned input independently fences a parked step when a decider wakes it.
 #[test]
+#[allow(
+    clippy::expect_used,
+    reason = "the first two cases copy the same synced fixture"
+)]
 fn approval_cannot_drive_a_question_after_pinned_inputs_drift() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let seed_path = directory.path().join("seed.sqlite");
+    {
+        let cell = QuestionCell::open_with(true, false, Some(&seed_path), &[], None);
+        prepare_parked_drift(&cell);
+    }
+
     let changes: [ParkedDrift; 4] = [
-        (
-            "retained-question",
-            || QuestionCell::open(true, false),
-            |cell| {
-                cell.install_order_line_question(30_000, Some(1));
-            },
-        ),
+        ("retained-question", None, |cell| {
+            cell.install_order_line_question(30_000, Some(1));
+        }),
         (
             "mapping-dependency",
-            || QuestionCell::open(true, false),
+            None,
             QuestionCell::upgrade_erpnext_mapping,
         ),
-        ("persisted-connector", bound_connector_cell, |cell| {
+        ("persisted-connector", Some(bound_connector_cell), |cell| {
             cell.upgrade_artifact_version("erpnext.bound.connector", "0.1.1");
         }),
         (
             "persisted-binding",
-            || {
+            Some(|| {
                 QuestionCell::open_with(
                     true,
                     false,
@@ -1335,15 +1372,20 @@ fn approval_cannot_drive_a_question_after_pinned_inputs_drift() {
                     std::slice::from_ref(&alt_connector()),
                     None,
                 )
-            },
+            }),
             rebind_to_alt_connector,
         ),
     ];
     for (case, open, drift) in changes {
-        let cell = open();
-        cell.install_order_line_question(60_000, None);
-        cell.install_decide_then_question_flow();
-        cell.sync_erpnext(T0);
+        let cell = if let Some(open) = open {
+            let cell = open();
+            prepare_parked_drift(&cell);
+            cell
+        } else {
+            let path = directory.path().join(format!("{case}.sqlite"));
+            std::fs::copy(&seed_path, &path).expect("copy synced fixture");
+            QuestionCell::reopen_at(&path)
+        };
         assert_parked_decide(&cell, case, MEMBER);
         drift(&cell);
         assert_approval_settles_definition_changed(&cell, case, true);

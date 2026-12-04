@@ -10,7 +10,7 @@ use super::builders::{add_link, delete_row, put_row, writes_batch};
 use super::common::delegate_sql_engine;
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::{path::Path, sync::OnceLock};
 
 use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue,
@@ -27,14 +27,21 @@ use norn_testkit::hegel;
 use serde_json::json;
 
 fn model(with_optional_property: bool) -> Model {
-    let mut properties = vec![json!({"id":"name","type":{"kind":"text"}})];
-    if with_optional_property {
-        properties
-            .push(json!({ "id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true} }));
-    }
-    let definition = serde_json::from_value(json!({ "name":"defs.Item", "properties":properties }))
-        .expect("object type decodes");
-    Model::from_definitions(&[definition], &[]).expect("model projects")
+    static MODELS: [OnceLock<Model>; 2] = [const { OnceLock::new() }; 2];
+    MODELS[usize::from(with_optional_property)]
+        .get_or_init(|| {
+            let mut properties = vec![json!({"id":"name","type":{"kind":"text"}})];
+            if with_optional_property {
+                properties.push(
+                    json!({ "id":"note", "type":{"kind":"text"}, "constraints":{"nullable":true} }),
+                );
+            }
+            let definition =
+                serde_json::from_value(json!({ "name":"defs.Item", "properties":properties }))
+                    .expect("object type decodes");
+            Model::from_definitions(&[definition], &[]).expect("model projects")
+        })
+        .clone()
 }
 
 fn parent_rows_migration_model(owned: bool) -> Model {

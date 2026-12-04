@@ -651,24 +651,27 @@ impl SqlEngine for ProvisionFault {
 }
 
 fn provision_input() -> InstalledDefinitionInput {
-    InstalledDefinitionInput {
-        canonical_set: model_set(&model(false), &json!({})),
-        registry: Vec::new(),
-        receipt_sha256: "synthetic".to_owned(),
-        admission_receipt: None,
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: Some(
-            String::from_utf8(
-                norn_ir::runtime::encode(&norn_ir::LayoutSidecar::default())
-                    .expect("layout")
-                    .canonical_json()
-                    .expect("canonical layout"),
-            )
-            .expect("UTF-8 layout"),
-        ),
-    }
+    static INPUT: OnceLock<InstalledDefinitionInput> = OnceLock::new();
+    INPUT
+        .get_or_init(|| InstalledDefinitionInput {
+            canonical_set: model_set(&model(false), &json!({})),
+            registry: Vec::new(),
+            receipt_sha256: "synthetic".to_owned(),
+            admission_receipt: None,
+            readmission: None,
+            diff: json!({}),
+            installed_at: 1,
+            layout: Some(
+                String::from_utf8(
+                    norn_ir::runtime::encode(&norn_ir::LayoutSidecar::default())
+                        .expect("layout")
+                        .canonical_json()
+                        .expect("canonical layout"),
+                )
+                .expect("UTF-8 layout"),
+            ),
+        })
+        .clone()
 }
 
 #[test]
