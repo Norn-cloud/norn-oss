@@ -4,30 +4,19 @@
     reason = "test helpers fail fast on unreadable fixtures"
 )]
 
+mod common;
+
+use common::render;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::loc_cap::{
     MAX_NON_TEST_LOC, check_loc_cap, loc_baseline_json, loc_counts, non_test_loc,
 };
 use serde_json::json;
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("workspace root")
-}
-
-fn render(violations: &[Violation]) -> String {
-    violations
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
     violations.iter().map(|v| v.rule).collect()
@@ -45,21 +34,6 @@ fn write_file(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     std::fs::write(path, text).expect("write");
-}
-
-#[test]
-fn workspace_non_test_loc_matches_cap_and_baseline() {
-    let baseline =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("loc-baseline.json"))
-            .expect("read loc-baseline.json");
-    let found = loc_counts(&workspace_root()).expect("scan crates/");
-    let v = check_loc_cap(&found, &baseline).expect("parse loc-baseline.json");
-    assert!(
-        v.is_empty(),
-        "LOC cap violations:\n{}\n\ncurrent files over {MAX_NON_TEST_LOC} non-test LOC:\n{}",
-        render(&v),
-        serde_json::to_string_pretty(&loc_baseline_json(&found)).expect("json")
-    );
 }
 
 #[test]

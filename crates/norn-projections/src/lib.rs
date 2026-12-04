@@ -3,6 +3,7 @@ pub mod interop;
 pub mod lifecycle;
 pub mod lineage;
 pub mod mcp;
+/// Goal program adapters and lexicographic optimization projection.
 pub mod optimization;
 pub mod sqlite_ddl;
 pub mod tool_manifest;

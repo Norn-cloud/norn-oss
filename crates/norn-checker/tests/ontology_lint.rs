@@ -168,6 +168,29 @@ fn edit_object_type(
 }
 
 #[test]
+fn gap_001_requires_explicit_immutability_even_with_only_create_actions() {
+    let create: ArtifactEnvelope = serde_json::from_str(
+        r#"{"irVersion":"0.1","artifactId":"sales.invoice.create.action","kind":"action","namespace":"sales","name":"Create invoice","version":"0.1.0","lifecycle":"draft","dependencies":[],"scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk","sourcePath":"fixtures/ir/lint"},"payload":{"actionId":"sales.invoice.create","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"change":"created","entityKind":"sales.Invoice"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"sales.Invoice","entityArtifactId":"sales.Invoice.entity","entityArtifactVersion":"0.1.0","objectIdField":"id","writeMode":{"kind":"create_only"}}}}"#,
+    )
+    .expect("create-only action");
+    for immutable in [true, false] {
+        let mut fixture = load_fixture("NORN-GAP-001", "positive");
+        edit_object_type(fixture.artifacts.first_mut().expect("invoice"), |def| {
+            def.insert("immutable".to_owned(), immutable.into());
+        });
+        fixture.artifacts.push(create.clone());
+        let findings = lint_loaded_fixture(fixture, &LintThresholds::default());
+        assert_eq!(
+            findings
+                .iter()
+                .any(|f| f.code == "ontology.lint.unattached_state_enum"),
+            !immutable,
+            "{findings:?}"
+        );
+    }
+}
+
+#[test]
 fn every_rule_has_a_positive_and_a_negative_fixture() {
     assert_ne!(RULES, []);
     for rule in RULES {

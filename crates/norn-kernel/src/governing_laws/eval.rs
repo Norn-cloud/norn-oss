@@ -252,6 +252,18 @@ fn evaluate_bound(
             )?,
         },
     };
+    if let Some(observer) = eval.catalog.observer {
+        use crate::action_commit::trace::{LawOutcome, LawTrace};
+        observer.law(LawTrace {
+            law_id: law.id.clone(),
+            on_type: law.subject.clone(),
+            outcome: if result.is_ok() {
+                LawOutcome::Held
+            } else {
+                LawOutcome::Violated
+            },
+        });
+    }
     if let Err(outcome) = result {
         let mut failure = law_failure(artifact, law, outcome, invariant_failure)?;
         failure.values = law_operands(law, eval.values, &bound.targets, &bound.sources);

@@ -13,34 +13,29 @@
 //! `ViewIR` v1 typed transforms: admission laws and the exact interpreter
 //! (VIEW-TYPE-1 … VIEW-ENGINE-1, docs/spec/core/03-query-compute.md).
 
+use crate::ir_fixture as ir;
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::Diagnostic;
 use norn_checker::transform::eval::{InputRow, TransformInput, evaluate};
 use norn_checker::transform::{admit, codes};
-use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
 use norn_ir::metric::TimeGrain;
 use norn_ir::{ArtifactEnvelope, Decimal, RuntimeValue};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
 fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind,
-        "namespace": "shop", "name": id, "version": "0.1.0", "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": dependencies,
-        "provenance": {"source": "authoring_sdk"}, "payload": payload
-    })
+    ir::Envelope::draft(id, kind, "shop", id, "0.1.0")
+        .scoped(ir::demo_scope())
+        .authored(None)
+        .depending_on(json!(dependencies))
+        .payload(json!(payload))
 }
 
 fn entity(name: &str, object_type: Value) -> Value {
     let mut object_type = object_type;
     object_type["name"] = json!(name);
-    artifact(
-        name,
-        "entity",
-        json!([]),
-        json!({"entityVersion": "2.0", "objectType": object_type}),
-    )
+    artifact(name, "entity", json!([]), ir::entity(json!(object_type)))
 }
 
 fn money() -> Value {
@@ -54,10 +49,10 @@ fn ontology() -> Vec<Value> {
             "shop.Customer",
             json!({
                 "properties": [
-                    {"id": "email", "type": {"kind": "text"}},
-                    {"id": "region", "type": {"kind": "text"}},
-                    {"id": "credit", "type": {"kind": "decimal", "scale": 2,
-                        "additivity": {"kind": "additive"}}}
+                    ir::primitive_property("email", "text"),
+                    ir::primitive_property("region", "text"),
+                    ir::property("credit", json!({"kind": "decimal", "scale": 2,
+                        "additivity": {"kind": "additive"}}))
                 ],
                 "identity": [{"name": "email", "properties": ["email"],
                     "rule": {"normalize": [{"property": "email", "steps": ["trim", "lowercase"]}]}}]
@@ -66,7 +61,7 @@ fn ontology() -> Vec<Value> {
         entity(
             "shop.Tag",
             json!({
-                "properties": [{"id": "label", "type": {"kind": "text"}}]
+                "properties": [ir::primitive_property("label", "text")]
             }),
         ),
         entity(
@@ -74,18 +69,18 @@ fn ontology() -> Vec<Value> {
             json!({
                 "properties": [
                     {"id": "placed_at", "type": {"kind": "timestamp", "timezone": "utc"}},
-                    {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EGP"}, {"value": "USD"}]}},
+                    {"id": "currency", "type": ir::enum_type(&["EGP", "USD"])},
                     {"id": "amount", "type": money()},
                     {"id": "flat", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}},
-                    {"id": "balance", "type": {"kind": "decimal", "scale": 2,
-                        "additivity": {"kind": "semi_additive"}}},
+                    ir::property("balance", json!({"kind": "decimal", "scale": 2,
+                        "additivity": {"kind": "semi_additive"}})),
                     {"id": "rate", "type": {"kind": "decimal", "scale": 4}},
                     {"id": "note", "constraints": {"nullable": true}, "type": {"kind": "text"}}
                 ],
                 "links": [
                     {"id": "customer", "target": "shop.Customer",
                         "cardinality": {"to": "one", "from": "many", "required": true}},
-                    {"id": "tags", "target": "shop.Tag", "cardinality": {"to": "many", "from": "many"}}
+                    ir::link("tags", "shop.Tag", "many", "many")
                 ]
             }),
         ),
@@ -93,9 +88,9 @@ fn ontology() -> Vec<Value> {
             "shop.Lead",
             json!({
                 "properties": [
-                    {"id": "email", "type": {"kind": "text"}},
-                    {"id": "source", "type": {"kind": "text"}},
-                    {"id": "score", "type": {"kind": "integer"}}
+                    ir::primitive_property("email", "text"),
+                    ir::primitive_property("source", "text"),
+                    ir::primitive_property("score", "integer")
                 ]
             }),
         ),
@@ -140,14 +135,7 @@ fn envelopes(documents: Vec<Value>) -> Vec<ArtifactEnvelope> {
 fn findings(nodes: Value, output: &str) -> Vec<Diagnostic> {
     let mut documents = ontology();
     documents.push(view(nodes, output));
-    check_artifact_set(
-        &envelopes(documents),
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(&envelopes(documents), &[])
 }
 
 fn admitted(nodes: Value, output: &str) -> norn_checker::transform::TransformPlan {
@@ -160,14 +148,7 @@ fn admitted(nodes: Value, output: &str) -> norn_checker::transform::TransformPla
 }
 
 fn findings_of(pool: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    check_artifact_set(
-        pool,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(pool, &[])
 }
 
 #[track_caller]
@@ -309,62 +290,70 @@ fn link_and_key_joins_are_the_only_joins() {
     assert_eq!(out.rows[0].members.len(), 2);
     assert_eq!(out.rows[1].values["c_id"], RuntimeValue::Null);
 
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "order", "right": "customer",
-        "on": {"link": {"column": "id", "link": "owner"}}, "kind": "inner", "prefix": "c_"}}),
+    let link_on = |column, link| json!({"link": {"column": column, "link": link}});
+    let key_on = |left, right| json!({"key": {"left": [left], "right": right}});
+    let join = |left, right, on, prefix| {
+        json!({
+            "op": "join", "left": left, "right": right, "on": on, "kind": "inner", "prefix": prefix
+        })
+    };
+    let cases = [
+        (
+            "order",
+            "customer",
+            link_on("id", "owner"),
+            "c_",
+            codes::JOIN_UNDECLARED,
         ),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(json!({"j": {"op": "join", "left": "order", "right": "tag",
-        "on": {"link": {"column": "id", "link": "customer"}}, "kind": "inner", "prefix": "c_"}})),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "lead", "right": "customer",
-        "on": {"key": {"left": ["email"], "right": "phone"}}, "kind": "inner", "prefix": "c_"}}),
+        (
+            "order",
+            "tag",
+            link_on("id", "customer"),
+            "c_",
+            codes::JOIN_UNDECLARED,
         ),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "lead", "right": "customer",
-        "on": {"key": {"left": ["score"], "right": "email"}}, "kind": "inner", "prefix": "c_"}}),
+        (
+            "lead",
+            "customer",
+            key_on("email", "phone"),
+            "c_",
+            codes::JOIN_UNDECLARED,
         ),
-        "j",
-        codes::TYPE_MISMATCH,
-    );
-    // A link join starts from an id column, not from an arbitrary value.
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "lead", "right": "customer",
-        "on": {"link": {"column": "email", "link": "customer"}}, "kind": "inner", "prefix": "c_"}}),
+        (
+            "lead",
+            "customer",
+            key_on("score", "email"),
+            "c_",
+            codes::TYPE_MISMATCH,
         ),
-        "j",
-        codes::JOIN_UNDECLARED,
-    );
-    // The right side must be one type's rows at their identity grain.
+        (
+            "lead",
+            "customer",
+            link_on("email", "customer"),
+            "c_",
+            codes::JOIN_UNDECLARED,
+        ),
+        (
+            "order",
+            "customer",
+            link_on("id", "customer"),
+            "",
+            codes::INVALID_PLAN,
+        ),
+    ];
+    for (left, right, on, prefix, code) in cases {
+        refuses(with(json!({"j":join(left,right,on,prefix)})), "j", code);
+    }
+
+    // The target must still have identity grain.
     refuses(
         with(json!({
-        "by": {"op": "aggregate", "input": "customer", "groupBy": [{"column": "region"}],
-            "measures": [{"name": "n", "fn": "count"}]},
-        "j": {"op": "join", "left": "order", "right": "by",
-            "on": {"link": {"column": "id", "link": "customer"}}, "kind": "inner", "prefix": "c_"}})),
+            "by": {"op": "aggregate", "input": "customer", "groupBy": [{"column": "region"}],
+                "measures": [{"name": "n", "fn": "count"}]},
+            "j": join("order", "by", link_on("id", "customer"), "c_")
+        })),
         "j",
         codes::JOIN_UNDECLARED,
-    );
-    refuses(
-        with(
-            json!({"j": {"op": "join", "left": "order", "right": "customer",
-        "on": {"link": {"column": "id", "link": "customer"}}, "kind": "inner", "prefix": ""}}),
-        ),
-        "j",
-        codes::INVALID_PLAN,
     );
 }
 
@@ -455,31 +444,18 @@ fn aggregates_follow_the_metric_additivity_law() {
             "measures": [{"name": "m", "fn": "sum", "column": column}]}}),
         )
     };
-    refuses(
-        sum("balance", json!([])),
-        "a",
-        "question.validation.snapshot_aggregation",
-    );
-    refuses(
-        sum("rate", json!([])),
-        "a",
-        "metric.validation.undeclared_additivity",
-    );
-    refuses(sum("note", json!([])), "a", codes::TYPE_MISMATCH);
-    refuses(
-        sum("amount", json!([])),
-        "a",
-        "metric.validation.mixed_currency",
-    );
+    for (column, code) in [
+        ("balance", "question.validation.snapshot_aggregation"),
+        ("rate", "metric.validation.undeclared_additivity"),
+        ("note", codes::TYPE_MISMATCH),
+        ("amount", "metric.validation.mixed_currency"),
+    ] {
+        refuses(sum(column, json!([])), "a", code);
+    }
     admits(sum("amount", json!([{"column": "currency"}])), "a");
-    refuses(
-        with(
-            json!({"a": {"op": "aggregate", "input": "order", "groupBy": [],
-        "measures": [{"name": "m", "fn": "max", "column": "rate"}]}}),
-        ),
-        "a",
-        "metric.validation.undeclared_additivity",
-    );
+    let mut max = sum("rate", json!([]));
+    max["a"]["measures"][0]["fn"] = json!("max");
+    refuses(max, "a", "metric.validation.undeclared_additivity");
     refuses(
         with(json!({"p": {"op": "project", "input": "order", "columns": [
             {"name": "id", "expression": "input.id"},
@@ -906,21 +882,21 @@ fn shipments(nodes: Value, output: &str) -> Vec<ArtifactEnvelope> {
     let shipment = entity(
         "shop.Shipment",
         json!({"properties": [
-            {"id": "lane", "type": {"kind": "text"}},
-            {"id": "weight", "type": {"kind": "decimal", "scale": 3,
-                "additivity": {"kind": "additive"}, "unitSource": ["weight_unit"]}},
-            {"id": "weight_unit", "type": {"kind": "enum", "values": [{"value": "kg"}, {"value": "lb"}]}},
+            ir::primitive_property("lane", "text"),
+            ir::property("weight", json!({"kind": "decimal", "scale": 3,
+                "additivity": {"kind": "additive"}, "unitSource": ["weight_unit"]})),
+            {"id": "weight_unit", "type": ir::enum_type(&["kg", "lb"])},
             {"id": "price", "type": money()},
-            {"id": "currency", "type": {"kind": "enum", "values": [{"value": "USD"}, {"value": "EGP"}]}},
-            {"id": "fee", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"},
-                "currencySource": {"property": "fee_currency"}}},
-            {"id": "fee_currency", "type": {"kind": "enum", "values": [{"value": "USD"}]}}
+            {"id": "currency", "type": ir::enum_type(&["USD", "EGP"])},
+            ir::property("fee", json!({"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"},
+                "currencySource": {"property": "fee_currency"}})),
+            {"id": "fee_currency", "type": ir::enum_type(&["USD"])}
         ]}),
     );
     let view = artifact(
         "shop.shipped",
         "derived",
-        json!([{"artifactId": "shop.Shipment", "kind": "entity", "version": "0.1.0", "required": true}]),
+        json!([ir::dependency("shop.Shipment", "entity", "0.1.0")]),
         json!({
             "viewVersion": "0.1", "viewId": "shop.shipped",
             "inputs": [{"artifactId": "shop.Shipment", "kind": "entity", "version": "0.1.0", "alias": "s"}],
@@ -1122,8 +1098,8 @@ fn exact_temporal_division_with_dynamic_divisor_admits_evaluates_and_refuses_zer
             "properties": [
                 {"id": "start_at", "type": {"kind": "timestamp", "timezone": "utc"}},
                 {"id": "end_at", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "divisor", "type": {"kind": "integer"}},
-                {"id": "count", "type": {"kind": "integer"}}
+                ir::primitive_property("divisor", "integer"),
+                ir::primitive_property("count", "integer")
             ]
         }),
     );
@@ -1133,7 +1109,7 @@ fn exact_temporal_division_with_dynamic_divisor_admits_evaluates_and_refuses_zer
         let view_doc = artifact(
             "shop.shift_view",
             "derived",
-            json!([{"artifactId": "shop.Shift", "kind": "entity", "version": "0.1.0", "required": true}]),
+            json!([ir::dependency("shop.Shift", "entity", "0.1.0")]),
             json!({
                 "viewVersion": "0.1",
                 "viewId": "shop.shift_view",

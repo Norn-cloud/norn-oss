@@ -32,26 +32,21 @@
     reason = "route correspondence"
 )]
 
+use crate::hosted::request as http_request;
+pub(crate) use crate::hosted::root;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
 use std::path::{Path, PathBuf};
 
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::base;
 use norn_cell_do::connect::Connect;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-use super::provision::{jwks, sign_bearer};
 use super::tools_list;
 
-const ISSUER: &str = "https://studio-preview.example";
-pub(crate) const NOW: u64 = 1_800_000_000;
-pub(crate) const QUERY: &str = "orgId=org_a&environmentId=prod";
 pub(crate) const CORRECT: &str = "docs.scanned_document.correct";
 pub(crate) const LAWS: [&str; 2] = [
     "canon.ItemizedDocument.total_matches_lines",
@@ -63,22 +58,7 @@ const HANDLE_KEY: [u8; 32] = [7; 32];
 const LEDGER: &str = "docs.ScannedDocument.total_matches_ledger";
 
 pub(crate) fn user(role: &str) -> String {
-    sign_bearer(
-        &json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } }),
-    )
-}
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
-}
-
-pub(crate) fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    bearer("user", "org_a", role, &format!("user-{role}"), false)
 }
 
 fn artifact(path: &Path) -> Value {
@@ -87,7 +67,7 @@ fn artifact(path: &Path) -> Value {
 
 /// The documents pack with the core and canon artifacts it names, interfaces
 /// and types before the artifacts that use them.
-fn documents() -> Vec<Value> {
+pub(crate) fn documents() -> Vec<Value> {
     let core = root().join("registry/core/artifacts");
     let mut documents: Vec<Value> = [
         "norn.SourceEvidence.interface.json",
@@ -138,14 +118,7 @@ impl Cell {
     pub(crate) fn call(&mut self, path: &str, auth: &str, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method: "POST",
-                path,
-                query: QUERY,
-                authorization: Some(auth),
-                now: NOW,
-                body,
-            },
+            &http_request("POST", path, QUERY, Some(auth), NOW, body),
         )
     }
 
@@ -154,14 +127,7 @@ impl Cell {
         let query = format!("{QUERY}{query}");
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method: "GET",
-                path,
-                query: &query,
-                authorization: Some(&auth),
-                now: NOW,
-                body: "",
-            },
+            &http_request("GET", path, &query, Some(&auth), NOW, ""),
         )
     }
 
@@ -202,28 +168,14 @@ pub(crate) fn loaded(path: &Path) -> Cell {
 /// The tenant cell stored at `path`, opened as the host opens it, keyed
 /// with `handle_key` (none: a host opened without the stage's lineage key).
 fn opened(path: &Path, handle_key: Option<&[u8]>) -> Cell {
-    let file = path.to_owned();
-    let tenant = Tenant::open(
-        scope(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
-        }),
-        handle_key,
-    )
-    .unwrap();
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+    let (tenant, tokens) = file_tenant(path, &scope(), handle_key).unwrap();
     Cell { tenant, tokens }
 }
 
 /// As [`loaded`], on a host keyed with `handle_key`.
 fn loaded_with(path: &Path, handle_key: Option<&[u8]>) -> Cell {
     let mut cell = opened(path, handle_key);
-    let body = json!({
-        "baseSha256": base::trusted_base().unwrap().sha256(),
-        "artifacts": documents(),
-    })
-    .to_string();
+    let body = crate::hosted::submission(&documents()).unwrap().to_string();
     let provisioned = cell.call(PROVISION_PATH, &user("owner"), &body);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
     assert_eq!(cell.tenant.action_policy_error(), None);
@@ -239,14 +191,14 @@ fn loaded_with(path: &Path, handle_key: Option<&[u8]>) -> Cell {
     let scans = std::fs::read_to_string(root().join("fixtures/documents/scans.snapshot.json"))
         .expect("snapshot");
     let admin = user("admin");
-    let request = Request {
-        method: "POST",
-        path: "/v1/observations:load",
-        query: QUERY,
-        authorization: Some(&admin),
-        now: NOW,
-        body: &scans,
-    };
+    let request = http_request(
+        "POST",
+        "/v1/observations:load",
+        QUERY,
+        Some(&admin),
+        NOW,
+        &scans,
+    );
     let routed = connect
         .route(
             cell.tenant.serving_host(),
@@ -270,14 +222,7 @@ impl Cell {
         let auth = user(role);
         let response = self.tenant.handle(
             &self.tokens,
-            &Request {
-                method: "GET",
-                path,
-                query,
-                authorization: Some(&auth),
-                now: NOW,
-                body: "",
-            },
+            &http_request("GET", path, query, Some(&auth), NOW, ""),
         );
         (
             response.status,
@@ -438,11 +383,7 @@ fn a_host_without_its_lineage_key_says_so_to_its_members() {
 
 /// Another organization's admin.
 fn outsider() -> String {
-    sign_bearer(
-        &json!({ "iss": ISSUER, "aud": "norn-host", "sub": "user-admin-of-org_b",
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_b", "role": "admin", "amr": "password" } }),
-    )
+    bearer("user", "org_b", "admin", "user-admin-of-org_b", false)
 }
 
 impl Cell {

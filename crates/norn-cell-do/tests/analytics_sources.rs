@@ -11,8 +11,8 @@
     reason = "engine correspondence over reported connections"
 )]
 
+use crate::hosted::root;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 use super::analytics_backend::{Engine, Settings};
 use norn_api::host::DevHost;
@@ -32,10 +32,6 @@ use serde_json::{Value, json};
 const MEMBER: Option<&str> = Some("Bearer fixture:admin@demo");
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
 const AT_MS: u64 = 1_794_484_800_000;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn artifact(path: &str) -> ArtifactEnvelope {
     serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
@@ -202,14 +198,7 @@ fn reported_connections_and_runs_profile_on_the_engine_as_in_the_cell() {
     );
     for name in ["source.Connection", "source.SyncRun"] {
         let path = format!("/v1/objects/{name}:profile");
-        let request = server::Request {
-            method: "GET",
-            path: &path,
-            query: SCOPE,
-            authorization: MEMBER,
-            now: 0,
-            body: "",
-        };
+        let request = crate::hosted::request("GET", &path, SCOPE, MEMBER, 0, "");
         let exact = server::handle(&host, &principals, &request);
         let engine = server::analytics(&host, &principals, &transport, None, &request)
             .expect("an engine route");
@@ -220,14 +209,7 @@ fn reported_connections_and_runs_profile_on_the_engine_as_in_the_cell() {
     for columns in ["id", "version", "label,label", "nope"] {
         let path = "/v1/objects/source.Connection:export";
         let query = format!("{SCOPE}&columns={columns}&format=jsonl");
-        let request = server::Request {
-            method: "GET",
-            path,
-            query: &query,
-            authorization: MEMBER,
-            now: 0,
-            body: "",
-        };
+        let request = crate::hosted::request("GET", path, &query, MEMBER, 0, "");
         let refused = server::analytics(&host, &principals, &transport, None, &request)
             .expect("an engine route");
         assert_eq!(refused.status, 400, "{columns}: {}", refused.body);

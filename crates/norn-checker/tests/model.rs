@@ -9,34 +9,32 @@
     missing_docs,
     reason = "integration scenarios"
 )]
-use norn_checker::{EntityArtifactSetContext, check_artifact, check_artifact_set};
+use crate::ir_fixture as ir;
+use norn_checker::check_artifact;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 fn envelope(id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
     let (namespace, name) = id.split_once('.').expect("qualified id");
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": namespace,
-        "name": name, "version": "1.0.0", "lifecycle": "draft", "scope": {},
-        "dependencies": [], "provenance": { "source": "system" }, "payload": payload,
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(id, kind, namespace, name, "1.0.0").payload(payload.clone()),
+    )
     .expect("envelope")
 }
 
 fn entity(id: &str, object_type: &Value) -> ArtifactEnvelope {
-    envelope(
-        id,
-        "entity",
-        &json!({ "entityVersion": "2.0", "objectType": object_type }),
-    )
+    envelope(id, "entity", &ir::entity(json!(object_type)))
 }
 
 /// `sales.Account`, the target of the customer's `account` link.
 fn account() -> ArtifactEnvelope {
     entity(
         "sales.Account.entity",
-        &json!({ "name": "sales.Account", "properties": [ { "id": "code", "type": { "kind": "text" } } ] }),
+        &ir::object_type(
+            "sales.Account",
+            json!([ir::primitive_property("code", "text")]),
+        ),
     )
 }
 
@@ -48,15 +46,15 @@ fn customer() -> ArtifactEnvelope {
         &json!({
             "name": "sales.Customer",
             "properties": [
-                { "id": "tenure_months", "type": { "kind": "integer" } },
+                ir::primitive_property("tenure_months", "integer"),
                 { "id": "monthly_spend", "type": { "kind": "decimal", "scale": 2 } },
-                { "id": "plan", "type": { "kind": "enum", "values": [ { "value": "basic" }, { "value": "pro" } ] } },
-                { "id": "region", "type": { "kind": "text" } },
-                { "id": "churned", "type": { "kind": "boolean" } },
+                { "id": "plan", "type": ir::enum_type(&["basic", "pro"]) },
+                ir::primitive_property("region", "text"),
+                ir::primitive_property("churned", "boolean"),
                 { "id": "signed_up", "type": { "kind": "timestamp", "timezone": "utc" } }
             ],
             "links": [
-                { "id": "account", "target": "sales.Account", "cardinality": { "to": "one", "from": "many" } }
+                ir::link("account", "sales.Account", "one", "many")
             ]
         }),
     )
@@ -72,7 +70,7 @@ fn churn_payload() -> Value {
         "target": "churned",
         "outputs": [
             { "id": "churn_probability", "type": { "kind": "decimal", "scale": 4 }, "nullable": false },
-            { "id": "risk_band", "type": { "kind": "enum", "values": [ { "value": "low" }, { "value": "high" } ] }, "nullable": true },
+            { "id": "risk_band", "type": ir::enum_type(&["low", "high"]), "nullable": true },
             { "id": "will_churn", "type": { "kind": "boolean" }, "nullable": false }
         ],
         "trust": "contract_checked",
@@ -110,14 +108,7 @@ fn local_codes(payload: &Value) -> BTreeSet<String> {
 }
 
 fn set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSet<String> {
-    codes(&check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    ))
+    codes(&crate::checker_fixture::check_set(candidates, base))
 }
 
 /// Only the model's own findings, so a scenario names exactly one refusal.
@@ -158,7 +149,10 @@ fn an_installed_input_type_resolves_and_an_opaque_model_needs_no_contract() {
 fn inherited_extension_and_shared_ref_properties_are_features() {
     let base = entity(
         "sales.Party.entity",
-        &json!({ "name": "sales.Party", "properties": [ { "id": "score", "type": { "kind": "integer" } } ] }),
+        &ir::object_type(
+            "sales.Party",
+            json!([ir::primitive_property("score", "integer")]),
+        ),
     );
     let lead = entity(
         "sales.Lead.entity",
@@ -171,7 +165,7 @@ fn inherited_extension_and_shared_ref_properties_are_features() {
         "sales.grades.entity",
         "entity",
         &json!({ "entityVersion": "2.0", "propertyTypes": [
-            { "name": "sales.grade", "type": { "kind": "enum", "values": [ { "value": "a" }, { "value": "b" } ] } }
+            { "name": "sales.grade", "type": ir::enum_type(&["a", "b"]) }
         ] }),
     );
     let payload = json!({
@@ -364,14 +358,13 @@ fn an_unknown_member_or_a_free_expression_is_refused() {
 /// with `property` replaced by `value` (or removed when `value` is null).
 fn churn_prediction(property: Option<(&str, Value)>) -> ArtifactEnvelope {
     let mut properties = vec![
-        json!({ "id": "prediction_id", "type": { "kind": "text" } }),
-        json!({ "id": "subject", "type": { "kind": "text" } }),
-        json!({ "id": "model_version", "type": { "kind": "text" } }),
+        ir::primitive_property("prediction_id", "text"),
+        ir::primitive_property("subject", "text"),
+        ir::primitive_property("model_version", "text"),
         json!({ "id": "churn_probability", "type": { "kind": "decimal", "scale": 4 } }),
-        json!({ "id": "risk_band", "type": { "kind": "enum", "values": [
-            { "value": "low" }, { "value": "medium" }, { "value": "high" } ] },
+        json!({ "id": "risk_band", "type": ir::enum_type(&["low", "medium", "high"]),
             "constraints": { "nullable": true } }),
-        json!({ "id": "will_churn", "type": { "kind": "boolean" } }),
+        ir::primitive_property("will_churn", "boolean"),
     ];
     if let Some((id, value)) = property {
         properties.retain(|property| property["id"] != id);
@@ -428,7 +421,7 @@ fn a_predictions_type_that_does_not_fit_the_outputs_is_refused() {
         ("subject", Value::Null),
         (
             "model_version",
-            json!({ "id": "model_version", "type": { "kind": "integer" } }),
+            ir::primitive_property("model_version", "integer"),
         ),
         ("will_churn", Value::Null),
         (
@@ -437,16 +430,16 @@ fn a_predictions_type_that_does_not_fit_the_outputs_is_refused() {
         ),
         (
             "churn_probability",
-            json!({ "id": "churn_probability", "type": { "kind": "integer" } }),
+            ir::primitive_property("churn_probability", "integer"),
         ),
         (
             "risk_band",
-            json!({ "id": "risk_band", "type": { "kind": "enum", "values": [ { "value": "low" } ] },
+            json!({ "id": "risk_band", "type": ir::enum_type(&["low"]),
                     "constraints": { "nullable": true } }),
         ),
         (
             "risk_band",
-            json!({ "id": "risk_band", "type": { "kind": "enum", "values": [ { "value": "low" }, { "value": "high" } ] } }),
+            json!({ "id": "risk_band", "type": ir::enum_type(&["low", "high"]) }),
         ),
         (
             "will_churn",
@@ -513,17 +506,10 @@ fn marked_customer(marking: &str) -> ArtifactEnvelope {
 }
 
 fn refusal(candidates: &[ArtifactEnvelope]) -> Option<String> {
-    check_artifact_set(
-        candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
-    .into_iter()
-    .find(|finding| finding.code.as_str() == "model.law.personal_data_never_trains")
-    .map(|finding| finding.message)
+    crate::checker_fixture::check_set(candidates, &[])
+        .into_iter()
+        .find(|finding| finding.code.as_str() == "model.law.personal_data_never_trains")
+        .map(|finding| finding.message)
 }
 
 #[test]
@@ -610,18 +596,11 @@ fn the_refusal_follows_mapping_lineage_from_a_classified_source_field() {
         mapping,
         model(&churn_payload()),
     ];
-    let message = check_artifact_set(
-        &candidates,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    )
-    .into_iter()
-    .find(|finding| finding.code.as_str() == "model.law.personal_data_never_trains")
-    .map(|finding| finding.message)
-    .expect("lineage carries the source field's marking to the feature");
+    let message = crate::checker_fixture::check_set(&candidates, &[])
+        .into_iter()
+        .find(|finding| finding.code.as_str() == "model.law.personal_data_never_trains")
+        .map(|finding| finding.message)
+        .expect("lineage carries the source field's marking to the feature");
     assert!(
         message.contains("crm.source.source: contacts.postal_region → mapping crm.contacts.mapping → sales.Customer.region"),
         "{message}"
@@ -634,27 +613,21 @@ fn privacy_3_follows_supertype_and_transitive_interface_inheritance() {
     let base_iface = envelope(
         "sales.BaseContact.entity",
         "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "sales.BaseContact",
-                "properties": [
-                    { "id": "region", "type": { "kind": "text" }, "markings": ["pii.contact"] }
-                ]
-            }
-        }),
+        &ir::interface(ir::object_type(
+            "sales.BaseContact",
+            json!([
+                { "id": "region", "type": { "kind": "text" }, "markings": ["pii.contact"] }
+            ]),
+        )),
     );
     let child_iface = envelope(
         "sales.ExtendedContact.entity",
         "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "sales.ExtendedContact",
-                "extends": ["sales.BaseContact"],
-                "properties": []
-            }
-        }),
+        &ir::interface(json!({
+            "name": "sales.ExtendedContact",
+            "extends": ["sales.BaseContact"],
+            "properties": []
+        })),
     );
     let iface_customer = entity(
         "sales.Customer.entity",
@@ -662,11 +635,11 @@ fn privacy_3_follows_supertype_and_transitive_interface_inheritance() {
             "name": "sales.Customer",
             "implements": ["sales.ExtendedContact"],
             "properties": [
-                { "id": "tenure_months", "type": { "kind": "integer" } },
+                ir::primitive_property("tenure_months", "integer"),
                 { "id": "monthly_spend", "type": { "kind": "decimal", "scale": 2 } },
-                { "id": "plan", "type": { "kind": "enum", "values": [ { "value": "basic" }, { "value": "pro" } ] } },
-                { "id": "region", "type": { "kind": "text" } },
-                { "id": "churned", "type": { "kind": "boolean" } }
+                { "id": "plan", "type": ir::enum_type(&["basic", "pro"]) },
+                ir::primitive_property("region", "text"),
+                ir::primitive_property("churned", "boolean")
             ]
         }),
     );
@@ -685,12 +658,12 @@ fn privacy_3_follows_supertype_and_transitive_interface_inheritance() {
 
     let person = entity(
         "sales.Person.entity",
-        &json!({
-            "name": "sales.Person",
-            "properties": [
+        &ir::object_type(
+            "sales.Person",
+            json!([
                 { "id": "region", "type": { "kind": "text" }, "markings": ["pii.contact"] }
-            ]
-        }),
+            ]),
+        ),
     );
     let sub_customer = entity(
         "sales.Customer.entity",
@@ -698,10 +671,10 @@ fn privacy_3_follows_supertype_and_transitive_interface_inheritance() {
             "name": "sales.Customer",
             "extends": "sales.Person",
             "properties": [
-                { "id": "tenure_months", "type": { "kind": "integer" } },
+                ir::primitive_property("tenure_months", "integer"),
                 { "id": "monthly_spend", "type": { "kind": "decimal", "scale": 2 } },
-                { "id": "plan", "type": { "kind": "enum", "values": [ { "value": "basic" }, { "value": "pro" } ] } },
-                { "id": "churned", "type": { "kind": "boolean" } }
+                { "id": "plan", "type": ir::enum_type(&["basic", "pro"]) },
+                ir::primitive_property("churned", "boolean")
             ]
         }),
     );

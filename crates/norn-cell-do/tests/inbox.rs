@@ -26,45 +26,25 @@
     reason = "route correspondence"
 )]
 
-use std::path::{Path, PathBuf};
+use crate::hosted::request as http_request;
+use crate::hosted::root;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
+use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::base;
 use norn_cell_do::connect::Connect;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 const LINES_LAW: &str = "canon.ItemizedDocument.total_matches_lines";
 const LEDGER_LAW: &str = "docs.ScannedDocument.total_matches_ledger";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 
-use super::provision::{jwks, sign_bearer};
-
 fn user(role: &str) -> String {
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("user-{role}"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" } });
-    sign_bearer(&claims)
-}
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
-}
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    bearer("user", "org_a", role, &format!("user-{role}"), false)
 }
 
 fn artifact(path: &Path) -> Value {
@@ -75,58 +55,20 @@ fn artifact(path: &Path) -> Value {
 /// `held_back.rs` provisions it; with `marked`, the scanned document's vendor
 /// carries `pii.contact` and the cell declares the privacy set.
 fn documents(marked: bool) -> Vec<Value> {
-    let core = root().join("registry/core/artifacts");
-    let mut documents: Vec<Value> = [
-        "norn.SourceEvidence.interface.json",
-        "norn.SourceDocument.interface.json",
-        "norn.ObservedLinkClaim.entity.json",
-    ]
-    .iter()
-    .map(|name| artifact(&core.join(name)))
-    .collect();
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(root().join("fixtures/packs/scans/artifacts"))
-        .expect("pack artifacts")
-        .map(|entry| entry.expect("entry").path())
-        .collect();
-    paths.sort();
-    paths.sort_by_key(|path| {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name.ends_with(".interface.json") {
-            0
-        } else if name.ends_with(".entity.json") {
-            1
-        } else {
-            2
-        }
-    });
-    let canon = root().join("registry/packs/canon/artifacts");
-    documents.splice(
-        3..3,
-        [
-            "canon.ItemizedDocument.interface.json",
-            "canon.LineItem.interface.json",
-        ]
-        .iter()
-        .map(|name| artifact(&canon.join(name))),
-    );
-    documents.extend(paths.iter().map(|path| {
-        let mut artifact = artifact(path);
-        if marked && artifact["artifactId"] == "docs.ScannedDocument.entity" {
-            for property in artifact["payload"]["objectType"]["properties"]
-                .as_array_mut()
-                .unwrap()
-            {
-                if property["id"] == "vendor" {
-                    property["markings"] = json!(["pii.contact"]);
-                }
+    let mut documents = super::held_back::documents();
+    if marked {
+        let scanned = documents
+            .iter_mut()
+            .find(|artifact| artifact["artifactId"] == "docs.ScannedDocument.entity")
+            .expect("scanned document fixture");
+        for property in scanned["payload"]["objectType"]["properties"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if property["id"] == "vendor" {
+                property["markings"] = json!(["pii.contact"]);
             }
         }
-        artifact
-    }));
-    documents.push(artifact(
-        &canon.join("canon.ItemizedDocument.total_matches_lines.law.json"),
-    ));
-    if marked {
         let privacy = root().join("registry/privacy/artifacts");
         documents.insert(0, artifact(&privacy.join("privacy.markings.entity.json")));
         documents.push(artifact(&privacy.join("privacy.reveal.policy.json")));
@@ -143,14 +85,7 @@ impl Cell {
     fn send(&mut self, method: &str, path: &str, auth: &str, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: QUERY,
-                authorization: Some(auth),
-                now: NOW,
-                body,
-            },
+            &http_request(method, path, QUERY, Some(auth), NOW, body),
         )
     }
 
@@ -171,22 +106,15 @@ fn loaded(path: &Path, marked: bool) -> Cell {
 /// [`loaded`] with the connections `sources` (`NORN_SOURCES`) and `extra`
 /// artifacts provisioned after the pack; the cell's connect module too.
 fn loaded_with(path: &Path, marked: bool, sources: &str, extra: &[Value]) -> (Cell, Connect) {
-    let file = path.to_owned();
-    let tenant = Tenant::open(
-        scope(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
-        }),
-        Some(&HANDLE_KEY),
-    )
-    .unwrap();
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+    let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
     let mut cell = Cell { tenant, tokens };
-    let body = json!({
-        "baseSha256": base::trusted_base().unwrap().sha256(),
-        "artifacts": documents(marked).into_iter().chain(extra.iter().cloned()).collect::<Vec<_>>(),
-    })
+    let body = crate::hosted::submission(
+        &documents(marked)
+            .into_iter()
+            .chain(extra.iter().cloned())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
     .to_string();
     let provisioned = cell.send("POST", PROVISION_PATH, &user("owner"), &body);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
@@ -202,14 +130,14 @@ fn loaded_with(path: &Path, marked: bool, sources: &str, extra: &[Value]) -> (Ce
     let scans = std::fs::read_to_string(root().join("fixtures/documents/scans.snapshot.json"))
         .expect("snapshot");
     let admin = user("admin");
-    let request = Request {
-        method: "POST",
-        path: "/v1/observations:load",
-        query: QUERY,
-        authorization: Some(&admin),
-        now: NOW,
-        body: &scans,
-    };
+    let request = http_request(
+        "POST",
+        "/v1/observations:load",
+        QUERY,
+        Some(&admin),
+        NOW,
+        &scans,
+    );
     let routed = connect
         .route(
             cell.tenant.serving_host(),
@@ -385,14 +313,7 @@ fn a_marked_name_is_a_pseudonym_for_every_caller_and_the_fix_stays() {
 
 fn drive_failed_sync_route(cell: &Cell, connect: &mut Connect, admin: &str, id: &str) -> String {
     let path = format!("/v1/sources/{id}:sync");
-    let request = Request {
-        method: "POST",
-        path: &path,
-        query: QUERY,
-        authorization: Some(admin),
-        now: NOW,
-        body: "",
-    };
+    let request = http_request("POST", &path, QUERY, Some(admin), NOW, "");
     let routed = connect
         .route(
             cell.tenant.serving_host(),

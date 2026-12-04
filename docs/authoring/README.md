@@ -76,6 +76,8 @@ export const Holding = Norn.type({
 
 Use `Norn.decimal(scale, { unit })` for exact quantities and `{ currency: "currencyProperty" }` for money bound to a sibling currency property. Specify scale, rounding, overflow and zero-division behavior for computations. `Norn.ref` names a shared **value type**, not an object reference. Object references belong in `links`; do not store `Customer.ref` or `Scrap.many` as scalar props. When a value type is shared by a flow and a stock, declare additivity where it is used: `Norn.ref("core.quantity", { additivity: { kind: "additive" } })` on an event's quantity and `{ kind: "semi_additive" }` on a holding's (METRIC-ADDITIVITY-REF-1). A use site may only add additivity to an integer or decimal type that declares none. When a quantity's unit is stored beside it rather than fixed, declare where: `{ unitSource: ["unit", "currency"] }` (METRIC-UNIT-PARTITION-1). Questions that aggregate it must then group by or `eq`-filter each of those properties.
 
+Use `Norn.json()` for opaque JSON entity properties. For example, declare `phenomenon_time: Schema.NullOr(Norn.json())` when implementing `core.Observation`.
+
 ### Labels in any language (CURRENT)
 
 Ids stay language-neutral; people read labels. `Norn.type`, `Norn.interfaceType`, `Norn.action`, `Norn.decision` and `Norn.law` take `label` and `localizedDescription` as maps from BCP 47 tag to text, and types also take `propertyLabels` and `valueLabels` (enum property → stored value → label). `needsReview` lists the locales whose text was proposed, for example machine-translated, and still needs a person's review.

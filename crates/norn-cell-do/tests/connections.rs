@@ -8,6 +8,7 @@
     reason = "test harness: a failed setup step fails the test"
 )]
 
+use crate::hosted::json_of;
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{IpAddr, TcpListener};
@@ -706,82 +707,81 @@ fn concurrent_refreshes_make_exactly_one_token_endpoint_call() {
     assert!(second.body.contains(NEW_REFRESH), "{}", second.body);
 }
 
-#[test]
-fn a_refused_refresh_marks_the_connection_reconnect_needed() {
-    let (_dir, path) = temp_db();
-    let server = Mock::start(Arc::new(|_: &Seen| {
-        (
-            400,
-            vec![("content-type".to_owned(), "application/json".to_owned())],
-            r#"{"error":"invalid_grant","error_description":"revoked"}"#.to_owned(),
-        )
-    }));
-    let conns = connections(&path, server.port);
-    set(&conns, Some(2_000));
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 10_000)
-            .err(),
-        Some(ConnError::ReconnectNeeded)
-    );
-    let status = conns.status("acme.main").expect("status");
-    assert_eq!(status.state, "reconnect_needed");
-    assert_eq!(status.last_error.as_deref(), Some("invalid_grant"));
-    // Until connected again, nothing uses it and nothing calls the provider.
-    let before = server.seen().len();
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 20_000)
-            .err(),
-        Some(ConnError::ReconnectNeeded)
-    );
-    assert_eq!(server.seen().len(), before);
+#[derive(Clone, Copy)]
+enum RefreshFailure {
+    Revoked,
+    TransientGateway,
 }
 
-#[test]
-fn a_transient_token_endpoint_failure_does_not_mark_reconnect_needed() {
+fn assert_refresh_recovery(failure: RefreshFailure) {
     let (_dir, path) = temp_db();
     let attempts = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&attempts);
     let server = Mock::start(Arc::new(move |_: &Seen| {
-        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-            (
+        let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+        match (failure, first) {
+            (RefreshFailure::Revoked, _) => (
+                400,
+                vec![("content-type".to_owned(), "application/json".to_owned())],
+                r#"{"error":"invalid_grant","error_description":"revoked"}"#.to_owned(),
+            ),
+            (RefreshFailure::TransientGateway, true) => (
                 502,
                 vec![("content-type".to_owned(), "text/html".to_owned())],
                 "<html>bad gateway</html>".to_owned(),
-            )
-        } else {
-            (
+            ),
+            (RefreshFailure::TransientGateway, false) => (
                 200,
                 vec![("content-type".to_owned(), "application/json".to_owned())],
                 format!(
                     r#"{{"access_token":"{NEW_ACCESS}","token_type":"Bearer","expires_in":3600,"refresh_token":"{NEW_REFRESH}"}}"#
                 ),
-            )
+            ),
         }
     }));
     let conns = connections(&path, server.port);
     set(&conns, Some(2_000));
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 10_000)
-            .err(),
-        Some(ConnError::Provider("unreadable_token_response"))
-    );
-    let after_transient = conns.status("acme.main").expect("status");
-    assert_eq!(after_transient.state, "connected");
-    assert_eq!(
-        after_transient.last_error.as_deref(),
-        Some("unreadable_token_response")
-    );
-    let recovered = conns
-        .access_token("connection:acme.main", "acme.main", 20_000)
-        .expect("refresh recovers after transient 502");
-    assert_eq!(recovered.expose(), NEW_ACCESS.as_bytes());
-    let after_recovery = conns.status("acme.main").expect("status");
-    assert_eq!(after_recovery.state, "connected");
-    assert_eq!(after_recovery.last_error, None);
-    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let access = |now| conns.access_token("connection:acme.main", "acme.main", now);
+    let (error, state, last_error) = match failure {
+        RefreshFailure::Revoked => (
+            ConnError::ReconnectNeeded,
+            "reconnect_needed",
+            "invalid_grant",
+        ),
+        RefreshFailure::TransientGateway => (
+            ConnError::Provider("unreadable_token_response"),
+            "connected",
+            "unreadable_token_response",
+        ),
+    };
+    assert_eq!(access(10_000).err(), Some(error));
+    let status = conns.status("acme.main").expect("status");
+    assert_eq!(status.state, state);
+    assert_eq!(status.last_error.as_deref(), Some(last_error));
+
+    match failure {
+        RefreshFailure::Revoked => {
+            // The retry never reaches the provider until connected again.
+            let before = server.seen().len();
+            assert_eq!(access(20_000).err(), Some(ConnError::ReconnectNeeded));
+            assert_eq!(server.seen().len(), before);
+        }
+        RefreshFailure::TransientGateway => {
+            let recovered = access(20_000).expect("refresh recovers after transient 502");
+            assert_eq!(recovered.expose(), NEW_ACCESS.as_bytes());
+            let status = conns.status("acme.main").expect("status");
+            assert_eq!(status.state, "connected");
+            assert_eq!(status.last_error, None);
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        }
+    }
+}
+
+#[test]
+fn refresh_recovery_depends_on_whether_the_provider_revoked_the_grant() {
+    for outcome in [RefreshFailure::Revoked, RefreshFailure::TransientGateway] {
+        assert_refresh_recovery(outcome);
+    }
 }
 
 // ------------------------------------------------------------------ oauth
@@ -1740,10 +1740,6 @@ fn a_transient_vault_open_failure_is_not_cached_forever() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
 
-fn json_of(response: &norn_cell_do::server::Response) -> serde_json::Value {
-    serde_json::from_str(&response.body).expect("json")
-}
-
 /// Drives [`routes`] over [`owner_host`] at a fixed clock.
 struct Driver {
     host: DevHost<NativeEngine>,
@@ -1836,78 +1832,39 @@ impl Driver {
     }
 }
 
-/// S5a, OAUTH-HANDOFF-1: the unauthenticated callback parks a code only
-/// for a state an authorized start reserved; a flood of unknown states
-/// stores nothing and blocks no legitimate flow; one principal holds at
-/// most `MAX_PER_PRINCIPAL` reservations; expired ones are dropped.
+/// Unknown callbacks and mismatched completions leave reservations intact.
+/// Valid handoffs exchange once, and capacity and expiry still bound the store.
 #[test]
-fn the_callback_parks_only_reserved_states_and_a_flood_blocks_nothing() {
+fn oauth_handoffs_are_bounded_and_only_the_starting_session_exchanges() {
     use norn_cell_do::connections::{MAX_PARKED, MAX_PER_PRINCIPAL};
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
     let server = token_server(Arc::clone(&calls), Duration::ZERO);
     let driver = Driver::new(&path, server.port);
+    let assert_bad_state = |refused: norn_cell_do::server::Response| {
+        assert_eq!(refused.status, 400, "{}", refused.body);
+        assert_eq!(json_of(&refused)["code"], "connection.oauth_state");
+    };
 
     for flood in 0..(MAX_PARKED * 4) {
-        let refused = driver.callback(&format!("unknown-state-{flood}"), "a-code", 1_000);
-        assert_eq!(
-            (refused.status, &json_of(&refused)["code"]),
-            (400, &serde_json::json!("connection.oauth_state"))
-        );
+        assert_bad_state(driver.callback(&format!("unknown-state-{flood}"), "a-code", 1_000));
     }
     assert!(driver.routes.handoffs().is_empty(1_000));
-
-    // A legitimate flow after the flood: reserved, parked, completed.
-    let (state, key) = driver.start(1_000);
-    assert_eq!(driver.callback(&state, "the-code", 1_100).status, 200);
-    let connected = driver.complete("acme.main", "owner-token", &state, &key, 1_200);
-    assert_eq!(connected.status, 200, "{}", connected.body);
-    assert_eq!(json_of(&connected)["state"], "connected");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    // The per-principal cap: a principal's oldest reservation goes first.
-    let flows: Vec<(String, String)> = (0..MAX_PER_PRINCIPAL + 3)
-        .map(|at| driver.start(2_000 + u64::try_from(at).expect("small")))
-        .collect();
-    assert_eq!(driver.routes.handoffs().len(2_100), MAX_PER_PRINCIPAL);
-    assert_eq!(driver.callback(&flows[0].0, "late", 2_100).status, 400);
-    let newest = flows.last().expect("flows");
-    assert_eq!(driver.callback(&newest.0, "fresh", 2_100).status, 200);
-
-    // Expired reservations are dropped on the next request, code and all.
-    let expired = 2_000 + 600_000 + 50;
-    assert_eq!(driver.callback(&newest.0, "again", expired).status, 400);
-    assert!(driver.routes.handoffs().is_empty(expired));
-}
-
-/// S5b, OAUTH-SESSION-1: another session of the same principal (no
-/// completion key, or a wrong one) and a caller on another connection can't
-/// complete or cancel the flow; the starting session then completes.
-#[test]
-fn only_the_starting_session_completes_and_a_mismatch_spends_nothing() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
-    let driver = Driver::new(&path, server.port);
     let (state, key) = driver.start(1_000);
     assert_eq!(driver.callback(&state, "the-code", 1_100).status, 200);
 
-    for (case, (connection, bearer, presented)) in [
-        ("acme.main", "owner-token-2", "a-guessed-key"),
-        ("acme.main", "owner-token", "a-guessed-key"),
-        ("acme.other", "owner-token", key.as_str()),
-        ("acme.other", "owner-token-2", key.as_str()),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let refused = driver.complete(connection, bearer, &state, presented, 1_200);
-        assert_eq!(
-            (refused.status, &json_of(&refused)["code"]),
-            (400, &serde_json::json!("connection.oauth_state")),
-            "case {case}"
-        );
+    for connection in ["acme.main", "acme.other"] {
+        for bearer in ["owner-token", "owner-token-2"] {
+            for presented in ["a-guessed-key", key.as_str()] {
+                if connection != "acme.main" || presented != key {
+                    assert_bad_state(driver.complete(connection, bearer, &state, presented, 1_200));
+                    assert_eq!(calls.load(Ordering::SeqCst), 0);
+                    assert_eq!(driver.routes.handoffs().len(1_200), 1);
+                }
+            }
+        }
     }
+    assert_bad_state(driver.complete("acme.main", "manager-token", &state, &key, 1_200));
     let missing_key = driver.call(
         "POST",
         "/v1/connections/acme.main/oauth:complete",
@@ -1917,27 +1874,33 @@ fn only_the_starting_session_completes_and_a_mismatch_spends_nothing() {
         1_200,
     );
     assert_eq!(missing_key.status, 400);
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "a mismatch exchanged");
-    assert_eq!(
-        driver.routes.handoffs().len(1_200),
-        1,
-        "a mismatch spent it"
-    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.routes.handoffs().len(1_200), 1);
 
     let connected = driver.complete("acme.main", "owner-token", &state, &key, 1_300);
     assert_eq!(connected.status, 200, "{}", connected.body);
+    assert_eq!(json_of(&connected)["state"], "connected");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let trail = driver
-        .routes
-        .connections()
-        .expect("opened")
-        .audit_trail("acme.main")
-        .expect("audit");
+    let conns = driver.routes.connections().expect("opened");
+    let trail = conns.audit_trail("acme.main").expect("audit");
     assert!(
         trail
             .iter()
-            .any(|(_, event, ..)| event.as_str() == "oauth.connected")
+            .any(|(_, event, ..)| event == "oauth.connected")
     );
+    assert_bad_state(driver.complete("acme.main", "owner-token", &state, &key, 1_400));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let flows: Vec<_> = (0..MAX_PER_PRINCIPAL + 3)
+        .map(|at| driver.start(2_000 + u64::try_from(at).expect("small")))
+        .collect();
+    assert_eq!(driver.routes.handoffs().len(2_100), MAX_PER_PRINCIPAL);
+    assert_bad_state(driver.callback(&flows[0].0, "late", 2_100));
+    let newest = flows.last().expect("flows");
+    assert_eq!(driver.callback(&newest.0, "fresh", 2_100).status, 200);
+    let expired = 2_000 + 600_000 + 50;
+    assert_bad_state(driver.callback(&newest.0, "again", expired));
+    assert!(driver.routes.handoffs().is_empty(expired));
 }
 
 fn connections_with(
@@ -2119,53 +2082,73 @@ fn timed_out_lookups_never_accumulate_beyond_the_bound() {
     assert_eq!(hanging.calls.load(Ordering::SeqCst), MAX_LOOKUPS + 1);
 }
 
-/// S4, GRANT-REVOKE-1: a routine disconnect calls no provider, so a grant
-/// shared with sibling connections survives it; revoking the grant is its
-/// own explicit request.
+/// A connection manager can disconnect it. Only explicit grant revocation
+/// with grant authority reaches the provider.
 #[test]
-fn a_routine_disconnect_never_revokes_the_shared_grant() {
+fn disconnect_and_grant_revocation_follow_the_authority_and_flag_matrix() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
-    let driver = Driver::new(&path, server.port);
+    let mock = token_server(Arc::clone(&calls), Duration::ZERO);
+    let driver = Driver::new(&path, mock.port);
     let credentials =
         format!(r#"{{"provider":"acme","accessToken":"{ACCESS}","refreshToken":"{REFRESH}"}}"#);
-    let path_of = "/v1/connections/acme.main/credentials";
-    let revocations = || {
-        server
-            .seen()
-            .into_iter()
+    let call = |method, suffix: &str, bearer, body| {
+        driver.call(
+            method,
+            "/v1/connections/acme.main/credentials",
+            &format!("{SCOPE_QUERY}{suffix}"),
+            Some(bearer),
+            body,
+            1_000,
+        )
+    };
+    let revoked = || {
+        mock.seen()
+            .iter()
             .filter(|s| s.line.starts_with("POST /revoke"))
             .count()
     };
-    for (query, revoked) in [
-        (SCOPE_QUERY.to_owned(), 0),
-        (format!("{SCOPE_QUERY}&revokeGrant=false"), 0),
-        (format!("{SCOPE_QUERY}&revokeGrant=true"), 1),
-    ] {
-        let set = driver.call(
-            "PUT",
-            path_of,
-            SCOPE_QUERY,
-            Some("owner-token"),
-            &credentials,
-            1_000,
-        );
-        assert_eq!(set.status, 200, "{}", set.body);
-        let gone = driver.call("DELETE", path_of, &query, Some("owner-token"), "", 1_000);
-        assert_eq!(gone.status, 200, "{}", gone.body);
-        assert_eq!(json_of(&gone)["state"], "not_connected");
-        assert_eq!(revocations(), revoked, "{query}");
-    }
-    let bad = driver.call(
-        "DELETE",
-        path_of,
-        &format!("{SCOPE_QUERY}&revokeGrant=yes"),
-        Some("owner-token"),
-        "",
-        1_000,
+    let set = || {
+        let response = call("PUT", "", "owner-token", &credentials);
+        assert_eq!(response.status, 200, "{}", response.body);
+    };
+    set();
+    let refused = call("DELETE", "&revokeGrant=true", "manager-token", "");
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(json_of(&refused)["code"], "connection.grant_forbidden");
+    let status = call("GET", "", "manager-token", "");
+    assert_eq!(status.status, 200, "{}", status.body);
+    assert_eq!(json_of(&status)["state"], "connected");
+    assert_eq!(revoked(), 0);
+    let conns = driver.routes.connections().expect("opened");
+    assert!(
+        conns
+            .audit_trail("acme.main")
+            .expect("audit")
+            .iter()
+            .all(|(_, event, ..)| event != "credential.revoke")
     );
-    assert_eq!(bad.status, 400);
+
+    for (bearer, suffix, total_revocations) in [
+        ("manager-token", "", 0),
+        ("manager-token", "&revokeGrant=false", 0),
+        ("owner-token", "", 0),
+        ("owner-token", "&revokeGrant=false", 0),
+        ("owner-token", "&revokeGrant=true", 1),
+    ] {
+        let gone = call("DELETE", suffix, bearer, "");
+        assert_eq!(gone.status, 200, "{bearer} {suffix}: {}", gone.body);
+        assert_eq!(json_of(&gone)["state"], "not_connected");
+        assert_eq!(revoked(), total_revocations, "{bearer} {suffix}");
+        if total_revocations == 0 {
+            set();
+        }
+    }
+    assert_eq!(
+        call("DELETE", "&revokeGrant=yes", "owner-token", "").status,
+        400
+    );
+    assert_eq!(revoked(), 1);
 }
 
 /// S8, REQUEST-DEBUG-1: a transport request's `Debug` shows no query (an
@@ -2225,87 +2208,6 @@ fn debug_output_carries_no_secret() {
         printed.contains("NORN_OAUTH_ACME_CLIENT_SECRET") && !printed.contains("VAR-SECRET"),
         "a variable value is printed"
     );
-}
-
-/// S4, GRANT-REVOKE-1: `revokeGrant=true` is decided at grant
-/// scope before anything is deleted. A manager of one connection without
-/// that authority is refused, and the credential, its row and the provider
-/// grant all stay; a plain disconnect still works for them.
-#[test]
-fn revoking_the_grant_needs_grant_scope_before_anything_is_deleted() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
-    let driver = Driver::new(&path, server.port);
-    let path_of = "/v1/connections/acme.main/credentials";
-    let credentials =
-        format!(r#"{{"provider":"acme","accessToken":"{ACCESS}","refreshToken":"{REFRESH}"}}"#);
-    let set = driver.call(
-        "PUT",
-        path_of,
-        SCOPE_QUERY,
-        Some("owner-token"),
-        &credentials,
-        1_000,
-    );
-    assert_eq!(set.status, 200, "{}", set.body);
-
-    let refused = driver.call(
-        "DELETE",
-        path_of,
-        &format!("{SCOPE_QUERY}&revokeGrant=true"),
-        Some("manager-token"),
-        "",
-        1_100,
-    );
-    assert_eq!(
-        (refused.status, &json_of(&refused)["code"]),
-        (403, &serde_json::json!("connection.grant_forbidden")),
-        "{}",
-        refused.body
-    );
-    let status = driver.call(
-        "GET",
-        path_of,
-        SCOPE_QUERY,
-        Some("manager-token"),
-        "",
-        1_200,
-    );
-    assert_eq!(status.status, 200, "{}", status.body);
-    assert_eq!(
-        json_of(&status)["state"],
-        "connected",
-        "a refused revoke deleted"
-    );
-    assert!(
-        server
-            .seen()
-            .iter()
-            .all(|s| !s.line.starts_with("POST /revoke")),
-        "a refused revoke reached the provider"
-    );
-    let conns = driver.routes.connections().expect("opened");
-    assert!(
-        conns
-            .audit_trail("acme.main")
-            .expect("audit")
-            .iter()
-            .all(|(_, event, ..)| event.as_str() != "credential.revoke"),
-        "a refused revoke was recorded as one"
-    );
-
-    // A plain disconnect is theirs to make.
-    let gone = driver.call(
-        "DELETE",
-        path_of,
-        SCOPE_QUERY,
-        Some("manager-token"),
-        "",
-        1_300,
-    );
-    assert_eq!(gone.status, 200, "{}", gone.body);
-    assert_eq!(json_of(&gone)["state"], "not_connected");
 }
 
 /// Pending authorizations in the store: `(rows, sealed verifiers)`.

@@ -14,8 +14,6 @@
 //!    `norn_ir::feed::reduce_object` / `compose_object_patches`.
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::hosted_read;
-
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::expect_used,
@@ -24,10 +22,10 @@ use super::hosted_read;
     reason = "FEED-MODE-1 integration regressions"
 )]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::path::PathBuf;
+    use std::collections::BTreeMap;
 
-    use super::hosted_read::Mapping;
+    use super::super::hosted_read::Mapping;
+    use super::super::rest::{self, admit_and_model, rest_catalog, root};
     use norn_api::authz::{AccessRequest, Authorizer, ReadRequest};
     use norn_api::cell_definitions::plan_definitions;
     use norn_api::definition_routes::DefinitionKinds;
@@ -44,13 +42,11 @@ mod tests {
     use norn_api::sources::{Sources, Step, Trigger};
     use norn_cell::engine::NativeEngine;
     use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
-    use norn_checker::EntityArtifactSetContext;
+    use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome};
     use norn_checker::mapping::{SourceDocument, compile_mapping_artifact};
-    use norn_checker::receipt::ReceiptSources;
     use norn_ir::feed::{FeedMode, FieldPatch, VersionKind, compose_object_patches, reduce_object};
-    use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-    use norn_ui_checker::check_artifact_set_with_receipt;
+    use norn_ir::{ArtifactEnvelope, RuntimeValue};
+    use proptest::prelude::{Just, Strategy as _};
     use serde_json::{Value, json};
 
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
@@ -96,28 +92,12 @@ mod tests {
         .collect()
     }
 
-    fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
     fn load_artifact(path: &str) -> ArtifactEnvelope {
-        serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
+        rest::artifact(path).expect("fixture artifact")
     }
 
     fn erpnext_artifacts() -> Vec<ArtifactEnvelope> {
-        let mut set: Vec<ArtifactEnvelope> = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-            )
-            .expect("retained catalog"),
-        )
-        .expect("artifacts");
-        for kind in ["source", "mapping", "connector"] {
-            set.push(load_artifact(&format!(
-                "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.{kind}.json"
-            )));
-        }
-        set
+        rest_catalog(&["erpnext"]).expect("ERPNext catalog")
     }
 
     /// `ERPNext` artifact set with nullable `valuation_method` and `owner_ref`
@@ -158,70 +138,7 @@ mod tests {
     }
 
     fn open_host(artifacts: &[ArtifactEnvelope]) -> DevHost<NativeEngine> {
-        let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-            .iter()
-            .cloned()
-            .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-        let to_rv = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-            set.iter()
-                .map(|a| {
-                    RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("rv")
-                })
-                .collect()
-        };
-        let sources = ReceiptSources::new(&to_rv(&candidate), &to_rv(&base)).expect("sources");
-        let checked = check_artifact_set_with_receipt(
-            &sources,
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None,
-            },
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("checked");
-        assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-        let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-        for artifact in artifacts
-            .iter()
-            .filter(|a| a.kind() == ArtifactKind::Entity)
-        {
-            let root: EntityRoot = serde_json::from_value(
-                serde_json::to_value(artifact.payload.to_json_value()).expect("payload"),
-            )
-            .expect("entity root");
-            match root {
-                EntityRoot::V2(root) => objects.push(root.object_type),
-                EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-                EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-                EntityRoot::V2Extension(_) | EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {
-                    panic!("unexpected entity root")
-                }
-            }
-        }
-        let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-            .expect("model")
-            .with_governing_laws(artifacts)
-            .expect("laws");
-        let input = InstalledDefinitionInput {
-            canonical_set: String::from_utf8(
-                RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
-                    .expect("rv")
-                    .canonical_json()
-                    .expect("canonical"),
-            )
-            .expect("utf8"),
-            registry: vec![],
-            receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-            admission_receipt: Some(
-                String::from_utf8(checked.receipt.canonical_json().expect("receipt"))
-                    .expect("utf8"),
-            ),
-            readmission: None,
-            diff: json!({}),
-            installed_at: 1,
-            layout: None,
-        };
+        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
         let scope = CellScope {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
@@ -236,12 +153,7 @@ mod tests {
     }
 
     fn holding_profile(mode: FeedMode, version_kind: VersionKind) -> PullProfile {
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        let mut profile = PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("pull profile");
+        let mut profile = rest::profile("erpnext").expect("ERPNext profile");
         let mut feed = profile
             .feeds
             .into_iter()
@@ -268,213 +180,204 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pull_patch_mode_preserves_absent_keys_and_explicit_nulls() {
-        let patch_profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
-        let mut pull = Pull::new(patch_profile.clone(), BTreeMap::new(), Limits::default());
-        let _req = pull.next_request().expect("request");
-        let body = json!({
-            "data": [{
-                "name": "WLB-00001",
-                "modified": "2026-11-12 18:00:00.000000",
-                "custom_norn_ref": "demo/holding/owner/north/gold",
-                "quantity": 125_000.0,
-                "valuation_method": null
-            }]
-        });
-        let accepted = pull
-            .accept(200, body.to_string().as_bytes())
-            .expect("accept patch page");
-        let rows = accepted.rows;
-        assert_eq!(rows.len(), 1);
-        let RuntimeValue::Object(ref fields) = rows[0].payload else {
-            panic!("expected payload object");
-        };
-        assert!(fields.contains_key("quantity"));
-        assert_eq!(fields.get("valuation_method"), Some(&RuntimeValue::Null));
-        assert!(
-            !fields.contains_key("location"),
-            "omitted keys must stay absent in Patch mode"
-        );
-        assert!(
-            !fields.contains_key("cost_currency"),
-            "omitted keys must stay absent in Patch mode"
-        );
-        let obs = observation(&patch_profile, &rows[0], T0).expect("observation");
-        assert_eq!(
-            obs.input.get("feed_mode").and_then(RuntimeValue::as_str),
-            Some("patch")
-        );
-
-        let full_profile = holding_profile(FeedMode::FullSnapshot, VersionKind::Lexicographical);
-        let mut full_pull = Pull::new(full_profile.clone(), BTreeMap::new(), Limits::default());
-        let _req = full_pull.next_request().expect("request");
-        let full_rows = full_pull
-            .accept(200, body.to_string().as_bytes())
-            .expect("accept full page")
-            .rows;
-        let RuntimeValue::Object(ref full_fields) = full_rows[0].payload else {
-            panic!("expected payload object");
-        };
-        assert_eq!(
-            full_fields.get("location"),
-            Some(&RuntimeValue::Null),
-            "FullSnapshot keeps legacy null projection for absent pointers"
-        );
-        let full_obs = observation(&full_profile, &full_rows[0], T0).expect("full obs");
-        assert!(full_obs.input.get("feed_mode").is_none());
-    }
-
-    #[test]
-    fn pull_typed_version_kind_orders_uint64_rfc3339_and_refuses_opaque_or_regression() {
-        let mut uint_profile = holding_profile(FeedMode::Patch, VersionKind::Uint64);
-        uint_profile.feeds[0].paging = Paging::Cursor {
-            size: 10,
-            next_cursor_path: "/next".into(),
-            has_next_path: "/more".into(),
-        };
-        uint_profile.validate().expect("valid uint64 profile");
-        let mut pull = Pull::new(uint_profile, BTreeMap::new(), Limits::default());
-        let _req = pull.next_request().expect("req");
-        let body = json!({
-            "data": [
-                {"name": "WLB-1", "modified": 100, "custom_norn_ref": "demo/h/1", "quantity": 10},
-                {"name": "WLB-2", "modified": "99", "custom_norn_ref": "demo/h/2", "quantity": 20}
-            ],
-            "more": false
-        });
-        let page = pull
-            .accept(200, body.to_string().as_bytes())
-            .expect("uint64");
-        assert_eq!(page.rows.len(), 2);
+    fn pull_page(
+        profile: &PullProfile,
+        watermarks: BTreeMap<String, Watermark>,
+        rows: &[Value],
+    ) -> Result<Pull, PullError> {
+        let mut pull = Pull::new(profile.clone(), watermarks, Limits::default());
+        let _request = pull.next_request().expect("page request");
+        let body = json!({"data": rows, "more": false});
+        let page = pull.accept(200, body.to_string().as_bytes())?;
+        assert_eq!(page.rows.len(), rows.len());
         pull.confirm(&page.advance);
-        assert_eq!(
-            pull.watermarks()
-                .get("Warehouse Lot Balance")
-                .map(|w| w.version.as_str()),
-            Some("100"),
-            "uint64 greatest version must pick 100 over 99"
-        );
+        Ok(pull)
+    }
 
-        let mut rfc_profile = holding_profile(FeedMode::Patch, VersionKind::Rfc3339);
-        rfc_profile.feeds[0].paging = Paging::Cursor {
-            size: 10,
-            next_cursor_path: "/next".into(),
-            has_next_path: "/more".into(),
-        };
-        rfc_profile.validate().expect("valid rfc3339 profile");
-        let mut rfc_pull = Pull::new(rfc_profile, BTreeMap::new(), Limits::default());
-        let _req = rfc_pull.next_request().expect("req");
-        let rfc_body = json!({
-            "data": [
-                {"name": "WLB-1", "modified": "2026-11-12T10:00:00+02:00", "custom_norn_ref": "demo/h/1"},
-                {"name": "WLB-2", "modified": "2026-11-12T08:30:00Z", "custom_norn_ref": "demo/h/2"}
-            ],
-            "more": false
-        });
-        let rfc_page = rfc_pull
-            .accept(200, rfc_body.to_string().as_bytes())
-            .expect("rfc3339");
-        rfc_pull.confirm(&rfc_page.advance);
-        assert_eq!(
-            rfc_pull
-                .watermarks()
-                .get("Warehouse Lot Balance")
-                .map(|w| w.version.as_str()),
-            Some("2026-11-12T08:30:00Z"),
-            "08:30Z is later than 10:00+02:00 (=08:00Z)"
-        );
+    fn holding(id: Value, version: Value) -> Value {
+        Value::Object(serde_json::Map::from_iter([
+            ("name".into(), id),
+            ("modified".into(), version),
+            ("custom_norn_ref".into(), Value::from("demo/h/1")),
+        ]))
     }
 
     #[test]
-    fn pull_typed_version_refuses_opaque_regression_and_bad_patch_text() {
-        // Opaque refuses validation on ordered feeds.
-        let mut opaque_profile = holding_profile(FeedMode::Patch, VersionKind::Opaque);
-        opaque_profile.feeds[0].initial.version = "tok-0".into();
-        assert!(matches!(
-            opaque_profile.validate(),
-            Err(PullError::Profile(_))
-        ));
+    fn feed_projection_matrix_distinguishes_omission_from_null() {
+        let mut row = holding(json!("WLB-00001"), json!("2026-11-12 18:00:00.000000"));
+        row["quantity"] = json!(125_000.0);
+        row["valuation_method"] = Value::Null;
+        for (mode, omitted, tag) in [
+            (FeedMode::Patch, None, Some("patch")),
+            (FeedMode::FullSnapshot, Some(&RuntimeValue::Null), None),
+        ] {
+            let profile = holding_profile(mode, VersionKind::Lexicographical);
+            let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
+            let _request = pull.next_request().expect("request");
+            let body = json!({"data": [&row]});
+            let page = pull.accept(200, body.to_string().as_bytes()).expect("page");
+            assert_eq!(page.rows.len(), 1);
+            let RuntimeValue::Object(fields) = &page.rows[0].payload else {
+                panic!("expected payload object");
+            };
+            assert!(fields.contains_key("quantity"));
+            assert_eq!(fields.get("valuation_method"), Some(&RuntimeValue::Null));
+            for field in ["location", "cost_currency"] {
+                assert_eq!(fields.get(field), omitted, "{mode:?} {field}");
+            }
+            let obs = observation(&profile, &page.rows[0], T0).expect("observation");
+            assert_eq!(
+                obs.input.get("feed_mode").and_then(RuntimeValue::as_str),
+                tag
+            );
+        }
+    }
 
-        // Keyset version moving backward (either against saved watermark or
-        // intra-page `[101, 100]` after `99`) refuses with PullError::Bound.
-        let keyset_uint = holding_profile(FeedMode::Patch, VersionKind::Uint64);
-        let initial_wm = BTreeMap::from([(
+    #[test]
+    fn ordered_feed_matrix_picks_the_maximum_or_refuses_nonadvancing_rows() {
+        let saved = |version: &str, id: &str| {
+            BTreeMap::from([(
+                "Warehouse Lot Balance".to_owned(),
+                Watermark {
+                    version: version.into(),
+                    id: RuntimeValue::from(id),
+                },
+            )])
+        };
+        for (kind, initial, versions, greatest) in [
+            (
+                VersionKind::Uint64,
+                None,
+                vec![json!(100), json!("99")],
+                "100",
+            ),
+            (
+                VersionKind::Rfc3339,
+                None,
+                vec![
+                    json!("2026-11-12T10:00:00+02:00"),
+                    json!("2026-11-12T08:30:00Z"),
+                ],
+                "2026-11-12T08:30:00Z",
+            ),
+            (VersionKind::Uint64, Some("100"), vec![json!("99")], "100"),
+        ] {
+            let mut profile = holding_profile(FeedMode::Patch, kind);
+            profile.feeds[0].paging = Paging::Cursor {
+                size: 10,
+                next_cursor_path: "/next".into(),
+                has_next_path: "/more".into(),
+            };
+            profile.validate().expect("valid cursor feed");
+            let rows: Vec<_> = versions
+                .into_iter()
+                .zip(0..)
+                .map(|(version, index)| holding(json!(format!("WLB-{index}")), version))
+                .collect();
+            let pull = pull_page(
+                &profile,
+                initial.map_or_else(BTreeMap::new, |v| saved(v, "WLB-1")),
+                &rows,
+            )
+            .expect("accepted cursor page");
+            assert_eq!(pull.watermarks()["Warehouse Lot Balance"].version, greatest);
+        }
+
+        for (kind, previous, rows) in [
+            (
+                VersionKind::Uint64,
+                saved("99", "WLB-0"),
+                vec![
+                    holding(json!("WLB-1"), json!("101")),
+                    holding(json!("WLB-2"), json!("100")),
+                ],
+            ),
+            (
+                VersionKind::Uint64,
+                BTreeMap::new(),
+                vec![
+                    holding(json!("WLB-B"), json!("100")),
+                    holding(json!("WLB-A"), json!("100")),
+                ],
+            ),
+            (
+                VersionKind::Uint64,
+                BTreeMap::new(),
+                vec![
+                    holding(json!(10), json!("100")),
+                    holding(json!(2.5), json!("100")),
+                ],
+            ),
+            (
+                VersionKind::Lexicographical,
+                BTreeMap::new(),
+                vec![
+                    holding(json!("WLB-1"), json!("2026-11-12 10:00:00")),
+                    holding(json!("WLB-2"), json!("2026-11-12 09:00:00")),
+                ],
+            ),
+            (
+                VersionKind::Rfc3339,
+                saved("2026-11-12T10:00:00+02:00", "WLB-1"),
+                vec![holding(json!("WLB-1"), json!("2026-11-12T08:00:00Z"))],
+            ),
+        ] {
+            let profile = holding_profile(FeedMode::Patch, kind);
+            assert!(
+                matches!(
+                    pull_page(&profile, previous, &rows),
+                    Err(PullError::Bound { .. })
+                ),
+                "{kind:?} {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn patch_refuses_opaque_versions_and_malformed_text() {
+        let mut opaque = holding_profile(FeedMode::Patch, VersionKind::Opaque);
+        opaque.feeds[0].initial.version = "tok-0".into();
+        assert!(matches!(opaque.validate(), Err(PullError::Profile(_))));
+
+        let mut profile = holding_profile(FeedMode::Patch, VersionKind::Uint64);
+        profile.feeds[0]
+            .fields
+            .insert("valuation_method".into(), "text:/valuation_method".into());
+        let saved = BTreeMap::from([(
             "Warehouse Lot Balance".to_owned(),
             Watermark {
                 version: "99".into(),
                 id: RuntimeValue::from("WLB-0"),
             },
         )]);
-        let mut reg_pull = Pull::new(keyset_uint.clone(), initial_wm.clone(), Limits::default());
-        let _req = reg_pull.next_request().expect("req");
-        let reg_body = json!({
-            "data": [
-                {"name": "WLB-1", "modified": "101", "custom_norn_ref": "demo/h/1"},
-                {"name": "WLB-2", "modified": "100", "custom_norn_ref": "demo/h/2"}
-            ]
-        });
-        assert!(matches!(
-            reg_pull.accept(200, reg_body.to_string().as_bytes()),
-            Err(PullError::Bound { .. })
-        ));
-
-        // Patch `text:` projection refuses non-null non-text values (empty string,
-        // bool, object) instead of converting them into explicit null clears.
-        let mut text_profile = keyset_uint;
-        text_profile.feeds[0]
-            .fields
-            .insert("valuation_method".into(), "text:/valuation_method".into());
-        for bad_val in [json!(""), json!(true), json!({"nested": 1})] {
-            let mut p = Pull::new(text_profile.clone(), initial_wm.clone(), Limits::default());
-            let _req = p.next_request().expect("req");
-            let bad_body = json!({
-                "data": [{
-                    "name": "WLB-1", "modified": "100",
-                    "custom_norn_ref": "demo/h/1", "valuation_method": bad_val
-                }]
-            });
-            assert!(
-                matches!(
-                    p.accept(200, bad_body.to_string().as_bytes()),
-                    Err(PullError::Shape { .. })
-                ),
-                "non-null non-text value {bad_val} must refuse under text: in Patch mode"
-            );
+        for (value, accepted) in [
+            (json!(""), false),
+            (json!(true), false),
+            (json!({"nested": 1}), false),
+            (json!([]), false),
+            (json!(1), true),
+            (json!("moving_average"), true),
+            (Value::Null, true),
+        ] {
+            let mut row = holding(json!("WLB-1"), json!("100"));
+            row["valuation_method"] = value;
+            let outcome = pull_page(&profile, saved.clone(), &[row]);
+            if accepted {
+                assert!(outcome.is_ok());
+            } else {
+                assert!(matches!(outcome, Err(PullError::Shape { .. })));
+            }
         }
     }
 
     fn seed_erpnext_datasets(host: &DevHost<NativeEngine>, skip: Option<&str>) {
-        let recorded: Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join("fixtures/connectors/rest/erpnext.responses.json"),
-            )
-            .expect("responses"),
-        )
-        .expect("json");
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let full_profile = PullProfile::from_connector(
-            &serde_json::to_value(connector.payload.to_json_value()).expect("payload"),
-        )
-        .expect("valid")
-        .expect("profile");
+        let full_profile = rest::profile("erpnext").expect("ERPNext profile");
         let mut full_pull = Pull::new(full_profile.clone(), BTreeMap::new(), Limits::default());
-        let mut pages: BTreeMap<String, Value> = recorded["pages"]
-            .as_array()
-            .expect("pages")
-            .iter()
-            .map(|p| {
-                (
-                    p["dataset"].as_str().expect("ds").to_owned(),
-                    p["body"].clone(),
-                )
-            })
-            .collect();
+        let mut pages = rest::recorded("erpnext").expect("recorded ERPNext pages");
         while let Some(req) = full_pull.next_request() {
             let body = pages
                 .remove(&req.dataset)
-                .unwrap_or_else(|| json!({ "data": [] }));
+                .map_or_else(|| json!({ "data": [] }), |(_, body)| body);
             let page = full_pull
                 .accept(200, body.to_string().as_bytes())
                 .expect("accept");
@@ -526,85 +429,96 @@ mod tests {
         out[0].outcome.clone()
     }
 
-    #[test]
-    fn cell_ingest_full_snapshot_then_tri_state_patches_and_reducer_equivalence() {
+    #[derive(Clone, Copy, Debug)]
+    enum HoldingPatch {
+        Quantity(i64),
+        ClearValuationAndOwner,
+    }
+
+    fn assert_holding_patch_sequence(patches: &[HoldingPatch]) {
         let host = open_host(&erpnext_patch_artifacts());
         seed_full_erpnext_snapshot(&host);
-        let holding_key = "demo/holding/owner/north/gold";
-        let before = host
-            .host_object("canon.Holding", holding_key)
-            .expect("read")
-            .expect("holding exists");
-        assert_eq!(
-            before.get("valuation_method"),
-            Some(&RuntimeValue::from("moving_average"))
-        );
+        let key = "demo/holding/owner/north/gold";
+        let read = || {
+            host.host_object("canon.Holding", key)
+                .expect("read")
+                .expect("holding")
+        };
+        let before = read();
+        let method = RuntimeValue::from("moving_average");
+        assert_eq!(before.get("valuation_method"), Some(&method));
+        let profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
+        let mut composed = BTreeMap::new();
+        let mut quantity = before.get("quantity").cloned();
+        let mut valuation = method;
+        let mut owners = holding_links(&host, key, "owner");
 
-        let patch_profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
-        // Patch 1: update ONLY quantity; omit location, valuation_method, cost_currency, links.
-        let p1 = json!({
-            "name": "WLB-00001", "modified": "2026-11-12 18:00:00.000000",
-            "custom_norn_ref": holding_key, "quantity": 125_000.0
-        });
-        assert_eq!(
-            ingest_patch_row(&host, &patch_profile, &p1, T0.saturating_add(1)),
-            MappingOutcome::Landed
-        );
-        let after_p1 = host
-            .host_object("canon.Holding", holding_key)
-            .expect("read")
-            .expect("holding");
-        assert_eq!(after_p1.get("quantity"), Some(&RuntimeValue::from(125_000)));
-        assert_eq!(after_p1.get("location"), Some(&RuntimeValue::from("north")));
-        assert_eq!(
-            after_p1.get("valuation_method"),
-            Some(&RuntimeValue::from("moving_average"))
-        );
-
-        // Patch 2: explicit null clears valuation_method and nullable owner link only.
-        let p2 = json!({
-            "name": "WLB-00001", "modified": "2026-11-12 19:00:00.000000",
-            "custom_norn_ref": holding_key, "valuation_method": null, "owner_ref": null
-        });
-        assert_eq!(
-            ingest_patch_row(&host, &patch_profile, &p2, T0.saturating_add(2)),
-            MappingOutcome::Landed
-        );
-        let after_p2 = host
-            .host_object("canon.Holding", holding_key)
-            .expect("read")
-            .expect("holding");
-        assert_eq!(after_p2.get("valuation_method"), Some(&RuntimeValue::Null));
-
-        // Item link survived both patches while owner link was explicitly cleared.
-        assert_eq!(
-            holding_links(&host, holding_key, "item"),
-            vec!["demo/item/gold".to_owned()]
-        );
-        let owners = holding_links(&host, holding_key, "owner");
-        assert!(
-            owners.is_empty(),
-            "explicit owner_ref: null must clear owner link: {owners:?}"
-        );
-
-        // Differential check against pure norn_ir::feed::reduce_object / compose_object_patches.
-        let fp1 = BTreeMap::from([
-            (
-                "quantity".to_owned(),
-                FieldPatch::Value(RuntimeValue::from(125_000)),
-            ),
-            ("valuation_method".to_owned(), FieldPatch::Absent),
-            ("location".to_owned(), FieldPatch::Absent),
-        ]);
-        let fp2 = BTreeMap::from([
-            ("quantity".to_owned(), FieldPatch::Absent),
-            ("valuation_method".to_owned(), FieldPatch::ExplicitNull),
-            ("location".to_owned(), FieldPatch::Absent),
-        ]);
-        let expected = reduce_object(Some(&before), &compose_object_patches(&fp1, &fp2));
-        for field in ["quantity", "valuation_method", "location", "cost_currency"] {
-            assert_eq!(after_p2.get(field), expected.get(field), "field {field}");
+        for (index, patch) in (1_u64..).zip(patches) {
+            let mut row = json!({
+                "name": "WLB-00001", "modified": format!("2026-11-12 18:{index:02}:00.000000"),
+                "custom_norn_ref": key
+            });
+            let fields = match patch {
+                HoldingPatch::Quantity(value) => {
+                    row["quantity"] = json!(value);
+                    quantity = Some(RuntimeValue::from(*value));
+                    (
+                        FieldPatch::Value(RuntimeValue::from(*value)),
+                        FieldPatch::Absent,
+                    )
+                }
+                HoldingPatch::ClearValuationAndOwner => {
+                    row["valuation_method"] = Value::Null;
+                    row["owner_ref"] = Value::Null;
+                    valuation = RuntimeValue::Null;
+                    owners.clear();
+                    (FieldPatch::Absent, FieldPatch::ExplicitNull)
+                }
+            };
+            assert_eq!(
+                ingest_patch_row(&host, &profile, &row, T0.saturating_add(index)),
+                MappingOutcome::Landed,
+                "step {index}: {patch:?}"
+            );
+            let after = read();
+            assert_eq!(after.get("location"), Some(&RuntimeValue::from("north")));
+            assert_eq!(after.get("quantity"), quantity.as_ref());
+            assert_eq!(after.get("valuation_method"), Some(&valuation));
+            assert_eq!(holding_links(&host, key, "item"), ["demo/item/gold"]);
+            assert_eq!(holding_links(&host, key, "owner"), owners);
+            composed = compose_object_patches(
+                &composed,
+                &BTreeMap::from([
+                    ("quantity".to_owned(), fields.0),
+                    ("valuation_method".to_owned(), fields.1),
+                    ("location".to_owned(), FieldPatch::Absent),
+                ]),
+            );
+            let reduced = reduce_object(Some(&before), &composed);
+            for field in ["quantity", "valuation_method", "location", "cost_currency"] {
+                assert_eq!(
+                    after.get(field),
+                    reduced.get(field),
+                    "step {index}, field {field}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn holding_patch_sequences_preserve_omitted_values_and_links() {
+        assert_holding_patch_sequence(&[
+            HoldingPatch::Quantity(125_000),
+            HoldingPatch::ClearValuationAndOwner,
+        ]);
+        let patches = proptest::prop_oneof![
+            (1_i64..200_000).prop_map(HoldingPatch::Quantity),
+            Just(HoldingPatch::ClearValuationAndOwner),
+        ];
+        let config = proptest::test_runner::Config::with_cases(12);
+        proptest::proptest!(config, |(program in proptest::collection::vec(patches, 1..=6))| {
+            assert_holding_patch_sequence(&program);
+        });
     }
 
     #[test]
@@ -863,22 +777,8 @@ mod tests {
     }
 
     #[test]
-    fn keyset_decimal_id_and_rfc3339_equivalent_spelling_bounds() {
-        // Fractional numeric id 10 -> 2.5 at a tied version moves backward.
+    fn keyset_decimal_id_survives_watermark_and_next_request() {
         let keyset_uint = holding_profile(FeedMode::Patch, VersionKind::Uint64);
-        let mut dec = Pull::new(keyset_uint.clone(), BTreeMap::new(), Limits::default());
-        let _req = dec.next_request().expect("req");
-        let bad_ids = json!({
-            "data": [
-                {"name": 10, "modified": "100", "custom_norn_ref": "demo/h/1"},
-                {"name": 2.5, "modified": "100", "custom_norn_ref": "demo/h/2"}
-            ]
-        });
-        assert!(matches!(
-            dec.accept(200, bad_ids.to_string().as_bytes()),
-            Err(PullError::Bound { .. })
-        ));
-
         // High-precision decimals above 2^53 stay exact across watermark, next request, and advance,
         // while arbitrary fixed JSON literals like `1e100` stay intact (never turned into `null`).
         let mut exact_profile = keyset_uint;
@@ -917,130 +817,36 @@ mod tests {
             exact.watermarks()["Warehouse Lot Balance"].id,
             RuntimeValue::from_json_text("9007199254740992.2").expect("exact")
         );
-
-        // Equivalent RFC 3339 spelling (+02:00 vs Z) with the same id did not advance.
-        let keyset_rfc = holding_profile(FeedMode::Patch, VersionKind::Rfc3339);
-        let saved = BTreeMap::from([(
-            "Warehouse Lot Balance".to_owned(),
-            Watermark {
-                version: "2026-11-12T10:00:00+02:00".into(),
-                id: RuntimeValue::from("WLB-1"),
-            },
-        )]);
-        let mut rfc = Pull::new(keyset_rfc, saved, Limits::default());
-        let _req = rfc.next_request().expect("req");
-        let same_instant = json!({
-            "data": [{
-                "name": "WLB-1",
-                "modified": "2026-11-12T08:00:00Z",
-                "custom_norn_ref": "demo/h/1"
-            }]
-        });
-        assert!(matches!(
-            rfc.accept(200, same_instant.to_string().as_bytes()),
-            Err(PullError::Bound { .. })
-        ));
     }
 
     #[test]
-    fn connector_initial_watermark_precision_and_null_id() {
-        // Bare lossy JSON numbers refuse fail-closed (including Serde-rounded
-        // `1000000000000000.1`), explicit `"id": null` stays valid, and exact
-        // >53-bit initial IDs use `initial.idDecimal`.
-        for bad in [
-            r#"{"version":"0","id":9007199254740992.1}"#,
-            r#"{"version":"0","id":1000000000000000.1}"#,
-            r#"{"version":"0","id":null,"idDecimal":"1"}"#,
-            r#"{"version":"0","id":null,"idDecimal":null}"#,
+    fn connector_initial_id_matrix_preserves_null_and_exact_decimals() {
+        for (id, expected) in [
+            (r#""id":9007199254740992.1"#, None),
+            (r#""id":1000000000000000.1"#, None),
+            (r#""id":null,"idDecimal":"1""#, None),
+            (r#""id":null,"idDecimal":null"#, None),
+            (r#""id":null"#, Some(RuntimeValue::Null)),
+            (
+                r#""idDecimal":"9007199254740992.1""#,
+                Some(RuntimeValue::from_json_text("9007199254740992.1").expect("exact")),
+            ),
         ] {
             let conn = format!(
-                r#"{{"extensions":{{"norn.pull/1":{{"source":"s","pipeline":"p/1","feeds":[{{"dataset":"D","request":{{"method":"GET","path":"/d"}},"itemsPath":"/data","paging":{{"kind":"keyset","size":10}},"idPath":"/id","versionPath":"/v","fields":{{"id":"/id"}},"initial":{bad}}}]}}}}}}"#
+                r#"{{"extensions":{{"norn.pull/1":{{"source":"s","pipeline":"p/1","feeds":[{{"dataset":"D","request":{{"method":"GET","path":"/d"}},"itemsPath":"/data","paging":{{"kind":"keyset","size":10}},"idPath":"/id","versionPath":"/v","fields":{{"id":"/id"}},"initial":{{"version":"0",{id}}}}}]}}}}}}"#
             );
-            assert!(
-                PullProfile::from_connector_json(&conn).is_err(),
-                "must refuse invalid initial watermark {bad}"
-            );
+            let actual = PullProfile::from_connector_json(&conn);
+            if let Some(expected) = expected {
+                assert_eq!(
+                    actual.expect("valid id").expect("profile").feeds[0]
+                        .initial
+                        .id,
+                    expected
+                );
+            } else {
+                assert!(actual.is_err(), "must refuse {id}");
+            }
         }
-        let null_conn = r#"{"extensions":{"norn.pull/1":{"source":"s","pipeline":"p/1","feeds":[{"dataset":"D","request":{"method":"GET","path":"/d"},"itemsPath":"/data","paging":{"kind":"keyset","size":10},"idPath":"/id","versionPath":"/v","fields":{"id":"/id"},"initial":{"version":"0","id":null}}]}}}"#;
-        assert_eq!(
-            PullProfile::from_connector_json(null_conn)
-                .expect("null id valid")
-                .expect("profile")
-                .feeds[0]
-                .initial
-                .id,
-            RuntimeValue::Null
-        );
-        let exact_conn = r#"{"extensions":{"norn.pull/1":{"source":"s","pipeline":"p/1","feeds":[{"dataset":"D","request":{"method":"GET","path":"/d"},"itemsPath":"/data","paging":{"kind":"keyset","size":10},"idPath":"/id","versionPath":"/v","fields":{"id":"/id"},"initial":{"version":"0","idDecimal":"9007199254740992.1"}}]}}}"#;
-        let loaded = PullProfile::from_connector_json(exact_conn)
-            .expect("valid")
-            .expect("profile");
-        assert_eq!(
-            loaded.feeds[0].initial.id,
-            RuntimeValue::from_json_text("9007199254740992.1").expect("exact initial id")
-        );
-    }
-
-    #[test]
-    fn cursor_watermark_never_regresses_and_keyset_checks_lexical_and_id_order() {
-        // Cursor feed with saved watermark "100" receiving only older row "99"
-        // must keep watermark "100".
-        let mut cursor_uint = holding_profile(FeedMode::Patch, VersionKind::Uint64);
-        cursor_uint.feeds[0].paging = Paging::Cursor {
-            size: 10,
-            next_cursor_path: "/next".into(),
-            has_next_path: "/more".into(),
-        };
-        let saved = BTreeMap::from([(
-            "Warehouse Lot Balance".to_owned(),
-            Watermark {
-                version: "100".into(),
-                id: RuntimeValue::from("WLB-1"),
-            },
-        )]);
-        let mut pull = Pull::new(cursor_uint, saved, Limits::default());
-        let _req = pull.next_request().expect("req");
-        let older = json!({
-            "data": [{"name": "WLB-0", "modified": "99", "custom_norn_ref": "demo/h/0"}],
-            "more": false
-        });
-        let page = pull
-            .accept(200, older.to_string().as_bytes())
-            .expect("accept");
-        pull.confirm(&page.advance);
-        assert_eq!(
-            pull.watermarks()["Warehouse Lot Balance"].version,
-            "100",
-            "cursor watermark must not regress from 100 to 99"
-        );
-
-        // Keyset tied versions with backward id refuse; lexical regression refuses.
-        let keyset_uint = holding_profile(FeedMode::Patch, VersionKind::Uint64);
-        let mut tied = Pull::new(keyset_uint, BTreeMap::new(), Limits::default());
-        let _req = tied.next_request().expect("req");
-        let backward_id = json!({
-            "data": [
-                {"name": "WLB-B", "modified": "100", "custom_norn_ref": "demo/h/b"},
-                {"name": "WLB-A", "modified": "100", "custom_norn_ref": "demo/h/a"}
-            ]
-        });
-        assert!(matches!(
-            tied.accept(200, backward_id.to_string().as_bytes()),
-            Err(PullError::Bound { .. })
-        ));
-        let keyset_lex = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
-        let mut lex = Pull::new(keyset_lex, BTreeMap::new(), Limits::default());
-        let _req = lex.next_request().expect("req");
-        let lex_back = json!({
-            "data": [
-                {"name": "WLB-1", "modified": "2026-11-12 10:00:00", "custom_norn_ref": "demo/h/1"},
-                {"name": "WLB-2", "modified": "2026-11-12 09:00:00", "custom_norn_ref": "demo/h/2"}
-            ]
-        });
-        assert!(matches!(
-            lex.accept(200, lex_back.to_string().as_bytes()),
-            Err(PullError::Bound { .. })
-        ));
     }
 
     #[test]

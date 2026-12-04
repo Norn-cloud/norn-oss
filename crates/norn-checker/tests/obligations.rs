@@ -4,6 +4,7 @@
     missing_docs,
     reason = "protected challenge regression tests"
 )]
+use crate::ir_fixture as ir;
 use norn_checker::obligations::specialisation::{PriorEvidence, SpecialisationChallenge};
 use norn_checker::obligations::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
 use norn_checker::verification::LawWriter;
@@ -26,14 +27,7 @@ fn source(pool: &[Value]) -> DefinitionSource {
         .iter()
         .map(|v| serde_json::from_value(v.clone()).expect("artifact"))
         .collect();
-    let findings = norn_checker::check_artifact_set(
-        &artifacts,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = crate::checker_fixture::check_set(&artifacts, &[]);
     assert_eq!(
         findings,
         [],
@@ -252,7 +246,7 @@ fn rule(artifact_id: &str) -> Value {
     rule["artifactId"] = json!(artifact_id);
     rule["kind"] = json!("rule");
     rule["dependencies"] = json!([]);
-    let schema = json!({"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"],"additionalProperties":false});
+    let schema = ir::closed_schema(json!({"approved":{"type":"boolean"}}), &["approved"]);
     rule["payload"] = json!({"ruleId":"erpnext.identity","ruleVersion":"2.0","contract":"sub_decision","scopeRequired":["orgId","environmentId"],"inputSchema":schema,"outputSchema":schema,"graph":{"nodes":[{"id":"input","name":"input","type":"inputNode"},{"id":"output","name":"output","type":"outputNode"}],"edges":[{"id":"edge","sourceId":"input","targetId":"output"}]}});
     rule
 }
@@ -557,7 +551,11 @@ fn inherited_guards_are_bound_on_each_concrete_transition_writer() {
         json!(["self.paid == true"]);
     let mut child = pool[0].clone();
     child["artifactId"] = json!("erpnext.SpecialOrder.entity");
-    child["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
+    child["dependencies"] = json!([ir::dependency(
+        "erpnext.SalesOrder.entity",
+        "entity",
+        "0.1.0"
+    )]);
     child["payload"]["objectType"] =
         json!({"name":"erpnext.SpecialOrder","extends":"erpnext.SalesOrder"});
     pool.push(child);
@@ -632,130 +630,98 @@ fn assert_distinct_challenges(left: &Challenge, right: &Challenge) {
     );
 }
 
-#[test]
-fn non_nfc_expressions_are_admitted_and_exact_protected_identities_stay_distinct() {
-    for (composed, decomposed, escaped) in [
-        ("é", "e\u{301}", r"e\u0301"),
-        ("أ", "ا\u{654}", r"\u0627\u0654"),
-    ] {
-        for (index, path) in [
-            (3, "/payload/response/expression"),
-            (3, "/payload/condition"),
-            (1, "/payload/objectType/invariants/0/expression"),
-        ] {
-            let mut documents = pool();
-            if path == "/payload/condition" {
-                documents[index]["payload"]["condition"] = json!(format!("len('{composed}') == 2"));
-            } else {
-                *documents[index].pointer_mut(path).expect("expression") =
-                    json!(format!("len('{composed}') == 2"));
-            }
-            let raw = serde_json::to_string(&documents).expect("source");
-            let changed_raw = raw.replace(composed, decomposed);
-            let changed_documents: Vec<Value> =
-                serde_json::from_str(&changed_raw).expect("changed documents");
-            let original_artifact: norn_ir::ArtifactEnvelope =
-                serde_json::from_value(documents[index].clone()).expect("typed");
-            let changed_artifact: norn_ir::ArtifactEnvelope =
-                serde_json::from_value(changed_documents[index].clone()).expect("typed");
-            // Ordinary Norn1 identities still normalize; protected identities must
-            // distinguish literal bytes even when the ordinary hashes are equal.
-            assert_eq!(
-                norn_checker::ArtifactRef::of(&original_artifact).expect("ordinary"),
-                norn_checker::ArtifactRef::of(&changed_artifact).expect("ordinary")
-            );
-            for in_base in [false, true] {
-                let initial = source_in_layer(&raw, in_base);
-                let authority = approve(&initial);
-                let original = authority
-                    .challenge(&initial, &BTreeSet::new())
-                    .expect("ordinarily admitted challenge");
-                let mut previous: Option<Challenge> = None;
-                // Literal and JSON-escaped non-NFC text both pass independent
-                // base admission / layered candidate admission, not just parsing.
-                for text in [
-                    changed_raw.clone(),
-                    changed_raw.replace(decomposed, escaped),
-                ] {
-                    let changed_source = source_in_layer(&text, in_base);
-                    assert_eq!(
-                        authority.challenge(&changed_source, &BTreeSet::new()),
-                        Err(ChallengeError::LawChanged)
-                    );
-                    let changed = approve(&changed_source)
-                        .challenge(&changed_source, &BTreeSet::new())
-                        .expect("ordinarily admitted non-NFC challenge");
-                    assert_ne!(
-                        original.body()["exactSourceDigest"],
-                        changed.body()["exactSourceDigest"]
-                    );
-                    assert_ne!(
-                        original.body()["closure"][&original_artifact.artifact_id],
-                        changed.body()["closure"][&original_artifact.artifact_id]
-                    );
-                    assert_distinct_challenges(&original, &changed);
-                    if let Some(previous) = &previous {
-                        // Escaping changes document bytes, not the decoded artifact.
-                        assert_eq!(previous.body()["closure"], changed.body()["closure"]);
-                        assert_ne!(
-                            previous.body()["exactSourceDigest"],
-                            changed.body()["exactSourceDigest"]
-                        );
-                        assert_distinct_challenges(previous, &changed);
-                    }
-                    previous = Some(changed);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn nested_unicode_keys_and_values_are_ordinarily_admitted_in_both_layers() {
-    let mut documents = pool();
-    // Use the existing importer metadata surface; an object default for the
-    // fixture's Boolean property would not be an ordinarily admitted example.
-    documents[0]["payload"]["extensions"] =
-        json!({"test.unicode/0.1.0":{"é":{"nested":[{"أ":"أ"}]}}});
-    let raw = serde_json::to_string(&documents).expect("source");
+fn assert_protected_literal_encodings(
+    artifact_id: &str,
+    original: &str,
+    edited: &str,
+    escaped: &str,
+) {
     for in_base in [false, true] {
-        let initial = source_in_layer(&raw, in_base);
-        let authority = approve(&initial);
+        let source = source_in_layer(original, in_base);
+        let authority = approve(&source);
         let original = authority
-            .challenge(&initial, &BTreeSet::new())
-            .expect("ordinarily admitted metadata");
-        let decomposed = raw.replace('é', "e\u{301}").replace('أ', "ا\u{654}");
-        let mut previous: Option<Challenge> = None;
-        for text in [
-            decomposed.clone(),
-            decomposed
-                .replace("e\u{301}", r"e\u0301")
-                .replace("ا\u{654}", r"\u0627\u0654"),
-        ] {
-            let changed_source = source_in_layer(&text, in_base);
+            .challenge(&source, &BTreeSet::new())
+            .expect("original");
+        let read = |text| {
+            let changed_source = source_in_layer(text, in_base);
             assert_eq!(
                 authority.challenge(&changed_source, &BTreeSet::new()),
                 Err(ChallengeError::LawChanged)
             );
             let changed = approve(&changed_source)
                 .challenge(&changed_source, &BTreeSet::new())
-                .expect("ordinarily admitted non-NFC keys and values");
-            assert_ne!(
-                original.body()["closure"]["erpnext.SalesOrder.entity"],
-                changed.body()["closure"]["erpnext.SalesOrder.entity"]
-            );
+                .expect("new challenge");
             assert_ne!(
                 original.body()["exactSourceDigest"],
                 changed.body()["exactSourceDigest"]
             );
+            assert_ne!(
+                original.body()["closure"][artifact_id],
+                changed.body()["closure"][artifact_id]
+            );
             assert_distinct_challenges(&original, &changed);
-            if let Some(previous) = &previous {
-                assert_eq!(previous.body()["closure"], changed.body()["closure"]);
-                assert_distinct_challenges(previous, &changed);
-            }
-            previous = Some(changed);
+            changed
+        };
+        let literal = read(edited);
+        let escaped = read(escaped);
+        assert_eq!(
+            literal.body()["closure"],
+            escaped.body()["closure"],
+            "same decoded artifacts"
+        );
+        assert_ne!(
+            literal.body()["exactSourceDigest"],
+            escaped.body()["exactSourceDigest"],
+            "different source bytes"
+        );
+        assert_distinct_challenges(&literal, &escaped);
+    }
+}
+
+#[test]
+fn protecting_expressions_and_nested_metadata_preserves_exact_unicode_in_each_layer() {
+    for (composed, decomposed, escaped) in [
+        ("é", "e\u{301}", r"e\u0301"),
+        ("أ", "ا\u{654}", r"\u0627\u0654"),
+    ] {
+        for (index, parent, field) in [
+            (3, "/payload/response", "expression"),
+            (3, "/payload", "condition"),
+            (1, "/payload/objectType/invariants/0", "expression"),
+        ] {
+            let mut documents = pool();
+            documents[index]
+                .pointer_mut(parent)
+                .expect("expression parent")[field] = json!(format!("len('{composed}') == 2"));
+            let raw = serde_json::to_string(&documents).expect("source");
+            let edited = raw.replace(composed, decomposed);
+            let changed: Vec<Value> = serde_json::from_str(&edited).expect("changed documents");
+            let [original, changed] = [&documents[index], &changed[index]].map(|wire| {
+                serde_json::from_value::<norn_ir::ArtifactEnvelope>(wire.clone())
+                    .expect("typed artifact")
+            });
+            assert_eq!(
+                norn_checker::ArtifactRef::of(&original).expect("ordinary"),
+                norn_checker::ArtifactRef::of(&changed).expect("ordinary")
+            );
+            assert_protected_literal_encodings(
+                &original.artifact_id,
+                &raw,
+                &edited,
+                &edited.replace(decomposed, escaped),
+            );
         }
     }
+
+    let mut documents = pool();
+    documents[0]["payload"]["extensions"] =
+        json!({"test.unicode/0.1.0":{"é":{"nested":[{"أ":"أ"}]}}});
+    let raw = serde_json::to_string(&documents).expect("source");
+    let edited = raw.replace('é', "e\u{301}").replace('أ', "ا\u{654}");
+    let escaped = edited
+        .replace("e\u{301}", r"e\u0301")
+        .replace("ا\u{654}", r"\u0627\u0654");
+    assert_protected_literal_encodings("erpnext.SalesOrder.entity", &raw, &edited, &escaped);
 }
 
 #[test]
@@ -890,10 +856,10 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     let mut extension = original[0].clone();
     extension["artifactId"] = json!("acme.SalesOrder.extension");
     extension["namespace"] = json!("acme");
-    extension["payload"] = json!({"entityVersion":"2.0", "objectTypeExtension":{
+    extension["payload"] = ir::entity_extension(json!({
         "namespace":"acme", "target":"erpnext.SalesOrder",
-        "properties":[{"id":"acme__flag", "type":{"kind":"boolean"}}]
-    }});
+        "properties":[ir::primitive_property("acme__flag", "boolean")]
+    }));
     let parse = |candidate: &[Value], base: &[Value]| {
         DefinitionSource::parse(
             &serde_json::to_string(candidate).expect("candidate"),
@@ -946,8 +912,8 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     // Unrelated malformed content takes precedence over the layer refusal.
     let mut mixed = local;
     mixed[1]["payload"]["objectTypeExtension"]["properties"] = json!([
-        {"id":"acme__flag", "type":{"kind":"boolean"}},
-        {"id":"acme__flag", "type":{"kind":"boolean"}}
+        ir::primitive_property("acme__flag", "boolean"),
+        ir::primitive_property("acme__flag", "boolean")
     ]);
     refuses(&[], &mixed, ChallengeError::NotAdmitted);
     mixed.reverse();
@@ -1238,37 +1204,13 @@ fn fire_transition_action(
     lifecycle: &str,
     transition: &str,
 ) -> Value {
-    json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": "action",
-        "namespace": "jewelry",
-        "name": action_id,
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [],
-        "provenance": {
-            "source": "authoring_sdk",
-            "sourcePath": "tests/obligations.rs"
-        },
-        "payload": {
+    ir::Envelope::draft(artifact_id, "action", "jewelry", action_id, "0.1.0").scoped(ir::demo_scope()).authored(Some("tests/obligations.rs")).payload(json!({
             "actionId": action_id,
             "scopeRequired": ["orgId", "environmentId"],
             "idempotent": false,
             "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": {"targetId": {"type": "string"}},
-                "required": ["targetId"],
-                "additionalProperties": false
-            },
-            "outputSchema": {
-                "type": "object",
-                "properties": {"targetId": {"type": "string"}},
-                "required": ["targetId"],
-                "additionalProperties": false
-            },
+            "inputSchema": ir::closed_schema(json!({"targetId": {"type": "string"}}), &["targetId"]),
+            "outputSchema": ir::closed_schema(json!({"targetId": {"type": "string"}}), &["targetId"]),
             "writes": [{"entityKind": object_kind, "change": "modified"}],
             "effectProgram": {
                 "kind": "fire_transition",
@@ -1279,8 +1221,7 @@ fn fire_transition_action(
                 "lifecycle": lifecycle,
                 "transition": transition
             }
-        }
-    })
+        }))
 }
 
 type GoalEvidence = (
@@ -1513,12 +1454,7 @@ fn interface_projected_base() -> (Vec<Value>, Value, Value) {
     .expect("sales order");
     let mut iface_law = pool()[3].clone();
     iface_law["artifactId"] = json!("core.order_nonnegative.law");
-    iface_law["dependencies"] = json!([{
-        "artifactId": "core.Order.interface",
-        "kind": "entity",
-        "version": "0.1.0",
-        "required": true
-    }]);
+    iface_law["dependencies"] = json!([ir::dependency("core.Order.interface", "entity", "0.1.0")]);
     iface_law["payload"]["id"] = json!("core.order_nonnegative");
     iface_law["payload"]["subject"] = json!("core.Order");
     iface_law["payload"]["modality"] = json!({"kind": "always"});
@@ -1624,14 +1560,11 @@ fn projected_safety_forces_recheck_on_v2_extension_targeting_base_law_subject() 
     let mut ext = pool()[0].clone();
     ext["artifactId"] = json!("jewelry.SalesOrder.extension");
     ext["namespace"] = json!("jewelry");
-    ext["payload"] = json!({
-        "entityVersion": "2.0",
-        "objectTypeExtension": {
-            "namespace": "jewelry",
-            "target": "erpnext.SalesOrder",
-            "properties": [{"id": "jewelry__tag", "type": {"kind": "boolean"}}]
-        }
-    });
+    ext["payload"] = ir::entity_extension(json!({
+        "namespace": "jewelry",
+        "target": "erpnext.SalesOrder",
+        "properties": [ir::primitive_property("jewelry__tag", "boolean")]
+    }));
     let result = specialise(
         &[ext],
         &flattened_base,
@@ -1664,10 +1597,10 @@ fn retained_fixture() -> Vec<LayerFixture> {
         let mut extension = original[0].clone();
         extension["artifactId"] = json!(format!("{namespace}.SalesOrder.extension"));
         extension["namespace"] = json!(namespace);
-        extension["payload"] = json!({"entityVersion":"2.0", "objectTypeExtension":{
+        extension["payload"] = ir::entity_extension(json!({
             "namespace":namespace, "target":"erpnext.SalesOrder",
-            "properties":[{"id":format!("{namespace}__flag"), "type":{"kind":"boolean"}}]
-        }});
+            "properties":[ir::primitive_property(&format!("{namespace}__flag"), "boolean")]
+        }));
         candidates.push(vec![extension]);
     }
     candidates

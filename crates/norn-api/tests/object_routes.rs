@@ -116,16 +116,11 @@ fn host_with(hidden: usize) -> (DevHost<NativeEngine>, tempfile::TempDir) {
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&vec![artifact]).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "synthetic-quality-v1".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: query_support::CLOCK,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&vec![artifact]).unwrap(),
+                    "synthetic-quality-v1",
+                    query_support::CLOCK,
+                ),
                 Some(0),
                 &key,
             )
@@ -363,13 +358,11 @@ impl ObjectAccess for Committing {
             )
             .map_err(Refusal::host)?;
             store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: physical().key(),
-                    logical_time: query_support::CLOCK + 10_000_000,
-                    writes: vec![put("SYN-LATE", 1_000, 900, "2026-07-10T12:00:00Z", "gold")],
-                    ..CommitBatch::default()
-                })
+                .commit(&crate::cell_fixture::writes(
+                    physical().key(),
+                    query_support::CLOCK + 10_000_000,
+                    vec![put("SYN-LATE", 1_000, 900, "2026-07-10T12:00:00Z", "gold")],
+                ))
                 .map_err(Refusal::host)?;
         }
         Mapping.access(scope, actor, capability, object_type, row)
@@ -437,19 +430,17 @@ impl ObjectAccess for CommitsInside {
             )
             .expect("second connection");
             store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: physical().key(),
-                    logical_time: query_support::CLOCK + 20_000_000,
-                    writes: vec![put(
+                .commit(&crate::cell_fixture::writes(
+                    physical().key(),
+                    query_support::CLOCK + 20_000_000,
+                    vec![put(
                         "SYN-INSIDE",
                         1_000,
                         900,
                         "2026-07-10T12:00:00Z",
                         "gold",
                     )],
-                    ..CommitBatch::default()
-                })
+                ))
                 .expect("commit inside the section");
         }
     }

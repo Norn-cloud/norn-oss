@@ -7,9 +7,12 @@ production dependencies downstream and one dev-dependency hop, and a shared Rust
 selects every crate.
 """
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 
 def _sibling(name, directory=None):
@@ -52,8 +55,7 @@ TASKS = {
     "sdk": {"test": task()},
 }
 TASKS["scripts"]["native-1"] = task("rust:tests-1")
-TASKS["scripts"]["lint"] = task("rust:clippy", "rust:doc", "rust:doctest")
-TASKS["scripts"]["features"] = task("rust:features")
+TASKS["scripts"]["checks"] = task("rust:clippy", "rust:doc", "rust:doctest", "rust:features")
 TASKS["rust"]["features"] = task()
 
 
@@ -87,13 +89,13 @@ class AffectedTests(unittest.TestCase):
         plan = affected.Plan(TASKS, self.projects, None, None, root=self.root)
         self.assertEqual(plan.groups(), list(affected.GROUPS))
         self.assertEqual(plan.targets("core"), ["scripts:core"])
-        self.assertEqual(plan.targets("lint"), ["scripts:lint"])
+        self.assertEqual(plan.targets("checks"), ["scripts:checks"])
         self.assertIsNone(plan.crates())
 
     def test_an_unrelated_change_runs_only_the_guards(self):
         plan = self.plan([], [])
         self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards"])
-        self.assertEqual(plan.targets("features"), [])
+        self.assertEqual(plan.targets("checks"), [])
         self.assertEqual(plan.groups(), [])
         self.assertEqual(plan.crates(), [])
 
@@ -101,7 +103,7 @@ class AffectedTests(unittest.TestCase):
         plan = self.plan(["rust:tests-1", "rust:doctest", "rust:format"], ["mid"])
         self.assertEqual(plan.crates(), ["pkg-leaf", "pkg-mid", "pkg-tester"])
         self.assertEqual(plan.targets("native-1"), ["rust:tests-1"])
-        self.assertEqual(plan.targets("lint"), ["rust:doctest"])
+        self.assertEqual(plan.targets("checks"), ["rust:doctest"])
         self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards", "rust:format"])
         self.assertEqual(self.plan(["rust:tests-1"], ["base"]).crates(), ["pkg-base", "pkg-leaf", "pkg-mid", "pkg-tester"])
         self.assertEqual(self.plan(["rust:tests-1"], ["leaf"]).crates(), ["pkg-leaf"])
@@ -131,8 +133,12 @@ class AffectedTests(unittest.TestCase):
     def test_crate_scoped_tasks_skip_when_no_crate_is_selected(self):
         plan = self.plan(["rust:tests-1", "rust:doctest", "rust:features"], [])
         self.assertEqual(plan.targets("native-1"), [])
-        self.assertEqual(plan.targets("lint"), [])
-        self.assertEqual(plan.targets("features"), ["rust:features"])
+        self.assertEqual(plan.targets("checks"), ["rust:features"])
+
+    def test_checks_keep_moon_order_when_only_some_tasks_are_affected(self):
+        plan = self.plan(["rust:features", "rust:doctest", "rust:clippy"], ["base"])
+        self.assertEqual(plan.groups(), ["checks"])
+        self.assertEqual(plan.targets("checks"), ["rust:clippy", "rust:doctest", "rust:features"])
 
     def test_a_task_without_file_inputs_always_runs(self):
         tasks = {**TASKS, "sdk": {"test": task(files=False)}}
@@ -151,6 +157,55 @@ class AffectedTests(unittest.TestCase):
                          ["--workspace", "--exclude", "pkg-base", "--exclude", "pkg-tester"])
         with self.assertRaises(SystemExit):
             affected.cargo_args("none", self.root)
+
+
+class WorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        workflow = affected.REPO / ".github/workflows/ci.yml"
+        cls.jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+
+    def test_pull_requests_have_at_most_three_runner_groups(self):
+        self.assertLessEqual(len(affected.GROUPS), 3)
+        task = self.jobs["test"]["strategy"]["matrix"]["task"]
+        self.assertEqual(task, "${{ fromJSON(needs.core.outputs.groups) }}")
+        self.assertEqual(self.jobs["cache"]["strategy"]["matrix"]["task"], ["core", *affected.GROUPS])
+
+    def test_matrix_requires_core_and_nonempty_group_output(self):
+        test = self.jobs["test"]
+        needs = test["needs"]
+        self.assertIn("core", [needs] if isinstance(needs, str) else needs)
+        self.assertIn("needs.core.result == 'success'", test["if"])
+        self.assertIn("needs.core.outputs.groups != '[]'", test["if"])
+        self.assertNotIn("always()", test["if"])
+
+    def test_core_caches_the_guard_target(self):
+        cache_paths = {
+            path.strip()
+            for step in self.jobs["core"]["steps"]
+            if step.get("uses", "").split("@")[0] in {"actions/cache", "actions/cache/restore"}
+            for path in step.get("with", {}).get("path", "").splitlines()
+        }
+        self.assertIn("crates/norn-skeleton-guard/target", cache_paths)
+        self.assertIn("~/.cargo/registry/cache", cache_paths)
+
+    def test_summary_accepts_only_the_expected_matrix_skip(self):
+        step = self.jobs["ci"]["steps"][0]
+        self.assertEqual(step["env"]["TEST_GROUPS"], "${{ needs.core.outputs.groups }}")
+        for event, core, groups, expected in (
+            ("pull_request", "success", "[]", 0),
+            ("pull_request", "success", '["checks"]', 1),
+            ("pull_request", "failure", "[]", 1),
+            ("push", "success", "[]", 1),
+        ):
+            with self.subTest(event=event, core=core, groups=groups):
+                result = subprocess.run(
+                    ["/bin/bash", "-c", step["run"]],
+                    env={"EVENT": event, "DRAFT": "false", "CORE": core,
+                         "TEST_GROUPS": groups, "TEST": "skipped"},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout)
 
 
 class MoonCratesTests(unittest.TestCase):

@@ -30,17 +30,26 @@ elif [[ ${NORN_CI_CRATES} != "none" ]]; then
 fi
 
 if [[ $run_canonical == true ]]; then
-  # Default-feature tests for these crates already run in native-1..3; only run
+  # Default-feature tests for these crates already run in native-1..2; only run
   # non-default feature combinations here.
   "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    rm -rf target/debug
+  fi
   "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
   cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
 fi
 
 if [[ $run_datafusion == true ]]; then
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    rm -rf target/debug
+  fi
   # Default pure-Rust OLAP engine (DataFusion) & daemon build check.
   cargo check --locked -p norn-cell-do --features datafusion --bin norn-olapd
   "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
     -p norn-cell --features datafusion --lib \
     -E 'test(/^analytics::datafusion::/)'
+fi
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  rm -rf target/debug
 fi

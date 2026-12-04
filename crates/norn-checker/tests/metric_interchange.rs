@@ -14,6 +14,7 @@ use norn_checker::{EffectiveCatalog, check_metrics_and_questions};
 use norn_ir::{
     ArtifactEnvelope, MetricDefinition, MetricIR, ObjectTypeName, PropertyTypeName, QuestionIR,
 };
+use norn_testkit::hegel;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -288,20 +289,40 @@ fn object_set_traversal_filters_source_and_aggregates_the_distinct_terminal_popu
 }
 
 #[test]
-fn measure_import_never_discards_options_and_reports_nested_decode_paths() {
-    let sample: Value = serde_json::from_str(include_str!(
+fn metricflow_unsupported_members_report_the_same_diagnostic_in_either_order() {
+    hegel::Hegel::new(|tc| {
+        let suffix = tc.draw(hegel::generators::integers::<u16>());
+        let first = "fill_nulls_with";
+        let last = format!("option_{suffix}");
+        let binding = binding();
+        let catalog = catalog();
+        let mut sample: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/ir/metrics/osi/sample-metricflow.json"
+        ))
+        .expect("sample");
+        let measure = sample["metrics"][0]["type_params"]["measure"].clone();
+        for (a, b) in [(first, last.as_str()), (last.as_str(), first)] {
+            let document = json!({ "metrics": [], (a): true, (b): true });
+            sample["metrics"][0]["type_params"] = json!({ "measure": measure, (a): 0, (b): 0 });
+            for (input, pointer) in [
+                (&document, "/fill_nulls_with"),
+                (&sample, "/metrics/0/type_params/fill_nulls_with"),
+            ] {
+                let errors =
+                    import_metricflow(input, &binding, &catalog).expect_err("unsupported key");
+                assert_eq!(errors[0].span.as_ref().expect("span").pointer, pointer);
+            }
+        }
+    })
+    .run();
+}
+
+#[test]
+fn measure_import_reports_nested_decode_paths() {
+    let mut malformed: Value = serde_json::from_str(include_str!(
         "../../../fixtures/ir/metrics/osi/sample-metricflow.json"
     ))
     .expect("sample");
-    let mut extra = sample.clone();
-    extra["metrics"][0]["type_params"]["fill_nulls_with"] = json!(0);
-    let errors =
-        import_metricflow(&extra, &binding(), &catalog()).expect_err("cannot discard fill policy");
-    assert_eq!(
-        errors[0].span.as_ref().expect("span").pointer,
-        "/metrics/0/type_params/fill_nulls_with"
-    );
-    let mut malformed = sample;
     malformed["semantic_models"][0]["measures"][0]["agg"] = json!("opaque_udf");
     let errors =
         import_metricflow(&malformed, &binding(), &catalog()).expect_err("invalid operator");

@@ -1,4 +1,7 @@
 //! Regression checks for conservative normative lowering.
+use crate::checker_fixture::assert_code;
+use crate::checker_fixture::check_set;
+use crate::ir_fixture as ir;
 use norn_checker::deontic::{LawLoweringRefusal, check_requirement, lower_deontic_law};
 use norn_ir::LawModality;
 use norn_ir::deontic::{DeonticModality, DeonticRule};
@@ -22,111 +25,162 @@ fn obligation() -> Result<DeonticRule, serde_json::Error> {
 }
 
 #[test]
-fn lowering_preserves_every_law_slot_and_source() {
-    let rule = obligation().expect("typed fixture");
-    let lowered = lower_deontic_law(&rule).expect("supported obligation");
-    assert_eq!(lowered.law, rule.law);
-    assert_eq!(lowered.source, rule.source);
-    assert_eq!(lowered.authority_id, "sales-board");
-    assert_eq!(lowered.authority_version, "1");
+fn lowering_matches_the_closed_normative_fragment() {
+    use DeonticModality::{Obligation, Permission, Prohibition};
+    use LawLoweringRefusal as Refusal;
+    use norn_checker::deontic::{LoweredDeonticLaw, lower_theorem_candidate};
+    use norn_ir::LawTiming;
+
+    let fixture = obligation().expect("typed fixture");
+    let always = LawModality::Always {};
+    let never = LawModality::Never {};
+    let eventually = LawModality::Eventually {};
+    let until = LawModality::Until {
+        predicate: norn_ir::ZenExpression("self.ready".into()),
+    };
+    let mismatch = Some(Refusal::ModalityMismatch);
+    let permission = Some(Refusal::Permission);
+
+    // Every grade and temporal operator, with both deadline forms and without a deadline.
+    for (grade, operator, ordinary, timed) in [
+        (Obligation, always.clone(), None, None),
+        (Obligation, eventually.clone(), None, None),
+        (Obligation, never.clone(), mismatch, mismatch),
+        (Obligation, until.clone(), mismatch, mismatch),
+        (Permission, always.clone(), permission, permission),
+        (Permission, eventually.clone(), permission, permission),
+        (Permission, never.clone(), permission, permission),
+        (Permission, until.clone(), permission, permission),
+        (Prohibition, always, mismatch, mismatch),
+        (Prohibition, eventually, mismatch, mismatch),
+        (Prohibition, never, None, Some(Refusal::ProhibitionTiming)),
+        (Prohibition, until, mismatch, mismatch),
+    ] {
+        for timing in [
+            None,
+            fixture.law.timing.clone(),
+            Some(LawTiming::BeforeDeadline {
+                property: "approved_by".into(),
+            }),
+        ] {
+            let mut rule = fixture.clone();
+            rule.modality = grade;
+            rule.law.modality = operator.clone();
+            rule.law.timing = timing;
+            let is_timed = rule.law.timing.is_some();
+            let expected = LoweredDeonticLaw {
+                law: rule.law.clone(),
+                source: fixture.source.clone(),
+                authority_id: "sales-board".into(),
+                authority_version: "1".into(),
+            };
+            let refusal = if is_timed { timed } else { ordinary };
+            assert_eq!(
+                lower_deontic_law(&rule),
+                refusal.map_or_else(|| Ok(expected.clone()), Err),
+                "{rule:?}"
+            );
+            let proof_refusal = refusal.or_else(|| {
+                (is_timed || operator == (LawModality::Eventually {}))
+                    .then_some(Refusal::UnsupportedProofFragment)
+            });
+            assert_eq!(
+                lower_theorem_candidate(&rule),
+                proof_refusal.map_or(Ok(expected), Err),
+                "{rule:?}"
+            );
+        }
+    }
 }
 
 #[test]
-fn permission_is_never_misrepresented_as_a_required_action() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.modality = DeonticModality::Permission;
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::Permission)
-    );
+fn no_combination_of_defeat_or_exceptions_lowers_to_an_ordinary_law() {
+    use LawLoweringRefusal::{Defeasible, ExceptionHome};
+    let fixture = obligation().expect("typed fixture");
+    let exception: norn_ir::deontic::RuleException = serde_json::from_value(json!({
+        "id":"emergency", "overrides":"sales.approve", "condition":"self.emergency == true",
+        "rationale":"Emergencies skip approval",
+        "source":{"artifactId":"sales.rules","pointer":"/rules/0/exceptions/0"}
+    }))
+    .expect("exception");
+    for (preference, on_rule, on_law, refusal) in [
+        (true, false, false, Defeasible),
+        (false, true, false, Defeasible),
+        (false, false, true, Defeasible),
+        (true, true, false, Defeasible),
+        (true, false, true, Defeasible),
+        (false, true, true, ExceptionHome),
+        (true, true, true, ExceptionHome),
+    ] {
+        let mut rule = fixture.clone();
+        if preference {
+            rule.defeated_by.push("sales.emergency".into());
+        }
+        if on_rule {
+            rule.exceptions.push(exception.clone());
+        }
+        if on_law {
+            rule.law.exceptions.push(exception.clone());
+        }
+        assert_eq!(lower_deontic_law(&rule), Err(refusal), "{rule:?}");
+    }
 }
 
 #[test]
-fn preference_and_exception_are_not_erased() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.defeated_by.push("sales.emergency".into());
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::Defeasible)
-    );
-    rule.defeated_by.clear();
-    rule.exceptions.push(
-        serde_json::from_value(json!({
-            "id":"emergency", "overrides":"sales.approve", "condition":"self.emergency == true",
-            "rationale":"Emergencies skip approval",
-            "source":{"artifactId":"sales.rules","pointer":"/rules/0/exceptions/0"}
-        }))
-        .expect("exception"),
-    );
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::Defeasible)
-    );
-}
+fn source_identity_requires_an_ordered_range_and_a_json_pointer() {
+    use norn_ir::deontic::RuleByteRange;
+    let fixture = obligation().expect("typed fixture");
+    for (pointer, valid) in [
+        ("", true),
+        ("/rules/~0~1", true),
+        ("/rules/0", true),
+        ("/rules/~2", false),
+        ("/rules/~", false),
+        ("rules/0", false),
+    ] {
+        for (start, end) in [(0, 48), (48, 48), (49, 48)] {
+            let mut rule = fixture.clone();
+            rule.source.pointer = pointer.into();
+            rule.source.bytes = Some(RuleByteRange { start, end });
+            let lowered = lower_deontic_law(&rule);
+            if valid && start <= end {
+                assert_eq!(lowered.expect("valid source").source, rule.source);
+            } else {
+                assert_eq!(lowered, Err(LawLoweringRefusal::InvalidSource), "{rule:?}");
+            }
+        }
+    }
 
-#[test]
-fn prohibition_requires_never_and_no_deadline() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.modality = DeonticModality::Prohibition;
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::ModalityMismatch)
-    );
-    rule.law.modality = LawModality::Never {};
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::ProhibitionTiming)
-    );
-    rule.law.timing = None;
-    assert!(lower_deontic_law(&rule).is_ok());
-}
-
-#[test]
-fn malformed_source_and_unknown_fields_are_refused() {
-    let mut rule = obligation().expect("typed fixture");
-    rule.source.bytes.as_mut().expect("range").start = 49;
-    assert_eq!(
-        lower_deontic_law(&rule),
-        Err(LawLoweringRefusal::InvalidSource)
-    );
-    let mut wire = serde_json::to_value(obligation().expect("typed fixture")).expect("wire");
+    let mut wire = serde_json::to_value(fixture).expect("wire");
     wire["implicitOverride"] = json!(true);
     assert!(serde_json::from_value::<DeonticRule>(wire).is_err());
 }
 
-#[test]
-fn l1_fragment_never_strengthens_eventually_or_erases_timing() {
-    use norn_checker::deontic::lower_theorem_candidate;
-    let mut rule = obligation().expect("typed fixture");
-    assert_eq!(
-        lower_theorem_candidate(&rule),
-        Err(LawLoweringRefusal::UnsupportedProofFragment)
-    );
-    rule.law.timing = None;
-    assert_eq!(
-        lower_theorem_candidate(&rule),
-        Err(LawLoweringRefusal::UnsupportedProofFragment)
-    );
-    rule.law.modality = LawModality::Always {};
-    assert_eq!(
-        lower_theorem_candidate(&rule).expect("candidate only").law,
-        rule.law
-    );
-}
-
-#[test]
-fn source_pointers_obey_rfc6901_escaping() {
-    let mut rule = obligation().expect("typed fixture");
-    for pointer in ["/rules/~2", "/rules/~", "rules/0"] {
-        rule.source.pointer = pointer.into();
-        assert_eq!(
-            lower_deontic_law(&rule),
-            Err(LawLoweringRefusal::InvalidSource)
-        );
-    }
-    for pointer in ["", "/rules/~0~1", "/rules/0"] {
-        rule.source.pointer = pointer.into();
-        assert!(lower_deontic_law(&rule).is_ok());
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
+    #[test]
+    fn lowering_preserves_generated_law_condition_and_escaped_source(
+        segments in proptest::collection::vec("[a-z~/]{0,12}", 0..8),
+        threshold in 0_u32..100_000,
+    ) {
+        let mut rule = obligation().map_err(|error| {
+            proptest::test_runner::TestCaseError::fail(error.to_string())
+        })?;
+        rule.source.pointer = segments.iter().fold(String::new(), |mut pointer, segment| {
+            pointer.push('/');
+            pointer.push_str(&segment.replace('~', "~0").replace('/', "~1"));
+            pointer
+        });
+        rule.law.condition = Some(norn_ir::ZenExpression(format!("self.total > {threshold}")));
+        let lowered = lower_deontic_law(&rule).map_err(|error| {
+            proptest::test_runner::TestCaseError::fail(format!("{error:?}"))
+        })?;
+        proptest::prop_assert_eq!(lowered.law, rule.law.clone());
+        proptest::prop_assert_eq!(lowered.source, rule.source.clone());
+        proptest::prop_assert_eq!(&lowered.authority_id, &rule.authority_id);
+        proptest::prop_assert_eq!(&lowered.authority_version, &rule.authority_version);
+        rule.source.pointer.push_str("/~2");
+        proptest::prop_assert_eq!(lower_deontic_law(&rule), Err(LawLoweringRefusal::InvalidSource));
     }
 }
 
@@ -782,8 +836,10 @@ fn admission_fixture() -> (serde_json::Value, DeonticRule, DeonticRule) {
         serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json"))
             .expect("fixture");
     let mut entity = wire.remove(0);
-    entity["payload"]["objectType"] =
-        json!({"name":"erpnext.SalesOrder","properties":[{"id":"paid","type":{"kind":"boolean"}}]});
+    entity["payload"]["objectType"] = ir::object_type(
+        "erpnext.SalesOrder",
+        json!([ir::primitive_property("paid", "boolean")]),
+    );
     let mut low = obligation().expect("rule");
     low.law.modality = LawModality::Always {};
     low.law.timing = None;
@@ -801,21 +857,6 @@ fn admission_fixture() -> (serde_json::Value, DeonticRule, DeonticRule) {
     high.modality = DeonticModality::Prohibition;
     high.law.modality = LawModality::Never {};
     (entity, low, high)
-}
-
-/// Checks `pool` as one artifact set over `base`, with no registry or tenant.
-fn check_set(
-    pool: &[norn_ir::ArtifactEnvelope],
-    base: &[norn_ir::ArtifactEnvelope],
-) -> Vec<norn_checker::Diagnostic> {
-    norn_checker::check_artifact_set(
-        pool,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &std::collections::BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
 }
 
 /// Installs `base_rule` on the fixture entity, then checks a candidate entity
@@ -839,7 +880,11 @@ fn check_layered(
     candidate["payload"]["objectType"]["name"] = json!("candidate.Subject");
     high.source.artifact_id = "candidate.entity".into();
     high.source.pointer = "/payload/extensions/norn.normative~11.0.0/0".into();
-    candidate["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity","kind":"entity","version":"0.1.0","required":true}]);
+    candidate["dependencies"] = json!([ir::dependency(
+        "erpnext.SalesOrder.entity",
+        "entity",
+        "0.1.0"
+    )]);
     candidate["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:[high]});
     let artifact = serde_json::from_value(candidate).expect("candidate");
     check_set(&[artifact], &[base])
@@ -970,12 +1015,7 @@ fn live_diagnosis_exhaustion_refuses_without_partial_repairs() {
     entity["payload"]["extensions"] = json!({norn_checker::deontic::NORMATIVE_SLOT:rules});
     let artifact = serde_json::from_value(entity).expect("candidate");
     let findings = check_set(&[artifact], &[]);
-    assert!(
-        findings
-            .iter()
-            .any(|d| d.code.as_str() == "consistency.diagnosis.unknown"),
-        "{findings:?}"
-    );
+    assert_code(&findings, "consistency.diagnosis.unknown");
     assert!(
         findings
             .iter()
@@ -1197,12 +1237,7 @@ fn normative_subject_names_cannot_be_installed_twice() {
     let installed = serde_json::from_value(entity).expect("installed");
     let candidate = serde_json::from_value(other).expect("candidate");
     let findings = check_set(&[candidate], &[installed]);
-    assert!(
-        findings
-            .iter()
-            .any(|d| d.code.as_str() == "object_type.validation.shadows_base"),
-        "{findings:?}"
-    );
+    assert_code(&findings, "object_type.validation.shadows_base");
 }
 
 /// An admissible LAW-WITHIN-1 requirement: paid within 30 days of `post`.
@@ -1752,11 +1787,11 @@ fn a_defeasible_within_is_admitted_only_with_a_cancellation_proof() {
     );
     let chart = |pay: bool| -> norn_ir::Lifecycle {
         let mut transitions = vec![
-            json!({"id": "post", "from": ["draft"], "to": "posted"}),
-            json!({"id": "write_off", "from": ["posted"], "to": "written_off"}),
+            ir::transition("post", &["draft"], "posted"),
+            ir::transition("write_off", &["posted"], "written_off"),
         ];
         if pay {
-            transitions.push(json!({"id": "pay", "from": ["posted"], "to": "paid"}));
+            transitions.push(ir::transition("pay", &["posted"], "paid"));
         }
         serde_json::from_value(json!({
             "property": "status", "initial": ["draft"], "terminal": ["paid", "written_off"],
@@ -1821,9 +1856,11 @@ fn p2p_entity(
     } else {
         ("entity", "objectType")
     };
-    json!({"irVersion": "0.1", "artifactId": format!("{name}.{suffix}"), "kind": "entity", "namespace": "p2p",
-        "name": name, "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": dependencies,
-        "provenance": {"source": "authoring_sdk"}, "payload": {"entityVersion": "2.0", key: object.clone()}})
+    ir::Envelope::draft(&format!("{name}.{suffix}"), "entity", "p2p", name, "0.1.0")
+        .active()
+        .authored(None)
+        .depending_on(json!(dependencies))
+        .payload(json!({"entityVersion": "2.0", key: object.clone()}))
 }
 
 fn p2p_norm(id: &str, index: usize, modality: &str, condition: &str) -> serde_json::Value {
@@ -1849,7 +1886,6 @@ fn p2p_set(
     rules: &serde_json::Value,
     extra: Vec<serde_json::Value>,
 ) -> Vec<norn_checker::Diagnostic> {
-    use norn_checker::{EntityArtifactSetContext, check_artifact_set};
     let base = p2p_core_base();
     let one = |target: &str| json!({"target": target, "cardinality": {"to": "one", "from": "many", "required": true}});
     let link = |id: &str, target: &str| {
@@ -1857,27 +1893,25 @@ fn p2p_set(
         l["id"] = json!(id);
         l
     };
-    let prop = |id: &str, ty: serde_json::Value| json!({"id": id, "type": ty});
     let r#ref = |name: &str| json!({"kind": "ref", "name": name});
-    let enumeration = |values: &[&str]| json!({"kind": "enum", "values": values.iter().map(|v| json!({"value": v})).collect::<Vec<_>>()});
     let party = p2p_entity(
         "p2p.Party",
         &json!({"name": "p2p.Party", "implements": ["core.Agent"], "properties": [
-        prop("display_name", r#ref("core.display_name")), prop("kind", enumeration(&["person", "organization", "system"]))]}),
+        ir::property("display_name", r#ref("core.display_name")), ir::property("kind", ir::enum_type(&["person", "organization", "system"]))]}),
         &base,
         &[],
     );
-    let mut unit = prop("unit", r#ref("ucum.unit_code"));
+    let mut unit = ir::property("unit", r#ref("ucum.unit_code"));
     unit["constraints"] = json!({"nullable": true});
-    let mut currency = prop("currency", r#ref("core.code"));
+    let mut currency = ir::property("currency", r#ref("core.code"));
     currency["constraints"] = json!({"nullable": true});
     let mut resource = link("resource", "core.Resource");
     resource["cardinality"]["required"] = json!(false);
     let order_line = p2p_entity(
         "p2p.OrderLine",
         &json!({"name": "p2p.OrderLine", "implements": ["core.Commitment"], "properties": [
-        prop("status", enumeration(&["requested", "promised", "fulfilled", "cancelled", "breached"])),
-        prop("due_at", r#ref("iso8601.timestamp")), prop("quantity", r#ref("core.quantity")), unit, currency],
+        ir::property("status", ir::enum_type(&["requested", "promised", "fulfilled", "cancelled", "breached"])),
+        ir::property("due_at", r#ref("iso8601.timestamp")), ir::property("quantity", r#ref("core.quantity")), unit, currency],
         "links": [link("provider", "p2p.Party"), link("receiver", "p2p.Party"), resource]}),
         &base,
         &[],
@@ -1893,14 +1927,14 @@ fn p2p_set(
     let mut invoice = p2p_entity(
         "p2p.VendorInvoice",
         &json!({"name": "p2p.VendorInvoice", "implements": ["core.Claim", "p2p.Billable"],
-        "properties": [prop("amount", r#ref("core.money_amount")), prop("currency", r#ref("core.code")),
-            prop("due_date", r#ref("iso8601.date")), prop("invoice_ref", json!({"kind": "text"})),
-            prop("quantity_gap", json!({"kind": "integer"})), prop("status", enumeration(&["submitted", "matched", "approved", "prepaid"])),
-            prop("receipt_matched", json!({"kind": "boolean"})), prop("prepayment_authorized", json!({"kind": "boolean"}))],
+        "properties": [ir::property("amount", r#ref("core.money_amount")), ir::property("currency", r#ref("core.code")),
+            ir::property("due_date", r#ref("iso8601.date")), ir::property("invoice_ref", json!({"kind": "text"})),
+            ir::property("quantity_gap", json!({"kind": "integer"})), ir::property("status", ir::enum_type(&["submitted", "matched", "approved", "prepaid"])),
+            ir::property("receipt_matched", json!({"kind": "boolean"})), ir::property("prepayment_authorized", json!({"kind": "boolean"}))],
         "links": [arises_from, link("debtor", "p2p.Party"), link("creditor", "p2p.Party")],
-        "lifecycles": [{"property": "status", "initial": ["submitted"], "terminal": ["approved", "prepaid"], "transitions": [
-            {"id": "match", "from": ["submitted"], "to": "matched"}, {"id": "approve", "from": ["matched", "submitted"], "to": "approved"},
-            {"id": "approve_prepayment", "from": ["submitted"], "to": "prepaid"}]}]}),
+        "lifecycles": [ir::lifecycle("status", &["submitted"], &["approved", "prepaid"], json!([
+            ir::transition("match", &["submitted"], "matched"), ir::transition("approve", &["matched", "submitted"], "approved"),
+            ir::transition("approve_prepayment", &["submitted"], "prepaid")]))]}),
         &base,
         &[
             "p2p.Party.entity",
@@ -1916,14 +1950,7 @@ fn p2p_set(
         .chain(extra)
         .map(|value| serde_json::from_value(value).expect("artifact"))
         .collect();
-    check_artifact_set(
-        &candidates,
-        &EntityArtifactSetContext {
-            registry: &std::collections::BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    )
+    crate::checker_fixture::check_set(&candidates, &base)
 }
 
 #[allow(
@@ -1956,7 +1983,7 @@ fn p2p_router(base: &[norn_ir::ArtifactEnvelope], law: &str) -> Vec<serde_json::
     vec![
         p2p_entity(
             "p2p.Router",
-            &json!({"name": "p2p.Router", "properties": [{"id": "use_primary", "type": {"kind": "boolean"}}],
+            &json!({"name": "p2p.Router", "properties": [ir::primitive_property("use_primary", "boolean")],
                 "links": [line("primary_line"), line("backup_line")]}),
             base,
             &["p2p.OrderLine.entity"],

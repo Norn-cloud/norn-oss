@@ -32,10 +32,11 @@ use norn_expr::{
     validate_unary_evaluation_source,
 };
 use norn_ir::{ObjectTypeDef, ResourceLimitProfile, TimezonePolicy};
+use norn_testkit::hegel;
 
 /// The Norn1 hash of `PROFILE.md`, pinned with the profile id: editing the
 /// profile without bumping `CHECKER_PROFILE` (and re-pinning) fails here.
-const PROFILE_MD_HASH: &str = "9f4b621c84626919c7b5389ace01710801c9082d16bbb6f382061337f65be04a";
+const PROFILE_MD_HASH: &str = "cc1a75070281293578529d3e42d71218c6ab0f31644f81209cbbb1387bccfe98";
 
 fn probe_env() -> ZenTypeEnv {
     let model = Model::retail();
@@ -398,15 +399,20 @@ fn temporal_kinds_separate_wire_strings_from_parsed_temporals() {
     for source in [
         "date('0000-01-01')",
         "date('0000-02-29')",
+        "timestamp('0000-02-29T00:00:00Z')",
+        "timestamp('0001-01-01T00:00:00+00:01')",
+    ] {
+        admitted(source, &Type::Json);
+    }
+    for source in [
         "date('1900-02-29')",
         "date('2026-02-29')",
         "timestamp('2026-02-29T00:00:00Z')",
-        "timestamp('0000-02-29T00:00:00Z')",
         "timestamp('2026-01-01T00:00:00')",
         "timestamp('2026-01-01T00:00:00-00:00')",
         "timestamp('2026-01-01T00:00:60Z')",
         "timestamp('2026-01-01T00:00:00.1234567890Z')",
-        "timestamp('0001-01-01T00:00:00+00:01')",
+        "timestamp('0000-01-01T00:00:00+00:01')",
         "timestamp('9999-12-31T23:59:59-00:01')",
     ] {
         refused(source, &Type::Bool, &[codes::TYPE_ERROR]);
@@ -558,26 +564,18 @@ fn temporal_arithmetic_is_checked_and_projects_canonical_strings() {
         .expect("preserve fractional timestamp precision"),
         Value::from("2026-01-01T00:00:02.125Z")
     );
-    for invalid in ["1900-02-29", "0000-01-01", "2026-02-29"] {
+    for invalid in ["1900-02-29", "2026-02-29"] {
         typed_evaluation_error(
             "date(input.s)",
             Value::object([("s", Value::from(invalid))]),
         );
     }
-    typed_evaluation_error(
-        "date(input.date_a)",
-        Value::object([("date_a", Value::from("0000-02-29"))]),
-    );
-    typed_evaluation_error(
-        "timestamp(input.timestamp_utc)",
-        Value::object([("timestamp_utc", Value::from("0000-02-29T00:00:00Z"))]),
-    );
     for invalid in [
         "2026-01-01T00:00:00",
         "2026-01-01T00:00:00-00:00",
         "2026-01-01T00:00:60Z",
         "2026-01-01T00:00:00.1234567890Z",
-        "0001-01-01T00:00:00+00:01",
+        "0000-01-01T00:00:00+00:01",
         "9999-12-31T23:59:59-00:01",
     ] {
         typed_evaluation_error(
@@ -585,22 +583,14 @@ fn temporal_arithmetic_is_checked_and_projects_canonical_strings() {
             Value::object([("s", Value::from(invalid))]),
         );
     }
-    typed_evaluation_error(
-        "add_days(date('0001-01-01'), -1)",
-        Value::object::<String>([]),
-    );
-    typed_evaluation_error(
-        "add_seconds(timestamp('0001-01-01T00:00:00Z'), -1)",
-        Value::object::<String>([]),
-    );
-    typed_evaluation_error(
+    for source in [
+        "add_days(date('0000-01-01'), -1)",
+        "add_seconds(timestamp('0000-01-01T00:00:00Z'), -1)",
         "add_days(date('9999-12-31'), 1)",
-        Value::object::<String>([]),
-    );
-    typed_evaluation_error(
         "add_seconds(timestamp('9999-12-31T23:59:59Z'), 1)",
-        Value::object::<String>([]),
-    );
+    ] {
+        typed_evaluation_error(source, Value::object::<String>([]));
+    }
     typed_evaluation_error(
         "add_days(date(input.start), input.amount)",
         Value::object([("start", Value::from("2024-02-29")), ("amount", num("0.5"))]),
@@ -627,6 +617,33 @@ fn temporal_arithmetic_is_checked_and_projects_canonical_strings() {
             ("amount", overflowing_amount),
         ]),
     );
+}
+
+#[test]
+fn year_zero_wire_values_evaluate_as_temporals() {
+    use hegel::generators::integers;
+    use norn_expr::temporal::{canonical_timestamp, validate_date};
+
+    hegel::Hegel::new(|tc| {
+        let day = tc.draw(integers::<u8>().min_value(1).max_value(29));
+        let nanos = tc.draw(integers::<u32>().max_value(999_999_999));
+        let date = format!("0000-02-{day:02}");
+        validate_date(&date).expect("date accepted by the wire validator");
+        let timestamp = canonical_timestamp(&format!("{date}T00:00:00.{nanos:09}+00:01"))
+            .expect("timestamp accepted by the wire validator");
+        for (source, field, value) in [
+            ("date(input.date_a)", "date_a", date),
+            ("timestamp(input.timestamp_utc)", "timestamp_utc", timestamp),
+        ] {
+            admitted(source, &Type::Json);
+            let expected = Value::from(value);
+            assert_eq!(
+                eval(source, Value::object([(field, expected.clone())])).unwrap(),
+                expected
+            );
+        }
+    })
+    .run();
 }
 
 #[test]

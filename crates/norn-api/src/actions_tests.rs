@@ -7,22 +7,19 @@
 )]
 use super::*;
 use crate::{
-    authz::{Authorizer, DenyAll, ReadCapability, ReadRequest, read_denied},
-    question_routes::QuestionSnapshot,
+    authz::{Authorizer, DenyAll, ReadRequest, read_denied},
     scope::CellScope,
 };
-use norn_cell::{CellStore, ObjectRecord, engine::NativeEngine};
-use norn_checker::metric::compute::QuestionPlan;
+use norn_cell::{CellStore, engine::NativeEngine};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
-    authz::{ActorKind, ResourceInput, ScopeKey},
 };
 use std::collections::BTreeMap;
 
-#[path = "../tests/support/action_cell.rs"]
-mod action_cell;
-use action_cell::{
-    DERIVES_LOSS, MELT, MELT_ACTION, OMITS_LOSS, admitted_store, melt_body, melt_store,
+use crate::test_disclosure::Disclosure;
+
+use crate::action_cell::{
+    self, DERIVES_LOSS, MELT, MELT_ACTION, OMITS_LOSS, admitted_store, melt_body, melt_store,
 };
 use serde_json::{Value, json};
 
@@ -93,73 +90,6 @@ impl Authorizer for Policy {
     }
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         request.actor == OPERATOR
-    }
-}
-
-/// The cell's disclosure runtime: a handle key and collection-grant mapping only.
-struct Disclosure;
-impl<E: norn_cell::engine::SqlEngine> QuestionRuntime<E> for Disclosure {
-    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
-        Err(read_denied())
-    }
-    fn snapshot(
-        &self,
-        _store: &CellStore<E>,
-        _plan: &QuestionPlan,
-        _actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Err(read_denied())
-    }
-    fn access(
-        &self,
-        _scope: &CellScope,
-        _actor: &str,
-        _question: &str,
-        _capability: ReadCapability,
-        _row: Option<&ObjectRecord>,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        Err(read_denied())
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        3
-    }
-    fn handle_key(&self) -> &[u8] {
-        &[7; 32]
-    }
-    fn collection_access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        _capability: ReadCapability,
-        object_type: &str,
-    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
-        let key = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
-        Ok(norn_kernel::authz::AccessRequest::new(
-            &norn_kernel::authz::VerifiedPrincipal::new(
-                actor,
-                ActorKind::User,
-                None,
-                vec![],
-                BTreeMap::new(),
-            ),
-            Some(key.clone()),
-            "norn.read.values",
-            "norn.read",
-            ResourceInput {
-                object_type: object_type.into(),
-                id: object_type.into(),
-                scope: key,
-                attributes: BTreeMap::new(),
-            },
-            BTreeMap::new(),
-            norn_kernel::authz::Binding::Unbound(norn_kernel::authz::UnboundProfile::HostedRead),
-        ))
     }
 }
 
@@ -240,81 +170,68 @@ fn raw_hash(host: &DevHost<NativeEngine>, seq: u64) -> String {
 }
 
 #[test]
-fn governed_action_commits_once_and_replays_the_original_receipt() {
-    let host = host();
-    let body = melt_body("melt-1", "12", "10", "draft-1");
-    let committed = call(
-        &host,
-        &scoped("org_demo"),
-        Some(OPERATOR),
-        MELT_ACTION,
-        &body,
-    )
-    .unwrap();
-    assert_eq!(committed.outcome, ActionCallOutcome::Committed);
-    assert_eq!(committed.object_type, MELT);
-    assert_eq!(committed.object_id, "melt-1");
-    assert_eq!(committed.version, 1);
-    assert_eq!(committed.receipt.recorded_at_ms, 1_700_000_000_000);
-    let raw = raw_hash(&host, committed.receipt.commit_seq);
-    // The operator lacks whole-world Values: the keyed handle, never the raw hash.
-    assert_ne!(committed.receipt.receipt_hash, raw);
-    assert_eq!(
-        committed.receipt.receipt_hash,
-        keyed_receipt_handle(&[7; 32], &raw)
-    );
-    let melt = host
-        .cell()
-        .unwrap()
-        .store()
-        .read()
-        .object(MAIN_WORLD, MELT, "melt-1")
-        .unwrap()
-        .unwrap();
-    // The derived loss is exact: 12 - 10.
-    assert_eq!(
-        melt.values["loss_fine_g"],
-        RuntimeValue::from_json_text("2").unwrap()
-    );
+fn action_receipt_matrix_binds_identity_and_projects_the_commit_hash() {
+    for (actor, id, input, output, key, loss, whole_world) in [
+        (OPERATOR, "melt-1", "12", "10", "draft-1", "2", false),
+        (AUDITOR, "melt-a", "5", "5", "audit-1", "0", true),
+    ] {
+        let host = host();
+        let query = scoped("org_demo");
+        let body = melt_body(id, input, output, key);
+        let invoke = |body: &str| call(&host, &query, Some(actor), MELT_ACTION, body);
+        let committed = invoke(&body).unwrap();
+        assert_eq!(committed.outcome, ActionCallOutcome::Committed);
+        assert_eq!(
+            (
+                committed.object_type.as_str(),
+                committed.object_id.as_str(),
+                committed.version
+            ),
+            (MELT, id, 1)
+        );
+        assert_eq!(committed.receipt.recorded_at_ms, 1_700_000_000_000);
+        let raw = raw_hash(&host, committed.receipt.commit_seq);
+        let expected = if whole_world {
+            raw.clone()
+        } else {
+            keyed_receipt_handle(&[7; 32], &raw)
+        };
+        assert_eq!(committed.receipt.receipt_hash, expected);
+        assert_eq!(committed.receipt.receipt_hash == raw, whole_world);
+        let melt = host
+            .cell()
+            .unwrap()
+            .store()
+            .read()
+            .object(MAIN_WORLD, MELT, id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            melt.values["loss_fine_g"],
+            RuntimeValue::from_json_text(loss).unwrap()
+        );
 
-    let after = dump(&host);
-    let replayed = call(
-        &host,
-        &scoped("org_demo"),
-        Some(OPERATOR),
-        MELT_ACTION,
-        &body,
-    )
-    .unwrap();
-    assert_eq!(replayed.outcome, ActionCallOutcome::Replayed);
-    assert_eq!(replayed.receipt, committed.receipt);
-    assert_eq!(
-        (&replayed.object_type, &replayed.object_id, replayed.version),
-        (
-            &committed.object_type,
-            &committed.object_id,
-            committed.version
-        )
-    );
-    assert_eq!(dump(&host), after, "a replay commits nothing");
-}
-
-#[test]
-fn whole_world_values_reader_sees_the_raw_receipt_hash() {
-    let host = host();
-    let body = melt_body("melt-a", "5", "5", "audit-1");
-    let receipt = call(
-        &host,
-        &scoped("org_demo"),
-        Some(AUDITOR),
-        MELT_ACTION,
-        &body,
-    )
-    .unwrap();
-    assert_eq!(
-        receipt.receipt.receipt_hash,
-        raw_hash(&host, receipt.receipt.commit_seq)
-    );
+        let after = dump(&host);
+        let replayed = invoke(&body).unwrap();
+        assert_eq!(replayed.outcome, ActionCallOutcome::Replayed);
+        assert_eq!(replayed.receipt, committed.receipt);
+        assert_eq!(
+            (&replayed.object_type, &replayed.object_id, replayed.version),
+            (
+                &committed.object_type,
+                &committed.object_id,
+                committed.version
+            )
+        );
+        assert_eq!(dump(&host), after, "a replay commits nothing");
+        let changed = melt_body(id, input, "4", key);
+        let refused = invoke(&changed).unwrap_err();
+        assert_eq!(
+            (refused.status, refused.code.as_str()),
+            (409, "action.idempotency_conflict")
+        );
+        assert_eq!(dump(&host), after, "a conflicting replay commits nothing");
+    }
 }
 
 #[test]
@@ -433,22 +350,6 @@ fn law_precondition_and_stale_pin_refuse_without_effects() {
             .outcome,
         ActionCallOutcome::Committed
     );
-}
-
-#[test]
-fn a_reused_key_with_another_payload_refuses_as_a_conflict() {
-    let host = host();
-    let operator = Some(OPERATOR);
-    let first = melt_body("melt-r", "10", "8", "retry");
-    call(&host, &scoped("org_demo"), operator, MELT_ACTION, &first).unwrap();
-    let after = dump(&host);
-    let changed = melt_body("melt-r", "10", "7", "retry");
-    let refused = call(&host, &scoped("org_demo"), operator, MELT_ACTION, &changed).unwrap_err();
-    assert_eq!(
-        (refused.status, refused.code.as_str()),
-        (409, "action.idempotency_conflict")
-    );
-    assert_eq!(dump(&host), after);
 }
 
 #[test]
@@ -683,73 +584,41 @@ fn the_kernel_turn_runs_on_the_cell_clock_a_refusal_advanced() {
     assert_eq!(receipt.receipt.recorded_at_ms, later.as_millis());
 }
 
+/// A no-op keeps the target version from its own commit across every replay.
 #[test]
-fn a_call_that_leaves_its_target_unwritten_reports_its_current_version() {
+fn unchanged_action_target_reports_its_pinned_version_through_later_writes() {
     let host = rows_host();
     let query = scoped("org_demo");
-    let operator = Some(OPERATOR);
-    let created = call(
-        &host,
-        &query,
-        operator,
-        ORDER_EDIT,
-        &order_edit_body("order-1", r#"{"title":"first"}"#, 0, "create"),
-    )
-    .unwrap();
+    let invoke = |body: &str| call(&host, &query, Some(OPERATOR), ORDER_EDIT, body);
+    let id = "order-1";
+    let created = invoke(&order_edit_body(id, r#"{"title":"first"}"#, 0, "create")).unwrap();
     assert_eq!(created.outcome, ActionCallOutcome::Committed);
-    // An empty parent patch and no row operations: the kernel commits the call
-    // record without rewriting the order.
-    let unchanged = order_edit_body("order-1", "{}", created.version, "noop");
-    let committed = call(&host, &query, operator, ORDER_EDIT, &unchanged).unwrap();
+    let unchanged = order_edit_body(id, "{}", created.version, "noop");
+    let committed = invoke(&unchanged).unwrap();
     assert_eq!(committed.outcome, ActionCallOutcome::Committed);
     assert_eq!(
         (committed.object_id.as_str(), committed.version),
-        ("order-1", created.version)
+        (id, created.version)
     );
     assert!(committed.receipt.commit_seq > created.receipt.commit_seq);
-    let replayed = call(&host, &query, operator, ORDER_EDIT, &unchanged).unwrap();
-    assert_eq!(replayed.outcome, ActionCallOutcome::Replayed);
-    assert_eq!(
-        (replayed.version, &replayed.receipt),
-        (committed.version, &committed.receipt)
-    );
-}
 
-/// S5b: a call that left its target unwritten reports the target's version
-/// as of its own commit, on every replay: a later write to the target never
-/// changes what the call's recovery or replay reports.
-#[test]
-fn a_replay_reports_the_version_as_of_its_commit_after_a_later_write() {
-    let host = rows_host();
-    let query = scoped("org_demo");
-    let operator = Some(OPERATOR);
-    let created = call(
-        &host,
-        &query,
-        operator,
-        ORDER_EDIT,
-        &order_edit_body("order-1", r#"{"title":"first"}"#, 0, "create"),
-    )
-    .unwrap();
-    let unchanged = order_edit_body("order-1", "{}", created.version, "noop");
-    let committed = call(&host, &query, operator, ORDER_EDIT, &unchanged).unwrap();
-    assert_eq!(committed.version, created.version);
-    let later = call(
-        &host,
-        &query,
-        operator,
-        ORDER_EDIT,
-        &order_edit_body("order-1", r#"{"title":"second"}"#, created.version, "later"),
-    )
-    .unwrap();
-    assert!(later.version > created.version);
-    let replayed = call(&host, &query, operator, ORDER_EDIT, &unchanged).unwrap();
-    assert_eq!(replayed.outcome, ActionCallOutcome::Replayed);
-    assert_eq!(
-        (replayed.version, &replayed.receipt),
-        (committed.version, &committed.receipt),
-        "the version as of the call's commit, never the later write's"
-    );
+    let mut current = created.version;
+    for edit in [None, Some(("second", "later")), Some(("third", "latest"))] {
+        if let Some((title, key)) = edit {
+            let values = json!({"title": title}).to_string();
+            let later = invoke(&order_edit_body(id, &values, current, key)).unwrap();
+            assert!(later.version > current);
+            current = later.version;
+        }
+        let after = dump(&host);
+        let replayed = invoke(&unchanged).unwrap();
+        assert_eq!(replayed.outcome, ActionCallOutcome::Replayed);
+        assert_eq!(
+            (replayed.version, &replayed.receipt),
+            (committed.version, &committed.receipt)
+        );
+        assert_eq!(dump(&host), after);
+    }
 }
 
 /// ADMIT-CACHE-1: one melt cell on a file, provisioned with `writer`,
@@ -1658,51 +1527,32 @@ fn open_checkpoint_refusal_mappings_preserve_verifying_and_fenced() {
     use norn_cell::CellError;
     use norn_kernel::{ActionRefusal, CommitError, DecisionRefusal};
 
-    let verifying_action = Refusal::from_action_host_error(&ActionRefusal::Decision(
-        DecisionRefusal::Host(CellError::Verifying("idempotency")),
-    ))
-    .expect("verifying action refusal");
-    assert_eq!(
+    type RefusalCase = (fn() -> CellError, &'static str, bool);
+    let cases: [RefusalCase; 2] = [
         (
-            verifying_action.status,
-            verifying_action.code.as_str(),
-            verifying_action.retryable
+            || CellError::Verifying("idempotency"),
+            codes::CELL_VERIFYING,
+            true,
         ),
-        (503, codes::CELL_VERIFYING, true)
-    );
-    let fenced_action = Refusal::from_action_host_error(&ActionRefusal::Decision(
-        DecisionRefusal::Host(CellError::Fenced("tampered".to_owned())),
-    ))
-    .expect("fenced action refusal");
-    assert_eq!(
         (
-            fenced_action.status,
-            fenced_action.code.as_str(),
-            fenced_action.retryable
+            || CellError::Fenced("tampered".to_owned()),
+            codes::CELL_FENCED,
+            false,
         ),
-        (503, codes::CELL_FENCED, false)
-    );
-    let verifying_commit =
-        Refusal::from_commit_host_error(&CommitError::Host(CellError::Verifying("idempotency")));
-    assert_eq!(
-        (
-            verifying_commit.status,
-            verifying_commit.code.as_str(),
-            verifying_commit.retryable
-        ),
-        (503, codes::CELL_VERIFYING, true)
-    );
-    let fenced_commit = Refusal::from_commit_host_error(&CommitError::Host(CellError::Fenced(
-        "tampered".to_owned(),
-    )));
-    assert_eq!(
-        (
-            fenced_commit.status,
-            fenced_commit.code.as_str(),
-            fenced_commit.retryable
-        ),
-        (503, codes::CELL_FENCED, false)
-    );
+    ];
+    for (error, code, retryable) in cases {
+        let direct = Refusal::from_commit_host_error(&CommitError::Host(error()));
+        let action = Refusal::from_action_host_error(&ActionRefusal::Decision(
+            DecisionRefusal::Host(error()),
+        ))
+        .expect("typed action refusal");
+        for refusal in [direct, action] {
+            assert_eq!(
+                (refusal.status, refusal.code.as_str(), refusal.retryable),
+                (503, code, retryable)
+            );
+        }
+    }
 }
 
 #[test]

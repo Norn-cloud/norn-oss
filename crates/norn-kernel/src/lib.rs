@@ -54,6 +54,7 @@
 pub mod action;
 mod action_aggregate;
 pub mod action_commit;
+pub mod agreement_replay;
 pub mod authz;
 mod authz_action;
 pub mod cell_host;
@@ -161,6 +162,11 @@ pub use norn_ir::{MAX_INTENT_REF_BYTES, MAX_TRACE_ID_BYTES, TraceContext, TraceC
 pub use serde;
 pub use snapshot_observe::{ObservationAuthorization, ObservationEvent, PreparedObservation};
 
+pub use action_commit::commit_action_with_observer;
+pub use action_commit::trace::{
+    ActionDecisionTrace, ApprovalTrace, DecisionObserver, ImmutableRefusalTrace, LawOutcome,
+    LawTrace, LifecycleTrace, NoopObserver, PreconditionTrace,
+};
 pub use action_commit::{
     ACTION_CALL_TYPE, ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS, ActionAuthorizer, ActionAuthzRequest,
     ActionCall, ActionCallRecord, ActionDenial, ActionDerivedValue, ActionInputPreparation,

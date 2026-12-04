@@ -48,6 +48,52 @@ pub(super) enum EvalStage<'a> {
     },
 }
 
+#[derive(Debug, Clone)]
+struct PolicyRule {
+    #[cfg(feature = "scenario-harness")]
+    policy_id: String,
+    rule: AccessRule,
+}
+
+impl std::ops::Deref for PolicyRule {
+    type Target = AccessRule;
+
+    fn deref(&self) -> &AccessRule {
+        &self.rule
+    }
+}
+
+#[cfg(feature = "scenario-harness")]
+fn record_match(rule: &PolicyRule, stage: &EvalStage<'_>) {
+    use super::explore_trace::{AuthzTrace, record};
+    record(|| {
+        let conditions = rule
+            .all_of
+            .iter()
+            .filter_map(|condition| match condition {
+                AccessCondition::Role(_) => Some("role"),
+                AccessCondition::Resource(_)
+                    if matches!(stage, EvalStage::Read { .. } | EvalStage::Kernel { .. }) =>
+                {
+                    Some("resource")
+                }
+                AccessCondition::Rel(_) if matches!(stage, EvalStage::Read { .. }) => Some("rel"),
+                AccessCondition::Resource(_)
+                | AccessCondition::Rel(_)
+                | AccessCondition::Context(_)
+                | AccessCondition::Marking(_)
+                | AccessCondition::Entitlement(_) => None,
+            })
+            .chain(std::iter::once("scope"))
+            .collect();
+        AuthzTrace::Matched {
+            policy_id: rule.policy_id.clone(),
+            rule_id: rule.rule_id.clone(),
+            conditions,
+        }
+    });
+}
+
 /// Admitted `AccessIR` permit rules for governed actions and entity reads.
 #[derive(Debug, Default)]
 pub(super) struct PolicySnapshot {
@@ -57,9 +103,9 @@ pub(super) struct PolicySnapshot {
     /// the referenced `AccessIR` policy matching that action id. An empty `Vec`
     /// means the referenced policy was missing, non-`AccessIR`, or had no
     /// matching rule (fail closed).
-    governed: BTreeMap<String, Vec<AccessRule>>,
-    reads: BTreeMap<String, Vec<AccessRule>>,
-    slice_reads: BTreeMap<String, Vec<AccessRule>>,
+    governed: BTreeMap<String, Vec<PolicyRule>>,
+    reads: BTreeMap<String, Vec<PolicyRule>>,
+    slice_reads: BTreeMap<String, Vec<PolicyRule>>,
     /// The committed definitions identity these rules were compiled from.
     pub(super) identity: Option<(u64, String)>,
     /// The foreign-write revision at which the retained receipt was verified.
@@ -114,7 +160,7 @@ impl PolicySnapshot {
             &actions,
         );
         let ancestry = type_ancestry(&model);
-        let mut policies: BTreeMap<&str, Vec<AccessRule>> = BTreeMap::new();
+        let mut policies: BTreeMap<&str, Vec<PolicyRule>> = BTreeMap::new();
         for artifact in &artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
@@ -126,35 +172,22 @@ impl PolicySnapshot {
                     norn_kernel::authz::expand_generic_access_rules(&access, &projection)
                         .map_err(Refusal::host)?;
                 rules.extend(access.rules);
-                policies.insert(artifact.artifact_id.as_str(), rules);
+                policies.insert(
+                    artifact.artifact_id.as_str(),
+                    rules
+                        .into_iter()
+                        .map(|rule| PolicyRule {
+                            #[cfg(feature = "scenario-harness")]
+                            policy_id: access.policy_id.clone(),
+                            rule,
+                        })
+                        .collect(),
+                );
             }
         }
-        let mut reads: BTreeMap<String, Vec<AccessRule>> = BTreeMap::new();
-        let mut slice_reads: BTreeMap<String, Vec<AccessRule>> = BTreeMap::new();
-        for rules in policies.values() {
-            for rule in rules {
-                if rule.actions.iter().any(|id| id == READ_ACTION) {
-                    reads
-                        .entry(rule.resource_type.0.clone())
-                        .or_default()
-                        .push(rule.clone());
-                }
-                if rule.actions.iter().any(|id| id == SLICE_READ_ACTION) {
-                    slice_reads
-                        .entry(rule.resource_type.0.clone())
-                        .or_default()
-                        .push(rule.clone());
-                }
-            }
-        }
+        let (reads, slice_reads) = index_reads(&policies);
         let mut governed = BTreeMap::new();
-        for artifact in &artifacts {
-            if artifact.kind() != ArtifactKind::Action {
-                continue;
-            }
-            let action = serde_json::to_value(artifact.payload.to_json_value())
-                .and_then(serde_json::from_value::<ActionRoot>)
-                .map_err(Refusal::host)?;
+        for action in actions {
             let Some(access_ref) = action.access else {
                 continue;
             };
@@ -282,13 +315,13 @@ impl PolicySnapshot {
             let direct_ok = self.reads.get(governed).is_some_and(|rules| {
                 rules
                     .iter()
-                    .any(|rule| eval_rule_as(rule, actor, stage, Some(governed)).is_ok())
+                    .any(|rule| authorize_read_traced(rule, actor, stage, governed))
             });
             let slice_ok = allow_slice
                 && self.slice_reads.get(governed).is_some_and(|rules| {
                     rules
                         .iter()
-                        .any(|rule| eval_rule_as(rule, actor, stage, Some(governed)).is_ok())
+                        .any(|rule| authorize_read_traced(rule, actor, stage, governed))
                 });
             if !direct_ok && !slice_ok {
                 return Err(read_denied());
@@ -322,14 +355,10 @@ impl PolicySnapshot {
                 target_type: concrete,
                 defer_relations: false,
             };
-            let rule_unconditional = |governed: &str, rules: &[AccessRule]| {
+            let rule_unconditional = |governed: &str, rules: &[PolicyRule]| {
                 rules.iter().any(|rule| {
-                    rule.all_of.iter().all(|condition| {
-                        !matches!(
-                            condition,
-                            AccessCondition::Resource(_) | AccessCondition::Rel(_)
-                        )
-                    }) && eval_rule_as(rule, actor, &stage, Some(governed)).is_ok()
+                    !rule.all_of.iter().any(AccessCondition::reads_row)
+                        && eval_rule_as(rule, actor, &stage, Some(governed)).is_ok()
                 })
             };
             governing.into_iter().all(|governed| {
@@ -378,7 +407,7 @@ impl PolicySnapshot {
             }
             let mut last_reason = "no matching AccessIR rule satisfied";
             for rule in rules {
-                match eval_rule(rule, actor, stage) {
+                match authorize_action_traced(rule, actor, stage) {
                     Ok(()) => return Ok(()),
                     Err(reason) => last_reason = reason,
                 }
@@ -395,11 +424,47 @@ impl PolicySnapshot {
                 .map_err(|reason| format!("{}: {reason}", codes::AUTHZ_DENIED))?;
         }
         if actor.has_any(&["member", "admin", "owner"]) {
+            #[cfg(feature = "scenario-harness")]
+            {
+                use super::explore_trace::{AuthzTrace, record};
+                if let Some(role) = actor
+                    .roles
+                    .iter()
+                    .find(|role| matches!(role.as_str(), "member" | "admin" | "owner"))
+                {
+                    record(|| AuthzTrace::UngovernedRoleFallback { role: role.clone() });
+                }
+                record(|| AuthzTrace::UncheckedAction);
+            }
             Ok(())
         } else {
             Err(codes::AUTHZ_DENIED.to_owned())
         }
     }
+}
+
+type RulesByType = BTreeMap<String, Vec<PolicyRule>>;
+
+fn index_reads(policies: &BTreeMap<&str, Vec<PolicyRule>>) -> (RulesByType, RulesByType) {
+    let mut reads: BTreeMap<String, Vec<PolicyRule>> = BTreeMap::new();
+    let mut slice_reads: BTreeMap<String, Vec<PolicyRule>> = BTreeMap::new();
+    for rules in policies.values() {
+        for rule in rules {
+            if rule.actions.iter().any(|id| id == READ_ACTION) {
+                reads
+                    .entry(rule.resource_type.0.clone())
+                    .or_default()
+                    .push(rule.clone());
+            }
+            if rule.actions.iter().any(|id| id == SLICE_READ_ACTION) {
+                slice_reads
+                    .entry(rule.resource_type.0.clone())
+                    .or_default()
+                    .push(rule.clone());
+            }
+        }
+    }
+    (reads, slice_reads)
 }
 
 /// Every admitted object type and the names it is: itself, its transitive
@@ -516,7 +581,10 @@ fn eval_resource_literal(
             }
         }
         AccessLiteral::Long(exp) => {
-            let Some(act) = actual.as_i64() else {
+            let RuntimeValue::Number(number) = actual else {
+                return Err("resource property type mismatch: expected integer");
+            };
+            let Some(act) = actual.as_i64().filter(|_| number.is_integer()) else {
                 return Err("resource property type mismatch: expected integer");
             };
             match op {
@@ -569,6 +637,30 @@ fn eval_condition(
             }
         }
         AccessCondition::Resource(res) => match &res.value {
+            ResourceOperand::PrincipalAttribute(attr)
+                if attr.principal_attribute == "id"
+                    && matches!(res.op, ResourceCompareOp::Eq | ResourceCompareOp::Ne)
+                    && matches!(
+                        stage,
+                        EvalStage::Read { .. } | EvalStage::ReadCollection { .. }
+                    ) =>
+            {
+                match stage {
+                    EvalStage::ReadCollection { .. } => Ok(()),
+                    EvalStage::Read { target_values, .. } => {
+                        let actual = target_values
+                            .and_then(|values| values.get(&res.name))
+                            .and_then(RuntimeValue::as_str)
+                            .ok_or("principal id predicate requires a string property")?;
+                        if (actual == actor.user_id) == (res.op == ResourceCompareOp::Eq) {
+                            Ok(())
+                        } else {
+                            Err("resource predicate not satisfied")
+                        }
+                    }
+                    _ => Err("principal id predicate requires a read stage"),
+                }
+            }
             ResourceOperand::PrincipalAttribute(_) => {
                 Err("principalAttribute resource predicate cannot be verified in local cell")
             }
@@ -653,4 +745,29 @@ fn eval_rule_as(
         eval_condition(cond, actor, stage)?;
     }
     Ok(())
+}
+
+fn authorize_action_traced(
+    rule: &PolicyRule,
+    actor: &LocalActor,
+    stage: &EvalStage<'_>,
+) -> Result<(), &'static str> {
+    eval_rule(rule, actor, stage)?;
+    #[cfg(feature = "scenario-harness")]
+    record_match(rule, stage);
+    Ok(())
+}
+
+fn authorize_read_traced(
+    rule: &PolicyRule,
+    actor: &LocalActor,
+    stage: &EvalStage<'_>,
+    governed: &str,
+) -> bool {
+    let allowed = eval_rule_as(rule, actor, stage, Some(governed)).is_ok();
+    #[cfg(feature = "scenario-harness")]
+    if allowed {
+        record_match(rule, stage);
+    }
+    allowed
 }

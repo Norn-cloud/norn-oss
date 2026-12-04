@@ -31,6 +31,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 
+use crate::ci::source::{CrateSources, read_crate_sources};
 use crate::loc_cap::{ModDecl, module_decls, normalize};
 use crate::{BaselineError, ScanError, Violation, violation};
 
@@ -693,13 +694,13 @@ fn count_file(file: &syn::File, test_file: bool) -> Result<FileCounts, syn::Erro
 
 /// Discovers all test-only files among `files`: files under a `tests/` path
 /// component, plus files reachable via `#[cfg(test)] mod ...;` (transitively).
-pub(crate) fn find_test_files(
+fn find_test_files(
     workspace_root: &Path,
-    files: &BTreeMap<PathBuf, syn::File>,
+    files: &CrateSources,
 ) -> Result<BTreeSet<PathBuf>, ScanError> {
     let mut decls: BTreeMap<&PathBuf, Vec<ModDecl>> = BTreeMap::new();
     for (path, file) in files {
-        let found = module_decls(path, file)
+        let found = module_decls(path, &file.syntax)
             .map_err(|err| ScanError::Parse(workspace_root.join(path), err))?;
         decls.insert(path, found);
     }
@@ -739,35 +740,21 @@ pub(crate) fn find_test_files(
 /// Returns [`ScanError`] if the directory cannot be walked or a file cannot
 /// be read or parsed.
 pub fn ratchet_counts(workspace_root: &Path) -> Result<RatchetCounts, ScanError> {
-    let mut files: BTreeMap<PathBuf, syn::File> = BTreeMap::new();
-    let walker = walkdir::WalkDir::new(workspace_root.join("crates"))
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| entry.file_name() != "target");
-    for entry in walker {
-        let entry = entry.map_err(ScanError::Walk)?;
-        let path = entry.path();
-        if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "rs") {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(workspace_root)
-            .unwrap_or(path)
-            .to_path_buf();
-        let source =
-            std::fs::read_to_string(path).map_err(|err| ScanError::Io(path.to_path_buf(), err))?;
-        let file =
-            syn::parse_file(&source).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
-        files.insert(rel, file);
-    }
-    let test_files = find_test_files(workspace_root, &files)?;
+    count_ratchets(workspace_root, &read_crate_sources(workspace_root)?)
+}
+
+pub(crate) fn count_ratchets(
+    workspace_root: &Path,
+    files: &CrateSources,
+) -> Result<RatchetCounts, ScanError> {
+    let test_files = find_test_files(workspace_root, files)?;
     let mut out: RatchetCounts = RULES
         .iter()
         .map(|(rule, _)| ((*rule).to_owned(), BTreeMap::new()))
         .collect();
-    for (path, file) in &files {
+    for (path, file) in files {
         let key = path.to_string_lossy().replace('\\', "/");
-        let (counts, inner_allows) = count_file(file, test_files.contains(path))
+        let (counts, inner_allows) = count_file(&file.syntax, test_files.contains(path))
             .map_err(|err| ScanError::Parse(workspace_root.join(path), err))?;
         for (rule, count) in counts {
             out.entry(rule.to_owned())

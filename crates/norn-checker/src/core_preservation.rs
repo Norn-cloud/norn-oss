@@ -120,14 +120,21 @@ pub fn check_core_preservation_set(
     check_core_preservation_set_in(
         artifacts,
         context,
+        (context.base, artifacts),
         &mut ScopedViews::new(artifacts, context.base, context.registry),
     )
 }
 
 /// [`check_core_preservation_set`] reading the shared `views` of the same set.
+///
+/// `raw_pins` carries the pre-normalization `(base, candidates)` envelopes so
+/// `PROFILE-PIN-1` digests compare against the exact committed envelopes even
+/// when layout normalization strips editor-only graph fields (such as JDM edge
+/// `"type": "edge"`).
 pub(crate) fn check_core_preservation_set_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     context: &EntityArtifactSetContext<'a>,
+    raw_pins: (&'a [ArtifactEnvelope], &'a [ArtifactEnvelope]),
     views: &mut ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, context.base, context.registry));
@@ -143,7 +150,7 @@ pub(crate) fn check_core_preservation_set_in<'a>(
         .collect();
 
     let mut findings = Vec::new();
-    let protected = profile::protection(base, artifacts, &mut findings);
+    let protected = profile::protection(raw_pins.0, raw_pins.1, &mut findings);
 
     check_constitutional_non_defeasibility(
         artifacts,

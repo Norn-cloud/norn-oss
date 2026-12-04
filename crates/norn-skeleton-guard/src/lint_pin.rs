@@ -24,6 +24,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::ci::source::{CrateSources, read_crate_sources};
 use crate::ratchet::parse_cfg_attr_metas;
 use crate::{BaselineError, ScanError, Violation, violation};
 
@@ -188,36 +189,28 @@ fn apply_inner_level_meta(
 ///
 /// [`ScanError`] if a file cannot be walked, read or parsed.
 pub fn inner_levels(root: &Path) -> Result<BTreeMap<String, BTreeMap<String, Level>>, ScanError> {
-    let mut out: BTreeMap<String, BTreeMap<String, Level>> = BTreeMap::new();
-    let walker = walkdir::WalkDir::new(root.join("crates"))
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| entry.file_name() != "target");
-    for entry in walker {
-        let entry = entry.map_err(ScanError::Walk)?;
-        let path = entry.path();
-        if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "rs") {
-            continue;
-        }
-        let source =
-            std::fs::read_to_string(path).map_err(|e| ScanError::Io(path.to_path_buf(), e))?;
-        let file = syn::parse_file(&source).map_err(|e| ScanError::Parse(path.to_path_buf(), e))?;
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+    measure_inner_levels(root, &read_crate_sources(root)?)
+}
+
+pub(crate) type InnerLevels = BTreeMap<String, BTreeMap<String, Level>>;
+
+pub(crate) fn measure_inner_levels(
+    root: &Path,
+    sources: &CrateSources,
+) -> Result<InnerLevels, ScanError> {
+    let mut out = BTreeMap::new();
+    for (rel, source) in sources {
         let mut file_levels: BTreeMap<String, Level> = BTreeMap::new();
-        for attr in &file.attrs {
+        for attr in &source.syntax.attrs {
             if !matches!(attr.style, syn::AttrStyle::Inner(_)) {
                 continue;
             }
             apply_inner_level_meta(&attr.meta, false, &mut file_levels)
-                .map_err(|e| ScanError::Parse(path.to_path_buf(), e))?;
+                .map_err(|e| ScanError::Parse(root.join(rel), e))?;
         }
         file_levels.retain(|_, level| *level > Level::Allow);
         if !file_levels.is_empty() {
-            out.insert(rel, file_levels);
+            out.insert(rel.to_string_lossy().replace('\\', "/"), file_levels);
         }
     }
     Ok(out)
@@ -230,6 +223,13 @@ pub fn inner_levels(root: &Path) -> Result<BTreeMap<String, BTreeMap<String, Lev
 ///
 /// [`BaselineError`] if a manifest, `clippy.toml` or a source cannot be read.
 pub fn current_pin(root: &Path) -> Result<serde_json::Value, BaselineError> {
+    current_pin_with_levels(root, &inner_levels(root).map_err(|e| err(e.to_string()))?)
+}
+
+pub(crate) fn current_pin_with_levels(
+    root: &Path,
+    levels: &InnerLevels,
+) -> Result<serde_json::Value, BaselineError> {
     let manifest = read_toml(root, "Cargo.toml")?;
     let workspace_lints = lints_json(
         manifest
@@ -238,15 +238,14 @@ pub fn current_pin(root: &Path) -> Result<serde_json::Value, BaselineError> {
             .and_then(|workspace| workspace.get("lints")),
     );
     let clippy = read_toml(root, "clippy.toml")?;
-    let levels = inner_levels(root).map_err(|e| err(e.to_string()))?;
     let inner: serde_json::Map<String, serde_json::Value> = levels
-        .into_iter()
+        .iter()
         .map(|(path, lints)| {
             let lints: serde_json::Map<String, serde_json::Value> = lints
-                .into_iter()
-                .map(|(lint, level)| (lint, serde_json::Value::from(level.name())))
+                .iter()
+                .map(|(lint, level)| (lint.clone(), serde_json::Value::from(level.name())))
                 .collect();
-            (path, serde_json::Value::Object(lints))
+            (path.clone(), serde_json::Value::Object(lints))
         })
         .collect();
     Ok(serde_json::json!({
@@ -461,15 +460,22 @@ fn check_member_lints(root: &Path, out: &mut Vec<Violation>) -> Result<(), Basel
 /// [`BaselineError`] if the pin, a manifest, `clippy.toml` or a source
 /// cannot be read.
 pub fn check_lint_pin(root: &Path, pin_json: &str) -> Result<Vec<Violation>, BaselineError> {
+    check_lint_pin_with_current(root, pin_json, &current_pin(root)?)
+}
+
+pub(crate) fn check_lint_pin_with_current(
+    root: &Path,
+    pin_json: &str,
+    current: &serde_json::Value,
+) -> Result<Vec<Violation>, BaselineError> {
     let pin: serde_json::Value =
         serde_json::from_str(pin_json).map_err(|e| err(format!("lint-pin.json: {e}")))?;
-    let current = current_pin(root)?;
     let mut out = Vec::new();
     let pinned_lints = object(&pin, "workspace_lints")?;
     check_lints(
         "Cargo.toml [workspace.lints]",
         pinned_lints,
-        object(&current, "workspace_lints")?,
+        object(current, "workspace_lints")?,
         &mut out,
     );
     let guard = read_toml(root, "crates/norn-skeleton-guard/Cargo.toml")?;
@@ -497,10 +503,10 @@ pub fn check_lint_pin(root: &Path, pin_json: &str) -> Result<Vec<Violation>, Bas
     }
     check_clippy_toml(
         object(&pin, "clippy_toml")?,
-        object(&current, "clippy_toml")?,
+        object(current, "clippy_toml")?,
         &mut out,
     );
-    let now = object(&current, "inner_levels")?;
+    let now = object(current, "inner_levels")?;
     let empty = serde_json::Map::new();
     for (path, lints) in object(&pin, "inner_levels")? {
         let found = now

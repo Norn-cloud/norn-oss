@@ -2,6 +2,7 @@
 //! and mapping totality each fire on a planted defect and stay silent on a
 //! clean exchange (norn#62, norn#63 ).
 
+use crate::checker_fixture::codes_of;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::DiagnosticSeverity;
@@ -161,10 +162,6 @@ fn without(theory: &Theory, rule: &str) -> Theory {
             .cloned()
             .collect(),
     }
-}
-
-fn codes_of(diagnostics: &[norn_checker::Diagnostic]) -> Vec<&str> {
-    diagnostics.iter().map(|d| d.code.as_str()).collect()
 }
 
 #[test]

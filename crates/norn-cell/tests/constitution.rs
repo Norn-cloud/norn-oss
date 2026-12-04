@@ -154,8 +154,7 @@ fn assert_committed_pin(dir: &Path, pin_file: &str, value: &Value) {
     );
 }
 
-/// PROFILE-PIN-1: `core.profile.json` and the L2 `rea`, `place`, `roles` and
-/// `lineage` profile pins pin exactly their committed profile artifacts.
+/// PROFILE-PIN-1: the generated profile pins cover exactly their committed artifacts.
 #[test]
 fn committed_core_profile_pins_every_core_artifact() {
     let core = core_dir();
@@ -180,6 +179,14 @@ fn committed_core_profile_pins_every_core_artifact() {
         &place,
         generator::PLACE_PROFILE_FILE,
         &generator::place_profile(&place_members),
+    );
+
+    let time = pack_dir("time");
+    let time_members = dir_members(&time, generator::TIME_PROFILE_FILE);
+    assert_committed_pin(
+        &time,
+        generator::TIME_PROFILE_FILE,
+        &generator::time_profile(&time_members),
     );
 
     // Roles and Lineage pin packs that installs already use unpinned, so

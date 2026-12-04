@@ -29,7 +29,7 @@ use norn_api::privacy::{NornMaskMode, NornRevealRequest, reveal};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD};
+use norn_cell::{CellStore, CommitBatch, FactWriteRow};
 use norn_checker::entity_scopes::ScopedView;
 use norn_ir::RuntimeValue as V;
 use serde_json::{Value as Json, json};
@@ -134,26 +134,20 @@ fn host_with_properties(
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&artifacts).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "privacy".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: 1,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&artifacts).unwrap(),
+                    "privacy",
+                    1,
+                ),
                 Some(0),
                 &key,
             )
             .unwrap();
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: 2,
-                writes: [
+            .commit(&crate::cell_fixture::writes(
+                key,
+                2,
+                [
                     customer("c1", "Ada", "ada@example.com"),
                     customer("c2", "Ada L.", "ada@example.com"),
                     customer("c3", "Grace", "grace@example.com"),
@@ -161,18 +155,15 @@ fn host_with_properties(
                 .into_iter()
                 .map(|row| with_initial(row, extra))
                 .collect(),
-                ..CommitBatch::default()
-            })
+            ))
             .unwrap();
         for (time, writes) in (3..).zip(later) {
             store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: physical(org).key(),
-                    logical_time: time,
-                    writes: writes.clone(),
-                    ..CommitBatch::default()
-                })
+                .commit(&crate::cell_fixture::writes(
+                    physical(org).key(),
+                    time,
+                    writes.clone(),
+                ))
                 .unwrap();
         }
     }
@@ -264,121 +255,148 @@ fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
     assert_ne!(email(&other, "org_b", "viewer", "c1").0, first);
 }
 
-#[test]
-fn an_auditor_reveals_with_a_receipt_and_a_viewer_is_refused() {
+#[derive(Clone, Copy, Debug)]
+enum RevealAttempt {
+    AuditorFirstCustomer,
+    AuditorOtherCustomer,
+    Viewer,
+    Unmarked,
+}
+
+fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
     let (cell, _dir) = host("org_a", &pseudonym(), Some(&SECRET));
     let (projected, document) = email(&cell, "org_a", "auditor", "c1");
     assert_eq!(document["masked"]["email"]["revealable"], true);
-    assert_ne!(
-        projected,
-        V::from("ada@example.com"),
-        "revealable is not revealed"
-    );
-    let request = NornRevealRequest {
-        property: "email".into(),
-        purpose: Some("refund dispute #12".into()),
-        idempotency_key: "k1".into(),
-    };
-    let revealed = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c1"),
-        &request,
-        &Mapping,
-    )
-    .unwrap();
-    assert_eq!(revealed.value, V::from("ada@example.com"));
-    let receipt = &revealed.receipt;
-    assert_eq!(
-        (
-            receipt.actor.as_str(),
-            receipt.property.as_str(),
-            receipt.purpose.as_str()
-        ),
-        ("auditor", "email", "refund dispute #12")
-    );
-    assert_eq!(receipt.markings, vec!["pii.contact".to_owned()]);
-    assert!(!receipt.replayed);
-    // A retry replays the same receipt; the key cannot be reused for another reveal.
-    let again = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c1"),
-        &request,
-        &Mapping,
-    )
-    .unwrap();
-    assert!(again.receipt.replayed);
-    assert_eq!(again.receipt.commit_seq, receipt.commit_seq);
-    let other = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c3"),
-        &request,
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(other.code, "reveal.idempotency_conflict");
-    // A viewer may not reveal; an unmarked property is not revealable at all.
-    let denied = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("viewer"),
-        (TYPE, "c1"),
-        &request,
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(denied.status, http::StatusCode::FORBIDDEN);
-    let unmarked = NornRevealRequest {
-        property: "name".into(),
-        ..request
-    };
-    let absent = reveal(
-        &cell,
-        &scope("org_a"),
-        Some("auditor"),
-        (TYPE, "c1"),
-        &unmarked,
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(absent.status, http::StatusCode::NOT_FOUND);
+    assert_ne!(projected, V::from("ada@example.com"));
+
+    let mut committed = None;
+    for attempt in attempts {
+        use RevealAttempt::{AuditorFirstCustomer, AuditorOtherCustomer, Unmarked, Viewer};
+
+        let (actor, id, property, expected) = match attempt {
+            AuditorFirstCustomer => ("auditor", "c1", "email", "ada@example.com"),
+            AuditorOtherCustomer => ("auditor", "c3", "email", "grace@example.com"),
+            Viewer => ("viewer", "c1", "email", ""),
+            Unmarked => ("auditor", "c1", "name", ""),
+        };
+        let request = NornRevealRequest {
+            property: property.into(),
+            purpose: Some("refund dispute #12".into()),
+            idempotency_key: "k1".into(),
+        };
+        let before = cell.verified_head().unwrap();
+        let outcome = reveal(
+            &cell,
+            &scope("org_a"),
+            Some(actor),
+            (TYPE, id),
+            &request,
+            &Mapping,
+        );
+        let after = cell.verified_head().unwrap();
+        match (attempt, committed) {
+            (Viewer, _) => assert_eq!(outcome.unwrap_err().status, http::StatusCode::FORBIDDEN),
+            (Unmarked, _) => assert_eq!(outcome.unwrap_err().status, http::StatusCode::NOT_FOUND),
+            (_, Some((bound, _))) if id != bound => {
+                let conflict = outcome.unwrap_err();
+                assert_eq!(
+                    (conflict.status, conflict.code.as_str()),
+                    (409, "reveal.idempotency_conflict")
+                );
+            }
+            (_, bound) => {
+                let revealed = outcome.unwrap();
+                assert_eq!(revealed.value, V::from(expected));
+                let receipt = &revealed.receipt;
+                assert_eq!(
+                    (
+                        receipt.actor.as_str(),
+                        receipt.property.as_str(),
+                        receipt.purpose.as_str()
+                    ),
+                    ("auditor", "email", "refund dispute #12")
+                );
+                assert_eq!(receipt.markings, ["pii.contact"]);
+                assert_eq!(receipt.replayed, bound.is_some());
+                if let Some((_, seq)) = bound {
+                    assert_eq!(receipt.commit_seq, seq);
+                } else {
+                    assert_eq!(after.seq, before.seq.saturating_add(1));
+                    assert_eq!(after.commits, before.commits.saturating_add(1));
+                    committed = Some((id, receipt.commit_seq));
+                    continue;
+                }
+            }
+        }
+        assert_eq!(after, before, "{attempt:?} must leave the ledger unchanged");
+    }
+}
+
+#[test]
+fn reveal_sequences_bind_the_first_allowed_request() {
+    use RevealAttempt::{AuditorFirstCustomer, AuditorOtherCustomer, Unmarked, Viewer};
+
+    assert_reveal_sequence(&[
+        AuditorFirstCustomer,
+        AuditorFirstCustomer,
+        AuditorOtherCustomer,
+        Viewer,
+        Unmarked,
+    ]);
+    let attempts = proptest::sample::select(vec![
+        AuditorFirstCustomer,
+        AuditorOtherCustomer,
+        Viewer,
+        Unmarked,
+    ]);
+    let config = proptest::test_runner::Config::with_cases(24);
+    proptest::proptest!(config, |(program in proptest::collection::vec(attempts, 1..=12))| {
+        assert_reveal_sequence(&program);
+    });
 }
 
 #[test]
 fn every_mode_is_applied_on_the_server_and_an_unkeyed_pseudonym_redacts() {
-    let (refused, _a) = host("org_a", &json!({"kind": "refuse"}), Some(&SECRET));
-    let record = get_queried_object(
-        &refused,
-        &scope("org_a"),
-        Some("viewer"),
-        TYPE,
-        "c1",
-        &Mapping,
-    )
-    .unwrap();
-    assert_eq!(record.withheld_properties, vec!["email".to_owned()]);
-    assert!(!record.values.as_ref().unwrap().contains_key("email"));
-    assert_eq!(record.masked["email"].mode, NornMaskMode::Refuse);
-
-    let (redacted, _b) = host("org_a", &json!({"kind": "redacted"}), Some(&SECRET));
-    assert_eq!(email(&redacted, "org_a", "viewer", "c1").0, V::from("•••"));
-
-    let (last, _c) = host(
-        "org_a",
-        &json!({"kind": "last-n", "count": 4}),
-        Some(&SECRET),
-    );
-    assert_eq!(email(&last, "org_a", "viewer", "c1").0, V::from("•••.com"));
-
-    let (unkeyed, _d) = host("org_a", &pseudonym(), None);
-    let (value, document) = email(&unkeyed, "org_a", "viewer", "c1");
-    assert_eq!(value, V::from("•••"));
-    assert_eq!(document["masked"]["email"]["mode"], "redacted");
+    for (policy, secret, mode, value) in [
+        (
+            json!({"kind": "refuse"}),
+            Some(SECRET.as_slice()),
+            NornMaskMode::Refuse,
+            None,
+        ),
+        (
+            json!({"kind": "redacted"}),
+            Some(SECRET.as_slice()),
+            NornMaskMode::Redacted,
+            Some(V::from("•••")),
+        ),
+        (
+            json!({"kind": "last-n", "count": 4}),
+            Some(SECRET.as_slice()),
+            NornMaskMode::LastN,
+            Some(V::from("•••.com")),
+        ),
+        (
+            pseudonym(),
+            None,
+            NornMaskMode::Redacted,
+            Some(V::from("•••")),
+        ),
+    ] {
+        let (host, _dir) = host("org_a", &policy, secret);
+        let record =
+            get_queried_object(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping)
+                .unwrap();
+        assert_eq!(record.masked["email"].mode, mode);
+        assert_eq!(record.values.as_ref().unwrap().get("email"), value.as_ref());
+        if secret.is_none() {
+            let document = serde_json::to_value(&record).unwrap();
+            assert_eq!(document["masked"]["email"]["mode"], "redacted");
+        }
+        if value.is_none() {
+            assert_eq!(record.withheld_properties, ["email"]);
+        }
+    }
 }
 
 /// Replace the retained canonical set of `dir`'s cell through another
@@ -427,41 +445,6 @@ fn a_marked_field_is_never_served_clear_from_an_empty_catalog() {
     assert_eq!(email(&cell, "org_a", "viewer", "c1").0, V::from("•••"));
 }
 
-/// a write that changed only a withheld field is not in the
-/// history: its version, commit and time would tell that a hidden value
-/// changed then. Here the second version changes only the refused email.
-#[test]
-fn a_history_omits_a_write_that_changed_only_a_withheld_field() {
-    let (host, _directory) = host_with(
-        "org_a",
-        &json!({"kind": "refuse"}),
-        Some(&SECRET),
-        &[vec![customer("c1", "Ada", "ada@new.example.com")]],
-    );
-    let history =
-        get_object_history(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap();
-    let listed: Vec<u64> = history
-        .versions
-        .iter()
-        .map(|version| version.version)
-        .collect();
-    assert_eq!(listed, [1], "{history:#?}");
-    assert_eq!(
-        history.versions[0]
-            .values
-            .as_ref()
-            .and_then(|values| values.get("name")),
-        Some(&V::from("Ada"))
-    );
-    let document = serde_json::to_string(&history).unwrap();
-    for withheld in ["example.com", "\"version\":2,", "\"logicalTime\":3,"] {
-        assert!(
-            !document.contains(withheld),
-            "{withheld} leaked: {document}"
-        );
-    }
-}
-
 /// The documents Studio's privacy walk replays (`fixtures/privacy`), as
 /// this server writes them for a Party-shaped cell: a viewer's grid page, an
 /// auditor's, and an auditor's reveal with its receipt. `NORN_BLESS=1`
@@ -503,27 +486,20 @@ fn party_cell() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&artifacts).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "privacy-demo".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: 1,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&artifacts).unwrap(),
+                    "privacy-demo",
+                    1,
+                ),
                 Some(0),
                 &physical.key(),
             )
             .unwrap();
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: physical.key(),
-                logical_time: 1_793_620_800_000,
-                writes: rows
-                    .iter()
+            .commit(&crate::cell_fixture::writes(
+                physical.key(),
+                1_793_620_800_000,
+                rows.iter()
                     .map(|(key, name, kind)| FactWriteRow::Put {
                         object_type: PARTY.into(),
                         key: (*key).into(),
@@ -533,8 +509,7 @@ fn party_cell() -> (DevHost<NativeEngine>, tempfile::TempDir) {
                         ]),
                     })
                     .collect(),
-                ..CommitBatch::default()
-            })
+            ))
             .unwrap();
     }
     let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
@@ -940,111 +915,49 @@ fn case_distinct_records_never_share_a_sealed_token() -> Result<(), String> {
     Ok(())
 }
 
-/// A privacy cell's set: the three-systems catalog with the privacy pack
-/// (its marking catalog and reveal policy) and its `canon.Party` overlay in
-/// place of the canon artifact. It admits as one set, and the canon pack
-/// alone stays unmarked.
-#[test]
-fn the_privacy_pack_admits_over_the_three_systems_set() {
-    use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
-    use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
-    use norn_ui_checker::check_artifact_set_with_receipt;
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |path: &str| -> ArtifactEnvelope {
-        serde_json::from_str(&std::fs::read_to_string(root.join(path)).unwrap()).unwrap()
-    };
-    let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(
-        &std::fs::read_to_string(
-            root.join("fixtures/demo/explorer/three-systems.definitions.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+fn privacy_catalog(
+    add_reveal_policy: bool,
+) -> (Vec<norn_ir::ArtifactEnvelope>, norn_ir::ArtifactEnvelope) {
+    let mut artifacts = super::rest::rest_catalog(&[]).unwrap();
     let canon = artifacts
-        .iter()
+        .iter_mut()
         .find(|artifact| artifact.artifact_id == "canon.Party.entity")
         .unwrap();
+    let unmarked = std::mem::replace(
+        canon,
+        super::rest::artifact("registry/privacy/overlays/canon.Party.entity.json").unwrap(),
+    );
+    artifacts.push(
+        super::rest::artifact("registry/privacy/artifacts/privacy.markings.entity.json").unwrap(),
+    );
+    if add_reveal_policy {
+        artifacts.push(
+            super::rest::artifact("registry/privacy/artifacts/privacy.reveal.policy.json").unwrap(),
+        );
+    }
+    (artifacts, unmarked)
+}
+
+#[test]
+fn the_privacy_pack_admits_over_the_three_systems_set() {
+    let (artifacts, canon) = privacy_catalog(true);
     assert!(
-        !serde_json::to_string(canon)
+        !serde_json::to_string(&canon)
             .unwrap()
             .contains("pii.contact")
     );
-    for artifact in &mut artifacts {
-        if artifact.artifact_id == "canon.Party.entity" {
-            *artifact = read("registry/privacy/overlays/canon.Party.entity.json");
-        }
-    }
-    artifacts.push(read(
-        "registry/privacy/artifacts/privacy.markings.entity.json",
-    ));
-    artifacts.push(read(
-        "registry/privacy/artifacts/privacy.reveal.policy.json",
-    ));
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<V> {
-        set.iter()
-            .map(|a| V::from_json(serde_json::to_value(a).unwrap()).unwrap())
-            .collect()
-    };
-    let sources = ReceiptSources::new(&values(&candidate), &values(&base)).unwrap();
-    let checked = check_artifact_set_with_receipt(
-        &sources,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .unwrap();
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
+    super::rest::admitted_input(&artifacts).expect("privacy set admitted");
 }
 
-/// The privacy pack as a hosted cell is provisioned with it: the registry
-/// packs with the canon.Party overlay, the markings catalog and the reveal
-/// policy, admitted by `admit_kernel_set` and served under `serving_model`.
-/// A member's read of `canon.Party.display_name` is the pseudonym, never the
-/// value, so the catalog the model skips does reach the projection.
-#[test]
-fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
-    use norn_ir::ArtifactEnvelope;
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |path: &str| -> ArtifactEnvelope {
-        serde_json::from_str(&std::fs::read_to_string(root.join(path)).unwrap()).unwrap()
-    };
-    let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(
-        &std::fs::read_to_string(
-            root.join("fixtures/demo/explorer/three-systems.definitions.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    for artifact in &mut artifacts {
-        if artifact.artifact_id == "canon.Party.entity" {
-            *artifact = read("registry/privacy/overlays/canon.Party.entity.json");
-        }
-    }
-    artifacts.push(read(
-        "registry/privacy/artifacts/privacy.markings.entity.json",
-    ));
-    artifacts.push(read(
-        "registry/privacy/artifacts/privacy.reveal.policy.json",
-    ));
-    let admitted = match norn_api::kernel_set::admit_kernel_set(&artifacts) {
-        Ok(admitted) => admitted,
-        Err(norn_api::kernel_set::KernelRefusal::Refused(found)) => panic!("refused: {found:#?}"),
-        Err(norn_api::kernel_set::KernelRefusal::Invalid(detail)) => panic!("invalid: {detail}"),
-    };
-    let model = norn_api::kernel_set::serving_model(&artifacts).expect("the set is served");
+fn provisioned_party(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    receipt: bool,
+) -> (DevHost<NativeEngine>, tempfile::TempDir) {
+    let admitted = norn_api::kernel_set::admit_kernel_set(artifacts).expect("admitted privacy set");
+    let model = norn_api::kernel_set::serving_model(artifacts).expect("the set is served");
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
-    let physical = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
+    let physical = physical("org_demo");
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
@@ -1055,7 +968,7 @@ fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
                     canonical_set: admitted.canonical_set,
                     registry: vec![],
                     receipt_sha256: admitted.receipt_sha256,
-                    admission_receipt: None,
+                    admission_receipt: receipt.then_some(admitted.receipt),
                     readmission: None,
                     diff: json!({}),
                     installed_at: 1,
@@ -1066,11 +979,10 @@ fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
             )
             .unwrap();
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: physical.key(),
-                logical_time: 2,
-                writes: vec![FactWriteRow::Put {
+            .commit(&crate::cell_fixture::writes(
+                physical.key(),
+                2,
+                vec![FactWriteRow::Put {
                     object_type: PARTY.into(),
                     key: "p1".into(),
                     values: BTreeMap::from([
@@ -1078,25 +990,31 @@ fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
                         ("kind".to_owned(), V::from("person")),
                     ]),
                 }],
-                ..CommitBatch::default()
-            })
+            ))
             .unwrap();
     }
     let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let cell = DevHost::from_store(store, physical, |command| command.payload.clone())
+    let host = DevHost::from_store(store, physical, |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy)
         .with_pseudonym_secret(Some(&SECRET));
-    let scope = ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    };
-    let record = get_queried_object(&cell, &scope, Some("member"), PARTY, "p1", &Mapping).unwrap();
+    (host, directory)
+}
+
+fn assert_party_name_pseudonymized(host: &DevHost<NativeEngine>) {
+    let record = get_queried_object(
+        host,
+        &scope("org_demo"),
+        Some("member"),
+        PARTY,
+        "p1",
+        &Mapping,
+    )
+    .unwrap();
     let document = serde_json::to_value(&record).unwrap();
     let name = document["values"]["display_name"]
         .as_str()
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
     assert!(!name.contains("Ada"), "the value never leaves: {document}");
     assert_eq!(
         document["masked"]["display_name"]["mode"], "pseudonym",
@@ -1104,8 +1022,18 @@ fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
     );
     assert_eq!(
         document["masked"]["display_name"]["markings"],
-        json!(["pii.contact"])
+        json!(["pii.contact"]),
+        "{document}"
     );
+}
+
+/// The serving model skips marking definitions, while the retained catalog
+/// still governs projection on a provisioned cell.
+#[test]
+fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
+    let (artifacts, _) = privacy_catalog(true);
+    let (cell, _directory) = provisioned_party(&artifacts, false);
+    assert_party_name_pseudonymized(&cell);
 }
 
 /// PRIVACY-4 on the provisioned privacy set: a question over `canon.Holding`
@@ -1117,26 +1045,9 @@ fn a_provisioned_privacy_set_pseudonymizes_a_party_name() {
 /// `check_metrics_and_questions`).
 #[test]
 fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
-    use norn_ir::{ArtifactEnvelope, MetricDefinition, QuestionIR};
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |path: &str| -> ArtifactEnvelope {
-        serde_json::from_str(&std::fs::read_to_string(root.join(path)).unwrap()).unwrap()
-    };
-    let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(
-        &std::fs::read_to_string(
-            root.join("fixtures/demo/explorer/three-systems.definitions.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    for artifact in &mut artifacts {
-        if artifact.artifact_id == "canon.Party.entity" {
-            *artifact = read("registry/privacy/overlays/canon.Party.entity.json");
-        }
-    }
-    artifacts.push(read(
-        "registry/privacy/artifacts/privacy.markings.entity.json",
-    ));
+    use norn_ir::{MetricDefinition, QuestionIR};
+
+    let (artifacts, _) = privacy_catalog(false);
     let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
     let metric: MetricDefinition = serde_json::from_value(json!({
         "name": "demo.holdings",
@@ -1219,81 +1130,9 @@ fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
 )]
 fn an_applied_pack_keeps_the_privacy_markings() {
     use norn_api::cell_definitions::{apply_definitions, plan_definitions};
-    use norn_ir::ArtifactEnvelope;
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
-    let read = |path: &str| -> ArtifactEnvelope { serde_json::from_str(&text(path)).unwrap() };
-    let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(&text(
-        "fixtures/demo/explorer/three-systems.definitions.json",
-    ))
-    .unwrap();
-    for artifact in &mut artifacts {
-        if artifact.artifact_id == "canon.Party.entity" {
-            *artifact = read("registry/privacy/overlays/canon.Party.entity.json");
-        }
-    }
-    artifacts.push(read(
-        "registry/privacy/artifacts/privacy.markings.entity.json",
-    ));
-    artifacts.push(read(
-        "registry/privacy/artifacts/privacy.reveal.policy.json",
-    ));
-    let Ok(admitted) = norn_api::kernel_set::admit_kernel_set(&artifacts) else {
-        panic!("the privacy set is admitted");
-    };
-    let model = norn_api::kernel_set::serving_model(&artifacts).expect("the set is served");
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let physical = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
-    {
-        let mut store =
-            CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: admitted.canonical_set,
-                    registry: vec![],
-                    receipt_sha256: admitted.receipt_sha256,
-                    admission_receipt: Some(admitted.receipt),
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: 1,
-                    layout: None,
-                },
-                Some(0),
-                &physical.key(),
-            )
-            .unwrap();
-        store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: physical.key(),
-                logical_time: 2,
-                writes: vec![FactWriteRow::Put {
-                    object_type: PARTY.into(),
-                    key: "p1".into(),
-                    values: BTreeMap::from([
-                        ("display_name".to_owned(), V::from("Ada Lovelace")),
-                        ("kind".to_owned(), V::from("person")),
-                    ]),
-                }],
-                ..CommitBatch::default()
-            })
-            .unwrap();
-    }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let cell = DevHost::from_store(store, physical, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy)
-        .with_pseudonym_secret(Some(&SECRET));
-    let scope = ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    };
+    let (artifacts, _) = privacy_catalog(true);
+    let (cell, _directory) = provisioned_party(&artifacts, true);
+    let scope = scope("org_demo");
     let pack: Vec<Json> = [
         "lab.Batch.entity",
         "lab.batch.access.policy",
@@ -1302,10 +1141,8 @@ fn an_applied_pack_keeps_the_privacy_markings() {
     ]
     .iter()
     .map(|id| {
-        serde_json::from_str(&text(&format!(
-            "fixtures/packs/batches/artifacts/{id}.json"
-        )))
-        .unwrap()
+        let path = super::rest::root().join(format!("fixtures/packs/batches/artifacts/{id}.json"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     })
     .collect();
     let kinds = norn_api::definition_routes::DefinitionKinds::default();
@@ -1327,17 +1164,7 @@ fn an_applied_pack_keeps_the_privacy_markings() {
     )
     .unwrap();
     assert_eq!(applied.definitions_version, plan.next_version);
-    let record = get_queried_object(&cell, &scope, Some("member"), PARTY, "p1", &Mapping).unwrap();
-    let document = serde_json::to_value(&record).unwrap();
-    let name = document["values"]["display_name"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(!name.contains("Ada"), "the value never leaves: {document}");
-    assert_eq!(
-        document["masked"]["display_name"]["markings"],
-        json!(["pii.contact"]),
-        "{document}"
-    );
+    assert_party_name_pseudonymized(&cell);
 }
 
 const ITEM: &str = "shop.Item";
@@ -1364,16 +1191,14 @@ fn undeclared_cell() -> (DevHost<NativeEngine>, tempfile::TempDir) {
             values: BTreeMap::from([(property.to_owned(), V::from(value))]),
         };
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: physical("org_a").key(),
-                logical_time: 2,
-                writes: vec![
+            .commit(&crate::cell_fixture::writes(
+                physical("org_a").key(),
+                2,
+                vec![
                     put(ITEM, "i1", "name", "Lathe"),
                     put("norn.RuleRun", "r1", "detail", "rule detail"),
                 ],
-                ..CommitBatch::default()
-            })
+            ))
             .unwrap();
     }
     let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
@@ -1557,13 +1382,11 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: physical("org_a").key(),
-                logical_time: 2,
-                writes: vec![put(ITEM, "i1", "name", "Lathe")],
-                ..CommitBatch::default()
-            })
+            .commit(&crate::cell_fixture::writes(
+                physical("org_a").key(),
+                2,
+                vec![put(ITEM, "i1", "name", "Lathe")],
+            ))
             .unwrap();
     }
     let export = |hooked: bool| {
@@ -1579,13 +1402,11 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
                         CellStore::open(&foreign.0, foreign.1, norn_cell::StoreOptions::default())
                             .unwrap();
                     store
-                        .commit(&CommitBatch {
-                            world: MAIN_WORLD.into(),
-                            scope: physical("org_a").key(),
-                            logical_time: 3,
-                            writes: vec![put(RUN, "r1", "detail", "secret rule detail")],
-                            ..CommitBatch::default()
-                        })
+                        .commit(&crate::cell_fixture::writes(
+                            physical("org_a").key(),
+                            3,
+                            vec![put(RUN, "r1", "detail", "secret rule detail")],
+                        ))
                         .unwrap();
                 })
             })),
@@ -1622,79 +1443,57 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
 }
 
 /// (bounded within `MAX_HISTORY_SCAN = 1024`): hidden-only writes —
-/// even more than `MAX_HISTORY_VERSIONS` (64) of them — collapse onto the
-/// earliest version that introduced the visible state and never list a
-/// hidden-only boundary write with its commit/time or flip `truncated` to
-/// `true`.
+/// Withheld-only writes collapse to the first public version, including at the
+/// version cap. A visible change still creates a version at its real frontier.
 #[test]
-fn history_collapses_hidden_writes_across_the_version_cutoff() {
-    // Pure trailing hidden writes (> 64, within MAX_HISTORY_SCAN): World 1 has
-    // 70 email-only writes after v1; World 2 has v1 alone. Their full history
-    // JSON is bit-exact identical.
-    let hidden_burst: Vec<Vec<FactWriteRow>> = (1..=70)
-        .map(|step| vec![customer("c1", "Ada", &format!("hidden-{step}@example.com"))])
-        .collect();
-    let (world_one, _dir_one) = host_with(
-        "org_a",
-        &json!({"kind": "refuse"}),
-        Some(&SECRET),
-        &hidden_burst,
-    );
-    let (world_two, _dir_two) = host_with("org_a", &json!({"kind": "refuse"}), Some(&SECRET), &[]);
+fn history_matrix_collapses_only_withheld_writes() {
+    let mask = json!({"kind": "refuse"});
+    let history = |host: &DevHost<NativeEngine>| {
+        get_object_history(host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap()
+    };
+    let (control, _directory) = host_with("org_a", &mask, Some(&SECRET), &[]);
+    let baseline = serde_json::to_string(&history(&control)).unwrap();
 
-    let hist_one = get_object_history(
-        &world_one,
-        &scope("org_a"),
-        Some("viewer"),
-        TYPE,
-        "c1",
-        &Mapping,
-    )
-    .unwrap();
-    let hist_two = get_object_history(
-        &world_two,
-        &scope("org_a"),
-        Some("viewer"),
-        TYPE,
-        "c1",
-        &Mapping,
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::to_string(&hist_one).unwrap(),
-        serde_json::to_string(&hist_two).unwrap(),
-        "70 hidden-only writes crossing the 64-version boundary must collapse to v1"
-    );
-    assert!(!hist_one.truncated);
-    assert_eq!(hist_one.versions.len(), 1);
-    assert_eq!(hist_one.versions[0].version, 1);
-
-    // Mid-history + trailing hidden writes: none of the 80 hidden-only writes
-    // appear in history, and `truncated` stays false.
-    let mut with_hidden = hidden_burst;
-    with_hidden.push(vec![customer("c1", "Ada B.", "hidden-70@example.com")]);
-    for step in 71..=80 {
-        with_hidden.push(vec![customer(
-            "c1",
-            "Ada B.",
-            &format!("hidden-{step}@example.com"),
-        )]);
+    for trailing in [1, 63, 64, 65, 70] {
+        let hidden = |step| vec![customer("c1", "Ada", &format!("hidden-{step}@example.com"))];
+        let commits: Vec<_> = (0..trailing).map(hidden).collect();
+        let (host, _dir) = host_with("org_a", &mask, Some(&SECRET), &commits);
+        let document = history(&host);
+        let wire = serde_json::to_string(&document).unwrap();
+        assert_eq!(wire, baseline, "{trailing} hidden writes");
+        assert!(!document.truncated);
+        assert_eq!(document.versions.len(), 1);
+        assert_eq!(document.versions[0].version, 1);
+        assert_eq!(
+            document.versions[0]
+                .values
+                .as_ref()
+                .and_then(|values| values.get("name")),
+            Some(&V::from("Ada"))
+        );
+        for withheld in ["example.com", "\"version\":2,", "\"logicalTime\":3,"] {
+            assert!(!wire.contains(withheld), "{withheld} leaked: {wire}");
+        }
     }
-    let (host, _dir) = host_with(
-        "org_a",
-        &json!({"kind": "refuse"}),
-        Some(&SECRET),
-        &with_hidden,
-    );
-    let history =
-        get_object_history(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap();
+
+    let commits: Vec<_> = (0..=80)
+        .map(|step| {
+            vec![customer(
+                "c1",
+                if step < 70 { "Ada" } else { "Ada B." },
+                &format!("hidden-{step}@example.com"),
+            )]
+        })
+        .collect();
+    let (host, _dir) = host_with("org_a", &mask, Some(&SECRET), &commits);
+    let history = history(&host);
     assert_eq!(
         history
             .versions
             .iter()
             .map(|entry| entry.version)
             .collect::<Vec<_>>(),
-        vec![72, 1]
+        [72, 1]
     );
     assert!(!history.truncated);
     let document = serde_json::to_string(&history).unwrap();
@@ -1733,34 +1532,24 @@ fn history_keeps_equal_value_versions_when_marking_changes() {
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&artifacts).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "privacy-s6".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: 1,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&artifacts).unwrap(),
+                    "privacy-s6",
+                    1,
+                ),
                 Some(0),
                 &key,
             )
             .unwrap();
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key.clone(),
-                logical_time: 2,
-                writes: vec![customer("c1", "Ada", "ada@example.com")],
-                ..CommitBatch::default()
-            })
+            .commit(&crate::cell_fixture::writes(
+                key.clone(),
+                2,
+                vec![customer("c1", "Ada", "ada@example.com")],
+            ))
             .unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: 3,
                 writes: vec![customer("c1", "Ada", "ada@example.com")],
                 events: vec![
                     V::from_json(json!({
@@ -1775,7 +1564,7 @@ fn history_keeps_equal_value_versions_when_marking_changes() {
                     }))
                     .unwrap(),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(key, 3)
             })
             .unwrap();
     }
@@ -1828,20 +1617,17 @@ fn history_keeps_equal_value_versions_when_visible_writer_changes() {
             values: BTreeMap::from([("name".to_owned(), V::from("Lathe"))]),
         };
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key.clone(),
-                logical_time: 2,
-                writes: vec![put_item()],
-                ..CommitBatch::default()
-            })
+            .commit(&crate::cell_fixture::writes(
+                key.clone(),
+                2,
+                vec![put_item()],
+            ))
             .unwrap();
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: 3,
-                writes: vec![
+            .commit(&crate::cell_fixture::writes(
+                key,
+                3,
+                vec![
                     put_item(),
                     FactWriteRow::Put {
                         object_type: norn_kernel::ACTION_CALL_TYPE.into(),
@@ -1856,8 +1642,7 @@ fn history_keeps_equal_value_versions_when_visible_writer_changes() {
                         ]),
                     },
                 ],
-                ..CommitBatch::default()
-            })
+            ))
             .unwrap();
     }
     let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();

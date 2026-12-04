@@ -28,6 +28,40 @@ ensure_tool cargo-public-api 0.52.0 cargo-public-api
 crates/norn-skeleton-guard/scripts/public-api-boundary.sh nightly-2026-08-18
 ensure_tool cargo-deny 0.22.2 cargo-deny
 cargo deny --locked check
-cargo deny --locked "${guard[@]}" --config deny.toml check
-ensure_nextest
-"${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast "${guard[@]}"
+cargo deny --locked --config "$PWD/deny.toml" "${guard[@]}" check
+guard_dir="$PWD/crates/norn-skeleton-guard"
+guard_target=(--target-dir "$guard_dir/target")
+workspace_check="$guard_dir/target/workspace-check"
+# A matching cache key binds the executable to the guard sources and toolchain.
+# A prefix restore only warms dependencies and must rebuild the check.
+if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $workspace_check ]]; then
+  executable=$(cargo test --locked --release "${guard[@]}" "${guard_target[@]}" \
+    --test workspace --no-run --message-format=json | python3 -I -c '
+import json
+import sys
+
+paths = []
+for line in sys.stdin:
+    event = json.loads(line)
+    if event["reason"] == "compiler-message":
+        print(event["message"]["rendered"] or event["message"]["message"], file=sys.stderr)
+    if event.get("executable") and event["target"]["name"] == "workspace":
+        paths.append(event["executable"])
+if len(paths) != 1:
+    sys.exit("expected exactly one workspace check executable")
+print(paths[0])
+')
+  install -m 755 "$executable" "$workspace_check"
+fi
+workspace_status=0
+(cd "$guard_dir" && "$workspace_check") || workspace_status=$?
+
+if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
+  merge_base=$(git merge-base "$base_sha" "$head_sha")
+  guard_changes=$(git diff --name-only --no-renames "$merge_base" "$head_sha" -- crates/norn-skeleton-guard/)
+  if [[ -z $guard_changes ]]; then
+    exit "$workspace_status"
+  fi
+fi
+cargo test --locked --no-fail-fast "${guard[@]}" "${guard_target[@]}"
+exit "$workspace_status"

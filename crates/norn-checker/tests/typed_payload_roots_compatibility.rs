@@ -1,36 +1,34 @@
 #![allow(clippy::expect_used, missing_docs, reason = "integration-test crate")]
 
+use crate::ir_fixture as ir;
 use norn_checker::ArtifactValidation;
 use norn_ir::{ArtifactEnvelope, JsonValue};
 use serde_json::json;
 
 #[test]
 fn setting_json_value_is_an_existing_wire_compatible_payload_surface() {
-    let source = json!({
-        "irVersion": "0.1",
-        "artifactId": "commerce.setting.notification_preferences",
-        "kind": "setting",
-        "namespace": "commerce",
-        "name": "Notification preferences",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_demo" },
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk" },
-        "payload": {
-            "settingVersion": "0.1",
-            "settingKey": "commerce.notification_preferences",
-            "valueType": "json",
-            "value": {
-                "channels": ["email", "push"],
-                "digest": { "enabled": true, "hour": 9 },
-                "quietHours": null
-            },
-            "effectiveFrom": "2026-08-27T00:00:00Z",
-            "review": { "state": "draft" },
-            "scopeRequired": ["orgId"]
-        }
-    });
+    let source = ir::Envelope::draft(
+        "commerce.setting.notification_preferences",
+        "setting",
+        "commerce",
+        "Notification preferences",
+        "0.1.0",
+    )
+    .scoped(json!({ "orgId": "org_demo" }))
+    .authored(None)
+    .payload(json!({
+        "settingVersion": "0.1",
+        "settingKey": "commerce.notification_preferences",
+        "valueType": "json",
+        "value": {
+            "channels": ["email", "push"],
+            "digest": { "enabled": true, "hour": 9 },
+            "quietHours": null
+        },
+        "effectiveFrom": "2026-08-27T00:00:00Z",
+        "review": { "state": "draft" },
+        "scopeRequired": ["orgId"]
+    }));
 
     let artifact: ArtifactEnvelope =
         serde_json::from_value(source.clone()).expect("setting fixture should deserialize");
@@ -48,23 +46,13 @@ fn setting_json_value_is_an_existing_wire_compatible_payload_surface() {
 fn entity_payload_admits_engine_generated_overlay_sources() {
     // `bac.rs` appends `overlaySources` to entity payloads when applying `add_field`
     // customizations; the closed root must admit it or overlays fail revalidation.
-    let source = serde_json::json!({
-        "irVersion": "0.1",
-        "artifactId": "entity.test.overlay",
-        "kind": "entity",
-        "namespace": "test",
-        "name": "Overlay",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org-1" },
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
+    let source = ir::Envelope::draft("entity.test.overlay", "entity", "test", "Overlay", "0.1.0")
+        .scoped(json!({ "orgId": "org-1" }))
+        .payload(json!({
             "objectKind": "Overlay",
             "fields": { "id": { "type": "string", "required": true } },
             "overlaySources": ["customization.test.add_field"]
-        }
-    });
+        }));
     let artifact: ArtifactEnvelope =
         serde_json::from_value(source.clone()).expect("overlay fixture should deserialize");
     assert!(
@@ -80,19 +68,10 @@ fn entity_payload_admits_engine_generated_overlay_sources() {
 
 #[test]
 fn unknown_payload_field_kept_by_the_decoder_is_a_checker_diagnostic() {
-    let envelope: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "test.relation",
-        "kind": "relation",
-        "namespace": "test",
-        "name": "Relation",
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": { "from": "A", "to": "B", "actionId": "x" }
-    }))
+    let envelope: ArtifactEnvelope = serde_json::from_value(
+        ir::Envelope::draft("test.relation", "relation", "test", "Relation", "0.1.0")
+            .payload(json!({ "from": "A", "to": "B", "actionId": "x" })),
+    )
     .expect("envelope should deserialize");
     assert!(
         norn_checker::validate_artifact(&envelope).is_err(),

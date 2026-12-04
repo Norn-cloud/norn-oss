@@ -37,12 +37,9 @@ fn store() -> CellStore {
     };
     store
         .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: "org_demo/dev".to_owned(),
-            logical_time: 1,
             facts: ["a", "b", "c"].into_iter().map(create).collect(),
             links: vec![link("b"), link("c")],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch("org_demo/dev".to_owned(), 1)
         })
         .expect("commit");
     store

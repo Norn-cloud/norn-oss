@@ -50,6 +50,8 @@ const calls = {
   checkArtifactSet: (c) => abi.checkArtifactSet(artifactsText(c), contextText(c)),
   lifecycleDiagrams: (c) => abi.lifecycleDiagrams(artifactsText(c)),
   ruleGrades: (c) => abi.ruleGrades(artifactsText(c)),
+  analyzeStructural: (c) =>
+    abi.analyzeStructural(artifactsText(c), c.base ? contextText(c) : undefined),
   checkExpression: (c) =>
     abi.checkExpression(c.expr, artifactsText(c), c.expectedType, c.selfType),
   evaluateExpression: (c) => abi.evaluateExpression(c.expr, evaluationInputText(c), c.profile),
@@ -74,7 +76,12 @@ for (const c of cases) {
     output = `error: ${error instanceof Error ? error.message : String(error)}`;
   }
   const native = readFileSync(join(nativeDir, `${c.name}.out`), "utf8");
-  if (output === native) {
+  const match = c.name === "structural-with-base" && !output.startsWith("error:")
+    ? JSON.parse(output).baseMatches[0]
+    : undefined;
+  const confirmsBaseMatch = c.name !== "structural-with-base" ||
+    (match?.baseCoverage === 1 && match?.similarityBps === 5000);
+  if (output === native && confirmsBaseMatch) {
     console.log(`ok   ${c.name} (${Buffer.byteLength(output)} bytes)`);
   } else {
     failures += 1;

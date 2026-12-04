@@ -14,18 +14,19 @@
     reason = "state-machine conformance checks fail loudly on any invariant divergence"
 )]
 mod tests {
+    use super::super::cursor_fault::{FaultEngine, FaultableHost, TempDb, faultable_host};
+    use super::super::rest;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use norn_api::host::{DevHost, SourceCaptureError};
     use norn_api::pull::{PullProfile, Row, Watermark, observation};
-    use norn_api::scope::CellScope;
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceLease};
-    use norn_cell::{CellError, CellStore, MappingOutcome, StoreOptions};
+    use norn_cell::{MappingOutcome, StoreOptions};
     use norn_ir::provenance::UtcTimestamp;
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
     use norn_kernel::Observed;
@@ -39,164 +40,12 @@ mod tests {
     const DATASET: &str = "Party";
     const MAX_PAGES: u64 = 3;
 
-    struct FaultEngine {
-        inner: NativeEngine,
-        fail_cursor_write: Arc<AtomicBool>,
-        fail_ledger_write: Arc<AtomicBool>,
-    }
-
-    impl SqlEngine for FaultEngine {
-        fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-            if self.fail_cursor_write.load(Ordering::Acquire) && sql.contains("_norn_source_cursor")
-            {
-                return Err(CellError::Engine(
-                    "C2 mutant fault before _norn_source_cursor write".to_owned(),
-                ));
-            }
-            if self.fail_ledger_write.load(Ordering::Acquire) && sql.contains("_norn_ledger") {
-                return Err(CellError::Engine(
-                    "C2 mutant fault during post-capture ledger write".to_owned(),
-                ));
-            }
-            self.inner.execute(sql, params)
-        }
-
-        fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-            self.inner.query(sql, params)
-        }
-
-        fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-            self.inner.execute_batch(sql)
-        }
-
-        fn transaction<T, X: From<CellError>>(
-            &self,
-            f: impl FnOnce() -> Result<T, X>,
-        ) -> Result<T, X> {
-            self.inner.transaction(f)
-        }
-
-        fn platform_table_globs(&self) -> &'static [&'static str] {
-            self.inner.platform_table_globs()
-        }
-
-        norn_cell::forward_sql_read_isolation!(inner);
-
-        fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
-            self.inner.read_cache_revision()
-        }
-
-        fn external_data_version(&self) -> Result<Option<u64>, CellError> {
-            self.inner.external_data_version()
-        }
-
-        fn admitted(&self) -> Result<(), CellError> {
-            self.inner.admitted()
-        }
-
-        fn definition_writes<T>(
-            &self,
-            f: impl FnOnce() -> Result<T, CellError>,
-        ) -> Result<T, CellError> {
-            self.inner.definition_writes(f)
-        }
-    }
-
-    struct TempDb(PathBuf);
-
-    impl TempDb {
-        fn new(label: &str) -> Self {
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "norn-c2-{label}-{}-{id}.sqlite",
-                std::process::id()
-            ));
-            drop(std::fs::remove_file(&path));
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDb {
-        fn drop(&mut self) {
-            drop(std::fs::remove_file(&self.0));
-            drop(std::fs::remove_file(format!("{}-wal", self.0.display())));
-            drop(std::fs::remove_file(format!("{}-shm", self.0.display())));
-        }
-    }
-
-    fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
-    fn load_artifact(path: &str) -> ArtifactEnvelope {
-        serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
-    }
-
-    fn cell_scope() -> CellScope {
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        }
-    }
-
     fn rest_artifacts() -> Vec<ArtifactEnvelope> {
-        let mut set: Vec<ArtifactEnvelope> = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-            )
-            .expect("retained catalog"),
-        )
-        .expect("artifacts");
-        for kind in ["source", "mapping", "connector"] {
-            set.push(load_artifact(&format!(
-                "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.{kind}.json"
-            )));
-        }
-        for name in [
-            "source.Synced.interface",
-            "source.Connection.entity",
-            "source.SyncRun.entity",
-            "source.Upload.entity",
-            "norn.connect.source",
-            "norn.connect.mapping",
-        ] {
-            set.push(load_artifact(&format!(
-                "registry/packs/sources/artifacts/{name}.json"
-            )));
-        }
-        set
+        rest::source_catalog(&["erpnext"]).expect("ERPNext catalog")
     }
 
-    use super::super::source_capture_atomicity::tests::admit_and_model;
-
-    fn open_host(
-        artifacts: &[ArtifactEnvelope],
-        path: &Path,
-        install: bool,
-    ) -> (DevHost<FaultEngine>, Arc<AtomicBool>, Arc<AtomicBool>) {
-        let (model, input) = admit_and_model(artifacts);
-        let fail_cursor_write = Arc::new(AtomicBool::new(false));
-        let fail_ledger_write = Arc::new(AtomicBool::new(false));
-        let inner = NativeEngine::open(path, StoreOptions::default()).expect("sqlite file");
-        let engine = FaultEngine {
-            inner,
-            fail_cursor_write: Arc::clone(&fail_cursor_write),
-            fail_ledger_write: Arc::clone(&fail_ledger_write),
-        };
-        let mut store = CellStore::from_engine(engine, model.clone()).expect("store");
-        let scope = cell_scope();
-        if install {
-            store
-                .install_definitions(model, input, Some(0), &scope.key())
-                .expect("install");
-        }
-        let host = DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host");
-        (host, fail_cursor_write, fail_ledger_write)
+    fn open_host(artifacts: &[ArtifactEnvelope], path: &Path, install: bool) -> FaultableHost {
+        faultable_host(artifacts, Some(path), install).expect("faultable REST host")
     }
 
     /// Direct SQLite inspection of `_norn_inbox` row count so the oracle verifies
@@ -213,12 +62,7 @@ mod tests {
     }
 
     fn erpnext_profile() -> PullProfile {
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("pull profile")
+        rest::profile("erpnext").expect("ERPNext profile")
     }
 
     fn page_cursor_json(page: u64) -> String {
@@ -576,7 +420,7 @@ mod tests {
         let mut stats = CoverageStats::default();
 
         for seed in 1_u64..=12 {
-            let db = TempDb::new(&format!("fsm-{seed}"));
+            let db = TempDb::new(&format!("fsm-{seed}")).expect("temporary database");
             let (host, fail_cursor, fail_ledger) = open_host(&artifacts, db.path(), true);
             let mut fsm = FsmState {
                 artifacts: &artifacts,
@@ -614,7 +458,7 @@ mod tests {
     fn sqlite_negative_mutants_are_refuted_by_engine_and_invariant_oracle() {
         let artifacts = rest_artifacts();
         let profile = erpnext_profile();
-        let db = TempDb::new("mutants");
+        let db = TempDb::new("mutants").expect("temporary database");
         let (host, fail_cursor, fail_ledger) = open_host(&artifacts, db.path(), true);
 
         // M1 (unfencedCapture) + M5 (staleRelease) + M6 (resetGenOnRelease):

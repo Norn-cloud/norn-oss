@@ -70,7 +70,7 @@ tasks:
     deps:
       - "rust:format"
       - "guard:format"
-      - "lint-ts:eslint"
+      - "lint-ts:oxlint"
       - "authoring:typecheck"
       - "sdk:typecheck"
       - "sdk:test"
@@ -90,37 +90,13 @@ tasks:
       - "rust:tests-2"
     options:
       cache: false
-  native-3:
-    command: "noop"
-    deps:
-      - "rust:tests-3"
-    options:
-      cache: false
-  features:
-    command: "noop"
-    deps:
-      - "rust:features"
-    options:
-      cache: false
   duckdb:
     command: "noop"
     deps:
       - "rust:duckdb"
     options:
       cache: false
-  wasm-target:
-    command: "noop"
-    deps:
-      - "wasm:target"
-    options:
-      cache: false
-  rivet:
-    command: "noop"
-    deps:
-      - "rivet-rust:check"
-    options:
-      cache: false
-  lint:
+  checks:
     command: "noop"
     deps:
       - "rust:clippy"
@@ -129,27 +105,21 @@ tasks:
       - "guard:doc"
       - "rust:doctest"
       - "guard:doctest"
-    options:
-      cache: false
-  authoring-wasm:
-    command: "noop"
-    deps:
+      - "rust:features"
+      - "wasm:target"
       - "authoring:test"
       - "~:clients"
       - "wasm:parity"
+      - "rivet-rust:check"
     options:
       cache: false
+      runDepsInParallel: false
   all:
     command: "noop"
     deps:
       - "~:core"
       - "~:native-1"
       - "~:native-2"
-      - "~:native-3"
-      - "~:features"
-      - "~:wasm-target"
-      - "~:rivet"
-      - "~:lint"
-      - "~:authoring-wasm"
+      - "~:checks"
     options:
       cache: false

@@ -87,6 +87,9 @@ declare module "@norn/authoring" {
     /** A calendar date with no time and no zone (EntityIR `date`; `YYYY-MM-DD`). */
     function date(): Schema.String
 
+    /** An opaque JSON entity property (EntityIR `json-ext`). Use `Schema.NullOr` to allow null. */
+    function json(): Schema.Schema<unknown>
+
     /** One declared transition of a lifecycle over the states `V`. */
     interface TransitionSpec<V extends string> {
       readonly id: string

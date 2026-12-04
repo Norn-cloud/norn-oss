@@ -103,7 +103,6 @@ function makeRawTarGz(
   const writeAscii = (target: Uint8Array, offset: number, text: string, maxLen: number) => {
     target.set(enc.encode(text).subarray(0, maxLen), offset)
   }
-
   for (const entry of entries) {
     const header = new Uint8Array(512)
     const content = entry.content ?? new Uint8Array(0)
@@ -120,7 +119,6 @@ function makeRawTarGz(
     writeAscii(header, 263, "00", 2)
     finalizeTarChecksum(header)
     blocks.push(header)
-
     if (content.length > 0) {
       const data = new Uint8Array(Math.ceil(content.length / 512) * 512)
       data.set(content, 0)
@@ -128,7 +126,6 @@ function makeRawTarGz(
     }
   }
   blocks.push(new Uint8Array(1024))
-
   const tar = new Uint8Array(blocks.reduce((acc, b) => acc + b.length, 0))
   let offset = 0
   for (const block of blocks) {
@@ -196,7 +193,6 @@ function startReleaseServer(
     ...(overrides.extraFiles ?? {}),
     ...(overrides.replaceAsset ?? {}),
   }
-
   const digests: Record<string, string> = {}
   const sumLines: string[] = []
   for (const [name, body] of Object.entries(files)) {
@@ -204,13 +200,11 @@ function startReleaseServer(
     digests[name] = digest
     if (name !== overrides.omitSumFor) sumLines.push(`${digest}  ${name}`)
   }
-
   if (overrides.corruptAsset && files[overrides.corruptAsset]) {
     const tampered = new Uint8Array(files[overrides.corruptAsset]!)
     tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0xff
     files[overrides.corruptAsset] = tampered
   }
-
   const sumsBytes = enc.encode(`${sumLines.join("\n")}\n`)
   const server = Bun.serve({
     port: 0,
@@ -221,7 +215,6 @@ function startReleaseServer(
       return files[name] ? new Response(files[name]) : new Response("not found", { status: 404 })
     },
   })
-
   return { baseUrl: `http://127.0.0.1:${server.port}`, close: () => server.stop(true), digests }
 }
 
@@ -260,14 +253,12 @@ test("norn setup downloads, verifies SHA-256, publishes atomic generation, and c
       delete env.NORN_CACHE_DIR
       delete env.NORN_CHECKER_WASM_PKG
       delete env.NORN_DEV_HOST_BIN
-
       const run = await runAsync(
         [process.execPath, join(TOOL_ROOT, "src/cli.ts"), "setup", "--version", "drop-test", "--base-url", release.baseUrl],
         env,
       )
       expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: "" })
       expect(run.stdout).toContain(`installed ${platform} runtime (drop-test)`)
-
       const cacheRoot = join(xdgCache, "norn")
       const genId = readActiveGenerationId(cacheRoot)
       expect(genId).toBeDefined()
@@ -283,12 +274,10 @@ test("norn setup downloads, verifies SHA-256, publishes atomic generation, and c
         expect(existsSync(path)).toBe(true)
       }
       expect(statSync(expectedDevHost).mode & 0o111).toBeGreaterThan(0)
-
       expect(checkerPackageDir({ XDG_CACHE_HOME: xdgCache }, join(root, "no-bundled"))).toBe(expectedWasmDir)
       expect(checkerPackageDir({ XDG_CACHE_HOME: xdgCache, [CHECKER_PKG_ENV]: "/custom/override" }, join(root, "no-bundled"))).toBe("/custom/override")
       const checker = await loadChecker(checkerPackageDir({ XDG_CACHE_HOME: xdgCache }, join(root, "no-bundled")))
       expect(checker?.version()).toEqual({ abi: "norn-checker-abi/1", fixture: "cached-runtime" })
-
       expect(await hostBinary({ ...hostLookup({ XDG_CACHE_HOME: xdgCache }), build: undefined, packageDir: () => undefined })).toBe(expectedDevHost)
     } finally {
       release.close()
@@ -314,7 +303,6 @@ test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), 
   ]) {
     expect(isFetchableUrl(url), url).toBe(false)
   }
-
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -330,12 +318,10 @@ test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), 
       return new Response("not found", { status: 404 })
     },
   })
-
   try {
     const base = `http://127.0.0.1:${server.port}`
     expect(sanitizeUrlForDiagnostic("https://alice:supersecret@example.com/releases/SHA256SUMS")).toBe("https://***@example.com/releases/SHA256SUMS")
     expect(sanitizeUrlForDiagnostic("https://alice:pa ss@word@example.com:notaport/path")).toBe("[malformed URL redacted]")
-
     for (const badInitial of [
       `http://alice:supersecret@127.0.0.1:${server.port}/payload`,
       "https://alice:supersecret@example.com/releases/a.tar.gz",
@@ -344,7 +330,6 @@ test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), 
     ]) {
       await expectRedactedError(() => fetchBounded(badInitial, 1024, 5_000), /refusing/)
     }
-
     for (const badBase of [
       "https://alice:supersecret@example.com/releases",
       "https://alice:pa ss@word@example.com/path",
@@ -352,13 +337,10 @@ test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), 
     ]) {
       await expectRedactedError(() => resolveReleaseBaseUrl({ baseUrl: badBase }), /refusing/)
     }
-
     await expect(fetchBounded(`${base}/downgrade`, 1024, 5_000)).rejects.toThrow("refusing redirect")
     await expectRedactedError(() => fetchBounded(`${base}/userinfo-redirect`, 1024, 5_000), /refusing redirect/, ["alice", "supersecret"])
-
     expect(new TextDecoder().decode(await fetchBounded(`${base}/relative-hop`, 1024, 5_000))).toBe("verified-payload")
     await expect(fetchBounded(`${base}/loop/0`, 1024, 5_000)).rejects.toThrow("too many redirects")
-
     const seenAllowed: string[] = []
     const okBytes = await fetchBounded(
       "https://github.com/Norn-cloud/norn-oss/releases/download/drop-1/a.tar.gz",
@@ -377,7 +359,6 @@ test("redirects reject userinfo, reject HTTPS->HTTP downgrades (even loopback), 
       "https://github.com/Norn-cloud/norn-oss/releases/download/drop-1/a.tar.gz",
       "https://objects.githubusercontent.com/release/a.tar.gz",
     ])
-
     for (const badLocation of [
       "http://objects.githubusercontent.com/insecure/a.tar.gz",
       "http://127.0.0.1:8080/ssrf-downgrade.tar.gz",
@@ -426,7 +407,6 @@ test("unsafe tar.gz archives are refused BEFORE extraction", () =>
       expect(() => extractArchive(archivePath, destDir, c.label, c.maxExtractedBytes !== undefined ? { maxExtractedBytes: c.maxExtractedBytes } : {})).toThrow(c.pattern)
       expect(existsSync(destDir)).toBe(false)
     }
-
     const validTar = join(root, "valid.tar.gz")
     writeFileSync(validTar, makeTarGz({ "hello.txt": "world" }))
     expect(inspectTarGzArchive(validTar, "valid.tar.gz")).toEqual({ entries: 1, totalBytes: 5 })
@@ -462,14 +442,12 @@ test("checkerPackageDir strictly preserves override -> bundled -> local cache pr
     const bundledDir = join(root, "bundled-checker")
     const cacheDir = join(root, "cache")
     const cachedWasmDir = join(cacheDir, "runtime", "generations", "gen-1", "checker-wasm")
-
     for (const dir of [overrideDir, bundledDir, cachedWasmDir]) {
       mkdirSync(dir, { recursive: true })
       writeFileSync(join(dir, "norn_checker_wasm.js"), "export function initSync() {}\n")
       writeFileSync(join(dir, "norn_checker_wasm_bg.wasm"), new Uint8Array([0x00, 0x61, 0x73, 0x6d]))
     }
     writeFileSync(join(cacheDir, "runtime", "current"), "gen-1\n")
-
     expect(checkerPackageDir({ [CHECKER_PKG_ENV]: overrideDir, NORN_CACHE_DIR: cacheDir }, bundledDir)).toBe(overrideDir)
     expect(checkerPackageDir({ [CHECKER_PKG_ENV]: join(root, "missing-override"), NORN_CACHE_DIR: cacheDir }, bundledDir)).toBe(join(root, "missing-override"))
     expect(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, bundledDir)).toBe(bundledDir)
@@ -494,11 +472,9 @@ test("atomic generation replacement preserves active generation on failure and p
       const gen1 = readActiveGenerationId(cacheDir)
       expect(gen1).toBe(first.generationId)
       expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/1", fixture: "v1" })
-
       await expect(setupLocalRuntime({ baseUrl: releaseV2BadArchive.baseUrl, cacheDir, platform, version: "drop-2-bad" })).rejects.toThrow("refusing symlink")
       expect(readActiveGenerationId(cacheDir)).toBe(gen1)
       expect(existsSync(first.devHostBin)).toBe(true)
-
       chmodSync(runtimeDir, 0o555)
       try {
         await expect(setupLocalRuntime({ baseUrl: releaseV2Good.baseUrl, cacheDir, platform, version: "drop-2-interrupted" })).rejects.toThrow()
@@ -509,16 +485,13 @@ test("atomic generation replacement preserves active generation on failure and p
       expect(readdirSync(generationsDir)).toEqual([gen1!])
       expect((await loadChecker(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))))?.version()).toEqual({ abi: "norn-checker-abi/1", fixture: "v1" })
       expect(await hostBinary({ ...hostLookup({ NORN_CACHE_DIR: cacheDir }), build: undefined, packageDir: () => undefined })).toBe(first.devHostBin)
-
       mkdirSync(join(generationsDir, ".staging.interrupted-999"), { recursive: true })
       writeFileSync(join(runtimeDir, ".current.999.tmp"), "interrupted-999\n")
       expect(readActiveGenerationId(cacheDir)).toBe(gen1)
-
       const staleGen = join(generationsDir, "0000-stale-old")
       mkdirSync(staleGen, { recursive: true })
       const tenMinutesAgo = new Date(Date.now() - 10 * 60_000)
       utimesSync(staleGen, tenMinutesAgo, tenMinutesAgo)
-
       const second = await setupLocalRuntime({ baseUrl: releaseV2Good.baseUrl, cacheDir, platform, version: "drop-2" })
       expect(second.generationId).not.toBe(gen1)
       expect(readActiveGenerationId(cacheDir)).toBe(second.generationId)
@@ -544,7 +517,6 @@ test("kernel flock publish lock serializes across real OS processes, releases on
     const setupModuleUrl = pathToFileURL(join(TOOL_ROOT, "src/setup.ts")).href
     try {
       mkdirSync(runtimeDir, { recursive: true })
-
       const events: string[] = []
       const firstHold = withPublishLock(runtimeDir, async () => {
         events.push("first:enter")
@@ -556,7 +528,6 @@ test("kernel flock publish lock serializes across real OS processes, releases on
       await Promise.all([firstHold, secondHold])
       expect(events).toEqual(["first:enter", "first:exit", "second:enter", "second:exit"])
       expect(existsSync(lockPath)).toBe(true)
-
       const tracePath = join(root, "multiprocess-trace.log")
       const workerScript = [
         'import { appendFileSync } from "node:fs";',
@@ -568,7 +539,6 @@ test("kernel flock publish lock serializes across real OS processes, releases on
         "  appendFileSync(trace, `exit:${id}\\n`);",
         "});",
       ].join("\n")
-
       const results = await Promise.all(["p1", "p2", "p3"].map((id) =>
         runAsync([process.execPath, "-e", workerScript, setupModuleUrl, runtimeDir, tracePath, id]),
       ))
@@ -583,7 +553,6 @@ test("kernel flock publish lock serializes across real OS processes, releases on
         seenIds.push(id)
       }
       expect(seenIds.sort()).toEqual(["p1", "p2", "p3"])
-
       const holderScript = [
         "const [modUrl, dir] = process.argv.slice(1);",
         "const { withPublishLock } = await import(modUrl);",
@@ -600,7 +569,6 @@ test("kernel flock publish lock serializes across real OS processes, releases on
           seen += decoder.decode(value)
         }
         reader.releaseLock()
-
         await expect(withPublishLock(runtimeDir, () => {}, { timeoutMs: 60 })).rejects.toThrow("timed out waiting for runtime publish lock")
         holder.kill("SIGKILL")
         await holder.exited
@@ -610,7 +578,6 @@ test("kernel flock publish lock serializes across real OS processes, releases on
         holder.kill("SIGKILL")
         await holder.exited
       }
-
       const [resA, resB] = await Promise.all([
         setupLocalRuntime({ baseUrl: releaseA.baseUrl, cacheDir, platform, version: "drop-a" }),
         setupLocalRuntime({ baseUrl: releaseB.baseUrl, cacheDir, platform, version: "drop-b" }),
@@ -641,11 +608,9 @@ test("legacy direct runtime cache layout remains discoverable and upgrades clean
       const legacyHost = join(legacyBinDir, "norn-dev-host")
       writeFileSync(legacyHost, "#!/bin/sh\necho legacy\n")
       chmodSync(legacyHost, 0o755)
-
       expect(readActiveGenerationId(cacheDir)).toBeUndefined()
       expect(checkerPackageDir({ NORN_CACHE_DIR: cacheDir }, join(root, "no-bundled"))).toBe(legacyWasm)
       expect(await hostBinary({ ...hostLookup({ NORN_CACHE_DIR: cacheDir }), build: undefined, packageDir: () => undefined })).toBe(legacyHost)
-
       const upgraded = await setupLocalRuntime({ baseUrl: release.baseUrl, cacheDir, platform, version: "drop-9" })
       expect(readActiveGenerationId(cacheDir)).toBe(upgraded.generationId)
       expect(existsSync(legacyWasm)).toBe(false)
@@ -670,18 +635,15 @@ test("dev.ts validates cached norn-dev-host file type, executable mode, generati
     })
     const resolveHost = (env: Record<string, string>, opts: { platform?: string; build?: BuildInfo } = {}) =>
       hostBinary({ ...hostLookup(env), ...opts, build: opts.build, packageDir: () => undefined })
-
     const dirCache = join(root, "dir-cache")
     mkdirSync(join(dirCache, "runtime", "bin", "norn-dev-host"), { recursive: true })
     await expectHostRefusal(resolveHost({ NORN_CACHE_DIR: dirCache }), "not a regular file")
-
     const nonExecCache = join(root, "non-exec-cache")
     mkdirSync(join(nonExecCache, "runtime", "bin"), { recursive: true })
     const nonExecBin = join(nonExecCache, "runtime", "bin", "norn-dev-host")
     writeFileSync(nonExecBin, "#!/bin/sh\necho hi\n")
     chmodSync(nonExecBin, 0o644)
     await expectHostRefusal(resolveHost({ NORN_CACHE_DIR: nonExecCache }), "not executable")
-
     const genCache = join(root, "gen-missing-manifest")
     const genDir = join(genCache, "runtime", "generations", "gen-no-manifest")
     mkdirSync(join(genDir, "bin"), { recursive: true })
@@ -691,21 +653,15 @@ test("dev.ts validates cached norn-dev-host file type, executable mode, generati
     writeFileSync(join(genCache, "runtime", "current"), "gen-no-manifest\n")
     const genEnv = { NORN_CACHE_DIR: genCache }
     const manifestPath = join(genDir, "manifest.json")
-
     await expectHostRefusal(resolveHost(genEnv, { platform: nodePlatform }), "missing manifest.json")
-
     writeFileSync(manifestPath, JSON.stringify({ format: RUNTIME_MANIFEST_FORMAT, version: "drop-28", platform: wrongPlatform }))
     await expectHostRefusal(resolveHost(genEnv, { platform: nodePlatform }), `for platform ${wrongPlatform}`)
-
     writeFileSync(manifestPath, JSON.stringify({ format: RUNTIME_MANIFEST_FORMAT, version: "drop-1", platform: releasePlatform }))
     await expectHostRefusal(resolveHost(genEnv, { platform: nodePlatform, build: releaseBuild("0.0.28") }), "for version drop-1, not 0.0.28")
-
     writeFileSync(manifestPath, JSON.stringify({ format: RUNTIME_MANIFEST_FORMAT, version: "drop-28", platform: releasePlatform }))
     expect(await resolveHost(genEnv, { platform: nodePlatform, build: releaseBuild("0.0.28") })).toBe(genHostBin)
-
     writeFileSync(manifestPath, "{not-json")
     await expectHostRefusal(resolveHost(genEnv, { platform: nodePlatform }), "invalid JSON")
-
     const dirOverride = join(root, "override-dir")
     mkdirSync(dirOverride)
     await expectHostRefusal(resolveHost({ NORN_DEV_HOST_BIN: dirOverride }), "not a regular file")
@@ -720,18 +676,15 @@ test("tampered archive or missing checksum fails closed without creating or modi
       const freshCache = join(root, "fresh-cache")
       await expect(setupLocalRuntime({ baseUrl: tampered.baseUrl, cacheDir: freshCache, platform })).rejects.toThrow("checksum mismatch")
       expect(existsSync(freshCache)).toBe(false)
-
       const existingCache = join(root, "existing-cache")
       const sentinel = join(existingCache, "runtime", "sentinel.txt")
       mkdirSync(join(existingCache, "runtime"), { recursive: true })
       writeFileSync(sentinel, "untouched")
       await expect(setupLocalRuntime({ baseUrl: tampered.baseUrl, cacheDir: existingCache, platform })).rejects.toThrow("checksum mismatch")
       expect(readFileSync(sentinel, "utf8")).toBe("untouched")
-
       const missingCache = join(root, "missing-cache")
       await expect(setupLocalRuntime({ baseUrl: missingEntry.baseUrl, cacheDir: missingCache, platform })).rejects.toThrow("no checksum entry for norn-checker-wasm.tar.gz")
       expect(existsSync(missingCache)).toBe(false)
-
       await expect(setupLocalRuntime({ baseUrl: "http://example.invalid/releases", cacheDir: missingCache, platform })).rejects.toThrow("refusing unsafe or non-https release URL")
     } finally {
       tampered.close()
@@ -791,17 +744,14 @@ test("inspectTarGzArchive refuses tar header precedence differentials and ambigu
       writeFileSync(archivePath, c.archive)
       expect(() => inspectTarGzArchive(archivePath, c.label)).toThrow(c.pattern)
     }
-
     const validPax = join(root, "valid-pax.tar.gz")
     writeFileSync(validPax, makeRawTarGz([
       { name: "PaxHeaders/1", typeflag: "x", content: encodePax([["path", "dir/valid.txt"], ["size", "2"]]) },
       { name: "dir/valid.txt", typeflag: "0", content: enc.encode("ok") },
     ]))
     expect(inspectTarGzArchive(validPax, "valid-pax.tar.gz")).toEqual({ entries: 1, totalBytes: 2 })
-
     const firstBlock = (entry: Parameters<typeof makeRawTarGz>[0][number]) =>
       Bun.gunzipSync(new Uint8Array(makeRawTarGz([entry]))).subarray(0, 512)
-
     const singleZeroThenEntry = new Uint8Array(512 * 4)
     singleZeroThenEntry.set(firstBlock({ name: "after-zero.txt", typeflag: "0", content: new Uint8Array(0) }), 512)
     const zeroGapArchive = join(root, "zero-gap.tar.gz")

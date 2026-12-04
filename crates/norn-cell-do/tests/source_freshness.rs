@@ -14,8 +14,9 @@ use super::governed;
     reason = "QUERY-FRESH-1 end-to-end integration tests"
 )]
 pub(crate) mod tests {
+    use crate::hosted::root;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::governed::GovernedCommit as _;
 
@@ -65,15 +66,11 @@ pub(crate) mod tests {
    "headers": {"X-Frappe-Site-Name": "frontend"}}
 ]"#;
 
-    fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
     fn load_artifact(path: &str) -> ArtifactEnvelope {
         serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
     }
 
-    fn catalog_artifacts(systems: &[&str]) -> Vec<ArtifactEnvelope> {
+    pub(crate) fn catalog_artifacts(systems: &[&str]) -> Vec<ArtifactEnvelope> {
         let mut set: Vec<ArtifactEnvelope> = serde_json::from_str::<Vec<ArtifactEnvelope>>(
             &std::fs::read_to_string(
                 root().join("fixtures/demo/explorer/three-systems.definitions.json"),
@@ -214,14 +211,7 @@ pub(crate) mod tests {
             host,
             principals,
             Some(questions),
-            &server::Request {
-                method,
-                path,
-                query: SCOPE,
-                authorization: auth,
-                now: 0,
-                body,
-            },
+            &crate::hosted::request(method, path, SCOPE, auth, 0, body),
         )
     }
 
@@ -265,31 +255,40 @@ pub(crate) mod tests {
     }
 
     fn order_line_question(metric: &str, max_age_ms: u64) -> Value {
-        json!({
-            "irVersion": "0.1",
-            "name": "freshness.order_line_qty",
-            "objectSet": "canon.OrderLine",
-            "calendar": "iso_utc",
-            "aggregate": [{"metric": metric}],
-            "groupBy": [
-                {"path": {"property": "due_at"}, "grain": "day"},
-                {"path": {"property": "unit"}},
-                {"path": {"property": "currency"}},
-            ],
-            "window": {"start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"},
-            "freshness": {"kind": "live", "maxAgeMs": max_age_ms},
-        })
+        quantity_question(
+            "freshness.order_line_qty",
+            "canon.OrderLine",
+            "due_at",
+            metric,
+            max_age_ms,
+        )
     }
 
     fn delivery_question(metric: &str, max_age_ms: u64) -> Value {
+        quantity_question(
+            "freshness.delivery_qty",
+            "canon.Delivery",
+            "occurred_at",
+            metric,
+            max_age_ms,
+        )
+    }
+
+    fn quantity_question(
+        name: &str,
+        object_set: &str,
+        date_property: &str,
+        metric: &str,
+        max_age_ms: u64,
+    ) -> Value {
         json!({
             "irVersion": "0.1",
-            "name": "freshness.delivery_qty",
-            "objectSet": "canon.Delivery",
+            "name": name,
+            "objectSet": object_set,
             "calendar": "iso_utc",
             "aggregate": [{"metric": metric}],
             "groupBy": [
-                {"path": {"property": "occurred_at"}, "grain": "day"},
+                {"path": {"property": date_property}, "grain": "day"},
                 {"path": {"property": "unit"}},
                 {"path": {"property": "currency"}},
             ],
@@ -337,14 +336,25 @@ pub(crate) mod tests {
         scope: &CellScope,
         config_json: &str,
         now_ms: u64,
+        pages: BTreeMap<String, (u16, Value)>,
+    ) {
+        drive_erpnext_sync(
+            host,
+            scope,
+            ("erpnext.rest", config_json, "ok"),
+            now_ms,
+            pages,
+        );
+    }
+
+    fn drive_erpnext_sync(
+        host: &DevHost<NativeEngine>,
+        scope: &CellScope,
+        (conn_id, config_json, expected_outcome): (&str, &str, &str),
+        now_ms: u64,
         mut pages: BTreeMap<String, (u16, Value)>,
     ) {
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        let profile = PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("profile");
+        let profile = erpnext_profile();
         let secrets = BTreeMap::from([(
             "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
             "key:secret".to_owned(),
@@ -352,9 +362,9 @@ pub(crate) mod tests {
         let mut sources =
             Sources::with_allowed_hosts(scope, config_json, &secrets, SANDBOX_HOSTS).expect("src");
         sources
-            .claim("erpnext.rest", Trigger::Manual, "user:admin@demo", now_ms)
+            .claim(conn_id, Trigger::Manual, "user:admin@demo", now_ms)
             .expect("claim");
-        let mut step = sources.step(host, "erpnext.rest", None, now_ms);
+        let mut step = sources.step(host, conn_id, None, now_ms);
         let mut t = now_ms;
         loop {
             match step {
@@ -370,17 +380,17 @@ pub(crate) mod tests {
                     t = t.saturating_add(1);
                     step = sources.step(
                         host,
-                        "erpnext.rest",
+                        conn_id,
                         Some((status, body.to_string().as_bytes())),
                         t,
                     );
                 }
                 Step::Continue => {
                     t = t.saturating_add(1);
-                    step = sources.step(host, "erpnext.rest", None, t);
+                    step = sources.step(host, conn_id, None, t);
                 }
                 Step::Done(summary) => {
-                    assert_eq!(summary.outcome, "ok", "{summary:#?}");
+                    assert_eq!(summary.outcome, expected_outcome, "{summary:#?}");
                     break;
                 }
             }
@@ -497,36 +507,66 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unsynced_source_backed_question_is_incomplete_across_cell_ivm_and_http() {
-        let (host, principals, scope) = open_hosted(&["erpnext"]);
-        let derived = DerivedQuestions::new([7; 32], scope);
-        let runtime = derived.questions(&host).expect("runtime");
-        let order_metric =
-            metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
-        let delivery_metric =
-            metric_name_for(&host, &principals, &runtime, "canon.Delivery", "quantity");
+    fn required_sources_follow_sync_failure_and_clock_boundaries() {
+        crate::hosted::assert_hegel(4, |tc| {
+            use norn_testkit::hegel::generators::integers;
 
-        // Unmapped native type (`canon.Delivery`) in the same cell stays `exact`.
-        let delivery_body = eval_question(
-            &host,
-            &principals,
-            &derived,
-            &delivery_question(&delivery_metric, 60_000),
-        );
-        assert_eq!(delivery_body["freshness"], "exact");
-        assert_eq!(delivery_body["complete"], true);
+            let (host, principals, scope) = open_hosted(&["erpnext"]);
+            let derived = DerivedQuestions::new([7; 32], scope.clone());
+            let runtime = derived.questions(&host).expect("runtime");
+            let question = |type_name, build: fn(&str, u64) -> Value| {
+                let metric = metric_name_for(&host, &principals, &runtime, type_name, "quantity");
+                build(&metric, 60_000)
+            };
+            let delivery = question("canon.Delivery", delivery_question);
+            let q = question("canon.OrderLine", order_line_question);
+            let evaluate =
+                |query, now| eval_question_at(&host, &principals, &derived, ADMIN, now, query);
+            let assert_freshness = |answer: Value, freshness: &str, complete| {
+                assert_eq!(answer["freshness"], freshness, "{answer}");
+                assert_eq!(answer["complete"], complete, "{answer}");
+            };
+            assert_freshness(evaluate(&q, 0), "incomplete", false);
+            assert_freshness(evaluate(&delivery, 0), "exact", true);
+            assert_unsynced_cell_and_ivm(&runtime, &q);
 
-        // Mapped type (`canon.OrderLine`) before any connector sync MUST be `incomplete`.
-        let q = order_line_question(&order_metric, 60_000);
-        let http_body = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(http_body["freshness"], "incomplete");
-        assert_eq!(http_body["complete"], false);
+            sync_erpnext(&host, &scope, T0);
+            let exact = evaluate(&q, 0);
+            let heartbeat = exact["watermarks"]["erpnext.rest"][ORDER_DATASET]["heartbeatMs"]
+                .as_u64()
+                .expect("heartbeatMs");
+            assert_freshness(exact, "exact", true);
+            let fresh = tc.draw(integers::<u64>().min_value(5_000).max_value(59_000));
+            let stale = tc.draw(integers::<u64>().min_value(61_000).max_value(180_000));
+            for (elapsed, expected) in [
+                (fresh, "fresh"),
+                (60_000, "fresh"),
+                (60_001, "stale"),
+                (stale, "stale"),
+            ] {
+                assert_freshness(
+                    evaluate(&q, heartbeat.saturating_add(elapsed)),
+                    expected,
+                    true,
+                );
+                assert_freshness(
+                    evaluate(&delivery, heartbeat.saturating_add(elapsed)),
+                    "exact",
+                    true,
+                );
+            }
 
-        // Direct CellStore::evaluate_question and IncrementalQuestion (IVM) with
-        // empty source_cursors also fail closed to Incomplete.
+            let failure = heartbeat.saturating_add(stale).saturating_add(10_000);
+            run_failing_erpnext_sync(&host, &scope, failure);
+            assert_freshness(evaluate(&q, 0), "incomplete", false);
+            assert_freshness(evaluate(&delivery, 0), "exact", true);
+        });
+    }
+
+    fn assert_unsynced_cell_and_ivm(runtime: &dyn AdHocQuestions<NativeEngine>, q: &Value) {
         let plan = AdHocQuestions::<NativeEngine>::admit(
-            &runtime,
-            &serde_json::from_value(q).unwrap(),
+            runtime,
+            &serde_json::from_value(q.clone()).unwrap(),
             100,
         )
         .expect("plan");
@@ -564,52 +604,6 @@ pub(crate) mod tests {
             .expect("advance");
         assert_eq!(ivm.result().freshness, Freshness::Incomplete);
         assert!(!ivm.result().complete);
-    }
-
-    #[test]
-    fn synced_connector_ages_on_idle_cell_and_turns_incomplete_on_failure() {
-        let (host, principals, scope) = open_hosted(&["erpnext"]);
-        sync_erpnext(&host, &scope, T0);
-        let derived = DerivedQuestions::new([7; 32], scope.clone());
-        let runtime = derived.questions(&host).expect("runtime");
-        let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
-        let q = order_line_question(&metric, 60_000);
-
-        let exact_body = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(exact_body["freshness"], "exact", "{exact_body}");
-        assert_eq!(exact_body["complete"], true);
-        let heartbeat = exact_body["watermarks"]["erpnext.rest"][ORDER_DATASET]["heartbeatMs"]
-            .as_u64()
-            .expect("heartbeatMs");
-
-        // Idle cell with ZERO new commits: advancing request clock ages `exact` -> `fresh` -> `stale`.
-        let fresh_body = eval_question_at(
-            &host,
-            &principals,
-            &derived,
-            ADMIN,
-            heartbeat.saturating_add(5_000),
-            &q,
-        );
-        assert_eq!(fresh_body["freshness"], "fresh", "{fresh_body}");
-        assert_eq!(fresh_body["complete"], true);
-
-        let stale_body = eval_question_at(
-            &host,
-            &principals,
-            &derived,
-            ADMIN,
-            heartbeat.saturating_add(120_000),
-            &q,
-        );
-        assert_eq!(stale_body["freshness"], "stale", "{stale_body}");
-        assert_eq!(stale_body["complete"], true);
-
-        // Failed sync transitions `source.Connection.status` to `failed` -> `incomplete`.
-        run_failing_erpnext_sync(&host, &scope, heartbeat.saturating_add(130_000));
-        let failed_body = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(failed_body["freshness"], "incomplete", "{failed_body}");
-        assert_eq!(failed_body["complete"], false);
     }
 
     #[test]
@@ -827,14 +821,14 @@ pub(crate) mod tests {
         let Served::Cell(resp) = tenant.serve(
             Some(&mut connect),
             &principals2,
-            &server::Request {
-                method: "POST",
-                path: "/v1/questions:evaluate",
-                query: SCOPE,
-                authorization: ADMIN,
-                now: T0 / 1_000,
-                body: &eval_body,
-            },
+            &crate::hosted::request(
+                "POST",
+                "/v1/questions:evaluate",
+                SCOPE,
+                ADMIN,
+                T0 / 1_000,
+                &eval_body,
+            ),
             T0,
         ) else {
             panic!("expected cell response");
@@ -940,15 +934,9 @@ pub(crate) mod tests {
         scope: &CellScope,
         conn_id: &str,
         now_ms: u64,
-        mut pages: BTreeMap<String, (u16, Value)>,
+        pages: BTreeMap<String, (u16, Value)>,
         expected_outcome: &str,
     ) {
-        let connector =
-            load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-        let profile = PullProfile::from_connector(&payload)
-            .expect("valid")
-            .expect("profile");
         let config = json!([{
             "id": conn_id, "system": "erpnext", "label": conn_id,
             "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
@@ -957,46 +945,13 @@ pub(crate) mod tests {
             "secretRefs": ["erpnext_rest_token"],
         }])
         .to_string();
-        let secrets = BTreeMap::from([(
-            "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
-            "key:secret".to_owned(),
-        )]);
-        let mut sources =
-            Sources::with_allowed_hosts(scope, &config, &secrets, SANDBOX_HOSTS).expect("src");
-        sources
-            .claim(conn_id, Trigger::Manual, "user:admin@demo", now_ms)
-            .expect("claim");
-        let mut step = sources.step(host, conn_id, None, now_ms);
-        let mut t = now_ms;
-        loop {
-            match step {
-                Step::Request(req) => {
-                    let feed = profile
-                        .feeds
-                        .iter()
-                        .find(|f| req.url.contains(f.request.path.as_str()))
-                        .expect("feed");
-                    let (status, body) = pages
-                        .remove(&feed.dataset)
-                        .unwrap_or_else(|| (200, json!({"data": []})));
-                    t = t.saturating_add(1);
-                    step = sources.step(
-                        host,
-                        conn_id,
-                        Some((status, body.to_string().as_bytes())),
-                        t,
-                    );
-                }
-                Step::Continue => {
-                    t = t.saturating_add(1);
-                    step = sources.step(host, conn_id, None, t);
-                }
-                Step::Done(summary) => {
-                    assert_eq!(summary.outcome, expected_outcome, "{summary:#?}");
-                    break;
-                }
-            }
-        }
+        drive_erpnext_sync(
+            host,
+            scope,
+            (conn_id, &config, expected_outcome),
+            now_ms,
+            pages,
+        );
     }
 
     fn capture_same_ms_order_quarantine(host: &DevHost<NativeEngine>, conn_id: &str, now_ms: u64) {
@@ -1243,80 +1198,70 @@ pub(crate) mod tests {
         .expect("party obs")
     }
 
-    #[test]
-    fn pinned_trace_unaffected_by_later_correction_replay_from_sibling() {
+    #[derive(Clone, Copy)]
+    enum SiblingCorrection {
+        AfterPin,
+        BeforePinNonterminal,
+    }
+
+    fn assert_sibling_correction_trace(correction: SiblingCorrection) {
         let (host, principals, scope) = open_hosted(&["erpnext"]);
         let profile = erpnext_profile();
         let pages = erpnext_pages(None);
-        sync_named_erpnext(&host, &scope, "erpnext.a", T0, pages.clone(), "ok");
-        sync_named_erpnext(&host, &scope, "erpnext.b", T0, pages.clone(), "ok");
+        for connection in ["erpnext.a", "erpnext.b"] {
+            sync_named_erpnext(&host, &scope, connection, T0, pages.clone(), "ok");
+        }
 
         let party_row = pages["Party"].1["data"][0].clone();
         let name = party_row["name"].as_str().unwrap().to_owned();
         let mut bad_payload = party_row.clone();
         bad_payload["custom_norn_ref"] = Value::Null;
-        let bad = party_obs(
-            &profile,
-            &name,
-            "2026-11-12 20:00:00",
-            &bad_payload,
-            T0.saturating_add(100),
-        );
-        let out_q = ingest_party_row(
-            &host,
-            "erpnext.a",
-            bad,
-            &name,
-            "2026-11-12 20:00:00",
-            T0.saturating_add(100),
-        );
+        let bad_ver = "2026-11-12 20:00:00";
+        let bad_at = T0.saturating_add(100);
+        let bad = party_obs(&profile, &name, bad_ver, &bad_payload, bad_at);
+        let out_q = ingest_party_row(&host, "erpnext.a", bad, &name, bad_ver, bad_at);
         assert!(matches!(
             out_q[0].outcome,
             norn_cell::MappingOutcome::Quarantined(_)
         ));
 
-        // Sibling `erpnext.b` lands a strictly newer correction BEFORE A's answer.
-        let corr = party_obs(
-            &profile,
-            &name,
-            "2099-01-01 00:00:00",
-            &party_row,
-            T0.saturating_add(110),
-        );
+        // Sibling B lands a strictly newer correction before A's answer.
+        let corrected_ver = "2099-01-01 00:00:00";
+        let corrected_at = T0.saturating_add(110);
+        let corr = party_obs(&profile, &name, corrected_ver, &party_row, corrected_at);
         let out_b = ingest_party_row(
             &host,
             "erpnext.b",
             corr.clone(),
             &name,
-            "2099-01-01 00:00:00",
-            T0.saturating_add(110),
+            corrected_ver,
+            corrected_at,
         );
         assert!(matches!(
             out_b[0].outcome,
             norn_cell::MappingOutcome::Landed | norn_cell::MappingOutcome::AlreadyLanded
         ));
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.a",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "partial",
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.b",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "ok",
-        );
+        for (connection, outcome) in [("erpnext.a", "partial"), ("erpnext.b", "ok")] {
+            sync_named_erpnext(
+                &host,
+                &scope,
+                connection,
+                T0.saturating_add(120),
+                BTreeMap::new(),
+                outcome,
+            );
+        }
 
-        let derived =
-            DerivedQuestions::new([7; 32], scope).with_configured_connections(BTreeMap::from([
+        if matches!(correction, SiblingCorrection::BeforePinNonterminal) {
+            // The correction reaches A without a terminal report before the answer.
+            ingest_nonterminal_party_row(&host, "erpnext.a", corr.clone(), T0.saturating_add(125));
+        }
+        let derived = DerivedQuestions::new([7; 32], scope.clone()).with_configured_connections(
+            BTreeMap::from([
                 ("erpnext.a".into(), "erpnext.rest.mapping".into()),
                 ("erpnext.b".into(), "erpnext.rest.mapping".into()),
-            ]));
+            ]),
+        );
         let runtime = derived.questions(&host).expect("runtime");
         let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
         let q = order_line_question(&metric, 60_000);
@@ -1324,16 +1269,42 @@ pub(crate) mod tests {
         assert_eq!(ans["freshness"], "exact", "{ans}");
         let now_ms = ans["nowMs"].as_u64().expect("now");
 
-        // AFTER `frontier`, `erpnext.a` redelivers the exact correction row B landed earlier.
-        ingest_party_row(
-            &host,
-            "erpnext.a",
-            corr,
-            &name,
-            "2099-01-01 00:00:00",
-            now_ms.saturating_add(50),
-        );
+        match correction {
+            SiblingCorrection::AfterPin => {
+                // A redelivers the correction B had already landed, after the pin.
+                ingest_party_row(
+                    &host,
+                    "erpnext.a",
+                    corr,
+                    &name,
+                    corrected_ver,
+                    now_ms.saturating_add(50),
+                );
+            }
+            SiblingCorrection::BeforePinNonterminal => {
+                assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+                // Both reports advance beyond the pinned frontier.
+                for connection in ["erpnext.a", "erpnext.b"] {
+                    sync_named_erpnext(
+                        &host,
+                        &scope,
+                        connection,
+                        now_ms.saturating_add(20),
+                        BTreeMap::new(),
+                        "ok",
+                    );
+                }
+                let after = eval_question(&host, &principals, &derived, &q);
+                assert_eq!(after["freshness"], "exact", "{after}");
+                assert_pinned_trace_ok(&host, &principals, &runtime, &q, &after);
+            }
+        }
         assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+    }
+
+    #[test]
+    fn pinned_trace_unaffected_by_later_correction_replay_from_sibling() {
+        assert_sibling_correction_trace(SiblingCorrection::AfterPin);
     }
 
     fn ingest_nonterminal_party_row(
@@ -1387,87 +1358,7 @@ pub(crate) mod tests {
 
     #[test]
     fn nonterminal_sibling_correction_before_answer_matches_pinned_trace() {
-        let (host, principals, scope) = open_hosted(&["erpnext"]);
-        let profile = erpnext_profile();
-        let pages = erpnext_pages(None);
-        sync_named_erpnext(&host, &scope, "erpnext.a", T0, pages.clone(), "ok");
-        sync_named_erpnext(&host, &scope, "erpnext.b", T0, pages.clone(), "ok");
-
-        let party_row = pages["Party"].1["data"][0].clone();
-        let name = party_row["name"].as_str().unwrap().to_owned();
-        let mut bad_payload = party_row.clone();
-        bad_payload["custom_norn_ref"] = Value::Null;
-        let (t100, t110) = (T0.saturating_add(100), T0.saturating_add(110));
-        let bad = party_obs(&profile, &name, "2026-11-12 20:00:00", &bad_payload, t100);
-        let q_out = ingest_party_row(&host, "erpnext.a", bad, &name, "2026-11-12 20:00:00", t100);
-        assert!(matches!(
-            q_out[0].outcome,
-            norn_cell::MappingOutcome::Quarantined(_)
-        ));
-        let corr = party_obs(&profile, &name, "2099-01-01 00:00:00", &party_row, t110);
-        ingest_party_row(
-            &host,
-            "erpnext.b",
-            corr.clone(),
-            &name,
-            "2099-01-01 00:00:00",
-            t110,
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.a",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "partial",
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.b",
-            T0.saturating_add(120),
-            BTreeMap::new(),
-            "ok",
-        );
-
-        // BEFORE answering, `erpnext.a` receives `corr` on a nonterminal page (0 new commits).
-        ingest_nonterminal_party_row(&host, "erpnext.a", corr, T0.saturating_add(125));
-
-        let derived = DerivedQuestions::new([7; 32], scope.clone()).with_configured_connections(
-            BTreeMap::from([
-                ("erpnext.a".into(), "erpnext.rest.mapping".into()),
-                ("erpnext.b".into(), "erpnext.rest.mapping".into()),
-            ]),
-        );
-        let runtime = derived.questions(&host).expect("runtime");
-        let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
-        let q = order_line_question(&metric, 60_000);
-        let ans = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(ans["freshness"], "exact", "{ans}");
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
-
-        // Once `erpnext.a` finishes its sync, it reports `ok` and advances `commit_seq`.
-        let now_ms = ans["nowMs"].as_u64().expect("now");
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.a",
-            now_ms.saturating_add(20),
-            BTreeMap::new(),
-            "ok",
-        );
-        sync_named_erpnext(
-            &host,
-            &scope,
-            "erpnext.b",
-            now_ms.saturating_add(20),
-            BTreeMap::new(),
-            "ok",
-        );
-        let after = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(after["freshness"], "exact", "{after}");
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &after);
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+        assert_sibling_correction_trace(SiblingCorrection::BeforePinNonterminal);
     }
 
     #[test]
@@ -1788,143 +1679,99 @@ pub(crate) mod tests {
         )
     }
 
-    #[test]
-    fn empty_polls_over_4096_without_rebind_preserve_pinned_trace() {
+    #[derive(Clone, Copy)]
+    enum PollBoundary {
+        StableBinding,
+        RebindWithStaleCursor,
+        RebindWithAdvancedCursor,
+    }
+
+    /// The history depth and cursor binding are part of the proof. Repeating
+    /// empty polls cannot turn a cursor from another binding into evidence.
+    fn assert_deep_poll_history(boundary: PollBoundary) {
         const POLL_COUNT: u64 = 4_105;
+        const CONNECTION: &str = "erpnext.rest";
+        const MAPPING: &str = "erpnext.rest.mapping";
+
         let (mut store, scope) = open_store(&["erpnext"]);
-        let cursor_json = order_cursor_json("2026-11-12 12:00:00", "SO-1");
-        let watermark = order_watermark_json("2026-11-12 12:00:00", "SO-1");
         commit_sample_order_line(&mut store, &scope, T0);
+        let original = ("2026-11-12 12:00:00", "SO-1");
+        let (first, last, cursor, binding) = match boundary {
+            PollBoundary::StableBinding => (1, POLL_COUNT, original, Some(POLL_COUNT)),
+            PollBoundary::RebindWithStaleCursor => {
+                (2, POLL_COUNT.saturating_add(1), original, None)
+            }
+            PollBoundary::RebindWithAdvancedCursor => {
+                let last = POLL_COUNT.saturating_add(2);
+                (2, last, ("2026-11-12 13:00:00", "SO-2"), Some(last))
+            }
+        };
+        if !matches!(boundary, PollBoundary::StableBinding) {
+            let previous = order_watermark_json(original.0, original.1);
+            commit_connection_poll(
+                &mut store,
+                &scope,
+                CONNECTION,
+                "other.mapping",
+                &previous,
+                T0.saturating_add(1),
+            );
+        }
+        let watermark = order_watermark_json(cursor.0, cursor.1);
         commit_connection_polls(
             &mut store,
             &scope,
-            (1..=POLL_COUNT).map(|step| {
+            (first..=last).map(|step| {
                 connection_poll_batch(
                     &scope,
-                    "erpnext.rest",
-                    "erpnext.rest.mapping",
+                    CONNECTION,
+                    MAPPING,
                     "ok",
                     &watermark,
                     T0.saturating_add(step),
                 )
             }),
         );
-        seed_order_cursor_binding(
-            &mut store,
-            "erpnext.rest",
-            &cursor_json,
-            T0.saturating_add(POLL_COUNT),
-        );
+        if let Some(at) = binding {
+            let cursor_json = order_cursor_json(cursor.0, cursor.1);
+            seed_order_cursor_binding(&mut store, CONNECTION, &cursor_json, T0.saturating_add(at));
+        }
+
         let (host, principals, scope) = wrap_host(store, scope);
         let derived = DerivedQuestions::new([7; 32], scope);
-        let runtime = derived.questions(&host).expect("runtime");
+        let now = T0.saturating_add(POLL_COUNT).saturating_add(2);
+        let runtime = match boundary {
+            PollBoundary::StableBinding => derived.questions(&host),
+            PollBoundary::RebindWithStaleCursor | PollBoundary::RebindWithAdvancedCursor => {
+                derived.questions_at(&host, now)
+            }
+        }
+        .expect("runtime");
         let metric = metric_name_for(&host, &principals, &runtime, "canon.OrderLine", "quantity");
         let q = order_line_question(&metric, 60_000);
-        let ans = eval_question(&host, &principals, &derived, &q);
-        assert_eq!(ans["freshness"], "exact", "{ans}");
-        assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
+        if binding.is_some() {
+            let answer = eval_question(&host, &principals, &derived, &q);
+            assert_eq!(answer["freshness"], "exact", "{answer}");
+            assert_pinned_trace_ok(&host, &principals, &runtime, &q, &answer);
+        } else {
+            let answer = eval_question_at(&host, &principals, &derived, ADMIN, now, &q);
+            assert_eq!(answer["freshness"], "incomplete", "{answer}");
+        }
+    }
+
+    #[test]
+    fn empty_polls_over_4096_without_rebind_preserve_pinned_trace() {
+        assert_deep_poll_history(PollBoundary::StableBinding);
     }
 
     #[test]
     fn empty_polls_over_4096_after_rebind_preserve_pinned_trace_and_reject_stale() {
-        const POLL_COUNT: u64 = 4_105;
-        let prior_watermark = order_watermark_json("2026-11-12 12:00:00", "SO-1");
-        let advanced_cursor_json = order_cursor_json("2026-11-12 13:00:00", "SO-2");
-        let advanced_watermark = order_watermark_json("2026-11-12 13:00:00", "SO-2");
-        let eval_now = T0.saturating_add(POLL_COUNT).saturating_add(2);
-
-        // Stale cursor carried over across a mapping rebind must stay incomplete even after >4,096 empty polls.
-        let (mut stale_store, stale_scope) = open_store(&["erpnext"]);
-        commit_sample_order_line(&mut stale_store, &stale_scope, T0);
-        commit_connection_poll(
-            &mut stale_store,
-            &stale_scope,
-            "erpnext.rest",
-            "other.mapping",
-            &prior_watermark,
-            T0.saturating_add(1),
-        );
-        commit_connection_polls(
-            &mut stale_store,
-            &stale_scope,
-            (2..=POLL_COUNT.saturating_add(1)).map(|step| {
-                connection_poll_batch(
-                    &stale_scope,
-                    "erpnext.rest",
-                    "erpnext.rest.mapping",
-                    "ok",
-                    &prior_watermark,
-                    T0.saturating_add(step),
-                )
-            }),
-        );
-        let (stale_host, stale_principals, stale_scope) = wrap_host(stale_store, stale_scope);
-        let stale_derived = DerivedQuestions::new([7; 32], stale_scope);
-        let stale_rt = stale_derived
-            .questions_at(&stale_host, eval_now)
-            .expect("stale runtime");
-        let stale_metric = metric_name_for(
-            &stale_host,
-            &stale_principals,
-            &stale_rt,
-            "canon.OrderLine",
-            "quantity",
-        );
-        let stale_ans = eval_question_at(
-            &stale_host,
-            &stale_principals,
-            &stale_derived,
-            ADMIN,
-            eval_now,
-            &order_line_question(&stale_metric, 60_000),
-        );
-        assert_eq!(stale_ans["freshness"], "incomplete", "{stale_ans}");
-
-        // Advancing cursor after rebind and repeating >4,096 empty polls must stay Exact and trace cleanly.
-        let (mut fresh_store, fresh_scope) = open_store(&["erpnext"]);
-        commit_sample_order_line(&mut fresh_store, &fresh_scope, T0);
-        commit_connection_poll(
-            &mut fresh_store,
-            &fresh_scope,
-            "erpnext.rest",
-            "other.mapping",
-            &prior_watermark,
-            T0.saturating_add(1),
-        );
-        commit_connection_polls(
-            &mut fresh_store,
-            &fresh_scope,
-            (2..=POLL_COUNT.saturating_add(2)).map(|step| {
-                connection_poll_batch(
-                    &fresh_scope,
-                    "erpnext.rest",
-                    "erpnext.rest.mapping",
-                    "ok",
-                    &advanced_watermark,
-                    T0.saturating_add(step),
-                )
-            }),
-        );
-        seed_order_cursor_binding(
-            &mut fresh_store,
-            "erpnext.rest",
-            &advanced_cursor_json,
-            eval_now,
-        );
-        let (fresh_host, fresh_principals, fresh_scope) = wrap_host(fresh_store, fresh_scope);
-        let fresh_derived = DerivedQuestions::new([7; 32], fresh_scope);
-        let fresh_rt = fresh_derived.questions(&fresh_host).expect("fresh runtime");
-        let fresh_metric = metric_name_for(
-            &fresh_host,
-            &fresh_principals,
-            &fresh_rt,
-            "canon.OrderLine",
-            "quantity",
-        );
-        let q = order_line_question(&fresh_metric, 60_000);
-        let fresh_ans = eval_question(&fresh_host, &fresh_principals, &fresh_derived, &q);
-        assert_eq!(fresh_ans["freshness"], "exact", "{fresh_ans}");
-        assert_pinned_trace_ok(&fresh_host, &fresh_principals, &fresh_rt, &q, &fresh_ans);
+        for boundary in [
+            PollBoundary::RebindWithStaleCursor,
+            PollBoundary::RebindWithAdvancedCursor,
+        ] {
+            assert_deep_poll_history(boundary);
+        }
     }
 
     fn tamper_connection_snapshot(path: &Path, version: i64, field: &str, replacement: &str) {

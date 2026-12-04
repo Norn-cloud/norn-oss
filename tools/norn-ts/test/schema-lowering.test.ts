@@ -67,12 +67,14 @@ describe("Effect Schema -> EntityIR v2", () => {
     expect(String(9007199254740993)).not.toBe("9007199254740993")
   })
 
-  test("missing vs null: Schema.NullOr is nullable; optionalKey and null defaults are refused (fixtures)", () => {
+  test("missing vs null and nullable JSON satisfy core.Observation", () => {
     const meter = JSON.parse(canonicalJson(compiled("precision").artifacts)) as Array<{ payload: { objectType: { properties: Array<{ id: string; constraints?: unknown }> } } }>
-    const note = meter[0]!.payload.objectType.properties.find((p) => p.id === "note")
-    expect(note?.constraints).toEqual({ nullable: true })
-    const reading = meter[0]!.payload.objectType.properties.find((p) => p.id === "reading_id")
-    expect(reading?.constraints).toBeUndefined()
+    expect(meter[0]!.payload.objectType.properties.find((p) => p.id === "note")?.constraints).toEqual({ nullable: true })
+    expect(meter[0]!.payload.objectType.properties.find((p) => p.id === "reading_id")?.constraints).toBeUndefined()
+    const { artifacts } = compiled("observation")
+    const base = ["Observation", "Change"].map((n) => JSON.parse(readFileSync(join(TOOL_ROOT, `../../registry/core/artifacts/core.${n}.interface.json`), "utf8")))
+    expect(artifacts[0]).toMatchObject({ payload: { objectType: { properties: base[0].payload.interface.properties } } })
+    if (checker) expect(checker.checkArtifactSet(artifacts, { base })).toMatchObject({ admitted: true, diagnostics: { diagnostics: [] } })
   })
 
   test("unknown keys: the checker refuses an unknown member in the lowered IR (closed decode)", () => {

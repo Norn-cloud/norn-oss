@@ -510,7 +510,7 @@ impl ReadPolicy {
         let Some(reads) = crate::reads::current(&self.reads) else {
             return false;
         };
-        if !reads.governs(&access.resource().object_type) {
+        if !reads.governs_range(&access.resource().object_type) {
             return true;
         }
         self.verified(&access.principal().subject_id)
@@ -523,7 +523,7 @@ impl ReadPolicy {
         let Some(reads) = crate::reads::current(&self.reads) else {
             return false;
         };
-        if !reads.governs(&access.resource().object_type) {
+        if !reads.governs_range(&access.resource().object_type) {
             return true;
         }
         self.verified(&access.principal().subject_id)
@@ -579,9 +579,16 @@ impl ReadPolicy {
     fn action_grant(
         &self,
         actor: &str,
+        scope: &std::collections::BTreeMap<String, String>,
         object_type: &str,
         id: &str,
     ) -> Option<authz::AccessRequest> {
+        if scope.len() != 2
+            || scope.get("orgId") != Some(&self.key.org)
+            || scope.get("environmentId") != self.key.environment.as_ref()
+        {
+            return None;
+        }
         let pdp = self
             .pdp_for(actor)
             .filter(|_| self.reads_type(actor, object_type))?;
@@ -594,16 +601,16 @@ impl ReadPolicy {
     /// An object read inside an action: its grant, and the declared read
     /// rules over the object's committed `values`; an absent
     /// object's missing values satisfy no row condition.
-    fn action_reads_row(
-        &self,
-        actor: &str,
-        (object_type, id): (&str, &str),
-        values: Option<&norn_kernel::cell_host::JsonObject>,
-    ) -> bool {
-        let Some(mut request) = self.action_grant(actor, object_type, id) else {
+    fn action_reads_row(&self, request: &ActionReadAuthzRequest<'_>) -> bool {
+        let Some(mut access) = self.action_grant(
+            request.actor,
+            request.scope,
+            request.target.object_type.as_str(),
+            &request.target.key,
+        ) else {
             return false;
         };
-        request.resource_mut().attributes = values.map_or_else(
+        access.resource_mut().attributes = request.target_values.map_or_else(
             || {
                 std::collections::BTreeMap::from([(
                     crate::reads::ROW_MARKER.to_owned(),
@@ -612,7 +619,7 @@ impl ReadPolicy {
             },
             crate::reads::row_attributes,
         );
-        self.declared_permits_slice(&request)
+        self.declared_permits_slice(&access)
     }
 
     /// Trusted disclosure request for `request` (DIAG-DISCLOSE-1); `None` denies.
@@ -809,11 +816,7 @@ impl Authorizer for ReadPolicy {
     }
 
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if self.action_reads_row(
-            request.actor,
-            (request.target.object_type.as_str(), &request.target.key),
-            request.target_values,
-        ) {
+        if self.action_reads_row(request) {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
@@ -826,8 +829,14 @@ impl Authorizer for ReadPolicy {
     ) -> Result<(), ActionDenial> {
         let object_type = request.object_type.as_str();
         if self
-            .action_grant(request.actor, object_type, object_type)
-            .is_some_and(|granted| self.declared_unconditional_slice(&granted))
+            .action_grant(request.actor, request.scope, object_type, object_type)
+            .is_some_and(|granted| {
+                if request.is_multi_row() {
+                    self.declared_unconditional_slice(&granted)
+                } else {
+                    self.declared_permits_slice(&granted)
+                }
+            })
         {
             Ok(())
         } else {

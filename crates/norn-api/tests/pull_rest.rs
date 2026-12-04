@@ -16,72 +16,42 @@
     clippy::unwrap_in_result,
     reason = "recorded REST scenarios"
 )]
+use super::rest::{self, SYSTEMS, admit_and_model, admitted_input, cell_scope, root, secrets};
 use norn_api::host::{DevHost, Ingested};
 use norn_api::pull::{Limits, Pull, PullProfile, observation};
 use norn_api::scope::CellScope;
 use norn_api::sources::{ClaimError, HttpRequest, Sources, Step, Trigger};
 use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
-use norn_checker::{EntityArtifactSetContext, receipt::ReceiptSources};
-use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
-use norn_ui_checker::check_artifact_set_with_receipt;
+use norn_cell::{CellStore, MappingOutcome};
+use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
-const SYSTEMS: [&str; 2] = ["erpnext", "odoo"];
 const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
 const EXTRACTED_AT_MS: u64 = 1_794_484_800_000;
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn artifact(path: &str) -> ArtifactEnvelope {
-    serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
+    rest::artifact(path).expect("fixture artifact")
 }
 
-/// The three-systems catalogue with the REST fixture source schemas and mappings.
 fn artifacts() -> Vec<ArtifactEnvelope> {
-    let mut set: Vec<ArtifactEnvelope> = serde_json::from_str(
-        &std::fs::read_to_string(
-            root().join("fixtures/demo/explorer/three-systems.definitions.json"),
-        )
-        .expect("retained catalog"),
-    )
-    .expect("artifacts");
-    for system in SYSTEMS {
-        for kind in ["source", "mapping", "connector"] {
-            set.push(artifact(&format!(
-                "fixtures/packs/{system}-rest/artifacts/{system}.rest.{kind}.json"
-            )));
-        }
-    }
-    for name in [
-        "source.Synced.interface",
-        "source.Connection.entity",
-        "source.SyncRun.entity",
-        "source.Upload.entity",
-        "norn.connect.source",
-        "norn.connect.mapping",
-    ] {
-        set.push(artifact(&format!(
-            "registry/packs/sources/artifacts/{name}.json"
-        )));
-    }
-    set
+    rest::artifacts().expect("REST catalog")
+}
+
+fn profile(system: &str) -> PullProfile {
+    rest::profile(system).expect("REST profile")
+}
+
+fn recorded(system: &str) -> rest::RecordedPages {
+    rest::recorded(system).expect("recorded REST pages")
+}
+
+fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
+    rest::empty_page(profile, dataset).expect("feed for dataset")
 }
 
 fn host() -> DevHost<norn_cell::engine::NativeEngine> {
     host_with(&artifacts())
-}
-
-/// The scope every host here serves, unless a test names another.
-fn cell_scope() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
 }
 
 fn host_with(artifacts: &[ArtifactEnvelope]) -> DevHost<norn_cell::engine::NativeEngine> {
@@ -92,129 +62,12 @@ fn host_in(
     artifacts: &[ArtifactEnvelope],
     scope: CellScope,
 ) -> DevHost<norn_cell::engine::NativeEngine> {
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-        set.iter()
-            .map(|a| {
-                RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("value")
-            })
-            .collect()
-    };
-    let sources = ReceiptSources::new(&values(&candidate), &values(&base)).expect("sources");
-    let checked = check_artifact_set_with_receipt(
-        &sources,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("checked");
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
-    let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
-    for artifact in artifacts
-        .iter()
-        .filter(|a| a.kind() == ArtifactKind::Entity)
-    {
-        let root: EntityRoot = serde_json::from_value(
-            serde_json::to_value(artifact.payload.to_json_value()).expect("payload"),
-        )
-        .expect("entity root");
-        match root {
-            EntityRoot::V2(root) => objects.push(root.object_type),
-            EntityRoot::V2Interface(root) => interfaces.push(root.interface),
-            EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-            EntityRoot::V2Markings(_) | EntityRoot::V2Extension(_) | EntityRoot::V1(_) => {
-                panic!("{} is outside this profile", artifact.artifact_id)
-            }
-        }
-    }
-    let model = Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-        .expect("model")
-        .with_governing_laws(artifacts)
-        .expect("governing laws");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(serde_json::to_value(artifacts).expect("set"))
-                .expect("value")
-                .canonical_json()
-                .expect("canonical"),
-        )
-        .expect("UTF-8"),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().expect("receipt digest"),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().expect("receipt")).expect("UTF-8"),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
+    let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
     let mut store = CellStore::open_in_memory(model.clone()).expect("store");
     store
         .install_definitions(model, input, Some(0), &scope.key())
         .expect("installed");
     DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
-}
-
-fn profile(system: &str) -> PullProfile {
-    let connector = artifact(&format!(
-        "fixtures/packs/{system}-rest/artifacts/{system}.rest.connector.json"
-    ));
-    let payload = serde_json::to_value(connector.payload.to_json_value()).expect("payload");
-    PullProfile::from_connector(&payload)
-        .expect("valid profile")
-        .expect("a pull profile")
-}
-
-/// The recorded first page per dataset, then empty pages.
-fn recorded(system: &str) -> BTreeMap<String, (u16, Value)> {
-    let document: Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            root().join(format!("fixtures/connectors/rest/{system}.responses.json")),
-        )
-        .expect("recorded responses"),
-    )
-    .expect("JSON");
-    document["pages"]
-        .as_array()
-        .expect("pages")
-        .iter()
-        .map(|page| {
-            (
-                page["dataset"].as_str().expect("dataset").to_owned(),
-                (
-                    u16::try_from(page["status"].as_u64().expect("status")).expect("status"),
-                    page["body"].clone(),
-                ),
-            )
-        })
-        .collect()
-}
-
-fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
-    let feed = profile
-        .feeds
-        .iter()
-        .find(|f| f.dataset == dataset)
-        .expect("feed");
-    let mut body = json!({});
-    let mut at = &mut body;
-    let parts: Vec<&str> = feed.items_path.trim_start_matches('/').split('/').collect();
-    for (i, part) in parts.iter().enumerate() {
-        at[*part] = if i + 1 == parts.len() {
-            json!([])
-        } else {
-            json!({})
-        };
-        at = &mut at[*part];
-    }
-    body
 }
 
 /// Pull every feed of `system` from its recordings; the rows as cell inputs.
@@ -370,19 +223,6 @@ const CONFIG: &str = r#"[
 /// The sandbox's single-label hosts, which a deployment admits by listing
 /// them (SYNC-URL-1, `NORN_SOURCE_ALLOWED_HOSTS`).
 const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example";
-
-fn secrets() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (
-            "NORN_SECRET_ERPNEXT_REST_TOKEN".to_owned(),
-            "key:secret".to_owned(),
-        ),
-        (
-            "NORN_SECRET_ODOO_REST_API_KEY".to_owned(),
-            "odoo-key".to_owned(),
-        ),
-    ])
-}
 
 fn sources() -> Sources {
     sources_in(&cell_scope(), CONFIG)
@@ -629,81 +469,72 @@ fn another_cell_never_syncs_with_this_cells_connection_or_secret() -> Result<(),
     ] {
         let config = theirs(&other, &[])?;
         let host = host_in(&artifacts(), other.clone());
-        // Manual: the first cell's connection is unknown here; their own
-        // connection resolves no secret it does not bind.
-        let mut manual = sources_in(&other, &config);
-        let ids: Vec<&str> = manual.connections().iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["erpnext.other"]);
-        assert_eq!(
-            manual.claim("erpnext.rest", Trigger::Manual, "user:admin@other", t0),
-            Err(ClaimError::Unknown)
-        );
-        manual
-            .claim("erpnext.other", Trigger::Manual, "user:admin@other", t0)
-            .map_err(|error| format!("their own connection: {error:?}"))?;
-        let Step::Done(manual_summary) = manual.step(&host, "erpnext.other", None, t0) else {
-            panic!("expected failed manual run");
-        };
-        assert_eq!(manual_summary.outcome, "failed", "{manual_summary:#?}");
-        assert_eq!(
-            manual_summary.error.as_ref().map(|(c, _)| c.as_str()),
-            Some("source.secret_unbound")
-        );
-        // Scheduled: only their own connection is ever due, and it fails the same way
-        // while keeping a distinct durable `source.SyncRun` record at the same timestamp.
-        let mut scheduled = sources_in(&other, &config);
-        assert_eq!(scheduled.due(t0).as_deref(), Some("erpnext.other"));
-        let Step::Done(sched_summary) = scheduled.step(&host, "erpnext.other", None, t0) else {
-            panic!("expected failed scheduled run");
-        };
-        assert_eq!(sched_summary.outcome, "failed", "{sched_summary:#?}");
-        assert_eq!(
-            sched_summary.error.as_ref().map(|(c, _)| c.as_str()),
-            Some("source.secret_unbound")
-        );
-        assert_ne!(
-            manual_summary.run, sched_summary.run,
-            "same-ms pull runs must record distinct durable run identities"
-        );
-        let manual_run = host
-            .host_object("source.SyncRun", &manual_summary.run)
-            .expect("read manual run")
-            .expect("manual SyncRun preserved");
-        assert_eq!(
-            manual_run.get("trigger").and_then(RuntimeValue::as_str),
-            Some("manual")
-        );
-        assert_eq!(
-            manual_run.get("run_by").and_then(RuntimeValue::as_str),
-            Some("user:admin@other")
-        );
-        let sched_run = host
-            .host_object("source.SyncRun", &sched_summary.run)
-            .expect("read scheduled run")
-            .expect("scheduled SyncRun recorded");
-        assert_eq!(
-            sched_run.get("trigger").and_then(RuntimeValue::as_str),
-            Some("schedule")
-        );
-        assert_eq!(
-            sched_run.get("run_by").and_then(RuntimeValue::as_str),
-            Some("connection:erpnext.other")
-        );
-        assert_eq!(scheduled.due(t0), None, "nothing else is theirs to sync");
-        // The first cell's connection, stepped in their cell, never starts.
-        let mut mine = sources_in(&cell_scope(), &config);
-        mine.claim("erpnext.rest", Trigger::Manual, "user:owner@demo", t0)
-            .map_err(|error| format!("claimed: {error:?}"))?;
-        assert_eq!(
-            failed_at_once(&host, &mut mine, "erpnext.rest"),
-            "source.scope_mismatch"
-        );
-        let mut mine = sources_in(&cell_scope(), &config);
-        let due = mine.due(t0).ok_or("nothing due")?;
-        assert_eq!(
-            failed_at_once(&host, &mut mine, &due),
-            "source.scope_mismatch"
-        );
+        let mut recorded_run = None;
+        for (manual, expected_trigger, actor) in [
+            (true, "manual", "user:admin@other"),
+            (false, "schedule", "connection:erpnext.other"),
+        ] {
+            let mut selected = sources_in(&other, &config);
+            let ids: Vec<_> = selected
+                .connections()
+                .iter()
+                .map(|connection| connection.id.as_str())
+                .collect();
+            assert_eq!(ids, ["erpnext.other"]);
+            if manual {
+                assert_eq!(
+                    selected.claim("erpnext.rest", Trigger::Manual, actor, t0),
+                    Err(ClaimError::Unknown)
+                );
+                selected
+                    .claim("erpnext.other", Trigger::Manual, actor, t0)
+                    .map_err(|error| format!("their own connection: {error:?}"))?;
+            } else {
+                assert_eq!(selected.due(t0).as_deref(), Some("erpnext.other"));
+            }
+            let Step::Done(summary) = selected.step(&host, "erpnext.other", None, t0) else {
+                panic!("an unbound secret must fail before making a request");
+            };
+            assert_eq!(summary.outcome, "failed", "{summary:#?}");
+            assert_eq!(
+                summary.error.as_ref().map(|(code, _)| code.as_str()),
+                Some("source.secret_unbound")
+            );
+            if let Some(previous) = &recorded_run {
+                assert_ne!(
+                    previous, &summary.run,
+                    "same-ms runs have distinct identities"
+                );
+            }
+            recorded_run = Some(summary.run.clone());
+            let run = host
+                .host_object("source.SyncRun", &summary.run)
+                .expect("read")
+                .expect("durable run");
+            assert_eq!(
+                run.get("trigger").and_then(RuntimeValue::as_str),
+                Some(expected_trigger)
+            );
+            assert_eq!(
+                run.get("run_by").and_then(RuntimeValue::as_str),
+                Some(actor)
+            );
+            assert_eq!(selected.due(t0), None, "nothing else is theirs to sync");
+
+            let mut foreign = sources_in(&cell_scope(), &config);
+            let id = if manual {
+                foreign
+                    .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", t0)
+                    .map_err(|error| format!("claimed: {error:?}"))?;
+                "erpnext.rest".to_owned()
+            } else {
+                foreign.due(t0).ok_or("nothing due")?
+            };
+            assert_eq!(
+                failed_at_once(&host, &mut foreign, &id),
+                "source.scope_mismatch"
+            );
+        }
         // One secret bound by connections of two scopes is refused outright.
         let shared = theirs(&other, &["erpnext-rest-token"])?;
         let refused = Sources::with_allowed_hosts(&other, &shared, &secrets(), SANDBOX_HOSTS)
@@ -753,98 +584,82 @@ fn a_refused_read_fails_the_run_and_says_why() {
     assert!(!sources.running("odoo.rest"));
 }
 
-/// UPLOAD-MEASURE-1 and UPLOAD-KEY-1 through admission: a type with
-/// additive measures and a unique key installs (as `:define` does) and its
-/// rows land.
+/// Dedicated keys, additive measures, and inferred nullable columns all
+/// survive standard upload admission and ingestion.
 #[test]
-fn an_uploaded_type_with_measures_and_a_key_is_admitted() {
+fn csv_upload_matrix_preserves_declared_and_inferred_schema_semantics() {
     use norn_api::uploads::{
         ColumnChoice, ColumnKind, LoadRequest, generate, install, load_rows, parse_csv, sha256_hex,
     };
-    let host = host();
-    let csv = "SKU,Units,Price\nA-1,3,1.50\nA-2,4,2.25\n";
-    let uri = "s3://uploads/demo/stock.csv";
-    let table = parse_csv(csv).expect("parsed");
-    let sha = sha256_hex(csv.as_bytes());
     let measure = |id: &str, kind| ColumnChoice {
         id: id.into(),
         kind,
         include: true,
         measure: true,
     };
-    let request = LoadRequest {
-        type_name: "Stock".into(),
-        columns: vec![
-            measure("units", ColumnKind::Integer),
-            measure("price", ColumnKind::Decimal),
-        ],
-        key: vec!["sku".into()],
-        sha256: None,
-    };
-    let generated =
-        generate(&table, &request, uri, &sha, "2026-11-12T12:00:00.000Z").expect("generated");
-    let version = install(&host, &generated, 2).expect("installed");
-    assert!(version > 1);
-    let loaded = load_rows(&host, &generated, &table, uri, &sha, EXTRACTED_AT_MS).expect("loaded");
-    assert_eq!(
-        (loaded.rows_landed, loaded.rows_quarantined),
-        (2, 0),
-        "{loaded:#?}"
-    );
-}
-
-/// UPLOAD-NULL-1 end to end: an empty cell lands as null on a nullable
-/// property (its source field `required: false`), every row once, with
-/// lineage to the object and row.
-#[test]
-fn an_uploaded_csv_installs_its_type_and_loads_every_row() {
-    use norn_api::uploads::{LoadRequest, generate, install, load_rows, parse_csv, sha256_hex};
-    let host = host();
-    let csv = "Region,Units,Price,Shipped at\nnorth,3,1.50,2026-01-01T00:00:00Z\nsouth,,2,\n";
-    let uri = "s3://uploads/demo/sales.csv";
-    let table = parse_csv(csv).expect("parsed");
-    let sha = sha256_hex(csv.as_bytes());
-    let request = LoadRequest {
-        type_name: "Sales".into(),
-        columns: vec![],
-        key: vec![],
-        sha256: None,
-    };
-    let generated =
-        generate(&table, &request, uri, &sha, "2026-11-12T12:00:00.000Z").expect("generated");
-    let version = install(&host, &generated, 2).expect("installed");
-    assert!(version > 1);
-    let loaded = load_rows(&host, &generated, &table, uri, &sha, EXTRACTED_AT_MS).expect("loaded");
-    assert_eq!(
+    for (name, csv, columns, key) in [
         (
-            loaded.rows_read,
-            loaded.rows_landed,
-            loaded.rows_quarantined
+            "Stock",
+            "SKU,Units,Price\nA-1,3,1.50\nA-2,4,2.25\n",
+            vec![
+                measure("units", ColumnKind::Integer),
+                measure("price", ColumnKind::Decimal),
+            ],
+            vec!["sku".into()],
         ),
-        (2, 2, 0),
-        "{loaded:#?}"
-    );
-    let second = host
-        .host_object("upload.Sales", &format!("{uri}#row=2"))
-        .expect("read")
-        .expect("row 2");
-    assert_eq!(second.get("units"), Some(&RuntimeValue::Null));
-    assert_eq!(second.get("shipped_at"), Some(&RuntimeValue::Null));
-    assert_eq!(
-        second.get("region").and_then(RuntimeValue::as_str),
-        Some("south")
-    );
-    // Loading the same object again lands nothing new.
-    let again = load_rows(&host, &generated, &table, uri, &sha, EXTRACTED_AT_MS).expect("reloaded");
-    assert_eq!(again.rows_landed, 2);
-    // The REST fixture mappings keep working on the extended definitions.
-    let (rows, _) = pull("odoo", BTreeMap::new());
-    assert!(
-        host.ingest(&rows)
-            .expect("ingested")
-            .iter()
-            .all(|o| !matches!(o.outcome, MappingOutcome::Quarantined(_)))
-    );
+        (
+            "Sales",
+            "Region,Units,Price,Shipped at\nnorth,3,1.50,2026-01-01T00:00:00Z\nsouth,,2,\n",
+            vec![],
+            vec![],
+        ),
+    ] {
+        let host = host();
+        let uri = format!("s3://uploads/demo/{}.csv", name.to_ascii_lowercase());
+        let table = parse_csv(csv).expect("parsed");
+        let sha = sha256_hex(csv.as_bytes());
+        let request = LoadRequest {
+            type_name: name.into(),
+            columns,
+            key,
+            sha256: None,
+        };
+        let generated =
+            generate(&table, &request, &uri, &sha, "2026-11-12T12:00:00.000Z").expect("generated");
+        assert!(install(&host, &generated, 2).expect("installed") > 1);
+        let load =
+            || load_rows(&host, &generated, &table, &uri, &sha, EXTRACTED_AT_MS).expect("loaded");
+        let loaded = load();
+        assert_eq!(
+            (
+                loaded.rows_read,
+                loaded.rows_landed,
+                loaded.rows_quarantined
+            ),
+            (2, 2, 0),
+            "{loaded:#?}"
+        );
+        if name == "Sales" {
+            let second = host
+                .host_object("upload.Sales", &format!("{uri}#row=2"))
+                .expect("read")
+                .expect("row 2");
+            assert_eq!(second.get("units"), Some(&RuntimeValue::Null));
+            assert_eq!(second.get("shipped_at"), Some(&RuntimeValue::Null));
+            assert_eq!(
+                second.get("region").and_then(RuntimeValue::as_str),
+                Some("south")
+            );
+            assert_eq!(load().rows_landed, 2);
+            let (rows, _) = pull("odoo", BTreeMap::new());
+            assert!(
+                host.ingest(&rows)
+                    .expect("ingested")
+                    .iter()
+                    .all(|o| !matches!(o.outcome, MappingOutcome::Quarantined(_)))
+            );
+        }
+    }
 }
 
 /// SYNC-INSTANCE-1 and SYNC-URL-1: configuration the cell refuses before
@@ -1181,25 +996,32 @@ fn items(upload: &str, key: Option<&str>) -> String {
     body.to_string()
 }
 
+fn load_items(
+    host: &DevHost<norn_cell::engine::NativeEngine>,
+    engine: &dyn norn_api::analytics_routes::Transport,
+    upload: &str,
+    key: Option<&str>,
+) -> Result<norn_api::analytics_routes::NornDatasetLoad, norn_api::refusal::Refusal> {
+    norn_api::analytics_routes::load_dataset(
+        host,
+        &scope(),
+        Some("loader"),
+        &items(upload, key),
+        &OneUpload,
+        engine,
+        EXTRACTED_AT_MS,
+    )
+}
+
 /// MANIFEST-COMMIT-1 / MANIFEST-CURRENT-1 / MANIFEST-CACHE-1: a dataset load
 /// lands two files, stores each at the object its digest names, and commits
 /// one manifest whose cache identity is made of those digests; the manifest
 /// becomes the type's current dataset.
 #[test]
 fn a_dataset_load_commits_one_manifest_of_its_stored_files() {
-    use norn_api::analytics_routes::load_dataset;
     let host = items_host(false);
     let engine = ThreeAndOne::default();
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     let manifest = norn_api::analytics_routes::current_manifest(&host, "upload.Items")
         .expect("read")
         .expect("the current manifest");
@@ -1245,7 +1067,6 @@ fn a_dataset_load_commits_one_manifest_of_its_stored_files() {
 /// step, and the commit takes those pins, never the definitions read again.
 #[test]
 fn a_law_installed_between_landing_and_commit_refuses_the_commit() {
-    use norn_api::analytics_routes::load_dataset;
     let host = std::sync::Arc::new(items_host(false));
     let installer = std::sync::Arc::clone(&host);
     let engine = ThreeAndOne {
@@ -1268,16 +1089,7 @@ fn a_law_installed_between_landing_and_commit_refuses_the_commit() {
         })),
         ..ThreeAndOne::default()
     };
-    let refused = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect_err("stale");
+    let refused = load_items(&host, &engine, "u1", None).expect_err("stale");
     assert_eq!(
         (refused.status, refused.code.as_str()),
         (409, "dataset.stale_pins")
@@ -1363,7 +1175,6 @@ fn a_mapping_pin_is_stable_under_key_reordering() {
 /// loads pause between them, so the edits are not starved of the cell.
 #[test]
 fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
-    use norn_api::analytics_routes::load_dataset;
     use std::sync::atomic::{AtomicBool, Ordering};
     /// Ends the loads however the edits end, a panic among them.
     struct Finished<'a>(&'a AtomicBool);
@@ -1394,15 +1205,7 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
         let mut committed = Vec::new();
         loop {
             let last = done.load(Ordering::SeqCst);
-            match load_dataset(
-                &host,
-                &scope(),
-                Some("loader"),
-                &items("u1", None),
-                &OneUpload,
-                &engine,
-                EXTRACTED_AT_MS,
-            ) {
+            match load_items(&host, &engine, "u1", None) {
                 Ok(_) => committed.push(
                     norn_api::analytics_routes::current_manifest(&host, "upload.Items")
                         .expect("read")
@@ -1435,60 +1238,12 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
     }
 }
 
-/// MANIFEST-04: a request is fingerprinted by what it asks, not by what the
-/// definitions resolve it to: an identical retry after a mapping edit keeps
-/// its first receipt and lands nothing.
-#[test]
-fn a_retry_after_a_mapping_edit_keeps_its_first_receipt() {
-    use norn_api::analytics_routes::load_dataset;
-    let host = items_host(false);
-    let engine = ThreeAndOne::default();
-    let load = || {
-        load_dataset(
-            &host,
-            &scope(),
-            Some("loader"),
-            &items("u1", Some("load-1")),
-            &OneUpload,
-            &engine,
-            EXTRACTED_AT_MS,
-        )
-    };
-    let first = load().expect("loaded");
-    let (before, _) = items_mapping_pin(&host);
-    host.install_artifacts(&[renamed_items_mapping(&host, 1)], EXTRACTED_AT_MS + 1)
-        .expect("the edit installs");
-    assert!(
-        items_mapping_pin(&host).0 > before,
-        "the mapping was edited"
-    );
-    let again = load().expect("the retry replays");
-    assert_eq!(
-        (
-            again.manifest.as_str(),
-            again.receipt.as_str(),
-            again.commit_seq
-        ),
-        (
-            first.manifest.as_str(),
-            first.receipt.as_str(),
-            first.commit_seq
-        ),
-        "the retry keeps its first receipt"
-    );
-    assert_eq!(
-        engine.landed.lock().expect("calls").len(),
-        1,
-        "a replay lands nothing"
-    );
-}
-
 /// MANIFEST-01: an answer resumes a landing only if it names that landing's
 /// whole identity; an answer of another landing of the same file (another
 /// typing) is never continued.
 #[test]
 fn an_answer_of_another_landing_is_not_continued() {
-    use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport, load_dataset};
+    use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
     struct Forged(ThreeAndOne, std::sync::Mutex<Option<EngineAnswer>>);
     impl Transport for Forged {
         fn capabilities(&self) -> norn_cell::analytics::EngineCapabilities {
@@ -1539,78 +1294,98 @@ fn an_answer_of_another_landing_is_not_continued() {
             body: serde_json::to_string(&forged).expect("body"),
         })),
     );
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     assert_eq!((loaded.rows, loaded.data.sha256), (3, "cd".repeat(32)));
     assert_eq!(engine.0.landed.lock().expect("calls").len(), 1);
 }
 
-/// MANIFEST-04: a request key binds one request: a retry answers with the
-/// first receipt and lands nothing; the same key with another request is
-/// refused; a load without a key always commits, so loading an earlier file
-/// again makes it current again.
-#[test]
-fn a_request_key_binds_one_request_and_its_first_receipt() {
-    use norn_api::analytics_routes::load_dataset;
+/// MANIFEST-04: first receipt per request key, independent of later mapping
+/// revisions and of subsequent loads. Unkeyed requests always commit.
+#[derive(Clone, Copy, Debug)]
+enum LoadStep {
+    Load(&'static str, Option<&'static str>),
+    EditMapping,
+}
+
+fn assert_load_sequence(steps: &[LoadStep]) {
     let host = items_host(false);
     let engine = ThreeAndOne::default();
-    let load = |upload: &str, key: Option<&str>| {
-        load_dataset(
-            &host,
-            &scope(),
-            Some("loader"),
-            &items(upload, key),
-            &OneUpload,
-            &engine,
-            EXTRACTED_AT_MS,
-        )
-    };
-    let first = load("u1", Some("load-1")).expect("loaded");
-    let again = load("u1", Some("load-1")).expect("replayed");
-    assert_eq!(
-        (
-            again.manifest.as_str(),
-            again.receipt.as_str(),
-            again.commit_seq
-        ),
-        (
-            first.manifest.as_str(),
-            first.receipt.as_str(),
-            first.commit_seq
-        ),
-        "the same request keeps its first receipt"
-    );
-    assert_eq!(
-        engine.landed.lock().expect("calls").len(),
-        1,
-        "a replay lands nothing"
-    );
-    let other = load("u2", Some("load-1")).expect_err("another request");
-    assert_eq!(
-        (other.status, other.code.as_str()),
-        (409, "dataset.request_conflict")
-    );
-    let unkeyed = load("u1", None).expect("loaded");
-    let unkeyed_again = load("u1", None).expect("loaded");
-    assert!(
-        unkeyed_again.commit_seq > unkeyed.commit_seq,
-        "no key: every load commits"
-    );
-    assert_eq!(
-        norn_api::analytics_routes::current_manifest(&host, "upload.Items")
-            .expect("read")
-            .expect("current")
-            .commit_seq,
-        unkeyed_again.commit_seq
-    );
+    let mut bound = BTreeMap::new();
+    let mut commits = 0_usize;
+    let mut previous_seq = 0_u64;
+    for (revision, step) in (1_u64..).zip(steps) {
+        let LoadStep::Load(upload, key) = *step else {
+            let (before, _) = items_mapping_pin(&host);
+            host.install_artifacts(
+                &[renamed_items_mapping(&host, revision)],
+                EXTRACTED_AT_MS + revision,
+            )
+            .expect("install mapping edit");
+            assert!(items_mapping_pin(&host).0 > before);
+            continue;
+        };
+        let outcome = load_items(&host, &engine, upload, key);
+        match key.and_then(|key| bound.get(key)) {
+            Some((original, first)) if upload == *original => {
+                let replay = outcome.expect("identical request replays");
+                assert_eq!(
+                    (replay.manifest, replay.receipt, replay.commit_seq),
+                    *first,
+                    "the retry keeps its first receipt"
+                );
+            }
+            Some(_) => {
+                let refused = outcome.expect_err("the key names a different request");
+                assert_eq!(
+                    (refused.status, refused.code.as_str()),
+                    (409, "dataset.request_conflict")
+                );
+            }
+            None => {
+                let loaded = outcome.expect("new request commits");
+                assert!(loaded.commit_seq > previous_seq);
+                previous_seq = loaded.commit_seq;
+                let current = norn_api::analytics_routes::current_manifest(&host, "upload.Items")
+                    .expect("read")
+                    .expect("current manifest");
+                assert_eq!(current.commit_seq, loaded.commit_seq);
+                assert_eq!(current.hash, loaded.manifest);
+                commits = commits.saturating_add(1);
+                if let Some(key) = key {
+                    bound.insert(
+                        key,
+                        (upload, (loaded.manifest, loaded.receipt, loaded.commit_seq)),
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            engine.landed.lock().expect("calls").len(),
+            commits,
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn dataset_requests_preserve_first_receipts_through_edits_and_reloads() {
+    use LoadStep::{EditMapping, Load};
+
+    let keyed = Load("u1", Some("load-1"));
+    let unkeyed = Load("u1", None);
+    let conflict = Load("u2", Some("load-1"));
+    assert_load_sequence(&[keyed, keyed, EditMapping, keyed, conflict, unkeyed, unkeyed]);
+    let steps = proptest::sample::select(vec![
+        keyed,
+        conflict,
+        Load("u2", Some("load-2")),
+        unkeyed,
+        EditMapping,
+    ]);
+    let config = proptest::test_runner::Config::with_cases(12);
+    proptest::proptest!(config, |(program in proptest::collection::vec(steps, 1..=8))| {
+        assert_load_sequence(&program);
+    });
 }
 
 /// MANIFEST-03 + SYNC-REPORT-1: a dataset load is decided as an observation
@@ -1676,16 +1451,7 @@ fn a_dataset_load_is_decided_as_an_observation_load_and_reported_as_its_run() {
         (422, "bulk.unsupported_marking")
     );
     assert_eq!(engine.landed.lock().expect("calls").len(), 0);
-    let loaded = load_dataset(
-        &host,
-        &scope(),
-        Some("loader"),
-        &items("u1", None),
-        &OneUpload,
-        &engine,
-        EXTRACTED_AT_MS,
-    )
-    .expect("loaded");
+    let loaded = load_items(&host, &engine, "u1", None).expect("loaded");
     assert_eq!(
         (loaded.connection_id.as_str(), loaded.rows, loaded.rejected),
         ("upload.items", 3, 1)
@@ -1906,31 +1672,6 @@ fn a_completed_upload_is_kept_in_the_cell_and_read_back() {
     );
 }
 
-/// SYNC-LEASE-1: a claimed run the host stops stepping (its fetch loop died)
-/// holds its connection only for the lease; then a claim takes it over.
-#[test]
-fn an_abandoned_run_releases_its_connection_after_the_lease() {
-    use norn_api::sources::RUN_LEASE_MS;
-    let mut sources = sources();
-    let first = sources
-        .claim("odoo.rest", Trigger::Manual, "user:a", 1_000)
-        .expect("claimed");
-    assert!(matches!(
-        sources.claim(
-            "odoo.rest",
-            Trigger::Manual,
-            "user:b",
-            1_000 + RUN_LEASE_MS - 1
-        ),
-        Err(ClaimError::Running)
-    ));
-    let second = sources
-        .claim("odoo.rest", Trigger::Manual, "user:b", 1_000 + RUN_LEASE_MS)
-        .expect("taken over");
-    assert_ne!(first, second);
-    assert!(sources.running("odoo.rest"));
-}
-
 /// SYNC-PAGE-1: a host's `pageSize` replaces every feed's request size,
 /// within the pull's item bound.
 #[test]
@@ -2018,242 +1759,127 @@ fn a_paced_sync_maps_at_most_its_rows_per_step() {
 /// SYNC-SERIAL-1: one sync runs per cell at a time. While one connection
 /// syncs, another's claim is refused naming it and the schedule claims
 /// nothing; once it ends, the next one runs.
+/// A live claim blocks its own connection and every sibling. Completing the
+/// sync or reaching the lease boundary lets work resume under a new claim.
 #[test]
-fn one_sync_runs_per_cell_at_a_time() {
+fn sync_claim_matrix_fences_live_leases_and_allows_progress() {
+    use norn_api::sources::RUN_LEASE_MS;
     let host = host();
-    let mut sources = sources();
-    sources
-        .claim("odoo.rest", Trigger::Manual, "user:a", EXTRACTED_AT_MS)
-        .expect("claimed");
-    assert_eq!(
-        sources.claim("erpnext.rest", Trigger::Manual, "user:a", EXTRACTED_AT_MS),
-        Err(ClaimError::Busy("odoo.rest".to_owned()))
-    );
-    assert_eq!(sources.due(EXTRACTED_AT_MS), None);
-    let _ = sync(
-        &host,
-        &mut sources,
-        "odoo.rest",
-        ("odoo", true),
-        EXTRACTED_AT_MS,
-    );
-    assert!(!sources.running("odoo.rest"));
-    sources
-        .claim(
-            "erpnext.rest",
-            Trigger::Manual,
-            "user:a",
-            EXTRACTED_AT_MS + 1,
-        )
-        .expect("the next one runs");
+    let at = EXTRACTED_AT_MS;
+    for completed in [false, true] {
+        let mut sources = sources();
+        let claim = |sources: &mut Sources, id, actor, time| {
+            sources.claim(id, Trigger::Manual, actor, time)
+        };
+        let first = claim(&mut sources, "odoo.rest", "user:a", at).expect("first claim");
+        assert!(matches!(
+            claim(&mut sources, "odoo.rest", "user:b", at + RUN_LEASE_MS - 1),
+            Err(ClaimError::Running)
+        ));
+        assert_eq!(
+            claim(&mut sources, "erpnext.rest", "user:b", at),
+            Err(ClaimError::Busy("odoo.rest".to_owned()))
+        );
+        assert_eq!(sources.due(at), None);
+        if completed {
+            let (summary, _) = sync(&host, &mut sources, "odoo.rest", ("odoo", true), at);
+            assert_eq!(summary.outcome, "ok");
+            assert!(!sources.running("odoo.rest"));
+            claim(&mut sources, "erpnext.rest", "user:a", at + 1).expect("next connection");
+        } else {
+            let second = claim(&mut sources, "odoo.rest", "user:b", at + RUN_LEASE_MS)
+                .expect("takeover at lease boundary");
+            assert_ne!(first, second);
+            assert!(sources.running("odoo.rest"));
+        }
+    }
 }
 
-/// TIMER-ALARM-1: a host that was evicted keeps the schedule the cell
-/// recorded. A fresh `Sources` (the host's in-memory state is gone) reads
-/// each connection's last sync end back from its durable connection record,
-/// so the next sync falls due `everyMinutes` after it, not at once.
+/// Reconstructed schedules use the durable end time when present and treat
+/// cells with no recorded timing as never synced.
 #[test]
-fn an_evicted_host_keeps_the_recorded_sync_schedule() {
-    let host = host();
-    let started_ms = 1_794_484_800_000;
-    let ended_ms = started_ms + 5;
-    norn_api::sources::report_upload(
-        &host,
-        &norn_api::sources::UploadRun {
-            id: "upload.items",
-            label: "items.csv",
-            uri: "s3://uploads/demo/items.csv",
-            sha256: &"ab".repeat(32),
-            mapping: "",
-            actor: "viewer@demo",
-            started_ms,
-            ended_ms,
-            counts: (1, 1, 0),
-            reasons: BTreeMap::new(),
-        },
-    );
-    assert!(
-        host.host_object("source.Connection", "upload.items")
-            .expect("read")
-            .is_some(),
-        "the run is recorded"
-    );
-    let config = serde_json::json!([{ "id": "upload.items", "system": "erpnext", "label": "items",
-        "connector": "c", "mapping": "m", "instance": "i",
-        "baseUrl": "https://erp.example.test", "everyMinutes": 15,
-        "orgId": "org_demo", "environmentId": "dev", "secretRefs": [] }])
-    .to_string();
-    let mut evicted = Sources::new(&cell_scope(), &config, &BTreeMap::new())
-        .unwrap_or_else(|error| panic!("configuration: {error}"));
-    let now = started_ms + 60_000;
-    evicted.restore_schedule(&host).expect("restored");
-    assert_eq!(evicted.next_due(now), Some(ended_ms + 15 * 60_000));
-    assert_eq!(evicted.due(now), None, "not due before its schedule");
-    assert_eq!(
-        evicted.due(ended_ms + 15 * 60_000).as_deref(),
-        Some("upload.items")
-    );
-}
-
-/// TIMER-ALARM-1: a cell from before connection records were
-/// recorded has no `source.Connection` type. That is no recorded schedule,
-/// not a restore error: the host opens, and its scheduled connection is due
-/// as one never synced.
-#[test]
-fn a_cell_without_connection_records_restores_no_schedule() {
-    let catalog: Vec<ArtifactEnvelope> = serde_json::from_str(
+fn restored_schedule_matrix_uses_only_recorded_connection_times() {
+    let legacy: Vec<ArtifactEnvelope> = serde_json::from_str(
         &std::fs::read_to_string(
             root().join("fixtures/demo/explorer/three-systems.definitions.json"),
         )
         .expect("retained catalog"),
     )
     .expect("artifacts");
-    let host = host_with(&catalog);
-    assert!(
-        !host
-            .object_type_names()
-            .expect("names")
-            .iter()
-            .any(|name| name == "source.Connection"),
-        "the older cell has no connection records"
-    );
-    let config = serde_json::json!([{ "id": "erpnext.rest", "system": "erpnext", "label": "items",
-        "connector": "c", "mapping": "m", "instance": "i",
-        "baseUrl": "https://erp.example.test", "everyMinutes": 15,
-        "orgId": "org_demo", "environmentId": "dev", "secretRefs": [] }])
-    .to_string();
-    let mut sources = Sources::new(&cell_scope(), &config, &BTreeMap::new())
-        .unwrap_or_else(|error| panic!("configuration: {error}"));
-    sources
-        .restore_schedule(&host)
-        .expect("no recorded schedule is not an error");
-    let now = 1_794_484_800_000;
-    assert_eq!(sources.next_due(now), Some(now));
-}
-
-struct OneShotLedgerFaultEngine {
-    inner: norn_cell::engine::NativeEngine,
-    fail_next_ledger: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    injected_faults: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl norn_cell::engine::SqlEngine for OneShotLedgerFaultEngine {
-    fn execute(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<(), norn_cell::CellError> {
-        if sql.contains("_norn_ledger")
-            && self
-                .fail_next_ledger
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
-            self.injected_faults
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            return Err(norn_cell::CellError::Engine(
-                "injected mid-page ledger fault".to_owned(),
-            ));
+    let started_ms = EXTRACTED_AT_MS;
+    let ended_ms = started_ms + 5;
+    for (host, has_connection_type, recorded, id) in [
+        (host_with(&legacy), false, false, "erpnext.rest"),
+        (host(), true, false, "erpnext.rest"),
+        (host(), true, true, "upload.items"),
+    ] {
+        assert_eq!(
+            host.object_type_names()
+                .expect("names")
+                .iter()
+                .any(|name| name == "source.Connection"),
+            has_connection_type
+        );
+        if recorded {
+            norn_api::sources::report_upload(
+                &host,
+                &norn_api::sources::UploadRun {
+                    id,
+                    label: "items.csv",
+                    uri: "s3://uploads/demo/items.csv",
+                    sha256: &"ab".repeat(32),
+                    mapping: "",
+                    actor: "viewer@demo",
+                    started_ms,
+                    ended_ms,
+                    counts: (1, 1, 0),
+                    reasons: BTreeMap::new(),
+                },
+            );
+            assert!(
+                host.host_object("source.Connection", id)
+                    .expect("read")
+                    .is_some()
+            );
         }
-        self.inner.execute(sql, params)
-    }
-
-    fn query(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<Vec<Vec<norn_cell::engine::SqlValue>>, norn_cell::CellError> {
-        self.inner.query(sql, params)
-    }
-
-    fn execute_batch(&self, sql: &str) -> Result<(), norn_cell::CellError> {
-        self.inner.execute_batch(sql)
-    }
-
-    fn transaction<T, X: From<norn_cell::CellError>>(
-        &self,
-        f: impl FnOnce() -> Result<T, X>,
-    ) -> Result<T, X> {
-        self.inner.transaction(f)
-    }
-
-    fn platform_table_globs(&self) -> &'static [&'static str] {
-        self.inner.platform_table_globs()
-    }
-
-    norn_cell::forward_sql_read_isolation!(inner);
-
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, norn_cell::CellError> {
-        self.inner.read_cache_revision()
-    }
-
-    fn external_data_version(&self) -> Result<Option<u64>, norn_cell::CellError> {
-        self.inner.external_data_version()
-    }
-
-    fn admitted(&self) -> Result<(), norn_cell::CellError> {
-        self.inner.admitted()
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, norn_cell::CellError>,
-    ) -> Result<T, norn_cell::CellError> {
-        self.inner.definition_writes(f)
+        let config = json!([{ "id": id, "system": "erpnext", "label": "items",
+            "connector": "c", "mapping": "m", "instance": "i",
+            "baseUrl": "https://erp.example.test", "everyMinutes": 15,
+            "orgId": "org_demo", "environmentId": "dev", "secretRefs": [] }])
+        .to_string();
+        let mut sources = Sources::new(&cell_scope(), &config, &BTreeMap::new())
+            .unwrap_or_else(|error| panic!("configuration: {error}"));
+        let now = if recorded {
+            started_ms + 60_000
+        } else {
+            started_ms
+        };
+        let expected = if recorded {
+            ended_ms + 15 * 60_000
+        } else {
+            now
+        };
+        sources.restore_schedule(&host).expect("restored schedule");
+        assert_eq!(sources.next_due(now), Some(expected), "{id}");
+        if recorded {
+            assert_eq!(sources.due(now), None);
+        }
+        assert_eq!(sources.due(expected).as_deref(), Some(id));
     }
 }
 
 fn faultable_owning_host(
     fail_next_ledger: std::sync::Arc<std::sync::atomic::AtomicBool>,
     injected_faults: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-) -> DevHost<OneShotLedgerFaultEngine> {
+) -> DevHost<crate::cursor_fault::FaultEngine> {
     let arts = artifacts();
-    let (base, candidate): (Vec<_>, Vec<_>) = arts
-        .iter()
-        .cloned()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let values = |set: &[ArtifactEnvelope]| -> Vec<RuntimeValue> {
-        set.iter()
-            .map(|a| {
-                RuntimeValue::from_json(serde_json::to_value(a).expect("wire")).expect("value")
-            })
-            .collect()
-    };
-    let srcs = ReceiptSources::new(&values(&candidate), &values(&base)).expect("sources");
-    let checked = check_artifact_set_with_receipt(
-        &srcs,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("checked");
-    assert!(checked.receipt.admitted, "{:#?}", checked.diagnostics);
+    let input = admitted_input(&arts).expect("admitted REST catalog");
     let model = norn_api::kernel_set::serving_model(&arts).expect("serving model");
-    let input = InstalledDefinitionInput {
-        canonical_set: String::from_utf8(
-            RuntimeValue::from_json(serde_json::to_value(&arts).expect("set"))
-                .expect("value")
-                .canonical_json()
-                .expect("canonical"),
-        )
-        .expect("UTF-8"),
-        registry: vec![],
-        receipt_sha256: checked.receipt.content_sha256().expect("digest"),
-        admission_receipt: Some(
-            String::from_utf8(checked.receipt.canonical_json().expect("receipt")).expect("UTF-8"),
-        ),
-        readmission: None,
-        diff: json!({}),
-        installed_at: 1,
-        layout: None,
-    };
-    let engine = OneShotLedgerFaultEngine {
-        inner: norn_cell::engine::NativeEngine::open_in_memory().expect("sqlite"),
+    let engine = crate::cursor_fault::FaultEngine::one_shot(
+        norn_cell::engine::NativeEngine::open_in_memory().expect("sqlite"),
         fail_next_ledger,
         injected_faults,
-    };
+    );
     let mut store = CellStore::from_engine(engine, model.clone()).expect("store");
     let scope = cell_scope();
     store

@@ -36,11 +36,14 @@ mod input;
 mod owned_rows;
 mod parameter;
 mod post_slice;
+mod preconditions;
 mod predicate;
 mod receipt;
 mod series;
 mod slice;
+pub mod trace;
 mod transition;
+pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
 

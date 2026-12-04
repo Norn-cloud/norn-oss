@@ -443,47 +443,65 @@ fn flow_source_map_checks_rule_rows_and_graph_references() {
 }
 
 #[test]
-fn flow_source_map_containment_has_one_parent_and_no_cycles() {
-    let rule = norn_checker::decode_artifact_json(&json_of(REORDER_DECISION_RULE))
-        .expect("rule fixture decodes");
-    let mut map = flow_source_map(
-        "retail.reorder",
-        &rule,
-        Vec::new(),
-        vec!["large".to_owned()],
-    );
-    let mut second = map.flows[0].steps[0].clone();
-    second.id = "step-2".to_owned();
-    let mut third = second.clone();
-    third.id = "step-3".to_owned();
-    map.flows[0].steps.extend([second, third]);
-    let edge = |from: &str, to: &str| FlowSourceMapEdge {
-        from: from.to_owned(),
-        to: to.to_owned(),
-        kind: FlowSourceMapEdgeKind::Contains,
-        label: Some("body".to_owned()),
-    };
-    map.flows[0].edges = vec![edge("step-1", "step-2"), edge("step-2", "step-3")];
-    assert_eq!(
-        norn_checker::validate_flow_source_map(&map, std::slice::from_ref(&rule), &[]),
-        []
-    );
+fn three_step_containment_admits_exactly_forests() {
+    use norn_checker::flow_source_map::codes::INVALID_EDGE;
 
-    let mut cyclic = map.clone();
-    cyclic.flows[0].edges.push(edge("step-3", "step-1"));
-    let findings =
-        norn_checker::validate_flow_source_map(&cyclic, std::slice::from_ref(&rule), &[]);
-    assert!(findings.iter().any(|finding| {
-        finding.code.as_str() == norn_checker::flow_source_map::codes::INVALID_EDGE
-            && finding.message.contains("cycle")
-    }));
+    let rule = norn_checker::decode_artifact_json(&json_of(REORDER_DECISION_RULE)).expect("rule");
+    let mut map = flow_source_map("retail.reorder", &rule, Vec::new(), vec!["large".into()]);
+    let flow = &mut map.flows[0];
+    let first = flow.steps[0].clone();
+    let ids = ["step-1", "step-2", "step-3"];
+    flow.steps = ids
+        .iter()
+        .map(|id| FlowSourceMapStep {
+            id: (*id).into(),
+            ..first.clone()
+        })
+        .collect();
 
-    map.flows[0].edges.push(edge("step-1", "step-3"));
-    let findings = norn_checker::validate_flow_source_map(&map, std::slice::from_ref(&rule), &[]);
-    assert!(findings.iter().any(|finding| {
-        finding.code.as_str() == norn_checker::flow_source_map::codes::INVALID_EDGE
-            && finding.message.contains("only one")
-    }));
+    for mask in 0..(1 << 9) {
+        let edges =
+            |from: usize, to: usize| mask & (1 << (from.saturating_mul(3).saturating_add(to))) != 0;
+        map.flows[0].edges = (0..3)
+            .flat_map(|from| {
+                (0..3)
+                    .filter(move |&to| edges(from, to))
+                    .map(move |to| FlowSourceMapEdge {
+                        from: ids[from].into(),
+                        to: ids[to].into(),
+                        kind: FlowSourceMapEdgeKind::Contains,
+                        label: Some("body".into()),
+                    })
+            })
+            .collect();
+
+        let multiple_parents = (0..3).any(|to| (0..3).filter(|&from| edges(from, to)).count() > 1);
+        // Every cycle on three vertices has a simple witness of length 1, 2, or 3.
+        let cycle = (0..3).any(|a| {
+            edges(a, a)
+                || (0..3).any(|b| {
+                    edges(a, b) && (edges(b, a) || (0..3).any(|c| edges(b, c) && edges(c, a)))
+                })
+        });
+        let found = norn_checker::validate_flow_source_map(&map, std::slice::from_ref(&rule), &[]);
+        if multiple_parents {
+            assert!(
+                found
+                    .iter()
+                    .any(|d| d.code == INVALID_EDGE && d.message.contains("only one")),
+                "{mask}: {found:?}"
+            );
+        } else if cycle {
+            assert!(
+                found
+                    .iter()
+                    .any(|d| d.code == INVALID_EDGE && d.message.contains("cycle")),
+                "{mask}: {found:?}"
+            );
+        } else {
+            assert_eq!(found, [], "{mask}");
+        }
+    }
 }
 
 #[test]
@@ -504,63 +522,75 @@ fn bound_env_is_the_derived_environment_of_the_set() {
 }
 
 #[test]
-fn changing_an_entity_definition_changes_the_recorded_env_hash() {
-    let original = receipt(&registry_layer());
+fn receipt_hashes_bind_definition_edits_and_ignore_artifact_order() {
+    let source = registry_layer();
+    let original = receipt(&source);
+    let mut edits = Vec::new();
 
-    // A new property on an object type.
-    let mut added = registry_layer();
+    let mut added = source.clone();
     added[3]["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
-        .push(json!({ "id": "reorder_point", "type": { "kind": "integer" } }));
-    // A property's type.
-    let mut retyped = registry_layer();
-    retyped[3]["payload"]["objectType"]["properties"][1] =
-        json!({ "id": "title", "type": { "kind": "integer" } });
-    // A link's cardinality.
-    let mut relinked = registry_layer();
-    relinked[3]["payload"]["objectType"]["links"][0]["cardinality"]["to"] = json!("many");
-    // A shared property type in the catalog (feeds the environment through `ref`).
-    let mut catalog = registry_layer();
-    catalog[0]["payload"]["propertyTypes"][0]["type"] = json!({ "kind": "integer" });
-    catalog[0]["payload"]["propertyTypes"][0]["constraints"] = json!({});
+        .push(crate::ir_fixture::primitive_property(
+            "reorder_point",
+            "integer",
+        ));
+    edits.push(("added property", true, added));
 
-    for (label, set) in [
-        ("added property", added),
-        ("retyped property", retyped),
-        ("link cardinality", relinked),
-        ("catalog type", catalog),
+    for (label, types_env, artifact, member, value) in [
+        (
+            "property type",
+            true,
+            3,
+            "/objectType/properties/1",
+            crate::ir_fixture::primitive_property("title", "integer"),
+        ),
+        (
+            "link cardinality",
+            true,
+            3,
+            "/objectType/links/0/cardinality/to",
+            json!("many"),
+        ),
+        (
+            "description",
+            false,
+            3,
+            "/objectType/description",
+            json!("Reworded."),
+        ),
     ] {
-        let changed = receipt(&set);
-        assert_ne!(env_sha(&changed), env_sha(&original), "{label}");
+        let mut edited = source.clone();
+        *edited[artifact]["payload"]
+            .pointer_mut(member)
+            .expect("fixture member") = value;
+        edits.push((label, types_env, edited));
+    }
+
+    let mut catalog = source.clone();
+    catalog[0]["payload"]["propertyTypes"][0]["type"] = json!({"kind": "integer"});
+    catalog[0]["payload"]["propertyTypes"][0]["constraints"] = json!({});
+    edits.push(("catalog type", true, catalog));
+
+    for (label, types_env, mut changed) in edits {
+        let actual = receipt(&changed);
+        assert_eq!(env_sha(&actual) != env_sha(&original), types_env, "{label}");
         assert_ne!(
-            changed.artifact_set.sha256, original.artifact_set.sha256,
+            actual.artifact_set.sha256, original.artifact_set.sha256,
             "{label}"
         );
         assert_ne!(
-            changed.content_sha256().expect("hash"),
+            actual.content_sha256().expect("hash"),
             original.content_sha256().expect("hash"),
             "{label}"
         );
+        changed.reverse();
+        assert_eq!(receipt(&changed), actual, "{label} reordered");
     }
-}
 
-#[test]
-fn a_change_that_does_not_type_expressions_keeps_the_env_hash() {
-    let original = receipt(&registry_layer());
-    let mut described = registry_layer();
-    described[3]["payload"]["objectType"]["description"] = json!("Reworded.");
-    let changed = receipt(&described);
-    assert_eq!(env_sha(&changed), env_sha(&original));
-    // The set identity still records the change.
-    assert_ne!(changed.artifact_set.sha256, original.artifact_set.sha256);
-}
-
-#[test]
-fn receipt_is_independent_of_artifact_order() {
-    let mut reversed = registry_layer();
+    let mut reversed = source;
     reversed.reverse();
-    assert_eq!(receipt(&reversed), receipt(&registry_layer()));
+    assert_eq!(receipt(&reversed), original);
 }
 
 #[test]

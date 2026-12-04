@@ -558,6 +558,9 @@ pub(super) const REA_PROFILE_FILE: &str = "rea.profile.json";
 /// The file the L2 Place profile pin is generated into (`registry/packs/place/artifacts`).
 pub(super) const PLACE_PROFILE_FILE: &str = "place.profile.json";
 
+/// The file the Time foundation profile pin is generated into.
+pub(super) const TIME_PROFILE_FILE: &str = "time.profile.json";
+
 /// The file the L2 Roles profile pin is generated into (`registry/profiles/roles`).
 pub(super) const ROLES_PROFILE_FILE: &str = "roles.profile.json";
 
@@ -627,6 +630,18 @@ pub(super) fn place_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
         "Place L2 profile pin",
         "norn.profile.place",
         "location.GeoLocated.interface",
+        members,
+    )
+}
+
+/// Pins the calendar and scheduling artifacts in `registry/packs/time`.
+pub(super) fn time_profile(members: &[norn_ir::ArtifactEnvelope]) -> Value {
+    profile_pin(
+        "time.profile",
+        "time",
+        "Time L1 profile pin",
+        "norn.profile.time",
+        "time.Calendar.entity",
         members,
     )
 }

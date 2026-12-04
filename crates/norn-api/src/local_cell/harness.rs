@@ -292,3 +292,107 @@ impl ScenarioCell {
         Ok(false)
     }
 }
+
+impl ScenarioCell {
+    /// Capture committed state for the isolated exploration session.
+    pub(crate) fn explore_snapshot(&self) -> Result<crate::explore::Snapshot, Refusal> {
+        use serde_json::{Value, json};
+        const MAX_ROWS: usize = 4_096;
+        const MAX_COMMITS: u64 = 4_096;
+        let host = &self.cell.host;
+        let _reading = host.reading();
+        let guard = host.cell()?;
+        let reader = guard.store().read();
+        let head = guard.store().verified_head().map_err(Refusal::host)?;
+        if head.commits > MAX_COMMITS {
+            return Err(Refusal::invalid("exploration commit limit exceeded"));
+        }
+        let mut rows = std::collections::BTreeMap::new();
+        let mut object_types = Vec::new();
+        let catalog = reader.model().type_catalog();
+        for kind in reader.model().object_types() {
+            object_types.push(json!({"name":kind.name,"immutable":kind.immutable,
+                "lifecycles":catalog.lifecycles(&kind.name).into_values().collect::<Vec<_>>(),
+                "properties":kind.properties, "lineage":catalog.lineage(&kind.name)}));
+            let (keys, exhausted) = reader
+                .root_rows(MAIN_WORLD, kind.name.as_str(), MAX_ROWS)
+                .map_err(Refusal::host)?;
+            if !exhausted {
+                return Err(Refusal::invalid("exploration row limit exceeded"));
+            }
+            for (id, object_type) in keys {
+                let key = (object_type, id);
+                if rows.contains_key(&key) {
+                    continue;
+                }
+                if let Some(record) = reader
+                    .object(MAIN_WORLD, &key.0, &key.1)
+                    .map_err(Refusal::host)?
+                {
+                    rows.insert(
+                        key,
+                        crate::explore::ObjectRow {
+                            object_type: record.object_type,
+                            id: record.id,
+                            scope: record.scope,
+                            version: record.version,
+                            values: record.values,
+                        },
+                    );
+                }
+            }
+            if rows.len() > MAX_ROWS {
+                return Err(Refusal::invalid("exploration row limit exceeded"));
+            }
+        }
+        let artifacts = reader
+            .installed_definitions(None)
+            .map_err(Refusal::host)?
+            .map(|set| serde_json::from_str::<Vec<Value>>(&set.canonical_set))
+            .transpose()
+            .map_err(Refusal::host)?
+            .unwrap_or_default();
+        let effects = reader
+            .receipts()
+            .map_err(Refusal::host)?
+            .into_iter()
+            .filter(|receipt| {
+                !(receipt.body.enqueued.is_empty() && receipt.body.scheduled.is_empty())
+            })
+            .map(|receipt| {
+                let effect = norn_ir::runtime::encode(&json!({
+                    "commitSeq":receipt.body.commit_seq, "enqueued":receipt.body.enqueued,
+                    "scheduled":receipt.body.scheduled,
+                }))
+                .map_err(Refusal::host)?;
+                Ok((receipt.hash, effect))
+            })
+            .collect::<Result<_, Refusal>>()?;
+        Ok(crate::explore::Snapshot {
+            rows,
+            commits: head.commits,
+            sequence: head.seq,
+            effects,
+            artifacts,
+            object_types,
+        })
+    }
+}
+
+impl ScenarioCell {
+    /// Evaluate a bounded candidate predicate over all matching committed rows.
+    pub fn explore_invariant_holds(
+        &self,
+        expr: &str,
+        object_type: Option<&str>,
+    ) -> Result<bool, Refusal> {
+        crate::explore::invariant_holds(&self.explore_snapshot()?, expr, object_type)
+    }
+}
+
+impl ScenarioCell {
+    /// Capture ephemeral decision provenance for an operation on this scenario.
+    pub fn explore_trace<T>(&self, run: impl FnOnce(&Self) -> T) -> (T, serde_json::Value) {
+        super::explore_trace::capture(|| run(self))
+    }
+}

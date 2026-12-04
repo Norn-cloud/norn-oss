@@ -100,39 +100,34 @@ mod suite {
     }
 
     #[test]
-    fn rejects_unknown_top_level_payload_fields_with_a_stable_diagnostic() {
-        let mut source =
-            serde_json::to_value(entity_artifact()).expect("entity artifact should serialize");
-        source["payload"]["unknownTopLevel"] = serde_json::json!(true);
-        let artifact: ArtifactEnvelope =
-            serde_json::from_value(source).expect("unknown field should reach validation");
-
-        let diagnostics = artifact
-            .validate()
-            .expect_err("unknown payload fields must fail closed");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "entity.validation.invalid_payload"
-                && diagnostic.message == "unknown field 'unknownTopLevel' is not allowed"
-                && diagnostic.path.as_deref() == Some("payload.unknownTopLevel")
-        }));
-    }
-
-    #[test]
-    fn rejects_non_object_extensions_with_a_validation_diagnostic() {
-        let mut source =
-            serde_json::to_value(entity_artifact()).expect("entity artifact should serialize");
-        source["payload"]["extensions"] = serde_json::json!("not-an-object-map");
-        let artifact: ArtifactEnvelope =
-            serde_json::from_value(source).expect("invalid extensions should reach validation");
-
-        let diagnostics = artifact
-            .validate()
-            .expect_err("non-object extensions must fail validation");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "entity.validation.invalid_payload"
-                && diagnostic.message == "extensions must be an object map"
-                && diagnostic.path.as_deref() == Some("payload.extensions")
-        }));
+    fn rejects_unrecognized_or_malformed_entity_members_at_the_member() {
+        for (member, value, message) in [
+            (
+                "unknownTopLevel",
+                json!(true),
+                "unknown field 'unknownTopLevel' is not allowed",
+            ),
+            (
+                "extensions",
+                json!("not-an-object-map"),
+                "extensions must be an object map",
+            ),
+        ] {
+            let mut source = serde_json::to_value(entity_artifact()).expect("entity serializes");
+            source["payload"][member] = value;
+            let artifact: ArtifactEnvelope =
+                serde_json::from_value(source).expect("member reaches validation");
+            let path = format!("payload.{member}");
+            let diagnostics = artifact.validate().expect_err(member);
+            assert!(
+                diagnostics.iter().any(|d| {
+                    d.code == "entity.validation.invalid_payload"
+                        && d.path.as_deref() == Some(path.as_str())
+                        && d.message == message
+                }),
+                "{member}: {diagnostics:?}"
+            );
+        }
     }
 
     #[test]
@@ -265,161 +260,125 @@ mod suite {
         assert!(artifact.validate().is_ok());
     }
 
-    #[test]
-    fn rejects_whitespace_padded_poll_fanout_bindings() {
-        let canonical =
-            include_str!("../../../../fixtures/connectors/google-directory.connector.json");
-        let source: serde_json::Value =
-            serde_json::from_str(canonical).expect("Google connector artifact");
-        let artifact: ArtifactEnvelope =
-            serde_json::from_value(source.clone()).expect("connector envelope");
-        artifact
-            .validate()
-            .expect("canonical poll profile is admitted");
+    const GOOGLE_DIRECTORY: &str =
+        include_str!("../../../../fixtures/connectors/google-directory.connector.json");
+    const FRAPPE: &str = include_str!("../../../../fixtures/connectors/frappe.connector.json");
+    const CONNECTOR_CODE: &str = "connector.validation.invalid_payload";
 
-        let mut invalid = source;
-        invalid["payload"]["extensions"]["norn.poll/1"]["feeds"][3]["fanout"]["pathBinding"] =
-            json!(" groupId ");
-        let artifact: ArtifactEnvelope =
-            serde_json::from_value(invalid).expect("mutated connector envelope");
-        let diagnostics = artifact
-            .validate()
-            .expect_err("binding whitespace changes the declared endpoint key");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "connector.validation.invalid_payload"
-                && diagnostic.path.as_deref()
-                    == Some("payload.extensions.norn.poll/1.feeds[3].fanout")
-        }));
+    fn read_envelope(source: serde_json::Value) -> ArtifactEnvelope {
+        serde_json::from_value(source).expect("fixture envelope decodes")
     }
 
     #[test]
-    fn poll_fanout_accepts_declared_query_binding_and_refuses_unbound_name() {
-        let canonical =
-            include_str!("../../../../fixtures/connectors/google-directory.connector.json");
-        let mut source: serde_json::Value =
-            serde_json::from_str(canonical).expect("connector fixture");
-        let resources = source["payload"]["resources"]
+    fn connector_poll_bindings_resolve_to_declared_path_or_query_arguments() {
+        let google: serde_json::Value =
+            serde_json::from_str(GOOGLE_DIRECTORY).expect("Google fixture");
+        let frappe: ArtifactEnvelope = serde_json::from_str(FRAPPE).expect("ERPNext fixture");
+        assert!(frappe.validate().is_ok());
+        assert!(read_envelope(google.clone()).validate().is_ok());
+
+        let mut query = google.clone();
+        let resource = query["payload"]["resources"]
             .as_array_mut()
-            .expect("resources");
-        let resource = resources
+            .expect("resources")
             .iter_mut()
             .find(|resource| {
                 resource["endpoint"]
                     .as_str()
-                    .is_some_and(|endpoint| endpoint.contains("{groupId}"))
+                    .is_some_and(|path| path.contains("{groupId}"))
             })
             .expect("child resource");
         resource["endpoint"] = json!("/members");
         resource["queryParams"] = json!({"group": "{groupId}"});
-        let artifact: ArtifactEnvelope =
-            serde_json::from_value(source.clone()).expect("query connector");
-        artifact.validate().expect("query-bound fanout admitted");
-        let resources = source["payload"]["resources"]
+        assert!(read_envelope(query.clone()).validate().is_ok());
+
+        for mut source in [google.clone(), query.clone()] {
+            for binding in [" groupId ", "unbound"] {
+                source["payload"]["extensions"]["norn.poll/1"]["feeds"][3]["fanout"]["pathBinding"] =
+                    json!(binding);
+                assert_envelope_errors(
+                    &read_envelope(source.clone()),
+                    &[(
+                        CONNECTOR_CODE,
+                        "payload.extensions.norn.poll/1.feeds[3].fanout",
+                    )],
+                );
+            }
+        }
+
+        let child = query["payload"]["resources"]
             .as_array_mut()
-            .expect("resources");
-        let resource = resources
+            .expect("resources")
             .iter_mut()
             .find(|resource| resource["endpoint"] == "/members")
             .expect("child");
-        resource["queryParams"] = json!({"group": "literal"});
-        let artifact: ArtifactEnvelope = serde_json::from_value(source).expect("unbound connector");
-        assert!(artifact.validate().is_err());
-    }
+        child["queryParams"]["group"] = json!("literal");
+        assert_envelope_errors(
+            &read_envelope(query),
+            &[(
+                CONNECTOR_CODE,
+                "payload.extensions.norn.poll/1.feeds[3].fanout",
+            )],
+        );
 
-    #[test]
-    fn poll_connector_paths_accept_canonical_erpnext_and_google_packs() {
-        let fixtures = [
-            (
-                "ERPNext",
-                include_str!("../../../../fixtures/connectors/frappe.connector.json"),
-            ),
-            (
-                "Google Directory",
-                include_str!("../../../../fixtures/connectors/google-directory.connector.json"),
-            ),
-        ];
-
-        for (name, source) in fixtures {
-            let value: serde_json::Value = serde_json::from_str(source).expect("provider artifact");
-            let artifact: ArtifactEnvelope =
-                serde_json::from_value(value).expect("provider connector envelope");
-            assert!(artifact.validate().is_ok(), "{name} paths remain admitted");
-        }
-    }
-
-    #[test]
-    fn poll_connector_paths_report_each_malformed_key_at_its_field() {
-        let canonical =
-            include_str!("../../../../fixtures/connectors/google-directory.connector.json");
-        let source: serde_json::Value = serde_json::from_str(canonical).expect("Google artifact");
-        let mut malformed_paths = vec![
-            String::new(),
-            " /id".to_owned(),
-            "/id ".to_owned(),
-            "a..b".to_owned(),
-            "a[no]".to_owned(),
-            "a[1".to_owned(),
-            "a[1][2]".to_owned(),
-            "a[1]junk".to_owned(),
-            "a[999999999999999999999999999999999999999]".to_owned(),
-            "/id~2".to_owned(),
-            "/id\u{1}".to_owned(),
-        ];
-        malformed_paths.push(format!("/{}", "a".repeat(1_024)));
-
-        for path in malformed_paths {
-            let mut invalid_record_key = source.clone();
-            invalid_record_key["payload"]["extensions"]["norn.poll/1"]["feeds"][1]["recordKeyPath"] =
-                json!(path);
-            let artifact: ArtifactEnvelope =
-                serde_json::from_value(invalid_record_key).expect("record key fixture");
-            let diagnostics = artifact
-                .validate()
-                .expect_err("malformed recordKeyPath must be rejected");
-            assert!(diagnostics.iter().any(|diagnostic| {
-                diagnostic.code == "connector.validation.invalid_payload"
-                    && diagnostic.message.contains("recordKeyPath is invalid:")
-                    && diagnostic.path.as_deref()
-                        == Some("payload.extensions.norn.poll/1.feeds[1].recordKeyPath")
-            }));
-
-            let mut invalid_fanout_key = source.clone();
-            invalid_fanout_key["payload"]["extensions"]["norn.poll/1"]["feeds"][3]["fanout"]["keyPath"] =
-                json!(path);
-            let artifact: ArtifactEnvelope =
-                serde_json::from_value(invalid_fanout_key).expect("fanout key fixture");
-            let diagnostics = artifact
-                .validate()
-                .expect_err("malformed fanout keyPath must be rejected");
-            assert!(diagnostics.iter().any(|diagnostic| {
-                diagnostic.code == "connector.validation.invalid_payload"
-                    && diagnostic.message.contains("fanout keyPath is invalid:")
-                    && diagnostic.path.as_deref()
-                        == Some("payload.extensions.norn.poll/1.feeds[3].fanout.keyPath")
-            }));
-        }
-    }
-
-    #[test]
-    fn rejects_duplicate_poll_resource_ids() {
-        let canonical =
-            include_str!("../../../../fixtures/connectors/google-directory.connector.json");
-        let mut source: serde_json::Value =
-            serde_json::from_str(canonical).expect("Google connector artifact");
-        let duplicate = source["payload"]["resources"][0].clone();
-        source["payload"]["resources"]
+        let mut duplicate = google;
+        let resources = duplicate["payload"]["resources"]
             .as_array_mut()
-            .expect("resource array")
-            .push(duplicate);
-        let artifact: ArtifactEnvelope =
-            serde_json::from_value(source).expect("mutated connector envelope");
-        let diagnostics = artifact
-            .validate()
-            .expect_err("resource ids must be unique");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "connector.validation.invalid_payload"
-                && diagnostic.path.as_deref() == Some("payload.resources[4].resourceId")
-        }));
+            .expect("resources");
+        resources.push(resources[0].clone());
+        assert_envelope_errors(
+            &read_envelope(duplicate),
+            &[(CONNECTOR_CODE, "payload.resources[4].resourceId")],
+        );
+    }
+
+    #[test]
+    fn connector_poll_keys_report_malformed_paths_at_both_locations() {
+        let google: serde_json::Value =
+            serde_json::from_str(GOOGLE_DIRECTORY).expect("Google fixture");
+        let oversized = format!("/{}", "a".repeat(1_024));
+        for path in [
+            "",
+            " /id",
+            "/id ",
+            "a..b",
+            "a[no]",
+            "a[1",
+            "a[1][2]",
+            "a[1]junk",
+            "a[999999999999999999999999999999999999999]",
+            "/id~2",
+            "/id\u{1}",
+            &oversized,
+        ] {
+            for (relative, field, message) in [
+                (
+                    "/1/recordKeyPath",
+                    "feeds[1].recordKeyPath",
+                    "recordKeyPath is invalid:",
+                ),
+                (
+                    "/3/fanout/keyPath",
+                    "feeds[3].fanout.keyPath",
+                    "fanout keyPath is invalid:",
+                ),
+            ] {
+                let mut invalid = google.clone();
+                *invalid["payload"]["extensions"]["norn.poll/1"]["feeds"]
+                    .pointer_mut(relative)
+                    .expect("fixture key path") = json!(path);
+                let found = read_envelope(invalid)
+                    .validate()
+                    .expect_err("malformed key path");
+                let expected_path = format!("payload.extensions.norn.poll/1.{field}");
+                assert!(
+                    found.iter().any(|d| d.code == CONNECTOR_CODE
+                        && d.path.as_deref() == Some(&expected_path)
+                        && d.message.contains(message)),
+                    "{field} = {path:?}: {found:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -545,68 +504,37 @@ mod suite {
     }
 
     #[test]
-    fn validates_connector_custom_step_hook_schemas() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Connector,
-            json!({
-                "connectorVersion": "0.1",
-                "auth": { "kind": "none" },
-                "resources": [{
-                    "kind": "csv_import",
-                    "resourceId": "inventory",
-                    "delimiter": ",",
-                    "columns": ["sku"]
-                }],
-                "mappings": [],
-                "customStepHooks": [{
-                    "hookId": "retail.connector.inventory.fetch_page",
-                    "installId": "install_inventory_fetch_page",
-                    "extensionVersion": "0.1.0",
-                    "requiredServices": ["provider_client"],
-                    "scopeCapabilities": ["connector.run"],
-                    "inputSchema": { "type": "object" },
-                    "outputSchema": { "type": "object" },
-                    "errorSchema": { "type": "object" }
-                }]
-            }),
+    fn connector_hooks_require_each_schema_to_be_an_object() {
+        let kind = ArtifactKind::Connector;
+        let payload = json!({
+            "connectorVersion": "0.1",
+            "auth": { "kind": "none" },
+            "resources": [{ "kind": "csv_import", "resourceId": "inventory", "delimiter": ",", "columns": ["sku"] }],
+            "mappings": [],
+            "customStepHooks": [{
+                "hookId": "retail.connector.inventory.fetch_page",
+                "installId": "install_inventory_fetch_page",
+                "extensionVersion": "0.1.0",
+                "requiredServices": ["provider_client"],
+                "scopeCapabilities": ["connector.run"],
+                "inputSchema": { "type": "object" },
+                "outputSchema": { "type": "object" },
+                "errorSchema": { "type": "object" }
+            }]
+        });
+        assert!(
+            artifact_with_payload(&kind, payload.clone())
+                .validate()
+                .is_ok()
         );
-
-        assert!(artifact.validate().is_ok());
-    }
-
-    #[test]
-    fn rejects_connector_custom_step_hook_without_schema_objects() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Connector,
-            json!({
-                "connectorVersion": "0.1",
-                "auth": { "kind": "none" },
-                "resources": [{
-                    "kind": "csv_import",
-                    "resourceId": "inventory",
-                    "delimiter": ",",
-                    "columns": ["sku"]
-                }],
-                "mappings": [],
-                "customStepHooks": [{
-                    "hookId": "retail.connector.inventory.fetch_page",
-                    "installId": "install_inventory_fetch_page",
-                    "extensionVersion": "0.1.0",
-                    "requiredServices": ["provider_client"],
-                    "scopeCapabilities": ["connector.run"],
-                    "inputSchema": "object",
-                    "outputSchema": { "type": "object" },
-                    "errorSchema": { "type": "object" }
-                }]
-            }),
-        );
-
-        let diagnostics = artifact
-            .validate()
-            .expect_err("custom step schema should fail");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.path == Some("payload.customStepHooks[0].inputSchema".to_string())
-        }));
+        for field in ["inputSchema", "outputSchema", "errorSchema"] {
+            let path = format!("payload.customStepHooks[0].{field}");
+            for invalid in [json!("object"), json!([]), serde_json::Value::Null] {
+                let mut changed = payload.clone();
+                changed["customStepHooks"][0][field] = invalid;
+                assert_payload_errors(&kind, changed, &[(CONNECTOR_CODE, &path)]);
+            }
+        }
     }
 
     #[test]
@@ -646,134 +574,88 @@ mod suite {
     }
 
     #[test]
-    fn rejects_customization_custom_hook_without_executable_boundary() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Customization,
-            json!({
-                "customizationVersion": "0.1",
-                "customizationId": "crm.customer.live_validation",
-                "intent": {
-                    "summary": "Validate customer credit state before approval",
-                    "requestedBy": "agent"
-                },
-                "targetArtifact": {
-                    "artifactId": "crm.entity.customer",
-                    "kind": "entity",
-                    "version": "0.1.0"
-                },
-                "overlay": {
-                    "kind": "validation",
-                    "operations": [{ "op": "custom_hook" }]
-                },
-                "approval": { "state": "proposed", "required": true },
-                "scopeRequired": ["orgId", "workspaceId", "environmentId"]
-            }),
+    fn customization_hooks_require_an_executable_without_ambient_authority() {
+        const INVALID: &str = "customization.validation.invalid_payload";
+        let kind = ArtifactKind::Customization;
+        let mut hook = json!({
+            "customizationVersion": "0.1", "customizationId": "crm.customer.live_validation",
+            "intent": { "summary": "Validate customer credit state before approval", "requestedBy": "agent" },
+            "targetArtifact": { "artifactId": "crm.entity.customer", "kind": "entity", "version": "0.1.0" },
+            "overlay": { "kind": "validation", "operations": [{ "op": "custom_hook" }] },
+            "approval": { "state": "proposed", "required": true },
+            "scopeRequired": ["orgId", "workspaceId", "environmentId"]
+        });
+        assert_payload_errors(&kind, hook.clone(), &[(INVALID, "payload.executable")]);
+        hook["executable"] = json!({
+            "boundary": "capability_rpc",
+            "inputSchema": { "type": "object" },
+            "outputSchema": { "type": "object" },
+            "errorSchema": { "type": "object" },
+            "requiredServices": ["customer_state"],
+            "scopeCapabilities": ["crm.customer.read"],
+            "resourceLimits": {
+                "maxWallTimeMs": 1000, "maxMemoryMb": 128, "maxNetworkCalls": 2, "maxStorageBytes": 0
+            }
+        });
+        assert!(
+            artifact_with_payload(&kind, hook.clone())
+                .validate()
+                .is_ok()
         );
-
-        let diagnostics = artifact
-            .validate()
-            .expect_err("custom hook must declare executable contract");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "customization.validation.invalid_payload"
-                && diagnostic.path.as_deref() == Some("payload.executable")
-        }));
-    }
-
-    #[test]
-    fn rejects_customization_executable_with_ambient_database_access() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Customization,
-            json!({
-                "customizationVersion": "0.1",
-                "customizationId": "crm.customer.live_validation",
-                "intent": {
-                    "summary": "Validate customer credit state before approval",
-                    "requestedBy": "agent"
-                },
-                "targetArtifact": {
-                    "artifactId": "crm.entity.customer",
-                    "kind": "entity",
-                    "version": "0.1.0"
-                },
-                "overlay": {
-                    "kind": "validation",
-                    "operations": [{ "op": "custom_hook" }]
-                },
-                "approval": { "state": "proposed", "required": true },
-                "scopeRequired": ["orgId", "workspaceId", "environmentId"],
-                "executable": {
-                    "boundary": "capability_rpc",
-                    "inputSchema": { "type": "object" },
-                    "outputSchema": { "type": "object" },
-                    "errorSchema": { "type": "object" },
-                    "requiredServices": ["customer_state"],
-                    "scopeCapabilities": ["crm.customer.read"],
-                    "resourceLimits": {
-                        "maxWallTimeMs": 1000,
-                        "maxMemoryMb": 128,
-                        "maxNetworkCalls": 2,
-                        "maxStorageBytes": 0
-                    },
-                    "directDatabaseAccess": true
-                }
-            }),
-        );
-
-        let diagnostics = artifact
-            .validate()
-            .expect_err("direct DB access must fail closed");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "customization.validation.invalid_payload"
-                && diagnostic.path.as_deref() == Some("payload.executable.directDatabaseAccess")
-        }));
-    }
-
-    #[test]
-    fn validates_action_payload_shape() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Action,
-            json!({
-                "actionId": "retail.replenishment.approve",
-                "scopeRequired": ["orgId", "workspaceId", "environmentId"],
-                "idempotent": true,
-                "ledgered": true,
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": false
-                },
-                "outputSchema": {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": false
-                }
-            }),
-        );
-
-        assert!(artifact.validate().is_ok());
-    }
-
-    #[test]
-    fn rejects_action_payload_missing_versioned_contract_fields() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Action,
-            json!({
-                "actionId": "retail.replenishment.approve",
-                "ledgered": true
-            }),
-        );
-
-        let diagnostics = artifact
-            .validate()
-            .expect_err("ActionIR contract fields should be required");
-        for path in ["payload.scopeRequired", "payload.idempotent"] {
-            assert!(
-                diagnostics.iter().any(|diagnostic| {
-                    diagnostic.code == "action.validation.invalid_payload"
-                        && diagnostic.path.as_deref() == Some(path)
-                }),
-                "expected action.validation.invalid_payload at {path}, got: {diagnostics:?}"
+        for field in ["directDatabaseAccess", "ambientCredentials"] {
+            let mut changed = hook.clone();
+            changed["executable"][field] = json!(true);
+            assert_payload_errors(
+                &kind,
+                changed,
+                &[(INVALID, &format!("payload.executable.{field}"))],
             );
+        }
+    }
+
+    #[test]
+    fn action_payload_requires_versioned_contract_fields() {
+        const CONTRACT: &str = "action.validation.invalid_payload";
+        const SCHEMA: &str = "action.validation.invalid_schema";
+        let schema = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+        let fields = [
+            (
+                1,
+                "scopeRequired",
+                json!(["orgId", "workspaceId", "environmentId"]),
+                CONTRACT,
+                "payload.scopeRequired",
+            ),
+            (2, "idempotent", json!(true), CONTRACT, "payload.idempotent"),
+            (
+                4,
+                "inputSchema",
+                schema.clone(),
+                SCHEMA,
+                "payload.inputSchema",
+            ),
+            (8, "outputSchema", schema, SCHEMA, "payload.outputSchema"),
+        ];
+        for present in 0_u8..16 {
+            let mut payload =
+                json!({ "actionId": "retail.replenishment.approve", "ledgered": true });
+            let mut missing = Vec::new();
+            for (bit, member, value, code, path) in &fields {
+                if present & bit == 0 {
+                    missing.push((*code, *path));
+                } else {
+                    payload[*member] = value.clone();
+                }
+            }
+            if missing.is_empty() {
+                assert!(
+                    artifact_with_payload(&ArtifactKind::Action, payload)
+                        .validate()
+                        .is_ok()
+                );
+            } else {
+                assert_payload_errors(&ArtifactKind::Action, payload, &missing);
+            }
         }
     }
 
@@ -1083,6 +965,28 @@ mod suite {
         }
     }
 
+    #[track_caller]
+    fn assert_payload_errors(
+        kind: &ArtifactKind,
+        payload: serde_json::Value,
+        expected: &[(&str, &str)],
+    ) {
+        assert_envelope_errors(&artifact_with_payload(kind, payload), expected);
+    }
+
+    #[track_caller]
+    fn assert_envelope_errors(artifact: &ArtifactEnvelope, expected: &[(&str, &str)]) {
+        let diagnostics = artifact.validate().expect_err("invalid artifact");
+        for &(code, path) in expected {
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == code && d.path.as_deref() == Some(path)),
+                "expected {code} at {path}, got {diagnostics:?}"
+            );
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Entity / Relation payload validation (closing lib.rs:487 hole)
     // -----------------------------------------------------------------------
@@ -1100,39 +1004,17 @@ mod suite {
     }
 
     #[test]
-    fn rejects_entity_without_fields() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Entity,
+    fn rejects_missing_or_non_object_entity_fields() {
+        for payload in [
             json!({ "objectKind": "commerce.Product" }),
-        );
-        let diagnostics = artifact
-            .validate()
-            .expect_err("entity without fields must fail");
-        assert!(
-            diagnostics.iter().any(|d| {
-                d.code == "entity.validation.invalid_payload"
-                    && d.path.as_deref() == Some("payload.fields")
-            }),
-            "expected entity.validation.invalid_payload at payload.fields, got: {diagnostics:?}"
-        );
-    }
-
-    #[test]
-    fn rejects_entity_with_non_object_fields() {
-        let artifact = artifact_with_payload(
-            &ArtifactKind::Entity,
             json!({ "objectKind": "commerce.Product", "fields": "not-an-object" }),
-        );
-        let diagnostics = artifact
-            .validate()
-            .expect_err("entity with non-object fields must fail");
-        assert!(
-            diagnostics.iter().any(|d| {
-                d.code == "entity.validation.invalid_payload"
-                    && d.path.as_deref() == Some("payload.fields")
-            }),
-            "expected entity.validation.invalid_payload at payload.fields, got: {diagnostics:?}"
-        );
+        ] {
+            assert_payload_errors(
+                &ArtifactKind::Entity,
+                payload,
+                &[("entity.validation.invalid_payload", "payload.fields")],
+            );
+        }
     }
 
     #[test]
@@ -1289,44 +1171,20 @@ mod suite {
     }
 
     #[test]
-    fn rejects_relation_with_invalid_cardinality() {
-        let artifact = artifact_with_payload(
+    fn rejects_missing_or_malformed_relation_members() {
+        const INVALID: &str = "relation.validation.invalid_payload";
+        let endpoints = json!({ "from": "commerce.Customer", "to": "commerce.Invoice" });
+        let mut bad_cardinality = endpoints;
+        bad_cardinality["cardinality"] = json!("sometimes");
+        assert_payload_errors(
             &ArtifactKind::Relation,
-            json!({
-                "from": "commerce.Customer",
-                "to": "commerce.Invoice",
-                "cardinality": "sometimes"
-            }),
+            bad_cardinality,
+            &[(INVALID, "payload.cardinality")],
         );
-        let diagnostics = artifact
-            .validate()
-            .expect_err("relation with invalid cardinality must fail");
-        assert!(
-            diagnostics.iter().any(|d| {
-                d.code == "relation.validation.invalid_payload"
-                    && d.path.as_deref() == Some("payload.cardinality")
-            }),
-            "expected payload.cardinality, got: {diagnostics:?}"
-        );
-    }
-
-    #[test]
-    fn rejects_relation_without_from() {
-        let artifact = artifact_with_payload(
+        assert_payload_errors(
             &ArtifactKind::Relation,
-            json!({
-                "to": "commerce.Invoice"
-            }),
-        );
-        let diagnostics = artifact
-            .validate()
-            .expect_err("relation without from must fail");
-        assert!(
-            diagnostics.iter().any(|d| {
-                d.code == "relation.validation.invalid_payload"
-                    && d.path.as_deref() == Some("payload.from")
-            }),
-            "expected payload.from, got: {diagnostics:?}"
+            json!({ "to": "commerce.Invoice" }),
+            &[(INVALID, "payload.from")],
         );
     }
 

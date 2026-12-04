@@ -21,53 +21,31 @@
     reason = "action correspondence"
 )]
 
+use crate::hosted::request as http_request;
+use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
 use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
-use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::actions::ActionPolicy;
 use norn_cell_do::base;
-use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::TokenPrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const ISSUER: &str = "https://studio-preview.example";
-const NOW: u64 = 1_800_000_000;
 const MELT_ACTION: &str = "constitution.melt.convert";
 const MELT: &str = "constitution.Melt";
 const POLICY: &str = "constitution.melt.access.policy";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 
-use super::provision::{jwks, sign_bearer};
-
 fn token(kind: &str, org: &str, role: &str) -> String {
-    let amr = if kind == "service" {
-        "api_key"
-    } else {
-        "password"
-    };
-    let claims = json!({ "iss": ISSUER, "aud": "norn-host", "sub": format!("{kind}-{role}-of-{org}"),
-            "iat": NOW - 10, "exp": NOW + 290,
-            "norn": { "kind": kind, "org": org, "role": role, "amr": amr } });
-    sign_bearer(&claims)
+    bearer(kind, org, role, &format!("{kind}-{role}-of-{org}"), false)
 }
 
 fn user(role: &str) -> String {
     token("user", "org_a", role)
 }
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
-}
-
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 
 /// The melt artifacts, re-scoped to the tenant, with the action's `access`
 /// set by `access` (or removed).
@@ -124,14 +102,7 @@ impl Cell {
     fn call(&mut self, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
         self.tenant.handle(
             &self.tokens,
-            &Request {
-                method,
-                path,
-                query: QUERY,
-                authorization: auth,
-                now: NOW,
-                body,
-            },
+            &http_request(method, path, QUERY, auth, NOW, body),
         )
     }
 
@@ -156,17 +127,7 @@ impl Cell {
 
 /// The tenant cell stored at `path`, opened as the host opens it.
 fn opened(path: &Path) -> Cell {
-    let file = path.to_owned();
-    let tenant = Tenant::open(
-        scope(),
-        &DEMO_GRANTS,
-        Box::new(move || {
-            NativeEngine::open(&file, StoreOptions::default()).map_err(|error| error.to_string())
-        }),
-        Some(&HANDLE_KEY),
-    )
-    .unwrap();
-    let tokens = TokenPrincipals::new(ISSUER, &jwks(), scope(), tenant.caller(), NOW).unwrap();
+    let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
     Cell { tenant, tokens }
 }
 
@@ -174,11 +135,7 @@ fn opened(path: &Path) -> Cell {
 /// what it answered.
 fn provision(path: &Path, artifacts: &[Value]) -> (Cell, Response) {
     let mut cell = opened(path);
-    let body = json!({
-        "baseSha256": base::trusted_base().unwrap().sha256(),
-        "artifacts": artifacts,
-    })
-    .to_string();
+    let body = crate::hosted::submission(artifacts).unwrap().to_string();
     let response = cell.call("POST", PROVISION_PATH, Some(&user("owner")), &body);
     (cell, response)
 }
@@ -238,69 +195,44 @@ fn denial(cell: &mut Cell) -> Response {
 }
 
 #[test]
-fn the_scopes_policy_decides_a_call() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("a.sqlite"), &with_policy(&["admin"]));
-    let denied = denial(&mut cell);
-    let refused: [(&str, Option<String>); 8] = [
-        ("anonymous", None),
-        ("member", Some(user("member"))),
-        ("viewer", Some(user("viewer"))),
-        ("owner", Some(user("owner"))),
-        ("service member", Some(token("service", "org_a", "member"))),
-        ("service admin", Some(token("service", "org_a", "admin"))),
-        (
-            "another organization's admin",
+fn action_calls_match_the_policy_for_each_principal_kind_and_role() {
+    let dir = tempfile::tempdir().unwrap();
+    for allowed in [["admin"].as_slice(), ["member"].as_slice()] {
+        let mut cell = provisioned(&dir.path().join(allowed[0]), &with_policy(allowed));
+        let denied = denial(&mut cell);
+        let mut committed = 0;
+        for kind in ["user", "service"] {
+            for role in ["viewer", "member", "admin", "owner"] {
+                let auth = token(kind, "org_a", role);
+                let id = format!("{kind}-{role}");
+                let response = cell.melt(MELT_ACTION, Some(&auth), &id);
+                if allowed.contains(&role) && (kind == "user" || role == "member") {
+                    assert_eq!(response.status, 200, "{id}: {}", response.body);
+                    assert_eq!(crate::hosted::json_of(&response)["outcome"], "committed");
+                    let replay = cell.melt(MELT_ACTION, Some(&auth), &id);
+                    assert_eq!(replay.status, 200, "{id}: {}", replay.body);
+                    assert_eq!(crate::hosted::json_of(&replay)["outcome"], "replayed");
+                    committed += 1;
+                } else {
+                    assert_eq!(response, denied, "{id}");
+                }
+                assert_eq!(
+                    cell.melts()["records"].as_array().map(Vec::len),
+                    Some(committed)
+                );
+            }
+        }
+        for auth in [
+            None,
             Some(token("user", "org_b", "admin")),
-        ),
-        ("not a token", Some("Bearer nonsense".to_owned())),
-    ];
-    for (who, auth) in &refused {
-        let response = cell.melt(
-            MELT_ACTION,
-            auth.as_deref(),
-            &format!("refused-{}", who.len()),
+            Some("Bearer nonsense".into()),
+        ] {
+            assert_eq!(cell.melt(MELT_ACTION, auth.as_deref(), "outsider"), denied);
+        }
+        assert_eq!(
+            cell.melts()["records"].as_array().map(Vec::len),
+            Some(committed)
         );
-        assert_eq!(response, denied, "{who}");
-    }
-    assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(0));
-    let admin = cell.melt(MELT_ACTION, Some(&user("admin")), "m1");
-    assert_eq!(admin.status, 200, "{}", admin.body);
-    let receipt: Value = serde_json::from_str(&admin.body).unwrap();
-    assert_eq!(receipt["outcome"], "committed", "{receipt}");
-    assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(1));
-    // The same call replays; nobody else's attempt commits anything.
-    let again = cell.melt(MELT_ACTION, Some(&user("admin")), "m1");
-    assert_eq!(
-        serde_json::from_str::<Value>(&again.body).unwrap()["outcome"],
-        "replayed"
-    );
-    assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(1));
-}
-
-/// A service principal holds only service roles (`member`, `viewer`); a
-/// policy that names `member` admits it, as it admits a member user.
-#[test]
-fn a_member_policy_admits_members_and_member_services() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(
-        &directory.path().join("a.sqlite"),
-        &with_policy(&["member"]),
-    );
-    let denied = denial(&mut cell);
-    for (auth, id) in [
-        (user("member"), "u"),
-        (token("service", "org_a", "member"), "s"),
-    ] {
-        let response = cell.melt(MELT_ACTION, Some(&auth), id);
-        assert_eq!(response.status, 200, "{}", response.body);
-    }
-    for auth in [
-        user("viewer"),
-        token("service", "org_a", "viewer"),
-        user("admin"),
-    ] {
-        assert_eq!(cell.melt(MELT_ACTION, Some(&auth), "v"), denied);
     }
 }
 
@@ -799,14 +731,14 @@ fn access_lists_the_live_collections_and_never_the_function_command_record() {
         cell.tenant
             .handle(
                 &cell.tokens,
-                &Request {
-                    method: "GET",
-                    path: "/v1/access",
-                    query: &format!("{QUERY}&objectType={object_type}"),
-                    authorization: Some(&user("admin")),
-                    now: NOW,
-                    body: "",
-                },
+                &http_request(
+                    "GET",
+                    "/v1/access",
+                    &format!("{QUERY}&objectType={object_type}"),
+                    Some(&user("admin")),
+                    NOW,
+                    "",
+                ),
             )
             .status
     };
@@ -1036,14 +968,7 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
                 let request = |cell: &mut Cell| {
                     cell.tenant.handle(
                         &cell.tokens,
-                        &Request {
-                            method,
-                            path,
-                            query,
-                            authorization: outsider.as_deref(),
-                            now: NOW,
-                            body,
-                        },
+                        &http_request(method, path, query, outsider.as_deref(), NOW, body),
                     )
                 };
                 let (at_served, at_vacant) = (request(&mut served), request(&mut vacant));
@@ -1062,84 +987,42 @@ fn outsiders_cannot_tell_a_vacant_scope_from_a_tenant_with_live_questions() {
     assert!(compared >= 200, "{compared}");
 }
 
-/// A tenant cell publishes no questions, so a named question is the
-/// base's 404 `question.not_found` on a vacant scope and a provisioned one
-/// alike, for every caller and with any query (r3 should 1).
 #[test]
-fn a_named_question_is_not_found_on_vacant_and_provisioned_cells_alike() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut served = provisioned(
-        &directory.path().join("served.sqlite"),
-        &with_policy(&["admin"]),
-    );
-    let mut vacant = opened(&directory.path().join("vacant.sqlite"));
-    for path in ["/v1/questions/q/answer", "/v1/questions/q/trace"] {
-        for query in [QUERY, "orgId=org_a&environmentId=prod&unknown=1"] {
-            for auth in [None, Some(user("admin")), Some(user("viewer"))] {
-                let ask = |cell: &mut Cell| {
-                    cell.tenant.handle(
-                        &cell.tokens,
-                        &Request {
-                            method: "GET",
-                            path,
-                            query,
-                            authorization: auth.as_deref(),
-                            now: NOW,
-                            body: "",
-                        },
-                    )
-                };
-                let at_served = ask(&mut served);
-                let document: Value = serde_json::from_str(&at_served.body).unwrap();
-                assert_eq!(
-                    (at_served.status, document["code"].as_str()),
-                    (404, Some("question.not_found")),
-                    "{path}?{query} as {auth:?}"
-                );
-                if auth.is_none() {
-                    assert_eq!(at_served, ask(&mut vacant), "{path}?{query}");
-                }
-            }
-        }
-    }
-}
-
-/// A tenant cell publishes no questions, so an ad-hoc question is the
-/// base's 403 whatever its body (malformed included), on a vacant scope and
-/// a provisioned one alike (r4 should 1).
-#[test]
-fn an_ad_hoc_question_is_the_base_refusal_on_a_tenant_cell() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut served = provisioned(
-        &directory.path().join("served.sqlite"),
-        &with_policy(&["admin"]),
-    );
-    let mut vacant = opened(&directory.path().join("vacant.sqlite"));
-    for path in ["/v1/questions:evaluate", "/v1/questions:trace"] {
-        for body in ["not json", "{}", r#"{"question":{"name":"q"}}"#] {
-            for auth in [None, Some(user("admin")), Some(user("viewer"))] {
-                let ask = |cell: &mut Cell| {
-                    cell.tenant.handle(
-                        &cell.tokens,
-                        &Request {
-                            method: "POST",
-                            path,
-                            query: QUERY,
-                            authorization: auth.as_deref(),
-                            now: NOW,
-                            body,
-                        },
-                    )
-                };
-                let at_served = ask(&mut served);
-                let document: Value = serde_json::from_str(&at_served.body).unwrap();
-                assert_eq!(
-                    (at_served.status, document["code"].as_str()),
-                    (403, Some("authz.denied")),
-                    "{path} {body} as {auth:?}"
-                );
-                if auth.is_none() {
-                    assert_eq!(at_served, ask(&mut vacant), "{path} {body}");
+fn disabled_question_routes_use_the_vacant_cell_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut served = provisioned(&dir.path().join("served.sqlite"), &with_policy(&["admin"]));
+    let mut vacant = opened(&dir.path().join("vacant.sqlite"));
+    let routes = [
+        ("GET", "/v1/questions/q/answer", 404, "question.not_found"),
+        ("GET", "/v1/questions/q/trace", 404, "question.not_found"),
+        ("POST", "/v1/questions:evaluate", 403, "authz.denied"),
+        ("POST", "/v1/questions:trace", 403, "authz.denied"),
+    ];
+    for (method, path, status, code) in routes {
+        let (queries, bodies): (&[&str], &[&str]) = if method == "GET" {
+            (&[QUERY, "orgId=org_a&environmentId=prod&unknown=1"], &[""])
+        } else {
+            (
+                &[QUERY],
+                &["not json", "{}", r#"{"question":{"name":"q"}}"#],
+            )
+        };
+        for &query in queries {
+            for &body in bodies {
+                for auth in [None, Some(user("admin")), Some(user("viewer"))] {
+                    let req = http_request(method, path, query, auth.as_deref(), NOW, body);
+                    let response = served.tenant.handle(&served.tokens, &req);
+                    assert_eq!(
+                        (
+                            response.status,
+                            crate::hosted::json_of(&response)["code"].as_str()
+                        ),
+                        (status, Some(code)),
+                        "{method} {path}?{query} {auth:?}"
+                    );
+                    if auth.is_none() {
+                        assert_eq!(response, vacant.tenant.handle(&vacant.tokens, &req));
+                    }
                 }
             }
         }
@@ -1161,14 +1044,14 @@ fn each_role_is_told_what_it_may_read_and_call_on_a_collection() {
     let mut asked = |auth: &str, object_type: &str| {
         cell.tenant.handle(
             &cell.tokens,
-            &Request {
-                method: "GET",
-                path: "/v1/access",
-                query: &format!("{QUERY}&objectType={object_type}"),
-                authorization: Some(auth),
-                now: NOW,
-                body: "",
-            },
+            &http_request(
+                "GET",
+                "/v1/access",
+                &format!("{QUERY}&objectType={object_type}"),
+                Some(auth),
+                NOW,
+                "",
+            ),
         )
     };
     let response = asked(&user("member"), MELT);
@@ -1257,14 +1140,14 @@ fn a_record_conditioned_rule_answers_conditional() {
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
     let response = cell.tenant.handle(
         &cell.tokens,
-        &Request {
-            method: "GET",
-            path: "/v1/access",
-            query: &format!("{QUERY}&objectType={MELT}"),
-            authorization: Some(&user("viewer")),
-            now: NOW,
-            body: "",
-        },
+        &http_request(
+            "GET",
+            "/v1/access",
+            &format!("{QUERY}&objectType={MELT}"),
+            Some(&user("viewer")),
+            NOW,
+            "",
+        ),
     );
     assert_eq!(response.status, 200, "{}", response.body);
     let document: Value = serde_json::from_str(&response.body).unwrap();

@@ -22,6 +22,7 @@
     reason = "conformance reference"
 )]
 
+use crate::hosted::request as http_request;
 use std::path::Path;
 
 use norn_api::scope::CellScope;
@@ -30,7 +31,6 @@ use norn_cell::{LedgerHead, StoreOptions};
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::{DEMO_FIXTURES, FIXTURE_ORG, FixturePrincipals};
-use norn_cell_do::server::Request;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
@@ -60,44 +60,8 @@ fn query() -> String {
     format!("orgId={ORG}&environmentId={ENVIRONMENT}")
 }
 
-/// An admitted ad-hoc question over the analytics cell (F2b's fixture shape).
-fn question() -> Value {
-    let mut question: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/ir/metrics/sales-by-store-day.question.json"
-    ))
-    .unwrap();
-    let fields = question.as_object_mut().unwrap();
-    fields.remove("compare");
-    fields.remove("filter");
-    fields.insert("name".into(), json!("studio.tile.yield"));
-    fields.insert("objectSet".into(), json!(analytics::TYPE));
-    fields.insert("aggregate".into(), json!([{"metric": "demo.yield"}]));
-    fields.insert(
-        "groupBy".into(),
-        json!([{"path": {"property": "occurred_at"}, "grain": "week"}]),
-    );
-    fields.insert(
-        "window".into(),
-        json!({"start": "2026-07-06T00:00:00Z", "end": "2026-10-26T00:00:00Z"}),
-    );
-    fields.insert(
-        "freshness".into(),
-        json!({"kind": "live", "maxAgeMs": 5000}),
-    );
-    question
-}
-
 fn dashboard(title: &str) -> Value {
-    json!({
-        "title": title,
-        "tiles": [{
-            "id": "t1",
-            "title": "Yield by week",
-            "question": question(),
-            "view": { "kind": "chart", "chart": "line" },
-            "layout": { "x": 0, "y": 0, "w": 6, "h": 4 }
-        }]
-    })
+    crate::hosted::dashboard(title).unwrap()
 }
 
 fn install(id: &str, title: &str, expected: Option<u64>) -> Step {
@@ -186,14 +150,14 @@ fn open<E: SqlEngine>(engine: E) -> Cell<E> {
 impl<E: SqlEngine> Cell<E> {
     fn serve(&mut self, step: &Step) -> (u16, String) {
         let query = query();
-        let request = Request {
-            method: step.method,
-            path: &step.path,
-            query: &query,
-            authorization: Some(step.auth),
-            now: NOW_MS / 1000,
-            body: &step.body,
-        };
+        let request = http_request(
+            step.method,
+            &step.path,
+            &query,
+            Some(step.auth),
+            NOW_MS / 1000,
+            &step.body,
+        );
         let response = self
             .tenant
             .handle_analytics(&self.principals, None, &request)

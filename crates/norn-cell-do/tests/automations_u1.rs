@@ -7,8 +7,7 @@ mod cases {
     use std::error::Error;
     use std::path::Path;
 
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use ed25519_dalek::{Signer, SigningKey};
+    use crate::hosted::{NOW, PROD_SCOPE as TENANT_QUERY, bearer, file_tenant, prod_scope};
     use norn_api::automation_definitions::{
         automation_approved_key, automation_run_key, automation_triggers_for_commit,
         pending_automation_continuation_count, pending_automation_trigger_count,
@@ -16,14 +15,12 @@ mod cases {
     };
     use norn_api::provision::PROVISION_PATH;
     use norn_api::refusal::Refusal;
-    use norn_api::scope::CellScope;
     use norn_cell::StoreOptions;
     use norn_cell::engine::{NativeEngine, SqlEngine};
     use norn_cell::retained::RetainedLifecycle;
     use norn_cell_do::base;
-    use norn_cell_do::policy::DEMO_GRANTS;
     use norn_cell_do::principal::TokenPrincipals;
-    use norn_cell_do::server::{Request, Response};
+    use norn_cell_do::server::Response;
     use norn_cell_do::tenant::Tenant;
     use norn_ir::RuntimeValue;
     use serde_json::{Value, json};
@@ -35,56 +32,21 @@ mod cases {
 
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
-    const ISSUER: &str = "https://studio-preview.example";
-    const NOW: u64 = 1_800_000_000;
     const POLICY: &str = "constitution.melt.access.policy";
     const HANDLE_KEY: [u8; 32] = [7; 32];
-    const TENANT_QUERY: &str = "orgId=org_a&environmentId=prod";
 
     fn checked<T>(result: Result<T, Refusal>) -> Result<T, String> {
         result.map_err(|refusal| format!("{refusal:?}"))
     }
 
-    fn signing_key() -> SigningKey {
-        SigningKey::from_bytes(&[3; 32])
-    }
-
-    fn jwks() -> String {
-        json!({
-            "keys": [{
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "alg": "EdDSA",
-                "kid": "k1",
-                "x": URL_SAFE_NO_PAD.encode(signing_key().verifying_key().as_bytes())
-            }]
-        })
-        .to_string()
-    }
-
     fn user_token(role: &str) -> String {
-        let claims = json!({
-            "iss": ISSUER,
-            "aud": "norn-host",
-            "sub": format!("user-{role}-of-org_a"),
-            "iat": NOW.saturating_sub(10),
-            "exp": NOW.saturating_add(290),
-            "norn": { "kind": "user", "org": "org_a", "role": role, "amr": "password" }
-        });
-        let head = URL_SAFE_NO_PAD.encode(json!({ "alg": "EdDSA", "kid": "k1" }).to_string());
-        let body = URL_SAFE_NO_PAD.encode(claims.to_string());
-        let sig = signing_key().sign(format!("{head}.{body}").as_bytes());
-        format!(
-            "Bearer {head}.{body}.{}",
-            URL_SAFE_NO_PAD.encode(sig.to_bytes())
+        bearer(
+            "user",
+            "org_a",
+            role,
+            &format!("user-{role}-of-org_a"),
+            false,
         )
-    }
-
-    fn tenant_scope() -> CellScope {
-        CellScope {
-            org_id: "org_a".into(),
-            environment_id: "prod".into(),
-        }
     }
 
     fn melt_artifacts_with_policy(roles: &[&str]) -> TestResult<Vec<Value>> {
@@ -146,14 +108,7 @@ mod cases {
         fn call(&mut self, method: &str, path: &str, auth: Option<&str>, body: &str) -> Response {
             self.tenant.handle(
                 &self.tokens,
-                &Request {
-                    method,
-                    path,
-                    query: TENANT_QUERY,
-                    authorization: auth,
-                    now: NOW,
-                    body,
-                },
+                &crate::hosted::request(method, path, TENANT_QUERY, auth, NOW, body),
             )
         }
 
@@ -186,18 +141,7 @@ mod cases {
         path: &Path,
         artifacts: &[Value],
     ) -> TestResult<TenantCell> {
-        let file = path.to_owned();
-        let tenant = Tenant::open(
-            tenant_scope(),
-            &DEMO_GRANTS,
-            Box::new(move || {
-                NativeEngine::open(&file, StoreOptions::default())
-                    .map_err(|error| error.to_string())
-            }),
-            Some(&HANDLE_KEY),
-        )?;
-        let tokens = TokenPrincipals::new(ISSUER, &jwks(), tenant_scope(), tenant.caller(), NOW)
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let (tenant, tokens) = file_tenant(path, &prod_scope(), Some(&HANDLE_KEY))?;
         let mut cell = TenantCell { tenant, tokens };
         let body = json!({
             "baseSha256": base::trusted_base()?.sha256(),
@@ -612,74 +556,53 @@ mod cases {
         Ok(())
     }
 
-    /// 5. Author without the grant for `then.actionId` is refused at admission
-    ///    and install; an author with the grant installs a revocable, server-bound
-    ///    authority record.
     #[test]
-    fn author_without_grant_is_refused_at_admission_and_install() -> TestResult {
+    fn automation_authorship_requires_the_installers_own_action_grant() -> TestResult {
         let dir = tempfile::tempdir()?;
-        let mut cell = provisioned_tenant(&dir.path().join("authz.sqlite"), &["owner"])?;
-        let payload = automation_payload(
-            "Owner-only automation",
-            &json!({ "kind": "event", "event": "created" }),
-        );
-        let body = json!({
-            "kind": "automation",
-            "id": "ops.owner_auto",
-            "payload": payload,
+        let def = json!({
+            "kind": "automation", "id": "ops.owner_auto",
+            "payload": automation_payload("Owner automation", &json!({ "kind": "event", "event": "created" })),
         });
-
-        // `admin` has WriteDefinitions, but lacks the Cedar grant for MELT_ACTION -> 403.
-        let admin_admit = cell.call(
+        let mut owner_only = provisioned_tenant(&dir.path().join("owner.sqlite"), &["owner"])?;
+        let mut member_only = provisioned_tenant(&dir.path().join("member.sqlite"), &["member"])?;
+        for (cell, granted) in [(&mut owner_only, true), (&mut member_only, false)] {
+            for role in ["owner", "admin"] {
+                let response = cell.call(
+                    "POST",
+                    "/v1/definitions:admit",
+                    Some(&user_token(role)),
+                    &def.to_string(),
+                );
+                let expected = if granted && role == "owner" { 200 } else { 403 };
+                assert_eq!(response.status, expected, "{role}: {}", response.body);
+            }
+        }
+        let admitted = owner_only.call(
             "POST",
             "/v1/definitions:admit",
-            Some(&user_token("admin")),
-            &body.to_string(),
-        );
-        assert_eq!(admin_admit.status, 403, "{}", admin_admit.body);
-
-        // `owner` holds both WriteDefinitions and the MELT_ACTION grant -> 200 admitted.
-        let owner_admit = cell.call(
-            "POST",
-            "/v1/definitions:admit",
             Some(&user_token("owner")),
-            &body.to_string(),
+            &def.to_string(),
         );
-        assert_eq!(owner_admit.status, 200, "{}", owner_admit.body);
-        let admitted: Value = serde_json::from_str(&owner_admit.body)?;
-        assert_eq!(admitted["admitted"], json!(true), "{admitted}");
-        let digest = admitted["restatementSha256"].clone();
+        assert_eq!(admitted.status, 200, "{}", admitted.body);
+        let admitted = crate::hosted::json_of(&admitted);
+        assert_eq!(admitted["admitted"], true, "{admitted}");
+        let mut signed = def.clone();
+        add_signoff(&mut signed, &admitted)?;
+        for (role, payload, status) in [
+            ("admin", &signed, 403),
+            ("owner", &def, 422),
+            ("owner", &signed, 200),
+        ] {
+            let response = owner_only.call(
+                "POST",
+                "/v1/definitions:install",
+                Some(&user_token(role)),
+                &payload.to_string(),
+            );
+            assert_eq!(response.status, status, "{role}: {}", response.body);
+        }
 
-        // `admin` cannot install even with a valid restatement sign-off -> 403.
-        let mut signed_body = body.clone();
-        signed_body["signoff"] = json!({ "restatementSha256": digest });
-        let admin_install = cell.call(
-            "POST",
-            "/v1/definitions:install",
-            Some(&user_token("admin")),
-            &signed_body.to_string(),
-        );
-        assert_eq!(admin_install.status, 403, "{}", admin_install.body);
-
-        // Unsigned install refuses with definition.signoff_required.
-        let unsigned = cell.call(
-            "POST",
-            "/v1/definitions:install",
-            Some(&user_token("owner")),
-            &body.to_string(),
-        );
-        assert_eq!(unsigned.status, 422, "{}", unsigned.body);
-
-        // Signed install by `owner` succeeds and binds `RetainedAuthority` to `owner`.
-        let owner_install = cell.call(
-            "POST",
-            "/v1/definitions:install",
-            Some(&user_token("owner")),
-            &signed_body.to_string(),
-        );
-        assert_eq!(owner_install.status, 200, "{}", owner_install.body);
-
-        let host = cell
+        let host = owner_only
             .tenant
             .serving_host()
             .ok_or("tenant has no serving host")?;
@@ -693,47 +616,13 @@ mod cases {
         assert_eq!(authority.action_id, MELT_ACTION);
         assert_eq!(authority.object_type, MELT);
         assert!(authority.revocable);
-        assert_ne!(authority.delegation_id, "");
-        assert_ne!(authority.action_digest, "");
-        assert_eq!(
-            authority.parent_grant_ids.len(),
-            1,
-            "{:?}",
-            authority.parent_grant_ids
-        );
+        assert!(!authority.delegation_id.is_empty() && !authority.action_digest.is_empty());
         assert!(
-            authority.parent_grant_ids[0].contains(POLICY)
-                && authority.parent_grant_ids[0].contains("callers"),
+            matches!(authority.parent_grant_ids.as_slice(), [grant]
+            if grant.contains(POLICY) && grant.contains("callers")),
             "{:?}",
             authority.parent_grant_ids
         );
-        Ok(())
-    }
-
-    /// 6a. An author lacking the action grant cannot borrow a future trigger
-    /// actor's grant to admit an automation.
-    #[test]
-    fn author_cannot_borrow_future_trigger_actors_grant() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let mut member_only =
-            provisioned_tenant(&dir.path().join("member-only.sqlite"), &["member"])?;
-        let def = json!({
-            "kind": "automation",
-            "id": "ops.no_borrowing",
-            "payload": automation_payload(
-                "No borrowing",
-                &json!({ "kind": "event", "event": "created" }),
-            ),
-        });
-        for role in ["owner", "admin"] {
-            let refused = member_only.call(
-                "POST",
-                "/v1/definitions:admit",
-                Some(&user_token(role)),
-                &def.to_string(),
-            );
-            assert_eq!(refused.status, 403, "{role}: {}", refused.body);
-        }
         Ok(())
     }
 

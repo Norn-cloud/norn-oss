@@ -8,26 +8,25 @@
 //! a cashier only the shift they counted; a member, a viewer, an admin and an
 //! owner read nothing of it.
 
+use crate::hosted::request as http_request;
+use crate::hosted::{PROD_SCOPE as QUERY, prod_scope as scope};
 use std::error::Error;
 use std::path::Path;
 
 use norn_api::cell_definitions::APPLY_PATH;
 use norn_api::provision::PROVISION_PATH;
-use norn_api::scope::CellScope;
 use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::base;
 use norn_cell_do::mcp::MCP_PATH;
 use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::FixturePrincipals;
-use norn_cell_do::server::{Request, Response};
+use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const TILL: &str = "hr.CashTillShift";
-const QUERY: &str = "orgId=org_a&environmentId=prod";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 /// The other cashier's shift amount: no reader but the manager may see it.
 const HIDDEN: &str = "98765";
@@ -43,13 +42,6 @@ const FIXTURES: &[(&str, &[&str])] = &[
 
 /// The callers the declared rules give nothing of the till.
 const OUTSIDERS: [&str; 4] = ["member@demo", "viewer@demo", "admin@demo", "owner@demo"];
-
-fn scope() -> CellScope {
-    CellScope {
-        org_id: "org_a".into(),
-        environment_id: "prod".into(),
-    }
-}
 
 fn scope_json() -> Value {
     json!({ "orgId": "org_a", "environmentId": "prod" })
@@ -140,14 +132,14 @@ impl Cell {
         let authorization = format!("Bearer fixture:{who}");
         self.tenant.handle(
             &self.principals,
-            &Request {
+            &http_request(
                 method,
                 path,
                 query,
-                authorization: Some(&authorization),
-                now: 1_800_000_000,
+                Some(&authorization),
+                1_800_000_000,
                 body,
-            },
+            ),
         )
     }
 
@@ -174,7 +166,7 @@ fn provisioned(path: &Path) -> TestResult<Cell> {
     )?;
     let principals = FixturePrincipals::new(FIXTURES, tenant.caller());
     let mut cell = Cell { tenant, principals };
-    let body = json!({ "baseSha256": base::trusted_base()?.sha256(), "artifacts": artifacts() });
+    let body = crate::hosted::submission(&artifacts())?;
     let (status, answer) = cell.post(PROVISION_PATH, "owner@demo", &body);
     assert_eq!(status, 200, "provision: {answer}");
     for (id, cashier, expected) in [

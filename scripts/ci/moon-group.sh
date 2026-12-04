@@ -42,7 +42,11 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   export MBX_REMOTE_S3_FORCE_PATH_STYLE="true"
   export AWS_EC2_METADATA_DISABLED="true"
   export MBX_TARGET_VIEWS="false"
-  export MBX_GC_MAX_SIZE="8GiB"
+  if [[ $group == checks ]]; then
+    export MBX_GC_MAX_SIZE="4GiB"
+  else
+    export MBX_GC_MAX_SIZE="8GiB"
+  fi
   export MBX_GC_MIN_FREE_SIZE="4GiB"
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"
@@ -68,5 +72,19 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
     export CARGO="$mbx_shim_dir/cargo"
     echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
   fi
+fi
+if [[ $group == checks && ${NORN_CI_SCOPE:-full} == affected ]]; then
+  # Affected runs select individual checks. Keep the order of the full checks task
+  # and reclaim target/ around feature-matrix builds so one runner stays well within disk.
+  for target in "${targets[@]}"; do
+    if [[ $target == rust:features && ${GITHUB_ACTIONS:-} == true ]]; then
+      rm -rf target
+    fi
+    moon run "$target" "$@"
+    if [[ $target == rust:features && ${GITHUB_ACTIONS:-} == true ]]; then
+      rm -rf target
+    fi
+  done
+  exit 0
 fi
 exec moon run "${targets[@]}" "$@"

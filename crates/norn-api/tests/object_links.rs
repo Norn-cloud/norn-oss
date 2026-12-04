@@ -20,7 +20,7 @@ use norn_api::refusal::Refusal;
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
-use norn_cell::{CellStore, CommitBatch, LinkChange, MAIN_WORLD, Model};
+use norn_cell::{CellStore, CommitBatch, LinkChange, Model};
 use norn_ir::FactChange;
 use std::collections::BTreeMap;
 
@@ -67,9 +67,6 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
             CellStore::open(&path, model(), norn_cell::StoreOptions::default()).unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: physical().key(),
-                logical_time: 1,
                 facts: ["a", "b", "c", "d", HIDDEN]
                     .into_iter()
                     .map(create)
@@ -83,7 +80,7 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
                     link(HIDDEN, "a"),
                     link("d", "a"),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(physical().key(), 1)
             })
             .unwrap();
     }
@@ -225,15 +222,12 @@ fn counts_past_the_bound_are_lower_bounds() {
             CellStore::open(&path, model(), norn_cell::StoreOptions::default()).unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: physical().key(),
-                logical_time: 1,
                 facts: std::iter::once("a")
                     .chain(spokes.iter().map(String::as_str))
                     .map(create)
                     .collect(),
                 links: spokes.iter().map(|spoke| link("a", spoke)).collect(),
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(physical().key(), 1)
             })
             .unwrap();
     }
@@ -345,11 +339,8 @@ fn a_links_cursor_binds_its_object_query_caller_and_snapshot() {
     .unwrap();
     store
         .commit(&CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            scope: physical().key(),
-            logical_time: 2,
             facts: vec![create("e")],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(physical().key(), 2)
         })
         .unwrap();
     drop(store);
@@ -395,12 +386,9 @@ fn a_links_cursor_has_a_fixed_size_whatever_the_ids() {
         .unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: physical().key(),
-                logical_time: 2,
                 facts: vec![create(&long)],
                 links: vec![link("a", &long), link(&long, "a")],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(physical().key(), 2)
             })
             .unwrap();
     }

@@ -5,8 +5,11 @@
     missing_docs,
     reason = "law contract regression tests"
 )]
+use crate::checker_fixture::assert_code;
+use crate::checker_fixture::check_set;
+use crate::ir_fixture as ir;
 use norn_checker::{
-    EntityArtifactSetContext, check_artifact_set,
+    EntityArtifactSetContext,
     verification::{LawWriter, codes, conservative_closure},
 };
 use norn_datalog::graph::Budget;
@@ -369,11 +372,7 @@ fn law_contained_node_edge_and_step_budget_exhaustion_refuses() {
     ] {
         let errors = norn_checker::verification::retained_law_membership(&law, &base, budget)
             .expect_err("budget exhaustion refuses");
-        assert!(
-            errors
-                .iter()
-                .any(|d| d.code.as_str() == codes::UNRESOLVED_SCOPE)
-        );
+        assert_code(&errors, codes::UNRESOLVED_SCOPE);
     }
 }
 
@@ -389,11 +388,7 @@ fn law_weaken_candidate_containment_cannot_replace_retained_membership() {
         .clear();
     owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
     let errors = check_set(&[law, owner], &base);
-    assert!(
-        errors
-            .iter()
-            .any(|d| d.code.as_str() == "artifact_set.resolution.shadows_base")
-    );
+    assert_code(&errors, "artifact_set.resolution.shadows_base");
 }
 
 #[test]
@@ -488,11 +483,7 @@ fn law_tighten_is_conjunctive_and_weakening_or_stale_containment_refuses() {
     declaration.condition = Some(norn_ir::ZenExpression("self.total_amount >= 2".to_owned()));
     tighter.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
     let errors = check_set(&[tighter], &base);
-    assert!(
-        errors
-            .iter()
-            .any(|d| d.code.as_str() == codes::WEAKENS_INHERITED)
-    );
+    assert_code(&errors, codes::WEAKENS_INHERITED);
     base.retain(|a| {
         a.artifact_id != "commerce.SalesOrder.entity" && a.artifact_id != law.artifact_id
     });
@@ -506,11 +497,7 @@ fn law_tighten_is_conjunctive_and_weakening_or_stale_containment_refuses() {
         RETAINED_TEST_BUDGET,
     )
     .expect_err("removed retained member refuses");
-    assert!(
-        findings
-            .iter()
-            .any(|d| d.code.as_str() == codes::UNRESOLVED_SCOPE)
-    );
+    assert_code(&findings, codes::UNRESOLVED_SCOPE);
 }
 
 fn update_instances(
@@ -657,65 +644,46 @@ fn interface_case(
     (artifact, base)
 }
 
-#[test]
-fn law_interface_and_empty_validate_the_declared_contract_without_vacuous_evidence() {
-    for implemented in [false, true] {
-        let (artifact, base) = interface_case(implemented, "self.total_amount >= 0");
-        let wire = serde_json::to_value(&artifact).expect("wire");
-        assert_eq!(run(vec![wire.clone()], &base).len(), 0);
-        assert_eq!(serde_json::to_value(&artifact).expect("original law"), wire);
-        let (invalid, base) = interface_case(implemented, "self.implementation_only >= 0");
-        assert!(
-            run(vec![serde_json::to_value(invalid).expect("wire")], &base)
-                .contains(&codes::PREDICATE_TYPE.to_owned())
-        );
-    }
-}
-
-#[test]
-fn law_interface_missing_subject_and_unpinned_contract_refuse() {
-    let (mut artifact, _) = interface_case(false, "self.total_amount >= 0");
-    artifact.dependencies.clear();
-    assert!(
-        run(vec![serde_json::to_value(&artifact).expect("wire")], &[])
-            .contains(&codes::UNKNOWN_BINDING.to_owned())
-    );
-    let (_, base) = interface_case(false, "self.total_amount >= 0");
-    artifact.dependencies.clear();
-    assert!(
-        run(vec![serde_json::to_value(artifact).expect("wire")], &base)
-            .contains(&codes::UNKNOWN_BINDING.to_owned())
-    );
-}
-
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(32))]
     #[test]
-    fn law_empty_generated_undeclared_members_cannot_escape_declaration_check(name in "[a-z]{1,12}") {
-        let expression = format!("self.{name}_missing >= 0");
-        let (artifact, base) = interface_case(false, &expression);
-        proptest::prop_assert!(run(vec![serde_json::to_value(artifact).expect("wire")], &base).contains(&codes::PREDICATE_TYPE.to_owned()));
+    fn interface_declaration_bounds_the_law_even_with_no_implementers(name in "[a-z]{1,12}") {
+        let missing = format!("self.{name}_missing >= 0");
+        for implemented in [false, true] {
+            for (expression, admitted) in [
+                ("self.total_amount >= 0", true),
+                ("self.implementation_only >= 0", false),
+                (missing.as_str(), false),
+            ] {
+                let (law, base) = interface_case(implemented, expression);
+                let wire = serde_json::to_value(&law).expect("wire");
+                let findings = run(vec![wire.clone()], &base);
+                if admitted {
+                    proptest::prop_assert_eq!(findings, Vec::<String>::new());
+                    proptest::prop_assert_eq!(serde_json::to_value(&law).expect("original law"), wire);
+                } else {
+                    proptest::prop_assert!(findings.contains(&codes::PREDICATE_TYPE.to_owned()));
+                }
+            }
+        }
     }
 }
+
+#[test]
+fn law_interface_contract_has_to_exist_and_be_pinned() {
+    let (mut law, base) = interface_case(false, "self.total_amount >= 0");
+    law.dependencies.clear();
+    let wire = serde_json::to_value(law).expect("wire");
+    for artifacts in [base.as_slice(), &[]] {
+        assert!(run(vec![wire.clone()], artifacts).contains(&codes::UNKNOWN_BINDING.to_owned()));
+    }
+}
+
 fn run(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<String> {
     diagnostics(values, base)
         .into_iter()
         .map(|d| d.code.as_str().to_owned())
         .collect()
-}
-/// Checks `pool` as one artifact set over `base`, with no registry or tenant.
-fn check_set(
-    pool: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Vec<norn_checker::Diagnostic> {
-    check_artifact_set(
-        pool,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
 }
 fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<norn_checker::Diagnostic> {
     let pool: Vec<ArtifactEnvelope> = values
@@ -929,19 +897,19 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
     // A second implementer, an order and its lines, is bound by the same law
     // with no law of its own: implementing the concept is the whole contract.
     let entity = |name: &str, object: Value| {
-        json!({"artifactId": format!("{name}.entity"), "dependencies": [], "irVersion": "0.1", "kind": "entity",
-            "lifecycle": "active", "name": name, "namespace": "acme", "scope": {}, "version": "0.1.0",
-            "provenance": {"source": "system", "sourcePath": "law_ir.rs"},
-            "payload": {"entityVersion": "2.0", "objectType": object}})
+        ir::Envelope::draft(&format!("{name}.entity"), "entity", "acme", name, "0.1.0")
+            .active()
+            .provenance(json!({"source": "system", "sourcePath": "law_ir.rs"}))
+            .payload(ir::entity(json!(object)))
     };
     let money = json!({"kind": "decimal", "scale": 2, "currencySource": {"links": [], "property": "currency"}, "additivity": {"kind": "additive"}});
     let mut orders = set.clone();
     orders.push(entity("acme.Order", json!({"name": "acme.Order", "implements": ["canon.ItemizedDocument"],
-        "identity": [{"name": "primary", "properties": ["id"]}],
-        "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EUR"}]}}, {"id": "total", "type": money}]})));
+        "identity": [ir::object_type("primary", json!(["id"]))],
+        "properties": [ir::primitive_property("id", "text"), {"id": "currency", "type": ir::enum_type(&["EUR"])}, {"id": "total", "type": money}]})));
     orders.push(entity("acme.OrderLine", json!({"name": "acme.OrderLine", "implements": ["canon.LineItem"],
-        "identity": [{"name": "primary", "properties": ["id"]}],
-        "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "currency", "type": {"kind": "enum", "values": [{"value": "EUR"}]}}, {"id": "amount", "type": money}],
+        "identity": [ir::object_type("primary", json!(["id"]))],
+        "properties": [ir::primitive_property("id", "text"), {"id": "currency", "type": ir::enum_type(&["EUR"])}, {"id": "amount", "type": money}],
         "links": [{"id": "document", "target": "acme.Order", "cardinality": {"to": "one", "from": "many", "required": true}, "inverse": "lines"}]})));
     let admitted = diagnostics(orders, &base);
     assert_eq!(admitted, [], "{admitted:?}");
@@ -973,7 +941,11 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
     );
     let mut weaker = set.last().expect("law").clone();
     weaker["artifactId"] = json!("docs.ScannedDocument.total_matches_lines.law");
-    weaker["dependencies"] = json!([{"artifactId": "docs.ScannedDocument.entity", "kind": "entity", "version": "0.1.0", "required": true}]);
+    weaker["dependencies"] = json!([ir::dependency(
+        "docs.ScannedDocument.entity",
+        "entity",
+        "0.1.0"
+    )]);
     weaker["payload"]["subject"] = json!("docs.ScannedDocument");
     weaker["payload"]["scope"] = json!({"root": {"kind": "entity", "id": "docs.ScannedDocument"}, "objectTypes": ["docs.ScannedDocument"]});
     weaker["payload"]["condition"] = json!("len(self.lines) > 3");
@@ -1092,7 +1064,11 @@ fn closure_lists_inherited_transitions_on_the_actual_subtype() {
     let mut pool = entities();
     let mut child = serde_json::to_value(&pool[0]).expect("parent");
     child["artifactId"] = json!("erpnext.SpecialOrder.entity");
-    child["dependencies"] = json!([{"artifactId":"erpnext.SalesOrder.entity", "kind":"entity", "version":"0.1.0", "required":true}]);
+    child["dependencies"] = json!([ir::dependency(
+        "erpnext.SalesOrder.entity",
+        "entity",
+        "0.1.0"
+    )]);
     child["payload"]["objectType"] =
         json!({"name":"erpnext.SpecialOrder", "extends":"erpnext.SalesOrder"});
     pool.push(serde_json::from_value(child).expect("subtype"));
@@ -1319,9 +1295,11 @@ proptest::proptest! {
 
 #[test]
 fn interface_decimal_binding_cannot_be_a_stored_value_type() {
-    let object: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name":"toy.Unbound", "properties":[{"id":"quantity", "type":{"kind":"decimal-binding","group":"mass"}}]
-    })).expect("syntax");
+    let object: norn_ir::ObjectTypeDef = serde_json::from_value(ir::object_type(
+        "toy.Unbound",
+        json!([{"id":"quantity", "type":{"kind":"decimal-binding","group":"mass"}}]),
+    ))
+    .expect("syntax");
     assert!(
         norn_checker::check_object_type_local(&object)
             .iter()
@@ -1366,11 +1344,7 @@ fn interface_decimal_binding_inherited_contract_rechecks_effective_members() {
             tenant: None,
         },
     );
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.code.as_str() == "core.values.unit_mismatch")
-    );
+    assert_code(&findings, "core.values.unit_mismatch");
 }
 
 fn exception(id: &str, overrides: &str, condition: &str) -> Value {

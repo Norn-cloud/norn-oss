@@ -5,6 +5,10 @@
     reason = "test helpers fail fast on malformed fixtures"
 )]
 
+mod common;
+
+use common::render;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -30,14 +34,6 @@ fn resolved_metadata() -> Metadata {
         .manifest_path(workspace_root().join("Cargo.toml"))
         .exec()
         .expect("cargo metadata")
-}
-
-fn render(violations: &[Violation]) -> String {
-    violations
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
@@ -75,44 +71,6 @@ fn write_file(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     std::fs::write(path, text).expect("write");
-}
-
-#[test]
-fn ring0_dependencies_and_ui_modules_match_boundary() {
-    let metadata = resolved_metadata();
-    let dep_violations = check_ring0_dependencies(&metadata);
-    assert!(
-        dep_violations.is_empty(),
-        "Ring-0 dependency violations:\n{}",
-        render(&dep_violations)
-    );
-
-    let baseline =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.json"))
-            .expect("read baseline.json");
-    let found = ring0_ui_modules(&workspace_root()).expect("scan Ring-0 UI modules");
-    let ui_violations = check_ring0_ui_modules(&found, &baseline).expect("check UI modules");
-    assert!(
-        ui_violations.is_empty(),
-        "Ring-0 UI/widget module drift:\n{}\n\nfound now:\n{}",
-        render(&ui_violations),
-        serde_json::to_string_pretty(&found).expect("json")
-    );
-
-    let feature_seam_violations = check_ring1_ui_feature_seam(&metadata);
-    assert!(
-        feature_seam_violations.is_empty(),
-        "Ring-1 UI internal feature seam leak:\n{}",
-        render(&feature_seam_violations)
-    );
-
-    let source_seam_violations =
-        check_ring1_ui_source_seam(&metadata).expect("scan Ring-1 UI source seam");
-    assert!(
-        source_seam_violations.is_empty(),
-        "Ring-1 UI internal source seam leak:\n{}",
-        render(&source_seam_violations)
-    );
 }
 
 #[test]

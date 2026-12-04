@@ -39,7 +39,7 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
-use crate::loc_cap::scan_crate_sources;
+use crate::loc_cap::{ScannedFile, scan_crate_sources};
 use crate::{BaselineError, Ring, ScanError, Violation, crate_rule, violation};
 
 /// Path of the baseline, relative to the workspace root.
@@ -134,10 +134,17 @@ fn npm_package_name(dir: &Path) -> Result<Option<String>, ScanError> {
 /// Returns [`ScanError`] if `crates/` cannot be walked or a file or manifest
 /// cannot be read or parsed.
 pub fn rust_test_loc(workspace_root: &Path) -> Result<TestLoc, ScanError> {
+    count_rust_test_loc(workspace_root, &scan_crate_sources(workspace_root)?)
+}
+
+pub(crate) fn count_rust_test_loc(
+    workspace_root: &Path,
+    files: &[ScannedFile],
+) -> Result<TestLoc, ScanError> {
     let mut by_dir: BTreeMap<String, usize> = BTreeMap::new();
     let mut support_dirs: BTreeMap<String, bool> = BTreeMap::new();
     let mut keys: BTreeMap<String, String> = BTreeMap::new();
-    for file in scan_crate_sources(workspace_root)? {
+    for file in files {
         let parts = normal_components(Path::new(&file.rel));
         let ["crates", dir, _, ..] = parts.as_slice() else {
             continue;

@@ -1633,193 +1633,92 @@ mod tests {
         ]
     }
 
-    fn party_interface_set(
-        customer_implements_party: bool,
-        partner_implements_party: bool,
-    ) -> Vec<ArtifactEnvelope> {
-        let customer = if customer_implements_party {
-            json!({
-                "name": "commerce.Customer",
-                "implements": ["commerce.Party"]
-            })
-        } else {
-            json!({ "name": "commerce.Customer" })
-        };
-        let partner = if partner_implements_party {
-            json!({
-                "name": "commerce.Partner",
-                "implements": ["commerce.Party"]
-            })
-        } else {
-            json!({ "name": "commerce.Partner" })
-        };
-        vec![
+    fn party_membership(interface: bool, customer: bool, partner: bool) -> Vec<ArtifactEnvelope> {
+        let entity =
+            |id, definition| entity_artifact(id, v2_root(json!({ "objectType": definition })));
+        let party = if interface { "interface" } else { "objectType" };
+        let mut customer_type = json!({ "name": "commerce.Customer" });
+        if customer {
+            if interface {
+                customer_type["implements"] = json!(["commerce.Party"]);
+            } else {
+                customer_type["extends"] = json!("commerce.Party");
+            }
+        }
+        let mut members = vec![
             entity_artifact(
                 "commerce.entity.party",
-                v2_root(json!({
-                    "interface": { "name": "commerce.Party" }
-                })),
+                v2_root(json!({ (party): { "name": "commerce.Party" } })),
             ),
-            entity_artifact(
-                "commerce.entity.customer",
-                v2_root(json!({ "objectType": customer })),
-            ),
-            entity_artifact(
+            entity("commerce.entity.customer", customer_type),
+            entity(
                 "commerce.entity.customer-child",
-                v2_root(json!({
-                    "objectType": {
-                        "name": "commerce.PremiumCustomer",
-                        "extends": "commerce.Customer"
-                    }
-                })),
+                json!({
+                    "name": "commerce.PremiumCustomer", "extends": "commerce.Customer"
+                }),
             ),
-            entity_artifact(
-                "commerce.entity.partner",
-                v2_root(json!({ "objectType": partner })),
-            ),
-            entity_artifact(
+            entity(
                 "commerce.entity.order",
-                v2_root(json!({
-                    "objectType": {
-                        "name": "commerce.Order",
-                        "links": [{
-                            "id": "customer",
-                            "target": "commerce.Party",
-                            "cardinality": { "to": "many", "from": "many" }
-                        }]
-                    }
-                })),
+                json!({
+                    "name": "commerce.Order",
+                    "links": [{ "id": "customer", "target": "commerce.Party", "cardinality": { "to": "many", "from": "many" } }]
+                }),
             ),
-        ]
-    }
-
-    fn party_object_set(customer_extends_party: bool) -> Vec<ArtifactEnvelope> {
-        let customer = if customer_extends_party {
-            json!({
-                "name": "commerce.Customer",
-                "extends": "commerce.Party"
-            })
-        } else {
-            json!({ "name": "commerce.Customer" })
-        };
-        vec![
-            entity_artifact(
-                "commerce.entity.party",
-                v2_root(json!({
-                    "objectType": { "name": "commerce.Party" }
-                })),
-            ),
-            entity_artifact(
-                "commerce.entity.customer",
-                v2_root(json!({ "objectType": customer })),
-            ),
-            entity_artifact(
-                "commerce.entity.customer-child",
-                v2_root(json!({
-                    "objectType": {
-                        "name": "commerce.PremiumCustomer",
-                        "extends": "commerce.Customer"
-                    }
-                })),
-            ),
-            entity_artifact(
-                "commerce.entity.order",
-                v2_root(json!({
-                    "objectType": {
-                        "name": "commerce.Order",
-                        "links": [{
-                            "id": "customer",
-                            "target": "commerce.Party",
-                            "cardinality": { "to": "many", "from": "many" }
-                        }]
-                    }
-                })),
-            ),
-        ]
+        ];
+        if interface {
+            let mut partner_type = json!({ "name": "commerce.Partner" });
+            if partner {
+                partner_type["implements"] = json!(["commerce.Party"]);
+            }
+            members.push(entity("commerce.entity.partner", partner_type));
+        }
+        members
     }
 
     #[test]
-    fn unchanged_interface_link_target_narrows_when_inherited_membership_is_removed() {
-        let previous = party_interface_set(true, true);
-        let candidate = party_interface_set(false, true);
-        let previous_targets = EffectiveCatalog::from_artifacts(&previous)
-            .target_types("commerce.Party")
-            .expect("Party interface is in the previous catalog");
-        let candidate_targets = EffectiveCatalog::from_artifacts(&candidate)
-            .target_types("commerce.Party")
-            .expect("Party interface remains in the candidate catalog");
-        assert_eq!(
-            previous_targets,
-            BTreeSet::from([
-                "commerce.Customer".to_owned(),
-                "commerce.Partner".to_owned(),
-                "commerce.PremiumCustomer".to_owned(),
-            ])
-        );
-        assert_eq!(
-            candidate_targets,
-            BTreeSet::from(["commerce.Partner".to_owned()])
-        );
-        let empty_party = party_interface_set(false, false);
-        assert_eq!(
-            EffectiveCatalog::from_artifacts(&empty_party).target_types("commerce.Party"),
-            Some(BTreeSet::new())
-        );
-
-        let diff = diff_definition_sets(&previous, &candidate);
-        assert!(diff.narrowing.iter().any(|item| {
-            item.kind == "link_target_narrowed"
-                && item.object_type.as_deref() == Some("commerce.Order")
-                && item.ids.len() == 1
-                && item.ids.first().is_some_and(|id| id == "customer")
-        }));
-
-        let widening = diff_definition_sets(&candidate, &previous);
-        assert!(
-            !widening
-                .narrowing
-                .iter()
-                .any(|item| item.kind == "link_target_narrowed")
-        );
-    }
-
-    #[test]
-    fn unchanged_object_link_target_tracks_transitive_subtypes_and_widening() {
-        let previous = party_object_set(true);
-        let candidate = party_object_set(false);
-        let previous_targets = EffectiveCatalog::from_artifacts(&previous)
-            .target_types("commerce.Party")
-            .expect("Party type is in the previous catalog");
-        let candidate_targets = EffectiveCatalog::from_artifacts(&candidate)
-            .target_types("commerce.Party")
-            .expect("Party type remains in the candidate catalog");
-        assert_eq!(
-            previous_targets,
-            BTreeSet::from([
-                "commerce.Customer".to_owned(),
-                "commerce.Party".to_owned(),
-                "commerce.PremiumCustomer".to_owned(),
-            ])
-        );
-        assert_eq!(
-            candidate_targets,
-            BTreeSet::from(["commerce.Party".to_owned()])
-        );
-        let diff = diff_definition_sets(&previous, &candidate);
-        assert!(diff.narrowing.iter().any(|item| {
-            item.kind == "link_target_narrowed"
-                && item.object_type.as_deref() == Some("commerce.Order")
-                && item.ids.len() == 1
-                && item.ids.first().is_some_and(|id| id == "customer")
-        }));
-
-        let widening = diff_definition_sets(&candidate, &previous);
-        assert!(
-            !widening
-                .narrowing
-                .iter()
-                .any(|item| item.kind == "link_target_narrowed")
-        );
+    fn unchanged_link_targets_narrow_when_any_transitive_member_is_lost() {
+        for interface in [false, true] {
+            let states = [(false, false), (false, true), (true, false), (true, true)];
+            let scenarios: Vec<_> = states
+                .into_iter()
+                .filter(|&(_, partner)| interface || !partner)
+                .map(|(customer, partner)| {
+                    let artifacts = party_membership(interface, customer, partner);
+                    let expected: BTreeSet<_> = [
+                        (!interface, "commerce.Party"),
+                        (customer, "commerce.Customer"),
+                        (customer, "commerce.PremiumCustomer"),
+                        (partner, "commerce.Partner"),
+                    ]
+                    .into_iter()
+                    .filter(|(included, _)| *included)
+                    .map(|(_, kind)| kind.to_owned())
+                    .collect();
+                    assert_eq!(
+                        EffectiveCatalog::from_artifacts(&artifacts).target_types("commerce.Party"),
+                        Some(expected.clone())
+                    );
+                    (artifacts, expected)
+                })
+                .collect();
+            for (before, previous) in &scenarios {
+                for (after, candidate) in &scenarios {
+                    let diff = diff_definition_sets(before, after);
+                    let changes: Vec<_> = diff
+                        .narrowing
+                        .iter()
+                        .filter(|item| item.kind == "link_target_narrowed")
+                        .collect();
+                    if previous.is_subset(candidate) {
+                        assert_eq!(changes.len(), 0, "{previous:?} -> {candidate:?}");
+                    } else {
+                        assert_eq!(changes.len(), 1);
+                        assert_eq!(changes[0].object_type.as_deref(), Some("commerce.Order"));
+                        assert_eq!(changes[0].ids, ["customer"]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

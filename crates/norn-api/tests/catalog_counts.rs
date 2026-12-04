@@ -25,7 +25,7 @@ use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, MAIN_WORLD};
+use norn_cell::{CellStore, FactWriteRow};
 use norn_ir::RuntimeValue as V;
 use proptest::prelude::*;
 use serde_json::json;
@@ -99,27 +99,20 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
     let mut store = CellStore::provision_definitions(
         NativeEngine::open_in_memory().unwrap(),
         model,
-        &norn_cell::InstalledDefinitionInput {
-            canonical_set: serde_json::to_string(&artifacts).unwrap(),
-            registry: vec![],
-            receipt_sha256: "synthetic-catalog-counts".into(),
-            admission_receipt: None,
-            readmission: None,
-            diff: json!({}),
-            installed_at: CLOCK,
-            layout: None,
-        },
+        &crate::cell_fixture::retained(
+            serde_json::to_string(&artifacts).unwrap(),
+            "synthetic-catalog-counts",
+            CLOCK,
+        ),
         &key,
     )
     .unwrap();
     if !rows.is_empty() {
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: CLOCK,
-                writes: rows
-                    .iter()
+            .commit(&crate::cell_fixture::writes(
+                key,
+                CLOCK,
+                rows.iter()
                     .map(|(object_type, id)| FactWriteRow::Put {
                         object_type: (*object_type).into(),
                         key: id.clone(),
@@ -129,8 +122,7 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
                         )]),
                     })
                     .collect(),
-                ..CommitBatch::default()
-            })
+            ))
             .unwrap();
     }
     DevHost::from_store(store, physical(), |command| command.payload.clone())

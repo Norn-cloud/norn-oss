@@ -293,21 +293,17 @@ mod tests {
         }
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: scope_key.to_owned(),
-                logical_time: 10,
                 writes,
                 links,
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(scope_key.to_owned(), 10)
             })
             .expect("seed commit");
         if let Some(note_v2) = spec.secret_note_v2 {
             store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: scope_key.to_owned(),
-                    logical_time: 15,
-                    writes: vec![FactWriteRow::Put {
+                .commit(&crate::cell_fixture::writes(
+                    scope_key.to_owned(),
+                    15,
+                    vec![FactWriteRow::Put {
                         object_type: CUSTOMER.into(),
                         key: "c1".into(),
                         values: BTreeMap::from([
@@ -316,17 +312,15 @@ mod tests {
                             ("note".into(), V::from(note_v2)),
                         ]),
                     }],
-                    ..CommitBatch::default()
-                })
+                ))
                 .expect("hidden-only note update");
         }
         for (idx, (region, email)) in spec.withheld_updates.iter().enumerate() {
             store
-                .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: scope_key.to_owned(),
-                    logical_time: 20_u64.saturating_add(u64::try_from(idx).unwrap_or(0)),
-                    writes: vec![FactWriteRow::Put {
+                .commit(&crate::cell_fixture::writes(
+                    scope_key.to_owned(),
+                    20_u64.saturating_add(u64::try_from(idx).unwrap_or(0)),
+                    vec![FactWriteRow::Put {
                         object_type: CUSTOMER.into(),
                         key: "c-withheld".into(),
                         values: BTreeMap::from([
@@ -335,8 +329,7 @@ mod tests {
                             ("note".into(), V::from(spec.secret_note)),
                         ]),
                     }],
-                    ..CommitBatch::default()
-                })
+                ))
                 .expect("withheld write");
         }
     }
@@ -438,157 +431,114 @@ mod tests {
         ]
     }
 
-    struct WorldCase<'a> {
-        email: &'a str,
-        note: &'a str,
-        withheld_region: &'a str,
-        withheld_email: &'a str,
-        hidden_link: bool,
+    fn observe_object_world(spec: &ObjectWorldSpec<'_>) -> Vec<String> {
+        let (host, _dir) = open_object_world(spec);
+        let refused = |id| {
+            refusal_json(
+                &get_queried_object(&host, &scope(), Some("viewer"), CUSTOMER, id, &Mapping)
+                    .expect_err("missing or hidden"),
+            )
+        };
+        assert_eq!(refused("c-does-not-exist"), refused("c-hidden"));
+        let outputs = capture_object_world_outputs(&host);
+        for text in &outputs {
+            for secret in [spec.secret_email, spec.secret_note] {
+                assert!(!text.contains(secret), "{secret} leaked in {text}");
+            }
+        }
+        outputs
     }
 
     #[test]
-    fn small_world_object_query_history_links_and_transform_noninterference() {
-        let masks = [json!({"kind": "redacted"}), json!({"kind": "null"})];
-        // Equal commit count across worlds so transform `commits` stays aligned.
-        let cases = [
-            WorldCase {
-                email: "alpha@secret.test",
-                note: "memo-1",
-                withheld_region: "east",
-                withheld_email: "w1@x.test",
+    fn hidden_value_and_link_matrix_preserves_the_public_route_documents() {
+        for mask in [json!({"kind": "redacted"}), json!({"kind": "null"})] {
+            let baseline = observe_object_world(&ObjectWorldSpec {
+                mask: &mask,
+                secret_email: "alpha@secret.test",
+                secret_note: "memo-1",
+                secret_note_v2: None,
+                withheld_updates: &[("east", "w1@x.test")],
                 hidden_link: false,
-            },
-            WorldCase {
-                email: "omega-very-long-secret@corp.example",
-                note: "top-secret-memo-99999",
-                withheld_region: "west",
-                withheld_email: "w3@x.test",
-                hidden_link: true,
-            },
-            WorldCase {
-                email: "z@q.io",
-                note: "another-classified-note",
-                withheld_region: "central",
-                withheld_email: "z@x.test",
-                hidden_link: true,
-            },
-        ];
-        for mask in &masks {
-            let mut baseline: Option<Vec<String>> = None;
-            for case in &cases {
-                let withheld_writes = [(case.withheld_region, case.withheld_email)];
-                let (host, _dir) = open_object_world(&ObjectWorldSpec {
-                    mask,
-                    secret_email: case.email,
-                    secret_note: case.note,
-                    secret_note_v2: None,
-                    withheld_updates: &withheld_writes,
-                    hidden_link: case.hidden_link,
-                });
-                let absent_refusal = refusal_json(
-                    &get_queried_object(
-                        &host,
-                        &scope(),
-                        Some("viewer"),
-                        CUSTOMER,
-                        "c-does-not-exist",
-                        &Mapping,
-                    )
-                    .expect_err("absent"),
-                );
-                let hidden_refusal = refusal_json(
-                    &get_queried_object(
-                        &host,
-                        &scope(),
-                        Some("viewer"),
-                        CUSTOMER,
-                        "c-hidden",
-                        &Mapping,
-                    )
-                    .expect_err("hidden"),
-                );
-                assert_eq!(absent_refusal, hidden_refusal);
-                let outputs = capture_object_world_outputs(&host);
-                for text in &outputs {
-                    assert!(
-                        !text.contains(case.email),
-                        "leaked email {} in {text}",
-                        case.email
-                    );
-                    assert!(
-                        !text.contains(case.note),
-                        "leaked note {} in {text}",
-                        case.note
-                    );
-                }
-                if let Some(expected) = &baseline {
-                    assert_eq!(&outputs, expected, "worlds diverged under {mask}");
-                } else {
-                    baseline = Some(outputs);
+            });
+            for (secret_email, secret_note, region, email) in [
+                (
+                    "omega-very-long-secret@corp.example",
+                    "top-secret-memo-99999",
+                    "west",
+                    "w3@x.test",
+                ),
+                ("z@q.io", "another-classified-note", "central", "z@x.test"),
+            ] {
+                for hidden_link in [false, true] {
+                    let observed = observe_object_world(&ObjectWorldSpec {
+                        mask: &mask,
+                        secret_email,
+                        secret_note,
+                        secret_note_v2: None,
+                        withheld_updates: &[(region, email)],
+                        hidden_link,
+                    });
+                    assert_eq!(observed, baseline, "{mask} {hidden_link}");
                 }
             }
         }
     }
 
-    #[test]
-    fn withheld_row_version_count_and_hidden_only_history_writes_do_not_leak() {
+    fn assert_history_noninterference(updates: &[(&str, &str)], note: &str) {
         let mask = json!({"kind": "redacted"});
-        let (w0, _d0) = open_object_world(&ObjectWorldSpec {
+        let baseline = ObjectWorldSpec {
             mask: &mask,
             secret_email: "a@secret.test",
             secret_note: "secret-v1",
             secret_note_v2: None,
             withheld_updates: &[("east", "v1@x.test")],
             hidden_link: false,
-        });
+        };
+        let (w0, _d0) = open_object_world(&baseline);
         let (w1, _d1) = open_object_world(&ObjectWorldSpec {
-            mask: &mask,
-            secret_email: "a@secret.test",
-            secret_note: "secret-v1",
-            secret_note_v2: Some("secret-v2-only-refused-field-changed"),
-            withheld_updates: &[
+            secret_note_v2: Some(note),
+            withheld_updates: updates,
+            ..baseline
+        });
+        let withheld = |host| {
+            json_of(
+                &get_queried_object(
+                    host,
+                    &scope(),
+                    Some("viewer"),
+                    CUSTOMER,
+                    "c-withheld",
+                    &Mapping,
+                )
+                .expect("withheld row"),
+            )
+        };
+        let history = |host| {
+            json_of(
+                &get_object_history(host, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
+                    .expect("visible history"),
+            )
+        };
+        assert_eq!(withheld(&w0), withheld(&w1), "withheld row version count");
+        assert_eq!(history(&w0), history(&w1), "hidden-only note update");
+    }
+
+    #[test]
+    fn histories_ignore_denied_values_and_hidden_revision_counts() {
+        assert_history_noninterference(
+            &[
                 ("west", "v1@x.test"),
                 ("north", "v2@x.test"),
                 ("south", "v3@x.test"),
             ],
-            hidden_link: false,
+            "secret-v2-only-refused-field-changed",
+        );
+        let config = proptest::test_runner::Config::with_cases(16);
+        let revisions = proptest::collection::vec(("[a-z]{1,16}", "[a-z]{1,16}"), 1..=8);
+        proptest::proptest!(config, |(fields in revisions, note in "private-[a-z]{1,20}")| {
+            let updates: Vec<_> = fields.iter().map(|(region, email)| (region.as_str(), email.as_str())).collect();
+            assert_history_noninterference(&updates, &note);
         });
-        assert_eq!(
-            json_of(
-                &get_queried_object(
-                    &w0,
-                    &scope(),
-                    Some("viewer"),
-                    CUSTOMER,
-                    "c-withheld",
-                    &Mapping
-                )
-                .expect("w0 withheld")
-            ),
-            json_of(
-                &get_queried_object(
-                    &w1,
-                    &scope(),
-                    Some("viewer"),
-                    CUSTOMER,
-                    "c-withheld",
-                    &Mapping
-                )
-                .expect("w1 withheld")
-            ),
-            "withheld row version count must not leak"
-        );
-        assert_eq!(
-            json_of(
-                &get_object_history(&w0, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
-                    .expect("w0 history")
-            ),
-            json_of(
-                &get_object_history(&w1, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
-                    .expect("w1 history")
-            ),
-            "hidden-only write must collapse identically"
-        );
     }
 
     fn dynamic_marked_world(secret_text: &str) -> (DevHost<NativeEngine>, tempfile::TempDir) {
@@ -646,9 +596,6 @@ mod tests {
                 .expect("install");
             store
                 .commit(&CommitBatch {
-                    world: MAIN_WORLD.into(),
-                    scope: scope_key,
-                    logical_time: 10,
                     writes: vec![FactWriteRow::Put {
                         object_type: NOTE.into(),
                         key: "n1".into(),
@@ -668,7 +615,7 @@ mod tests {
                         }))
                         .expect("event"),
                     ],
-                    ..CommitBatch::default()
+                    ..crate::cell_fixture::main_batch(scope_key, 10)
                 })
                 .expect("dynamic marked write");
         }
@@ -1136,11 +1083,10 @@ mod tests {
             )
             .expect("install");
         store
-            .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: scope_key,
-                logical_time: 10,
-                writes: vec![
+            .commit(&crate::cell_fixture::writes(
+                scope_key,
+                10,
+                vec![
                     FactWriteRow::Put {
                         object_type: ORDER.into(),
                         key: "o-open".into(),
@@ -1163,8 +1109,7 @@ mod tests {
                         ]),
                     },
                 ],
-                ..CommitBatch::default()
-            })
+            ))
             .expect("seed orders");
         let raw_head = store.verified_head().expect("head").hash;
         let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())

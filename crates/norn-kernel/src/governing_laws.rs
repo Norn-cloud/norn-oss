@@ -764,6 +764,14 @@ pub(crate) fn invariant_failure(
             return Err(LawEvaluationError::Unsupported(law.id.clone()));
         }
         invariant_binding(catalog, subject, law)?;
+        if let Some(observer) = catalog.observer {
+            use crate::action_commit::trace::{LawOutcome, LawTrace};
+            observer.law(LawTrace {
+                law_id: law.id.clone(),
+                on_type: law.subject.clone(),
+                outcome: LawOutcome::Violated,
+            });
+        }
         return law_failure(
             artifact,
             law,
@@ -862,4 +870,22 @@ pub fn evaluate_linked_with_audit(
     remaining: &mut TurnFuel,
 ) -> Result<LawEvaluationReport, LawEvaluationError> {
     eval::evaluate_linked_with_audit(catalog, key, values, links, remaining)
+}
+
+/// Evaluate a bounded candidate predicate over an exploration row bound as `self`.
+pub fn evaluate_candidate_predicate(text: &str, values: &JsonObject) -> Result<bool, String> {
+    let context = Value::object([(
+        "self",
+        expr_object(values).map_err(|error| error.to_string())?,
+    )]);
+    let expression = norn_expr::Expression::compile(text).map_err(|error| error.to_string())?;
+    let result = TurnFuel::default()
+        .spend(|budget| expression.evaluate_metered(&context, budget))
+        .result
+        .map_err(|error| error.to_string())?;
+    if let Value::Bool(value) = result.value() {
+        Ok(*value)
+    } else {
+        Err("candidate predicate must return a boolean".to_owned())
+    }
 }

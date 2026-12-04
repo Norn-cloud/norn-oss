@@ -10,16 +10,11 @@
     reason = "route correspondence"
 )]
 
+use super::hosted::{ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, NOW, document, request};
 use norn_api::definition_routes::DefinitionKinds;
-use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::analytics::{self, DemoQuestions};
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
-use norn_cell_do::principal::FixturePrincipals;
-use norn_cell_do::server::{self, Response};
 use serde_json::{Value, json};
 
-const SCOPE: &str = "orgId=org_demo&environmentId=analytics";
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@runs");
 const MEMBER: Option<&str> = Some("Bearer fixture:member@runs");
 const GUEST: Option<&str> = Some("Bearer fixture:guest@runs");
@@ -36,41 +31,24 @@ const LOWERED: &str =
 const FLOW_ID: &str = "crm.route_message";
 const TOOL: &str = "norn.classify.whatsapp-intent";
 
-struct Cell {
-    host: DevHost<NativeEngine>,
-    questions: DemoQuestions,
-    principals: FixturePrincipals,
-    kinds: DefinitionKinds,
-}
-
 /// The registered built-ins, and the test's tool as if a built-in.
 fn resolve(function: &str, version: u32) -> bool {
     norn_cell::builtin_registered(function, version) || (function == TOOL && version == 1)
 }
 
 fn cell() -> Cell {
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let policy =
-        ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-        command.payload.clone()
-    })
+    let kinds = DefinitionKinds::default()
+        .with_roles(ROLES)
+        .with_restater(norn_api::definition_routes::checker_restatement)
+        .with_builtins(resolve);
+    Cell::open(
+        NativeEngine::open_in_memory().unwrap(),
+        FIXTURES,
+        kinds,
+        &[5; 32],
+        |_, _| {},
+    )
     .unwrap()
-    .with_authorizer(policy);
-    let questions = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&[5; 32])
-        .with_metrics(opened.definitions, opened.catalog);
-    Cell {
-        host,
-        questions,
-        principals,
-        kinds: DefinitionKinds::default()
-            .with_roles(ROLES)
-            .with_restater(norn_api::definition_routes::checker_restatement)
-            .with_builtins(resolve),
-    }
 }
 
 fn call(
@@ -81,30 +59,7 @@ fn call(
     auth: Option<&str>,
     body: &str,
 ) -> (u16, Value) {
-    let request = server::Request {
-        method,
-        path,
-        query,
-        authorization: auth,
-        now: 1_800_000_000,
-        body,
-    };
-    let Response { status, body } = server::handle_all(
-        &cell.host,
-        &cell.principals,
-        Some(&cell.questions),
-        &cell.kinds,
-        &request,
-    );
-    (status, serde_json::from_str(&body).unwrap())
-}
-
-fn post(cell: &Cell, path: &str, auth: Option<&str>, body: &Value) -> (u16, Value) {
-    call(cell, "POST", path, SCOPE, auth, &body.to_string())
-}
-
-fn get(cell: &Cell, path: &str, query: &str, auth: Option<&str>) -> (u16, Value) {
-    call(cell, "GET", path, &format!("{SCOPE}{query}"), auth, "")
+    document(&cell.serve(request(method, path, query, auth, NOW, body)))
 }
 
 /// The flow with its one perform naming `function` (version 1), scoped to
@@ -124,19 +79,14 @@ fn install(cell: &Cell, function: &str) {
         "flow": { "id": FLOW_ID, "version": "1.0.0", "title": "Route a message",
             "steps": [{ "id": "classify", "label": "Classify the message" }] },
         "artifacts": artifacts } });
-    let (_, admitted) = post(cell, "/v1/definitions:admit", ADMIN, &body);
+    let (_, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
     body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = post(cell, "/v1/definitions:install", ADMIN, &body);
+    let (status, installed) = cell.post("/v1/definitions:install", ADMIN, &body);
     assert_eq!(status, 200, "{installed}");
 }
 
 fn start(cell: &Cell, auth: Option<&str>, flow: &str, run: &str) -> (u16, Value) {
-    post(
-        cell,
-        "/v1/runs",
-        auth,
-        &json!({ "flow": flow, "runId": run }),
-    )
+    cell.post("/v1/runs", auth, &json!({ "flow": flow, "runId": run }))
 }
 
 /// RUN-START-ONCE: the start turn commits the run and its first step; an
@@ -167,8 +117,8 @@ fn a_run_starts_once_and_reads_back_with_its_timeline() {
 
     let (status, again) = start(&cell, MEMBER, FLOW_ID, "run-1");
     assert_eq!((status, &again), (200, &run));
-    assert_eq!(get(&cell, "/v1/runs/run-1", "", MEMBER), (200, run.clone()));
-    assert_eq!(get(&cell, "/v1/runs/run-1", "", ADMIN), (200, run));
+    assert_eq!(cell.get("/v1/runs/run-1", "", MEMBER), (200, run.clone()));
+    assert_eq!(cell.get("/v1/runs/run-1", "", ADMIN), (200, run));
 }
 
 /// A tool step the cell does not execute waits on an executor.
@@ -222,8 +172,7 @@ fn starts_are_decided_by_the_declared_starters_and_refuse_with_typed_codes() {
     );
     let (status, invalid) = start(&cell, MEMBER, FLOW_ID, "no spaces");
     assert_eq!((status, &invalid["code"]), (400, &json!("request.invalid")));
-    let (status, extra) = post(
-        &cell,
+    let (status, extra) = cell.post(
         "/v1/runs",
         MEMBER,
         &json!({ "flow": FLOW_ID, "runId": "run-1", "as": "admin" }),
@@ -231,7 +180,7 @@ fn starts_are_decided_by_the_declared_starters_and_refuse_with_typed_codes() {
     assert_eq!((status, &extra["code"]), (400, &json!("request.invalid")));
     // Nothing committed: the refused run ids are free.
     assert_eq!(
-        get(&cell, "/v1/runs/run-1", "", ADMIN).1["code"],
+        cell.get("/v1/runs/run-1", "", ADMIN).1["code"],
         json!("run.not_found")
     );
     let (status, method) = call(&cell, "DELETE", "/v1/runs/run-1", SCOPE, ADMIN, "");
@@ -248,7 +197,7 @@ fn a_flow_listing_says_who_may_start_it() {
     let cell = cell();
     install(&cell, "norn.decision");
     for (auth, run) in [(ADMIN, "run-a"), (MEMBER, "run-m"), (GUEST, "run-g")] {
-        let (status, page) = get(&cell, "/v1/definitions:list", "&kind=flow", auth);
+        let (status, page) = cell.get("/v1/definitions:list", "&kind=flow", auth);
         assert_eq!(status, 200, "{page}");
         let flow = &page["items"][0];
         assert_eq!(flow["id"], json!(FLOW_ID), "{page}");
@@ -256,9 +205,9 @@ fn a_flow_listing_says_who_may_start_it() {
         let (status, started) = start(&cell, auth, FLOW_ID, run);
         assert_eq!(status == 201, can_start, "{auth:?}: {started}");
     }
-    let (_, guest) = get(&cell, "/v1/definitions:list", "&kind=flow", GUEST);
+    let (_, guest) = cell.get("/v1/definitions:list", "&kind=flow", GUEST);
     assert_eq!(guest["items"][0]["canStart"], json!(false));
-    let (_, admin) = get(&cell, "/v1/definitions:list", "&kind=flow", ADMIN);
+    let (_, admin) = cell.get("/v1/definitions:list", "&kind=flow", ADMIN);
     assert_eq!(admin["items"][0]["canStart"], json!(true));
 }
 
@@ -269,13 +218,13 @@ fn an_unreadable_run_is_indistinguishable_from_an_absent_one() {
     let cell = cell();
     install(&cell, "norn.decision");
     assert_eq!(start(&cell, MEMBER, FLOW_ID, "run-1").0, 201);
-    let (status, hidden) = get(&cell, "/v1/runs/run-1", "", GUEST);
+    let (status, hidden) = cell.get("/v1/runs/run-1", "", GUEST);
     assert_eq!((status, &hidden["code"]), (404, &json!("run.not_found")));
     assert_eq!(
-        get(&cell, "/v1/runs/absent", "", GUEST),
+        cell.get("/v1/runs/absent", "", GUEST),
         (404, hidden.clone())
     );
-    assert_eq!(get(&cell, "/v1/runs/absent", "", MEMBER), (404, hidden));
-    let (status, anonymous) = get(&cell, "/v1/runs/run-1", "", None);
+    assert_eq!(cell.get("/v1/runs/absent", "", MEMBER), (404, hidden));
+    let (status, anonymous) = cell.get("/v1/runs/run-1", "", None);
     assert_eq!((status, &anonymous["code"]), (403, &json!("authz.denied")));
 }

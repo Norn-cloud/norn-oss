@@ -32,12 +32,13 @@
 )]
 
 use super::builders::install_input;
+use super::common::delegate_sql_engine;
 use super::engine_fixture;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
-use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::engine_release::{
     self, Admission, EngineStamp, EngineVersion, STAMP_FORMAT, STAMP_KEY, STORAGE_VERSION,
     StoredVersion,
@@ -383,23 +384,8 @@ struct Racing {
 }
 
 impl SqlEngine for Racing {
-    norn_cell::forward_sql_read_isolation!(inner);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.inner.definition_writes(f)
-    }
+    delegate_sql_engine!(inner => read_isolation, definition_writes, execute, query, execute_batch);
 
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.inner.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)
-    }
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if !self.fired.replace(true) {
             set_stamp(&self.path, self.stamp.as_deref());
@@ -413,26 +399,7 @@ impl SqlEngine for Racing {
 struct Shared(std::rc::Rc<Racing>);
 
 impl SqlEngine for Shared {
-    norn_cell::forward_sql_read_isolation!(0);
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.0.execute(sql, params)
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.query(sql, params)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.execute_batch(sql)
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.0.transaction(f)
-    }
+    delegate_sql_engine!(0 => read_isolation, definition_writes, execute, query, execute_batch, transaction);
 }
 
 fn config(cases: u32) -> ProptestConfig {

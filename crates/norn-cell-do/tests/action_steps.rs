@@ -18,13 +18,7 @@ use serde_json::{Value, json};
 
 /// Start `run` as `starter`, then have the approver approve it.
 fn start_and_approve(cell: &Cell, starter: Option<&str>, run: &str) -> Value {
-    let (status, opened) = call(
-        cell,
-        "POST",
-        "/v1/runs",
-        starter,
-        &json!({ "flow": FLOW_ID, "runId": run }).to_string(),
-    );
+    let (status, opened) = crate::step_cell::start_melt(cell, starter, run);
     assert_eq!(status, 201, "{opened}");
     assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
     let pending = format!("{SCOPE}&state=pending");
@@ -43,14 +37,7 @@ fn start_and_approve(cell: &Cell, starter: Option<&str>, run: &str) -> Value {
 }
 
 fn melt(cell: &Cell) -> u16 {
-    call(
-        cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        OPERATOR,
-        "",
-    )
-    .0
+    crate::step_cell::read_melt(cell, OPERATOR).0
 }
 
 /// STEP-AS-STARTER: approved, the step converts the melt under the starter's

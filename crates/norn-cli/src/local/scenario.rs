@@ -179,6 +179,11 @@ pub(super) enum ScenarioStep {
     },
     /// Reviewed quarantine assertion as the step's actor, never a business write.
     AssertQuarantine(Box<AssertQuarantineStep>),
+    AssertInvariant {
+        expr: String,
+        object_type: Option<String>,
+        holds: bool,
+    },
 }
 
 #[derive(Default)]
@@ -467,7 +472,8 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
             | ScenarioStep::RetainFunctionReceipt(_)
             | ScenarioStep::Upload(_)
             | ScenarioStep::Observation { .. }
-            | ScenarioStep::AssertQuarantine(_) => {}
+            | ScenarioStep::AssertQuarantine(_)
+            | ScenarioStep::AssertInvariant { .. } => {}
         }
     }
     Ok(())
@@ -534,10 +540,11 @@ const fn step_op_name(step: &ScenarioStep) -> &'static str {
         ScenarioStep::Upload(_) => "upload",
         ScenarioStep::Observation { .. } => "observation",
         ScenarioStep::AssertQuarantine(_) => "assert_quarantine",
+        ScenarioStep::AssertInvariant { .. } => "assert_invariant",
     }
 }
 
-fn step_scope_query(scenario: &Scenario, override_scope: &StepScope) -> ScopeQuery {
+pub(super) fn step_scope_query(scenario: &Scenario, override_scope: &StepScope) -> ScopeQuery {
     ScopeQuery {
         org_id: Some(
             override_scope
@@ -568,6 +575,21 @@ fn execute_step(
             replayed,
         } => Ok(run_observation_step(cell, observed, mapping, *replayed)),
         ScenarioStep::AssertQuarantine(s) => Ok(run_assert_quarantine_step(cell, scenario, s)),
+        ScenarioStep::AssertInvariant {
+            expr,
+            object_type,
+            holds,
+        } => {
+            let actual = cell
+                .explore_invariant_holds(expr, object_type.as_deref())
+                .map_err(|refusal| super::format_refusal(&refusal))?;
+            Ok(if actual == *holds {
+                Ok(())
+            } else {
+                Err(format!("expected invariant holds={holds}, got {actual}"))
+            })
+        }
+
         ScenarioStep::AdvanceClock { ms } => {
             let _next = cell.advance_clock(*ms);
             Ok(Ok(()))
@@ -808,7 +830,7 @@ fn run_list_objects_step(
     )
 }
 
-fn load_step_pack(
+pub(super) fn load_step_pack(
     pack: &PackInput,
     scenario: &Scenario,
 ) -> Result<Vec<Box<serde_json::value::RawValue>>, String> {

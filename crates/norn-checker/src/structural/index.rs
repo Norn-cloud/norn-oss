@@ -8,21 +8,17 @@
 //!
 //! 1. A 64-hex [`WlFingerprint`] invariant under renaming of entities,
 //!    properties, states, or bindings (`STRUCT-FP-1`).
-//! 2. An Aroma sparse inverted index over WL subtree features for fast
-//!    sub-quadratic near-duplicate discovery and cross-pack clustering using
-//!    exact integer Jaccard basis points (`0..=10_000`, zero float
-//!    non-determinism).
+//! 2. A counted graph feature bag for bounded advisory matching.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::IrSurface;
+pub use super::matching::NearDuplicateMatch;
+use super::matching::{FeatureBag, MatchStats, peer_matches};
 use super::normalizer::sha256_hex;
 
 /// Default number of Weisfeiler-Lehman neighborhood refinement rounds.
 pub const DEFAULT_WL_ROUNDS: usize = 3;
-
-/// Basis-point denominator (`10_000 = 100.00%`).
-const BPS_SCALE: u128 = 10_000;
 
 /// One node in an alpha-independent structural graph.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,7 +72,7 @@ impl StructuralGraph {
 pub struct WlFingerprint {
     /// 64-hex SHA-256 hash of the refined WL color histogram across all rounds.
     pub graph_hash: String,
-    /// Sparse set of WL subtree feature hashes (for Aroma inverted indexing).
+    /// Distinct WL subtree hashes, retained with the fingerprint.
     pub features: BTreeSet<String>,
     /// Number of nodes in the fingerprinted graph.
     pub node_count: usize,
@@ -87,6 +83,10 @@ pub struct WlFingerprint {
 /// Compute a deterministic `rounds`-iteration Weisfeiler-Lehman fingerprint.
 #[must_use]
 pub fn wl_fingerprint(graph: &StructuralGraph, rounds: usize) -> WlFingerprint {
+    refine(graph, rounds).0
+}
+
+fn refine(graph: &StructuralGraph, rounds: usize) -> (WlFingerprint, Vec<String>) {
     let n = graph.nodes.len();
     let mut out_adj: Vec<Vec<(&str, usize)>> = vec![Vec::new(); n];
     let mut in_adj: Vec<Vec<(&str, usize)>> = vec![Vec::new(); n];
@@ -147,12 +147,15 @@ pub fn wl_fingerprint(graph: &StructuralGraph, rounds: usize) -> WlFingerprint {
 
     let refs: Vec<&str> = round_digests.iter().map(String::as_str).collect();
     let graph_hash = hash_parts(&refs);
-    WlFingerprint {
-        graph_hash,
-        features,
-        node_count: n,
-        edge_count: graph.edges.len(),
-    }
+    (
+        WlFingerprint {
+            graph_hash,
+            features,
+            node_count: n,
+            edge_count: graph.edges.len(),
+        },
+        colors,
+    )
 }
 
 fn record_round(colors: &[String], features: &mut BTreeSet<String>, digests: &mut Vec<String>) {
@@ -195,28 +198,20 @@ pub struct StructuralCluster {
     pub members: Vec<String>,
 }
 
-/// Aroma near-duplicate pair discovered via inverted feature index.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NearDuplicateMatch {
-    /// Shared IR surface.
-    pub surface: IrSurface,
-    /// First unit id (lexicographically smaller).
-    pub left_id: String,
-    /// Second unit id (lexicographically larger).
-    pub right_id: String,
-    /// Exact Jaccard similarity in basis points (`0..=10_000`).
-    pub similarity_bps: u32,
-    /// Number of shared WL subtree features.
-    pub shared_features: usize,
-    /// Total distinct WL subtree features across both units.
-    pub union_features: usize,
+#[derive(Debug)]
+pub(super) struct IndexedUnit {
+    graph: StructuralGraph,
+    colors: Vec<String>,
+    pub(super) features: FeatureBag,
+    pub(super) contract: Option<super::entity::EntityContract>,
 }
 
-/// Aroma-style sparse inverted index over [`WlFingerprint`] features.
+/// Structural fingerprints and feature bags for one layer.
 #[derive(Debug, Default)]
 pub struct StructuralIndex {
     fingerprints: BTreeMap<UnitKey, WlFingerprint>,
-    postings: BTreeMap<(IrSurface, String), BTreeSet<String>>,
+    pub(super) units: BTreeMap<UnitKey, IndexedUnit>,
+    entity_shapes: BTreeMap<String, super::entity::EntityShape>,
 }
 
 impl StructuralIndex {
@@ -226,37 +221,45 @@ impl StructuralIndex {
         Self::default()
     }
 
-    /// Insert or replace an IR unit and its [`StructuralGraph`] in the index.
+    /// Insert or replace an IR unit and its graph in the index.
     pub fn insert(
         &mut self,
         surface: IrSurface,
         id: &str,
         graph: &StructuralGraph,
     ) -> WlFingerprint {
-        let fp = wl_fingerprint(graph, DEFAULT_WL_ROUNDS);
+        let shape = (surface == IrSurface::Entity)
+            .then(|| self.entity_shapes.remove(id))
+            .flatten();
+        let (graph, contract) = shape.map_or_else(
+            || (graph.clone(), None),
+            |shape| (shape.graph, Some(shape.contract)),
+        );
+        let (fp, colors) = refine(&graph, DEFAULT_WL_ROUNDS);
         let key = UnitKey {
             surface,
             id: id.to_owned(),
         };
-        if let Some(previous) = self.fingerprints.insert(key, fp.clone()) {
-            for old_feature in &previous.features {
-                let posting_key = (surface, old_feature.clone());
-                let remove_empty = self.postings.get_mut(&posting_key).is_some_and(|ids| {
-                    ids.remove(id);
-                    ids.is_empty()
-                });
-                if remove_empty {
-                    self.postings.remove(&posting_key);
-                }
-            }
-        }
-        for feature in &fp.features {
-            self.postings
-                .entry((surface, feature.clone()))
-                .or_default()
-                .insert(id.to_owned());
-        }
+        self.fingerprints.insert(key.clone(), fp.clone());
+        self.units.insert(
+            key,
+            IndexedUnit {
+                features: FeatureBag::from_graph(&graph),
+                graph,
+                colors,
+                contract,
+            },
+        );
         fp
+    }
+
+    pub(super) fn with_entity_shapes(
+        entity_shapes: BTreeMap<String, super::entity::EntityShape>,
+    ) -> Self {
+        Self {
+            entity_shapes,
+            ..Self::default()
+        }
     }
 
     /// Read all computed fingerprints in deterministic key order.
@@ -265,104 +268,188 @@ impl StructuralIndex {
         &self.fingerprints
     }
 
-    /// Return all exact alpha-equivalent clusters (2+ units sharing a WL hash).
+    /// Return checked alpha-equivalence clusters from the WL hash buckets.
     #[must_use]
     pub fn exact_clusters(&self) -> Vec<StructuralCluster> {
-        let mut by_hash: BTreeMap<(IrSurface, String), Vec<String>> = BTreeMap::new();
-        for (key, fp) in &self.fingerprints {
-            if fp.node_count == 0 {
-                continue;
-            }
-            by_hash
-                .entry((key.surface, fp.graph_hash.clone()))
-                .or_default()
-                .push(key.id.clone());
-        }
-        by_hash
-            .into_iter()
-            .filter_map(|((surface, fingerprint), mut members)| {
-                members.sort();
-                members.dedup();
-                (members.len() >= 2).then_some(StructuralCluster {
-                    surface,
-                    fingerprint,
-                    members,
-                })
-            })
-            .collect()
+        self.checked_clusters().0
     }
 
-    /// Retrieve near-duplicate pairs (strictly below exact match, or all pairs
-    /// at or above `min_similarity_bps`) via Aroma posting-list intersection.
-    #[must_use]
-    pub fn near_duplicates(&self, min_similarity_bps: u32) -> Vec<NearDuplicateMatch> {
-        let mut pair_overlap: BTreeMap<(IrSurface, String, String), usize> = BTreeMap::new();
-        for ((surface, _feature), ids) in &self.postings {
-            if ids.len() < 2 || ids.len() > 64 {
-                continue;
+    pub(super) fn checked_clusters(&self) -> (Vec<StructuralCluster>, MatchStats) {
+        const PAIR_BUDGET: usize = 4_096;
+        let mut buckets: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (key, fp) in &self.fingerprints {
+            if fp.node_count > 0 {
+                buckets
+                    .entry((key.surface, &fp.graph_hash))
+                    .or_default()
+                    .push(key);
             }
-            let list: Vec<&String> = ids.iter().collect();
-            for (i, left) in list.iter().enumerate() {
-                for right in list.iter().skip(i.saturating_add(1)) {
-                    let count = pair_overlap
-                        .entry((*surface, (*left).clone(), (*right).clone()))
-                        .or_insert(0);
-                    *count = count.saturating_add(1);
+        }
+        let mut stats = MatchStats::default();
+        let mut clusters = Vec::new();
+        for ((surface, fingerprint), bucket) in buckets {
+            let mut groups: Vec<Vec<&UnitKey>> = Vec::new();
+            for key in bucket {
+                let mut found = false;
+                let group_count = groups.len();
+                for (idx, group) in groups.iter_mut().enumerate() {
+                    if stats.compared == PAIR_BUDGET {
+                        stats.budget_exhausted = true;
+                        stats.omitted = stats
+                            .omitted
+                            .saturating_add(group_count.saturating_sub(idx));
+                        break;
+                    }
+                    let Some(&rep) = group.first() else { continue };
+                    stats.compared = stats.compared.saturating_add(1);
+                    match self.bijection(rep, self, key) {
+                        Some(true) => {
+                            group.push(key);
+                            found = true;
+                            break;
+                        }
+                        Some(false) => {}
+                        None => {
+                            stats.budget_exhausted = true;
+                            stats.omitted = stats.omitted.saturating_add(1);
+                        }
+                    }
+                }
+                if !found {
+                    groups.push(vec![key]);
                 }
             }
+            clusters.extend(
+                groups
+                    .into_iter()
+                    .filter(|group| group.len() > 1)
+                    .map(|group| StructuralCluster {
+                        surface,
+                        fingerprint: fingerprint.clone(),
+                        members: group.into_iter().map(|key| key.id.clone()).collect(),
+                    }),
+            );
         }
-        let mut matches = Vec::new();
-        for (surface, left_id, right_id) in pair_overlap.into_keys() {
-            let left_key = UnitKey {
-                surface,
-                id: left_id.clone(),
-            };
-            let right_key = UnitKey {
-                surface,
-                id: right_id.clone(),
-            };
-            let (Some(left_fp), Some(right_fp)) = (
-                self.fingerprints.get(&left_key),
-                self.fingerprints.get(&right_key),
-            ) else {
-                continue;
-            };
-            if left_fp.graph_hash == right_fp.graph_hash {
+        (clusters, stats)
+    }
+
+    pub(super) fn verified_match(&self, left: &UnitKey, other: &Self, right: &UnitKey) -> bool {
+        let (Some(left_fp), Some(right_fp)) =
+            (self.fingerprints.get(left), other.fingerprints.get(right))
+        else {
+            return false;
+        };
+        left_fp.graph_hash == right_fp.graph_hash
+            && self.bijection(left, other, right) == Some(true)
+    }
+
+    fn bijection(&self, left: &UnitKey, other: &Self, right: &UnitKey) -> Option<bool> {
+        checked_bijection(self.units.get(left)?, other.units.get(right)?)
+    }
+
+    /// Retrieve bounded advisory Jaccard matches at or above the given score.
+    #[must_use]
+    pub fn near_duplicates(&self, min_similarity_bps: u32) -> Vec<NearDuplicateMatch> {
+        peer_matches(self, &self.exact_clusters(), min_similarity_bps).0
+    }
+}
+
+fn edge_labels(graph: &StructuralGraph) -> BTreeMap<(usize, usize), Vec<&str>> {
+    let mut labels: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for edge in &graph.edges {
+        labels
+            .entry((edge.from, edge.to))
+            .or_default()
+            .push(edge.label.as_str());
+    }
+    for list in labels.values_mut() {
+        list.sort_unstable();
+    }
+    labels
+}
+
+fn checked_bijection(left_unit: &IndexedUnit, right_unit: &IndexedUnit) -> Option<bool> {
+    let (left, right) = (&left_unit.graph, &right_unit.graph);
+    if left == right {
+        return Some(true);
+    }
+    if left.nodes.len() != right.nodes.len() || left.edges.len() != right.edges.len() {
+        return Some(false);
+    }
+    if left.nodes.len() > 128 || left.edges.len() > 1_024 {
+        return None;
+    }
+    let mut choices: Vec<_> = left
+        .nodes
+        .iter()
+        .zip(&left_unit.colors)
+        .enumerate()
+        .map(|(source, (node, color))| {
+            let targets: Vec<_> = right
+                .nodes
+                .iter()
+                .zip(&right_unit.colors)
+                .enumerate()
+                .filter_map(|(target, (other, other_color))| {
+                    (node == other && color == other_color).then_some(target)
+                })
+                .collect();
+            (source, targets)
+        })
+        .collect();
+    choices.sort_by_key(|(_, targets)| targets.len());
+    Bijection {
+        left: edge_labels(left),
+        right: edge_labels(right),
+        choices: &choices,
+        remaining: 4_096,
+    }
+    .search(
+        0,
+        &mut Vec::with_capacity(left.nodes.len()),
+        &mut BTreeSet::new(),
+    )
+}
+
+struct Bijection<'a> {
+    left: BTreeMap<(usize, usize), Vec<&'a str>>,
+    right: BTreeMap<(usize, usize), Vec<&'a str>>,
+    choices: &'a [(usize, Vec<usize>)],
+    remaining: usize,
+}
+
+impl Bijection<'_> {
+    fn search(
+        &mut self,
+        depth: usize,
+        assigned: &mut Vec<(usize, usize)>,
+        used: &mut BTreeSet<usize>,
+    ) -> Option<bool> {
+        let Some((source, targets)) = self.choices.get(depth) else {
+            return Some(true);
+        };
+        let source = *source;
+        for &target in targets {
+            if used.contains(&target) {
                 continue;
             }
-            let shared_features = left_fp.features.intersection(&right_fp.features).count();
-            let union_features = left_fp
-                .features
-                .len()
-                .saturating_add(right_fp.features.len())
-                .saturating_sub(shared_features);
-            if union_features == 0 {
+            self.remaining = self.remaining.checked_sub(1)?;
+            if self.left.get(&(source, source)) != self.right.get(&(target, target))
+                || assigned.iter().any(|&(from, to)| {
+                    self.left.get(&(source, from)) != self.right.get(&(target, to))
+                        || self.left.get(&(from, source)) != self.right.get(&(to, target))
+                })
+            {
                 continue;
             }
-            let bps_u128 = u128::try_from(shared_features)
-                .unwrap_or(0)
-                .saturating_mul(BPS_SCALE)
-                .checked_div(u128::try_from(union_features).unwrap_or(1))
-                .unwrap_or(0);
-            let similarity_bps = u32::try_from(bps_u128).unwrap_or(10_000);
-            if similarity_bps >= min_similarity_bps {
-                matches.push(NearDuplicateMatch {
-                    surface,
-                    left_id,
-                    right_id,
-                    similarity_bps,
-                    shared_features,
-                    union_features,
-                });
+            assigned.push((source, target));
+            used.insert(target);
+            if self.search(depth.saturating_add(1), assigned, used)? {
+                return Some(true);
             }
+            assigned.pop();
+            used.remove(&target);
         }
-        matches.sort_by(|a, b| {
-            b.similarity_bps
-                .cmp(&a.similarity_bps)
-                .then(a.surface.cmp(&b.surface))
-                .then(a.left_id.cmp(&b.left_id))
-                .then(a.right_id.cmp(&b.right_id))
-        });
-        matches
+        Some(false)
     }
 }

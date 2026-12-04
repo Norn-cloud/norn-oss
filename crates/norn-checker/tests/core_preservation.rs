@@ -13,8 +13,7 @@
 //! - Zero-regression checks over real `registry/core`, `registry/packs/canon`,
 //!   and `registry/packs/compute-units` artifacts.
 
-#[path = "support/core_preservation_fixtures.rs"]
-mod fixtures;
+use crate::core_preservation_fixtures as fixtures;
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -137,7 +137,7 @@
     "all": "Effect.all([...]) sequential -> sequence with tuple result slots",
     "retry-schedule": "Effect.retry + Schedule.recurs/spaced/exponential/max -> attempt counter, retry timer, re-enqueued command",
     "sleep": "Effect.sleep -> timer request + timer event",
-    "schema": "Schema structural subset + Norn value types (Norn.decimal/ref/timestamp/date) -> EntityIR v2 properties / closed Function and action schemas",
+    "schema": "Schema structural subset + Norn value types (Norn.decimal/ref/timestamp/date/json) -> EntityIR v2 properties / closed Function and action schemas",
     "ontology": "Norn.type / Norn.interfaceType -> EntityIR v2 object types and interfaces (properties from the Schema subset, links, keys, literal defaults, declared lifecycles); Norn.action -> ActionIR; Norn.access -> AccessIR; Norn.decision -> RuleIR v2; Norn.mapping -> MappingIR",
     "tool-toolkit": "Tool / Toolkit (effect/ai) -> ActionIR projection -> MCP/OpenAPI"
   },
@@ -202,6 +202,7 @@
     { "symbol": "@norn/authoring#Norn.ref", "probe": "norn.Norn.ref", "row": "schema", "use": "call", "context": "definition", "note": "Norn value type: a registry or shared property type by name (EntityIR `ref`, e.g. `iso4217.currency_code`)" },
     { "symbol": "@norn/authoring#Norn.timestamp", "probe": "norn.Norn.timestamp", "row": "schema", "use": "call", "context": "definition", "note": "Norn value type: an instant with an explicit timezone policy (EntityIR `timestamp`)" },
     { "symbol": "@norn/authoring#Norn.date", "probe": "norn.Norn.date", "row": "schema", "use": "call", "context": "definition", "note": "Norn value type: a calendar date (EntityIR `date`)" },
+    { "symbol": "@norn/authoring#Norn.json", "probe": "norn.Norn.json", "row": "schema", "use": "call", "context": "definition", "note": "Norn value type: opaque JSON for entity properties (EntityIR `json-ext`)" },
     { "symbol": "effect/Function#pipe", "probe": "effect.pipe", "row": "pipe", "use": "call", "context": "any" },
     { "symbol": "effect/Pipeable#Pipeable.pipe", "probe": "effect.Schema.String.pipe", "row": "pipe", "use": "method", "context": "any" },
     { "symbol": "effect/Effect#gen", "probe": "effect.Effect.gen", "row": "flow", "use": "call", "context": "flow" },

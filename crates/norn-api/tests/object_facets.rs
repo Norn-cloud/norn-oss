@@ -23,7 +23,7 @@ use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
-use norn_cell::{CellStore, CommitBatch, MAIN_WORLD, Model};
+use norn_cell::{CellStore, CommitBatch, Model};
 use norn_ir::FactChange;
 
 const TYPE: &str = "test.Node";
@@ -95,9 +95,6 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
             CellStore::open(&path, model(), norn_cell::StoreOptions::default()).unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: physical().key(),
-                logical_time: 1,
                 facts: vec![
                     create("a", "open", Some("north")),
                     create("b", "open", Some("south")),
@@ -105,7 +102,7 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
                     create("d", "closed", None),
                     create(HIDDEN, "open", Some("north")),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(physical().key(), 1)
             })
             .unwrap();
     }

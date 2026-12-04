@@ -765,7 +765,8 @@ pub fn import_metricflow(
         .ok_or_else(|| vec![gap("/", "MetricFlow document must be an object")])?;
     if let Some(key) = object
         .keys()
-        .find(|k| k.as_str() != "semantic_models" && k.as_str() != "metrics")
+        .filter(|k| k.as_str() != "semantic_models" && k.as_str() != "metrics")
+        .min()
     {
         return Err(vec![gap(
             &format!("/{key}"),
@@ -897,11 +898,10 @@ pub fn import_metricflow(
         let mut norn = policy.clone();
         norn.derived = None;
         if metric.get("type").is_some_and(|t| t == "simple")
-            && let Some(input_measure) = metric.pointer("/type_params/measure")
+            && let Some(params) = metric.get("type_params").and_then(Value::as_object)
+            && let Some(input_measure) = params.get("measure")
         {
-            if let Some(params) = metric.get("type_params").and_then(Value::as_object)
-                && let Some(key) = params.keys().find(|key| key.as_str() != "measure")
-            {
+            if let Some(key) = params.keys().filter(|key| key.as_str() != "measure").min() {
                 return Err(vec![gap(
                     &format!("{at}/type_params/{key}"),
                     "Measure normalization cannot discard additional calculation options",

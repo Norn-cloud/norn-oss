@@ -33,6 +33,7 @@ use std::path::{Component, Path, PathBuf};
 use proc_macro2::Span;
 use syn::visit::Visit;
 
+use crate::ci::source::{CrateSources, read_crate_sources};
 use crate::ratchet::{cfg_is_test, has_cfg_test, is_test_attr, parse_cfg_attr_metas};
 use crate::{BaselineError, ScanError, Violation, violation};
 
@@ -584,11 +585,11 @@ fn is_crate_root(rel: &Path) -> bool {
 ///    non-test `mod` edge.
 fn find_loc_test_files(
     workspace_root: &Path,
-    files: &BTreeMap<PathBuf, syn::File>,
+    files: &CrateSources,
 ) -> Result<BTreeSet<PathBuf>, ScanError> {
     let mut decls: BTreeMap<&PathBuf, Vec<ModDecl>> = BTreeMap::new();
     for (path, file) in files {
-        let found = module_decls(path, file)
+        let found = module_decls(path, &file.syntax)
             .map_err(|err| ScanError::Parse(workspace_root.join(path), err))?;
         decls.insert(path, found);
     }
@@ -706,13 +707,8 @@ impl<'ast> Visit<'ast> for TestFnSpans {
     }
 }
 
-/// Lines of `#[cfg(test)]` items and `#[test]` functions in a parsed file.
-fn test_item_lines(source: &str, file: &syn::File) -> usize {
-    let mut visitor = CfgTestSpanVisitor::new(source);
-    if visitor.lines.is_empty() {
-        return 0;
-    }
-    visitor.visit_file(file);
+/// Add test-function lines to the already measured `#[cfg(test)]` lines.
+fn test_item_lines(mut visitor: CfgTestSpanVisitor<'_>, file: &syn::File) -> usize {
     let mut test_fns = TestFnSpans::default();
     test_fns.visit_file(file);
     for (start, end) in test_fns.spans {
@@ -736,7 +732,7 @@ fn invalid_manifest(path: &Path, err: &dyn std::fmt::Display) -> ScanError {
 /// they declare), from each `crates/<crate>/Cargo.toml`.
 fn cargo_test_target_files(
     workspace_root: &Path,
-    parsed: &BTreeMap<PathBuf, syn::File>,
+    parsed: &CrateSources,
 ) -> Result<BTreeSet<PathBuf>, ScanError> {
     let mut seeds: Vec<PathBuf> = Vec::new();
     for entry in walkdir::WalkDir::new(workspace_root.join("crates"))
@@ -785,7 +781,7 @@ fn cargo_test_target_files(
         let Some(file) = parsed.get(&path) else {
             continue;
         };
-        let decls = module_decls(&path, file)
+        let decls = module_decls(&path, &file.syntax)
             .map_err(|err| ScanError::Parse(workspace_root.join(&path), err))?;
         for decl in decls {
             for candidate in decl.candidates {
@@ -808,50 +804,31 @@ fn cargo_test_target_files(
 /// Returns [`ScanError`] if `crates/` cannot be walked or a file cannot be
 /// read or parsed.
 pub(crate) fn scan_crate_sources(workspace_root: &Path) -> Result<Vec<ScannedFile>, ScanError> {
-    let mut sources: BTreeMap<PathBuf, String> = BTreeMap::new();
-    let mut parsed: BTreeMap<PathBuf, syn::File> = BTreeMap::new();
-    let walker = walkdir::WalkDir::new(workspace_root.join("crates"))
-        .sort_by_file_name()
-        .into_iter()
-        .filter_entry(|entry| entry.file_name() != "target");
-    for entry in walker {
-        let entry = entry.map_err(ScanError::Walk)?;
-        let path = entry.path();
-        if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "rs") {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(workspace_root)
-            .unwrap_or(path)
-            .to_path_buf();
-        let source =
-            std::fs::read_to_string(path).map_err(|err| ScanError::Io(path.to_path_buf(), err))?;
-        let file =
-            syn::parse_file(&source).map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
-        sources.insert(rel.clone(), source);
-        parsed.insert(rel, file);
-    }
-    let test_files: BTreeSet<PathBuf> = find_loc_test_files(workspace_root, &parsed)?;
-    let test_targets = cargo_test_target_files(workspace_root, &parsed)?;
+    measure_loc(workspace_root, &read_crate_sources(workspace_root)?)
+}
+
+pub(crate) fn measure_loc(
+    workspace_root: &Path,
+    sources: &CrateSources,
+) -> Result<Vec<ScannedFile>, ScanError> {
+    let test_files: BTreeSet<PathBuf> = find_loc_test_files(workspace_root, sources)?;
+    let test_targets = cargo_test_target_files(workspace_root, sources)?;
     let mut out = Vec::with_capacity(sources.len());
-    for (rel, source) in &sources {
+    for (rel, source) in sources {
         let test_file = test_files.contains(rel);
-        let total = source.lines().count();
-        let non_test = if test_file {
-            0
+        let total = source.text.lines().count();
+        let (non_test, test_lines) = if test_file {
+            (0, total)
         } else {
-            parsed.get(rel).map_or_else(
-                || non_test_loc(source),
-                |file| non_test_loc_parsed(source, file),
-            )
-        };
-        let test_lines = if test_file || test_targets.contains(rel) {
-            total
-        } else {
-            parsed.get(rel).map_or_else(
-                || total.saturating_sub(non_test),
-                |file| test_item_lines(source, file),
-            )
+            let mut visitor = CfgTestSpanVisitor::new(&source.text);
+            visitor.visit_file(&source.syntax);
+            let non_test = visitor.non_test_count();
+            let test_lines = if test_targets.contains(rel) {
+                total
+            } else {
+                test_item_lines(visitor, &source.syntax)
+            };
+            (non_test, test_lines)
         };
         out.push(ScannedFile {
             rel: rel.to_string_lossy().replace('\\', "/"),
@@ -874,11 +851,15 @@ pub(crate) fn scan_crate_sources(workspace_root: &Path) -> Result<Vec<ScannedFil
 /// Returns [`ScanError`] if `crates/` cannot be walked or a file cannot be
 /// read or parsed.
 pub fn loc_counts(workspace_root: &Path) -> Result<BTreeMap<String, usize>, ScanError> {
-    Ok(scan_crate_sources(workspace_root)?
+    Ok(non_test_counts(scan_crate_sources(workspace_root)?))
+}
+
+pub(crate) fn non_test_counts(files: Vec<ScannedFile>) -> BTreeMap<String, usize> {
+    files
         .into_iter()
         .filter(|file| !file.test_file)
         .map(|file| (file.rel, file.non_test))
-        .collect())
+        .collect()
 }
 
 /// Parses `loc-baseline.json` and validates its structure and cap pin.

@@ -3,7 +3,7 @@
 //! JSON strings are never implicitly converted. Use `date(text)` or
 //! `timestamp(text)` in expressions, or these checked constructors at admission.
 //! Constructors outside the VM are unmetered and inspect at most 35 bytes.
-//! Dates and UTC instants range from year 0001 through 9999 inclusive.
+//! Dates and UTC instants range from year 0000 through 9999 inclusive.
 
 use crate::functions::arguments::Arguments;
 use crate::functions::defs::{FunctionDefinition, FunctionSignature, StaticFunction};
@@ -62,7 +62,7 @@ pub trait TzdbLookup: Send + Sync + std::fmt::Debug {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum TemporalError {
-    #[error("invalid calendar date; expected YYYY-MM-DD in years 0001..9999")]
+    #[error("invalid calendar date; expected YYYY-MM-DD in years 0000..9999")]
     InvalidDate,
     #[error(
         "invalid timestamp; expected RFC3339 with explicit known offset and at most 9 fractional digits"
@@ -70,7 +70,7 @@ pub enum TemporalError {
     InvalidTimestamp,
     #[error("temporal operands must have the same kind")]
     MixedKinds,
-    #[error("temporal arithmetic exceeds years 0001..9999")]
+    #[error("temporal arithmetic exceeds the supported year range")]
     OutOfRange,
     #[error("invalid temporal interval; expected start < end")]
     InvalidInterval,
@@ -94,7 +94,7 @@ pub enum TemporalError {
 enum Kind {
     Date(Date),
     /// The UTC wall-clock reading of the instant. A civil date-time (rather than
-    /// `jiff::Timestamp`) spans the whole 0001..9999 UTC range.
+    /// `jiff::Timestamp`) spans the whole 0000..9999 UTC range.
     Timestamp(DateTime),
 }
 
@@ -121,9 +121,6 @@ impl Temporal {
             digits(&b[8..10]) as i8,
         )
         .map_err(|_| TemporalError::InvalidDate)?;
-        if !in_range(date.year()) {
-            return Err(TemporalError::InvalidDate);
-        }
         Ok(Self(Kind::Date(date)))
     }
 
@@ -206,6 +203,9 @@ impl Temporal {
         let Ok(Self(Kind::Date(date))) = Self::date(&text[..10]) else {
             return Err(TemporalError::InvalidLocalTimestamp);
         };
+        if date.year() == 0 {
+            return Err(TemporalError::InvalidLocalTimestamp);
+        }
         if ![11, 12, 14, 15, 17, 18]
             .iter()
             .all(|i| b[*i].is_ascii_digit())
@@ -267,7 +267,7 @@ impl Temporal {
             },
         };
         let utc = shift(local, -i64::from(offset_seconds)).ok_or(TemporalError::OutOfRange)?;
-        if !in_range(utc.year()) {
+        if !(1..=9999).contains(&utc.year()) {
             return Err(TemporalError::OutOfRange);
         }
         Ok(Self(Kind::Timestamp(utc)))
@@ -287,7 +287,7 @@ impl Temporal {
 }
 
 fn in_range(year: i16) -> bool {
-    (1..=9999).contains(&year)
+    (0..=9999).contains(&year)
 }
 
 /// Evaluates `resolve_local_timestamp` using the VM's explicit [`TzdbLookup`].

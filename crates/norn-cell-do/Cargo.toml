@@ -72,9 +72,11 @@ url = { version = "2.5.8", default-features = false, features = ["std"] }
 libc = { version = "0.2.189", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+norn-api = { path = "../norn-api", features = ["native"] }
 # The request-layer fault simulator (tests/faults.rs) drives the server over
 # norn-cell's test-only fault-injecting Durable Object engine.
 norn-cell = { path = "../norn-cell", default-features = false, features = ["native", "fault-injection"] }
+norn-testkit = { path = "../norn-testkit" }
 tempfile = "3.27.0"
 # Drives the export and restore of a cell in the approval recovery tests.
 tokio = { version = "1.53.1", features = ["rt"] }

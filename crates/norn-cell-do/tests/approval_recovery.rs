@@ -18,8 +18,8 @@
 use std::path::{Path, PathBuf};
 
 use super::step_cell::{
-    APPROVER, Cell, DERIVES_LOSS, FLOW_ID, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE,
-    admit_and_install, call, call_with, cell_on, melt_body, melt_store_on,
+    APPROVER, Cell, DERIVES_LOSS, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE,
+    admit_and_install, call, call_with, cell_on, melt_body, melt_store_on, not_executed,
 };
 use norn_api::timers::{DueWork, next_due, run_due};
 use norn_cell::engine::{
@@ -29,6 +29,7 @@ use norn_cell::export::Exporter;
 use norn_cell::{CellStore, MAIN_WORLD, StoreOptions};
 use norn_cell_do::principal::FixturePrincipals;
 use norn_kernel::LogicalTime;
+use norn_testkit::hegel;
 use serde_json::{Value, json};
 
 const APPROVAL_ID: &str = "ops.melt_approval";
@@ -56,13 +57,7 @@ fn gate<E: SqlEngine>(cell: &Cell<E>) {
 
 /// The melt object as the operator reads it: its status and document.
 fn melt<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
-    call(
-        cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        OPERATOR,
-        "",
-    )
+    crate::step_cell::read_melt(cell, OPERATOR)
 }
 
 /// The operator's melt call with key `key` and fine input `input`.
@@ -93,13 +88,7 @@ fn parked(path: &Path) -> String {
 }
 
 fn decide_with<E: SqlEngine>(cell: &Cell<E>, id: &str, key: &str) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        &format!("/v1/decisions/{id}:decide"),
-        APPROVER,
-        &json!({ "choice": "approve", "idempotencyKey": key }).to_string(),
-    )
+    crate::step_cell::decide_melt(cell, APPROVER, id, "approve", key)
 }
 
 /// The approver approves `id` (or replays that approval).
@@ -189,10 +178,6 @@ fn wake<E: SqlEngine>(cell: &Cell<E>, at: u64) -> DueWork {
     run_due(&cell.host, LogicalTime::from_millis(at)).unwrap()
 }
 
-fn not_executed() -> Value {
-    json!({ "committed": false, "state": "not_executed" })
-}
-
 fn committed() -> Value {
     json!({ "committed": true, "state": "committed" })
 }
@@ -208,73 +193,88 @@ fn approved(path: &Path) -> String {
     id
 }
 
-/// APPROVAL-RECOVERY-BEFORE: the host stops after the approval is recorded
-/// and before anything runs the call. Before the call was lost
-/// silently. The reopened cell shows it approved and not executed; the wake
-/// runs nothing; the requester's retry commits it once, under its own
-/// authority, and every later look and replay answers the same commit.
-#[test]
-fn an_approved_call_lost_to_a_restart_is_visible_and_the_retry_commits_it_once() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved(&path);
-    let reopened = cell_on(file(&path), false);
-    assert_eq!(melt(&reopened).0, 404);
-    assert_eq!(standing(&reopened, &id), not_executed());
-    // Nothing is due: no wake ever calls an action as anyone.
-    assert_eq!(next_due(&reopened.host).unwrap(), None);
-    assert_eq!(wake(&reopened, NOW * 1000 + 1), DueWork::default());
-    assert_eq!(melt(&reopened).0, 404);
-
-    let (status, receipt) = retry(&reopened);
-    assert_eq!(status, 200, "{receipt}");
-    assert_eq!(receipt["outcome"], json!("committed"), "{receipt}");
-    assert_eq!(standing(&reopened, &id), committed());
-    let before = commit_count(&path);
-    let (status, replayed) = approve(&reopened, &id);
-    assert_eq!(status, 200, "{replayed}");
-    assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
-    assert_eq!(replayed["call"], committed(), "{replayed}");
-    let (status, again) = retry(&reopened);
-    assert_eq!(status, 200, "{again}");
-    assert_eq!(again["outcome"], json!("replayed"), "{again}");
-    assert_eq!(commit_count(&path), before, "nothing new");
+#[derive(Clone, Copy, Debug)]
+enum RecoveryMove {
+    Reopen,
+    Wake,
+    Approver,
+    Requester,
 }
 
-/// APPROVAL-RECOVERY-REPLAY: the approver's replay of the decide never
-/// runs the call: the approver's request cannot carry the requester's
-/// current authority. The call stays approved and not executed until the
-/// requester's own retry commits it, once.
 #[test]
-fn the_approvers_replay_never_runs_an_approved_call() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved(&path);
-    let reopened = cell_on(file(&path), false);
-    let (status, replayed) = approve(&reopened, &id);
-    assert_eq!(status, 200, "{replayed}");
-    assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
-    assert_eq!(replayed["call"], not_executed(), "{replayed}");
-    assert_eq!(melt(&reopened).0, 404);
-    let (status, receipt) = retry(&reopened);
-    assert_eq!(status, 200, "{receipt}");
-    let before = commit_count(&path);
-    let (status, again) = approve(&reopened, &id);
-    assert_eq!(status, 200, "{again}");
-    assert_eq!(again["call"], committed(), "{again}");
-    assert_eq!(commit_count(&path), before, "never twice");
+fn reopened_approval_requires_the_requester_and_commits_once() {
+    crate::hosted::assert_hegel(8, |tc| {
+        use RecoveryMove::{Approver, Reopen, Requester, Wake};
+        use hegel::generators::{sampled_from, vecs};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cell.sqlite");
+        let id = approved(&path);
+        let mut cell = cell_on(file(&path), false);
+        let mut expected_commits = commit_count(&path);
+        let mut executed = false;
+        let generated =
+            tc.draw(vecs(sampled_from(vec![Reopen, Wake, Approver, Requester])).max_size(8));
+        let steps = [Reopen, Wake, Approver]
+            .into_iter()
+            .chain(generated)
+            .chain([Requester, Reopen, Approver, Requester]);
+        for step in steps {
+            match step {
+                Reopen => {
+                    drop(cell);
+                    cell = cell_on(file(&path), false);
+                }
+                Wake => {
+                    assert_eq!(next_due(&cell.host).unwrap(), None);
+                    assert_eq!(wake(&cell, NOW * 1000 + 1), DueWork::default());
+                }
+                Approver => {
+                    let (status, replayed) = approve(&cell, &id);
+                    assert_eq!(status, 200, "{replayed}");
+                    assert_eq!(replayed["outcome"], "replayed");
+                    assert_eq!(
+                        replayed["call"],
+                        if executed {
+                            committed()
+                        } else {
+                            not_executed()
+                        }
+                    );
+                }
+                Requester => {
+                    let (status, receipt) = retry(&cell);
+                    assert_eq!(status, 200, "{receipt}");
+                    assert_eq!(
+                        receipt["outcome"],
+                        if executed { "replayed" } else { "committed" }
+                    );
+                    if !executed {
+                        let recorded = commit_count(&path);
+                        assert!(recorded > expected_commits, "{receipt}");
+                        expected_commits = recorded;
+                        executed = true;
+                    }
+                }
+            }
+            assert_eq!(melt(&cell).0, if executed { 200 } else { 404 }, "{step:?}");
+            assert_eq!(
+                standing(&cell, &id),
+                if executed {
+                    committed()
+                } else {
+                    not_executed()
+                },
+                "{step:?}"
+            );
+            assert_eq!(commit_count(&path), expected_commits, "{step:?}");
+        }
+    });
 }
 
 /// The requester's melt reads, as a holder of a grant.
 fn melt_as_approver<E: SqlEngine>(cell: &Cell<E>) -> u16 {
-    call(
-        cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        APPROVER,
-        "",
-    )
-    .0
+    crate::step_cell::read_melt(cell, APPROVER).0
 }
 
 /// APPROVAL-RECOVERY-REVOKED: the requester's roles are revoked after
@@ -300,37 +300,6 @@ fn a_requester_revoked_after_parking_never_gets_the_call_run() {
     assert_eq!(status, 403, "{denied}");
     assert_eq!(melt_as_approver(&cell), 404);
     assert_eq!(standing(&cell, &id), not_executed());
-}
-
-/// APPROVAL-RECOVERY-CONFLICT: another call committed under the approved
-/// call's idempotency key (same requester and key, other input, approved on
-/// its own). The approved call never reads as committed: it is an
-/// idempotency conflict, and nothing runs.
-#[test]
-fn another_call_under_the_approved_key_is_a_conflict_never_a_commit() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved(&path);
-    let reopened = cell_on(file(&path), false);
-    let (status, other) = melt_call(&reopened, "11", "operator-1");
-    assert_eq!(status, 202, "{other}");
-    let other_id = other["decision"]["id"].as_str().unwrap().to_owned();
-    assert_ne!(other_id, id);
-    let (status, decided) = decide_with(&reopened, &other_id, "approve-other");
-    assert_eq!(status, 200, "{decided}");
-    let (status, receipt) = melt_call(&reopened, "11", "operator-1");
-    assert_eq!(status, 200, "{receipt}");
-
-    let conflict = json!({ "committed": false, "code": "action.idempotency_conflict",
-        "state": "refused" });
-    assert_eq!(standing(&reopened, &id), conflict);
-    let before = commit_count(&path);
-    let (status, replayed) = approve(&reopened, &id);
-    assert_eq!(status, 200, "{replayed}");
-    assert_eq!(replayed["call"], conflict, "{replayed}");
-    assert_eq!(commit_count(&path), before, "nothing ran");
-    let (_status, object) = melt(&reopened);
-    assert_eq!(object["values"]["input_fine_g"], json!(11), "{object}");
 }
 
 /// Export every commit of the cell on `path` and restore it to `target`.
@@ -366,57 +335,59 @@ fn restore(path: &Path, target: &Path, directory: &Path) {
     });
 }
 
-/// APPROVAL-RECOVERY-REFUSED: the approved call is refused when the
-/// requester's retry runs it (another call created the melt first), and the
-/// refusal is recorded with the category it was served with: every later
-/// retry, and a cell restored from the export, answers exactly that
-/// refusal, its status, code and category, and never runs the call.
+/// A rival call can commit under the same key or make the original action
+/// inapplicable under a different key. The original approval stays refused.
 #[test]
-fn a_recorded_refusal_keeps_its_category_and_stays_final_after_a_restore() {
+fn a_rivals_commit_cannot_be_attributed_to_the_original_approval() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved(&path);
-    let cell = cell_on(file(&path), false);
-    // Another call (its own key and input) creates the melt first.
-    let (status, other) = melt_call(&cell, "11", "operator-other");
-    assert_eq!(status, 202, "{other}");
-    let other_id = other["decision"]["id"].as_str().unwrap().to_owned();
-    let (status, _decided) = decide_with(&cell, &other_id, "approve-other");
-    assert_eq!(status, 200);
-    let (status, created) = melt_call(&cell, "11", "operator-other");
-    assert_eq!(status, 200, "{created}");
+    for rival_key in ["operator-1", "operator-other"] {
+        let path = directory.path().join(format!("{rival_key}.sqlite"));
+        let id = approved(&path);
+        let cell = cell_on(file(&path), false);
+        let (status, other) = melt_call(&cell, "11", rival_key);
+        assert_eq!(status, 202, "{other}");
+        let other_id = other["decision"]["id"].as_str().unwrap();
+        assert_ne!(other_id, id);
+        let (status, decided) = decide_with(&cell, other_id, "approve-other");
+        assert_eq!(status, 200, "{decided}");
+        let (status, created) = melt_call(&cell, "11", rival_key);
+        assert_eq!(status, 200, "{created}");
 
-    let (status, refused) = retry(&cell);
-    assert!(status >= 400, "{refused}");
-    let code = refused["code"].clone();
-    let category = refused["category"].clone();
-    let recorded = json!({ "committed": false, "code": code, "state": "refused" });
-    assert_eq!(standing(&cell, &id), recorded);
-    let (again_status, again) = retry(&cell);
-    assert_eq!(
-        (again_status, &again["code"], &again["category"]),
-        (status, &code, &category),
-        "{again}"
-    );
-    drop(cell);
-
-    let target = directory.path().join("restored.sqlite");
-    restore(&path, &target, directory.path());
-    let restored = cell_on(file(&target), false);
-    assert_eq!(standing(&restored, &id), recorded);
-    let (restored_status, replayed) = retry(&restored);
-    assert_eq!(
-        (restored_status, &replayed["code"], &replayed["category"]),
-        (status, &code, &category),
-        "{replayed}"
-    );
-    let (_status, object) = melt(&restored);
-    assert_eq!(
-        object["values"]["input_fine_g"],
-        json!(11),
-        "the call never ran"
-    );
-    assert_eq!(next_due(&restored.host).unwrap(), None);
+        if rival_key == "operator-1" {
+            let conflict = json!({ "committed": false, "code": "action.idempotency_conflict",
+                "state": "refused" });
+            assert_eq!(standing(&cell, &id), conflict);
+            let before = commit_count(&path);
+            let (status, replayed) = approve(&cell, &id);
+            assert_eq!(status, 200, "{replayed}");
+            assert_eq!(replayed["call"], conflict, "{replayed}");
+            assert_eq!(commit_count(&path), before);
+            assert_eq!(melt(&cell).1["values"]["input_fine_g"], json!(11));
+        } else {
+            let (status, refused) = retry(&cell);
+            assert!(status >= 400, "{refused}");
+            let code = &refused["code"];
+            let category = &refused["category"];
+            let recorded = json!({ "committed": false, "code": code, "state": "refused" });
+            let assert_refusal = |cell: &Cell| {
+                assert_eq!(standing(cell, &id), recorded);
+                let (got, doc) = retry(cell);
+                assert_eq!(
+                    (got, &doc["code"], &doc["category"]),
+                    (status, code, category),
+                    "{doc}"
+                );
+            };
+            assert_refusal(&cell);
+            drop(cell);
+            let target = directory.path().join("restored.sqlite");
+            restore(&path, &target, directory.path());
+            let restored = cell_on(file(&target), false);
+            assert_refusal(&restored);
+            assert_eq!(melt(&restored).1["values"]["input_fine_g"], json!(11));
+            assert_eq!(next_due(&restored.host).unwrap(), None);
+        }
+    }
 }
 
 /// The gate's next revision: the same approval, asking another question.
@@ -500,13 +471,7 @@ fn approved_step(path: &Path) -> String {
 /// The operator starts the melt run, or retries that start: the exact
 /// retry drives the run under the starter's own authority.
 fn start<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        "/v1/runs",
-        OPERATOR,
-        &json!({ "flow": FLOW_ID, "runId": "melt-run" }).to_string(),
-    )
+    crate::step_cell::start_melt(cell, OPERATOR, "melt-run")
 }
 
 /// The decisions the approver may decide.
@@ -577,51 +542,61 @@ fn undelivered(directory: &Path) -> Vec<(PathBuf, String)> {
     undelivered
 }
 
-/// APPROVAL-RECOVERY-STEP-AFTER: a flow step's approved call committed, and
-/// the host died before its run took the outcome (before the result was
-/// recorded, or after it was recorded and before the run consumed it). The
-/// wake delivers the recorded outcome, durably, without calling the action:
-/// one new commit, the run's result turn.
-#[test]
-fn a_committed_step_call_lost_before_its_delivery_moves_its_run_on_the_wake() {
+#[derive(Clone, Copy)]
+enum OutcomeDelivery {
+    Wake,
+    ApprovalReplay,
+}
+
+/// Compare the two recovery turns over the same family of committed but
+/// undelivered results. Each turns the run once, without re-running the call.
+fn assert_committed_outcome_delivery(delivery: OutcomeDelivery) {
     let directory = tempfile::tempdir().unwrap();
     for (path, id) in undelivered(directory.path()) {
         let reopened = cell_on(file(&path), false);
-        assert_eq!(standing(&reopened, &id), committed());
+        if matches!(delivery, OutcomeDelivery::Wake) {
+            assert_eq!(standing(&reopened, &id), committed());
+        }
         let (_status, before) = melt(&reopened);
-        let due = next_due(&reopened.host)
-            .unwrap()
-            .expect("the outcome is due");
+        let due = match delivery {
+            OutcomeDelivery::Wake => Some(
+                next_due(&reopened.host)
+                    .unwrap()
+                    .expect("the outcome is due")
+                    .max(NOW * 1000),
+            ),
+            OutcomeDelivery::ApprovalReplay => None,
+        };
         let count = commit_count(&path);
-        let woke = wake(&reopened, due.max(NOW * 1000));
-        assert_eq!(woke.steps, 1, "{woke:?}");
-        assert_eq!(woke.failed.len(), 0, "{woke:?}");
-        assert_eq!(run_state(&reopened), json!("completed"));
+        if let Some(at) = due {
+            let woke = wake(&reopened, at);
+            assert_eq!(woke.steps, 1, "{woke:?}");
+            assert!(woke.failed.is_empty(), "{woke:?}");
+            assert_eq!(run_state(&reopened), json!("completed"));
+        } else {
+            let (status, replayed) = approve(&reopened, &id);
+            assert_eq!(status, 200, "{replayed}");
+            assert_eq!(replayed["call"], committed(), "{replayed}");
+            assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
+        }
         assert_eq!(melt(&reopened).1, before, "the action never ran again");
-        assert_eq!(commit_count(&path), count + 1);
+        assert_eq!(
+            commit_count(&path).checked_sub(count),
+            Some(1),
+            "one result turn"
+        );
         assert_eq!(next_due(&reopened.host).unwrap(), None);
-        assert_eq!(wake(&reopened, due.max(NOW * 1000)), DueWork::default());
+        if let Some(at) = due {
+            assert_eq!(wake(&reopened, at), DueWork::default());
+        }
     }
 }
 
-/// S5b: the drive delivers a step's outcome the same way the wake does,
-/// also a result recorded before the crash and not yet consumed: the
-/// approver's replay drives the run to completion without calling the
-/// action again.
+/// APPROVAL-RECOVERY-STEP-AFTER: wake and approval replay deliver the committed outcome.
 #[test]
-fn a_drive_delivers_a_step_outcome_recorded_before_a_crash() {
-    let directory = tempfile::tempdir().unwrap();
-    for (path, id) in undelivered(directory.path()) {
-        let reopened = cell_on(file(&path), false);
-        let (_status, before) = melt(&reopened);
-        let count = commit_count(&path);
-        let (status, replayed) = approve(&reopened, &id);
-        assert_eq!(status, 200, "{replayed}");
-        assert_eq!(replayed["call"], committed(), "{replayed}");
-        assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
-        assert_eq!(melt(&reopened).1, before, "the action never ran again");
-        assert_eq!(commit_count(&path), count + 1, "one result turn");
-        assert_eq!(next_due(&reopened.host).unwrap(), None);
+fn recorded_step_outcomes_survive_wake_and_approval_replay() {
+    for delivery in [OutcomeDelivery::Wake, OutcomeDelivery::ApprovalReplay] {
+        assert_committed_outcome_delivery(delivery);
     }
 }
 

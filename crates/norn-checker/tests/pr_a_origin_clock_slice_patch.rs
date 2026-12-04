@@ -4,6 +4,7 @@
 //! - TRANSITION-PATCH-1 (`fire_transition` `setFields`)
 //! - ORIGIN-DATAFLOW-1 (`origin` and `immutableAfterCreate`, including subtype tightening)
 
+use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
 use norn_checker::{EntityArtifactSetContext, check_artifact_set};
@@ -12,19 +13,12 @@ use serde_json::{Value, json};
 
 #[allow(clippy::expect_used, reason = "integration test fixture helper")]
 fn envelope(kind: &str, artifact_id: &str, name: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": kind,
-        "namespace": "test",
-        "name": name,
-        "version": "1.0.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_test", "environmentId": "dev" },
-        "provenance": { "source": "authoring_sdk", "sourcePath": "test/pr_a.ts" },
-        "dependencies": [],
-        "payload": payload
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(artifact_id, kind, "test", name, "1.0.0")
+            .scoped(ir::scope("org_test", "dev"))
+            .authored(Some("test/pr_a.ts"))
+            .payload(payload.clone()),
+    )
     .expect("envelope decodes")
 }
 
@@ -36,7 +30,7 @@ fn action(stem: &str, title: &str, members: Value) -> ArtifactEnvelope {
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true,
         "ledgered": true,
-        "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+        "outputSchema": ir::empty_schema()
     });
     if let (Some(object), Value::Object(members)) = (payload.as_object_mut(), members) {
         object.extend(members);
@@ -49,33 +43,25 @@ fn payout_entity() -> ArtifactEnvelope {
         "entity",
         "test.Payout.entity",
         "Payout",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.Payout",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "payslip_id", "type": { "kind": "text" }, "immutableAfterCreate": true },
-                    { "id": "generation", "type": { "kind": "integer" }, "origin": "derived", "default": "1" },
-                    { "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" }, "origin": "clock" },
-                    { "id": "last_evidence_digest", "type": { "kind": "text" }, "origin": "receipt", "default": "" },
-                    { "id": "provider_tx", "type": { "kind": "text" }, "origin": "receipt", "constraints": { "nullable": true } },
-                    { "id": "state", "type": { "kind": "enum", "values": [{ "value": "requested" }, { "value": "failed" }, { "value": "succeeded" }] }, "default": "requested" },
-                    { "id": "created_by", "type": { "kind": "text" }, "protected": true, "origin": "actor" }
-                ],
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "state",
-                    "initial": ["requested"],
-                    "terminal": ["succeeded"],
-                    "transitions": [
-                        { "id": "confirm", "from": ["requested"], "to": "succeeded" },
-                        { "id": "fail", "from": ["requested"], "to": "failed" },
-                        { "id": "retry", "from": ["failed"], "to": "requested" }
-                    ]
-                }]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "test.Payout",
+            "properties": [
+                ir::primitive_property("id", "text"),
+                { "id": "payslip_id", "type": { "kind": "text" }, "immutableAfterCreate": true },
+                { "id": "generation", "type": { "kind": "integer" }, "origin": "derived", "default": "1" },
+                { "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" }, "origin": "clock" },
+                { "id": "last_evidence_digest", "type": { "kind": "text" }, "origin": "receipt", "default": "" },
+                { "id": "provider_tx", "type": { "kind": "text" }, "origin": "receipt", "constraints": { "nullable": true } },
+                { "id": "state", "type": ir::enum_type(&["requested", "failed", "succeeded"]), "default": "requested" },
+                { "id": "created_by", "type": { "kind": "text" }, "protected": true, "origin": "actor" }
+            ],
+            "identity": [ir::object_type("primary", json!(["id"]))],
+            "lifecycles": [ir::lifecycle("state", &["requested"], &["succeeded"], json!([
+                    ir::transition("confirm", &["requested"], "succeeded"),
+                    ir::transition("fail", &["requested"], "failed"),
+                    ir::transition("retry", &["failed"], "requested")
+                ]))]
+        })),
     )
 }
 
@@ -99,18 +85,13 @@ fn create_payout_action() -> ArtifactEnvelope {
         "payout.create",
         "Create payout",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "payslip_id": { "type": "string" },
                     "generation": { "type": "integer" },
                     "stamped_at": { "type": "string" },
                     "created_by": { "type": "string" }
-                },
-                "required": ["id", "payslip_id", "generation", "stamped_at", "created_by"]
-            },
+                }), &["id", "payslip_id", "generation", "stamped_at", "created_by"]),
             "derive": [
                 { "field": "created_by", "expression": "actor.subjectId", "inputRequired": false },
                 { "field": "stamped_at", "expression": "clock.nowIso", "inputRequired": false },
@@ -134,15 +115,10 @@ fn retry_payout_action() -> ArtifactEnvelope {
         "payout.retry",
         "Retry failed payout",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "next_generation": { "type": "integer" }
-                },
-                "required": ["id", "next_generation"]
-            },
+                }), &["id", "next_generation"]),
             "slice": [{
                 "name": "instruction",
                 "objectType": "test.Payout",
@@ -172,15 +148,10 @@ fn confirm_payout_action() -> ArtifactEnvelope {
         "payout.confirm",
         "Confirm payout",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "receipt": { "type": "string" }
-                },
-                "required": ["id", "receipt"]
-            },
+                }), &["id", "receipt"]),
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
             "effectProgram": {
                 "kind": "fire_transition",
@@ -220,18 +191,13 @@ fn refuses_origin_violations_and_immutable_updates() {
         "payout.bad_update",
         "Bad update",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "payslip_id": { "type": "string" },
                     "generation": { "type": "integer" },
                     "stamped_at": { "type": "string" },
                     "last_evidence_digest": { "type": "string" }
-                },
-                "required": ["id", "payslip_id", "generation", "stamped_at", "last_evidence_digest"]
-            },
+                }), &["id", "payslip_id", "generation", "stamped_at", "last_evidence_digest"]),
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
             "effectProgram": {
                 "kind": "upsert_input_object",
@@ -268,12 +234,7 @@ fn refuses_slice_key_cycles_in_post_slice_derive() {
         "payout.cyclic",
         "Cyclic slice derive",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": { "id": { "type": "string" } },
-                "required": ["id"]
-            },
+            "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
             "slice": [{
                 "name": "instruction",
                 "objectType": "test.Payout",
@@ -309,32 +270,24 @@ fn enforces_subtype_origin_inheritance_and_caller_taint() {
         "entity",
         "test.WirePayout.entity",
         "WirePayout",
-        &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.WirePayout",
-                "extends": "test.Payout",
-                "properties": [
-                    { "id": "payslip_id", "type": { "kind": "text" }, "constraints": { "minLength": 1 } },
-                    { "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" } }
-                ]
-            }
-        }),
+        &ir::entity(json!({
+            "name": "test.WirePayout",
+            "extends": "test.Payout",
+            "properties": [
+                { "id": "payslip_id", "type": { "kind": "text" }, "constraints": { "minLength": 1 } },
+                { "id": "stamped_at", "type": { "kind": "timestamp", "timezone": "utc" } }
+            ]
+        })),
     );
     let subtype_spoof = action(
         "wire.spoof",
         "Subtype spoof",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "payslip_id": { "type": "string" },
                     "stamped_at": { "type": "string" }
-                },
-                "required": ["id", "payslip_id", "stamped_at"]
-            },
+                }), &["id", "payslip_id", "stamped_at"]),
             "writes": [{ "entityKind": "test.WirePayout", "change": "modified" }],
             "effectProgram": {
                 "kind": "upsert_input_object",
@@ -365,16 +318,11 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
         "payout.passthrough",
         "Passthrough derived",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "caller_gen": { "type": "integer" },
                     "generation": { "type": "integer" }
-                },
-                "required": ["id", "caller_gen", "generation"]
-            },
+                }), &["id", "caller_gen", "generation"]),
             "derive": [
                 { "field": "generation", "expression": "input.caller_gen", "inputRequired": false }
             ],
@@ -401,16 +349,11 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
         "payout.bad_patch",
         "Bad clock and patch",
         json!({
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "inputSchema": ir::closed_schema(json!({
                     "id": { "type": "string" },
                     "clock": { "type": "string" },
                     "wrong_type": { "type": "string" }
-                },
-                "required": ["id", "wrong_type"]
-            },
+                }), &["id", "wrong_type"]),
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
             "effectProgram": {
                 "kind": "fire_transition",
@@ -457,7 +400,7 @@ fn refuses_base_action_writing_subtype_tightened_member() {
             "Note",
             "SealedNote",
             "memo",
-            json!({ "id": "memo", "type": { "kind": "text" } }),
+            ir::primitive_property("memo", "text"),
             json!({ "id": "memo", "type": { "kind": "text" }, "protected": true }),
             "memo_in",
             "protected property",
@@ -468,37 +411,26 @@ fn refuses_base_action_writing_subtype_tightened_member() {
             "entity",
             &format!("test.Base{stem}.entity"),
             &format!("Base{stem}"),
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": format!("test.Base{stem}"),
-                    "properties": [
-                        { "id": "id", "type": { "kind": "text" } },
-                        base_property,
-                        { "id": "state", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "closed" }] }, "default": "open" }
-                    ],
-                    "identity": [{ "name": "primary", "properties": ["id"] }],
-                    "lifecycles": [{
-                        "property": "state",
-                        "initial": ["open"],
-                        "terminal": ["closed"],
-                        "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
-                    }]
-                }
-            }),
+            &ir::entity(json!({
+                "name": format!("test.Base{stem}"),
+                "properties": [
+                    ir::primitive_property("id", "text"),
+                    base_property,
+                    { "id": "state", "type": ir::enum_type(&["open", "closed"]), "default": "open" }
+                ],
+                "identity": [ir::object_type("primary", json!(["id"]))],
+                "lifecycles": [ir::lifecycle("state", &["open"], &["closed"], json!([ir::transition("close", &["open"], "closed")]))]
+            })),
         );
         let subtype = envelope(
             "entity",
             &format!("test.{sub}.entity"),
             sub,
-            &json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": format!("test.{sub}"),
-                    "extends": format!("test.Base{stem}"),
-                    "properties": [sub_property]
-                }
-            }),
+            &ir::entity(json!({
+                "name": format!("test.{sub}"),
+                "extends": format!("test.Base{stem}"),
+                "properties": [sub_property]
+            })),
         );
         let base_close = action(
             &format!("base_{lower}.close"),

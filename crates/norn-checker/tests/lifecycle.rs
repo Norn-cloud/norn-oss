@@ -22,11 +22,14 @@
 //! `fixtures/ir/entity-v2/lifecycles/invalid/` (or, for the rule-write hook,
 //! a case here); tenants and subtypes only narrow.
 
+use crate::checker_fixture::code_pointers;
+use crate::ir_fixture as ir;
+use serde_json::json;
 use std::collections::BTreeSet;
 
 use norn_checker::{
-    Diagnostic, EntityContext, EntityModel, LifecycleWrite, Span, check_entity_model,
-    check_interface_local, check_lifecycle_writes, check_object_type_local, lifecycles::codes,
+    EntityContext, EntityModel, LifecycleWrite, Span, check_entity_model, check_interface_local,
+    check_lifecycle_writes, check_object_type_local, lifecycles::codes,
 };
 use norn_ir::{ExtensionNamespace, InterfaceDef, ObjectTypeDef, PropertyTypeName};
 
@@ -70,19 +73,7 @@ fn run(
         object_types,
         ..EntityModel::EMPTY
     };
-    pairs(check_entity_model(&model, &context))
-}
-
-fn pairs(findings: Vec<Diagnostic>) -> Vec<(String, String)> {
-    findings
-        .into_iter()
-        .map(|Diagnostic { code, span, .. }| {
-            (
-                code.as_str().to_owned(),
-                span.map(|span| span.pointer).unwrap_or_default(),
-            )
-        })
-        .collect()
+    code_pointers(check_entity_model(&model, &context))
 }
 
 fn model_types(value: &serde_json::Value) -> Vec<ObjectTypeDef> {
@@ -162,7 +153,7 @@ fn immutable_lifecycle_states_must_be_declared_once() {
     let mut unknown = purchase_order();
     unknown.lifecycles[0].immutable = vec!["not_a_state".to_owned()];
     assert_eq!(
-        pairs(check_object_type_local(&unknown)),
+        code_pointers(check_object_type_local(&unknown)),
         vec![(
             codes::UNKNOWN_STATE.to_owned(),
             "/lifecycles/0/immutable/0".to_owned()
@@ -172,7 +163,7 @@ fn immutable_lifecycle_states_must_be_declared_once() {
     let mut duplicate = purchase_order();
     duplicate.lifecycles[0].immutable = vec!["submitted".to_owned(), "submitted".to_owned()];
     assert_eq!(
-        pairs(check_object_type_local(&duplicate)),
+        code_pointers(check_object_type_local(&duplicate)),
         vec![(
             codes::DUPLICATE_STATE.to_owned(),
             "/lifecycles/0/immutable/1".to_owned()
@@ -185,19 +176,14 @@ fn a_tenant_subtype_may_narrow_a_base_lifecycle() {
     let tenant: ObjectTypeDef = serde_json::from_value(serde_json::json!({
         "name": "acme.StandingOrder",
         "extends": "commerce.PurchaseOrder",
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["received", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["received", "cancelled"], json!([
                 { "id": "submit", "from": ["draft"], "to": "submitted", "guards": ["self.po_number != \"\""] },
-                { "id": "approve", "from": ["submitted"], "to": "approved" },
-                { "id": "reject", "from": ["submitted"], "to": "rejected" },
-                { "id": "revise", "from": ["rejected"], "to": "draft" },
-                { "id": "receive", "from": ["approved"], "to": "received" },
-                { "id": "cancel", "from": ["draft"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("approve", &["submitted"], "approved"),
+                ir::transition("reject", &["submitted"], "rejected"),
+                ir::transition("revise", &["rejected"], "draft"),
+                ir::transition("receive", &["approved"], "received"),
+                ir::transition("cancel", &["draft"], "cancelled")
+            ]))]
     }))
     .expect("decodes");
     assert_eq!(
@@ -217,17 +203,12 @@ fn a_subtype_inherits_lifecycles_it_does_not_narrow() {
     let widening: ObjectTypeDef = serde_json::from_value(serde_json::json!({
         "name": "test.Grandchild",
         "extends": "test.Child",
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["received", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["received", "cancelled"], json!([
                 { "id": "submit", "from": ["draft"], "to": "submitted", "guards": ["self.po_number != \"\""] },
-                { "id": "approve", "from": ["submitted"], "to": "approved" },
-                { "id": "receive", "from": ["approved"], "to": "received" },
-                { "id": "cancel", "from": ["draft", "submitted"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("approve", &["submitted"], "approved"),
+                ir::transition("receive", &["approved"], "received"),
+                ir::transition("cancel", &["draft", "submitted"], "cancelled")
+            ]))]
     }))
     .expect("decodes");
     assert_eq!(
@@ -249,8 +230,7 @@ fn a_lifecycle_on_an_inherited_property_is_not_a_local_finding() {
     let subtype: ObjectTypeDef = serde_json::from_value(serde_json::json!({
         "name": "test.Sub",
         "extends": "commerce.PurchaseOrder",
-        "lifecycles": [{ "property": "payment_status", "initial": ["unpaid"], "terminal": ["paid", "refunded"],
-            "transitions": [{ "id": "pay", "from": ["unpaid"], "to": "paid" }] }]
+        "lifecycles": [ir::lifecycle("payment_status", &["unpaid"], &["paid", "refunded"], json!([ir::transition("pay", &["unpaid"], "paid")]))]
     }))
     .expect("decodes");
     assert_eq!(check_object_type_local(&subtype), Vec::new());
@@ -311,7 +291,7 @@ fn lifecycle_writes_follow_declared_transitions() {
         },
     ];
     assert_eq!(
-        pairs(check_lifecycle_writes(status, &writes)),
+        code_pointers(check_lifecycle_writes(status, &writes)),
         [4, 5, 6]
             .into_iter()
             .map(|index| (
@@ -327,19 +307,14 @@ fn submit_guards(guards: &serde_json::Value) -> Vec<(String, String)> {
     let subtype: ObjectTypeDef = serde_json::from_value(serde_json::json!({
         "name": "test.CheckedOrder",
         "extends": "commerce.PurchaseOrder",
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["received", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["received", "cancelled"], json!([
                 { "id": "submit", "from": ["draft"], "to": "submitted", "guards": guards },
-                { "id": "approve", "from": ["submitted"], "to": "approved" },
-                { "id": "receive", "from": ["approved"], "to": "received" },
-                { "id": "reject", "from": ["submitted"], "to": "rejected" },
-                { "id": "revise", "from": ["rejected"], "to": "draft" },
-                { "id": "cancel", "from": ["draft"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("approve", &["submitted"], "approved"),
+                ir::transition("receive", &["approved"], "received"),
+                ir::transition("reject", &["submitted"], "rejected"),
+                ir::transition("revise", &["rejected"], "draft"),
+                ir::transition("cancel", &["draft"], "cancelled")
+            ]))]
     }))
     .expect("decodes");
     run(&[subtype], &[purchase_order()], None)
@@ -385,7 +360,7 @@ fn a_guard_appended_to_an_inherited_fact_is_a_guarded_fact() {
                 "endings": [{ "state": "delivered", "outcome": "completed" }],
                 "transitions": [
                     ship,
-                    { "id": "deliver", "from": ["shipped"], "to": "delivered" }
+                    ir::transition("deliver", &["shipped"], "delivered")
                 ]
             }]
         });
@@ -393,12 +368,10 @@ fn a_guard_appended_to_an_inherited_fact_is_a_guarded_fact() {
             value["extends"] = serde_json::json!(parent);
         } else {
             value["properties"] = serde_json::json!([
-                { "id": "ref", "type": { "kind": "text" } },
-                { "id": "status", "type": { "kind": "enum", "values": [
-                    { "value": "pending" }, { "value": "shipped" }, { "value": "delivered" }
-                ] }, "default": "pending" }
+                ir::primitive_property("ref", "text"),
+                { "id": "status", "type": ir::enum_type(&["pending", "shipped", "delivered"]), "default": "pending" }
             ]);
-            value["identity"] = serde_json::json!([{ "name": "primary", "properties": ["ref"] }]);
+            value["identity"] = serde_json::json!([ir::object_type("primary", json!(["ref"]))]);
         }
         serde_json::from_value::<ObjectTypeDef>(value).expect("decodes")
     };
@@ -439,12 +412,10 @@ fn a_subtype_keeps_an_inherited_mode_and_ending_outcome() {
     let base: ObjectTypeDef = serde_json::from_value(serde_json::json!({
         "name": "test.Delivery",
         "properties": [
-            { "id": "ref", "type": { "kind": "text" } },
-            { "id": "status", "type": { "kind": "enum", "values": [
-                { "value": "pending" }, { "value": "shipped" }, { "value": "delivered" }
-            ] }, "default": "pending" }
+            ir::primitive_property("ref", "text"),
+            { "id": "status", "type": ir::enum_type(&["pending", "shipped", "delivered"]), "default": "pending" }
         ],
-        "identity": [{ "name": "primary", "properties": ["ref"] }],
+        "identity": [ir::object_type("primary", json!(["ref"]))],
         "lifecycles": [{
             "property": "status",
             "initial": ["pending"],
@@ -452,7 +423,7 @@ fn a_subtype_keeps_an_inherited_mode_and_ending_outcome() {
             "endings": [{ "state": "delivered", "outcome": "completed" }],
             "transitions": [
                 { "id": "ship", "from": ["pending"], "to": "shipped", "mode": "fact" },
-                { "id": "deliver", "from": ["shipped"], "to": "delivered" }
+                ir::transition("deliver", &["shipped"], "delivered")
             ]
         }]
     }))
@@ -468,7 +439,7 @@ fn a_subtype_keeps_an_inherited_mode_and_ending_outcome() {
                 "endings": [{ "state": "delivered", "outcome": outcome }],
                 "transitions": [
                     ship,
-                    { "id": "deliver", "from": ["shipped"], "to": "delivered" }
+                    ir::transition("deliver", &["shipped"], "delivered")
                 ]
             }]
         }))
@@ -492,10 +463,7 @@ fn a_subtype_keeps_an_inherited_mode_and_ending_outcome() {
         widens(run(&[request], std::slice::from_ref(&base), None)),
         vec!["/objectTypes/0/lifecycles/0/transitions/0/mode".to_owned()]
     );
-    let relabelled = subtype(
-        serde_json::json!({ "id": "ship", "from": ["pending"], "to": "shipped" }),
-        "cancelled",
-    );
+    let relabelled = subtype(ir::transition("ship", &["pending"], "shipped"), "cancelled");
     assert_eq!(
         widens(run(&[relabelled], std::slice::from_ref(&base), None)),
         vec!["/objectTypes/0/lifecycles/0/endings/0/outcome".to_owned()]
@@ -543,14 +511,12 @@ fn guards_are_parsed_even_when_the_lifecycle_property_is_invalid() {
 fn path_fixture(target: &str, via: &str) -> ObjectTypeDef {
     serde_json::from_value(serde_json::json!({
         "name": "test.Order",
-        "properties": [{"id": "status", "type": {"kind": "enum", "values": [
-            {"value": "draft"}, {"value": "paid"}, {"value": "shipped"}
-        ]}}],
+        "properties": [ir::property("status", ir::enum_type(&["draft", "paid", "shipped"]))],
         "lifecycles": [{"property": "status", "initial": ["draft"],
             "terminal": ["shipped"],
             "transitions": [
-                {"id": "pay", "from": ["draft"], "to": "paid"},
-                {"id": "ship", "from": ["paid"], "to": "shipped"}
+                ir::transition("pay", &["draft"], "paid"),
+                ir::transition("ship", &["paid"], "shipped")
             ],
             "pathProperties": [{"target": target, "via": via}]
         }]
@@ -559,21 +525,7 @@ fn path_fixture(target: &str, via: &str) -> ObjectTypeDef {
 }
 
 #[test]
-fn lifecycle_path_property_proves_required_visit() {
-    assert_eq!(run(&[path_fixture("shipped", "paid")], &[], None), []);
-    assert_eq!(run(&[path_fixture("shipped", "draft")], &[], None), []);
-    assert_eq!(run(&[path_fixture("shipped", "shipped")], &[], None), []);
-}
-
-#[test]
-fn lifecycle_path_property_returns_shortest_deterministic_trace() {
-    let mut order = path_fixture("shipped", "paid");
-    order.lifecycles[0].transitions.push(
-        serde_json::from_value(serde_json::json!({
-            "id": "ship_unpaid", "from": ["draft"], "to": "shipped"
-        }))
-        .expect("transition decodes"),
-    );
+fn required_visit_checks_all_states_and_reports_the_shortest_bypass() {
     let registry = BTreeSet::new();
     let context = EntityContext {
         catalog: &[],
@@ -581,30 +533,40 @@ fn lifecycle_path_property_returns_shortest_deterministic_trace() {
         base: EntityModel::EMPTY,
         tenant: None,
     };
-    let types = [order];
-    let model = EntityModel {
-        object_types: &types,
-        ..EntityModel::EMPTY
-    };
-    let diagnostics = check_entity_model(&model, &context);
-    let finding = diagnostics
-        .iter()
-        .find(|d| d.code.as_str() == codes::PATH_PROPERTY_VIOLATED)
-        .expect("unpaid shipping found");
-    assert_eq!(
-        finding.message,
-        "a declared path to \"shipped\" avoids \"paid\"; structural trace [transition, state]: [[null,\"draft\"],[\"ship_unpaid\",\"shipped\"]]"
-    );
-    assert_eq!(
-        finding.span.as_ref().expect("span").pointer,
-        "/objectTypes/0/lifecycles/0"
-    );
-}
-
-#[test]
-fn lifecycle_path_property_rejects_unknown_states() {
-    let result = run(&[path_fixture("shipped", "missing")], &[], None);
-    assert!(result.iter().any(|(code, _)| code == codes::UNKNOWN_STATE));
+    for direct in [false, true] {
+        for via in ["draft", "paid", "shipped", "missing"] {
+            let mut order = path_fixture("shipped", via);
+            if direct {
+                order.lifecycles[0].transitions.push(
+                    serde_json::from_value(ir::transition("ship_unpaid", &["draft"], "shipped"))
+                        .expect("transition decodes"),
+                );
+            }
+            let model = EntityModel {
+                object_types: std::slice::from_ref(&order),
+                ..EntityModel::EMPTY
+            };
+            let findings = check_entity_model(&model, &context);
+            match (direct, via) {
+                (_, "missing") => assert!(findings.iter().any(|d| d.code == codes::UNKNOWN_STATE)),
+                (true, "paid") => {
+                    let [finding] = findings.as_slice() else {
+                        panic!("expected one bypass: {findings:?}")
+                    };
+                    assert_eq!(finding.code.as_str(), codes::PATH_PROPERTY_VIOLATED);
+                    assert_eq!(
+                        finding.span,
+                        Some(Span::pointer("/objectTypes/0/lifecycles/0"))
+                    );
+                    assert_eq!(
+                        finding.message,
+                        r#"a declared path to "shipped" avoids "paid"; structural trace [transition, state]: [[null,"draft"],["ship_unpaid","shipped"]]"#
+                    );
+                }
+                _ => assert_eq!(findings, [], "{via}, direct = {direct}"),
+            }
+        }
+    }
 }
 
 #[test]
@@ -640,10 +602,8 @@ fn inherited_path_property_survives_redeclaration_and_target_narrowing() {
         machines[&child.lifecycles[0].property].path_properties,
         parent.lifecycles[0].path_properties
     );
-    child.properties[0].property_type = serde_json::from_value(serde_json::json!({
-        "kind": "enum", "values": [{"value": "draft"}, {"value": "paid"}]
-    }))
-    .expect("narrowed enum decodes");
+    child.properties[0].property_type =
+        serde_json::from_value(ir::enum_type(&["draft", "paid"])).expect("narrowed enum decodes");
     child.lifecycles[0].terminal = vec!["paid".to_owned()];
     child.lifecycles[0].transitions.truncate(1);
     assert_eq!(run(&[parent, child], &[], None), []);
@@ -667,14 +627,7 @@ fn every_unreachable_state_of_one_lifecycle_is_reported() {
         .expect("transitions")
         .retain(|transition| transition["id"] != "invoice");
     let artifact = norn_checker::decode_artifact_json(&value).expect("sales order decodes");
-    let findings = norn_checker::check_artifact_set(
-        &[artifact],
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let findings = crate::checker_fixture::check_set(&[artifact], &[]);
     let unreachable: Vec<&str> = findings
         .iter()
         .filter(|finding| finding.code.as_str() == codes::UNREACHABLE_STATE)
@@ -742,26 +695,15 @@ fn run_with_interfaces(
         object_types,
         extensions: &[],
     };
-    pairs(check_entity_model(&model, &context))
+    code_pointers(check_entity_model(&model, &context))
 }
 
 fn commitment_interface() -> InterfaceDef {
     serde_json::from_value(serde_json::json!({
         "name": "core.Commitment",
         "properties": [
-            { "id": "code", "type": { "kind": "text" } },
-            {
-                "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "proposed" },
-                        { "value": "active" },
-                        { "value": "fulfilled" },
-                        { "value": "cancelled" }
-                    ]
-                }
-            }
+            ir::primitive_property("code", "text"),
+            ir::property("status", ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]))
         ],
         "lifecycles": [{
             "property": "status",
@@ -776,7 +718,7 @@ fn commitment_interface() -> InterfaceDef {
             "transitions": [
                 { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\""] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["proposed", "active"], "to": "cancelled" }
+                ir::transition("cancel", &["proposed", "active"], "cancelled")
             ]
         }]
     }))
@@ -788,22 +730,14 @@ fn commitment_implementer(name: &str, extra: &serde_json::Value) -> ObjectTypeDe
         "name": name,
         "implements": ["core.Commitment"],
         "properties": [
-            { "id": "code", "type": { "kind": "text" } },
+            ir::primitive_property("code", "text"),
             {
                 "id": "status",
-                "type": {
-                    "kind": "enum",
-                    "values": [
-                        { "value": "proposed" },
-                        { "value": "active" },
-                        { "value": "fulfilled" },
-                        { "value": "cancelled" }
-                    ]
-                },
+                "type": ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]),
                 "default": "proposed"
             }
         ],
-        "identity": [{ "name": "primary", "properties": ["code"] }]
+        "identity": [ir::object_type("primary", json!(["code"]))]
     });
     if let Some(map) = extra.as_object() {
         for (k, v) in map {
@@ -825,7 +759,7 @@ fn status_properties(values: &[&str], member: Option<(&str, &str)>) -> serde_jso
     if let Some((key, value)) = member {
         status[key] = serde_json::json!(value);
     }
-    serde_json::json!({ "properties": [{ "id": "code", "type": { "kind": "text" } }, status] })
+    serde_json::json!({ "properties": [ir::primitive_property("code", "text"), status] })
 }
 
 #[test]
@@ -842,22 +776,17 @@ fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
     let bad_prop: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.BadProp",
         "properties": [
-            { "id": "flag", "type": { "kind": "boolean" } },
+            ir::primitive_property("flag", "boolean"),
             {
                 "id": "nullable_status",
-                "type": { "kind": "enum", "values": [{ "value": "a" }, { "value": "b" }] },
+                "type": ir::enum_type(&["a", "b"]),
                 "constraints": { "nullable": true }
             }
         ],
         "lifecycles": [
             { "property": "missing", "initial": ["a"] },
             { "property": "flag", "initial": ["a"] },
-            {
-                "property": "nullable_status",
-                "initial": ["a"],
-                "terminal": ["b"],
-                "transitions": [{ "id": "go", "from": ["a"], "to": "b" }]
-            }
+            ir::lifecycle("nullable_status", &["a"], &["b"], json!([ir::transition("go", &["a"], "b")]))
         ]
     }))
     .expect("decodes");
@@ -878,12 +807,7 @@ fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
     // LIFE-SOUND on interface: trap cycle and guarded fact.
     let unsound: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.Unsound",
-        "properties": [{
-            "id": "status",
-            "type": { "kind": "enum", "values": [
-                { "value": "a" }, { "value": "b" }, { "value": "done" }
-            ] }
-        }],
+        "properties": [ir::property("status", ir::enum_type(&["a", "b", "done"]))],
         "lifecycles": [{
             "property": "status",
             "initial": ["a"],
@@ -891,7 +815,7 @@ fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
             "endings": [{ "state": "done", "outcome": "completed" }],
             "transitions": [
                 { "id": "loop_ab", "from": ["a"], "to": "b", "mode": "fact", "guards": ["true"] },
-                { "id": "loop_ba", "from": ["b"], "to": "a" }
+                ir::transition("loop_ba", &["b"], "a")
             ]
         }]
     }))
@@ -1013,7 +937,7 @@ fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
                 "transitions": [
                     { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) > 2"] },
                     { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                    { "id": "cancel", "from": ["proposed"], "to": "cancelled" }
+                    ir::transition("cancel", &["proposed"], "cancelled")
                 ]
             }]
         }),
@@ -1038,8 +962,8 @@ fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
                 "transitions": [
                     { "id": "activate", "from": ["proposed"], "to": "active", "guards": [] },
                     { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "request" },
-                    { "id": "cancel", "from": ["proposed", "active"], "to": "cancelled" },
-                    { "id": "reopen", "from": ["active"], "to": "proposed" }
+                    ir::transition("cancel", &["proposed", "active"], "cancelled"),
+                    ir::transition("reopen", &["active"], "proposed")
                 ]
             }]
         }),
@@ -1068,16 +992,11 @@ fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
     let child_iface: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "sales.ChildCommitment",
         "extends": ["core.Commitment"],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["proposed"],
-            "terminal": ["fulfilled", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["proposed"], &["fulfilled", "cancelled"], json!([
                 { "id": "activate", "from": ["proposed"], "to": "active", "guards": [] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["proposed"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("cancel", &["proposed"], "cancelled")
+            ]))]
     }))
     .expect("child interface decodes");
     assert_eq!(check_interface_local(&child_iface), Vec::new());
@@ -1094,31 +1013,21 @@ fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
     let left: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.LeftCommitment",
         "extends": ["core.Commitment"],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["proposed"],
-            "terminal": ["fulfilled", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["proposed"], &["fulfilled", "cancelled"], json!([
                 { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) > 1"] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["proposed", "active"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("cancel", &["proposed", "active"], "cancelled")
+            ]))]
     }))
     .expect("left decodes");
     let right: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.RightCommitment",
         "extends": ["core.Commitment"],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["proposed"],
-            "terminal": ["fulfilled", "cancelled"],
-            "transitions": [
+        "lifecycles": [ir::lifecycle("status", &["proposed"], &["fulfilled", "cancelled"], json!([
                 { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) < 50"] },
                 { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                { "id": "cancel", "from": ["proposed"], "to": "cancelled" }
-            ]
-        }]
+                ir::transition("cancel", &["proposed"], "cancelled")
+            ]))]
     }))
     .expect("right decodes");
     let join_obj = commitment_implementer(
@@ -1133,25 +1042,11 @@ fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
     // Conflicting interfaces: same transition id `fulfill` has incompatible target (`cancelled` vs `fulfilled`).
     let conflicting: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.ConflictingCommitment",
-        "properties": [{
-            "id": "status",
-            "type": {
-                "kind": "enum",
-                "values": [
-                    { "value": "proposed" }, { "value": "active" },
-                    { "value": "fulfilled" }, { "value": "cancelled" }
-                ]
-            }
-        }],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["proposed"],
-            "terminal": ["fulfilled", "cancelled"],
-            "transitions": [
-                { "id": "activate", "from": ["proposed"], "to": "active" },
+        "properties": [ir::property("status", ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]))],
+        "lifecycles": [ir::lifecycle("status", &["proposed"], &["fulfilled", "cancelled"], json!([
+                ir::transition("activate", &["proposed"], "active"),
                 { "id": "fulfill", "from": ["active"], "to": "cancelled", "mode": "fact" }
-            ]
-        }]
+            ]))]
     }))
     .expect("conflicting decodes");
     let bad_obj = commitment_implementer(
@@ -1180,25 +1075,14 @@ fn interface_lifecycle_sibling_narrowing_and_dangling_compensation_refuse() {
     // when the child interface declares no own properties or lifecycles.
     let iface_a: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.IfaceA",
-        "properties": [{
-            "id": "status",
-            "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "done" }] }
-        }],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["draft"],
-            "terminal": ["done"],
-            "transitions": [{ "id": "finish", "from": ["draft"], "to": "done" }]
-        }]
+        "properties": [ir::property("status", ir::enum_type(&["draft", "done"]))],
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["done"], json!([ir::transition("finish", &["draft"], "done")]))]
     }))
     .expect("iface_a decodes");
-    let iface_b: InterfaceDef = serde_json::from_value(serde_json::json!({
-        "name": "test.IfaceB",
-        "properties": [{
-            "id": "status",
-            "type": { "kind": "enum", "values": [{ "value": "done" }] }
-        }]
-    }))
+    let iface_b: InterfaceDef = serde_json::from_value(ir::object_type(
+        "test.IfaceB",
+        json!([ir::property("status", ir::enum_type(&["done"]))]),
+    ))
     .expect("iface_b decodes");
     let iface_c: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.IfaceC",
@@ -1215,24 +1099,15 @@ fn interface_lifecycle_sibling_narrowing_and_dangling_compensation_refuse() {
     // Diamond meet dropping a compensating transition fails closed.
     let comp_a: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.CompA",
-        "properties": [{
-            "id": "status",
-            "type": {
-                "kind": "enum",
-                "values": [
-                    { "value": "draft" }, { "value": "active" },
-                    { "value": "done" }, { "value": "reversed" }
-                ]
-            }
-        }],
+        "properties": [ir::property("status", ir::enum_type(&["draft", "active", "done", "reversed"]))],
         "lifecycles": [{
             "property": "status",
             "initial": ["draft"],
             "terminal": ["done", "reversed"],
             "transitions": [
                 { "id": "charge", "from": ["draft"], "to": "active", "compensatedBy": "refund" },
-                { "id": "complete", "from": ["active"], "to": "done" },
-                { "id": "refund", "from": ["active"], "to": "reversed" }
+                ir::transition("complete", &["active"], "done"),
+                ir::transition("refund", &["active"], "reversed")
             ],
             "endings": [
                 { "state": "done", "outcome": "completed" },
@@ -1243,24 +1118,15 @@ fn interface_lifecycle_sibling_narrowing_and_dangling_compensation_refuse() {
     .expect("comp_a decodes");
     let comp_b: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.CompB",
-        "properties": [{
-            "id": "status",
-            "type": {
-                "kind": "enum",
-                "values": [
-                    { "value": "draft" }, { "value": "active" },
-                    { "value": "done" }, { "value": "reversed" }
-                ]
-            }
-        }],
+        "properties": [ir::property("status", ir::enum_type(&["draft", "active", "done", "reversed"]))],
         "lifecycles": [{
             "property": "status",
             "initial": ["draft"],
             "terminal": ["done", "reversed"],
             "transitions": [
-                { "id": "charge", "from": ["draft"], "to": "active" },
-                { "id": "complete", "from": ["active"], "to": "done" },
-                { "id": "abandon", "from": ["draft"], "to": "reversed" }
+                ir::transition("charge", &["draft"], "active"),
+                ir::transition("complete", &["active"], "done"),
+                ir::transition("abandon", &["draft"], "reversed")
             ],
             "endings": [
                 { "state": "done", "outcome": "completed" },

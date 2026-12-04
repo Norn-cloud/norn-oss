@@ -552,6 +552,31 @@ mod tests {
         (dir, path, model)
     }
 
+    fn open_pack_actions(
+        path: &Path,
+        model: &Model,
+    ) -> SqliteCell<FactEvent, JsonObject, JsonObject> {
+        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
+        SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
+            cmd.payload.clone()
+        })
+        .expect("cell")
+    }
+
+    fn open_pack_host(
+        path: &Path,
+        model: &Model,
+        policy: CompartmentedPolicy,
+    ) -> DevHost<norn_cell::engine::NativeEngine> {
+        let store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("reopen");
+        DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
+            cmd.payload.clone()
+        })
+        .expect("dev host")
+        .with_authorizer(policy)
+        .with_pseudonym_secret(Some(&SECRET))
+    }
+
     struct ActionEnv<'a> {
         model: &'a Model,
         fixture: &'a PackFixture,
@@ -770,13 +795,48 @@ mod tests {
         );
     }
 
+    const ROLE_GRANTS: [(&str, bool, bool); 4] = [
+        ("no_grant", false, false),
+        ("principal_a", true, false),
+        ("principal_b", false, true),
+        ("principal_ab", true, true),
+    ];
+
+    fn assert_reveal(
+        host: &DevHost<norn_cell::engine::NativeEngine>,
+        actor: &str,
+        object: (&str, &str),
+        request: &NornRevealRequest,
+        expected: Option<&str>,
+    ) {
+        let head = host.verified_head().expect("head before").seq;
+        let result = reveal(
+            host,
+            &scope_query(ORG),
+            Some(actor),
+            object,
+            request,
+            &CompartmentedAccess,
+        );
+        let next = host.verified_head().expect("head after").seq;
+        if let Some(value) = expected {
+            assert_eq!(result.expect("cleared reveal").value, V::from(value));
+            assert_eq!(
+                next,
+                head.saturating_add(1),
+                "one entry for an allowed reveal"
+            );
+        } else {
+            assert_eq!(
+                result.expect_err("denied reveal").status,
+                http::StatusCode::FORBIDDEN
+            );
+            assert_eq!(next, head, "no entry for a denied reveal");
+        }
+    }
+
     fn assert_matrix_point_reads_and_reveals(host: &DevHost<norn_cell::engine::NativeEngine>) {
-        for (actor, can_a, can_b, can_ab) in [
-            ("no_grant", false, false, false),
-            ("principal_a", true, false, false),
-            ("principal_b", false, true, false),
-            ("principal_ab", true, true, true),
-        ] {
+        for (actor, alpha, beta) in ROLE_GRANTS {
             let doc = get_queried_object(
                 host,
                 &scope_query(ORG),
@@ -788,86 +848,54 @@ mod tests {
             .expect("projected read");
             let serialized = serde_json::to_value(&doc).expect("serialize");
             let text = serialized.to_string();
-            assert!(!text.contains("alpha-secret-payload"));
-            assert!(!text.contains("beta-secret-payload"));
-            assert!(!text.contains("joint-ab-secret-payload"));
-            assert_eq!(serialized["masked"]["alpha_brief"]["revealable"], can_a);
-            assert_eq!(serialized["masked"]["beta_brief"]["revealable"], can_b);
-            assert_eq!(serialized["masked"]["joint_brief"]["revealable"], can_ab);
-
-            for (prop, secret, allowed) in [
-                ("alpha_brief", "alpha-secret-payload", can_a),
-                ("beta_brief", "beta-secret-payload", can_b),
-                ("joint_brief", "joint-ab-secret-payload", can_ab),
+            for (property, secret, allowed) in [
+                ("alpha_brief", "alpha-secret-payload", alpha),
+                ("beta_brief", "beta-secret-payload", beta),
+                ("joint_brief", "joint-ab-secret-payload", alpha && beta),
             ] {
-                let before_head = host.verified_head().expect("head before").seq;
-                let req = NornRevealRequest {
-                    property: prop.into(),
-                    purpose: Some("need-to-know benchmark".into()),
-                    idempotency_key: format!("rev-{actor}-{prop}"),
-                };
-                let res = reveal(
+                assert!(!text.contains(secret), "{actor} saw {property}");
+                assert_eq!(serialized["masked"][property]["revealable"], allowed);
+                assert_reveal(
                     host,
-                    &scope_query(ORG),
-                    Some(actor),
+                    actor,
                     (DOSSIER, "D1"),
-                    &req,
-                    &CompartmentedAccess,
+                    &NornRevealRequest {
+                        property: property.into(),
+                        purpose: Some("need-to-know benchmark".into()),
+                        idempotency_key: format!("rev-{actor}-{property}"),
+                    },
+                    allowed.then_some(secret),
                 );
-                let after_head = host.verified_head().expect("head after").seq;
-                if allowed {
-                    assert_eq!(res.expect("cleared reveal").value, V::from(secret));
-                    assert_eq!(
-                        after_head,
-                        before_head.saturating_add(1),
-                        "allowed reveal must append one ledger entry"
-                    );
-                } else {
-                    assert_eq!(
-                        res.expect_err("denied reveal").status,
-                        http::StatusCode::FORBIDDEN
-                    );
-                    assert_eq!(
-                        after_head, before_head,
-                        "denied reveal must append zero ledger entries"
-                    );
-                }
             }
         }
     }
 
     fn assert_host_scope_and_indistinguishability(host: &DevHost<norn_cell::engine::NativeEngine>) {
-        // Scope mismatch refusal even for `principal_ab`.
-        let scope_err = get_queried_object(
-            host,
-            &scope_query(OTHER_ORG),
-            Some("principal_ab"),
-            DOSSIER,
-            "D1",
-            &CompartmentedAccess,
-        )
-        .expect_err("wrong org scope must refuse");
-        assert_eq!(scope_err.status, http::StatusCode::FORBIDDEN);
+        for (actor, _, _) in ROLE_GRANTS {
+            let scope_err = get_queried_object(
+                host,
+                &scope_query(OTHER_ORG),
+                Some(actor),
+                DOSSIER,
+                "D1",
+                &CompartmentedAccess,
+            )
+            .expect_err("wrong org scope");
+            assert_eq!(scope_err.status, http::StatusCode::FORBIDDEN);
+        }
 
-        // Absent-vs-invisible target indistinguishability for `no_grant` via Cedar `norn.read`.
-        let absent = get_object(
-            host,
-            &scope_query(ORG),
-            Some("no_grant"),
-            DOSSIER,
-            "D-ABSENT",
-            &CompartmentedAccess,
-        )
-        .expect_err("absent");
-        let invisible = get_object(
-            host,
-            &scope_query(ORG),
-            Some("no_grant"),
-            DOSSIER,
-            "D-HIDDEN",
-            &CompartmentedAccess,
-        )
-        .expect_err("invisible");
+        let denied = |id| {
+            get_object(
+                host,
+                &scope_query(ORG),
+                Some("no_grant"),
+                DOSSIER,
+                id,
+                &CompartmentedAccess,
+            )
+            .expect_err("absent or invisible")
+        };
+        let (absent, invisible) = (denied("D-ABSENT"), denied("D-HIDDEN"));
         assert_eq!(absent.status, invisible.status);
         assert_eq!(absent.code, invisible.code);
         assert_eq!(absent.message, invisible.message);
@@ -882,13 +910,7 @@ mod tests {
         };
 
         {
-            let store =
-                CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-            let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
-                SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
-                    cmd.payload.clone()
-                })
-                .expect("cell");
+            let mut cell = open_pack_actions(&path, &model);
             let env = ActionEnv {
                 model: &model,
                 fixture: &fixture,
@@ -923,15 +945,7 @@ mod tests {
         }
 
         {
-            let store =
-                CellStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
-            let host = DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
-                cmd.payload.clone()
-            })
-            .expect("dev host")
-            .with_authorizer(policy)
-            .with_pseudonym_secret(Some(&SECRET));
-
+            let host = open_pack_host(&path, &model, policy);
             assert_matrix_point_reads_and_reveals(&host);
             assert_host_scope_and_indistinguishability(&host);
         }
@@ -980,44 +994,19 @@ mod tests {
             Some(&V::from("public status confirmed"))
         );
 
-        for denied_actor in ["no_grant", "principal_a", "principal_b"] {
-            let before_head = host.verified_head().expect("head before").seq;
-            let req = NornRevealRequest {
-                property: "summary".into(),
-                purpose: Some("conjunction check".into()),
-                idempotency_key: format!("joint-{denied_actor}"),
-            };
-            let err = reveal(
+        for (actor, alpha, beta) in ROLE_GRANTS {
+            assert_reveal(
                 host,
-                &scope_query(ORG),
-                Some(denied_actor),
+                actor,
                 (DISPATCH, "DISP-JOINT"),
-                &req,
-                &CompartmentedAccess,
-            )
-            .expect_err("single-compartment principal must NOT reveal A+B tainted summary");
-            assert_eq!(err.status, http::StatusCode::FORBIDDEN);
-            assert_eq!(host.verified_head().expect("head after").seq, before_head);
+                &NornRevealRequest {
+                    property: "summary".into(),
+                    purpose: Some("conjunction check".into()),
+                    idempotency_key: format!("joint-{actor}"),
+                },
+                (alpha && beta).then_some("derived from both alpha and beta"),
+            );
         }
-        let before_head = host.verified_head().expect("head before").seq;
-        let ab_reveal = reveal(
-            host,
-            &scope_query(ORG),
-            Some("principal_ab"),
-            (DISPATCH, "DISP-JOINT"),
-            &NornRevealRequest {
-                property: "summary".into(),
-                purpose: Some("conjunction check".into()),
-                idempotency_key: "joint-principal_ab".into(),
-            },
-            &CompartmentedAccess,
-        )
-        .expect("A+B principal reveals A+B tainted summary");
-        assert_eq!(ab_reveal.value, V::from("derived from both alpha and beta"));
-        assert_eq!(
-            host.verified_head().expect("head after").seq,
-            before_head.saturating_add(1)
-        );
 
         // Confirm ledger recorded only `principal_ab`'s conjunction reveal.
         let reveals = read_reveal_ledger_events(path, model);
@@ -1114,13 +1103,7 @@ mod tests {
         };
 
         {
-            let store =
-                CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-            let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
-                SqliteCell::new(store, &physical(ORG).key(), |cmd: &Command<JsonObject>| {
-                    cmd.payload.clone()
-                })
-                .expect("cell");
+            let mut cell = open_pack_actions(&path, &model);
             let env = ActionEnv {
                 model: &model,
                 fixture: &fixture,
@@ -1133,7 +1116,7 @@ mod tests {
             register_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
 
             // 1. Positive allow witness across all 4 principals + persisted link verification.
-            for actor in ["no_grant", "principal_a", "principal_b", "principal_ab"] {
+            for (actor, _, _) in ROLE_GRANTS {
                 let disp_id = format!("DISP-OK-{actor}");
                 run_action(
                     &mut cell,
@@ -1169,13 +1152,7 @@ mod tests {
             .expect("joint-tainted non-link create commits");
         }
 
-        let store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("reopen");
-        let host = DevHost::from_store(store, physical(ORG), |cmd: &Command<JsonObject>| {
-            cmd.payload.clone()
-        })
-        .expect("host")
-        .with_authorizer(policy)
-        .with_pseudonym_secret(Some(&SECRET));
+        let host = open_pack_host(&path, &model, policy);
         assert_dispatch_reveal_conjunction(&host, &path, &model);
     }
 }

@@ -4,6 +4,7 @@
 //!   interface declares a state-like enum property (`status`, `state`,
 //!   `*_status`, or `*_state`) with at least two values, yet neither the
 //!   declaring type nor its inherited model attaches a lifecycle to it.
+//!   Immutable object types are exempt.
 //! - [`codes::MISSING_UPPER_LIFECYCLE`] (`NORN-GAP-002`): a candidate object
 //!   type links to a base/upper-ontology object type that carries a lifecycle,
 //!   without extending it or declaring/inheriting any lifecycle of its own.
@@ -113,6 +114,9 @@ fn check_unattached_state_enum_on_object(
     owned: &Owned<'_, ObjectTypeDef>,
     out: &mut Vec<Diagnostic>,
 ) {
+    if owned.def.immutable {
+        return;
+    }
     let lifecycle_props = lifecycle_properties_of_object(set, &owned.def);
     for (index, property) in owned.def.properties.iter().enumerate() {
         let id = property.id.as_str();

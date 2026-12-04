@@ -20,6 +20,8 @@
 mod datafusion_backend;
 #[path = "../../norn-cell/tests/support/governed.rs"]
 mod governed;
+#[path = "support/hosted.rs"]
+mod hosted;
 #[allow(
     clippy::expect_used,
     clippy::indexing_slicing,

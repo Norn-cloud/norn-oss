@@ -43,6 +43,8 @@ pub mod builtin_pages;
 pub mod cell_definitions;
 /// Retained (non-kernel) definitions: admit, install, retire, list, get.
 pub mod definition_routes;
+#[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
+pub mod explore;
 /// The `flow` retained-definition kind (automations lowered by `lowerFlow`).
 pub mod flow_definitions;
 pub mod flow_driver;
@@ -115,3 +117,9 @@ pub mod principal;
 pub mod provision;
 /// Scoped PDP authority for complete refusal diagnostics.
 pub mod refusal_disclosure;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../tests/support/action_cell.rs"]
+mod action_cell;
+#[cfg(test)]
+mod test_disclosure;

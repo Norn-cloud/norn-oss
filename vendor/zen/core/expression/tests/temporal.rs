@@ -371,23 +371,23 @@ fn fractional_seconds_preserve_each_supported_precision() {
 
 #[test]
 fn date_range_is_closed_and_overflow_is_an_error() {
-    text("string(add_days(date('0001-01-01'), 0))", "0001-01-01");
+    text("string(add_days(date('0000-01-01'), 0))", "0000-01-01");
     text("string(add_days(date('9999-12-31'), 0))", "9999-12-31");
     number(
-        "days_between(date('0001-01-01'), date('9999-12-31'))",
-        "3652058",
+        "days_between(date('0000-01-01'), date('9999-12-31'))",
+        "3652424",
     );
     text(
-        "string(add_days(date('0001-01-01'), 3652058))",
+        "string(add_days(date('0000-01-01'), 3652424))",
         "9999-12-31",
     );
     text(
-        "string(add_days(date('9999-12-31'), -3652058))",
-        "0001-01-01",
+        "string(add_days(date('9999-12-31'), -3652424))",
+        "0000-01-01",
     );
     text(
-        "string(add_seconds(timestamp('0001-01-01T00:00:00Z'), 0))",
-        "0001-01-01T00:00:00Z",
+        "string(add_seconds(timestamp('0000-01-01T00:00:00Z'), 0))",
+        "0000-01-01T00:00:00Z",
     );
     text(
         "string(add_seconds(timestamp('9999-12-31T23:59:59.999999999Z'), 0))",
@@ -396,20 +396,20 @@ fn date_range_is_closed_and_overflow_is_an_error() {
     // The full supported range exceeds i64 nanoseconds. Differences must stay
     // exact rather than overflowing a nanosecond-duration intermediate.
     number(
-        "seconds_between(timestamp('0001-01-01T00:00:00Z'), timestamp('9999-12-31T23:59:59.999999999Z'))",
-        "315537897599.999999999",
+        "seconds_between(timestamp('0000-01-01T00:00:00Z'), timestamp('9999-12-31T23:59:59.999999999Z'))",
+        "315569519999.999999999",
     );
     number(
-        "seconds_between(timestamp('9999-12-31T23:59:59.999999999Z'), timestamp('0001-01-01T00:00:00Z'))",
-        "-315537897599.999999999",
+        "seconds_between(timestamp('9999-12-31T23:59:59.999999999Z'), timestamp('0000-01-01T00:00:00Z'))",
+        "-315569519999.999999999",
     );
     for expression in [
-        "add_days(date('0001-01-01'), -1)",
+        "add_days(date('0000-01-01'), -1)",
         "add_days(date('9999-12-31'), 1)",
         "add_days(date('2024-02-29'), 9223372036854775807)",
         "add_days(date('2024-02-29'), -9223372036854775808)",
         "add_days(date('2024-02-29'), 79228162514264337593543950335)",
-        "add_seconds(timestamp('0001-01-01T00:00:00Z'), -1)",
+        "add_seconds(timestamp('0000-01-01T00:00:00Z'), -1)",
         "add_seconds(timestamp('9999-12-31T23:59:59.999999999Z'), 1)",
         "add_seconds(timestamp('2024-02-29T00:00:00Z'), 9223372036854775807)",
         "add_seconds(timestamp('2024-02-29T00:00:00Z'), -9223372036854775808)",
@@ -425,7 +425,7 @@ fn invalid_calendars_and_noncanonical_date_grammar_are_rejected() {
         "2024-02-30",
         "2023-02-29",
         "2000-04-31",
-        "0000-01-01",
+        "0000-02-30",
         "10000-01-01",
         "-0001-01-01",
         "2024-00-01",
@@ -450,11 +450,15 @@ fn invalid_calendars_and_noncanonical_date_grammar_are_rejected() {
 
 #[test]
 fn timestamps_require_valid_calendar_supported_precision_and_explicit_offset() {
+    text(
+        "string(timestamp('0001-01-01T00:00:00+00:01'))",
+        "0000-12-31T23:59:00Z",
+    );
     for input in [
         "2024-02-30T00:00:00Z",
         "1900-02-29T00:00:00Z",
         "2100-02-29T00:00:00Z",
-        "0000-01-01T00:00:00Z",
+        "0000-02-30T00:00:00Z",
         "10000-01-01T00:00:00Z",
         "2024-02-29",
         "2024-02-29T12:34:56",
@@ -475,7 +479,7 @@ fn timestamps_require_valid_calendar_supported_precision_and_explicit_offset() {
         "2024-02-29T12:34:56+00",
         "2024-02-29T12:34:56-00:00",
         "2024-02-29T12:34:56 UTC",
-        "0001-01-01T00:00:00+00:01",
+        "0000-01-01T00:00:00+00:01",
         "9999-12-31T23:59:59-00:01",
         " 2024-02-29T12:34:56Z",
         "2024-02-29T12:34:56Z ",

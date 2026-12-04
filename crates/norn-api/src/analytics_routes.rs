@@ -2438,7 +2438,7 @@ mod tests {
         use super::super::{EngineAnswer, EngineCall, EngineQuestions, Transport};
         use crate::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest, read_denied};
         use crate::flow_question::{StepDisclosure, build_answered_output};
-        use crate::host::{ActionCell, DevHost};
+        use crate::host::DevHost;
         use crate::question_routes::{
             AdHocQuestions, QuestionRuntime, QuestionSnapshot, admit_declared, answer_plan_inner,
         };
@@ -2446,6 +2446,83 @@ mod tests {
         use crate::scope::CellScope;
 
         type TestCell = SqliteCell<RuntimeValue, JsonObject, JsonObject, NativeEngine>;
+
+        fn read_request(
+            scope: &CellScope,
+            actor: &str,
+            capability: ReadCapability,
+            object_type: String,
+            id: String,
+            attributes: BTreeMap<String, authz::AttrValue>,
+        ) -> authz::AccessRequest {
+            let scope_key = ScopeKey {
+                org: scope.org_id.clone(),
+                environment: Some(scope.environment_id.clone()),
+                tenant: None,
+                workspace: None,
+                business_unit: None,
+            };
+            let capability_name = match capability {
+                ReadCapability::Population => "norn.read.population",
+                ReadCapability::Values => "norn.read.values",
+                ReadCapability::Sources => "norn.read.sources",
+            };
+            authz::AccessRequest::new(
+                &VerifiedPrincipal::new(
+                    actor.to_owned(),
+                    ActorKind::User,
+                    None,
+                    vec!["member".to_owned()],
+                    BTreeMap::new(),
+                ),
+                Some(scope_key.clone()),
+                capability_name,
+                "norn.read",
+                ResourceInput {
+                    object_type,
+                    id,
+                    scope: scope_key,
+                    attributes,
+                },
+                BTreeMap::new(),
+                Binding::Unbound(UnboundProfile::HostedAction),
+            )
+        }
+
+        fn collection_request(
+            scope: &CellScope,
+            actor: &str,
+            capability: ReadCapability,
+            object_type: &str,
+        ) -> authz::AccessRequest {
+            read_request(
+                scope,
+                actor,
+                capability,
+                object_type.to_owned(),
+                object_type.to_owned(),
+                BTreeMap::new(),
+            )
+        }
+
+        fn test_snapshot(
+            population_pin: String,
+            cutoff: Option<norn_cell::KnowledgeCutoff>,
+        ) -> QuestionSnapshot {
+            QuestionSnapshot {
+                context: QueryContext {
+                    world: MAIN_WORLD.to_owned(),
+                    scope: "org_demo/dev".to_owned(),
+                    population_pin,
+                    authorization_epoch: 1,
+                    mapping_pin: "test:1".to_owned(),
+                    now_ms: cutoff.map_or(10_000, |point| point.recorded_at.as_millis()),
+                    source_cursors: BTreeMap::new(),
+                    watermarks: BTreeMap::new(),
+                },
+                cutoff,
+            }
+        }
 
         struct StubAdHoc(EffectiveCatalog);
 
@@ -2459,19 +2536,7 @@ mod tests {
                 _: &QuestionPlan,
                 actor: &str,
             ) -> Result<QuestionSnapshot, Refusal> {
-                Ok(QuestionSnapshot {
-                    context: QueryContext {
-                        world: MAIN_WORLD.to_owned(),
-                        scope: "org_demo/dev".to_owned(),
-                        population_pin: format!("linked-authz:{actor}"),
-                        authorization_epoch: 1,
-                        mapping_pin: "test:1".to_owned(),
-                        now_ms: 10_000,
-                        source_cursors: BTreeMap::new(),
-                        watermarks: BTreeMap::new(),
-                    },
-                    cutoff: None,
-                })
+                Ok(test_snapshot(format!("linked-authz:{actor}"), None))
             }
             fn access(
                 &self,
@@ -2485,37 +2550,13 @@ mod tests {
                     || ("demo.Entry".to_owned(), question.to_owned()),
                     |rec| (rec.object_type.clone(), rec.id.clone()),
                 );
-                let scope_key = ScopeKey {
-                    org: scope.org_id.clone(),
-                    environment: Some(scope.environment_id.clone()),
-                    tenant: None,
-                    workspace: None,
-                    business_unit: None,
-                };
-                let capability_name = match capability {
-                    ReadCapability::Population => "norn.read.population",
-                    ReadCapability::Values => "norn.read.values",
-                    ReadCapability::Sources => "norn.read.sources",
-                };
-                Ok(authz::AccessRequest::new(
-                    &VerifiedPrincipal::new(
-                        actor.to_owned(),
-                        ActorKind::User,
-                        None,
-                        vec!["member".to_owned()],
-                        BTreeMap::new(),
-                    ),
-                    Some(scope_key.clone()),
-                    capability_name,
-                    "norn.read",
-                    ResourceInput {
-                        object_type,
-                        id,
-                        scope: scope_key,
-                        attributes: BTreeMap::new(),
-                    },
+                Ok(read_request(
+                    scope,
+                    actor,
+                    capability,
+                    object_type,
+                    id,
                     BTreeMap::new(),
-                    Binding::Unbound(UnboundProfile::HostedAction),
                 ))
             }
             fn collection_access(
@@ -2525,38 +2566,7 @@ mod tests {
                 capability: ReadCapability,
                 object_type: &str,
             ) -> Result<authz::AccessRequest, Refusal> {
-                let scope_key = ScopeKey {
-                    org: scope.org_id.clone(),
-                    environment: Some(scope.environment_id.clone()),
-                    tenant: None,
-                    workspace: None,
-                    business_unit: None,
-                };
-                let capability_name = match capability {
-                    ReadCapability::Population => "norn.read.population",
-                    ReadCapability::Values => "norn.read.values",
-                    ReadCapability::Sources => "norn.read.sources",
-                };
-                Ok(authz::AccessRequest::new(
-                    &VerifiedPrincipal::new(
-                        actor.to_owned(),
-                        ActorKind::User,
-                        None,
-                        vec!["member".to_owned()],
-                        BTreeMap::new(),
-                    ),
-                    Some(scope_key.clone()),
-                    capability_name,
-                    "norn.read",
-                    ResourceInput {
-                        object_type: object_type.to_owned(),
-                        id: object_type.to_owned(),
-                        scope: scope_key,
-                        attributes: BTreeMap::new(),
-                    },
-                    BTreeMap::new(),
-                    Binding::Unbound(UnboundProfile::HostedAction),
-                ))
+                Ok(collection_request(scope, actor, capability, object_type))
             }
             fn min_disclosed_bucket(&self) -> usize {
                 1
@@ -2613,12 +2623,27 @@ mod tests {
             }
         }
 
-        struct InlineLinkedTransport {
-            evaluate_calls: AtomicUsize,
-            schema_pin: String,
+        #[derive(Clone, Copy)]
+        enum Membership {
+            Inline,
+            Compact,
         }
 
-        impl InlineLinkedTransport {
+        struct LinkedTransport {
+            evaluate_calls: AtomicUsize,
+            schema_pin: String,
+            membership: Membership,
+        }
+
+        impl LinkedTransport {
+            fn new(schema_pin: String, membership: Membership) -> Self {
+                Self {
+                    evaluate_calls: AtomicUsize::new(0),
+                    schema_pin,
+                    membership,
+                }
+            }
+
             fn evaluate_body(&self, req: EvaluateRequest) -> Option<String> {
                 let Source::Mirror {
                     world,
@@ -2647,7 +2672,10 @@ mod tests {
                         nulls: vec![0],
                         count: 1,
                         digest,
-                        members: Some(members),
+                        members: match self.membership {
+                            Membership::Inline => Some(members),
+                            Membership::Compact => None,
+                        },
                     }
                 };
                 let resp = EvaluateResponse {
@@ -2676,7 +2704,7 @@ mod tests {
             }
         }
 
-        impl Transport for InlineLinkedTransport {
+        impl Transport for LinkedTransport {
             fn capabilities(&self) -> EngineCapabilities {
                 EngineCapabilities::of(AnalyticalEngineId::DuckDb)
             }
@@ -2814,104 +2842,56 @@ mod tests {
             (cell, catalog, plan)
         }
 
-        fn seed_ok_only_linked_row(cell: &mut ActionCell<NativeEngine>) {
-            cell.advance_to(LogicalTime::from_millis(1_000));
-            cell.commit(CellCommit {
-                writes: vec![
-                    FactWrite {
-                        key: FactKey::new("demo.Event", "e-ok"),
+        fn linked_commit<E>(include_secret: bool) -> CellCommit<E, JsonObject, JsonObject> {
+            let examples = [
+                ("e-ok", "x-ok", "2026-08-05T12:00:00Z", "10"),
+                ("e-sec", "x-sec", "2026-08-06T12:00:00Z", "25"),
+            ];
+            let selected = examples
+                .into_iter()
+                .take(if include_secret { 2 } else { 1 });
+            let put = |ty, id, prop: &str, value| FactWrite {
+                key: FactKey::new(ty, id),
+                expected: FactVersion(0),
+                mutation: FactMutation::Put {
+                    values: BTreeMap::from([(prop.to_owned(), value)]),
+                },
+            };
+            CellCommit {
+                writes: selected
+                    .clone()
+                    .map(|(event, _, at, _)| {
+                        put("demo.Event", event, "occurred_at", RuntimeValue::from(at))
+                    })
+                    .chain(selected.clone().map(|(_, entry, _, amount)| {
+                        put(
+                            "demo.Entry",
+                            entry,
+                            "amount",
+                            RuntimeValue::Number(amount.parse::<Decimal>().expect("dec")),
+                        )
+                    }))
+                    .collect(),
+                links: selected
+                    .map(|(event, entry, _, _)| LinkWrite {
+                        key: LinkKey::new(
+                            FactKey::new("demo.Entry", entry),
+                            "event",
+                            FactKey::new("demo.Event", event),
+                        ),
                         expected: FactVersion(0),
-                        mutation: FactMutation::Put {
-                            values: BTreeMap::from([(
-                                "occurred_at".to_owned(),
-                                RuntimeValue::from("2026-08-05T12:00:00Z"),
-                            )]),
+                        mutation: LinkMutation::Add {
+                            values: BTreeMap::new(),
                         },
-                    },
-                    FactWrite {
-                        key: FactKey::new("demo.Entry", "x-ok"),
-                        expected: FactVersion(0),
-                        mutation: FactMutation::Put {
-                            values: BTreeMap::from([(
-                                "amount".to_owned(),
-                                RuntimeValue::Number("10".parse::<Decimal>().expect("dec")),
-                            )]),
-                        },
-                    },
-                ],
-                links: vec![LinkWrite {
-                    key: LinkKey::new(
-                        FactKey::new("demo.Entry", "x-ok"),
-                        "event",
-                        FactKey::new("demo.Event", "e-ok"),
-                    ),
-                    expected: FactVersion(0),
-                    mutation: LinkMutation::Add {
-                        values: BTreeMap::new(),
-                    },
-                }],
+                    })
+                    .collect(),
                 ..CellCommit::empty()
-            })
-            .expect("seed ok-only commit");
+            }
         }
 
         fn seed_linked_rows(cell: &mut TestCell) {
-            let put = |ty: &str, id: &str, values| FactWrite {
-                key: FactKey::new(ty, id),
-                expected: FactVersion(0),
-                mutation: FactMutation::Put { values },
-            };
-            let add_link = |src: &str, target: &str| LinkWrite {
-                key: LinkKey::new(
-                    FactKey::new("demo.Entry", src),
-                    "event",
-                    FactKey::new("demo.Event", target),
-                ),
-                expected: FactVersion(0),
-                mutation: LinkMutation::Add {
-                    values: BTreeMap::new(),
-                },
-            };
             cell.advance_to(LogicalTime::from_millis(1_000));
-            cell.commit(CellCommit {
-                writes: vec![
-                    put(
-                        "demo.Event",
-                        "e-ok",
-                        BTreeMap::from([(
-                            "occurred_at".to_owned(),
-                            RuntimeValue::from("2026-08-05T12:00:00Z"),
-                        )]),
-                    ),
-                    put(
-                        "demo.Event",
-                        "e-sec",
-                        BTreeMap::from([(
-                            "occurred_at".to_owned(),
-                            RuntimeValue::from("2026-08-06T12:00:00Z"),
-                        )]),
-                    ),
-                    put(
-                        "demo.Entry",
-                        "x-ok",
-                        BTreeMap::from([(
-                            "amount".to_owned(),
-                            RuntimeValue::Number("10".parse::<Decimal>().expect("dec")),
-                        )]),
-                    ),
-                    put(
-                        "demo.Entry",
-                        "x-sec",
-                        BTreeMap::from([(
-                            "amount".to_owned(),
-                            RuntimeValue::Number("25".parse::<Decimal>().expect("dec")),
-                        )]),
-                    ),
-                ],
-                links: vec![add_link("x-ok", "e-ok"), add_link("x-sec", "e-sec")],
-                ..CellCommit::empty()
-            })
-            .expect("seed commit");
+            cell.commit(linked_commit(true)).expect("seed commit");
         }
 
         #[test]
@@ -2959,133 +2939,34 @@ mod tests {
                 watermarks: BTreeMap::new(),
             };
 
-            // 1. Whole-type linked target `demo.Event` denied.
-            let type_transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin.clone(),
-            };
-            let on_engine = EngineQuestions::new(&inner, &type_transport, &scope);
-            let mut type_gate = |row: &ObjectRecord, role: RowVisibilityRole| {
-                let is_linked = match role {
-                    RowVisibilityRole::Grain | RowVisibilityRole::GrainProbe => false,
-                    RowVisibilityRole::LinkedTarget | RowVisibilityRole::LinkedTargetProbe => true,
+            for deny_type in [true, false] {
+                let transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
+                let on_engine = EngineQuestions::new(&inner, &transport, &scope);
+                let mut gate = |row: &ObjectRecord, role: RowVisibilityRole| {
+                    let denied = if deny_type {
+                        matches!(
+                            role,
+                            RowVisibilityRole::LinkedTarget | RowVisibilityRole::LinkedTargetProbe
+                        ) && row.object_type == "demo.Event"
+                    } else {
+                        role == RowVisibilityRole::LinkedTarget && row.id == "e-sec"
+                    };
+                    Ok(!denied)
                 };
-                Ok(!(is_linked && row.object_type == "demo.Event"))
-            };
-            let type_res = on_engine
-                .evaluate(cell.store(), &plan, context.clone(), &mut type_gate)
-                .expect("linked-target whole-type denial falls back to exact evaluation");
-            assert_eq!(type_res.engine, Engine::Cell);
-            assert_eq!(type_transport.evaluate_calls.load(Ordering::SeqCst), 0);
-            assert_eq!(type_res.rows, std::collections::BTreeMap::new());
-            assert_eq!(type_res.unlinked, 2);
-
-            // 2. ALL_MEMBERS granted on `demo.Event`, but row-level predicate denies `e-sec`.
-            let row_transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
-            let on_engine_row = EngineQuestions::new(&inner, &row_transport, &scope);
-            let mut row_gate = |row: &ObjectRecord, role: RowVisibilityRole| {
-                Ok(!(role == RowVisibilityRole::LinkedTarget && row.id == "e-sec"))
-            };
-            let row_res = on_engine_row
-                .evaluate(cell.store(), &plan, context, &mut row_gate)
-                .expect("row-level target denial falls back to exact evaluation");
-            assert_eq!(row_res.engine, Engine::Cell);
-            assert_eq!(row_transport.evaluate_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(row_res.rows.len(), 1);
-            assert_eq!(row_res.unlinked, 1);
-            assert!(
-                row_res
-                    .rows
-                    .values()
-                    .all(|r| r.members.contains_key("x-ok"))
-            );
-        }
-
-        struct CompactLinkedTransport {
-            evaluate_calls: AtomicUsize,
-            schema_pin: String,
-        }
-
-        impl CompactLinkedTransport {
-            fn compact_bucket(day: i64, total: &str, id: &str, coeff: i64) -> BucketTotals {
-                let members = vec![MemberRow {
-                    id: id.to_owned(),
-                    version: 1,
-                    amounts: vec![Some(coeff)],
-                }];
-                BucketTotals {
-                    group: GroupKey::Period {
-                        grain: Grain::Day,
-                        day,
-                    },
-                    totals: vec![total.to_owned()],
-                    magnitude: vec![total.to_owned()],
-                    nulls: vec![0],
-                    count: 1,
-                    digest: MembershipDigest::of(&members),
-                    members: None,
-                }
-            }
-        }
-
-        impl Transport for CompactLinkedTransport {
-            fn capabilities(&self) -> EngineCapabilities {
-                EngineCapabilities::of(AnalyticalEngineId::DuckDb)
-            }
-            fn resumed(&self) -> Option<EngineAnswer> {
-                None
-            }
-            fn call(&self, call: &EngineCall) -> Option<EngineAnswer> {
-                let body = match call.op.as_str() {
-                    "frontier" => serde_json::to_string(&FrontierResponse { frontier: 1 }).ok()?,
-                    "evaluate" => {
-                        self.evaluate_calls.fetch_add(1, Ordering::SeqCst);
-                        let req: EvaluateRequest = serde_json::from_str(&call.body).ok()?;
-                        let Source::Mirror {
-                            world,
-                            table,
-                            frontier,
-                            scope,
-                            ..
-                        } = req.source
-                        else {
-                            return None;
-                        };
-                        let resp = EvaluateResponse {
-                            population: 2,
-                            excluded: Vec::new(),
-                            buckets: vec![
-                                Self::compact_bucket(20_670, "10000000", "x-ok", 10_000_000),
-                                Self::compact_bucket(20_671, "25000000", "x-sec", 25_000_000),
-                            ],
-                            unlinked: 0,
-                            provenance: SnapshotProvenance {
-                                engine: AnalyticalEngineId::DuckDb,
-                                tenant: req.tenant,
-                                snapshot: ReadSnapshot::Mirror {
-                                    world,
-                                    table,
-                                    frontier,
-                                    scope,
-                                    model_pin: req.model_pin,
-                                    schema_pin: self.schema_pin.clone(),
-                                },
-                                freshness: Freshness::Exact,
-                            },
-                        };
-                        serde_json::to_string(&resp).ok()?
-                    }
-                    _ => return None,
-                };
-                Some(EngineAnswer {
-                    op: call.op.clone(),
-                    digest: call.digest.clone(),
-                    status: 200,
-                    body,
-                })
+                let result = on_engine
+                    .evaluate(cell.store(), &plan, context.clone(), &mut gate)
+                    .expect("exact fallback");
+                assert_eq!(result.engine, Engine::Cell);
+                let (calls, unlinked, rows) = if deny_type { (0, 2, 0) } else { (1, 1, 1) };
+                assert_eq!(transport.evaluate_calls.load(Ordering::SeqCst), calls);
+                assert_eq!(result.unlinked, unlinked);
+                assert_eq!(result.rows.len(), rows);
+                assert!(
+                    result
+                        .rows
+                        .values()
+                        .all(|row| row.members.contains_key("x-ok"))
+                );
             }
         }
 
@@ -3152,10 +3033,7 @@ mod tests {
                 .expect("table")
                 .pin;
             let inner = StubAdHoc(catalog);
-            let transport = CompactLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
+            let transport = LinkedTransport::new(schema_pin, Membership::Compact);
             let on_engine = EngineQuestions::new(&inner, &transport, &scope);
             let eval = answer_plan_inner(
                 &host,
@@ -3221,142 +3099,86 @@ mod tests {
         }
 
         #[test]
-        fn row_conditional_linked_target_never_bypasses_verification_via_compact_sidecar() {
+        fn linked_target_authority_matrix_uses_exact_rows_within_bound() {
             let scope = CellScope {
                 org_id: "org_demo".to_owned(),
                 environment_id: "dev".to_owned(),
             };
-            // Above exact scan bound: row-conditional policy on `demo.Event` (even with
-            // unconditional `demo.Entry` and `ALL_MEMBERS` allowed by `read()`) must NOT
-            // dispatch compact sidecar evaluation and must fail closed (`bound_exceeded`).
-            let (defs_hi, catalog_hi, plan_hi) = linked_plan_fixture_bounded(1);
-            let host_hi = seeded_host(&defs_hi, &scope, RowConditionalEventAuthz);
-            let schema_pin_hi = host_hi
-                .cell()
-                .expect("cell")
-                .store()
-                .analytics_table("demo.Entry")
-                .expect("table")
-                .pin;
-            let inner_hi = StubAdHoc(catalog_hi);
-            let transport_hi = CompactLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin_hi,
-            };
-            let on_engine_hi = EngineQuestions::new(&inner_hi, &transport_hi, &scope);
-            let refusal = answer_plan_inner(
-                &host_hi,
-                &on_engine_hi,
-                "viewer@demo",
-                "q.linked_entries",
-                &plan_hi,
-                &[7_u8; 32],
-                None,
-                false,
-            )
-            .err()
-            .expect("row-conditional linked target must not return compact sidecar answer");
-            assert_eq!(transport_hi.evaluate_calls.load(Ordering::SeqCst), 0);
-            assert_eq!(refusal.code, "core.compute.bound_exceeded");
-
-            // Within exact scan bound: falls back to exact cell engine and hides `e-sec`.
-            let (defs_lo, catalog_lo, plan_lo) = linked_plan_fixture_bounded(100);
-            let host_lo = seeded_host(&defs_lo, &scope, RowConditionalEventAuthz);
-            let schema_pin_lo = host_lo
-                .cell()
-                .expect("cell")
-                .store()
-                .analytics_table("demo.Entry")
-                .expect("table")
-                .pin;
-            let inner_lo = StubAdHoc(catalog_lo);
-            let transport_lo = CompactLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin_lo,
-            };
-            let on_engine_lo = EngineQuestions::new(&inner_lo, &transport_lo, &scope);
-            let eval = answer_plan_inner(
-                &host_lo,
-                &on_engine_lo,
-                "viewer@demo",
-                "q.linked_entries",
-                &plan_lo,
-                &[7_u8; 32],
-                None,
-                false,
-            )
-            .expect("within-bound row-conditional query falls back to exact cell verification");
-            assert_eq!(transport_lo.evaluate_calls.load(Ordering::SeqCst), 0);
-            let live = eval.disclosed.live().expect("live result");
-            assert_eq!(live.engine, Engine::Cell);
-            assert_eq!(live.rows.len(), 1);
-            assert_eq!(live.unlinked, 1);
-            assert!(live.rows.values().all(|r| r.members.contains_key("x-ok")));
-        }
-
-        #[test]
-        fn row_conditional_linked_target_with_allowed_rows_answers_cleanly_via_exact_engine() {
-            let (defs, catalog, plan) = linked_plan_fixture();
-            let scope = CellScope {
-                org_id: "org_demo".to_owned(),
-                environment_id: "dev".to_owned(),
-            };
-            let store =
-                CellStore::open_in_memory(Model::from_definitions(&defs, &[]).expect("model"))
+            for (bound, hidden_row, membership) in [
+                (1, true, Membership::Compact),
+                (100, true, Membership::Compact),
+                (100, false, Membership::Inline),
+            ] {
+                let (defs, catalog, plan) = linked_plan_fixture_bounded(bound);
+                let host = if hidden_row {
+                    seeded_host(&defs, &scope, RowConditionalEventAuthz)
+                } else {
+                    let store = CellStore::open_in_memory(
+                        Model::from_definitions(&defs, &[]).expect("model"),
+                    )
                     .expect("store");
-            let host = DevHost::from_store(store, scope.clone(), |cmd| cmd.payload.clone())
-                .expect("host")
-                .with_authorizer(RowConditionalEventAuthz);
-            {
-                let mut cell = host.cell().expect("cell");
-                seed_ok_only_linked_row(&mut cell);
-            }
-            let schema_pin = host
-                .cell()
-                .expect("cell")
-                .store()
-                .analytics_table("demo.Entry")
-                .expect("table")
-                .pin;
-            let inner = StubAdHoc(catalog);
-            for for_step in [false, true] {
-                let transport = InlineLinkedTransport {
-                    evaluate_calls: AtomicUsize::new(0),
-                    schema_pin: schema_pin.clone(),
+                    let host = DevHost::from_store(store, scope.clone(), |cmd| cmd.payload.clone())
+                        .expect("host")
+                        .with_authorizer(RowConditionalEventAuthz);
+                    {
+                        let mut cell = host.cell().expect("cell");
+                        cell.advance_to(LogicalTime::from_millis(1_000));
+                        cell.commit(linked_commit(false))
+                            .expect("seed ok-only commit");
+                    }
+                    host
                 };
-                let on_engine = EngineQuestions::new(&inner, &transport, &scope);
-                let eval = answer_plan_inner(
-                    &host,
-                    &on_engine,
-                    "viewer@demo",
-                    "q.linked_entries",
-                    &plan,
-                    &[7_u8; 32],
-                    None,
-                    for_step,
-                )
-                .expect("linked-time evaluation succeeds via exact engine");
-                assert_eq!(transport.evaluate_calls.load(Ordering::SeqCst), 0);
-                assert!(
-                    eval.all_values_authorized,
-                    "non-unconditional linked probe must not poison linked_denied (for_step={for_step})"
-                );
-                assert_eq!(eval.evidence.disclosure, StepDisclosure::Clear);
-                let live = eval.disclosed.live().expect("live result");
-                assert_eq!(live.engine, Engine::Cell);
-                assert_eq!(live.rows.len(), 1);
-                assert_eq!(live.unlinked, 0);
-                assert!(live.rows.values().all(|r| r.members.contains_key("x-ok")));
-                let outcome =
-                    build_answered_output("q.linked_entries", live).expect("answered output");
-                assert!(
-                    matches!(
-                        &outcome,
-                        StepOutcome::Output(out)
-                            if out.get("status").and_then(RuntimeValue::as_str) == Some("Answered")
-                    ),
-                    "expected Answered outcome, got {outcome:?}"
-                );
+                let schema_pin = host
+                    .cell()
+                    .expect("cell")
+                    .store()
+                    .analytics_table("demo.Entry")
+                    .expect("table")
+                    .pin;
+                let inner = StubAdHoc(catalog);
+                for for_step in [false, true] {
+                    let transport = LinkedTransport::new(schema_pin.clone(), membership);
+                    let on_engine = EngineQuestions::new(&inner, &transport, &scope);
+                    let eval = answer_plan_inner(
+                        &host,
+                        &on_engine,
+                        "viewer@demo",
+                        "q.linked_entries",
+                        &plan,
+                        &[7_u8; 32],
+                        None,
+                        for_step,
+                    );
+                    assert_eq!(transport.evaluate_calls.load(Ordering::SeqCst), 0);
+                    if bound == 1 {
+                        assert_eq!(
+                            eval.err().expect("above exact bound").code,
+                            "core.compute.bound_exceeded"
+                        );
+                        continue;
+                    }
+                    let eval = eval.expect("within-bound exact fallback");
+                    let live = eval.disclosed.live().expect("live");
+                    assert_eq!(live.engine, Engine::Cell);
+                    assert_eq!(live.rows.len(), 1);
+                    assert_eq!(live.unlinked, u64::from(hidden_row));
+                    assert!(
+                        live.rows
+                            .values()
+                            .all(|row| row.members.contains_key("x-ok"))
+                    );
+                    if !hidden_row {
+                        assert!(eval.all_values_authorized);
+                        assert_eq!(eval.evidence.disclosure, StepDisclosure::Clear);
+                        let outcome = build_answered_output("q.linked_entries", live)
+                            .expect("answered output");
+                        assert!(
+                            matches!(&outcome, StepOutcome::Output(out)
+                                if out.get("status").and_then(RuntimeValue::as_str) == Some("Answered")),
+                            "{outcome:?}"
+                        );
+                    }
+                }
             }
         }
 
@@ -3394,22 +3216,7 @@ mod tests {
                 _: &QuestionPlan,
                 actor: &str,
             ) -> Result<QuestionSnapshot, Refusal> {
-                let now_ms = self
-                    .cutoff
-                    .map_or(10_000, |point| point.recorded_at.as_millis());
-                Ok(QuestionSnapshot {
-                    context: QueryContext {
-                        world: MAIN_WORLD.to_owned(),
-                        scope: "org_demo/dev".to_owned(),
-                        population_pin: format!("run-split:{actor}"),
-                        authorization_epoch: 1,
-                        mapping_pin: "test:1".to_owned(),
-                        now_ms,
-                        source_cursors: BTreeMap::new(),
-                        watermarks: BTreeMap::new(),
-                    },
-                    cutoff: self.cutoff,
-                })
+                Ok(test_snapshot(format!("run-split:{actor}"), self.cutoff))
             }
             fn access(
                 &self,
@@ -3433,37 +3240,13 @@ mod tests {
                         (rec.object_type.clone(), rec.id.clone(), attrs)
                     },
                 );
-                let scope_key = ScopeKey {
-                    org: scope.org_id.clone(),
-                    environment: Some(scope.environment_id.clone()),
-                    tenant: None,
-                    workspace: None,
-                    business_unit: None,
-                };
-                let capability_name = match capability {
-                    ReadCapability::Population => "norn.read.population",
-                    ReadCapability::Values => "norn.read.values",
-                    ReadCapability::Sources => "norn.read.sources",
-                };
-                Ok(authz::AccessRequest::new(
-                    &VerifiedPrincipal::new(
-                        actor.to_owned(),
-                        ActorKind::User,
-                        None,
-                        vec!["member".to_owned()],
-                        BTreeMap::new(),
-                    ),
-                    Some(scope_key.clone()),
-                    capability_name,
-                    "norn.read",
-                    ResourceInput {
-                        object_type,
-                        id,
-                        scope: scope_key,
-                        attributes,
-                    },
-                    BTreeMap::new(),
-                    Binding::Unbound(UnboundProfile::HostedAction),
+                Ok(read_request(
+                    scope,
+                    actor,
+                    capability,
+                    object_type,
+                    id,
+                    attributes,
                 ))
             }
             fn collection_access(
@@ -3473,12 +3256,7 @@ mod tests {
                 capability: ReadCapability,
                 object_type: &str,
             ) -> Result<authz::AccessRequest, Refusal> {
-                StubAdHoc(self.catalog.clone()).collection_access(
-                    scope,
-                    actor,
-                    capability,
-                    object_type,
-                )
+                Ok(collection_request(scope, actor, capability, object_type))
             }
             fn min_disclosed_bucket(&self) -> usize {
                 self.min_disclosed
@@ -3683,10 +3461,7 @@ mod tests {
                 cutoff,
                 min_disclosed: 3,
             };
-            let transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin: schema_pin.to_owned(),
-            };
+            let transport = LinkedTransport::new(schema_pin.to_owned(), Membership::Inline);
             let on_engine = EngineQuestions::new(&inner, &transport, scope);
             let res = answer_plan_inner(
                 host,
@@ -3882,10 +3657,7 @@ mod tests {
                 cutoff: None,
                 min_disclosed: 3,
             };
-            let transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
+            let transport = LinkedTransport::new(schema_pin, Membership::Inline);
             let on_engine = EngineQuestions::new(&inner, &transport, &scope);
             let eval = answer_plan_inner(
                 &host,
@@ -3986,10 +3758,7 @@ mod tests {
                 cutoff: None,
                 min_disclosed: 3,
             };
-            let transport = InlineLinkedTransport {
-                evaluate_calls: AtomicUsize::new(0),
-                schema_pin,
-            };
+            let transport = LinkedTransport::new(schema_pin, Membership::Inline);
             let on_engine = EngineQuestions::new(&inner, &transport, &scope);
             let context = QueryContext {
                 world: MAIN_WORLD.to_owned(),
@@ -4052,10 +3821,7 @@ mod tests {
                         cutoff: mode_cutoff,
                         min_disclosed: 3,
                     };
-                    let transport = InlineLinkedTransport {
-                        evaluate_calls: AtomicUsize::new(0),
-                        schema_pin: schema_pin.clone(),
-                    };
+                    let transport = LinkedTransport::new(schema_pin.clone(), Membership::Inline);
                     let on_engine = EngineQuestions::new(&inner, &transport, &scope);
                     let err = answer_plan_inner(
                         &host,

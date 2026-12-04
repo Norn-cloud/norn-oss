@@ -19,6 +19,8 @@ path = "tests/suites.rs"
 # skeleton guard asserts it. It therefore never reaches a ring-0 build, the
 # wasm32 target, or any shipped binary.
 [dependencies]
+expect-test = "1.5.1"
+hegeltest = { version = "0.54.3", features = ["serde_json", "static-engine"] }
 norn-kernel = { path = "../norn-kernel" }
 proptest = "1.11.0"
 proptest-state-machine = "0.8.0"

@@ -22,7 +22,7 @@ use norn_api::transform_routes::{
 use norn_cell::engine::NativeEngine;
 
 use super::governed::GovernedCommit as _;
-use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange, MAIN_WORLD};
+use norn_cell::{CellStore, CommitBatch, FactWriteRow, LinkChange};
 use norn_ir::{Decimal, ObjectTypeDef, RuntimeValue as V};
 use norn_kernel::LogicalTime;
 use serde_json::{Value, json};
@@ -197,25 +197,17 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&definitions()).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "synthetic-transform-v1".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: CLOCK,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&definitions()).unwrap(),
+                    "synthetic-transform-v1",
+                    CLOCK,
+                ),
                 Some(0),
                 &key,
             )
             .unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: CLOCK,
                 writes: vec![
                     put("shop.Customer", "c-north", &[("region", V::from("north"))]),
                     put("shop.Customer", "c-south", &[("region", V::from("south"))]),
@@ -229,7 +221,7 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
                     link("o2", "c-north"),
                     link("o3", "c-south"),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(key, CLOCK)
             })
             .unwrap();
     }
@@ -266,13 +258,11 @@ fn lineage_at_a_recreated_sibling_is_the_uniform_404() {
         },
     ];
     let mut commit = |tick: u64, row: FactWriteRow| {
-        store.commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK.saturating_add(tick),
-            writes: vec![row],
-            ..CommitBatch::default()
-        })
+        store.commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK.saturating_add(tick),
+            vec![row],
+        ))
     };
     for (tick, row) in (1_u64..).zip(rows) {
         commit(tick, row).unwrap();
@@ -419,72 +409,6 @@ fn rows_page_with_lineage_under_the_installed_plan() {
 }
 
 #[test]
-fn every_gate_is_one_opaque_refusal_before_evaluation() {
-    let (host, _directory) = host();
-    let denied = |actor: Option<&str>| {
-        get_transform_rows(
-            &host,
-            &scope(),
-            actor,
-            TRANSFORM,
-            &params(None, None),
-            &Mapping,
-            NOW,
-        )
-        .expect_err("denied")
-    };
-    let none = denied(None);
-    let view = denied(Some("noview"));
-    let input = denied(Some("nocust"));
-    assert_eq!(none.status, 403);
-    assert_eq!(
-        serde_json::to_string(&view).unwrap(),
-        serde_json::to_string(&none).unwrap()
-    );
-    assert_eq!(
-        serde_json::to_string(&input).unwrap(),
-        serde_json::to_string(&none).unwrap()
-    );
-    let missing = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        "shop.absent",
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect_err("undeclared");
-    assert_eq!(
-        (missing.status, missing.code.as_str()),
-        (404, "transform.not_found")
-    );
-}
-
-#[test]
-fn a_reader_who_may_only_count_a_row_sees_it_withheld() {
-    let (host, _directory) = host();
-    let page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("pop"),
-        TRANSFORM,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect("rows");
-    assert!(!page.complete);
-    assert_eq!(page.withheld, BTreeMap::from([("customer".to_owned(), 1)]));
-    let regions: Vec<&V> = page.rows.iter().map(|row| &row.values["region"]).collect();
-    assert_eq!(regions, [&V::from("south"), &V::from("unknown")]);
-    assert_eq!(
-        page.rows[1].values["revenue"],
-        V::from(Decimal::parse("13.5").unwrap())
-    );
-}
-
-#[test]
 fn sql_compiles_against_the_installed_definitions_and_never_runs() {
     use norn_api::transform_routes::{CompileTransformRequest, compile_transform};
     let (host, _directory) = host();
@@ -523,79 +447,104 @@ fn sql_compiles_against_the_installed_definitions_and_never_runs() {
 }
 
 #[test]
-fn refresh_needs_every_input_row_and_labels_the_rows() {
+fn transform_capability_matrix_covers_read_and_refresh() {
     let (host, _directory) = host();
-    let rows = |actor: &str, transform: &str| {
+    let rows = |actor, transform| {
         get_transform_rows(
             &host,
             &scope(),
-            Some(actor),
+            actor,
             transform,
             &params(None, None),
             &Mapping,
             NOW,
         )
     };
-    // A manual transform stores nothing until refreshed: its rows are live.
-    assert_eq!(rows("full", STORED).expect("rows").materialization, None);
-    // A reader who may only count an input row cannot refresh, and is told
-    // so with the same opaque refusal as any denied gate.
-    let partial = refresh_transform(&host, &scope(), Some("pop"), STORED, &Mapping, NOW)
-        .expect_err("a partial reader");
-    let denied = rows("noview", TRANSFORM).expect_err("a denied gate");
-    assert_eq!(
-        serde_json::to_string(&partial).unwrap(),
-        serde_json::to_string(&denied).unwrap()
+    let refresh =
+        |actor, transform| refresh_transform(&host, &scope(), actor, transform, &Mapping, NOW);
+    let denied = rows(None, TRANSFORM).expect_err("anonymous");
+    assert_eq!(denied.status, 403);
+    let denial = serde_json::to_vec(&denied).unwrap();
+    for (actor, transform) in [
+        (None, TRANSFORM),
+        (None, STORED),
+        (Some("noview"), TRANSFORM),
+        (Some("nocust"), TRANSFORM),
+        (Some("nocust"), STORED),
+    ] {
+        let refused = rows(actor, transform).expect_err("denied");
+        assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
+    }
+    assert!(
+        rows(Some("noview"), STORED).is_ok(),
+        "a grant on a sibling view still serves"
     );
-    let state =
-        refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refreshed");
-    assert!(!state.stale);
-    assert_eq!(state.refreshed_at_ms, CLOCK);
-    let page = rows("full", STORED).expect("rows");
-    assert_eq!(page.materialization.as_ref(), Some(&state));
-    assert_eq!(page.commits, state.frontier);
-    let live = rows("full", TRANSFORM).expect("rows");
-    assert_eq!(page.rows, live.rows);
-    // The partial reader's rows are evaluated live, unlabelled.
-    let partial_page = rows("pop", STORED).expect("rows");
-    assert_eq!(partial_page.materialization, None);
-    assert!(!partial_page.complete);
-    let rowwise = rows("rowwise", STORED).expect("rows");
-    assert_eq!(rowwise.materialization, None);
-    assert_eq!(rowwise.rows, page.rows);
-    let refused = refresh_transform(&host, &scope(), Some("rowwise"), STORED, &Mapping, NOW)
-        .expect_err("a row-conditional reader");
+    let missing = rows(Some("full"), "shop.absent").expect_err("undeclared");
     assert_eq!(
-        serde_json::to_string(&refused).unwrap(),
-        serde_json::to_string(&denied).unwrap()
+        (missing.status, missing.code.as_str()),
+        (404, "transform.not_found")
     );
-    let nosub = rows("nosub", STORED).expect("rows");
-    assert_eq!(nosub.materialization, None);
-    let refused = refresh_transform(&host, &scope(), Some("nosub"), STORED, &Mapping, NOW)
-        .expect_err("a reader not cleared on a subtype");
+
     assert_eq!(
-        serde_json::to_string(&refused).unwrap(),
-        serde_json::to_string(&denied).unwrap()
-    );
-    // The plan names the policy; a transform evaluated on every read does
-    // not refresh.
-    let plan = get_transform_plan(&host, &scope(), Some("full"), STORED, &Mapping).expect("plan");
-    assert_eq!(
-        plan.refresh,
-        Some(NornRefresh {
-            policy: "manual".into(),
-            max_age_ms: None
-        })
-    );
-    assert_eq!(
-        get_transform_plan(&host, &scope(), Some("full"), TRANSFORM, &Mapping)
-            .expect("plan")
-            .refresh,
+        rows(Some("full"), STORED)
+            .expect("live before refresh")
+            .materialization,
         None
     );
-    let not = refresh_transform(&host, &scope(), Some("full"), TRANSFORM, &Mapping, NOW)
-        .expect_err("not materialized");
-    assert_eq!((not.status, not.code.as_str()), (400, "request.invalid"));
+    let refused = refresh(Some("pop"), STORED).expect_err("population only");
+    assert_eq!(serde_json::to_vec(&refused).unwrap(), denial);
+    let state = refresh(Some("full"), STORED).expect("refreshed");
+    assert!(!state.stale);
+    assert_eq!(state.refreshed_at_ms, CLOCK);
+    let page = rows(Some("full"), STORED).expect("stored rows");
+    assert_eq!(page.materialization.as_ref(), Some(&state));
+    assert_eq!(page.commits, state.frontier);
+    assert_eq!(
+        page.rows,
+        rows(Some("full"), TRANSFORM).expect("live rows").rows
+    );
+
+    for actor in ["pop", "rowwise", "nosub"] {
+        let refused = refresh(Some(actor), STORED).expect_err("lacks whole input authority");
+        assert_eq!(serde_json::to_vec(&refused).unwrap(), denial, "{actor}");
+        let projected = rows(Some(actor), STORED).expect("live fallback");
+        assert_eq!(projected.materialization, None, "{actor}");
+        if actor == "rowwise" {
+            assert_eq!(projected.rows, page.rows);
+        }
+        if actor == "pop" {
+            assert!(!projected.complete);
+            let live = rows(Some(actor), TRANSFORM).expect("population");
+            assert!(!live.complete);
+            assert_eq!(live.withheld, BTreeMap::from([("customer".to_owned(), 1)]));
+            let regions: Vec<&V> = live.rows.iter().map(|row| &row.values["region"]).collect();
+            assert_eq!(regions, [&V::from("south"), &V::from("unknown")]);
+            assert_eq!(
+                live.rows[1].values["revenue"],
+                V::from(Decimal::parse("13.5").unwrap())
+            );
+        }
+    }
+
+    for (transform, expected) in [
+        (
+            STORED,
+            Some(NornRefresh {
+                policy: "manual".into(),
+                max_age_ms: None,
+            }),
+        ),
+        (TRANSFORM, None),
+    ] {
+        let plan =
+            get_transform_plan(&host, &scope(), Some("full"), transform, &Mapping).expect("plan");
+        assert_eq!(plan.refresh, expected);
+    }
+    let refused = refresh(Some("full"), TRANSFORM).expect_err("live-only transform");
+    assert_eq!(
+        (refused.status, refused.code.as_str()),
+        (400, "request.invalid")
+    );
 }
 
 fn dynamic_marking_definitions(filtered_id: &str) -> Vec<Value> {
@@ -652,25 +601,17 @@ fn host_with_dynamic_region_marking(
         store
             .install_definitions(
                 model.clone(),
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&defs).unwrap(),
-                    registry: vec![],
-                    receipt_sha256: "dynamic-transform-markings-v1".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: CLOCK,
-                    layout: None,
-                },
+                crate::cell_fixture::retained(
+                    serde_json::to_string(&defs).unwrap(),
+                    "dynamic-transform-markings-v1",
+                    CLOCK,
+                ),
                 Some(0),
                 &key,
             )
             .unwrap();
         store
             .commit(&CommitBatch {
-                world: MAIN_WORLD.into(),
-                scope: key,
-                logical_time: CLOCK,
                 writes: vec![
                     put("shop.Customer", "c-north", &[("region", V::from("north"))]),
                     put(
@@ -691,7 +632,7 @@ fn host_with_dynamic_region_marking(
                     }))
                     .unwrap(),
                 ],
-                ..CommitBatch::default()
+                ..crate::cell_fixture::main_batch(key, CLOCK)
             })
             .unwrap();
     }
@@ -771,9 +712,6 @@ fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
     // marked customer's write lineage, then delete the unreferenced customer.
     writer
         .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 900,
             links: vec![LinkChange::Remove {
                 object_type: "shop.Order".into(),
                 link: "customer".into(),
@@ -781,24 +719,24 @@ fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
                 target: "c-north".into(),
                 target_type: Some("shop.Customer".into()),
             }],
-            ..CommitBatch::default()
+            ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 900)
         })
         .unwrap();
     writer
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 1_000,
-            writes: vec![FactWriteRow::Delete {
+        .commit(&crate::cell_fixture::writes(
+            physical().key(),
+            CLOCK + 1_000,
+            vec![FactWriteRow::Delete {
                 object_type: "shop.Customer".into(),
                 key: "c-north".into(),
             }],
-            ..CommitBatch::default()
-        })
+        ))
         .unwrap();
 }
 
-fn stale_materialization_fixture() -> (
+fn stale_materialization_fixture(
+    events: &[&str],
+) -> (
     DevHost<NativeEngine>,
     CellStore<NativeEngine>,
     tempfile::TempDir,
@@ -821,9 +759,6 @@ fn stale_materialization_fixture() -> (
     // mints a real route cursor.
     writer
         .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 500,
             writes: vec![
                 put("shop.Customer", "c-south", &[("region", V::from("south"))]),
                 put(
@@ -833,179 +768,83 @@ fn stale_materialization_fixture() -> (
                 ),
             ],
             links: vec![link("o2", "c-south")],
-            ..CommitBatch::default()
+            events: events
+                .iter()
+                .map(|kind| V::from_json(json!({"type": kind})).unwrap())
+                .collect(),
+            ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 500)
         })
         .unwrap();
     let state =
         refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refresh");
     assert!(!state.stale);
+    if !events.is_empty() {
+        let head = writer.verified_head().unwrap();
+        assert!(head.seq > head.commits);
+    }
     // Delete c-north so live `property_marking_summary` is empty while the
     // cached `STORED` materialization is stale and still holds the old value.
     remove_north_customer(&mut writer);
     (host, writer, directory)
 }
 
+/// Event sequence and commit sequence can diverge. In either case the
+/// retained cache needs historical authority until a refresh installs a new pin.
 #[test]
-fn stale_materialization_withholds_deleted_marked_column() {
-    let (host, mut writer, _directory) = stale_materialization_fixture();
-    let stale_page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(Some("1"), None),
-        &Mapping,
-        NOW,
-    )
-    .expect("stale materialized read");
-    assert!(stale_page.materialization.as_ref().is_some_and(|m| m.stale));
-    assert!(
-        !stale_page.rows[0].values.contains_key("region"),
-        "stale cached marked column must fail closed and be withheld: {:?}",
-        stale_page.rows[0].values
-    );
-    let stale_cursor = stale_page
-        .next_after
-        .as_deref()
-        .expect("route-issued stale cursor");
-    let stale_second = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(Some("1"), Some(stale_cursor)),
-        &Mapping,
-        NOW,
-    )
-    .expect("second stale page before refresh");
-    assert!(!stale_second.rows[0].values.contains_key("region"));
-    // Refresh replaces the stored result without advancing head commits; the
-    // route-issued stale cursor must be rejected with 409.
-    let _ = refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW)
-        .expect("refresh after delete");
-    let moved = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(Some("1"), Some(stale_cursor)),
-        &Mapping,
-        NOW,
-    )
-    .expect_err("stale cursor must move after manual refresh");
-    assert_eq!(
-        (moved.status, moved.code.as_str()),
-        (409, "transform.snapshot_moved")
-    );
-    // An unrelated commit advances the head while the refreshed cache stays
-    // exact (same input digest); it must not trigger historical withholding.
-    writer
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 2_000,
-            events: vec![V::from_json(json!({"type": "note.recorded"})).unwrap()],
-            ..CommitBatch::default()
-        })
-        .unwrap();
-    let exact_page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect("exact materialized read after unrelated commit");
-    assert!(
-        exact_page
-            .materialization
-            .as_ref()
-            .is_some_and(|m| !m.stale)
-    );
-    assert!(
-        exact_page
-            .rows
-            .iter()
-            .all(|row| row.values.contains_key("region")),
-        "exact cache after unrelated commit must not withhold unmarked rows: {:?}",
-        exact_page.rows
-    );
-}
+fn materialization_lifecycle_reauthorizes_history_and_fences_old_cursors() {
+    for events in [
+        &[][..],
+        &["note.one", "note.two", "note.three", "note.four"][..],
+    ] {
+        let (host, mut writer, _directory) = stale_materialization_fixture(events);
+        let read = |actor, limit, after| {
+            get_transform_rows(
+                &host,
+                &scope(),
+                Some(actor),
+                STORED,
+                &params(limit, after),
+                &Mapping,
+                NOW,
+            )
+        };
+        let pop = read("pop", None, None).expect("population fallback");
+        assert_eq!(pop.materialization, None);
 
-#[test]
-fn stale_materialization_reauthorizes_deleted_row_after_multi_event_commit() {
-    const FILTERED: &str = "shop.filtered_by_region";
-    let secret = [9_u8; 32];
-    let (host, directory) = host_with_dynamic_region_marking(FILTERED, &secret);
-    let objects: Vec<ObjectTypeDef> = types()
-        .into_iter()
-        .map(|value| serde_json::from_value(value).unwrap())
-        .collect();
-    let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
-    let mut writer = CellStore::open(
-        &directory.path().join("cell.sqlite"),
-        model,
-        norn_cell::StoreOptions::default(),
-    )
-    .unwrap();
-    // Commit multiple events so `revision.seq > revision.commits` before refresh.
-    writer
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: physical().key(),
-            logical_time: CLOCK + 500,
-            writes: vec![
-                put("shop.Customer", "c-south", &[("region", V::from("south"))]),
-                put(
-                    "shop.Order",
-                    "o2",
-                    &[("amount", V::from(Decimal::parse("20.00").unwrap()))],
-                ),
-            ],
-            links: vec![link("o2", "c-south")],
-            events: vec![
-                V::from_json(json!({"type": "note.one"})).unwrap(),
-                V::from_json(json!({"type": "note.two"})).unwrap(),
-                V::from_json(json!({"type": "note.three"})).unwrap(),
-                V::from_json(json!({"type": "note.four"})).unwrap(),
-            ],
-            ..CommitBatch::default()
-        })
-        .unwrap();
-    let refreshed =
-        refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW).expect("refresh");
-    assert!(!refreshed.stale);
-    // Unlink and delete `c-north` at commits 4 and 5 (both `<= revision.seq`
-    // of commit 3). `pop` is denied Values on `c-north`, so `pop` must not
-    // reuse the stale cache containing `c-north` and must fall back to live
-    // evaluation instead.
-    remove_north_customer(&mut writer);
-    let pop_page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("pop"),
-        STORED,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect("pop falls back to live evaluation");
-    assert!(
-        pop_page.materialization.is_none(),
-        "stale cache containing denied historical row must not be served: {:?}",
-        pop_page.materialization
-    );
-    let full_page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        STORED,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect("full reader still receives stale cache");
-    assert!(full_page.materialization.as_ref().is_some_and(|m| m.stale));
+        let page = read("full", Some("1"), None).expect("stale first page");
+        assert!(page.materialization.as_ref().is_some_and(|m| m.stale));
+        let cursor = page
+            .next_after
+            .as_deref()
+            .expect("route-issued stale cursor");
+        let second = read("full", Some("1"), Some(cursor)).expect("stale second page");
+        for rows in [&page.rows, &second.rows] {
+            assert_eq!(rows.len(), 1);
+            assert!(!rows[0].values.contains_key("region"), "{rows:?}");
+        }
+        let _ = refresh_transform(&host, &scope(), Some("full"), STORED, &Mapping, NOW)
+            .expect("refresh after delete");
+        let denied = read("full", Some("1"), Some(cursor))
+            .expect_err("stale cursor must move after refresh");
+        assert_eq!(
+            (denied.status, denied.code.as_str()),
+            (409, "transform.snapshot_moved")
+        );
+        writer
+            .commit(&CommitBatch {
+                events: vec![V::from_json(json!({"type": "note.recorded"})).unwrap()],
+                ..crate::cell_fixture::main_batch(physical().key(), CLOCK + 2_000)
+            })
+            .unwrap();
+        let exact = read("full", None, None).expect("exact materialization after unrelated commit");
+        assert!(exact.materialization.as_ref().is_some_and(|m| !m.stale));
+        assert!(
+            exact
+                .rows
+                .iter()
+                .all(|row| row.values.contains_key("region")),
+            "{:?}",
+            exact.rows
+        );
+    }
 }
