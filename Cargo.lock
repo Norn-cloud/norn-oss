@@ -3619,6 +3619,7 @@ dependencies = [
  "norn-ir",
  "norn-kernel",
  "norn-projections",
+ "norn-testkit",
  "norn-ui-checker",
  "oauth2",
  "percent-encoding",

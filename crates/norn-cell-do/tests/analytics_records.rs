@@ -1232,85 +1232,41 @@ fn profile_refuses_load_time_marked_dataset_and_stays_monotone() {
         .commit_dataset_manifest(MAIN_WORLD, &scope.key(), 1, &manifest, None)
         .unwrap();
 
-    // 1. Marked at load time -> `:profile` refuses before touching DuckDB.
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let profile_marked = server::analytics(
-        &host,
-        &principals,
-        &PanicTransport,
-        None,
-        &crate::hosted::request(
-            "GET",
-            "/v1/objects/test.Customer:profile",
-            SCOPE,
-            ADMIN,
-            0,
-            "",
-        ),
-    )
-    .expect("profile route");
-    assert_eq!(profile_marked.status, 403, "{}", profile_marked.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&profile_marked.body).unwrap()["code"],
-        "privacy.marked_column"
-    );
-
-    // Wrong scope gets opaque `authz.denied`, never `privacy.marked_column`.
-    let denied = server::analytics(
-        &host,
-        &principals,
-        &PanicTransport,
-        None,
-        &crate::hosted::request(
-            "GET",
-            "/v1/objects/test.Customer:profile",
-            "orgId=org_other&environmentId=dev",
-            ADMIN,
-            0,
-            "",
-        ),
-    )
-    .expect("profile route");
-    assert_eq!(denied.status, 403, "{}", denied.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&denied.body).unwrap()["code"],
-        "authz.denied"
-    );
-    drop(host);
-
-    // 2. Reopen with an unmarked model: the manifest's stamped marking is
-    //    monotone and still refuses `:profile` without touching DuckDB.
-    let store_unmarked =
-        CellStore::open(&db_path, make_model(false), StoreOptions::default()).unwrap();
-    let policy_unmarked =
-        ReadPolicy::compile(store_unmarked.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals_unmarked = FixturePrincipals::new(DEMO_FIXTURES, policy_unmarked.caller());
-    let host_unmarked =
-        DevHost::from_store(store_unmarked, scope, |command| command.payload.clone())
-            .unwrap()
-            .with_authorizer(policy_unmarked);
-    let profile_monotone = server::analytics(
-        &host_unmarked,
-        &principals_unmarked,
-        &PanicTransport,
-        None,
-        &crate::hosted::request(
-            "GET",
-            "/v1/objects/test.Customer:profile",
-            SCOPE,
-            ADMIN,
-            0,
-            "",
-        ),
-    )
-    .expect("profile route");
-    assert_eq!(profile_monotone.status, 403, "{}", profile_monotone.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&profile_monotone.body).unwrap()["code"],
-        "privacy.marked_column"
-    );
+    drop(store);
+    for marked_at_read in [true, false] {
+        let store = CellStore::open(
+            &db_path,
+            make_model(marked_at_read),
+            StoreOptions::default(),
+        )
+        .unwrap();
+        let (host, principals) =
+            crate::hosted::fixture_host(store, scope.clone(), DEMO_FIXTURES).unwrap();
+        for (query, code) in [
+            (SCOPE, "privacy.marked_column"),
+            ("orgId=org_other&environmentId=dev", "authz.denied"),
+        ] {
+            let response = server::analytics(
+                &host,
+                &principals,
+                &PanicTransport,
+                None,
+                &crate::hosted::request(
+                    "GET",
+                    "/v1/objects/test.Customer:profile",
+                    query,
+                    ADMIN,
+                    0,
+                    "",
+                ),
+            )
+            .expect("profile route");
+            assert_eq!(response.status, 403, "{}", response.body);
+            assert_eq!(
+                crate::hosted::json_of(&response)["code"],
+                code,
+                "marked at read: {marked_at_read}"
+            );
+        }
+    }
 }
