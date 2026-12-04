@@ -575,17 +575,26 @@ mod tests {
     #[test]
     fn dynamic_norn_markings_noninterference_across_objects_history_and_export() {
         let mut baseline: Option<Vec<String>> = None;
-        let (s, v) = (scope(), Some("viewer"));
+        let (sc, viewer) = (scope(), Some("viewer"));
         for secret in ["dyn-alpha", "dyn-beta-longer-secret", "dyn-gamma-99999"] {
             let (host, _dir) = dynamic_marked_world(secret);
-            let q = json_of(&get_queried_object(&host, &s, v, NOTE, "n1", &Mapping).expect("q"));
-            let g = json_of(
-                &get_object_query(&host, &s, v, NOTE, &ObjectQueryParams::default(), &Mapping)
-                    .expect("grid"),
+            let obj =
+                json_of(&get_queried_object(&host, &sc, viewer, NOTE, "n1", &Mapping).expect("q"));
+            let grid = json_of(
+                &get_object_query(
+                    &host,
+                    &sc,
+                    viewer,
+                    NOTE,
+                    &ObjectQueryParams::default(),
+                    &Mapping,
+                )
+                .expect("grid"),
             );
-            let h = json_of(&get_object_history(&host, &s, v, NOTE, "n1", &Mapping).expect("h"));
+            let hist =
+                json_of(&get_object_history(&host, &sc, viewer, NOTE, "n1", &Mapping).expect("h"));
             let export_err = assert_export_refused(&host, NOTE, "title");
-            let outputs = vec![q, g, h, export_err];
+            let outputs = vec![obj, grid, hist, export_err];
             for text in &outputs {
                 assert!(!text.contains(secret), "leaked dynamic secret in {text}");
             }
