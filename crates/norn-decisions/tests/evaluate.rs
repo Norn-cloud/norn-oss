@@ -35,6 +35,10 @@ use norn_decisions::{
 use norn_expr::{EvaluationBudget, Value};
 use serde_json::{Value as Json, json};
 
+fn run_default(decision: &AdmittedDecision, slice: Value) -> Outcome {
+    run(decision, slice, event(), EvaluationBudget::default())
+}
+
 fn corpus(name: &str) -> Json {
     read_json(
         &repo_root()
@@ -55,6 +59,23 @@ fn closed(properties: &Json) -> Json {
 
 /// A decide rule whose single expression node emits `commands` (items
 /// `{actionId: string, value?: number}`).
+fn decision_node(id: &str, content: Json) -> Json {
+    let mut node = json!({ "id": id, "name": id, "type": "decisionNode" });
+    node["content"] = content;
+    node
+}
+
+fn insert_call(root: &mut Json, id: &str, content: Json) {
+    root["graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, decision_node(id, content));
+    root["graph"]["edges"][0]["targetId"] = json!(id);
+    root["graph"]["edges"].as_array_mut().unwrap().push(json!({
+        "id": format!("e_{id}"), "sourceId": id, "targetId": "x"
+    }));
+}
+
 fn commands_rule(rule_id: &str, slice: &Json, commands: &str) -> Json {
     let command = json!({
         "type": "object",
@@ -161,81 +182,27 @@ fn a_host_fact_refusal_happens_before_patch_lowering_and_returns_no_effects() {
     );
 }
 
-fn reorder_case() -> (Value, Value) {
-    (
-        value(
-            &json!({ "sku": { "skuId": "sku-1", "onHand": 5, "reorderPoint": 10, "status": "active" } }),
-        ),
-        value(&json!({ "quantity": 100, "unitCost": 50 })),
-    )
-}
-
-#[test]
-fn evaluation_is_deterministic_and_replayable() {
-    let fixture = corpus("reorder_decision.json");
-    let decision = admit_fixture(&fixture).unwrap();
-    let (slice, event) = reorder_case();
-    let first = run(
-        &decision,
-        slice.clone(),
-        event.clone(),
-        EvaluationBudget::default(),
-    )
-    .unwrap();
-    assert!(first.units_used > 0);
-    for _ in 0..3 {
-        let again = run(
-            &decision,
-            slice.clone(),
-            event.clone(),
-            EvaluationBudget::default(),
-        );
-        assert_eq!(again.as_ref(), Ok(&first));
-    }
-    // A clone, and an independent admission of the same closure, replay it
-    // exactly, including the unit count.
-    let replayed = run(
-        &decision,
-        slice.clone(),
-        event.clone(),
-        EvaluationBudget::default(),
-    );
-    assert_eq!(replayed.as_ref(), Ok(&first));
-    let readmitted = admit_fixture(&fixture).unwrap();
-    assert_eq!(readmitted.binding(), decision.binding());
-    assert_eq!(readmitted.engine_tag(), ENGINE_TAG);
-    let replayed = run(&readmitted, slice, event, EvaluationBudget::default());
-    assert_eq!(replayed, Ok(first));
-}
-
-#[test]
-fn a_budget_of_exactly_the_units_used_succeeds_and_one_less_fails() {
-    let decision = admit_fixture(&corpus("reorder_decision.json")).unwrap();
-    let (slice, event) = reorder_case();
-    let used = run(
-        &decision,
-        slice.clone(),
-        event.clone(),
-        EvaluationBudget::default(),
-    )
-    .unwrap()
-    .units_used;
-    let exact = run(
-        &decision,
-        slice.clone(),
-        event.clone(),
-        EvaluationBudget::new(used),
-    );
-    assert_eq!(exact.map(|output| output.units_used), Ok(used));
-    match run(&decision, slice, event, EvaluationBudget::new(used - 1)) {
-        Err(DecisionError::BudgetExhausted {
-            limit,
-            used: needed,
-        }) => {
-            assert_eq!(limit, used - 1);
-            assert!(needed > limit);
+proptest::proptest! {
+    #[test]
+    fn reorder_replays_with_exact_fuel(on_hand in 0_i64..=20, reorder_point in 0_i64..=20) {
+        let fixture = corpus("reorder_decision.json");
+        let decision = admit_fixture(&fixture).unwrap();
+        let readmitted = admit_fixture(&fixture).unwrap();
+        let slice = value(&json!({"sku":{"skuId":"sku-1","onHand":on_hand,"reorderPoint":reorder_point,"status":"active"}}));
+        let event = value(&json!({"quantity":100,"unitCost":50}));
+        let evaluate = |decision: &AdmittedDecision, budget| run(decision, slice.clone(), event.clone(), budget);
+        let first = evaluate(&decision, EvaluationBudget::default()).unwrap();
+        let used = first.units_used;
+        proptest::prop_assert!(used > 0);
+        proptest::prop_assert_eq!(readmitted.binding(), decision.binding());
+        proptest::prop_assert_eq!(readmitted.engine_tag(), ENGINE_TAG);
+        for admission in [&decision, &readmitted] {
+            let replayed = evaluate(admission, EvaluationBudget::new(used));
+            proptest::prop_assert_eq!(replayed.as_ref(), Ok(&first));
+            let limit = used - 1;
+            let refused = evaluate(admission, EvaluationBudget::new(limit));
+            proptest::prop_assert!(matches!(refused, Err(DecisionError::BudgetExhausted { limit: bound, used: needed }) if bound == limit && needed > limit), "{refused:?}");
         }
-        other => panic!("expected BudgetExhausted, got {other:?}"),
     }
 }
 
@@ -268,13 +235,7 @@ fn map_order_does_not_depend_on_hash_seeds_above_the_small_map_threshold() {
         .map(|key| Value::object([("actionId", Value::from(key.as_str()))]))
         .collect();
     for _ in 0..4 {
-        let output = run(
-            &decision,
-            slice.clone(),
-            event(),
-            EvaluationBudget::default(),
-        )
-        .unwrap();
+        let output = run_default(&decision, slice.clone()).unwrap();
         assert_eq!(member(&output, "commands"), expected);
     }
 }
@@ -304,7 +265,7 @@ fn numeric_goldens_are_exact() {
     ];
     for (a, b, sum, product, quotient) in cases {
         let slice = Value::object([("a", num(a)), ("b", num(b))]);
-        let output = run(&decision, slice, event(), EvaluationBudget::default()).unwrap();
+        let output = run_default(&decision, slice).unwrap();
         let expected: Vec<Value> = [("sum", sum), ("product", product), ("quotient", quotient)]
             .into_iter()
             .map(|(id, number)| {
@@ -323,7 +284,7 @@ fn outputs_beyond_f64_are_exact() {
         "[{actionId: 'sum', value: slice.a + 1}, {actionId: 'money', value: slice.a / 4 + 0.01}]",
     ));
     let slice = Value::object([("a", num("9007199254740992"))]);
-    let output = run(&decision, slice, event(), EvaluationBudget::default()).unwrap();
+    let output = run_default(&decision, slice).unwrap();
     assert_eq!(
         member(&output, "commands"),
         vec![
@@ -344,30 +305,27 @@ fn outputs_beyond_f64_are_exact() {
 }
 
 #[test]
-fn strict_errors_are_typed_with_their_site() {
-    let decision = admit_fixture(&corpus("strict_table_deny_row.json")).unwrap();
-    let slice = Value::object([("amount", num("5")), ("limit", num("0"))]);
-    match run(&decision, slice, event(), EvaluationBudget::default()) {
-        Err(DecisionError::Strict {
+fn strict_refusal_identifies_its_decision_site() {
+    for (fixture, expected) in [
+        (
+            "strict_table_deny_row.json",
+            (StrictSite::DecisionTableInput, "gate", "c_over"),
+        ),
+        (
+            "strict_switch.json",
+            (StrictSite::SwitchCondition, "route", "big"),
+        ),
+    ] {
+        let decision = admit_fixture(&corpus(fixture)).unwrap();
+        let slice = Value::object([("amount", num("5")), ("limit", num("0"))]);
+        let err = run_default(&decision, slice).unwrap_err();
+        let DecisionError::Strict {
             site, node_id, id, ..
-        }) => {
-            assert_eq!(site, StrictSite::DecisionTableInput);
-            assert_eq!(node_id, "gate");
-            assert_eq!(id, "c_over");
-        }
-        other => panic!("expected a strict error, got {other:?}"),
-    }
-    let decision = admit_fixture(&corpus("strict_switch.json")).unwrap();
-    let slice = Value::object([("amount", num("5")), ("limit", num("0"))]);
-    match run(&decision, slice, event(), EvaluationBudget::default()) {
-        Err(DecisionError::Strict {
-            site, node_id, id, ..
-        }) => {
-            assert_eq!(site, StrictSite::SwitchCondition);
-            assert_eq!(node_id, "route");
-            assert_eq!(id, "big");
-        }
-        other => panic!("expected a strict error, got {other:?}"),
+        } = err
+        else {
+            panic!("{fixture}: expected strict refusal, got {err:?}");
+        };
+        assert_eq!((site, node_id.as_str(), id.as_str()), expected, "{fixture}");
     }
 }
 
@@ -433,20 +391,13 @@ type Built<T> = Result<T, Box<dyn std::error::Error>>;
 /// on `input_field`, binds its result to `called`, and emits `commands`.
 fn caller(slice: &Json, input_field: &str, commands: &str) -> Built<Json> {
     let mut root = commands_rule("demo.rule.caller", slice, commands);
-    root["graph"]["nodes"]
-        .as_array_mut()
-        .ok_or("root nodes")?
-        .insert(
-            1,
-            json!({ "id": "call", "name": "call", "type": "decisionNode", "content": {
-                "key": "demo.helper", "inputField": input_field, "outputPath": "called", "passThrough": true
-            } }),
-        );
-    root["graph"]["edges"][0]["targetId"] = json!("call");
-    root["graph"]["edges"]
-        .as_array_mut()
-        .ok_or("root edges")?
-        .push(json!({ "id": "e_call", "sourceId": "call", "targetId": "x" }));
+    insert_call(
+        &mut root,
+        "call",
+        json!({
+            "key": "demo.helper", "inputField": input_field, "outputPath": "called", "passThrough": true
+        }),
+    );
     Ok(root)
 }
 
@@ -477,12 +428,7 @@ fn helper(input: &Json, output: &Json, expressions: &Json, pass_through: bool) -
 fn call_outcome(root: &Json, helper: &Json, slice: &Json) -> Built<Outcome> {
     let subs = BTreeMap::from([("demo.helper".to_owned(), rule(helper))]);
     let decision = AdmittedDecision::admit(&rule(root), &subs, binding())?;
-    Ok(run(
-        &decision,
-        value(slice),
-        event(),
-        EvaluationBudget::default(),
-    ))
+    Ok(run_default(&decision, value(slice)))
 }
 
 /// `{n: 2}` passed on `input_field` to a helper declaring
@@ -533,22 +479,24 @@ fn refused_at_call(outcome: &Outcome) -> bool {
 /// input and output records at every invocation, not only fold steps.
 #[test]
 fn ordinary_sub_decisions_are_held_to_their_declared_schemas() -> Built<()> {
-    // Valid: the declared input and a boolean output pass cleanly.
-    assert!(approval_outcome("slice", "n > 0", false)?.is_ok());
-    // The caller's whole context carries undeclared members (slice, event);
-    // the declared `n` is absent, so the input is refused.
-    assert!(refused_at_call(&approval_outcome("", "true", false)?));
-    // A declared member of the wrong type is refused before the helper runs.
-    assert!(refused_at_call(&approval_outcome(
-        "{n: 'two'}",
-        "true",
-        false
-    )?));
-    // `{approved: "yes"}` violates the declared boolean output.
-    assert!(refused_at_call(&approval_outcome("slice", "'yes'", false)?));
-    // An undeclared output member (the passed-through `n`) is refused:
-    // outputs are exact.
-    assert!(refused_at_call(&approval_outcome("slice", "n > 0", true)?));
+    for (input, expression, pass_through, accepts) in [
+        ("slice", "n > 0", false, true),
+        ("", "true", false, false),
+        ("{n: 'two'}", "true", false, false),
+        ("slice", "'yes'", false, false),
+        ("slice", "n > 0", true, false),
+    ] {
+        let outcome = approval_outcome(input, expression, pass_through)?;
+        if accepts {
+            assert!(outcome.is_ok(), "{outcome:?}");
+        } else {
+            assert!(
+                refused_at_call(&outcome),
+                "{input} -> {expression}, {pass_through}: {outcome:?}"
+            );
+        }
+    }
+
     Ok(())
 }
 
@@ -722,113 +670,74 @@ fn engine_tag_is_the_qualified_pin() {
 
 #[test]
 fn admission_rechecks_bounded_string_literals_at_syntax_only_sites() {
-    let mut bounded = commands_rule("demo.rule.bounded_strings", &closed(&json!({})), "[]");
-    bounded["graph"]["nodes"][1]["content"]["expressions"][1]["value"] =
-        json!("[{actionId: 'x', value: len(tokens(input.s, 'alnum', 8, 16))}]");
-    assert!(AdmittedDecision::admit(&rule(&bounded), &BTreeMap::new(), binding()).is_ok());
+    let baseline = |source| commands_rule("demo.rule.string_budget", &closed(&json!({})), source);
+    let valid = "[{actionId: 'x', value: len(tokens(input.s, 'alnum', 8, 16))}]";
+    assert!(AdmittedDecision::admit(&rule(&baseline(valid)), &BTreeMap::new(), binding()).is_ok());
 
-    let mut invalid_input_field = commands_rule(
-        "demo.rule.invalid_input_field_cap",
-        &closed(&json!({})),
-        "[]",
-    );
-    invalid_input_field["graph"]["nodes"][1]["content"]["inputField"] =
-        json!("take(input.s, input.limit)");
-    assert!(matches!(
-        AdmittedDecision::admit(&rule(&invalid_input_field), &BTreeMap::new(), binding()),
-        Err(AdmissionError::InvalidExpression { .. })
-    ));
-
-    let mut invalid_table_field = commands_rule(
-        "demo.rule.invalid_table_field_cap",
-        &closed(&json!({})),
-        "[]",
-    );
-    invalid_table_field["graph"]["nodes"][1] = json!({
-        "id": "x",
-        "name": "x",
-        "type": "decisionTableNode",
-        "content": {
-            "hitPolicy": "first",
-            "inputs": [{
-                "id": "i",
-                "name": "Input",
-                "field": "tokens(input.s, 'alnum', input.limit, 16)"
-            }],
-            "outputs": [{ "id": "o", "name": "Output", "field": "commands" }],
-            "rules": [{ "_id": "r", "i": "true", "o": "[]" }]
+    let dynamic = "take(input.s, input.limit)";
+    let invalid_table = |field: Option<&str>, input_field: Option<&str>| {
+        let mut table = json!({
+            "id": "x", "name": "x", "type": "decisionTableNode",
+            "content": {
+                "hitPolicy": "first",
+                "inputs": [{ "id": "i", "name": "Input" }],
+                "outputs": [{ "id": "o", "name": "Output", "field": "commands" }],
+                "rules": [{ "_id": "r", "i": "true", "o": "[]" }]
+            }
+        });
+        if let Some(field) = field {
+            table["content"]["inputs"][0]["field"] = json!(field);
         }
-    });
-    assert!(matches!(
-        AdmittedDecision::admit(&rule(&invalid_table_field), &BTreeMap::new(), binding()),
-        Err(AdmissionError::InvalidExpression { .. })
-    ));
-
-    let mut invalid_table_input_field = commands_rule(
-        "demo.rule.invalid_table_input_field_cap",
-        &closed(&json!({})),
-        "[]",
-    );
-    invalid_table_input_field["graph"]["nodes"][1] = json!({
-        "id": "x",
-        "name": "x",
-        "type": "decisionTableNode",
-        "content": {
-            "hitPolicy": "first",
-            "inputField": "take(input.s, input.limit)",
-            "inputs": [{ "id": "i", "name": "Input" }],
-            "outputs": [{ "id": "o", "name": "Output", "field": "commands" }],
-            "rules": [{ "_id": "r", "i": "true", "o": "[]" }]
+        if let Some(field) = input_field {
+            table["content"]["inputField"] = json!(field);
         }
-    });
-    assert!(matches!(
-        AdmittedDecision::admit(
-            &rule(&invalid_table_input_field),
-            &BTreeMap::new(),
-            binding()
-        ),
-        Err(AdmissionError::InvalidExpression { .. })
-    ));
-
-    let mut invalid_subdecision_input_field = commands_rule(
-        "demo.rule.invalid_subdecision_input_field_cap",
-        &closed(&json!({})),
-        "[]",
-    );
-    invalid_subdecision_input_field["graph"]["nodes"][1] = json!({
-        "id": "x",
-        "name": "x",
-        "type": "decisionNode",
-        "content": {
-            "key": "demo.rule.bounded_child",
-            "inputField": "take(input.s, input.limit)"
-        }
-    });
-    let mut child = commands_rule("demo.rule.bounded_child", &closed(&json!({})), "[]");
+        table
+    };
+    let mut expression = baseline("[]")["graph"]["nodes"][1].clone();
+    expression["content"]["inputField"] = json!(dynamic);
+    let mut child = baseline("[]");
+    child["ruleId"] = json!("demo.rule.bounded_child");
     child["contract"] = json!("sub_decision");
-    let sub_decisions = BTreeMap::from([("demo.rule.bounded_child".to_owned(), rule(&child))]);
-    assert!(matches!(
-        AdmittedDecision::admit(
-            &rule(&invalid_subdecision_input_field),
-            &sub_decisions,
-            binding()
+    let helper = BTreeMap::from([("demo.rule.bounded_child".to_owned(), rule(&child))]);
+    for (site, node, subs) in [
+        ("expression input", expression, BTreeMap::new()),
+        (
+            "table column",
+            invalid_table(Some("tokens(input.s, 'alnum', input.limit, 16)"), None),
+            BTreeMap::new(),
         ),
-        Err(AdmissionError::InvalidExpression { .. })
-    ));
-
+        (
+            "table input",
+            invalid_table(None, Some(dynamic)),
+            BTreeMap::new(),
+        ),
+        (
+            "helper input",
+            decision_node(
+                "x",
+                json!({"key": "demo.rule.bounded_child", "inputField": dynamic}),
+            ),
+            helper,
+        ),
+    ] {
+        let mut root = baseline("[]");
+        root["graph"]["nodes"][1] = node;
+        let verdict = AdmittedDecision::admit(&rule(&root), &subs, binding());
+        assert!(
+            matches!(verdict, Err(AdmissionError::InvalidExpression { .. })),
+            "{site}: {verdict:?}"
+        );
+    }
     for source in [
         "[{actionId: 'x', value: len(tokens(input.s, 'alnum', input.limit, 16))}]",
         "[{actionId: 'x', value: len(tokens(input.s, 'alnum', 257, 16))}]",
         "[{actionId: 'x', value: take(input.s, 16385)}]",
     ] {
-        let mut invalid = commands_rule("demo.rule.invalid_string_cap", &closed(&json!({})), "[]");
-        invalid["graph"]["nodes"][1]["content"]["expressions"][1]["value"] = json!(source);
+        let verdict =
+            AdmittedDecision::admit(&rule(&baseline(source)), &BTreeMap::new(), binding());
         assert!(
-            matches!(
-                AdmittedDecision::admit(&rule(&invalid), &BTreeMap::new(), binding()),
-                Err(AdmissionError::InvalidExpression { .. })
-            ),
-            "syntax-only decision admission accepted `{source}`"
+            matches!(verdict, Err(AdmissionError::InvalidExpression { .. })),
+            "{source}: {verdict:?}"
         );
     }
 }
@@ -886,94 +795,57 @@ fn decide_members_must_be_required_and_sub_decision_schemas_closed() {
 
 #[test]
 fn numeric_defaults_come_from_source_text() {
-    let mut rule_json = commands_rule("demo.rule.big_default", &closed(&json!({})), "[]");
-    rule_json["graph"]["nodes"][1]["content"]["expressions"] = json!([
-        { "id": "f", "key": "facts", "value": "[]" },
-        { "id": "t", "key": "timers", "value": "[]" }
-    ]);
-    // f64 decoding would turn these into 10000000000000000 and 1, and even a
-    // short decimal is refused: the authored text is not in the IR.
+    let mut root = commands_rule("demo.rule.big_default", &closed(&json!({})), "[]");
+    root["graph"]["nodes"][1]["content"]["expressions"]
+        .as_array_mut()
+        .unwrap()
+        .remove(1);
+    let no_helpers = BTreeMap::new();
     for number in [
         json!(10000000000000001_u64),
         serde_json::from_str::<Json>("1.00000000000000001").unwrap(),
         json!(12.5),
     ] {
-        rule_json["defaults"] = json!({ "commands": [{ "actionId": "x", "value": number }] });
+        root["defaults"] = json!({"commands": [{"actionId": "x", "value": number}]});
+        let refusal = AdmittedDecision::admit(&rule(&root), &no_helpers, binding());
         assert!(
-            matches!(
-                AdmittedDecision::admit(&rule(&rule_json), &BTreeMap::new(), binding()),
-                Err(AdmissionError::InvalidDefault { .. })
-            ),
+            matches!(refusal, Err(AdmissionError::InvalidDefault { .. })),
             "{number}"
         );
     }
-    let source = r#"{ "commands": [{ "actionId": "x", "value": 10000000000000001 }] }"#;
-    rule_json["defaults"] = serde_json::from_str(source).unwrap();
-    let exact = exact_record(source);
-    let decision = AdmittedDecision::admit_with_defaults(
-        &rule(&rule_json),
-        &BTreeMap::new(),
-        binding(),
-        Some(&exact),
-    )
-    .unwrap();
-    let output = run(
-        &decision,
-        Value::object::<&str>([]),
-        event(),
-        EvaluationBudget::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        member(&output, "commands"),
-        vec![Value::object([
-            ("actionId", Value::from("x")),
-            ("value", num("10000000000000001")),
-        ])]
-    );
-    // A number whose historical JSON decoding differs from a correctly
-    // rounded parse is still its own artifact's default.
-    let source = r#"{ "commands": [{ "actionId": "x", "value": 0.9999999999999999 }] }"#;
-    rule_json["defaults"] = serde_json::from_str(source).unwrap();
-    let own = AdmittedDecision::admit_with_defaults(
-        &rule(&rule_json),
-        &BTreeMap::new(),
-        binding(),
-        Some(&exact_record(source)),
-    );
-    assert!(own.is_ok(), "{own:?}");
-    // Source text that is not this artifact's defaults is refused.
-    let other = exact_record(r#"{ "commands": [{ "actionId": "x", "value": 2 }] }"#);
-    assert!(matches!(
-        AdmittedDecision::admit_with_defaults(
-            &rule(&rule_json),
-            &BTreeMap::new(),
-            binding(),
-            Some(&other),
-        ),
-        Err(AdmissionError::InvalidDefault { .. })
-    ));
-    // Non-numeric defaults are exact and applied.
-    rule_json["defaults"] = json!({ "commands": [{ "actionId": "x" }] });
-    let decision = AdmittedDecision::admit(&rule(&rule_json), &BTreeMap::new(), binding()).unwrap();
-    let output = run(
-        &decision,
-        Value::object::<&str>([]),
-        event(),
-        EvaluationBudget::default(),
-    )
-    .unwrap();
+
+    for number in ["10000000000000001", "0.9999999999999999"] {
+        let authored = format!(r#"{{"commands":[{{"actionId":"x","value":{number}}}]}}"#);
+        root["defaults"] = serde_json::from_str(&authored).unwrap();
+        let admit = |text| {
+            AdmittedDecision::admit_with_defaults(
+                &rule(&root),
+                &no_helpers,
+                binding(),
+                Some(&exact_record(text)),
+            )
+        };
+        let decision = admit(&authored).unwrap();
+        let output = run_default(&decision, Value::object::<&str>([])).unwrap();
+        assert_eq!(
+            output.output.commands[0]["value"],
+            norn_ir::RuntimeValue::from_json_text(number).unwrap()
+        );
+        assert!(matches!(
+            admit(r#"{"commands":[{"actionId":"x","value":2}]}"#),
+            Err(AdmissionError::InvalidDefault { .. })
+        ));
+    }
+
+    root["defaults"] = json!({"commands": [{"actionId": "x"}]});
+    let output = run_default(&admit_inline(&root), Value::object::<&str>([])).unwrap();
     assert_eq!(
         member(&output, "commands"),
         vec![Value::object([("actionId", Value::from("x"))])]
     );
 }
 
-fn fold_rules(
-    item: &Json,
-    state: &Json,
-    stages: &[Vec<(&str, &str)>],
-) -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
+fn fold_rules(item: &Json, state: &Json, stages: &[Vec<(&str, &str)>]) -> FoldRules {
     let mut root = commands_rule(
         "example.fold",
         &closed(&json!({"items":{"type":"array","items":item},"initial":state})),
@@ -981,17 +853,13 @@ fn fold_rules(
     );
     root["outputSchema"]["properties"]["commands"]["items"] =
         closed(&json!({"actionId":{"type":"string"},"state":state}));
-    root["graph"]["nodes"].as_array_mut().unwrap().insert(
-        1,
-        json!({"id":"fold","name":"fold","type":"decisionNode","content":{
-            "key":"example.step","inputField":"slice.items","outputPath":"result","passThrough":true
-        }}),
+    insert_call(
+        &mut root,
+        "fold",
+        json!({
+            "key": "example.step", "inputField": "slice.items", "outputPath": "result", "passThrough": true
+        }),
     );
-    root["graph"]["edges"][0]["targetId"] = json!("fold");
-    root["graph"]["edges"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id":"ef","sourceId":"fold","targetId":"x"}));
     let mut root = rule(&root);
     if let norn_ir::JdmNode::DecisionNode { content, .. } =
         &mut root.graph.as_mut().unwrap().nodes[1]
@@ -1040,22 +908,24 @@ fn fold_rules(
     )
 }
 
-fn folded(
-    rules: &(norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>),
+type FoldRules = (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>);
+
+fn folded(rules: &FoldRules, initial: Json, items: Json) -> Built<norn_ir::RuntimeValue> {
+    let admitted = AdmittedDecision::admit(&rules.0, &rules.1, binding())?;
+    fold_result(&admitted, initial, items)
+}
+
+fn fold_result(
+    decision: &AdmittedDecision,
     initial: Json,
     items: Json,
-) -> Result<norn_ir::RuntimeValue, Box<dyn std::error::Error>> {
-    let admitted = AdmittedDecision::admit(&rules.0, &rules.1, binding())?;
-    let result = run(
-        &admitted,
-        value(&Json::Object(
-            [("items".into(), items), ("initial".into(), initial)]
-                .into_iter()
-                .collect(),
-        )),
-        event(),
-        EvaluationBudget::new(2_000_000),
-    )?;
+) -> Built<norn_ir::RuntimeValue> {
+    let slice = value(&Json::Object(
+        [("items".into(), items), ("initial".into(), initial)]
+            .into_iter()
+            .collect(),
+    ));
+    let result = run(decision, slice, event(), EvaluationBudget::new(2_000_000))?;
     Ok(result.output.commands[0]["state"].clone())
 }
 
@@ -1090,7 +960,7 @@ fn folds_keep_a_decomposed_accumulator_string_as_spelled() -> Built<()> {
     Ok(())
 }
 
-fn capacity_fold() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
+fn capacity_fold() -> FoldRules {
     let item = closed(&json!({"id":{"type":"string"},"capacity":{"type":"integer"}}));
     let state = closed(
         &json!({"demand":{"type":"integer"},"residual":{"type":"integer"},"allocated":{"type":"array","items":{"type":"integer"}}}),
@@ -1112,50 +982,53 @@ fn capacity_fold() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
     )
 }
 
-#[test]
-fn declared_capacity_allocation_uses_order_and_preserves_residuals() {
+fn assert_capacity(demand: i64, capacities: [i64; 2]) {
+    let [a, b] = capacities;
+    let first = demand.min(a);
+    let second = (demand - first).min(b);
+    let initial = json!({"demand":demand,"residual":0,"allocated":[]});
+    let expected = exact_record(
+        &json!({
+            "demand":demand-first-second, "residual":a+b-first-second, "allocated":[first,second]
+        })
+        .to_string(),
+    );
     let rules = capacity_fold();
-    let initial = json!({"demand":7,"residual":0,"allocated":[]});
-    let expected = value(&json!({"demand":0,"residual":3,"allocated":[5,2]}));
-    for items in [
-        json!([{"id":"a","capacity":5},{"id":"b","capacity":5}]),
-        json!([{"id":"b","capacity":5},{"id":"a","capacity":5}]),
-    ] {
+    let mut items = [
+        json!({"id":"a","capacity":a}),
+        json!({"id":"b","capacity":b}),
+    ];
+    for _ in 0..2 {
         assert_eq!(
-            folded(&rules, initial.clone(), items).unwrap(),
-            norn_decisions::value_to_runtime(&expected).unwrap()
+            folded(&rules, initial.clone(), json!(items)).unwrap(),
+            norn_ir::RuntimeValue::Object(expected.clone()),
         );
+        items.reverse();
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn allocation_uses_sorted_capacity_and_preserves_residuals(demand in 0_i64..=30, a in 1_i64..=20, b in 1_i64..=20) {
+        for (demand, capacities) in [(7, [5, 5]), (4, [2, 3]), (demand, [a, b])] {
+            assert_capacity(demand, capacities);
+        }
     }
 }
 
 #[test]
-fn fold_capacity_complete_allocate_matches_the_core_spec() {
+fn capacity_refuses_nonpositive_grants_after_a_successful_step() {
     let rules = capacity_fold();
-    let initial = json!({"demand":4,"residual":0,"allocated":[]});
-    let expected = norn_decisions::value_to_runtime(&value(
-        &json!({"demand":0,"residual":1,"allocated":[2,2]}),
-    ))
-    .unwrap();
-    for items in [
-        json!([{"id":"a","capacity":2},{"id":"b","capacity":3}]),
-        json!([{"id":"b","capacity":3},{"id":"a","capacity":2}]),
-    ] {
-        assert_eq!(folded(&rules, initial.clone(), items).unwrap(), expected);
-    }
-}
-
-#[test]
-fn declared_capacity_refuses_nonpositive_grants_after_a_successful_step() {
     for capacity in [0, -1] {
         assert!(folded(
-            &capacity_fold(),
+            &rules,
             json!({"demand":4,"residual":0,"allocated":[]}),
             json!([{"id":"a","capacity":2},{"id":"b","capacity":capacity},{"id":"c","capacity":8}]),
         ).is_err());
     }
 }
 
-fn fifo_fold() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
+fn fifo_fold() -> FoldRules {
     let layer = closed(
         &json!({"id":{"type":"string"},"quantity":{"type":"integer"},"value":{"type":"integer"}}),
     );
@@ -1209,7 +1082,8 @@ fn fifo_fold() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
 
 #[test]
 fn declared_fifo_matches_all_retained_reference_histories_and_cp1() {
-    let rules = fifo_fold();
+    let (root, helpers) = fifo_fold();
+    let admitted = AdmittedDecision::admit(&root, &helpers, binding()).unwrap();
     let cases: Vec<Json> =
         serde_json::from_str(include_str!("fixtures/fold-fifo-oracle.json")).unwrap();
     assert_eq!(cases.len(), 1008);
@@ -1221,8 +1095,8 @@ fn declared_fifo_matches_all_retained_reference_histories_and_cp1() {
             if event["kind"] == "receipt" {
                 layers.as_array_mut().unwrap().push(json!({"id":event["id"],"quantity":quantity,"value":event["value"].as_str().unwrap().parse::<i64>().unwrap()}));
             } else {
-                let result = folded(
-                    &rules,
+                let result = fold_result(
+                    &admitted,
                     json!({"demand":quantity,"value":0,"layers":[],"allocations":[]}),
                     layers,
                 )
@@ -1242,8 +1116,8 @@ fn declared_fifo_matches_all_retained_reference_histories_and_cp1() {
             assert_eq!(actual, json!(expected));
         }
     }
-    let result = folded(
-        &rules,
+    let result = fold_result(
+        &admitted,
         json!({"demand":4,"value":0,"layers":[],"allocations":[]}),
         json!([{"id":"a","quantity":2,"value":20},{"id":"b","quantity":3,"value":60}]),
     )
@@ -1251,7 +1125,7 @@ fn declared_fifo_matches_all_retained_reference_histories_and_cp1() {
     assert_eq!(result, norn_decisions::value_to_runtime(&value(&json!({"demand":0,"value":60,"layers":[{"id":"b","quantity":1,"value":20}],"allocations":[{"id":"a","quantity":2,"value":20},{"id":"b","quantity":2,"value":40}]}))).unwrap());
 }
 
-fn average_fold() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
+fn average_fold() -> FoldRules {
     let number = json!({"type":"integer"});
     let issue = closed(
         &json!({"id":{"type":"string"},"quantity":number,"value":number,"rq":number,"rv":number}),
@@ -1305,7 +1179,8 @@ fn average_fold() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
 
 #[test]
 fn declared_average_matches_every_retained_prefix_with_original_cost_returns() {
-    let rules = average_fold();
+    let (root, helpers) = average_fold();
+    let admitted = AdmittedDecision::admit(&root, &helpers, binding()).unwrap();
     let cases: Vec<Vec<Json>> =
         serde_json::from_str(include_str!("fixtures/fold-average-oracle.json")).unwrap();
     assert_eq!(cases.len(), 648);
@@ -1314,8 +1189,8 @@ fn declared_average_matches_every_retained_prefix_with_original_cost_returns() {
         for (i, step) in history.iter().enumerate() {
             let event = &step["event"];
             items.push(json!({"id":format!("{i:03}"),"eventId":event["id"],"expected":null,"reference":event.get("delivery").and_then(Json::as_str).unwrap_or(""),"kind":event["kind"],"quantity":event["quantity"].as_str().unwrap().parse::<i64>().unwrap(),"value":event.get("value").and_then(Json::as_str).unwrap_or("0").parse::<i64>().unwrap()}));
-            let result = folded(
-                &rules,
+            let result = fold_result(
+                &admitted,
                 json!({"quantity":0,"value":0,"allocation":0,"issues":[]}),
                 json!(items),
             )
@@ -1543,23 +1418,36 @@ fn fold_order_is_numeric_with_identity_ties_and_independent_of_enumeration() {
             },
         );
     }
-    let first = json!({"id":"a","rank":10,"n":1});
-    let second = json!({"id":"b","rank":2,"n":2});
-    for items in [json!([first, second]), json!([second, first])] {
-        assert_eq!(
-            folded(&rules, json!({"total":0}), items).unwrap(),
-            norn_decisions::value_to_runtime(&value(&json!({"total":21}))).unwrap()
-        );
+    for (rank_a, rank_b, expected) in [(10, 2, 21), (2, 2, 12)] {
+        let mut items = [
+            json!({"id":"a","rank":rank_a,"n":1}),
+            json!({"id":"b","rank":rank_b,"n":2}),
+        ];
+        for _ in 0..2 {
+            assert_eq!(
+                folded(&rules, json!({"total":0}), json!(items)).unwrap(),
+                norn_ir::RuntimeValue::Object(exact_record(&format!(r#"{{"total":{expected}}}"#))),
+            );
+            items.reverse();
+        }
     }
-    for items in [
-        json!([{"id":"b","rank":2,"n":2},{"id":"a","rank":2,"n":1}]),
-        json!([{"id":"a","rank":2,"n":1},{"id":"b","rank":2,"n":2}]),
-    ] {
-        assert_eq!(
-            folded(&rules, json!({"total":0}), items).unwrap(),
-            norn_decisions::value_to_runtime(&value(&json!({"total":12}))).unwrap()
-        );
-    }
+}
+
+fn two_calls(left: &str, right: &str) -> norn_ir::RuleRoot {
+    let mut root = commands_rule("example.root", &closed(&json!({})), "[]");
+    let graph = &mut root["graph"];
+    graph["nodes"] = json!([
+        {"id":"in","name":"in","type":"inputNode"},
+        decision_node("x", json!({"key":left})),
+        decision_node("y", json!({"key":right})),
+        {"id":"out","name":"out","type":"outputNode"},
+    ]);
+    graph["edges"] = json!([
+        {"id":"e1","sourceId":"in","targetId":"x"},
+        {"id":"e2","sourceId":"x","targetId":"y"},
+        {"id":"ey","sourceId":"y","targetId":"out"},
+    ]);
+    rule(&root)
 }
 
 #[test]
@@ -1587,20 +1475,10 @@ fn ambiguous_fold_namespaces_and_nested_loops_refuse_at_admission() {
     parent.rule_id = "example.shared".into();
     subs.insert("example.parentA".into(), parent);
     subs.insert("example.parentB".into(), other);
-    let mut root = commands_rule("example.root", &closed(&json!({})), "[]");
-    root["graph"]["nodes"][1] =
-        json!({"id":"x","name":"x","type":"decisionNode","content":{"key":"example.parentA"}});
-    root["graph"]["nodes"].as_array_mut().unwrap().insert(
-        2,
-        json!({"id":"y","name":"y","type":"decisionNode","content":{"key":"example.parentB"}}),
-    );
-    root["graph"]["edges"][1]["targetId"] = json!("y");
-    root["graph"]["edges"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id":"ey","sourceId":"y","targetId":"out"}));
+    let root = two_calls("example.parentA", "example.parentB");
+    let refusal = AdmittedDecision::admit(&root, &subs, binding());
     assert!(
-        matches!(AdmittedDecision::admit(&rule(&root),&subs,binding()),Err(AdmissionError::InvalidSchema { reason,.. }) if reason.contains("ambiguous fold"))
+        matches!(refusal, Err(AdmissionError::InvalidSchema { reason, .. }) if reason.contains("ambiguous fold"))
     );
 }
 
@@ -1681,20 +1559,10 @@ fn helper_validation_memo_uses_artifact_identity_instead_of_payload_rule_id() {
         ("example.leftStep".into(), valid),
         ("example.rightStep".into(), invalid),
     ]);
-    let mut root = commands_rule("example.root", &closed(&json!({})), "[]");
-    root["graph"]["nodes"][1] =
-        json!({"id":"x","name":"x","type":"decisionNode","content":{"key":"example.leftParent"}});
-    root["graph"]["nodes"].as_array_mut().unwrap().insert(
-        2,
-        json!({"id":"y","name":"y","type":"decisionNode","content":{"key":"example.rightParent"}}),
-    );
-    root["graph"]["edges"][1]["targetId"] = json!("y");
-    root["graph"]["edges"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id":"ey","sourceId":"y","targetId":"out"}));
+    let root = two_calls("example.leftParent", "example.rightParent");
+    let refusal = AdmittedDecision::admit(&root, &subs, binding());
     assert!(
-        matches!(AdmittedDecision::admit(&rule(&root),&subs,binding()),Err(AdmissionError::InvalidSchema { reason,.. }) if reason.contains("unsupported nested step graph"))
+        matches!(refusal, Err(AdmissionError::InvalidSchema { reason, .. }) if reason.contains("unsupported nested step graph"))
     );
 }
 
@@ -1866,38 +1734,37 @@ fn val_exact_runtime_preserves_predicates_intermediates_and_explicit_stores() {
             .result
             .map(|v| v.into_value())
     };
-    assert_eq!(run("1.25 * 0.1 > 0", None).unwrap(), Value::Bool(true));
-    assert_eq!(run("1.25 == 1.20 + 0.05", None).unwrap(), Value::Bool(true));
-    assert_eq!(
-        run("(1.25 * 0.1) * 100", Some(&site(Some(Rounding::HalfEven)))).unwrap(),
-        Value::Number("12.5".parse().unwrap())
-    );
-    for (source, expected) in [("1.005 / 1", "1.01"), ("-1.005 / 1", "-1.01")] {
+    for source in [
+        "1.25 * 0.1 > 0",
+        "1.25 == 1.20 + 0.05",
+        "'a' + 'b' == 'ab' and 1.25 * 0.1 > 0",
+    ] {
+        assert_eq!(run(source, None).unwrap(), Value::Bool(true), "{source}");
+    }
+    for (source, mode, expected) in [
+        ("(1.25 * 0.1) * 100", Some(Rounding::HalfEven), "12.5"),
+        ("1.005 / 1", Some(Rounding::HalfAwayFromZero), "1.01"),
+        ("-1.005 / 1", Some(Rounding::HalfAwayFromZero), "-1.01"),
+        ("1 / 2", None, "0.5"),
+    ] {
         assert_eq!(
-            run(source, Some(&site(Some(Rounding::HalfAwayFromZero)))).unwrap(),
-            Value::Number(expected.parse().unwrap())
+            run(source, Some(&site(mode))).unwrap(),
+            num(expected),
+            "{source}"
         );
     }
-    for source in [
-        "1 / 3",
-        "1 / 0",
-        "round(1.005, 2)",
-        "1e-18 * 0.1",
-        "79228162514264337593543950335 + 1",
+    for (source, site) in [
+        ("1 / 3", None),
+        ("1 / 0", None),
+        ("round(1.005, 2)", None),
+        ("1e-18 * 0.1", None),
+        ("79228162514264337593543950335 + 1", None),
+        ("1 / 3", Some(site(None))),
+        ("1.005", Some(site(None))),
+        ("(1 / 3) * 3", Some(site(Some(Rounding::HalfEven)))),
     ] {
-        assert!(run(source, None).is_err(), "{source}");
+        assert!(run(source, site.as_ref()).is_err(), "{source}");
     }
-    assert_eq!(
-        run("1 / 2", Some(&site(None))).unwrap(),
-        Value::Number("0.5".parse().unwrap())
-    );
-    assert!(run("1 / 3", Some(&site(None))).is_err());
-    assert!(run("1.005", Some(&site(None))).is_err());
-    assert!(run("(1 / 3) * 3", Some(&site(Some(Rounding::HalfEven)))).is_err());
-    assert_eq!(
-        run("'a' + 'b' == 'ab' and 1.25 * 0.1 > 0", None).unwrap(),
-        Value::Bool(true)
-    );
     let expression = Expression::compile("1 / 3").unwrap();
     assert!(
         expression
@@ -2054,7 +1921,7 @@ fn val_rate_graph_uses_shared_exact_vm_and_refuses_mixed_currency_or_unit() {
         ("rate", num("15")),
         ("grams", num("20")),
     ]);
-    let evaluated = run(&decision, slice, event(), EvaluationBudget::default()).unwrap();
+    let evaluated = run_default(&decision, slice).unwrap();
     assert_eq!(
         evaluated.output.commands[0].get("value"),
         Some(&norn_ir::RuntimeValue::from_json_text("300").unwrap())
@@ -2074,7 +1941,7 @@ fn val_rate_graph_uses_shared_exact_vm_and_refuses_mixed_currency_or_unit() {
         ("rate", num("1.005")),
         ("grams", num("1")),
     ]);
-    assert!(run(&decision, inexact, event(), EvaluationBudget::default()).is_err());
+    assert!(run_default(&decision, inexact).is_err());
 }
 
 proptest::proptest! {
@@ -2082,7 +1949,7 @@ proptest::proptest! {
     fn val_rate_generated_exact_products_never_round(rate in -1000_i32..1000, grams in 0_i32..1000) {
         let decision = admit_inline(&bounded_rate_rule("g","USD"));
         let slice = Value::object([("currency",Value::String("USD".into())),("rate",num(&rate.to_string())),("grams",num(&grams.to_string()))]);
-        let evaluated = run(&decision,slice,event(),EvaluationBudget::default()).unwrap();
+        let evaluated = run_default(&decision, slice).unwrap();
         let expected = norn_ir::RuntimeValue::from_json_text((rate*grams).to_string()).unwrap();
         proptest::prop_assert_eq!(evaluated.output.commands[0].get("value"),Some(&expected));
     }
@@ -2268,72 +2135,42 @@ fn val_exact_decision_assignment_admits_and_evaluates_temporal_and_decimal_expre
     let decision = AdmittedDecision::admit(&parsed_rule, &BTreeMap::new(), binding())
         .map_err(|err| format!("admit temporal/decimal decision: {err:?}"))?;
 
-    // True arm divides exact `seconds_between` (1s) by dynamic integer `divisor` (3) -> 0.33.
-    let true_slice = Value::object([
-        ("flag", Value::Bool(true)),
-        ("hours", Value::Number("8.50".parse()?)),
-        ("start_date", Value::String("2026-01-01".into())),
-        ("end_date", Value::String("2026-01-05".into())),
-        ("start_ts", Value::String("2026-03-09T14:00:00Z".into())),
-        ("end_ts", Value::String("2026-03-09T14:00:01Z".into())),
-        ("divisor", Value::from(3_i64)),
-    ]);
-    let true_eval = run(&decision, true_slice, event(), EvaluationBudget::default())
-        .map_err(|err| format!("true-arm decision eval: {err:?}"))?;
-    let true_cmd = true_eval
-        .output
-        .commands
-        .first()
-        .ok_or("expected one command")?;
-    assert_eq!(
-        true_cmd.get("valid"),
-        Some(&norn_ir::RuntimeValue::Bool(true))
-    );
-    assert_eq!(
-        true_cmd.get("value"),
-        Some(&norn_ir::RuntimeValue::from_json_text("0.33")?)
-    );
-
-    // False arm returns exact `slice.hours` while temporal guard detects reversed dates.
-    let false_slice = Value::object([
-        ("flag", Value::Bool(false)),
-        ("hours", Value::Number("8.50".parse()?)),
-        ("start_date", Value::String("2026-01-05".into())),
-        ("end_date", Value::String("2026-01-01".into())),
-        ("start_ts", Value::String("2026-03-09T14:00:00Z".into())),
-        ("end_ts", Value::String("2026-03-09T14:00:01Z".into())),
-        ("divisor", Value::from(3_i64)),
-    ]);
-    let false_eval = run(&decision, false_slice, event(), EvaluationBudget::default())
-        .map_err(|err| format!("false-arm decision eval: {err:?}"))?;
-    let false_cmd = false_eval
-        .output
-        .commands
-        .first()
-        .ok_or("expected one command")?;
-    assert_eq!(
-        false_cmd.get("valid"),
-        Some(&norn_ir::RuntimeValue::Bool(false))
-    );
-    assert_eq!(
-        false_cmd.get("value"),
-        Some(&norn_ir::RuntimeValue::from_json_text("8.5")?)
-    );
-
-    // Zero divisor in the exact decision assignment refuses cleanly at runtime.
-    let zero_slice = Value::object([
-        ("flag", Value::Bool(true)),
-        ("hours", Value::Number("8.50".parse()?)),
-        ("start_date", Value::String("2026-01-01".into())),
-        ("end_date", Value::String("2026-01-05".into())),
-        ("start_ts", Value::String("2026-03-09T14:00:00Z".into())),
-        ("end_ts", Value::String("2026-03-09T14:00:01Z".into())),
-        ("divisor", Value::from(0_i64)),
-    ]);
-    assert!(
-        run(&decision, zero_slice, event(), EvaluationBudget::default()).is_err(),
-        "zero divisor in exact decision assignment must fail closed"
-    );
+    for (flag, start_date, end_date, divisor, expected) in [
+        (true, "2026-01-01", "2026-01-05", 3, Some((true, "0.33"))),
+        (false, "2026-01-05", "2026-01-01", 3, Some((false, "8.5"))),
+        (true, "2026-01-01", "2026-01-05", 0, None),
+    ] {
+        let slice = Value::object([
+            ("flag", Value::Bool(flag)),
+            ("hours", num("8.50")),
+            ("start_date", Value::from(start_date)),
+            ("end_date", Value::from(end_date)),
+            ("start_ts", Value::from("2026-03-09T14:00:00Z")),
+            ("end_ts", Value::from("2026-03-09T14:00:01Z")),
+            ("divisor", Value::from(i64::from(divisor))),
+        ]);
+        let outcome = run_default(&decision, slice);
+        if let Some((valid, amount)) = expected {
+            let evaluated = outcome?;
+            let command = evaluated
+                .output
+                .commands
+                .first()
+                .ok_or("expected one command")?;
+            assert_eq!(
+                command
+                    .get("valid")
+                    .and_then(norn_ir::RuntimeValue::as_bool),
+                Some(valid)
+            );
+            assert_eq!(
+                command.get("value"),
+                Some(&norn_ir::RuntimeValue::from_json_text(amount)?)
+            );
+        } else {
+            assert!(outcome.is_err(), "zero divisor");
+        }
+    }
 
     Ok(())
 }
@@ -2354,65 +2191,22 @@ fn ordered_fold_two_arg_round_preserves_fold_policy_in_conditions_and_call_args(
     };
     isolate.set_meter(Some(Meter::new(1_000).with_arithmetic(profile)));
 
-    // 2-argument `round(..., 2)` inherits the OrderedFold meter policy, so
-    // ternary conditions, call arguments, and repeating quotients retain the
-    // fold's declared rounding mode without forcing `Rounding::Refuse`.
-    assert_eq!(
-        isolate
-            .run_standard("round((1 / 2 > 0) ? 1 : 2, 2)")
-            .map_err(|err| format!("fold 2-arg round ternary condition: {err:?}"))?,
-        Variable::Number("1".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round((1 / 3 > 0) ? 1 : 2, 2)")
-            .map_err(|err| format!("fold 2-arg round repeating ternary condition: {err:?}"))?,
-        Variable::Number("1".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round(len([1 / 2]), 2)")
-            .map_err(|err| format!("fold 2-arg round call arg: {err:?}"))?,
-        Variable::Number("1".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round(len([1 / 3]), 2)")
-            .map_err(|err| format!("fold 2-arg round repeating call arg: {err:?}"))?,
-        Variable::Number("1".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round(1 / 3, 2)")
-            .map_err(|err| format!("fold 2-arg round repeating quotient: {err:?}"))?,
-        Variable::Number("0.33".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round(1.005, 2)")
-            .map_err(|err| format!("fold 2-arg round over-scale literal: {err:?}"))?,
-        Variable::Number("1.01".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round(-1.005, 2)")
-            .map_err(|err| format!("fold 2-arg round negated over-scale literal: {err:?}"))?,
-        Variable::Number("-1.01".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round((1 / 3 > 0) ? -1.005 : 1.005, 2)")
-            .map_err(|err| format!(
-                "fold 2-arg round ternary negated over-scale literal: {err:?}"
-            ))?,
-        Variable::Number("-1.01".parse()?)
-    );
-    assert_eq!(
-        isolate
-            .run_standard("round((round(1.25, 1) > 1) ? 1 : 2, 2)")
-            .map_err(|err| format!("fold nested 2-arg round condition: {err:?}"))?,
-        Variable::Number("1".parse()?)
-    );
+    for (source, expected) in [
+        ("round((1 / 2 > 0) ? 1 : 2, 2)", "1"),
+        ("round((1 / 3 > 0) ? 1 : 2, 2)", "1"),
+        ("round(len([1 / 2]), 2)", "1"),
+        ("round(len([1 / 3]), 2)", "1"),
+        ("round(1 / 3, 2)", "0.33"),
+        ("round(1.005, 2)", "1.01"),
+        ("round(-1.005, 2)", "-1.01"),
+        ("round((1 / 3 > 0) ? -1.005 : 1.005, 2)", "-1.01"),
+        ("round((round(1.25, 1) > 1) ? 1 : 2, 2)", "1"),
+    ] {
+        let actual = isolate
+            .run_standard(source)
+            .map_err(|error| format!("{source}: {error:?}"))?;
+        assert_eq!(actual, Variable::Number(expected.parse()?), "{source}");
+    }
 
     // Over-scale literals outside `round` or inside conditions/call args still refuse.
     for overscale_refusal in [
@@ -2446,308 +2240,151 @@ fn ordered_fold_two_arg_round_preserves_fold_policy_in_conditions_and_call_args(
     Ok(())
 }
 
-#[test]
-fn time_window_materialize_sub_decision_executes_and_refuses_dst_anomalies() {
-    let sub = rule(&json!({
-        "ruleFile": "registry/packs/time/artifacts/time.window.materialize.rule.json"
-    }));
+fn window_rules() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
+    const KEY: &str = "time.window.materialize.rule";
+    let sub = rule(
+        &json!({"ruleFile": "registry/packs/time/artifacts/time.window.materialize.rule.json"}),
+    );
+    let string = json!({"type": "string"});
     let mut root = commands_rule(
         "time.window.materialize_harness",
         &closed(&json!({
-            "start_local_at": {"type": "string"},
-            "end_local_at": {"type": "string"},
-            "iana_timezone": {"type": "string"},
+            "start_local_at": string, "end_local_at": string, "iana_timezone": string,
             "dst_policy": {"type": "string", "enum": ["reject", "earlier", "later"]}
         })),
         "[{actionId: 'time.window.materialize_interval', starts_at: window.starts_at, ends_at: window.ends_at, duration_seconds: window.duration_seconds, proper_interval: window.proper_interval}]",
     );
     root["outputSchema"]["properties"]["commands"]["items"] = closed(&json!({
-        "actionId": {"type": "string"},
-        "starts_at": {"type": "string"},
-        "ends_at": {"type": "string"},
-        "duration_seconds": {"type": "number"},
-        "proper_interval": {"type": "boolean"}
+        "actionId": string, "starts_at": string, "ends_at": string,
+        "duration_seconds": {"type": "number"}, "proper_interval": {"type": "boolean"}
     }));
-    root["graph"]["nodes"].as_array_mut().unwrap().insert(
-        1,
+    insert_call(
+        &mut root,
+        "call",
         json!({
-            "id": "call",
-            "name": "call",
-            "type": "decisionNode",
-            "content": {
-                "key": "time.window.materialize.rule",
-                "inputField": "slice",
-                "outputPath": "window",
-                "passThrough": true
-            }
+            "key": KEY, "inputField": "slice", "outputPath": "window", "passThrough": true
         }),
     );
-    root["graph"]["edges"][0]["targetId"] = json!("call");
-    root["graph"]["edges"].as_array_mut().unwrap().push(json!({
-        "id": "e_call",
-        "sourceId": "call",
-        "targetId": "x"
-    }));
-    let subs = BTreeMap::from([("time.window.materialize.rule".to_owned(), sub)]);
-    let admitted = AdmittedDecision::admit(&rule(&root), &subs, binding()).unwrap();
-    let eval = |slice: &Json| {
+    (rule(&root), BTreeMap::from([(KEY.to_owned(), sub)]))
+}
+
+#[test]
+fn time_window_decision_truth_table() {
+    let (root, subs) = window_rules();
+    let decision = AdmittedDecision::admit(&root, &subs, binding()).unwrap();
+    let eval = |start, end, policy| {
         run(
-            &admitted,
-            value(slice),
+            &decision,
+            value(&json!({
+                "start_local_at": start, "end_local_at": end, "iana_timezone": "America/New_York", "dst_policy": policy
+            })),
             event(),
             EvaluationBudget::default(),
         )
     };
 
-    // Unambiguous EDT workday resolves cleanly to canonical UTC [13:00Z, 21:00Z).
-    let edt = eval(&json!({
-        "start_local_at": "2026-06-15T09:00:00",
-        "end_local_at": "2026-06-15T17:00:00",
-        "iana_timezone": "America/New_York",
-        "dst_policy": "reject"
-    }))
-    .unwrap();
-    let edt_cmd = &edt.output.commands[0];
-    assert_eq!(
-        edt_cmd["starts_at"],
-        norn_ir::RuntimeValue::String("2026-06-15T13:00:00Z".to_owned())
-    );
-    assert_eq!(
-        edt_cmd["ends_at"],
-        norn_ir::RuntimeValue::String("2026-06-15T21:00:00Z".to_owned())
-    );
-    assert_eq!(
-        edt_cmd["duration_seconds"],
-        norn_ir::RuntimeValue::from_json_text("28800").unwrap()
-    );
-    assert_eq!(
-        edt_cmd["proper_interval"],
-        norn_ir::RuntimeValue::Bool(true)
-    );
-
-    // DST spring-forward gap (2026-03-08T02:30:00 in America/New_York) refuses under every policy.
-    for policy in ["reject", "earlier", "later"] {
-        let err = eval(&json!({
-            "start_local_at": "2026-03-08T02:30:00",
-            "end_local_at": "2026-03-08T10:30:00",
-            "iana_timezone": "America/New_York",
-            "dst_policy": policy
-        }))
-        .unwrap_err();
-        let DecisionError::Strict {
-            site: StrictSite::DecisionTableOutput,
-            message,
-            ..
-        } = &err
-        else {
-            panic!("expected strict table output refusal for gap ({policy}), got {err:?}");
-        };
-        assert!(
-            message.to_lowercase().contains("gap"),
-            "expected DST gap message for {policy}, got: {message}"
-        );
-    }
-
-    // DST fall-back fold (2026-11-01T01:30:00 in America/New_York) refuses under "reject".
-    let fold_err = eval(&json!({
-        "start_local_at": "2026-11-01T01:30:00",
-        "end_local_at": "2026-11-01T09:30:00",
-        "iana_timezone": "America/New_York",
-        "dst_policy": "reject"
-    }))
-    .unwrap_err();
-    let DecisionError::Strict {
-        site: StrictSite::DecisionTableOutput,
-        message,
-        ..
-    } = &fold_err
-    else {
-        panic!("expected strict table output refusal for fold reject, got {fold_err:?}");
-    };
-    assert!(
-        message.to_lowercase().contains("ambiguous"),
-        "expected DST fold ambiguity message, got: {message}"
-    );
-
-    // Same DST fold resolves deterministically under "earlier" (UTC-4 -> 05:30Z, 9h) and "later" (UTC-5 -> 06:30Z, 8h).
-    for (policy, expected_start, expected_duration) in [
-        ("earlier", "2026-11-01T05:30:00Z", "32400"),
-        ("later", "2026-11-01T06:30:00Z", "28800"),
+    let workday = ("2026-06-15T09:00:00", "2026-06-15T17:00:00");
+    let fold = ("2026-11-01T01:30:00", "2026-11-01T09:30:00");
+    for ((start, end), policy, starts, ends, seconds, proper) in [
+        (
+            workday,
+            "reject",
+            "2026-06-15T13:00:00Z",
+            "2026-06-15T21:00:00Z",
+            "28800",
+            true,
+        ),
+        (
+            (workday.1, workday.0),
+            "reject",
+            "2026-06-15T21:00:00Z",
+            "2026-06-15T13:00:00Z",
+            "-28800",
+            false,
+        ),
+        (
+            fold,
+            "earlier",
+            "2026-11-01T05:30:00Z",
+            "2026-11-01T14:30:00Z",
+            "32400",
+            true,
+        ),
+        (
+            fold,
+            "later",
+            "2026-11-01T06:30:00Z",
+            "2026-11-01T14:30:00Z",
+            "28800",
+            true,
+        ),
     ] {
-        let res = eval(&json!({
-            "start_local_at": "2026-11-01T01:30:00",
-            "end_local_at": "2026-11-01T09:30:00",
-            "iana_timezone": "America/New_York",
-            "dst_policy": policy
-        }))
-        .unwrap();
-        let cmd = &res.output.commands[0];
+        let output = eval(start, end, policy).unwrap();
+        let command = &output.output.commands[0];
+        assert_eq!(command["starts_at"].as_str(), Some(starts));
+        assert_eq!(command["ends_at"].as_str(), Some(ends));
         assert_eq!(
-            cmd["starts_at"],
-            norn_ir::RuntimeValue::String(expected_start.to_owned())
+            command["duration_seconds"],
+            norn_ir::RuntimeValue::from_json_text(seconds).unwrap()
         );
-        assert_eq!(
-            cmd["ends_at"],
-            norn_ir::RuntimeValue::String("2026-11-01T14:30:00Z".to_owned())
-        );
-        assert_eq!(
-            cmd["duration_seconds"],
-            norn_ir::RuntimeValue::from_json_text(expected_duration).unwrap()
-        );
-        assert_eq!(cmd["proper_interval"], norn_ir::RuntimeValue::Bool(true));
+        assert_eq!(command["proper_interval"].as_bool(), Some(proper));
     }
 
-    // Reversed bounds produce negative duration and proper_interval = false.
-    let reversed = eval(&json!({
-        "start_local_at": "2026-06-15T17:00:00",
-        "end_local_at": "2026-06-15T09:00:00",
-        "iana_timezone": "America/New_York",
-        "dst_policy": "reject"
-    }))
-    .unwrap();
-    let rev_cmd = &reversed.output.commands[0];
-    assert_eq!(
-        rev_cmd["duration_seconds"],
-        norn_ir::RuntimeValue::from_json_text("-28800").unwrap()
-    );
-    assert_eq!(
-        rev_cmd["proper_interval"],
-        norn_ir::RuntimeValue::Bool(false)
-    );
+    let gap = ("2026-03-08T02:30:00", "2026-03-08T10:30:00");
+    for ((start, end), policy, text) in [
+        (gap, "reject", "gap"),
+        (gap, "earlier", "gap"),
+        (gap, "later", "gap"),
+        (fold, "reject", "ambiguous"),
+    ] {
+        let refusal = eval(start, end, policy).unwrap_err();
+        assert!(
+            matches!(&refusal, DecisionError::Strict { site: StrictSite::DecisionTableOutput, message, .. }
+                if message.to_lowercase().contains(text)),
+            "{start}, {policy}: {refusal:?}"
+        );
+    }
 }
 
 #[test]
-fn edmonton_2025b_and_2026c_decision_evaluation_and_mismatch_refusal()
--> Result<(), Box<dyn std::error::Error>> {
+fn edmonton_2025b_and_2026c_decision_evaluation_and_mismatch_refusal() -> Built<()> {
     use norn_decisions::evaluate_in;
     use norn_expr::temporal::TzdbBundle;
 
-    let sub = rule(&json!({
-        "ruleFile": "registry/packs/time/artifacts/time.window.materialize.rule.json"
+    let (root, subs) = window_rules();
+    let older = TzdbBundle::v2025b();
+    let newer = TzdbBundle::v2026c();
+    let input = value(&json!({
+        "start_local_at": "2026-12-31T23:30:00", "end_local_at": "2027-01-01T00:30:00",
+        "iana_timezone": "America/Edmonton", "dst_policy": "reject"
     }));
-    let mut root = commands_rule(
-        "time.window.materialize_tzdb_harness",
-        &closed(&json!({
-            "start_local_at": {"type": "string"},
-            "end_local_at": {"type": "string"},
-            "iana_timezone": {"type": "string"},
-            "dst_policy": {"type": "string", "enum": ["reject", "earlier", "later"]}
-        })),
-        "[{actionId: 'time.window.materialize_interval', starts_at: window.starts_at, ends_at: window.ends_at, duration_seconds: window.duration_seconds, proper_interval: window.proper_interval}]",
-    );
-    if let Some(items) = root.pointer_mut("/outputSchema/properties/commands/items") {
-        *items = closed(&json!({
-            "actionId": {"type": "string"},
-            "starts_at": {"type": "string"},
-            "ends_at": {"type": "string"},
-            "duration_seconds": {"type": "number"},
-            "proper_interval": {"type": "boolean"}
-        }));
-    }
-    if let Some(nodes) = root
-        .pointer_mut("/graph/nodes")
-        .and_then(Json::as_array_mut)
-    {
-        nodes.insert(
-            1,
-            json!({
-                "id": "call",
-                "name": "call",
-                "type": "decisionNode",
-                "content": {
-                    "key": "time.window.materialize.rule",
-                    "inputField": "slice",
-                    "outputPath": "window",
-                    "passThrough": true
-                }
-            }),
+    let budget = EvaluationBudget::default();
+    for (bundle, wrong_bundle, expected) in [
+        (older, newer, "2027-01-01T06:30:00Z"),
+        (newer, older, "2027-01-01T05:30:00Z"),
+    ] {
+        let decision = AdmittedDecision::admit_in(&root, &subs, binding(), bundle)?;
+        assert_eq!(decision.tzdb_sha256(), bundle.sha256());
+        let slice = decision.validate_slice(input.clone())?;
+        let event = decision.type_event(event())?;
+        let output = evaluate_in(&decision, &slice, &event, budget, bundle)?;
+        let command = output.output.commands.first().ok_or("missing command")?;
+        assert_eq!(
+            command
+                .get("starts_at")
+                .and_then(norn_ir::RuntimeValue::as_str),
+            Some(expected)
         );
+        assert!(matches!(
+            evaluate_in(&decision, &slice, &event, budget, wrong_bundle),
+            Err(DecisionError::TzdbMismatch { .. })
+        ));
+        if bundle.sha256() == newer.sha256() {
+            assert!(matches!(
+                evaluate(&decision, &slice, &event, budget),
+                Err(DecisionError::TzdbMismatch { .. })
+            ));
+        }
     }
-    if let Some(target_id) = root.pointer_mut("/graph/edges/0/targetId") {
-        *target_id = json!("call");
-    }
-    if let Some(edges) = root
-        .pointer_mut("/graph/edges")
-        .and_then(Json::as_array_mut)
-    {
-        edges.push(json!({
-            "id": "e_call",
-            "sourceId": "call",
-            "targetId": "x"
-        }));
-    }
-    let root_rule = rule(&root);
-    let subs = BTreeMap::from([("time.window.materialize.rule".to_owned(), sub)]);
-    let b25 = TzdbBundle::v2025b();
-    let b26 = TzdbBundle::v2026c();
-
-    let admitted_25 = AdmittedDecision::admit_in(&root_rule, &subs, binding(), b25)?;
-    let admitted_26 = AdmittedDecision::admit_in(&root_rule, &subs, binding(), b26)?;
-    assert_eq!(admitted_25.tzdb_sha256(), b25.sha256());
-    assert_eq!(admitted_26.tzdb_sha256(), b26.sha256());
-
-    let slice_json = json!({
-        "start_local_at": "2026-12-31T23:30:00",
-        "end_local_at": "2027-01-01T00:30:00",
-        "iana_timezone": "America/Edmonton",
-        "dst_policy": "reject"
-    });
-    let slice_25 = admitted_25.validate_slice(value(&slice_json))?;
-    let event_25 = admitted_25.type_event(event())?;
-    let slice_26 = admitted_26.validate_slice(value(&slice_json))?;
-    let event_26 = admitted_26.type_event(event())?;
-
-    // 2025b: 2026-12-31 23:30 MST (UTC-7) -> 2027-01-01T06:30:00Z.
-    let out_25 = evaluate_in(
-        &admitted_25,
-        &slice_25,
-        &event_25,
-        EvaluationBudget::default(),
-        b25,
-    )?;
-    let cmd_25 = out_25.output.commands.first().ok_or("missing 2025b cmd")?;
-    assert_eq!(
-        cmd_25.get("starts_at"),
-        Some(&norn_ir::RuntimeValue::String(
-            "2027-01-01T06:30:00Z".to_owned()
-        ))
-    );
-
-    // 2026c: 2026-12-31 23:30 UTC-6 -> 2027-01-01T05:30:00Z.
-    let out_26 = evaluate_in(
-        &admitted_26,
-        &slice_26,
-        &event_26,
-        EvaluationBudget::default(),
-        b26,
-    )?;
-    let cmd_26 = out_26.output.commands.first().ok_or("missing 2026c cmd")?;
-    assert_eq!(
-        cmd_26.get("starts_at"),
-        Some(&norn_ir::RuntimeValue::String(
-            "2027-01-01T05:30:00Z".to_owned()
-        ))
-    );
-
-    // Mismatched tzdb digest between admission and evaluation is refused cleanly.
-    assert!(matches!(
-        evaluate_in(
-            &admitted_25,
-            &slice_25,
-            &event_25,
-            EvaluationBudget::default(),
-            b26,
-        ),
-        Err(DecisionError::TzdbMismatch { .. })
-    ));
-    assert!(matches!(
-        norn_decisions::evaluate(
-            &admitted_26,
-            &slice_26,
-            &event_26,
-            EvaluationBudget::default(),
-        ),
-        Err(DecisionError::TzdbMismatch { .. })
-    ));
     Ok(())
 }

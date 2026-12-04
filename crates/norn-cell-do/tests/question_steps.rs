@@ -4,16 +4,13 @@
 //! `PRIVACY-4` disclosure/markings refusal, `STEP-PIN-1` pin verification and
 //! run-start drift detection, and no authority escalation from prior deciders.
 
-#[path = "../../norn-cell/tests/support/governed.rs"]
-mod governed;
-
 use crate::hosted::request as http_request;
 use crate::hosted::root;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use governed::GovernedCommit as _;
+use crate::governed::GovernedCommit as _;
 use norn_api::analytics_routes::{
     EngineAnswer, EngineCall, ExportQuery, Transport, export_objects, profile_objects,
 };
@@ -22,7 +19,6 @@ use norn_api::definition_routes::DefinitionKinds;
 use norn_api::flow_question::question_step_codes;
 use norn_api::host::DevHost;
 use norn_api::object_routes::ObjectAccess;
-use norn_api::question_routes::{QuestionRuntime, QuestionSnapshot, get_answer};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_api::timers::{DueWork, next_due};
@@ -30,12 +26,12 @@ use norn_cell::analytics::{
     AnalyticalEngineId, EngineCapabilities, FrontierResponse, ProfileRequest, ProfileResponse,
     ReadSnapshot, SnapshotProvenance, Source,
 };
-use norn_cell::compute::{ALL_MEMBERS, Engine, Freshness, QueryContext, QueryResult, QueryRow};
+use norn_cell::compute::{ALL_MEMBERS, Freshness};
 use norn_cell::engine::NativeEngine;
 use norn_cell::flow_run::RunStarter;
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, LedgerHead,
-    LinkChange, MAIN_WORLD, ObjectRecord, StoreOptions,
+    CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD,
+    ObjectRecord, StoreOptions,
 };
 use norn_cell_do::connect::Connect;
 use norn_cell_do::policy::{CallerSlot, DEMO_GRANTS, ReadPolicy, collection_access};
@@ -44,18 +40,14 @@ use norn_cell_do::questions::DerivedQuestions;
 use norn_cell_do::run_due_with_runtime;
 use norn_cell_do::server::{self, Response};
 use norn_cell_do::tenant::{Served, Tenant};
-use norn_checker::entity_scopes::ScopedView;
-use norn_checker::metric::compute::{QuestionPlan, admit as admit_question_plan};
-use norn_ir::{
-    ArtifactEnvelope, Decimal, MetricDefinition, ObjectTypeName, QuestionIR, RuntimeValue,
-    UtcTimestamp,
-};
+use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::authz::{
     self, ActorKind, AuthzSchema, CapabilityGrant, Pdp, PdpDecision, ResourceInput, ScopeKey,
 };
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, FactKey,
 };
+use norn_testkit::expect_test::expect;
 use serde_json::{Value, json};
 
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
@@ -100,6 +92,8 @@ const TEST_FIXTURES: &[(&str, &[&str])] = &[
 const T0: u64 = 1_794_484_800_000;
 const T0_SECS: u64 = T0 / 1_000;
 const SANDBOX_HOSTS: &str = "erpnext.example";
+const GUARD_RUN: &str = "ops.QuestionGuardRun";
+const TRANSITIVE_RUN: &str = "ops.TransitiveGuardRun";
 const QUESTION_ID: &str = "freshness.order_line_qty";
 const RUN_A_QUESTION_ID: &str = "freshness.run_a_weight";
 const GUARD_FLOW_ID: &str = "ops.question_guard";
@@ -141,13 +135,7 @@ fn load_artifact(path: &str) -> ArtifactEnvelope {
 }
 
 fn scope_key() -> ScopeKey {
-    ScopeKey {
-        org: "org_demo".into(),
-        environment: Some("dev".into()),
-        tenant: None,
-        workspace: None,
-        business_unit: None,
-    }
+    norn_cell_do::policy::scope_key(&crate::hosted::scope("org_demo", "dev"))
 }
 
 #[allow(
@@ -423,7 +411,7 @@ fn commit_marked_order_line(
     clippy::indexing_slicing,
     reason = "integration test fixture and assertions"
 )]
-fn make_guard_flow_measurable(artifacts: &mut [Value]) {
+fn make_guard_flow_measurable(artifacts: &mut [Value], run_type: &str) {
     let props = artifacts[0]["payload"]["objectType"]["properties"]
         .as_array_mut()
         .unwrap();
@@ -457,6 +445,7 @@ fn make_guard_flow_measurable(artifacts: &mut [Value]) {
         .unwrap();
     start_row["o_facts"] = json!(
         "[{op: 'create', objectType: 'ops.QuestionGuardRun', key: event.runId, values: {run_id: event.runId, status: 'started', occurred_at: '2026-08-06T12:00:00Z', weight: 1}}, {op: 'transition', objectType: 'ops.QuestionGuardRun', key: event.runId, lifecycle: 'status', transition: 'to_awaiting_perform_check_question'}]"
+            .replace(GUARD_RUN, run_type)
     );
 }
 
@@ -474,6 +463,17 @@ fn open_store_with_active_model(db_path: &std::path::Path) -> CellStore<NativeEn
     let model = norn_api::kernel_set::serving_model_installed(&artifacts, &active.model_hash)
         .expect("serving model");
     CellStore::from_engine(engine, model).expect("reopen store")
+}
+
+struct QuestionFixture<'a> {
+    id: &'a str,
+    grain: &'a str,
+    metric: &'a str,
+    group_by: Value,
+    window: Value,
+    max_age_ms: u64,
+    expected_version: Option<u64>,
+    filter: Option<Value>,
 }
 
 struct QuestionCell {
@@ -504,6 +504,22 @@ impl QuestionCell {
         Self::open_with(with_erpnext, with_markings, None, &[], None)
     }
 
+    fn with_synced_guard() -> Self {
+        let cell = Self::open(true, false);
+        cell.install_order_line_question(60_000, None);
+        cell.install_guard_flow(None);
+        cell.sync_erpnext(T0);
+        cell
+    }
+
+    fn with_synced_review() -> Self {
+        let cell = Self::open(true, false);
+        cell.install_order_line_question(60_000, None);
+        cell.install_decide_then_question_flow();
+        cell.sync_erpnext(T0);
+        cell
+    }
+
     fn open_with(
         with_erpnext: bool,
         with_markings: bool,
@@ -514,10 +530,7 @@ impl QuestionCell {
         let mut artifacts = catalog_artifacts(with_erpnext, with_markings);
         artifacts.extend(extra_artifacts.iter().cloned());
         let (model, input) = crate::source_freshness::tests::admit_and_build_install(&artifacts, 1);
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
+        let scope = crate::hosted::scope("org_demo", "dev");
         let mut store = match db_path {
             Some(path) => {
                 CellStore::open(path, model.clone(), StoreOptions::default()).expect("store")
@@ -559,10 +572,7 @@ impl QuestionCell {
     }
 
     fn reopen_at(db_path: &std::path::Path) -> Self {
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
+        let scope = crate::hosted::scope("org_demo", "dev");
         let store = open_store_with_active_model(db_path);
         Self::from_store(store, scope)
     }
@@ -612,53 +622,6 @@ impl QuestionCell {
         self.call_at("POST", "/v1/runs", SCOPE, auth, &body.to_string(), now)
     }
 
-    fn assert_configured_timer_drift(run_id: &str, change: ConfiguredDrift) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = dir.path().join("cell.sqlite");
-        {
-            let artifacts = match change {
-                ConfiguredDrift::AddConnection => vec![],
-                ConfiguredDrift::ReplaceConnector => vec![alt_connector()],
-            };
-            let seed = Self::open_with(true, false, Some(&db), &artifacts, None);
-            seed.install_order_line_question(60_000, None);
-            seed.install_timer_question_guard_flow();
-            if matches!(change, ConfiguredDrift::AddConnection) {
-                seed.sync_erpnext(T0);
-            }
-        }
-
-        let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
-        let mut initial = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("initial connection");
-        let changed_config = match change {
-            ConfiguredDrift::AddConnection => TWO_ERPNEXT_CONNS,
-            ConfiguredDrift::ReplaceConnector => ERPNEXT_ALT_CONFIG,
-        };
-        let started = start_timer_run(&mut tenant, &mut initial, &principals, run_id);
-        assert_eq!(started.status, 201, "{}", started.body);
-        let mut changed = Connect::new(&scope, changed_config, &vars).expect("changed connection");
-        let due = tenant.next_due().expect("next_due").expect("timer due");
-        let work = tenant.run_due(Some(&changed), due).expect("run_due");
-        assert_eq!(work.timers, 1, "{work:#?}");
-        assert!(work.steps >= 1, "{work:#?}");
-
-        // The extra binding only was applied on wake. The replacement is
-        // also present at readback, and its wake must finish without errors.
-        let read_connect = match change {
-            ConfiguredDrift::AddConnection => &mut initial,
-            ConfiguredDrift::ReplaceConnector => {
-                assert!(work.failed.is_empty(), "{work:#?}");
-                &mut changed
-            }
-        };
-        let object = read_timer_run(&mut tenant, read_connect, &principals, run_id, due);
-        assert_eq!(
-            object["values"]["slots"]["failure"],
-            json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-            "{run_id}: {object}"
-        );
-    }
-
     fn assert_linked_target_gate(
         &self,
         grain: &str,
@@ -666,36 +629,12 @@ impl QuestionCell {
         denied: [(&str, Option<&str>); 3],
         admin_run: &str,
     ) {
-        let (status, doc) = self.get("/v1/questions:metrics", ADMIN);
-        assert_eq!(status, 200, "{doc}");
-        let metric_name = doc["metrics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| {
-                m["objectType"] == json!(grain)
-                    && m["expression"] == json!("amount")
-                    && m["timeLinks"] == json!([link])
-            })
-            .and_then(|m| m["name"].as_str())
-            .expect("derived linked-time metric")
-            .to_owned();
-        let body = json!({
-            "kind": "question",
-            "id": QUESTION_ID,
-            "payload": {
-                "irVersion": "0.1",
-                "name": QUESTION_ID,
-                "objectSet": grain,
-                "calendar": "iso_utc",
-                "aggregate": [{ "metric": metric_name }],
-                "groupBy": [{ "path": { "links": [link], "property": "occurred_at" }, "grain": "day" }],
-                "window": { "start": "2026-08-01T00:00:00Z", "end": "2026-08-10T00:00:00Z" },
-                "freshness": { "kind": "live", "maxAgeMs": 60_000 }
-            }
-        });
-        let (status, installed) = self.post("/v1/definitions:install", ADMIN, &body);
-        assert_eq!(status, 200, "{installed}");
+        let metric = self.metric_name(grain, "amount", Some(link));
+        self.install_august_question(
+            grain,
+            &metric,
+            &json!({"links": [link], "property": "occurred_at"}),
+        );
         self.install_guard_flow(None);
 
         for (run_id, starter) in denied {
@@ -714,15 +653,19 @@ impl QuestionCell {
         assert_eq!(admin_run["state"], json!("completed"), "{admin_run}");
     }
 
-    fn order_line_metric(&self) -> String {
+    fn metric_name(&self, grain: &str, expression: &str, time_link: Option<&str>) -> String {
         let (status, doc) = self.get("/v1/questions:metrics", ADMIN);
         assert_eq!(status, 200, "{doc}");
         doc["metrics"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|m| m["objectType"] == "canon.OrderLine" && m["expression"] == "quantity")
-            .expect("canon.OrderLine.quantity metric")["name"]
+            .find(|metric| {
+                metric["objectType"] == grain
+                    && metric["expression"] == expression
+                    && time_link.is_none_or(|link| metric["timeLinks"] == json!([link]))
+            })
+            .expect("derived metric")["name"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -738,19 +681,76 @@ impl QuestionCell {
         expected_version: Option<u64>,
         filter: Option<Value>,
     ) -> Value {
-        let metric = self.order_line_metric();
+        self.install_standard_question(
+            (QUESTION_ID, "canon.OrderLine"),
+            "quantity",
+            "due_at",
+            max_age_ms,
+            expected_version,
+            filter,
+        )
+    }
+
+    fn install_standard_question(
+        &self,
+        (id, grain): (&str, &str),
+        expression: &str,
+        day: &str,
+        max_age_ms: u64,
+        expected_version: Option<u64>,
+        filter: Option<Value>,
+    ) -> Value {
+        let metric = self.metric_name(grain, expression, None);
+        let mut group_by = vec![json!({"path": {"property": day}, "grain": "day"})];
+        if matches!(grain, "canon.OrderLine" | "canon.Delivery") {
+            group_by.extend(
+                ["unit", "currency"].map(|property| json!({"path": {"property": property}})),
+            );
+        }
+        self.install_question(QuestionFixture {
+            id,
+            grain,
+            metric: &metric,
+            group_by: json!(group_by),
+            window: json!({"start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"}),
+            max_age_ms,
+            expected_version,
+            filter,
+        })
+    }
+
+    fn install_august_question(&self, grain: &str, metric: &str, path: &Value) {
+        self.install_question(QuestionFixture {
+            id: QUESTION_ID,
+            grain,
+            metric,
+            group_by: json!([{ "path": path, "grain": "day" }]),
+            window: json!({ "start": "2026-08-01T00:00:00Z", "end": "2026-08-10T00:00:00Z" }),
+            max_age_ms: 60_000,
+            expected_version: None,
+            filter: None,
+        });
+    }
+
+    fn install_question(&self, fixture: QuestionFixture<'_>) -> Value {
+        let QuestionFixture {
+            id,
+            grain,
+            metric,
+            group_by,
+            window,
+            max_age_ms,
+            expected_version,
+            filter,
+        } = fixture;
         let mut payload = json!({
             "irVersion": "0.1",
-            "name": QUESTION_ID,
-            "objectSet": "canon.OrderLine",
+            "name": id,
+            "objectSet": grain,
             "calendar": "iso_utc",
             "aggregate": [{"metric": metric}],
-            "groupBy": [
-                {"path": {"property": "due_at"}, "grain": "day"},
-                {"path": {"property": "unit"}},
-                {"path": {"property": "currency"}}
-            ],
-            "window": {"start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"},
+            "groupBy": group_by,
+            "window": window,
             "freshness": {"kind": "live", "maxAgeMs": max_age_ms}
         });
         if let Some(filters) = filter {
@@ -758,7 +758,7 @@ impl QuestionCell {
         }
         let mut body = json!({
             "kind": "question",
-            "id": QUESTION_ID,
+            "id": id,
             "payload": payload,
         });
         if let Some(version) = expected_version {
@@ -767,6 +767,25 @@ impl QuestionCell {
         let (status, installed) = self.post("/v1/definitions:install", ADMIN, &body);
         assert_eq!(status, 200, "{installed}");
         installed
+    }
+
+    fn install_run_summary(&self, id: &str, sql: &str, materialized: bool) {
+        let (status, compiled) = self.post(
+            "/v1/transforms:compile",
+            ADMIN,
+            &json!({"id": id, "title": "Run summary", "version": "0.1.0", "sql": sql}),
+        );
+        assert_eq!(status, 200, "{compiled}");
+        assert_eq!(compiled["admitted"], true, "{compiled}");
+        let mut document = compiled["artifact"].clone();
+        if materialized {
+            document["payload"]["maintenance"] = json!("materialized");
+            document["payload"]["refresh"] = json!({"policy": "manual"});
+        }
+        let artifact = serde_json::from_value(document).expect("transform artifact");
+        self.host
+            .install_artifacts(&[artifact], T0.saturating_add(5_500))
+            .expect("install transform");
     }
 
     fn install_flow(&self, flow_id: &str, title: &str, artifacts: &[Value]) {
@@ -787,31 +806,36 @@ impl QuestionCell {
     }
 
     fn install_guard_flow(&self, pin_expr: Option<&str>) {
+        let schema = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactId", "version"],
+            "properties": {
+                "artifactId": { "type": "string" },
+                "version": { "type": "string" },
+                "digest": { "type": "string" },
+                "definitionsVersion": { "type": "integer" }
+            }
+        });
+        self.install_guard_flow_with_input(pin_expr.map(|pin| ("pin", pin, schema)));
+    }
+
+    fn install_guard_flow_with_input(&self, input: Option<(&str, &str, Value)>) {
         let mut artifacts: Vec<Value> = serde_json::from_str(QUESTION_GUARD_IR).unwrap();
-        if let Some(pin) = pin_expr {
+        if let Some((field, expression, schema)) = input {
             let rule = &mut artifacts[1]["payload"];
             let rules = rule["graph"]["nodes"][1]["content"]["rules"]
                 .as_array_mut()
                 .unwrap();
             let start_row = rules
                 .iter_mut()
-                .find(|entry| entry["_id"] == "started/start/1")
+                .find(|row| row["_id"] == "started/start/1")
                 .unwrap();
             start_row["o_commands"] = json!(format!(
-                "[{{kind: 'perform', runId: event.runId, step: 'check_question', function: 'norn.question', functionVersion: '1', idempotencyKey: event.runId + ':check_question', attempt: 1, input: {{check_question: {{question: '{QUESTION_ID}', pin: {pin}}}}}}}]"
+                "[{{kind: 'perform', runId: event.runId, step: 'check_question', function: 'norn.question', functionVersion: '1', idempotencyKey: event.runId + ':check_question', attempt: 1, input: {{check_question: {{question: '{QUESTION_ID}', {field}: {expression}}}}}}}]"
             ));
             rule["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
-                ["check_question"]["properties"]["pin"] = json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["artifactId", "version"],
-                "properties": {
-                    "artifactId": { "type": "string" },
-                    "version": { "type": "string" },
-                    "digest": { "type": "string" },
-                    "definitionsVersion": { "type": "integer" }
-                }
-            });
+                ["check_question"]["properties"][field] = schema;
         }
         self.install_flow(GUARD_FLOW_ID, "Guard a melt with a question", &artifacts);
     }
@@ -828,24 +852,6 @@ impl QuestionCell {
             "Sleep then guard a melt with a question",
             &artifacts,
         );
-    }
-
-    fn install_guard_flow_with_params(&self, params_expr: &str, param_schema: Value) {
-        let mut artifacts: Vec<Value> = serde_json::from_str(QUESTION_GUARD_IR).unwrap();
-        let rule = &mut artifacts[1]["payload"];
-        let rules = rule["graph"]["nodes"][1]["content"]["rules"]
-            .as_array_mut()
-            .unwrap();
-        let start_row = rules
-            .iter_mut()
-            .find(|entry| entry["_id"] == "started/start/1")
-            .unwrap();
-        start_row["o_commands"] = json!(format!(
-            "[{{kind: 'perform', runId: event.runId, step: 'check_question', function: 'norn.question', functionVersion: '1', idempotencyKey: event.runId + ':check_question', attempt: 1, input: {{check_question: {{question: '{QUESTION_ID}', params: {params_expr}}}}}}}]"
-        ));
-        rule["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
-            ["check_question"]["properties"]["params"] = param_schema;
-        self.install_flow(GUARD_FLOW_ID, "Guard a melt with a question", &artifacts);
     }
 
     /// Install a new definitions revision that modifies only `artifact_id`
@@ -915,47 +921,26 @@ impl QuestionCell {
             "[{op: 'set', objectType: 'ops.QuestionGuardRun', key: slice.run.run_id, property: 'slots', value: {failure: event.failure}}, {op: 'transition', objectType: 'ops.QuestionGuardRun', key: slice.run.run_id, lifecycle: 'status', transition: 'to_failed_refused'}]"
         );
         if measurable {
-            make_guard_flow_measurable(&mut artifacts);
+            make_guard_flow_measurable(&mut artifacts, GUARD_RUN);
         }
         self.install_flow(GUARD_FLOW_ID, "Guard a melt with a question", &artifacts);
     }
 
     fn install_measurable_guard_flow(&self) {
         let mut artifacts: Vec<Value> = serde_json::from_str(QUESTION_GUARD_IR).unwrap();
-        make_guard_flow_measurable(&mut artifacts);
+        make_guard_flow_measurable(&mut artifacts, GUARD_RUN);
         self.install_flow(GUARD_FLOW_ID, "Guard a melt with a question", &artifacts);
     }
 
     fn install_run_a_question(&self) {
-        let (status, doc) = self.get("/v1/questions:metrics", ADMIN);
-        assert_eq!(status, 200, "{doc}");
-        let metric = doc["metrics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["objectType"] == "ops.QuestionGuardRun" && m["expression"] == "weight")
-            .expect("ops.QuestionGuardRun.weight metric")["name"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let body = json!({
-            "kind": "question",
-            "id": RUN_A_QUESTION_ID,
-            "payload": {
-                "irVersion": "0.1",
-                "name": RUN_A_QUESTION_ID,
-                "objectSet": "ops.QuestionGuardRun",
-                "calendar": "iso_utc",
-                "aggregate": [{"metric": metric}],
-                "groupBy": [
-                    {"path": {"property": "occurred_at"}, "grain": "day"}
-                ],
-                "window": {"start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"},
-                "freshness": {"kind": "live", "maxAgeMs": 60_000}
-            }
-        });
-        let (status, installed) = self.post("/v1/definitions:install", ADMIN, &body);
-        assert_eq!(status, 200, "{installed}");
+        self.install_standard_question(
+            (RUN_A_QUESTION_ID, GUARD_RUN),
+            "weight",
+            "occurred_at",
+            60_000,
+            None,
+            None,
+        );
     }
 
     fn install_transitive_flow(&self) {
@@ -964,7 +949,8 @@ impl QuestionCell {
             .replace("ops.question_guard", TRANSITIVE_FLOW_ID)
             .replace(QUESTION_ID, RUN_A_QUESTION_ID)
             .replace("'melt-7'", "'melt-8'");
-        let artifacts: Vec<Value> = serde_json::from_str(&rewritten).unwrap();
+        let mut artifacts: Vec<Value> = serde_json::from_str(&rewritten).unwrap();
+        make_guard_flow_measurable(&mut artifacts, TRANSITIVE_RUN);
         self.install_flow(TRANSITIVE_FLOW_ID, "Read Run A transitively", &artifacts);
     }
 
@@ -988,38 +974,14 @@ impl QuestionCell {
     }
 
     fn install_delivery_question(&self, expected_version: u64) {
-        let (status, doc) = self.get("/v1/questions:metrics", ADMIN);
-        assert_eq!(status, 200, "{doc}");
-        let metric = doc["metrics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["objectType"] == "canon.Delivery" && m["expression"] == "quantity")
-            .expect("canon.Delivery.quantity metric")["name"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let body = json!({
-            "kind": "question",
-            "id": QUESTION_ID,
-            "expectedVersion": expected_version,
-            "payload": {
-                "irVersion": "0.1",
-                "name": QUESTION_ID,
-                "objectSet": "canon.Delivery",
-                "calendar": "iso_utc",
-                "aggregate": [{"metric": metric}],
-                "groupBy": [
-                    {"path": {"property": "occurred_at"}, "grain": "day"},
-                    {"path": {"property": "unit"}},
-                    {"path": {"property": "currency"}}
-                ],
-                "window": {"start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z"},
-                "freshness": {"kind": "live", "maxAgeMs": 60_000}
-            }
-        });
-        let (status, installed) = self.post("/v1/definitions:install", ADMIN, &body);
-        assert_eq!(status, 200, "{installed}");
+        self.install_standard_question(
+            (QUESTION_ID, "canon.Delivery"),
+            "quantity",
+            "occurred_at",
+            60_000,
+            Some(expected_version),
+            None,
+        );
     }
 
     fn sync_erpnext(&self, now_ms: u64) {
@@ -1070,10 +1032,37 @@ impl QuestionCell {
     }
 }
 
-/// A connector advances through unsynced, current, aged and refreshed states
-/// while the same installed guard flow keeps its authority and freshness rules.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardOutcome {
+    Denied,
+    Stale,
+    Converted,
+}
+
+#[derive(Default)]
+struct GuardModel {
+    last_sync: Option<u64>,
+    converted: bool,
+}
+
+impl GuardModel {
+    fn start(&mut self, now: u64, can_read: bool) -> GuardOutcome {
+        if !can_read {
+            return GuardOutcome::Denied;
+        }
+        if self
+            .last_sync
+            .is_none_or(|synced| now.saturating_sub(synced) > 60)
+        {
+            return GuardOutcome::Stale;
+        }
+        self.converted = true;
+        GuardOutcome::Converted
+    }
+}
+
 #[test]
-fn question_guard_tracks_sync_age_and_reader_clearance() {
+fn question_guard_follows_the_sync_and_authority_model() {
     crate::hosted::assert_hegel(2, |tc| {
         use norn_testkit::hegel::generators::integers;
 
@@ -1082,101 +1071,124 @@ fn question_guard_tracks_sync_age_and_reader_clearance() {
         cell.install_guard_flow(None);
         let fresh = tc.draw(integers::<u64>().min_value(5).max_value(59));
         let stale = tc.draw(integers::<u64>().min_value(61).max_value(180));
-        let refreshed = stale.saturating_add(1);
+        let resync = stale.saturating_add(1);
 
-        for (run_id, age, auth, state, outcome) in [
-            ("unsynced", 5, ADMIN, "completed", "withheld_stale"),
-            ("current-blind", fresh, BLIND, "failed_denied", ""),
-            ("aged-blind", stale, BLIND, "failed_denied", ""),
-            ("aged", stale, ADMIN, "completed", "withheld_stale"),
+        let mut model = GuardModel::default();
+        for (run_id, age, can_read, sync) in [
+            ("unsynced", 5, true, None),
+            ("current-blind", fresh, false, Some(0_u64)),
+            ("aged-blind", stale, false, None),
+            ("aged", stale, true, None),
             (
                 "refreshed",
-                refreshed.saturating_add(fresh),
-                ADMIN,
-                "completed",
-                "converted",
+                resync.saturating_add(fresh),
+                true,
+                Some(resync),
             ),
         ] {
-            match run_id {
-                "current-blind" => cell.sync_erpnext(T0),
-                "refreshed" => cell.sync_erpnext_with(
-                    ERPNEXT_CONFIG,
-                    T0.saturating_add(refreshed.saturating_mul(1_000)),
-                    true,
-                ),
-                _ => {}
+            if let Some(at) = sync {
+                let ms = T0.saturating_add(at.saturating_mul(1_000));
+                cell.sync_erpnext_with(ERPNEXT_CONFIG, ms, model.last_sync.is_some());
+                model.last_sync = Some(at);
             }
-            let now = T0_SECS.saturating_add(age);
-            let (status, run) = cell.start_at(GUARD_FLOW_ID, run_id, auth, now);
-            assert_eq!(status, 201, "{run_id}: {run}");
-            assert_eq!(run.get("state"), Some(&json!(state)), "{run_id}: {run}");
-            assert_eq!(run.get("terminal"), Some(&json!(true)), "{run_id}: {run}");
-
-            let path = format!("/v1/objects/ops.QuestionGuardRun/{run_id}");
-            let (status, object) = cell.call_at("GET", &path, SCOPE, auth, "", now);
-            assert_eq!(status, 200, "{run_id}: {object}");
-            if state == "failed_denied" {
-                assert_eq!(
-                    object.pointer("/values/slots/failure"),
-                    Some(&json!({"_tag": "Denied"}))
-                );
-                assert!(
-                    object.pointer("/values/slots/bindings").is_none(),
-                    "{object}"
-                );
-            } else {
-                assert_eq!(
-                    object.pointer("/values/slots/result/outcome"),
-                    Some(&json!(outcome)),
-                    "{object}"
-                );
-            }
-
-            let converted = outcome == "converted";
+            let expected = model.start(age, can_read);
+            let caller = if can_read { ADMIN } else { BLIND };
+            assert_guard_settlement(&cell, run_id, T0_SECS.saturating_add(age), caller, expected);
             assert_eq!(
                 cell.melt_status(),
-                if converted { 200 } else { 404 },
+                if model.converted { 200 } else { 404 },
                 "{run_id}"
             );
             assert_eq!(cell.caller.current(), None);
-            if converted {
-                assert!(
-                    object
-                        .pointer("/values/slots/result/queryPin")
-                        .and_then(Value::as_str)
-                        .is_some_and(|pin| !pin.is_empty()),
-                    "{object}"
-                );
-                assert_guard_reader_clearance(&cell, &path, run_id, now);
-            }
         }
     });
 }
 
-fn assert_guard_reader_clearance(cell: &QuestionCell, path: &str, run_id: &str, now: u64) {
-    for (auth, get_status) in [(BLIND, 404), (PARTIAL, 200)] {
-        let (status, object) = cell.call_at("GET", path, SCOPE, auth, "", now);
-        assert_eq!(status, get_status, "{object}");
-        if status == 200 {
-            assert_eq!(object.get("withheld"), Some(&json!(true)), "{object}");
-            assert!(object.get("values").is_none_or(Value::is_null), "{object}");
+fn assert_guard_settlement(
+    cell: &QuestionCell,
+    run_id: &str,
+    now: u64,
+    caller: Option<&str>,
+    expected: GuardOutcome,
+) {
+    let (status, run) = cell.start_at(GUARD_FLOW_ID, run_id, caller, now);
+    assert_eq!(status, 201, "{run_id}: {run}");
+    let state = if expected == GuardOutcome::Denied {
+        "failed_denied"
+    } else {
+        "completed"
+    };
+    assert_eq!(run.get("state"), Some(&json!(state)), "{run_id}: {run}");
+    assert_eq!(run.get("terminal"), Some(&json!(true)), "{run_id}: {run}");
+    let path = format!("/v1/objects/{GUARD_RUN}/{run_id}");
+    let (status, object) = cell.call_at("GET", &path, SCOPE, caller, "", now);
+    assert_eq!(status, 200, "{run_id}: {object}");
+    match expected {
+        GuardOutcome::Denied => {
+            assert_eq!(
+                object.pointer("/values/slots/failure"),
+                Some(&json!({"_tag": "Denied"}))
+            );
+            assert!(
+                object.pointer("/values/slots/bindings").is_none(),
+                "{object}"
+            );
+        }
+        GuardOutcome::Stale | GuardOutcome::Converted => {
+            let outcome = if expected == GuardOutcome::Stale {
+                "withheld_stale"
+            } else {
+                "converted"
+            };
+            assert_eq!(
+                object.pointer("/values/slots/result/outcome"),
+                Some(&json!(outcome)),
+                "{object}"
+            );
+        }
+    }
+    if expected == GuardOutcome::Converted {
+        assert!(
+            object
+                .pointer("/values/slots/result/queryPin")
+                .and_then(Value::as_str)
+                .is_some_and(|pin| !pin.is_empty()),
+            "{object}"
+        );
+        assert_guard_reader_clearance(cell, run_id, now);
+    }
+}
+
+fn assert_guard_reader_clearance(cell: &QuestionCell, run: &str, now: u64) {
+    let path = format!("/v1/objects/{GUARD_RUN}/{run}");
+    for (auth, expected) in [(BLIND, 404), (PARTIAL, 200)] {
+        let (status, object) = cell.call_at("GET", &path, SCOPE, auth, "", now);
+        assert_eq!(status, expected, "{object}");
+        if expected == 200 {
+            assert_object_is_withheld(&object);
         }
         let (status, history) =
             cell.call_at("GET", &format!("{path}/history"), SCOPE, auth, "", now);
         assert_eq!(status, 404, "{history}");
     }
-    let (status, list) = cell.call_at(
-        "GET",
-        "/v1/objects/ops.QuestionGuardRun",
-        SCOPE,
-        BLIND,
-        "",
-        now,
-    );
+    assert_list_hides_run(cell, GUARD_RUN, run, BLIND);
+}
+
+fn assert_object_is_withheld(object: &Value) {
+    assert_eq!(object.get("withheld"), Some(&json!(true)), "{object}");
+    assert!(object.get("values").is_none_or(Value::is_null), "{object}");
+}
+
+fn assert_list_hides_run(cell: &QuestionCell, grain: &str, run: &str, auth: Option<&str>) {
+    let (status, list) = cell.get(&format!("/v1/objects/{grain}"), auth);
     assert_eq!(status, 200, "{list}");
-    let records = list.get("records").and_then(Value::as_array);
     assert!(
-        records.is_some_and(|rows| rows.iter().all(|row| row.get("id") != Some(&json!(run_id)))),
+        list.get("records")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .all(|row| row.get("id").and_then(Value::as_str) != Some(run))
+            }),
         "{list}"
     );
 }
@@ -1223,75 +1235,72 @@ fn assert_guard_failure(
     assert_eq!(cell.melt_status(), 404, "{run_id}");
 }
 
-/// Starts a `DECIDE_FLOW_ID` run as `MEMBER` and checks it parks on
-/// `ask_review`.
-#[allow(
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn start_parked_decide_run(cell: &QuestionCell, case: &str, run_id: &str) {
-    let (status, opened) = cell.start(DECIDE_FLOW_ID, run_id, MEMBER);
-    assert_eq!(status, 201, "{case}: {opened}");
-    assert_eq!(
-        opened["state"],
-        json!("awaiting_perform_ask_review"),
-        "{case}: {opened}"
+fn assert_run_state((status, run): (u16, Value), expected_status: u16, state: &str) {
+    assert_eq!(status, expected_status, "{run}");
+    assert_eq!(run.get("state"), Some(&json!(state)), "{run}");
+}
+
+fn assert_parked_decide(cell: &QuestionCell, run: &str, starter: Option<&str>) {
+    assert_run_state(
+        cell.start(DECIDE_FLOW_ID, run, starter),
+        201,
+        "awaiting_perform_ask_review",
     );
 }
 
-/// Approves the parked run's pending decision as `ADMIN` and checks the run's
-/// `norn.question@1` step settled `Refused { definition_changed }`. `strict`
-/// also checks that decision was the only one pending and no action fired.
 #[allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
     reason = "integration test fixture and assertions"
 )]
-fn assert_approval_settles_definition_changed(
-    cell: &QuestionCell,
-    case: &str,
-    run_id: &str,
-    idempotency_key: &str,
-    strict: bool,
-) {
-    let pending = format!("{SCOPE}&state=pending");
+fn approval_path(cell: &QuestionCell, approver: Option<&str>, strict: bool) -> (String, String) {
     let (_, page) = cell.call_at(
         "GET",
         "/v1/decisions",
-        &pending,
-        ADMIN,
+        &format!("{SCOPE}&state=pending"),
+        approver,
         "",
         T0_SECS.saturating_add(6),
     );
     if strict {
-        assert_eq!(page["total"], json!(1), "{case}: {page}");
+        assert_eq!(page["total"], 1, "{page}");
     }
-    let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
+    let id = page["items"][0]["id"].as_str().unwrap();
+    (format!("/v1/decisions/{id}:decide"), id.to_owned())
+}
+
+fn approve(cell: &QuestionCell, path: &str, approver: Option<&str>, now: u64) -> Value {
     let (status, decided) = cell.call_at(
         "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
+        path,
         SCOPE,
-        ADMIN,
-        &json!({ "choice": "approve", "idempotencyKey": idempotency_key }).to_string(),
-        T0_SECS.saturating_add(6),
+        approver,
+        &json!({ "choice": "approve", "idempotencyKey": "approve" }).to_string(),
+        now,
     );
-    assert_eq!(status, 200, "{case}: {decided}");
+    assert_eq!(status, 200, "{decided}");
+    decided
+}
+
+fn assert_approval_settles_definition_changed(cell: &QuestionCell, run_id: &str, strict: bool) {
+    let (path, _) = approval_path(cell, ADMIN, strict);
+    let decided = approve(cell, &path, ADMIN, T0_SECS.saturating_add(6));
     assert_eq!(
-        decided["run"]["state"],
-        json!("failed_refused"),
-        "{case}: {decided}"
+        decided.pointer("/run/state"),
+        Some(&json!("failed_refused")),
+        "{decided}"
     );
     if strict {
-        assert_eq!(cell.melt_status(), 404, "{case}");
+        assert_eq!(cell.melt_status(), 404, "{run_id}");
     }
-    let (_, run_obj) = cell.get(
+    let (_, object) = cell.get(
         &format!("/v1/objects/ops.DecideThenQuestionRun/{run_id}"),
         ADMIN,
     );
     assert_eq!(
-        run_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "{case}: {run_obj}"
+        object.pointer("/values/slots/failure"),
+        Some(&definition_changed()),
+        "{object}"
     );
 }
 
@@ -1302,22 +1311,22 @@ type ParkedDrift = (&'static str, fn() -> QuestionCell, fn(&QuestionCell));
 fn approval_cannot_drive_a_question_after_pinned_inputs_drift() {
     let changes: [ParkedDrift; 4] = [
         (
-            "retained question",
+            "retained-question",
             || QuestionCell::open(true, false),
             |cell| {
                 cell.install_order_line_question(30_000, Some(1));
             },
         ),
         (
-            "mapping dependency",
+            "mapping-dependency",
             || QuestionCell::open(true, false),
             QuestionCell::upgrade_erpnext_mapping,
         ),
-        ("persisted connector", bound_connector_cell, |cell| {
+        ("persisted-connector", bound_connector_cell, |cell| {
             cell.upgrade_artifact_version("erpnext.bound.connector", "0.1.1");
         }),
         (
-            "persisted binding",
+            "persisted-binding",
             || {
                 QuestionCell::open_with(
                     true,
@@ -1335,15 +1344,12 @@ fn approval_cannot_drive_a_question_after_pinned_inputs_drift() {
         cell.install_order_line_question(60_000, None);
         cell.install_decide_then_question_flow();
         cell.sync_erpnext(T0);
-        start_parked_decide_run(&cell, case, "parked");
+        assert_parked_decide(&cell, case, MEMBER);
         drift(&cell);
-        assert_approval_settles_definition_changed(&cell, case, "parked", "approve", true);
+        assert_approval_settles_definition_changed(&cell, case, true);
     }
 }
 
-/// Negative 4: a privileged decider approving an earlier `norn.decision@1` step
-/// cannot escalate authority for a subsequent `norn.question@1` step; it
-/// evaluates strictly under the run starter's authority and settles `Denied`.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -1351,37 +1357,11 @@ fn approval_cannot_drive_a_question_after_pinned_inputs_drift() {
     reason = "integration test fixture and assertions"
 )]
 fn prior_decider_cannot_escalate_subsequent_question_step() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_decide_then_question_flow();
-    cell.sync_erpnext(T0);
+    let cell = QuestionCell::with_synced_review();
 
-    let (status, opened) = cell.start(DECIDE_FLOW_ID, "q-no-escalate-1", BLIND);
-    assert_eq!(status, 201, "{opened}");
-    assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
-
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = cell.call_at(
-        "GET",
-        "/v1/decisions",
-        &pending,
-        ADMIN,
-        "",
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(page["total"], json!(1), "{page}");
-    let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
-
-    // Admin has full read & convert authority, but approval lends the run none.
-    let (status, decided) = cell.call_at(
-        "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
-        SCOPE,
-        ADMIN,
-        &json!({ "choice": "approve", "idempotencyKey": "k-no-esc" }).to_string(),
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 200, "{decided}");
+    assert_parked_decide(&cell, "q-no-escalate-1", BLIND);
+    let (path, _) = approval_path(&cell, ADMIN, true);
+    let decided = approve(&cell, &path, ADMIN, T0_SECS.saturating_add(6));
     assert_eq!(decided["run"]["state"], json!("failed_denied"), "{decided}");
     assert_eq!(cell.melt_status(), 404);
 
@@ -1431,391 +1411,31 @@ impl Transport for PanicTransport {
     }
 }
 
-struct RunQuestionRt {
-    grain: String,
-    plan: QuestionPlan,
-    key: [u8; 32],
-}
-
-#[allow(
-    clippy::unwrap_used,
-    reason = "integration test fixture and assertions"
-)]
-impl QuestionRuntime<NativeEngine> for RunQuestionRt {
-    fn plan(&self, question: &str) -> Result<QuestionPlan, Refusal> {
-        assert_eq!(question, "test.run_count");
-        Ok(self.plan.clone())
-    }
-    fn snapshot(
-        &self,
-        _store: &CellStore<NativeEngine>,
-        _plan: &QuestionPlan,
-        actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        Ok(QuestionSnapshot {
-            context: QueryContext {
-                world: MAIN_WORLD.to_owned(),
-                scope: "org_demo/dev".to_owned(),
-                population_pin: format!("test:{actor}"),
-                authorization_epoch: 1,
-                mapping_pin: "test".to_owned(),
-                now_ms: T0.saturating_add(10_000),
-                source_cursors: BTreeMap::new(),
-                watermarks: BTreeMap::new(),
-            },
-            cutoff: None,
-        })
-    }
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        question: &str,
-        capability: ReadCapability,
-        row: Option<&ObjectRecord>,
-    ) -> Result<authz::AccessRequest, Refusal> {
-        let scope_key = ScopeKey {
-            org: scope.org_id.clone(),
-            environment: Some(scope.environment_id.clone()),
-            tenant: None,
-            workspace: None,
-            business_unit: None,
-        };
-        let (object_type, id) = row.map_or_else(
-            || (self.grain.clone(), question.to_owned()),
-            |r| (r.object_type.clone(), r.id.clone()),
-        );
-        let cap = norn_cell_do::policy::capability_name(capability);
-        Ok(authz::AccessRequest::new(
-            &authz::VerifiedPrincipal::new(actor, ActorKind::User, None, vec![], BTreeMap::new()),
-            Some(scope_key.clone()),
-            cap,
-            norn_cell_do::policy::READ_ACTION,
-            ResourceInput {
-                object_type,
-                id,
-                scope: scope_key,
-                attributes: BTreeMap::new(),
-            },
-            BTreeMap::new(),
-            authz::Binding::Unbound(authz::UnboundProfile::HostedRead),
-        ))
-    }
-    fn collection_access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-    ) -> Result<authz::AccessRequest, Refusal> {
-        Ok(collection_access(scope, actor, capability, object_type))
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        1
-    }
-    fn handle_key(&self) -> &[u8] {
-        &self.key
-    }
-    fn evaluate(
-        &self,
-        store: &CellStore<NativeEngine>,
-        _plan: &QuestionPlan,
-        context: QueryContext,
-        visible: &mut dyn FnMut(
-            &ObjectRecord,
-            norn_cell::compute::RowVisibilityRole,
-        ) -> Result<bool, CellError>,
-    ) -> Result<QueryResult, CellError> {
-        let all_gate = ObjectRecord {
-            object_type: self.grain.clone(),
-            id: ALL_MEMBERS.to_owned(),
-            scope: context.scope.clone(),
-            version: 0,
-            values: BTreeMap::new(),
-        };
-        let all_ok = visible(&all_gate, norn_cell::compute::RowVisibilityRole::GrainProbe)?;
-        let mut rows = BTreeMap::new();
-        for row in store.read().list(MAIN_WORLD, &self.grain, 100)? {
-            if all_ok && visible(&row, norn_cell::compute::RowVisibilityRole::Grain)? {
-                rows.insert(
-                    row.id.clone(),
-                    QueryRow {
-                        bucket: RuntimeValue::String(row.id.clone()),
-                        totals: vec![Decimal::from(1_u32)],
-                        value: Some(Decimal::from(1_u32)),
-                        members: BTreeMap::new(),
-                        suppressed: false,
-                        null_counts: Vec::new(),
-                        member_count: Some(1),
-                        membership_digest: None,
-                    },
-                );
-            }
-        }
-        let head = store.read().head_commit_seq()?;
-        Ok(QueryResult {
-            query_pin: "qp-run".to_owned(),
-            definition_pin: "dp-run".to_owned(),
-            engine: Engine::Cell,
-            revision: LedgerHead::genesis(),
-            effective_as_of: UtcTimestamp("2027-01-01T00:00:00Z".to_owned()),
-            known_as_of: head,
-            grain: ObjectTypeName(self.grain.clone()),
-            lineage_ref: "lr-run".to_owned(),
-            rows,
-            freshness: Freshness::Exact,
-            complete: true,
-            context,
-            exclusions: BTreeMap::new(),
-            unlinked: 0,
-            source_disagreements: None,
-        })
-    }
-}
-
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "integration test fixture and assertions"
-)]
-fn build_run_question_runtime(grain: &str) -> RunQuestionRt {
-    let run_entity: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": format!("{grain}.entity.test"),
-        "kind": "entity",
-        "namespace": "ops",
-        "name": grain,
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "test" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": grain,
-                "properties": [
-                    { "id": "status", "type": { "kind": "text" } },
-                    { "id": "occurred_at", "type": { "kind": "timestamp", "timezone": "utc" } },
-                    {
-                        "id": "weight",
-                        "type": {
-                            "kind": "decimal",
-                            "scale": 2,
-                            "additivity": { "kind": "additive" }
-                        }
-                    }
-                ]
-            }
-        }
-    }))
-    .unwrap();
-    let run_catalog = ScopedView::of(
-        &run_entity,
-        std::slice::from_ref(&run_entity),
-        &[],
-        &BTreeSet::new(),
-    )
-    .into_catalog();
-    let run_metric: MetricDefinition = serde_json::from_value(json!({
-        "name": "test.run_count",
-        "label": "Run count",
-        "type": "simple",
-        "type_params": {
-            "metric_aggregation_params": {
-                "semantic_model": grain,
-                "agg": "sum",
-                "agg_time_dimension": "occurred_at"
-            },
-            "expr": "weight"
-        },
-        "x-norn": {
-            "irVersion": "0.1",
-            "additivity": { "kind": "additive" },
-            "timeDimension": { "property": "occurred_at" },
-            "owner": "ops",
-            "certified": false
-        }
-    }))
-    .unwrap();
-    let run_q: QuestionIR = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "name": "test.run_count",
-        "objectSet": grain,
-        "aggregate": [{ "metric": "test.run_count" }],
-        "groupBy": [{ "path": { "property": "status" } }],
-        "window": { "start": "2026-01-01T00:00:00Z", "end": "2027-01-01T00:00:00Z" },
-        "freshness": { "kind": "live", "maxAgeMs": 60000 },
-        "calendar": "iso_utc"
-    }))
-    .unwrap();
-    let plan = admit_question_plan(&[run_metric], &run_q, &run_catalog, 1_000).expect("run plan");
-    RunQuestionRt {
-        grain: grain.to_owned(),
-        plan,
-        key: [9_u8; 32],
-    }
-}
-
-/// Negative 5a (Finding 2 — export & question-over-Run enforcement): an
-/// unauthorized reader without source clearance on `canon.OrderLine` (`BLIND`
-/// and `PARTIAL`) is denied raw export (`export_objects` -> 403) AND sees zero
-/// Run rows when evaluating a question over `ops.QuestionGuardRun`, while an
-/// authorized reader (`ADMIN`) sees the Run row.
-#[test]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn unauthorized_run_reader_denied_on_export_and_question_over_run() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-    cell.sync_erpnext(T0);
-
-    let (status, run) = cell.start(GUARD_FLOW_ID, "q-priv-exp-1", ADMIN);
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("completed"), "{run}");
-
-    // Finding 2a: GET /v1/runs/{id} denies BLIND and PARTIAL with opaque 404,
-    // while ADMIN reads the run document.
-    let (status, admin_run) = cell.get("/v1/runs/q-priv-exp-1", ADMIN);
-    assert_eq!(status, 200, "{admin_run}");
-    let (status, blind_run) = cell.get("/v1/runs/q-priv-exp-1", BLIND);
-    assert_eq!(
-        status, 404,
-        "BLIND must not read GET /v1/runs/{{id}}: {blind_run}"
-    );
-    let (status, partial_run) = cell.get("/v1/runs/q-priv-exp-1", PARTIAL);
-    assert_eq!(
-        status, 404,
-        "PARTIAL must not read GET /v1/runs/{{id}}: {partial_run}"
-    );
-
-    let export_query = ExportQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-        columns: "status".to_owned(),
-        format: Some("jsonl".to_owned()),
-    };
-    for (label, auth) in [("BLIND", BLIND), ("PARTIAL", PARTIAL)] {
-        let _req = norn_cell_do::principal::RequestScope::new(&cell.principals);
-        let actor =
-            norn_cell_do::principal::PrincipalResolver::resolve(&cell.principals, auth, T0_SECS);
-        let err = export_objects(
-            &cell.host,
-            &export_query,
-            actor.as_deref(),
-            "ops.QuestionGuardRun",
-            &TestObjectAccess,
-            &PanicTransport,
-        )
-        .expect_err("unauthorized export must refuse");
-        assert_eq!(
-            err.status, 403,
-            "{label} export must fail with 403: {err:?}"
-        );
-    }
-
-    let run_rt = build_run_question_runtime("ops.QuestionGuardRun");
-    let scope_q = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
-    let run_rows_for = |auth: Option<&str>| -> usize {
-        let _req = norn_cell_do::principal::RequestScope::new(&cell.principals);
-        let actor =
-            norn_cell_do::principal::PrincipalResolver::resolve(&cell.principals, auth, T0_SECS);
-        let ans = get_answer(
-            &cell.host,
-            &scope_q,
-            actor.as_deref(),
-            "test.run_count",
-            &run_rt,
-        )
-        .expect("question answer");
-        match ans.as_answer() {
-            norn_api::question_routes::QuestionAnswer::Live(res) => res.rows.len(),
-            norn_api::question_routes::QuestionAnswer::Historical(h) => h.result.rows.len(),
-        }
-    };
-    assert_eq!(run_rows_for(ADMIN), 1, "ADMIN must see the Run row");
-    assert_eq!(
-        run_rows_for(BLIND),
-        0,
-        "BLIND must not see Run row via question evaluation"
-    );
-    assert_eq!(
-        run_rows_for(PARTIAL),
-        0,
-        "PARTIAL must not see Run row via question evaluation"
-    );
-}
-
-/// Negative 5b (Finding 3 — unsynced source ID redaction & persisted
-/// `StaleSource` read restriction): an unsynced required source (`erpnext.rest`,
-/// empty cursors/watermarks) MUST NOT leak its source ID to an unauthorized
-/// starter (`MEMBER`, lacking `Sources`), AND when an authorized starter
-/// (`ADMIN`, holding `Sources`) persists `StaleSource.sources`, later Run
-/// readers without `Sources` (`MEMBER`) are denied reading that Run.
 #[test]
 #[allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
     reason = "integration test fixture and assertions"
 )]
-fn unsynced_stale_source_does_not_leak_to_unauthorized_starter_or_run_reader() {
+fn unsynced_source_visibility_depends_on_starter_and_reader() {
     let cell = QuestionCell::open(true, false);
     cell.install_order_line_question(60_000, None);
     cell.install_guard_flow_storing_stale_failure(false);
-    // Deliberately do NOT sync erpnext.rest — required source is unsynced.
-
-    // 1. MEMBER lacks `Sources` -> StaleSource.sources MUST be empty `[]`!
-    let (status, member_run) = cell.start(GUARD_FLOW_ID, "q-stale-member-1", MEMBER);
-    assert_eq!(status, 201, "{member_run}");
-    assert_eq!(member_run["state"], json!("failed_refused"), "{member_run}");
-    let (status, member_obj) =
-        cell.get("/v1/objects/ops.QuestionGuardRun/q-stale-member-1", MEMBER);
-    assert_eq!(status, 200, "{member_obj}");
-    assert_eq!(
-        member_obj["values"]["slots"]["failure"]["_tag"],
-        json!("StaleSource"),
-        "{member_obj}"
-    );
-    assert_eq!(
-        member_obj["values"]["slots"]["failure"]["sources"],
-        json!([]),
-        "unsynced source ID must NEVER leak to unauthorized starter MEMBER: {member_obj}"
-    );
-
-    // 2. ADMIN holds `Sources` -> StaleSource.sources records the unsynced source,
-    //    AND MEMBER (lacking `Sources`) is denied reading ADMIN's Run on BOTH
-    //    GET /v1/objects and GET /v1/runs/{id}.
-    let (status, admin_run) = cell.start(GUARD_FLOW_ID, "q-stale-admin-1", ADMIN);
-    assert_eq!(status, 201, "{admin_run}");
-    assert_eq!(admin_run["state"], json!("failed_refused"), "{admin_run}");
-    let (status, admin_obj) = cell.get("/v1/objects/ops.QuestionGuardRun/q-stale-admin-1", ADMIN);
-    assert_eq!(status, 200, "{admin_obj}");
-    let sources = admin_obj["values"]["slots"]["failure"]["sources"]
-        .as_array()
-        .unwrap();
-    assert!(
-        !sources.is_empty(),
-        "ADMIN holding Sources sees offending unsynced source: {admin_obj}"
-    );
-
-    let (status, member_read_obj) =
-        cell.get("/v1/objects/ops.QuestionGuardRun/q-stale-admin-1", MEMBER);
-    assert_eq!(
-        status, 404,
-        "MEMBER without Sources must be denied reading StaleSource run object: {member_read_obj}"
-    );
-    let (status, member_read_run) = cell.get("/v1/runs/q-stale-admin-1", MEMBER);
-    assert_eq!(
-        status, 404,
-        "MEMBER without Sources must be denied reading StaleSource GET /v1/runs/{{id}}: {member_read_run}"
-    );
+    for (run_id, starter, sees_source) in [("member", MEMBER, false), ("admin", ADMIN, true)] {
+        let (status, run) = cell.start(GUARD_FLOW_ID, run_id, starter);
+        assert_eq!(status, 201, "{run}");
+        assert_eq!(run["state"], "failed_refused", "{run}");
+        let (status, object) = cell.get(&format!("/v1/objects/{GUARD_RUN}/{run_id}"), starter);
+        assert_eq!(status, 200, "{object}");
+        let failure = &object["values"]["slots"]["failure"];
+        assert_eq!(failure["_tag"], "StaleSource", "{object}");
+        assert_eq!(
+            !failure["sources"].as_array().unwrap().is_empty(),
+            sees_source,
+            "{object}"
+        );
+    }
+    assert_run_point_read(&cell, GUARD_RUN, "admin", MEMBER, 404);
 }
 
 /// The authorized starter sees the specific override refusal. A starter
@@ -1837,13 +1457,14 @@ fn question_override_refusals_respect_starter_clearance() {
     ] {
         let cell = QuestionCell::open(true, false);
         cell.install_order_line_question_with_filter(60_000, None, filter);
-        cell.install_guard_flow_with_params(
+        cell.install_guard_flow_with_input(Some((
+            "params",
             expression,
             json!({
                 "type": "object", "additionalProperties": false,
                 "required": [field], "properties": { (field): { "type": "string" } }
             }),
-        );
+        )));
         cell.sync_erpnext(T0);
 
         assert_guard_failure(
@@ -1863,10 +1484,6 @@ fn question_override_refusals_respect_starter_clearance() {
     }
 }
 
-/// Positive (Finding 6 — durable timer wake path): a flow that sleeps on a
-/// durable timer and then performs `norn.question@1` -> routes -> commits
-/// `constitution.melt.convert` completes purely from the timer/alarm wake
-/// (`run_due_with` under the recorded starter) with ZERO HTTP retry.
 #[test]
 #[allow(
     clippy::expect_used,
@@ -1925,68 +1542,25 @@ fn timer_driven_question_to_action_flow_completes_on_wake_without_http_retry() {
     );
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "integration test fixture and assertions"
-)]
-fn assert_transitive_export_denied(cell: &QuestionCell, label: &str, auth: Option<&str>) {
-    let export_query = ExportQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-        columns: "status".to_owned(),
-        format: Some("jsonl".to_owned()),
-    };
-    let _req = norn_cell_do::principal::RequestScope::new(&cell.principals);
-    let actor =
-        norn_cell_do::principal::PrincipalResolver::resolve(&cell.principals, auth, T0_SECS);
-    let err = export_objects(
-        &cell.host,
-        &export_query,
-        actor.as_deref(),
-        "ops.TransitiveGuardRun",
-        &TestObjectAccess,
-        &PanicTransport,
-    )
-    .expect_err("unauthorized transitive export must refuse");
+fn assert_run_question_rows(cell: &QuestionCell, id: &str, auth: Option<&str>, expected: usize) {
+    let (status, answer) = cell.get(&format!("/v1/questions/{id}/answer"), auth);
+    assert_eq!(status, 200, "{auth:?} {id}: {answer}");
     assert_eq!(
-        err.status, 403,
-        "{label} transitive export must fail with 403: {err:?}"
+        answer
+            .get("rows")
+            .and_then(Value::as_object)
+            .map(serde_json::Map::len),
+        Some(expected),
+        "{auth:?} {id}: {answer}"
     );
-}
-
-#[allow(
-    clippy::expect_used,
-    reason = "integration test fixture and assertions"
-)]
-fn transitive_question_rows(cell: &QuestionCell, auth: Option<&str>) -> usize {
-    let rt = build_run_question_runtime("ops.TransitiveGuardRun");
-    let scope_q = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
-    let _req = norn_cell_do::principal::RequestScope::new(&cell.principals);
-    let actor =
-        norn_cell_do::principal::PrincipalResolver::resolve(&cell.principals, auth, T0_SECS);
-    let ans = get_answer(
-        &cell.host,
-        &scope_q,
-        actor.as_deref(),
-        "test.run_count",
-        &rt,
-    )
-    .expect("question answer");
-    match ans.as_answer() {
-        norn_api::question_routes::QuestionAnswer::Live(res) => res.rows.len(),
-        norn_api::question_routes::QuestionAnswer::Historical(h) => h.result.rows.len(),
-    }
 }
 
 /// A run reading another run inherits the latter's read and source requirements.
 #[test]
 fn inherited_clearance_follows_transitive_question_results() {
     let next = T0_SECS.saturating_add(6);
-    let list_path = "/v1/objects/ops.TransitiveGuardRun";
     let object_path = "/v1/objects/ops.TransitiveGuardRun/transitive";
+    let question = "test.transitive_run_count";
     for synced in [true, false] {
         let cell = QuestionCell::open(true, false);
         cell.install_order_line_question(60_000, None);
@@ -2000,6 +1574,14 @@ fn inherited_clearance_follows_transitive_question_results() {
         cell.install_run_a_question();
         cell.install_transitive_flow();
         if synced {
+            cell.install_standard_question(
+                (question, TRANSITIVE_RUN),
+                "weight",
+                "occurred_at",
+                60_000,
+                None,
+                None,
+            );
             cell.sync_erpnext(T0);
         }
 
@@ -2028,37 +1610,35 @@ fn inherited_clearance_follows_transitive_question_results() {
             let (status, object) = cell.get(object_path, reader);
             assert_eq!(status, expected, "{label}: {object}");
             if status == 200 {
-                assert_eq!(object.get("withheld"), Some(&json!(true)), "{object}");
-                assert!(object.get("values").is_none_or(Value::is_null), "{object}");
+                assert_object_is_withheld(&object);
             }
             assert_eq!(cell.get("/v1/runs/transitive", reader).0, 404, "{label}");
-            assert_transitive_export_denied(&cell, label, reader);
+            assert_eq!(
+                call_export(&cell, TRANSITIVE_RUN, reader)
+                    .err()
+                    .map(|err| err.status),
+                Some(403),
+                "{label}"
+            );
             if synced {
-                assert_eq!(transitive_question_rows(&cell, reader), 0);
+                assert_run_question_rows(&cell, question, reader, 0);
             }
         }
         if synced {
-            let (status, list) = cell.get(list_path, BLIND);
-            assert_eq!(status, 200, "{list}");
-            assert!(
-                list.get("records")
-                    .and_then(Value::as_array)
-                    .is_some_and(|records| records
-                        .iter()
-                        .all(|record| record.get("id") != Some(&json!("transitive")))),
-                "{list}"
-            );
+            assert_list_hides_run(&cell, TRANSITIVE_RUN, "transitive", BLIND);
             assert_eq!(cell.get(&format!("{object_path}/history"), BLIND).0, 404);
-            assert_eq!(transitive_question_rows(&cell, ADMIN), 1);
+            assert_run_question_rows(&cell, question, ADMIN, 1);
         }
     }
 }
 
 #[test]
-fn persisted_question_results_enforce_the_reader_matrix_on_every_run_route() {
+fn persisted_question_clearance_matches_every_reader_route() {
+    use std::fmt::Write as _;
     let cell = QuestionCell::open(true, false);
     cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
+    cell.install_measurable_guard_flow();
+    cell.install_run_a_question();
     cell.sync_erpnext(T0);
 
     let run_id = "reader-matrix";
@@ -2066,151 +1646,73 @@ fn persisted_question_results_enforce_the_reader_matrix_on_every_run_route() {
     assert_eq!(status, 201, "{run}");
     assert_eq!(run.get("state"), Some(&json!("completed")), "{run}");
     assert_eq!(cell.melt_status(), 200);
-    let list_path = "/v1/objects/ops.QuestionGuardRun";
-    let object_path = format!("{list_path}/{run_id}");
-    for (auth, status, retry) in [
-        (ADMIN, 200, Some(200)),
-        (MEMBER, 200, None),
-        (ROW_BLIND, 404, Some(409)),
-        (ROW_CONDITIONAL, 404, Some(409)),
+    let path = format!("/v1/objects/{GUARD_RUN}/{run_id}");
+
+    let mut routes = String::new();
+    for (reader, auth, retry) in [
+        ("admin", ADMIN, true),
+        ("member", MEMBER, false),
+        ("blind", BLIND, false),
+        ("partial", PARTIAL, false),
+        ("row blind", ROW_BLIND, true),
+        ("row conditional", ROW_CONDITIONAL, true),
     ] {
-        for path in [object_path.as_str(), "/v1/runs/reader-matrix"] {
-            let (found, doc) = cell.get(path, auth);
-            assert_eq!(found, status, "{auth:?} {path}: {doc}");
+        let (object_status, object) = cell.get(&path, auth);
+        let run_status = cell.get("/v1/runs/reader-matrix", auth).0;
+        if auth == PARTIAL {
+            assert_object_is_withheld(&object);
         }
-        if let Some(expected) = retry {
-            let (status, doc) =
-                cell.start_at(GUARD_FLOW_ID, run_id, auth, T0_SECS.saturating_add(6));
-            assert_eq!(status, expected, "{auth:?}: {doc}");
+        assert!(writeln!(routes, "{reader}: object {object_status}, run {run_status}").is_ok());
+        if retry {
+            let (status, _) = cell.start_at(GUARD_FLOW_ID, run_id, auth, T0_SECS.saturating_add(6));
+            assert!(writeln!(routes, "  retry {status}").is_ok());
         }
-        if status == 404 {
-            let history = cell.get(&format!("{object_path}/history"), auth);
-            assert_eq!(history.0, 404, "{auth:?}: {}", history.1);
-            let (status, list) = cell.get(list_path, auth);
-            assert_eq!(status, 200, "{list}");
-            assert!(
-                list.get("records")
-                    .and_then(Value::as_array)
-                    .is_some_and(|records| records
-                        .iter()
-                        .all(|record| record.get("id") != Some(&json!(run_id)))),
-                "{list}"
+        if matches!(auth, BLIND | PARTIAL | ROW_BLIND | ROW_CONDITIONAL) {
+            assert_eq!(
+                cell.get(&format!("{path}/history"), auth).0,
+                404,
+                "{reader}"
             );
         }
+        if matches!(auth, BLIND | ROW_BLIND | ROW_CONDITIONAL) {
+            assert_list_hides_run(&cell, GUARD_RUN, run_id, auth);
+        }
+        if matches!(auth, BLIND | PARTIAL) {
+            assert_eq!(
+                call_export(&cell, GUARD_RUN, auth)
+                    .err()
+                    .map(|err| err.status),
+                Some(403),
+                "{reader}"
+            );
+            assert_run_question_rows(&cell, RUN_A_QUESTION_ID, auth, 0);
+        }
     }
-}
-
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "integration test fixture and assertions"
-)]
-fn row_conditional_policy_denied_on_persisted_run_and_inherited_object_reads() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-    cell.sync_erpnext(T0);
-
-    let start_body = json!({ "flow": GUARD_FLOW_ID, "runId": "q-row-cond-1" }).to_string();
-    let (status, run) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        ADMIN,
-        &start_body,
-        T0_SECS.saturating_add(5),
-    );
-    assert_eq!(status, 201, "{run}");
-    assert_eq!(run["state"], json!("completed"), "{run}");
-
-    // Uniform-policy MEMBER reads the persisted Run and Run object cleanly.
-    let (status, member_run) = cell.get("/v1/runs/q-row-cond-1", MEMBER);
-    assert_eq!(status, 200, "{member_run}");
-    let (status, member_obj) = cell.get("/v1/objects/ops.QuestionGuardRun/q-row-cond-1", MEMBER);
-    assert_eq!(status, 200, "{member_obj}");
-
-    // ROW_CONDITIONAL permits collection + synthetic ALL_MEMBERS in read(),
-    // but read_unconditional() is false on canon.OrderLine -> denied everywhere.
-    let (status, cond_run) = cell.get("/v1/runs/q-row-cond-1", ROW_CONDITIONAL);
-    assert_eq!(
-        status, 404,
-        "ROW_CONDITIONAL must be denied GET /v1/runs/{{id}}: {cond_run}"
-    );
-    let (status, cond_retry) = cell.call_at(
-        "POST",
-        "/v1/runs",
-        SCOPE,
-        ROW_CONDITIONAL,
-        &start_body,
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(
-        status, 409,
-        "ROW_CONDITIONAL exact retry must not leak run state: {cond_retry}"
-    );
-    let (status, cond_obj) = cell.get(
-        "/v1/objects/ops.QuestionGuardRun/q-row-cond-1",
-        ROW_CONDITIONAL,
-    );
-    assert_eq!(
-        status, 404,
-        "ROW_CONDITIONAL must be denied object get: {cond_obj}"
-    );
-    let (status, cond_history) = cell.get(
-        "/v1/objects/ops.QuestionGuardRun/q-row-cond-1/history",
-        ROW_CONDITIONAL,
-    );
-    assert_eq!(
-        status, 404,
-        "ROW_CONDITIONAL must be denied object history: {cond_history}"
-    );
-    let (status, cond_list) = cell.get("/v1/objects/ops.QuestionGuardRun", ROW_CONDITIONAL);
-    assert_eq!(status, 200, "{cond_list}");
-    assert!(
-        !cond_list["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == "q-row-cond-1"),
-        "ROW_CONDITIONAL must not see question-bearing run in list: {cond_list}"
-    );
+    assert_run_question_rows(&cell, RUN_A_QUESTION_ID, ADMIN, 1);
+    expect![[r"
+        admin: object 200, run 200
+          retry 200
+        member: object 200, run 200
+        blind: object 404, run 404
+        partial: object 200, run 404
+        row blind: object 404, run 404
+          retry 409
+        row conditional: object 404, run 404
+          retry 409
+    "]]
+    .assert_eq(&routes);
 }
 
 /// The persisted report for a connection bound to the `ERPNext` mapping.
 fn connection_record(id: &str, label: &str, connector: &str) -> BTreeMap<String, RuntimeValue> {
-    BTreeMap::from([
-        ("id".into(), RuntimeValue::from(id)),
-        ("system".into(), RuntimeValue::from("erpnext")),
-        ("label".into(), RuntimeValue::from(label)),
-        (
-            "target".into(),
-            RuntimeValue::from("http://erpnext.example:8000"),
-        ),
-        ("auth".into(), RuntimeValue::from("api_key")),
-        ("status".into(), RuntimeValue::from("ok")),
-        (
-            "last_sync_started_at".into(),
-            RuntimeValue::from("2026-08-06T12:00:00Z"),
-        ),
-        ("last_sync_ended_at".into(), RuntimeValue::Null),
-        ("last_trigger".into(), RuntimeValue::from("manual")),
-        ("watermark".into(), RuntimeValue::from("{}")),
-        ("rows_read".into(), RuntimeValue::from(0_i64)),
-        ("rows_landed".into(), RuntimeValue::from(0_i64)),
-        ("rows_quarantined".into(), RuntimeValue::from(0_i64)),
-        ("quarantine_reasons".into(), RuntimeValue::from("{}")),
-        ("last_error_code".into(), RuntimeValue::Null),
-        ("last_error_message".into(), RuntimeValue::Null),
-        ("connector_id".into(), RuntimeValue::from(connector)),
-        (
-            "source_schema_id".into(),
-            RuntimeValue::from("erpnext.rest.source"),
-        ),
-        (
-            "mapping_id".into(),
-            RuntimeValue::from("erpnext.rest.mapping"),
-        ),
-    ])
+    record(json!({
+        "id": id, "system": "erpnext", "label": label, "target": "http://erpnext.example:8000",
+        "auth": "api_key", "status": "ok", "last_sync_started_at": "2026-08-06T12:00:00Z",
+        "last_sync_ended_at": null, "last_trigger": "manual", "watermark": "{}",
+        "rows_read": 0, "rows_landed": 0, "rows_quarantined": 0, "quarantine_reasons": "{}",
+        "last_error_code": null, "last_error_message": null, "connector_id": connector,
+        "source_schema_id": "erpnext.rest.source", "mapping_id": "erpnext.rest.mapping",
+    }))
 }
 
 #[allow(
@@ -2313,10 +1815,7 @@ fn serve_cell(
 /// read.
 #[allow(clippy::expect_used, reason = "integration test fixture")]
 fn open_hosted_tenant(db: PathBuf) -> (CellScope, Tenant<NativeEngine>, FixturePrincipals, String) {
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
+    let scope = crate::hosted::scope("org_demo", "dev");
     let tenant = Tenant::open(
         scope.clone(),
         &DEMO_GRANTS,
@@ -2378,11 +1877,7 @@ fn read_timer_run(
     serde_json::from_str(&resp.body).unwrap()
 }
 
-/// Finding 6 (Hosted `Tenant::run_due` parity with HTTP configured
-/// sources): a hosted `Tenant` with a synced primary connection and an unsynced
-/// secondary configured connection (`Connect`) waking a sleeping timer flow via
-/// `Tenant::run_due(Some(&connect), due)` must settle the `norn.question@1`
-/// step as `StaleSource` (withholding the downstream action), matching HTTP.
+/// The hosted wake uses configured bindings at both the start and the alarm.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -2390,55 +1885,88 @@ fn read_timer_run(
     clippy::indexing_slicing,
     reason = "integration test fixture and assertions"
 )]
-fn hosted_tenant_run_due_enforces_configured_unsynced_connection() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let db = dir.path().join("cell.sqlite");
-    {
-        let seed = QuestionCell::open_with(true, false, Some(&db), &[], None);
-        seed.install_order_line_question(60_000, None);
-        seed.install_timer_question_guard_flow();
-        seed.sync_erpnext(T0);
+fn configured_timer_wake_settles_against_the_start_binding() {
+    for (change, start, wake, readback, failure) in [
+        (
+            None,
+            TWO_ERPNEXT_CONNS,
+            TWO_ERPNEXT_CONNS,
+            TWO_ERPNEXT_CONNS,
+            false,
+        ),
+        (
+            Some(ConfiguredDrift::AddConnection),
+            ERPNEXT_CONFIG,
+            TWO_ERPNEXT_CONNS,
+            ERPNEXT_CONFIG,
+            true,
+        ),
+        (
+            Some(ConfiguredDrift::ReplaceConnector),
+            ERPNEXT_CONFIG,
+            ERPNEXT_ALT_CONFIG,
+            ERPNEXT_ALT_CONFIG,
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("cell.sqlite");
+        {
+            let extra = if matches!(change, Some(ConfiguredDrift::ReplaceConnector)) {
+                vec![alt_connector()]
+            } else {
+                vec![]
+            };
+            let seed = QuestionCell::open_with(true, false, Some(&db), &extra, None);
+            seed.install_order_line_question(60_000, None);
+            seed.install_timer_question_guard_flow();
+            if !matches!(change, Some(ConfiguredDrift::ReplaceConnector)) {
+                seed.sync_erpnext(T0);
+            }
+        }
+        let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
+        let mut start = Connect::new(&scope, start, &vars).expect("start binding");
+        let wake = Connect::new(&scope, wake, &vars).expect("wake binding");
+        let mut readback = Connect::new(&scope, readback, &vars).expect("readback binding");
+        let started = start_timer_run(&mut tenant, &mut start, &principals, "configured");
+        assert_eq!(started.status, 201, "{}", started.body);
+        let started = crate::hosted::json_of(&started);
+        assert_eq!(started["state"], "sleeping_wait_sync", "{started}");
+        let due = tenant.next_due().expect("next_due").expect("timer due");
+        let work = tenant.run_due(Some(&wake), due).expect("run_due");
+        assert_eq!(work.timers, 1, "{work:#?}");
+        assert!(work.steps >= 1, "{work:#?}");
+        if !matches!(change, Some(ConfiguredDrift::AddConnection)) {
+            assert!(work.failed.is_empty(), "{work:#?}");
+        }
+        let object = read_timer_run(&mut tenant, &mut readback, &principals, "configured", due);
+        if failure {
+            assert_eq!(
+                object["values"]["slots"]["failure"],
+                definition_changed(),
+                "{object}"
+            );
+        } else {
+            assert_eq!(
+                object["values"]["slots"]["result"]["outcome"], "withheld_stale",
+                "{object}"
+            );
+            let melt = serve_cell(
+                &mut tenant,
+                &mut readback,
+                &principals,
+                "GET",
+                "/v1/objects/constitution.Melt/melt-7",
+                "",
+                due,
+            );
+            assert_eq!(melt.status, 404, "{}", melt.body);
+        }
     }
-    let (scope, mut tenant, principals, vars) = open_hosted_tenant(db);
-    let mut connect = Connect::new(&scope, TWO_ERPNEXT_CONNS, &vars).expect("connect");
+}
 
-    let started_resp = start_timer_run(&mut tenant, &mut connect, &principals, "q-tenant-wake-1");
-    assert_eq!(started_resp.status, 201, "{}", started_resp.body);
-    let started: Value = serde_json::from_str(&started_resp.body).unwrap();
-    assert_eq!(started["state"], json!("sleeping_wait_sync"), "{started}");
-
-    let due = tenant.next_due().expect("next_due").expect("timer due");
-    let work = tenant.run_due(Some(&connect), due).expect("tenant run_due");
-    assert_eq!(work.timers, 1, "{work:#?}");
-    assert!(work.steps >= 1, "{work:#?}");
-    assert!(work.failed.is_empty(), "{work:#?}");
-
-    let run_obj = read_timer_run(
-        &mut tenant,
-        &mut connect,
-        &principals,
-        "q-tenant-wake-1",
-        due,
-    );
-    assert_eq!(
-        run_obj["values"]["slots"]["result"]["outcome"],
-        json!("withheld_stale"),
-        "hosted Tenant::run_due must see configured unsynced secondary connection and settle StaleSource: {run_obj}"
-    );
-
-    let melt_resp = serve_cell(
-        &mut tenant,
-        &mut connect,
-        &principals,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7",
-        "",
-        due,
-    );
-    assert_eq!(
-        melt_resp.status, 404,
-        "downstream action must be withheld when configured secondary connection is unsynced"
-    );
+fn definition_changed() -> Value {
+    json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED })
 }
 
 struct MockProfileTransport {
@@ -2504,16 +2032,20 @@ impl Transport for MockProfileTransport {
     }
 }
 
+fn scope_query() -> ScopeQuery {
+    ScopeQuery {
+        org_id: Some("org_demo".into()),
+        environment_id: Some("dev".into()),
+    }
+}
+
 fn call_profile(
     cell: &QuestionCell,
     object_type: &str,
     auth: Option<&str>,
     transport: &dyn Transport,
 ) -> Result<norn_api::object_profile::NornObjectProfile, Refusal> {
-    let scope_q = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
+    let scope_q = scope_query();
     let _req = norn_cell_do::principal::RequestScope::new(&cell.principals);
     let actor =
         norn_cell_do::principal::PrincipalResolver::resolve(&cell.principals, auth, T0_SECS);
@@ -2525,6 +2057,16 @@ fn call_profile(
         &TestObjectAccess,
         transport,
     )
+}
+
+fn assert_summary_rows(cell: &QuestionCell, path: &str) {
+    let (status, document) = cell.get(path, ADMIN);
+    assert_eq!(status, 200, "{document}");
+    assert_eq!(
+        document.get("rows").and_then(Value::as_array).map(Vec::len),
+        Some(1),
+        "{document}"
+    );
 }
 
 fn call_export(cell: &QuestionCell, object_type: &str, auth: Option<&str>) -> Result<(), Refusal> {
@@ -2560,58 +2102,25 @@ fn call_export(cell: &QuestionCell, object_type: &str, auth: Option<&str>) -> Re
     reason = "integration test fixture and assertions"
 )]
 fn transform_reads_and_analytical_profile_enforce_inherited_question_clearance() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-    cell.sync_erpnext(T0);
+    let cell = QuestionCell::with_synced_guard();
 
     let (status, run) = cell.start(GUARD_FLOW_ID, "q-tf-prof-1", ADMIN);
     assert_eq!(status, 201, "{run}");
     assert_eq!(run["state"], json!("completed"), "{run}");
 
-    let compile_body = json!({
-        "id": "ops.run_summary",
-        "title": "Run summary",
-        "version": "0.1.0",
-        "sql": "SELECT r.run_id AS run_id, r.status AS status FROM \"ops.QuestionGuardRun\" r"
-    });
-    let (status, compiled) = cell.post("/v1/transforms:compile", ADMIN, &compile_body);
-    assert_eq!(status, 200, "{compiled}");
-    assert_eq!(compiled["admitted"], json!(true), "{compiled}");
-    let transform_artifact: ArtifactEnvelope =
-        serde_json::from_value(compiled["artifact"].clone()).expect("transform artifact");
-    cell.host
-        .install_artifacts(
-            std::slice::from_ref(&transform_artifact),
-            T0.saturating_add(5_500),
-        )
-        .expect("install transform");
-
-    let (blind_tf_status, blind_tf) = cell.get("/v1/transforms/ops.run_summary/rows", BLIND);
-    assert_eq!(
-        blind_tf_status, 403,
-        "BLIND must be denied transform reads: {blind_tf}"
+    cell.install_run_summary(
+        "ops.run_summary",
+        r#"SELECT r.run_id AS run_id, r.status AS status FROM "ops.QuestionGuardRun" r"#,
+        false,
     );
-    let (partial_tf_status, partial_tf) = cell.get("/v1/transforms/ops.run_summary/rows", PARTIAL);
-    assert_eq!(
-        partial_tf_status, 403,
-        "PARTIAL must be denied transform reads: {partial_tf}"
-    );
-    let (admin_tf_status, admin_tf) = cell.get("/v1/transforms/ops.run_summary/rows", ADMIN);
-    assert_eq!(admin_tf_status, 200, "{admin_tf}");
-    assert_eq!(
-        admin_tf["rows"].as_array().unwrap().len(),
-        1,
-        "ADMIN with inherited clearance must read transform rows: {admin_tf}"
-    );
-
-    let blind_prof = call_profile(&cell, "ops.QuestionGuardRun", BLIND, &PanicTransport)
-        .expect_err("BLIND analytical profile must deny");
-    assert_eq!(blind_prof.status, 403, "{blind_prof:?}");
-    let partial_prof = call_profile(&cell, "ops.QuestionGuardRun", PARTIAL, &PanicTransport)
-        .expect_err("PARTIAL analytical profile must deny");
-    assert_eq!(partial_prof.status, 403, "{partial_prof:?}");
-
+    let path = "/v1/transforms/ops.run_summary/rows";
+    for reader in [BLIND, PARTIAL] {
+        assert_eq!(cell.get(path, reader).0, 403, "{reader:?}");
+        let denied = call_profile(&cell, GUARD_RUN, reader, &PanicTransport)
+            .expect_err("profile must refuse");
+        assert_eq!(denied.status, 403, "{reader:?}: {denied:?}");
+    }
+    assert_summary_rows(&cell, path);
     let schema_pin = cell
         .host
         .analytics_tables()
@@ -2679,13 +2188,6 @@ fn assert_run_point_read(
     );
 }
 
-/// Should 4 (Per-run settlement evidence on point reads vs type-wide
-/// union on whole-type reads):
-/// (a) Transitive Run-reading-Run inheritance still holds on point reads.
-/// (b) An already-settled Run A (and a transitive Run T that depended on Run A)
-///     remain readable by a caller authorized for Run A's sources (`ORDER_ONLY`)
-///     even after a later unrelated Run B of the same type reads an additional
-///     restricted source (`canon.Delivery`), while whole-type reads deny.
 #[test]
 #[allow(
     clippy::expect_used,
@@ -2753,126 +2255,129 @@ fn point_reads_use_persisted_per_run_settlement_evidence_without_later_run_taint
     );
 }
 
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "linked-time entity fixture"
-)]
+fn entity(name: &str, object: Value, dependency: Option<&str>) -> ArtifactEnvelope {
+    let (Some((namespace, _)), Value::Object(mut object)) = (name.split_once('.'), object) else {
+        unreachable!("entity fixture requires a qualified name and an object");
+    };
+    object.insert("name".into(), json!(name));
+    let dependencies = dependency.into_iter().map(|id| json!({
+        "artifactId": format!("{id}.entity"), "kind": "entity", "required": true, "version": "0.1.0"
+    })).collect::<Vec<_>>();
+    let Ok(entity) = serde_json::from_value(json!({
+        "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
+        "namespace": namespace, "name": name, "version": "0.1.0", "lifecycle": "active", "scope": {},
+        "dependencies": dependencies, "provenance": { "source": "system" },
+        "payload": {"entityVersion": "2.0", "objectType": object}
+    })) else {
+        unreachable!("invalid entity fixture: {name}");
+    };
+    entity
+}
+
+fn occurred_at() -> Value {
+    json!({"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}})
+}
+
+fn amount() -> Value {
+    json!({"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}})
+}
+
 fn linked_time_artifacts() -> Vec<ArtifactEnvelope> {
-    let event: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "demo.Event.entity",
-        "kind": "entity",
-        "namespace": "demo",
-        "name": "demo.Event",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.Event",
-                "properties": [
-                    { "id": "occurred_at", "type": { "kind": "timestamp", "timezone": "utc" } }
-                ]
-            }
-        }
-    }))
-    .expect("event artifact");
-    let entry: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "demo.Entry.entity",
-        "kind": "entity",
-        "namespace": "demo",
-        "name": "demo.Entry",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [{
-            "artifactId": "demo.Event.entity",
-            "kind": "entity",
-            "required": true,
-            "version": "0.1.0"
-        }],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.Entry",
-                "properties": [
-                    {
-                        "id": "amount",
-                        "type": {
-                            "kind": "decimal",
-                            "scale": 2,
-                            "additivity": { "kind": "additive" }
-                        }
-                    }
-                ],
-                "links": [
-                    {
-                        "id": "event",
-                        "target": "demo.Event",
-                        "cardinality": { "to": "one", "from": "many" }
-                    }
-                ]
-            }
-        }
-    }))
-    .expect("entry artifact");
-    vec![event, entry]
+    vec![
+        entity("demo.Event", json!({"properties": [occurred_at()]}), None),
+        linked_grain("demo.Entry", "event", "demo.Event", Some("demo.Event")),
+    ]
 }
 
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "linked-time pre-commit fixture"
-)]
+fn linked_grain(
+    grain: &str,
+    link: &str,
+    target: &str,
+    dependency: Option<&str>,
+) -> ArtifactEnvelope {
+    entity(
+        grain,
+        json!({
+            "properties": [amount()],
+            "links": [{"id": link, "target": target, "cardinality": {"to": "one", "from": "many"}}]
+        }),
+        dependency,
+    )
+}
+
+fn subtype(name: &str, base: &str, properties: &Value) -> ArtifactEnvelope {
+    entity(
+        name,
+        json!({"extends": base, "properties": properties}),
+        Some(base),
+    )
+}
+
+fn record(value: Value) -> BTreeMap<String, RuntimeValue> {
+    let Ok(RuntimeValue::Object(values)) = RuntimeValue::from_json(value) else {
+        unreachable!("fixture must be a record");
+    };
+    values
+}
+
+fn put(object_type: &str, key: &str, values: Value) -> FactWriteRow {
+    FactWriteRow::Put {
+        object_type: object_type.into(),
+        key: key.into(),
+        values: record(values),
+    }
+}
+
+fn link(
+    object_type: &str,
+    property: &str,
+    source: &str,
+    target_type: &str,
+    target: &str,
+) -> LinkChange {
+    LinkChange::Add {
+        object_type: object_type.into(),
+        link: property.into(),
+        source: source.into(),
+        target: target.into(),
+        values: BTreeMap::new(),
+        target_type: Some(target_type.into()),
+    }
+}
+
+fn seed_records(
+    store: &mut CellStore<NativeEngine>,
+    scope: &CellScope,
+    writes: Vec<FactWriteRow>,
+    links: Vec<LinkChange>,
+) {
+    let committed = store.commit(&CommitBatch {
+        world: MAIN_WORLD.into(),
+        scope: scope.key(),
+        logical_time: T0,
+        writes,
+        links,
+        ..CommitBatch::default()
+    });
+    assert!(committed.is_ok(), "{committed:?}");
+}
+
 fn commit_linked_time_records(store: &mut CellStore<NativeEngine>, scope: &CellScope) {
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: scope.key(),
-            logical_time: T0,
-            writes: vec![
-                FactWriteRow::Put {
-                    object_type: "demo.Event".into(),
-                    key: "ev-1".into(),
-                    values: BTreeMap::from([(
-                        "occurred_at".into(),
-                        RuntimeValue::from("2026-08-06T12:00:00Z"),
-                    )]),
-                },
-                FactWriteRow::Put {
-                    object_type: "demo.Entry".into(),
-                    key: "en-1".into(),
-                    values: BTreeMap::from([(
-                        "amount".into(),
-                        RuntimeValue::Number("25".parse::<Decimal>().unwrap()),
-                    )]),
-                },
-            ],
-            links: vec![LinkChange::Add {
-                object_type: "demo.Entry".into(),
-                link: "event".into(),
-                source: "en-1".into(),
-                target: "ev-1".into(),
-                values: BTreeMap::new(),
-                target_type: Some("demo.Event".into()),
-            }],
-            ..CommitBatch::default()
-        })
-        .expect("commit linked time records");
+    seed_records(
+        store,
+        scope,
+        vec![
+            put(
+                "demo.Event",
+                "ev-1",
+                json!({"occurred_at": "2026-08-06T12:00:00Z"}),
+            ),
+            put("demo.Entry", "en-1", json!({"amount": 25})),
+        ],
+        vec![link("demo.Entry", "event", "en-1", "demo.Event", "ev-1")],
+    );
 }
 
-/// (Linked time target row gate in native evaluator & flow
-/// question step): a starter who can read the grain (`demo.Entry`) with full
-/// Population+Values but lacks clearance on the linked time target (`demo.Event`,
-/// at collection, Values-only, or row level) settles `Denied`, while an
-/// authorized starter (`ADMIN`) succeeds.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -2880,25 +2385,43 @@ fn commit_linked_time_records(store: &mut CellStore<NativeEngine>, scope: &CellS
     clippy::indexing_slicing,
     reason = "linked-time target row gate test"
 )]
-fn linked_time_target_denies_starter_lacking_target_clearance() {
-    let extra = linked_time_artifacts();
-    let cell = QuestionCell::open_with(
-        false,
-        false,
-        None,
-        &extra,
-        Some(&commit_linked_time_records),
+fn linked_time_targets_require_collection_value_and_row_clearance() {
+    type Setup = (
+        Vec<ArtifactEnvelope>,
+        PreCommitHook<'static>,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
     );
-    cell.assert_linked_target_gate(
-        "demo.Entry",
-        "event",
-        [
-            ("q-link-blind", BLIND),
-            ("q-link-partial", PARTIAL),
-            ("q-link-row-blind", ROW_BLIND),
-        ],
-        "q-link-admin",
-    );
+    let cases: [Setup; 2] = [
+        (
+            linked_time_artifacts(),
+            &commit_linked_time_records,
+            "demo.Entry",
+            "event",
+            BLIND,
+        ),
+        (
+            subtype_linked_order_artifacts(),
+            &commit_subtype_linked_orders,
+            "demo.BaseOrder",
+            "parent_order",
+            BASE_ONLY,
+        ),
+    ];
+    for (artifacts, commit, grain, link, no_population) in cases {
+        let cell = QuestionCell::open_with(false, false, None, &artifacts, Some(commit));
+        cell.assert_linked_target_gate(
+            grain,
+            link,
+            [
+                ("no-population", no_population),
+                ("no-values", PARTIAL),
+                ("no-rows", ROW_BLIND),
+            ],
+            "clear",
+        );
+    }
 }
 
 #[allow(clippy::expect_used, reason = "second connection fixture commit")]
@@ -2936,14 +2459,10 @@ fn commit_second_erpnext_connection_at(db_path: &std::path::Path) {
     .expect("commit second connection");
 }
 
-/// Major 4a (Second connection to the same connector drifts `STEP-PIN-1`):
-/// adding a second `source.Connection` bound to the SAME `(mapping_id, connector_id)`
-/// while a flow run is parked refuses the `norn.question@1` step with
-/// `question_step.definition_changed`.
 #[test]
 #[allow(clippy::expect_used, reason = "second connection drift test")]
 fn second_connection_to_same_connector_drifts_in_flight_question_step() {
-    const CASE: &str = "second connection to the same connector";
+    const CASE: &str = "second-connection-to-same-connector";
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cell.sqlite");
     {
@@ -2951,66 +2470,27 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
         cell.install_order_line_question(60_000, None);
         cell.install_decide_then_question_flow();
         cell.sync_erpnext(T0);
-        start_parked_decide_run(&cell, CASE, "q-second-conn-1");
+        assert_parked_decide(&cell, CASE, MEMBER);
     }
 
     // Add a second `source.Connection` bound to the EXACT SAME connector + mapping.
     commit_second_erpnext_connection_at(&db);
 
     let cell = QuestionCell::reopen_at(&db);
-    assert_approval_settles_definition_changed(
-        &cell,
-        CASE,
-        "q-second-conn-1",
-        "k-second-conn",
-        false,
-    );
-}
-
-#[test]
-fn timer_wake_is_fenced_by_configured_connection_additions_and_replacements() {
-    for change in [
-        ConfiguredDrift::AddConnection,
-        ConfiguredDrift::ReplaceConnector,
-    ] {
-        QuestionCell::assert_configured_timer_drift("configured-drift", change);
-    }
+    assert_approval_settles_definition_changed(&cell, CASE, false);
 }
 
 #[allow(clippy::expect_used, reason = "base entity fixture")]
 fn base_guard_run_entity() -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "ops.BaseGuardRun.entity",
-        "kind": "entity",
-        "namespace": "ops",
-        "name": "ops.BaseGuardRun",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "ops.BaseGuardRun",
-                "properties": [
-                    {
-                        "id": "audit_tag",
-                        "type": { "kind": "text" },
-                        "constraints": { "nullable": true }
-                    }
-                ]
-            }
-        }
-    }))
-    .expect("base entity")
+    entity(
+        "ops.BaseGuardRun",
+        json!({
+            "properties": [{"id": "audit_tag", "type": { "kind": "text" }, "constraints": {"nullable": true}}]
+        }),
+        None,
+    )
 }
 
-/// Major 5 (Base-type reads and bulk clearance with a Run subtype):
-/// when `ops.QuestionGuardRun` extends `ops.BaseGuardRun`, point reads, list
-/// reads, exports, profiles, and transforms over the base type `ops.BaseGuardRun`
-/// all inherit the Run subtype's persisted `canon.OrderLine` clearance.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3064,36 +2544,16 @@ fn base_type_reads_and_bulk_clearance_inherit_from_run_subtype() {
             .status,
         403
     );
-    let (st, compiled) = cell.post(
-        "/v1/transforms:compile",
-        ADMIN,
-        &json!({
-            "id": "ops.base_run_summary",
-            "title": "Base run summary",
-            "version": "0.1.0",
-            "sql": "SELECT r.id AS id FROM \"ops.BaseGuardRun\" r"
-        }),
+    cell.install_run_summary(
+        "ops.base_run_summary",
+        r#"SELECT r.id AS id FROM "ops.BaseGuardRun" r"#,
+        false,
     );
-    assert_eq!(st, 200, "{compiled}");
-    assert_eq!(compiled["admitted"], json!(true), "{compiled}");
-    let tf_art: ArtifactEnvelope = serde_json::from_value(compiled["artifact"].clone()).unwrap();
-    cell.host
-        .install_artifacts(std::slice::from_ref(&tf_art), T0.saturating_add(5_500))
-        .expect("install base transform");
-    assert_eq!(
-        cell.get("/v1/transforms/ops.base_run_summary/rows", BLIND)
-            .0,
-        403
-    );
-    let (st, admin_tf) = cell.get("/v1/transforms/ops.base_run_summary/rows", ADMIN);
-    assert_eq!(st, 200, "{admin_tf}");
-    assert_eq!(admin_tf["rows"].as_array().unwrap().len(), 1);
+    let path = "/v1/transforms/ops.base_run_summary/rows";
+    assert_eq!(cell.get(path, BLIND).0, 403);
+    assert_summary_rows(&cell, path);
 }
 
-/// Major 6 (Decider exact replay Run read gate): a decider eligible to
-/// approve `ask_review` (`BLIND_ADMIN`) who lacks inherited clearance on
-/// `canon.OrderLine` receives their decision and receipt on an exact replay of
-/// `POST /v1/decisions/{id}:decide`, while `run.state` is gated to `null`.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3101,37 +2561,11 @@ fn base_type_reads_and_bulk_clearance_inherit_from_run_subtype() {
     reason = "decider exact replay Run read gate test"
 )]
 fn decider_exact_replay_gates_run_state_while_preserving_receipt() {
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_decide_then_question_flow();
-    cell.sync_erpnext(T0);
+    let cell = QuestionCell::with_synced_review();
 
-    let (status, opened) = cell.start(DECIDE_FLOW_ID, "q-replay-gate-1", ADMIN);
-    assert_eq!(status, 201, "{opened}");
-    assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
-
-    let pending = format!("{SCOPE}&state=pending");
-    let (_, page) = cell.call_at(
-        "GET",
-        "/v1/decisions",
-        &pending,
-        BLIND_ADMIN,
-        "",
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(page["total"], json!(1), "{page}");
-    let decision_id = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let decide_body = json!({ "choice": "approve", "idempotencyKey": "k-replay-gate" }).to_string();
-
-    let (status, first) = cell.call_at(
-        "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
-        SCOPE,
-        BLIND_ADMIN,
-        &decide_body,
-        T0_SECS.saturating_add(6),
-    );
-    assert_eq!(status, 200, "{first}");
+    assert_parked_decide(&cell, "q-replay-gate-1", ADMIN);
+    let (path, decision_id) = approval_path(&cell, BLIND_ADMIN, true);
+    let first = approve(&cell, &path, BLIND_ADMIN, T0_SECS.saturating_add(6));
     assert_eq!(first["outcome"], json!("decided"), "{first}");
     assert_ne!(first["run"]["state"], json!("completed"), "{first}");
 
@@ -3139,15 +2573,7 @@ fn decider_exact_replay_gates_run_state_while_preserving_receipt() {
     assert_eq!(st, 200, "{admin_run}");
     assert_eq!(admin_run["state"], json!("completed"), "{admin_run}");
 
-    let (status, replayed) = cell.call_at(
-        "POST",
-        &format!("/v1/decisions/{decision_id}:decide"),
-        SCOPE,
-        BLIND_ADMIN,
-        &decide_body,
-        T0_SECS.saturating_add(7),
-    );
-    assert_eq!(status, 200, "{replayed}");
+    let replayed = approve(&cell, &path, BLIND_ADMIN, T0_SECS.saturating_add(7));
     assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
     assert_eq!(replayed["decision"]["id"], json!(decision_id));
     assert_eq!(replayed["decision"]["choice"], json!("approve"));
@@ -3184,10 +2610,6 @@ impl ObjectAccess for CountingObjectAccess {
     }
 }
 
-/// Should 7 (Inherited authorization BEFORE scanning in transform read
-/// and refresh): denying an unauthorized caller on `get_transform_rows` and
-/// `refresh_transform` happens inside the SQLite transaction BEFORE scanning
-/// any input rows (`row_checks == 0`).
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3197,38 +2619,19 @@ impl ObjectAccess for CountingObjectAccess {
 )]
 fn transform_read_and_refresh_check_inherited_authz_before_scanning_rows() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let cell = QuestionCell::open(true, false);
-    cell.install_order_line_question(60_000, None);
-    cell.install_guard_flow(None);
-    cell.sync_erpnext(T0);
+    let cell = QuestionCell::with_synced_guard();
 
     let (status, run) = cell.start(GUARD_FLOW_ID, "q-prescan-1", ADMIN);
     assert_eq!(status, 201, "{run}");
     assert_eq!(run["state"], json!("completed"), "{run}");
 
-    let (st, compiled) = cell.post(
-        "/v1/transforms:compile",
-        ADMIN,
-        &json!({
-            "id": "ops.run_summary",
-            "title": "Run summary",
-            "version": "0.1.0",
-            "sql": "SELECT r.run_id AS run_id, r.status AS status FROM \"ops.QuestionGuardRun\" r"
-        }),
+    cell.install_run_summary(
+        "ops.run_summary",
+        r#"SELECT r.run_id AS run_id, r.status AS status FROM "ops.QuestionGuardRun" r"#,
+        true,
     );
-    assert_eq!(st, 200, "{compiled}");
-    let mut tf_val = compiled["artifact"].clone();
-    tf_val["payload"]["maintenance"] = json!("materialized");
-    tf_val["payload"]["refresh"] = json!({ "policy": "manual" });
-    let tf_art: ArtifactEnvelope = serde_json::from_value(tf_val).unwrap();
-    cell.host
-        .install_artifacts(std::slice::from_ref(&tf_art), T0.saturating_add(5_500))
-        .expect("install materialized transform");
 
-    let scope_q = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
+    let scope_q = scope_query();
     let now = norn_kernel::LogicalTime::from_millis(T0.saturating_add(10_000));
     let counting = CountingObjectAccess {
         row_checks: AtomicUsize::new(0),
@@ -3280,161 +2683,35 @@ fn transform_read_and_refresh_check_inherited_authz_before_scanning_rows() {
     assert!(counting.row_checks.load(Ordering::SeqCst) > 0);
 }
 
-#[allow(clippy::expect_used, reason = "subtype linked-target fixture")]
 fn subtype_linked_order_artifacts() -> Vec<ArtifactEnvelope> {
-    let base: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "demo.BaseOrder.entity",
-        "kind": "entity",
-        "namespace": "demo",
-        "name": "demo.BaseOrder",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.BaseOrder",
-                "properties": [
-                    {
-                        "id": "amount",
-                        "type": {
-                            "kind": "decimal",
-                            "scale": 2,
-                            "additivity": { "kind": "additive" }
-                        }
-                    }
-                ],
-                "links": [
-                    {
-                        "id": "parent_order",
-                        "target": "demo.TimedOrder",
-                        "cardinality": { "to": "one", "from": "many" }
-                    }
-                ]
-            }
-        }
-    }))
-    .expect("base order");
-    let timed: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "demo.TimedOrder.entity",
-        "kind": "entity",
-        "namespace": "demo",
-        "name": "demo.TimedOrder",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [{
-            "artifactId": "demo.BaseOrder.entity",
-            "kind": "entity",
-            "required": true,
-            "version": "0.1.0"
-        }],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.TimedOrder",
-                "extends": "demo.BaseOrder",
-                "properties": [
-                    { "id": "occurred_at", "type": { "kind": "timestamp", "timezone": "utc" } }
-                ]
-            }
-        }
-    }))
-    .expect("timed order");
-    vec![base, timed]
+    vec![
+        linked_grain("demo.BaseOrder", "parent_order", "demo.TimedOrder", None),
+        subtype("demo.TimedOrder", "demo.BaseOrder", &json!([occurred_at()])),
+    ]
 }
 
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "subtype linked-target commit fixture"
-)]
 fn commit_subtype_linked_orders(store: &mut CellStore<NativeEngine>, scope: &CellScope) {
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: scope.key(),
-            logical_time: T0,
-            writes: vec![
-                FactWriteRow::Put {
-                    object_type: "demo.TimedOrder".into(),
-                    key: "ord-timed-1".into(),
-                    values: BTreeMap::from([
-                        (
-                            "amount".into(),
-                            RuntimeValue::Number("5".parse::<Decimal>().unwrap()),
-                        ),
-                        (
-                            "occurred_at".into(),
-                            RuntimeValue::from("2026-08-06T12:00:00Z"),
-                        ),
-                    ]),
-                },
-                FactWriteRow::Put {
-                    object_type: "demo.BaseOrder".into(),
-                    key: "ord-child-1".into(),
-                    values: BTreeMap::from([(
-                        "amount".into(),
-                        RuntimeValue::Number("30".parse::<Decimal>().unwrap()),
-                    )]),
-                },
-            ],
-            links: vec![LinkChange::Add {
-                object_type: "demo.BaseOrder".into(),
-                link: "parent_order".into(),
-                source: "ord-child-1".into(),
-                target: "ord-timed-1".into(),
-                values: BTreeMap::new(),
-                target_type: Some("demo.TimedOrder".into()),
-            }],
-            ..CommitBatch::default()
-        })
-        .expect("commit subtype linked orders");
-}
-
-/// (Explicit grain vs linked-target role for descendant
-/// subtype linked targets): `demo.BaseOrder` links via `parent_order` to its
-/// descendant subtype `demo.TimedOrder`. Starters who can read `demo.BaseOrder`
-/// but lack `Values` (`PARTIAL`) or `Population` (`BASE_ONLY`) on
-/// `demo.TimedOrder` must settle `Denied`, while `ADMIN` succeeds.
-#[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "subtype linked-target test"
-)]
-fn subtype_linked_target_denies_starter_without_target_clearance() {
-    let extra = subtype_linked_order_artifacts();
-    let cell = QuestionCell::open_with(
-        false,
-        false,
-        None,
-        &extra,
-        Some(&commit_subtype_linked_orders),
-    );
-    cell.assert_linked_target_gate(
-        "demo.BaseOrder",
-        "parent_order",
-        [
-            ("q-sublink-base", BASE_ONLY),
-            ("q-sublink-partial", PARTIAL),
-            ("q-sublink-row-blind", ROW_BLIND),
+    seed_records(
+        store,
+        scope,
+        vec![
+            put(
+                "demo.TimedOrder",
+                "ord-timed-1",
+                json!({"occurred_at": "2026-08-06T12:00:00Z", "amount": 5}),
+            ),
+            put("demo.BaseOrder", "ord-child-1", json!({"amount": 30})),
         ],
-        "q-sublink-admin",
+        vec![link(
+            "demo.BaseOrder",
+            "parent_order",
+            "ord-child-1",
+            "demo.TimedOrder",
+            "ord-timed-1",
+        )],
     );
 }
 
-/// (Key revision hash before persisting EVERY non-genesis
-/// step answer): `ADMIN` holds whole-world `Values` and settles a non-genesis
-/// question step; a later reader (`ORDER_ONLY`) who has clearance on
-/// `canon.OrderLine` and the Run (but lacks whole-world `Values`) observes only
-/// the keyed revision handle in persisted history, never the raw ledger head.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3494,102 +2771,30 @@ fn step_answer_keys_non_genesis_revision_hash_even_for_world_values_starter() {
     );
 }
 
-#[allow(clippy::expect_used, reason = "concrete subtype settlement fixture")]
 fn secret_subtype_order_artifacts() -> Vec<ArtifactEnvelope> {
-    let base: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "demo.BaseOrder.entity",
-        "kind": "entity",
-        "namespace": "demo",
-        "name": "demo.BaseOrder",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.BaseOrder",
-                "properties": [
-                    { "id": "occurred_at", "type": { "kind": "timestamp", "timezone": "utc" } },
-                    {
-                        "id": "amount",
-                        "type": {
-                            "kind": "decimal",
-                            "scale": 2,
-                            "additivity": { "kind": "additive" }
-                        }
-                    }
-                ]
-            }
-        }
-    }))
-    .expect("base order");
-    let secret: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "demo.SecretOrder.entity",
-        "kind": "entity",
-        "namespace": "demo",
-        "name": "demo.SecretOrder",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [{
-            "artifactId": "demo.BaseOrder.entity",
-            "kind": "entity",
-            "required": true,
-            "version": "0.1.0"
-        }],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "demo.SecretOrder",
-                "extends": "demo.BaseOrder",
-                "properties": []
-            }
-        }
-    }))
-    .expect("secret order");
-    vec![base, secret]
+    vec![
+        entity(
+            "demo.BaseOrder",
+            json!({"properties": [occurred_at(), amount()]}),
+            None,
+        ),
+        subtype("demo.SecretOrder", "demo.BaseOrder", &json!([])),
+    ]
 }
 
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "concrete subtype commit fixture"
-)]
 fn commit_secret_subtype_order(store: &mut CellStore<NativeEngine>, scope: &CellScope) {
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: scope.key(),
-            logical_time: T0,
-            writes: vec![FactWriteRow::Put {
-                object_type: "demo.SecretOrder".into(),
-                key: "sec-ord-1".into(),
-                values: BTreeMap::from([
-                    (
-                        "occurred_at".into(),
-                        RuntimeValue::from("2026-08-06T12:00:00Z"),
-                    ),
-                    (
-                        "amount".into(),
-                        RuntimeValue::Number("77".parse::<Decimal>().unwrap()),
-                    ),
-                ]),
-            }],
-            ..CommitBatch::default()
-        })
-        .expect("commit secret subtype order");
+    seed_records(
+        store,
+        scope,
+        vec![put(
+            "demo.SecretOrder",
+            "sec-ord-1",
+            json!({"occurred_at": "2026-08-06T12:00:00Z", "amount": 77}),
+        )],
+        vec![],
+    );
 }
 
-/// Major 6 (Persist concrete contributor types in settlement evidence):
-/// a Run settles a question over base grain `demo.BaseOrder` whose contributing
-/// row has concrete subtype `demo.SecretOrder`. A later reader (`BASE_ONLY`)
-/// granted ONLY `demo.BaseOrder` (and NOT `demo.SecretOrder`) must be denied
-/// reading the settled Run across `/v1/runs/{id}` and `/v1/objects/...`.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3606,57 +2811,20 @@ fn settled_run_from_restricted_concrete_subtype_denies_base_type_only_reader() {
         &extra,
         Some(&commit_secret_subtype_order),
     );
-    let (status, doc) = cell.get("/v1/questions:metrics", ADMIN);
-    assert_eq!(status, 200, "{doc}");
-    let metric_name = doc["metrics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["objectType"] == json!("demo.BaseOrder") && m["expression"] == json!("amount"))
-        .and_then(|m| m["name"].as_str())
-        .expect("derived metric for demo.BaseOrder")
-        .to_owned();
-    let body = json!({
-        "kind": "question",
-        "id": QUESTION_ID,
-        "payload": {
-            "irVersion": "0.1",
-            "name": QUESTION_ID,
-            "objectSet": "demo.BaseOrder",
-            "calendar": "iso_utc",
-            "aggregate": [{ "metric": metric_name }],
-            "groupBy": [{ "path": { "property": "occurred_at" }, "grain": "day" }],
-            "window": { "start": "2026-08-01T00:00:00Z", "end": "2026-08-10T00:00:00Z" },
-            "freshness": { "kind": "live", "maxAgeMs": 60_000 }
-        }
-    });
-    let (st, installed) = cell.post("/v1/definitions:install", ADMIN, &body);
-    assert_eq!(st, 200, "{installed}");
+    let metric = cell.metric_name("demo.BaseOrder", "amount", None);
+    cell.install_august_question(
+        "demo.BaseOrder",
+        &metric,
+        &json!({"property": "occurred_at"}),
+    );
     cell.install_guard_flow(None);
 
     let (st, run) = cell.start(GUARD_FLOW_ID, "q-concrete-sub-1", ADMIN);
     assert_eq!(st, 201, "{run}");
     assert_eq!(run["state"], json!("completed"), "{run}");
 
-    assert_eq!(
-        cell.get("/v1/runs/q-concrete-sub-1", BASE_ONLY).0,
-        404,
-        "base-only reader must be denied reading Run settled from restricted subtype"
-    );
-    assert_eq!(
-        cell.get(
-            "/v1/objects/ops.QuestionGuardRun/q-concrete-sub-1",
-            BASE_ONLY
-        )
-        .0,
-        404
-    );
-    let (list_st, list_doc) = cell.get("/v1/objects/ops.QuestionGuardRun", BASE_ONLY);
-    assert_eq!(list_st, 200, "{list_doc}");
-    assert!(
-        list_doc["records"].as_array().unwrap().is_empty(),
-        "base-only reader must not list Run settled from restricted subtype: {list_doc}"
-    );
+    assert_run_point_read(&cell, GUARD_RUN, "q-concrete-sub-1", BASE_ONLY, 404);
+    assert_list_hides_run(&cell, GUARD_RUN, "q-concrete-sub-1", BASE_ONLY);
     assert_eq!(cell.get("/v1/runs/q-concrete-sub-1", ADMIN).0, 200);
 }
 
@@ -3802,10 +2970,6 @@ fn seeded_serving_questions_tenant(scope: &CellScope) -> Tenant<NativeEngine> {
     Tenant::seeded(scope.clone(), &DEMO_GRANTS, store, Some(demo_questions)).expect("tenant")
 }
 
-/// Major 6 & Major 7: scoped `ConnectionBindings` must reach the
-/// `serving_questions` (`DemoQuestions`) named-runtime path too, and static
-/// host-declared named plans must verify against their independent run-start
-/// pin without circular fallback.
 #[test]
 #[allow(
     clippy::unwrap_used,
@@ -3814,10 +2978,7 @@ fn seeded_serving_questions_tenant(scope: &CellScope) -> Tenant<NativeEngine> {
     reason = "serving_questions connector replacement test"
 )]
 fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
+    let scope = crate::hosted::scope("org_demo", "dev");
     let mut tenant = seeded_serving_questions_tenant(&scope);
     let principals = FixturePrincipals::new(TEST_FIXTURES, tenant.caller());
     let vars = json!({
@@ -3825,65 +2986,46 @@ fn serving_questions_named_runtime_applies_scoped_connector_bindings() {
         "NORN_SOURCE_ALLOWED_HOSTS": SANDBOX_HOSTS,
     })
     .to_string();
-    let mut connect_v1 = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("connect v1");
-    let mut connect_v2 = Connect::new(&scope, ERPNEXT_ALT_CONFIG, &vars).expect("connect v2");
-
-    // 1. Unchanged config on `serving_questions` passes the independent run-start
-    //    pin for static `demo.yield_week` and settles cleanly via RequiredSources.
-    let ok_resp = start_timer_run(&mut tenant, &mut connect_v1, &principals, "q-serving-ok");
-    assert_eq!(ok_resp.status, 201, "{}", ok_resp.body);
-    let due_ok = tenant.next_due().expect("next_due").expect("timer due");
-    let work_ok = tenant
-        .run_due(Some(&connect_v1), due_ok)
-        .expect("run_due ok");
-    assert_eq!(work_ok.timers, 1, "{work_ok:#?}");
-    assert!(work_ok.failed.is_empty(), "{work_ok:#?}");
-    let ok_obj = read_timer_run(
-        &mut tenant,
-        &mut connect_v1,
-        &principals,
-        "q-serving-ok",
-        due_ok,
-    );
-    assert_eq!(
-        ok_obj["values"]["status"],
-        json!("completed"),
-        "unchanged serving_questions config must pass STEP-PIN-1 and settle cleanly: {ok_obj}"
-    );
-    assert_eq!(
-        ok_obj["values"]["slots"]["result"]["outcome"],
-        json!("withheld_stale"),
-        "configured connector binding on serving_questions must enforce RequiredSources: {ok_obj}"
-    );
-
-    let drift_resp = serve_cell(
-        &mut tenant,
-        &mut connect_v1,
-        &principals,
-        "POST",
-        "/v1/runs",
-        &json!({ "flow": TIMER_FLOW_ID, "runId": "q-serving-drift" }).to_string(),
-        due_ok.saturating_add(1_000),
-    );
-    assert_eq!(drift_resp.status, 201, "{}", drift_resp.body);
-    let due_drift = tenant.next_due().expect("next_due").expect("timer due");
-    let work_drift = tenant
-        .run_due(Some(&connect_v2), due_drift)
-        .expect("run_due drift");
-    assert_eq!(work_drift.timers, 1, "{work_drift:#?}");
-    assert!(work_drift.failed.is_empty(), "{work_drift:#?}");
-    let drift_obj = read_timer_run(
-        &mut tenant,
-        &mut connect_v2,
-        &principals,
-        "q-serving-drift",
-        due_drift,
-    );
-    assert_eq!(
-        drift_obj["values"]["slots"]["failure"],
-        json!({ "_tag": "Refused", "code": question_step_codes::DEFINITION_CHANGED }),
-        "replacing configured connector ID on serving_questions must drift STEP-PIN-1: {drift_obj}"
-    );
+    let mut original = Connect::new(&scope, ERPNEXT_CONFIG, &vars).expect("original connection");
+    let mut replacement = Connect::new(&scope, ERPNEXT_ALT_CONFIG, &vars).expect("replacement");
+    let mut now = T0_SECS.saturating_add(5).saturating_mul(1_000);
+    for (run, drifted) in [("named-original", false), ("named-replacement", true)] {
+        let body = json!({"flow": TIMER_FLOW_ID, "runId": run}).to_string();
+        let start = serve_cell(
+            &mut tenant,
+            &mut original,
+            &principals,
+            "POST",
+            "/v1/runs",
+            &body,
+            now,
+        );
+        assert_eq!(start.status, 201, "{}", start.body);
+        let due = tenant.next_due().expect("next_due").expect("timer due");
+        let wake = if drifted {
+            &mut replacement
+        } else {
+            &mut original
+        };
+        let work = tenant.run_due(Some(wake), due).expect("run_due");
+        assert_eq!(work.timers, 1, "{work:#?}");
+        assert!(work.failed.is_empty(), "{work:#?}");
+        let object = read_timer_run(&mut tenant, wake, &principals, run, due);
+        if drifted {
+            assert_eq!(
+                object["values"]["slots"]["failure"],
+                definition_changed(),
+                "{object}"
+            );
+        } else {
+            assert_eq!(object["values"]["status"], "completed", "{object}");
+            assert_eq!(
+                object["values"]["slots"]["result"]["outcome"], "withheld_stale",
+                "{object}"
+            );
+        }
+        now = due.saturating_add(1_000);
+    }
 }
 
 #[test]
