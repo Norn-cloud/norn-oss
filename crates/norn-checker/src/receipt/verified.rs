@@ -40,6 +40,7 @@ pub fn check_artifact_set_with_verified_receipt_by(
         artifact_set: artifacts.identity.clone(),
         identifier_profile: &version.identifier_profile,
         flow_source_map: version.flow_source_map.as_ref(),
+        source_spans: Some(&artifacts.source_spans),
         retained: true,
         check,
     })

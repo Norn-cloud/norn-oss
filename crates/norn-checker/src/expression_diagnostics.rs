@@ -136,7 +136,7 @@ pub(crate) fn runtime_source_span(document: &RuntimeValue) -> Option<(String, So
         .as_object()?;
     let offset = |key: &str| {
         let value = span.get(key)?;
-        if value.as_decimal()?.normalize().scale() != 0 {
+        if !value.as_decimal()?.is_integer() {
             return None;
         }
         usize::try_from(value.as_i64()?).ok()
