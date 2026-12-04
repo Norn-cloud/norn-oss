@@ -11,6 +11,7 @@ mod cli_contract;
 mod eval;
 mod explain;
 mod explain_support;
+mod explore_mcp;
 mod local;
 mod mcp;
 mod mcp_tools;
@@ -87,12 +88,19 @@ impl CheckArgs {
     }
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct McpArgs {
+    /// Enable ephemeral in-memory scenario exploration tools.
+    #[arg(long)]
+    explore: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// Explain an action, law or concept through the shared checker.
     Explain(explain::ExplainArgs),
     /// Serve available human operations over bounded MCP stdio.
-    Mcp,
+    Mcp(McpArgs),
     /// Discover and invoke a remote server's live MCP catalog.
     Remote(remote::RemoteArgs),
     /// Plan and apply a pack on a running hosted cell (HOST-INSTALL-1).
@@ -356,7 +364,7 @@ fn legacy_to_output(result: Result<(String, bool), String>) -> authoring::Comman
 pub(crate) fn run(command: Command) -> authoring::CommandOutput {
     match command {
         Command::Explain(args) => legacy_to_output(explain::execute(&args)),
-        Command::Mcp => legacy_to_output(mcp::serve()),
+        Command::Mcp(args) => legacy_to_output(mcp::serve(args.explore)),
         Command::Capabilities { cursor } => legacy_to_output(mcp::capabilities(cursor.as_deref())),
         Command::Remote(args) => legacy_to_output(remote::execute(&args)),
         Command::Cell(args) => legacy_to_output(cell::execute(&args)),

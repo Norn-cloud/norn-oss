@@ -89,6 +89,11 @@ fn step_variants_schema() -> Vec<Value> {
             "org": {"type":"string"}, "env": {"type":"string"},
             "quarantined": {"type":"boolean"}, "findingCount": {"type":"integer", "minimum":0}}
     }));
+    variants.push(json!({
+        "type":"object","additionalProperties":false,"required":["op","expr","holds"],
+        "properties":{"op":{"const":"assert_invariant"},"type":{"type":"string"},
+            "expr":{"type":"string"},"holds":{"type":"boolean"}}
+    }));
     variants
 }
 
@@ -189,6 +194,7 @@ fn runtime_step_schemas() -> Vec<Value> {
             &["op", "actionId", "idempotencyKey", "input"],
             &[
                 ("assertReceipt", json!({ "type": "boolean" })),
+                ("pending", json!({"type":"boolean"})),
                 ("replayed", json!({ "type": "boolean" })),
                 ("objectType", json!({ "type": "string" })),
                 ("objectId", json!({ "type": "string" })),

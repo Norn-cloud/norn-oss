@@ -30,6 +30,7 @@ const VALID_STEP_OPS: &[&str] = &[
     "retain_function_receipt",
     "observation",
     "assert_quarantine",
+    "assert_invariant",
 ];
 const DEFAULT_RECEIPT_DEADLINE_MS: u64 = 3_600_000;
 
@@ -174,7 +175,11 @@ fn parse_pack_object(val: &RuntimeValue, base_dir: &Path) -> Result<PackInput, S
     }
 }
 
-fn parse_step(val: &RuntimeValue, base_dir: &Path, ctx: &str) -> Result<ScenarioStep, String> {
+pub(super) fn parse_step(
+    val: &RuntimeValue,
+    base_dir: &Path,
+    ctx: &str,
+) -> Result<ScenarioStep, String> {
     let obj = val
         .as_object()
         .ok_or_else(|| format!("{ctx}: step must be a JSON object. {SCENARIO_HINT}"))?;
@@ -216,6 +221,15 @@ fn parse_step(val: &RuntimeValue, base_dir: &Path, ctx: &str) -> Result<Scenario
                     .cloned()
                     .ok_or_else(|| format!("{ctx}: mapping is required"))?,
                 replayed: opt_bool(obj, "replayed", ctx)?,
+            })
+        }
+        "assert_invariant" => {
+            reject_unknown_keys(obj, &["op", "expr", "type", "holds"], ctx)?;
+            Ok(ScenarioStep::AssertInvariant {
+                expr: req_string(obj, "expr", ctx)?,
+                object_type: opt_string(obj, "type", ctx)?,
+                holds: opt_bool(obj, "holds", ctx)?
+                    .ok_or_else(|| format!("{ctx}: holds is required"))?,
             })
         }
         "assert_quarantine" => {
@@ -385,6 +399,7 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         "refusalCode",
         "diagnosticCode",
         "assertReceipt",
+        "pending",
         "replayed",
         "objectType",
         "objectId",
@@ -625,6 +640,7 @@ fn parse_expect(obj: &RuntimeObject, allowed: &[&str], ctx: &str) -> Result<Step
         definitions_version: opt_u64(exp, "definitionsVersion", &expect_ctx)?,
         ripple_ids: opt_string_vec(exp, "rippleIds", &expect_ctx)?,
         assert_receipt: opt_bool(exp, "assertReceipt", &expect_ctx)?,
+        pending: opt_bool(exp, "pending", &expect_ctx)?,
         replayed: opt_bool(exp, "replayed", &expect_ctx)?,
         object_type: opt_string(exp, "objectType", &expect_ctx)?,
         object_id: opt_string(exp, "objectId", &expect_ctx)?,

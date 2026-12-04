@@ -74,6 +74,7 @@ use crate::lifecycle_init::with_initial_states;
 use crate::limits::EnvelopeLimits;
 use crate::observations::{LogicalTime, World};
 
+mod fact_change;
 mod lifecycle_admission;
 
 pub(crate) use lifecycle_admission::{
@@ -87,6 +88,7 @@ pub const PROPERTY_DOMAIN_RULE_ID: &str = "norn.values.property_validity";
 /// property defaults along `extends`.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCatalog<'a> {
+    pub(crate) observer: Option<&'a dyn crate::action_commit::trace::DecisionObserver>,
     pub(crate) action_rules: &'a [crate::SynchronousRule],
     pub(crate) transition_guards: Option<&'a [crate::TransitionGuard]>,
     pub(crate) law_artifacts: Vec<&'a norn_ir::ArtifactEnvelope>,
@@ -150,6 +152,7 @@ impl<'a> TypeCatalog<'a> {
     pub fn new(types: impl IntoIterator<Item = &'a ObjectTypeDef>) -> Self {
         norn_ir::counters::bump(norn_ir::counters::Counter::TypeCatalogBuilds);
         Self {
+            observer: None,
             action_rules: &[],
             transition_guards: None,
             types: types
@@ -164,6 +167,16 @@ impl<'a> TypeCatalog<'a> {
             work: Arc::default(),
             laws: crate::governing_laws::LawMemo::default(),
         }
+    }
+
+    /// Attach ephemeral evidence collection to this catalog.
+    #[must_use]
+    pub fn with_decision_observer(
+        mut self,
+        observer: &'a dyn crate::action_commit::trace::DecisionObserver,
+    ) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     /// ADMIT-CACHE-1: this catalog's definition work, to share with
@@ -2728,7 +2741,7 @@ fn prepare_decision_with_limits_for<X>(
     let mut working: BTreeMap<FactKey, Working> = BTreeMap::new();
     let mut events = Vec::with_capacity(output.facts.len());
     for change in &output.facts {
-        events.push(apply_change(
+        events.push(fact_change::apply_change(
             catalog,
             slice,
             &mut working,
@@ -2791,6 +2804,7 @@ fn prepare_decision_with_limits_for<X>(
     }
 
     let (reads, writes) = partition_reads_and_writes(slice, working);
+    crate::action_commit::trace::observe_written_types(catalog, &writes);
     crate::decision_links::validate_decision_links(
         catalog,
         slice,
@@ -3014,286 +3028,6 @@ pub(crate) fn fact_key(change: &FactChange) -> FactKey {
 /// subtype identities while a decision names a declared supertype; only an
 /// existing read identity authorizes that alias. Writes retain the version
 /// read, so compare-and-swap is unchanged.
-fn slice_identity(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    working: &BTreeMap<FactKey, Working>,
-    key: FactKey,
-) -> FactKey {
-    if working.contains_key(&key) || slice.contains_key(&key) {
-        return key;
-    }
-    // Only objects that exist: an absent read (an optional or missing entry)
-    // is not an object a write could mean.
-    let read: BTreeSet<&FactKey> = slice
-        .iter()
-        .filter(|(_, state)| state.values.is_some())
-        .map(|(read, _)| read)
-        .filter(|read| {
-            read.key == key.key
-                && read.object_type != key.object_type
-                && catalog
-                    .ancestry(&read.object_type)
-                    .iter()
-                    .any(|ancestor| ancestor.name == key.object_type)
-        })
-        .collect();
-    let mut read = read.into_iter();
-    match (read.next(), read.next()) {
-        (Some(only), None) => only.clone(),
-        _ => key,
-    }
-}
-
-/// Applies one change to the working copy and returns its ledger event.
-#[allow(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "one change is resolved atomically across the declared fact variants"
-)]
-fn apply_change<X>(
-    catalog: &TypeCatalog<'_>,
-    slice: &FactSlice,
-    working: &mut BTreeMap<FactKey, Working>,
-    change: &FactChange,
-    origin: AdmissionOrigin,
-    source_owned_targets: &BTreeSet<FactKey>,
-    stamp: Option<&CreatorStamp>,
-    fuel: &mut TurnFuel,
-) -> Result<FactEvent, DecisionRefusal<X>> {
-    let key = match change {
-        // Only a write to an object the decision read is resolved: a create
-        // or delete names exactly the identity it means.
-        FactChange::Set { .. } | FactChange::Transition { .. } => {
-            slice_identity(catalog, slice, working, fact_key(change))
-        }
-        FactChange::Create { .. } | FactChange::Delete { .. } => fact_key(change),
-    };
-    if source_owned_targets.iter().any(|source_owned| {
-        source_owned.key == key.key
-            && (source_owned.object_type == key.object_type
-                || catalog
-                    .ancestry(&source_owned.object_type)
-                    .iter()
-                    .any(|ancestor| ancestor.name == key.object_type)
-                || catalog
-                    .ancestry(&key.object_type)
-                    .iter()
-                    .any(|ancestor| ancestor.name == source_owned.object_type))
-    }) {
-        return Err(DecisionRefusal::SourceOwnedTarget { key });
-    }
-    if !catalog.contains(&key.object_type) {
-        return Err(DecisionRefusal::UnknownType {
-            object_type: key.object_type.as_str().to_owned(),
-        });
-    }
-    let protected_action_call = key.object_type.as_str() == crate::action_commit::ACTION_CALL_TYPE;
-    let protected_manifest = key.object_type.as_str() == crate::action_commit::OWNED_ROWS_TYPE;
-    let protected_child = catalog.is_owned_child_type(&key.object_type);
-    let protected_parent_delete = matches!(change, FactChange::Delete { .. })
-        && !catalog.owned_collections(&key.object_type).is_empty();
-    if protected_action_call
-        || protected_manifest
-        || (origin != AdmissionOrigin::OwnedRows && protected_child)
-        || (origin != AdmissionOrigin::OwnedRows && protected_parent_delete)
-    {
-        return Err(DecisionRefusal::InvalidOutput {
-            reason: format!(
-                "{key} belongs to a protected owned-row transaction and cannot be changed by this path"
-            ),
-        });
-    }
-    if !working.contains_key(&key) {
-        let entry = match slice.get(&key) {
-            Some(state) => Working {
-                expected: state.version,
-                values: state.values.clone(),
-                written: false,
-            },
-            // An object the decision never read can only be created, and
-            // only if it was never written (the CAS checks that at commit).
-            None if matches!(change, FactChange::Create { .. }) => Working {
-                expected: FactVersion::ABSENT,
-                values: None,
-                written: false,
-            },
-            None => return Err(DecisionRefusal::NotInSlice { key }),
-        };
-        working.insert(key.clone(), entry);
-    }
-    let Some(entry) = working.get_mut(&key) else {
-        return Err(DecisionRefusal::NotInSlice { key });
-    };
-    // A type with no effective view cannot prove which properties are
-    // protected, so every change to its rows (create, set, transition and
-    // delete) is refused. A type the catalog does not declare was already
-    // refused above as unknown, so here this is a declared type whose
-    // effective view is refused.
-    let Some(effective) = catalog.effective_type(&key.object_type) else {
-        return Err(DecisionRefusal::InvalidOutput {
-            reason: format!(
-                "{key} has no effective type view, so its protected properties cannot be checked"
-            ),
-        });
-    };
-    let protected = |property: &str| {
-        effective
-            .property(property)
-            .is_some_and(norn_checker::EffectiveProperty::protected)
-    };
-    let stamped = |property: &str, value: &JsonValue| {
-        origin == AdmissionOrigin::Command
-            && stamp.is_some_and(|stamp| stamp.permits(&key, property, value))
-    };
-    let forbidden = match change {
-        FactChange::Create { values, .. } => {
-            origin != AdmissionOrigin::OwnedRows
-                && values.iter().any(|(property, value)| {
-                    protected(property.as_str()) && !stamped(property.as_str(), value)
-                })
-        }
-        FactChange::Set { property, .. } => protected(property.as_str()),
-        FactChange::Transition { lifecycle, .. } => protected(lifecycle.as_str()),
-        FactChange::Delete { .. } => effective
-            .properties
-            .iter()
-            .any(norn_checker::EffectiveProperty::protected),
-    };
-    if forbidden {
-        return Err(DecisionRefusal::InvalidOutput {
-            reason: format!("{key} has protected properties writable only by rules"),
-        });
-    }
-    if slice.get(&key).is_some_and(|state| state.values.is_some())
-        && catalog.immutable(&key.object_type)
-        && !matches!(change, FactChange::Create { .. })
-    {
-        return Err(DecisionRefusal::InvalidOutput {
-            reason: format!("{key} is immutable"),
-        });
-    }
-    if !matches!(change, FactChange::Delete { .. })
-        && let Some(missing) = catalog.missing_interface(&key.object_type)
-    {
-        return Err(DecisionRefusal::InvalidOutput {
-            reason: format!("{key} references missing interface {}", missing.as_str()),
-        });
-    }
-    let event = match change {
-        FactChange::Create { values, .. } => {
-            if entry.values.is_some() {
-                return Err(DecisionRefusal::ObjectExists { key });
-            }
-            let mut values = values.clone();
-            if origin == AdmissionOrigin::Observation {
-                for lifecycle in catalog.lifecycles(&key.object_type).into_values() {
-                    if let [initial] = lifecycle.initial.as_slice() {
-                        values
-                            .entry(lifecycle.property.as_str().to_owned())
-                            .or_insert_with(|| JsonValue::String(initial.clone()));
-                    }
-                }
-            }
-            let values = with_initial_states(catalog, &key, &values)?;
-            let values = catalog
-                .effective_object_values(&key.object_type, &values)
-                .map_err(|error| DecisionRefusal::InvalidOutput {
-                    reason: format!("the effective values for {key}: {error}"),
-                })?;
-            entry.values = Some(values.clone());
-            FactEvent::Created { key, values }
-        }
-        FactChange::Set {
-            property, value, ..
-        } => {
-            let Some(values) = entry.values.as_mut() else {
-                return Err(DecisionRefusal::ObjectMissing { key });
-            };
-            if catalog
-                .lifecycle_properties(&key.object_type)
-                .contains(property)
-                || catalog.lifecycle(&key.object_type, property).is_some()
-            {
-                return Err(DecisionRefusal::LifecyclePropertySet {
-                    key,
-                    property: property.as_str().to_owned(),
-                });
-            }
-            if origin != AdmissionOrigin::Observation
-                && effective
-                    .property(property.as_str())
-                    .is_some_and(norn_checker::EffectiveProperty::immutable_after_create)
-            {
-                let canonical_next = catalog.canonicalize_working_temporal_value(
-                    &key.object_type,
-                    property.as_str(),
-                    value,
-                );
-                if values.get(property.as_str()) != Some(&canonical_next) {
-                    return Err(DecisionRefusal::InvalidOutput {
-                        reason: format!(
-                            "ORIGIN-DATAFLOW-1: immutableAfterCreate property '{}' of {key} cannot be modified after creation",
-                            property.as_str()
-                        ),
-                    });
-                }
-            }
-            if origin != AdmissionOrigin::Observation
-                && let Some((lifecycle, state)) = catalog.immutable_state(&key.object_type, values)
-            {
-                return Err(DecisionRefusal::ImmutableStateWrite {
-                    key,
-                    lifecycle: lifecycle.as_str().to_owned(),
-                    state,
-                });
-            }
-            let value = catalog.canonicalize_working_temporal_value(
-                &key.object_type,
-                property.as_str(),
-                value,
-            );
-            values.insert(property.as_str().to_owned(), value.clone());
-            FactEvent::Set {
-                key,
-                property: property.clone(),
-                value,
-            }
-        }
-        FactChange::Delete { .. } => {
-            if entry.values.take().is_none() {
-                return Err(DecisionRefusal::ObjectMissing { key });
-            }
-            FactEvent::Deleted { key }
-        }
-        FactChange::Transition {
-            lifecycle,
-            transition,
-            ..
-        } => {
-            let Some(values) = entry.values.as_mut() else {
-                return Err(DecisionRefusal::ObjectMissing { key });
-            };
-            let (declared, from) =
-                resolve_transition(catalog, &key, values, lifecycle, transition)?;
-            check_guards(&key, values, &declared, fuel)?;
-            values.insert(
-                lifecycle.as_str().to_owned(),
-                JsonValue::String(declared.to.clone()),
-            );
-            FactEvent::Transitioned {
-                key,
-                lifecycle: lifecycle.clone(),
-                transition: transition.clone(),
-                from,
-                to: declared.to,
-            }
-        }
-    };
-    entry.written = true;
-    Ok(event)
-}
-
 /// Evaluates one guard; `Ok` only for a boolean result.
 pub(crate) fn guard_holds(
     source: &str,
@@ -3409,7 +3143,7 @@ mod field_authority_tests {
     use super::{
         AdmissionOrigin, BTreeMap, BTreeSet, CreatorStamp, DecisionRefusal, FactChange, FactEvent,
         FactKey, FactSlice, FactVersion, JsonObject, JsonValue, ObjectTypeDef, ObjectTypeName,
-        TurnFuel, TypeCatalog, Working, apply_change,
+        TurnFuel, TypeCatalog, Working, fact_change::apply_change,
     };
 
     fn counter() -> ObjectTypeDef {

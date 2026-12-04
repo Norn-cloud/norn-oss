@@ -7,6 +7,8 @@
 
 mod access_eval;
 #[cfg(feature = "scenario-harness")]
+mod explore_trace;
+#[cfg(feature = "scenario-harness")]
 mod function_fixture;
 #[cfg(feature = "scenario-harness")]
 mod harness;

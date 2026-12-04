@@ -677,7 +677,7 @@ pub(crate) fn call_tool(
         Command::Explain(explain_args) => run_mcp_explain(explain_args, workspace_root, detail),
         Command::Fmt(fmt_args) => run_mcp_fmt(fmt_args, workspace_root),
         Command::Test(test_args) => run_mcp_test(test_args, workspace_root),
-        Command::Mcp
+        Command::Mcp(_)
         | Command::Remote(_)
         | Command::Cell(_)
         | Command::Source(_)

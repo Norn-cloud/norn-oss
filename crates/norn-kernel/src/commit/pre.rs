@@ -68,6 +68,9 @@ pub(super) fn check_immutable<E, C, T, V: CommitView + ?Sized>(
             .is_some_and(|concrete| model.catalog.immutable(concrete))
             && view.version(&key).map_err(CommitError::Host)? == write.expected
         {
+            if let (Some(observer), Some(kind)) = (model.catalog.observer, concrete) {
+                observer.immutable_refusal(kind.as_str(), None);
+            }
             return Err(CommitError::ImmutableObject {
                 key: write.key.clone(),
             });
