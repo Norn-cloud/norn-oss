@@ -62,81 +62,31 @@ fn attributes_text(
 }
 
 fn representative_model() -> (Vec<ObjectTypeDef>, Vec<PropertyTypeDef>, Vec<ActionRoot>) {
+    use serde_json::json;
+
     let types = vec![
-        object_type(serde_json::json!({
-            "name": "alpha.Root",
-            "properties": [
-                { "id": "code", "type": { "kind": "ref", "name": "shared.code" } },
-                { "id": "enabled", "type": { "kind": "boolean" } },
-                { "id": "count", "type": { "kind": "integer" } },
-                { "id": "total", "type": { "kind": "decimal", "scale": 2 } },
-                { "id": "payload", "type": { "kind": "json-ext" } },
-                { "id": "scope", "type": { "kind": "text" } },
-                { "id": "acted_by", "type": { "kind": "text" } }
-            ],
-            "links": [
-                {
-                    "id": "parent",
-                    "target": "alpha.Target",
-                    "cardinality": { "to": "one", "from": "many" },
-                    "inverse": "children",
-                    "properties": [
-                        { "id": "rank", "type": { "kind": "integer" } }
-                    ]
-                },
-                {
-                    "id": "thing",
-                    "target": "alpha.NamedThing",
-                    "cardinality": { "to": "many", "from": "one" },
-                    "inverse": "things"
-                }
-            ]
-        })),
-        object_type(serde_json::json!({
-            "name": "alpha.Child",
-            "extends": "alpha.Root",
-            "properties": [
-                { "id": "code", "type": { "kind": "enum", "values": [{ "value": "A" }] } }
-            ]
-        })),
-        object_type(serde_json::json!({
-            "name": "alpha.Target",
-            "implements": ["alpha.NamedThing"],
-            "properties": [
-                { "id": "scope", "type": { "kind": "text" } }
-            ]
-        })),
-        object_type(serde_json::json!({
-            "name": "alpha.SpecialTarget",
-            "extends": "alpha.Target"
-        })),
+        object_type(
+            json!({"name": "alpha.Root", "properties": [{"id": "code", "type": {"kind": "ref", "name": "shared.code"}}, {"id": "enabled", "type": {"kind": "boolean"}}, {"id": "count", "type": {"kind": "integer"}}, {"id": "total", "type": {"kind": "decimal", "scale": 2}}, {"id": "payload", "type": {"kind": "json-ext"}}, {"id": "scope", "type": {"kind": "text"}}, {"id": "acted_by", "type": {"kind": "text"}}], "links": [{"id": "parent", "target": "alpha.Target", "cardinality": {"to": "one", "from": "many"}, "inverse": "children", "properties": [{"id": "rank", "type": {"kind": "integer"}}]}, {"id": "thing", "target": "alpha.NamedThing", "cardinality": {"to": "many", "from": "one"}, "inverse": "things"}]}),
+        ),
+        object_type(
+            json!({"name": "alpha.Child", "extends": "alpha.Root", "properties": [{"id": "code", "type": {"kind": "enum", "values": [{"value": "A"}]}}]}),
+        ),
+        object_type(
+            json!({"name": "alpha.Target", "implements": ["alpha.NamedThing"], "properties": [{"id": "scope", "type": {"kind": "text"}}]}),
+        ),
+        object_type(json!({"name": "alpha.SpecialTarget", "extends": "alpha.Target"})),
     ];
     let catalog = vec![
-        property_type(serde_json::json!({
-            "name": "shared.code",
-            "type": { "kind": "ref", "name": "shared.code_base" }
-        })),
-        property_type(serde_json::json!({
-            "name": "shared.code_base",
-            "type": { "kind": "text", "format": "uuid" },
-            "constraints": { "maxLength": 32, "pattern": "^[A-Z]+$" }
-        })),
+        property_type(
+            json!({"name": "shared.code", "type": {"kind": "ref", "name": "shared.code_base"}}),
+        ),
+        property_type(
+            json!({"name": "shared.code_base", "type": {"kind": "text", "format": "uuid"}, "constraints": {"maxLength": 32, "pattern": "^[A-Z]+$"}}),
+        ),
     ];
-    let actions = vec![action(serde_json::json!({
-        "actionId": "alpha.update",
-        "scopeRequired": ["org"],
-        "idempotent": false,
-        "ledgered": false,
-        "inputSchema": {},
-        "outputSchema": {},
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectIdField": "id",
-            "objectKind": "alpha.Root",
-            "entityArtifactId": "alpha.Root",
-            "entityArtifactVersion": "1.0.0"
-        }
-    }))];
+    let actions = vec![action(
+        json!({"actionId": "alpha.update", "scopeRequired": ["org"], "idempotent": false, "ledgered": false, "inputSchema": {}, "outputSchema": {}, "effectProgram": {"kind": "upsert_input_object", "objectIdField": "id", "objectKind": "alpha.Root", "entityArtifactId": "alpha.Root", "entityArtifactVersion": "1.0.0"}}),
+    )];
     (types, catalog, actions)
 }
 
@@ -207,76 +157,51 @@ fn inheritance_catalog_refs_links_and_actions_project_deterministically() {
     let projection =
         project_cedar_schema_with_catalog(&object_types, &[], &property_types, &actions);
 
-    assert!(projection.schema.contains("code?: String"));
-    assert!(projection.schema.contains("enabled?: Bool"));
-    assert!(projection.schema.contains("count?: Long"));
-    assert!(projection.schema.contains("total?: String"));
-    assert!(
-        projection
-            .schema
-            .contains("parent?: { type: String, key: String }")
-    );
-    assert!(
-        projection
-            .schema
-            .contains("thing?: Set<{ type: String, key: String }>")
-    );
-    assert!(
-        projection
-            .schema
-            .contains("children?: Set<{ type: String, key: String }>")
-    );
-    assert!(
-        projection
-            .schema
-            .contains("things?: { type: String, key: String }")
-    );
-    assert!(
-        projection
-            .schema
-            .contains("action \"alpha.update\" appliesTo")
-    );
-    assert!(
-        projection
-            .schema
-            .contains("resource: [alpha::Child, alpha::Root]")
-    );
-    assert_eq!(
-        projection.resource_actions[&norn_ir::ObjectTypeName("alpha.Root".to_owned())],
-        vec!["alpha.update".to_owned()]
-    );
-    assert_eq!(
-        projection.resource_actions[&norn_ir::ObjectTypeName("alpha.Child".to_owned())],
-        vec!["alpha.update".to_owned()]
-    );
+    for snippet in [
+        "code?: String",
+        "enabled?: Bool",
+        "count?: Long",
+        "total?: String",
+        "parent?: { type: String, key: String }",
+        "thing?: Set<{ type: String, key: String }>",
+        "children?: Set<{ type: String, key: String }>",
+        "things?: { type: String, key: String }",
+        "action \"alpha.update\" appliesTo",
+        "resource: [alpha::Child, alpha::Root]",
+    ] {
+        assert!(projection.schema.contains(snippet), "{snippet}");
+    }
+    for name in ["alpha.Root", "alpha.Child"] {
+        assert_eq!(
+            projection.resource_actions[&norn_ir::ObjectTypeName(name.to_owned())],
+            vec!["alpha.update".to_owned()]
+        );
+    }
     assert!(
         !projection
             .resource_actions
             .contains_key(&norn_ir::ObjectTypeName("alpha.Target".to_owned()))
     );
-    assert!(!projection.schema.contains("payload?:"));
-    assert!(!projection.schema.contains("scope?:"));
-    assert!(!projection.schema.contains("acted_by?: String"));
-    assert_eq!(
-        projection.attributes["alpha.Child"]["total"],
-        CedarAttribute::Decimal
-    );
-    assert_eq!(
-        projection.attributes["alpha.Root"]["parent"],
-        CedarAttribute::Link { many: false }
-    );
-    assert_eq!(
-        projection.attributes["alpha.Root"]["thing"],
-        CedarAttribute::Link { many: true }
-    );
-    assert_eq!(
-        projection.attributes["alpha.SpecialTarget"]["children"],
-        CedarAttribute::Link { many: true }
-    );
-    assert_eq!(
-        projection.attributes["alpha.SpecialTarget"]["things"],
-        CedarAttribute::Link { many: false }
-    );
+    for absent in ["payload?:", "scope?:", "acted_by?: String"] {
+        assert!(!projection.schema.contains(absent), "{absent}");
+    }
+    for (ty, attr, expected) in [
+        ("alpha.Child", "total", CedarAttribute::Decimal),
+        ("alpha.Root", "parent", CedarAttribute::Link { many: false }),
+        ("alpha.Root", "thing", CedarAttribute::Link { many: true }),
+        (
+            "alpha.SpecialTarget",
+            "children",
+            CedarAttribute::Link { many: true },
+        ),
+        (
+            "alpha.SpecialTarget",
+            "things",
+            CedarAttribute::Link { many: false },
+        ),
+    ] {
+        assert_eq!(projection.attributes[ty][attr], expected, "{ty}.{attr}");
+    }
     assert_eq!(
         attributes_text(&projection.attributes),
         std::fs::read_to_string(fixtures().join(REPRESENTATIVE_ATTRIBUTES_GOLDEN))

@@ -66,6 +66,15 @@ fn tools_norn_ts_root() -> PathBuf {
     repo_root().join("tools/norn-ts")
 }
 
+fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
+    let mut doc = json!({"format": "norn-project/1", "name": name, "sources": sources, "scope": {"orgId": "local", "environmentId": "dev"}});
+    if with_dev {
+        doc["dev"] = json!({"port": 4174, "actor": "local:developer"});
+        doc["cell"] = json!(".norn/cell.sqlite");
+    }
+    doc.to_string()
+}
+
 #[cfg(unix)]
 #[test]
 fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> TestResult {
@@ -205,100 +214,48 @@ fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult
     use std::os::unix::fs::symlink;
 
     let scratch = SecWorkspace::new("zero-ci-edge")?;
-    scratch.write(
-        "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "edge-app",
-            "sources": ["src"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-            "dev": { "port": 4174, "actor": "local:developer" },
-            "cell": ".norn/cell.sqlite",
-        })
-        .to_string(),
-    )?;
+    scratch.write("norn.json", &manifest_json("edge-app", &["src"], true))?;
     scratch.write("src/app.ts", "export const x = 1\n")?;
+    let assert_fail_closed = |needle: &str| {
+        let out = execute_check_source(&CheckSourceRequest {
+            source: scratch.path(),
+            context: None,
+            base: &[],
+            org: None,
+            env: None,
+            forbid_unsafe_zen: false,
+            tool_root: None,
+            boundary_root: None,
+        });
+        assert_eq!(out.exit_code, 2);
+        assert_eq!(out.stdout, "");
+        assert!(
+            out.stderr.contains(needle),
+            "expected `{needle}` error, got: {}",
+            out.stderr
+        );
+    };
 
     // Case 1: `.github` is a symlink -> must fail closed (exit 2), never treated as absent.
     let decoy = SecWorkspace::new("zero-ci-decoy")?;
     let github_path = scratch.path().join(".github");
     symlink(decoy.path(), &github_path)?;
-    let sym_github = execute_check_source(&CheckSourceRequest {
-        source: scratch.path(),
-        context: None,
-        base: &[],
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(sym_github.exit_code, 2);
-    assert_eq!(sym_github.stdout, "");
-    assert!(sym_github.stderr.contains("symlink"));
+    assert_fail_closed("symlink");
     std::fs::remove_file(&github_path)?;
 
     // Case 2: `.github/workflows` is a regular file -> fail-closed inspection error (exit 2), NOT policy refusal.
     scratch.write(".github/workflows", "not a directory\n")?;
-    let file_workflows = execute_check_source(&CheckSourceRequest {
-        source: scratch.path(),
-        context: None,
-        base: &[],
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(file_workflows.exit_code, 2);
-    assert_eq!(file_workflows.stdout, "");
-    assert!(
-        file_workflows.stderr.contains("not a directory"),
-        "expected .github/workflows not a directory error, got: {}",
-        file_workflows.stderr
-    );
+    assert_fail_closed("not a directory");
     std::fs::remove_file(scratch.path().join(".github/workflows"))?;
 
     // Case 3: `.github/workflows` is a symlink -> fail-closed inspection error (exit 2), NOT policy refusal.
     symlink(decoy.path(), scratch.path().join(".github/workflows"))?;
-    let sym_workflows = execute_check_source(&CheckSourceRequest {
-        source: scratch.path(),
-        context: None,
-        base: &[],
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(sym_workflows.exit_code, 2);
-    assert_eq!(sym_workflows.stdout, "");
-    assert!(
-        sym_workflows.stderr.contains("symlink"),
-        "expected .github/workflows symlink refusal, got: {}",
-        sym_workflows.stderr
-    );
+    assert_fail_closed("symlink");
     std::fs::remove_dir_all(scratch.path().join(".github"))?;
 
     // Case 4: `.github` is a regular file -> must fail closed (exit 2), never treated as clean.
     scratch.write(".github", "regular file masquerading as .github\n")?;
-    let regular_github = execute_check_source(&CheckSourceRequest {
-        source: scratch.path(),
-        context: None,
-        base: &[],
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        tool_root: None,
-        boundary_root: None,
-    });
-    assert_eq!(regular_github.exit_code, 2);
-    assert_eq!(regular_github.stdout, "");
-    assert!(
-        regular_github.stderr.contains("not a directory"),
-        "expected .github not a directory error, got: {}",
-        regular_github.stderr
-    );
+    assert_fail_closed("not a directory");
     Ok(())
 }
 
@@ -377,26 +334,7 @@ fn check_source_combines_ts_and_precompiled_json_pack_dirs() -> TestResult {
     scratch.write("definitions/core/core.units.json", &core_units)?;
     scratch.write(
         "definitions/questions/demo.weekly.json",
-        &json!({
-            "kind": "question",
-            "id": "demo.weekly",
-            "payload": {
-                "irVersion": "0.1",
-                "name": "demo.weekly",
-                "objectSet": "shop.Product",
-                "aggregate": [{ "metric": "demo.count" }],
-                "window": {
-                    "start": "2026-07-06T00:00:00Z",
-                    "end": "2026-10-26T00:00:00Z"
-                },
-                "calendar": "iso_utc",
-                "freshness": {
-                    "kind": "live",
-                    "maxAgeMs": 5000
-                }
-            }
-        })
-        .to_string(),
+        &json!({"kind": "question", "id": "demo.weekly", "payload": {"irVersion": "0.1", "name": "demo.weekly", "objectSet": "shop.Product", "aggregate": [{"metric": "demo.count"}], "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-10-26T00:00:00Z"}, "calendar": "iso_utc", "freshness": {"kind": "live", "maxAgeMs": 5000}}}).to_string(),
     )?;
     scratch.write(
         "src/product.ts",
@@ -414,15 +352,11 @@ export const Product = Norn.type({
     )?;
     scratch.write(
         "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "mixed-pack",
-            "sources": ["src", "definitions/core", "definitions/questions"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-            "dev": { "port": 4174, "actor": "local:developer" },
-            "cell": ".norn/cell.sqlite",
-        })
-        .to_string(),
+        &manifest_json(
+            "mixed-pack",
+            &["src", "definitions/core", "definitions/questions"],
+            true,
+        ),
     )?;
 
     let checked = execute_check_source(&CheckSourceRequest {
@@ -454,59 +388,29 @@ fn compile_rejects_file_source_and_unsupported_json_in_manifest() -> TestResult 
     bad_file_source.write("src/product.ts", "export const x = 1\n")?;
     bad_file_source.write(
         "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "bad-file-source",
-            "sources": ["src/product.ts"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-        })
-        .to_string(),
+        &manifest_json("bad-file-source", &["src/product.ts"], false),
     )?;
-    let file_source_out = execute_compile(&legacy_compile_args(
-        bad_file_source.path().to_path_buf(),
-        Some(ts_root.clone()),
-    ));
-    assert_eq!(file_source_out.exit_code, 2);
-    assert!(
-        file_source_out.stderr.contains("not a directory"),
-        "expected not a directory error, got: {}",
-        file_source_out.stderr
-    );
+    assert_compile_refusal(bad_file_source.path(), Some(&ts_root), "not a directory");
 
     // An unsupported JSON file inside a source directory must be explicitly rejected.
     let bad_json = SecWorkspace::new("bad-json-source")?;
     bad_json.write("definitions/core/junk.json", r#"{"hello":"world"}"#)?;
     bad_json.write(
         "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "bad-json-source",
-            "sources": ["definitions/core"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-        })
-        .to_string(),
+        &manifest_json("bad-json-source", &["definitions/core"], false),
     )?;
-    let bad_json_out = execute_compile(&legacy_compile_args(
-        bad_json.path().to_path_buf(),
-        Some(ts_root),
-    ));
-    assert_eq!(bad_json_out.exit_code, 2);
-    assert!(
-        bad_json_out.stderr.contains("unsupported JSON source"),
-        "expected unsupported JSON error, got: {}",
-        bad_json_out.stderr
-    );
+    assert_compile_refusal(bad_json.path(), Some(&ts_root), "unsupported JSON source");
     Ok(())
 }
 
-fn legacy_compile_args(path: PathBuf, tool_root: Option<PathBuf>) -> CompileArgs {
+fn legacy_compile_args(path: &Path, tool_root: Option<&Path>) -> CompileArgs {
     CompileArgs {
-        path,
+        path: path.to_path_buf(),
         org: Some("local".to_owned()),
         env: Some("dev".to_owned()),
         forbid_unsafe_zen: false,
         out: None,
-        tool_root,
+        tool_root: tool_root.map(Path::to_path_buf),
         pack_json: false,
         registry: None,
         root: None,
@@ -515,6 +419,20 @@ fn legacy_compile_args(path: PathBuf, tool_root: Option<PathBuf>) -> CompileArgs
         allow_empty: false,
         max_expansion_work: None,
     }
+}
+
+fn assert_compile_refusal(path: &Path, tool_root: Option<&Path>, needle: &str) {
+    let out = execute_compile(&legacy_compile_args(path, tool_root));
+    assert_eq!(
+        out.exit_code, 2,
+        "expected refusal `{needle}`, got stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stderr.contains(needle),
+        "expected `{needle}`, got: {}",
+        out.stderr
+    );
 }
 
 #[cfg(unix)]
@@ -526,24 +444,8 @@ fn norn_json_sources_refuse_symlink_and_parent_escape() -> TestResult {
     let outside = SecWorkspace::new("manifest-outside")?;
     outside.write("evil.ts", "export const x = 1\n")?;
     symlink(outside.path(), scratch.path().join("src"))?;
-    scratch.write(
-        "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "escape-app",
-            "sources": ["src"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-        })
-        .to_string(),
-    )?;
-
-    let refused = execute_compile(&legacy_compile_args(scratch.path().to_path_buf(), None));
-    assert_eq!(refused.exit_code, 2);
-    assert!(
-        refused.stderr.contains("symlink"),
-        "expected symlink refusal, got: {}",
-        refused.stderr
-    );
+    scratch.write("norn.json", &manifest_json("escape-app", &["src"], false))?;
+    assert_compile_refusal(scratch.path(), None, "symlink");
     Ok(())
 }
 
@@ -553,36 +455,16 @@ fn retained_definitions_refuse_empty_payload_for_all_kinds() -> TestResult {
         let scratch = SecWorkspace::new(&format!("empty-retained-{kind}"))?;
         scratch.write(
             &format!("definitions/{kind}.json"),
-            &json!({
-                "kind": kind,
-                "id": format!("demo.empty_{kind}"),
-                "payload": {},
-            })
-            .to_string(),
+            &json!({"kind": kind, "id": format!("demo.empty_{kind}"), "payload": {}}).to_string(),
         )?;
         scratch.write(
             "norn.json",
-            &json!({
-                "format": "norn-project/1",
-                "name": "empty-retained",
-                "sources": ["definitions"],
-                "scope": { "orgId": "local", "environmentId": "dev" },
-            })
-            .to_string(),
+            &manifest_json("empty-retained", &["definitions"], false),
         )?;
-
-        let refused = execute_compile(&legacy_compile_args(scratch.path().to_path_buf(), None));
-        assert_eq!(
-            refused.exit_code, 2,
-            "expected empty {kind} payload refusal, got stdout={} stderr={}",
-            refused.stdout, refused.stderr
-        );
-        assert!(
-            refused
-                .stderr
-                .contains(&format!("invalid retained {kind} definition")),
-            "expected structural validation error for {kind}, got: {}",
-            refused.stderr
+        assert_compile_refusal(
+            scratch.path(),
+            None,
+            &format!("invalid retained {kind} definition"),
         );
     }
     Ok(())
@@ -601,42 +483,18 @@ fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> T
     symlink(&target, sym_ws.path().join("src/.hidden.ts"))?;
     sym_ws.write(
         "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "hidden-sym-app",
-            "sources": ["src"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-        })
-        .to_string(),
+        &manifest_json("hidden-sym-app", &["src"], false),
     )?;
-    let sym_out = execute_compile(&legacy_compile_args(sym_ws.path().to_path_buf(), None));
-    assert_eq!(sym_out.exit_code, 2);
-    assert!(
-        sym_out.stderr.contains("symlink"),
-        "expected hidden symlink refusal, got: {}",
-        sym_out.stderr
-    );
+    assert_compile_refusal(sym_ws.path(), None, "symlink");
 
     // Unsupported hidden regular file inside a manifest source directory must be refused.
     let junk_ws = SecWorkspace::new("hidden-junk")?;
     junk_ws.write("src/.DS_Store", "junk\n")?;
     junk_ws.write(
         "norn.json",
-        &json!({
-            "format": "norn-project/1",
-            "name": "hidden-junk-app",
-            "sources": ["src"],
-            "scope": { "orgId": "local", "environmentId": "dev" },
-        })
-        .to_string(),
+        &manifest_json("hidden-junk-app", &["src"], false),
     )?;
-    let junk_out = execute_compile(&legacy_compile_args(junk_ws.path().to_path_buf(), None));
-    assert_eq!(junk_out.exit_code, 2);
-    assert!(
-        junk_out.stderr.contains("unsupported file"),
-        "expected unsupported hidden file refusal, got: {}",
-        junk_out.stderr
-    );
+    assert_compile_refusal(junk_ws.path(), None, "unsupported file");
     Ok(())
 }
 

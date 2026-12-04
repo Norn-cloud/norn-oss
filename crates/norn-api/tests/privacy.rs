@@ -38,16 +38,57 @@ const TYPE: &str = "shop.Customer";
 const PARTY: &str = "canon.Party";
 const SECRET: [u8; 32] = [42; 32];
 
-fn physical(org: &str) -> CellScope {
+fn physical_in(org: &str, env: &str) -> CellScope {
     CellScope {
         org_id: org.into(),
-        environment_id: "dev".into(),
+        environment_id: env.into(),
     }
+}
+fn physical(org: &str) -> CellScope {
+    physical_in(org, "dev")
 }
 fn scope(org: &str) -> ScopeQuery {
     ScopeQuery {
         org_id: Some(org.into()),
         environment_id: Some("dev".into()),
+    }
+}
+
+fn open_host_at(
+    path: &std::path::Path,
+    model: &norn_cell::Model,
+    cell_scope: CellScope,
+    secret: Option<&[u8]>,
+) -> DevHost<NativeEngine> {
+    let store = CellStore::open(path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
+    DevHost::from_store(store, cell_scope, |command| command.payload.clone())
+        .unwrap()
+        .with_authorizer(Policy)
+        .with_pseudonym_secret(secret)
+}
+
+fn install_retained(
+    store: &mut CellStore,
+    model: &norn_cell::Model,
+    artifacts: &Json,
+    tag: &str,
+    key: &str,
+) {
+    store
+        .install_definitions(
+            model.clone(),
+            crate::cell_fixture::retained(serde_json::to_string(artifacts).unwrap(), tag, 1),
+            Some(0),
+            key,
+        )
+        .unwrap();
+}
+
+fn put_one(object_type: &str, key: &str, property: &str, value: &str) -> FactWriteRow {
+    FactWriteRow::Put {
+        object_type: object_type.into(),
+        key: key.into(),
+        values: BTreeMap::from([(property.to_owned(), V::from(value))]),
     }
 }
 
@@ -131,18 +172,7 @@ fn host_with_properties(
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                crate::cell_fixture::retained(
-                    serde_json::to_string(&artifacts).unwrap(),
-                    "privacy",
-                    1,
-                ),
-                Some(0),
-                &key,
-            )
-            .unwrap();
+        install_retained(&mut store, &model, &artifacts, "privacy", &key);
         store
             .commit(&crate::cell_fixture::writes(
                 key,
@@ -167,12 +197,10 @@ fn host_with_properties(
                 .unwrap();
         }
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical(org), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy)
-        .with_pseudonym_secret(secret);
-    (host, directory)
+    (
+        open_host_at(&path, &model, physical(org), secret),
+        directory,
+    )
 }
 
 fn pseudonym() -> Json {
@@ -475,26 +503,18 @@ fn party_cell() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         {"irVersion":"0.1","artifactId":"canon.Party.entity","kind":"entity","namespace":"canon","name":"Party","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"analytics"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}},
         {"irVersion":"0.1","artifactId":"canon.markings.entity","kind":"entity","namespace":"canon","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"analytics"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":pseudonym()}]}}
     ]);
-    let physical = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "analytics".into(),
-    };
+    let physical = physical_in("org_demo", "analytics");
     let rows = PARTY_ROWS;
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                crate::cell_fixture::retained(
-                    serde_json::to_string(&artifacts).unwrap(),
-                    "privacy-demo",
-                    1,
-                ),
-                Some(0),
-                &physical.key(),
-            )
-            .unwrap();
+        install_retained(
+            &mut store,
+            &model,
+            &artifacts,
+            "privacy-demo",
+            &physical.key(),
+        );
         store
             .commit(&crate::cell_fixture::writes(
                 physical.key(),
@@ -512,12 +532,10 @@ fn party_cell() -> (DevHost<NativeEngine>, tempfile::TempDir) {
             ))
             .unwrap();
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let cell = DevHost::from_store(store, physical, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy)
-        .with_pseudonym_secret(Some(&SECRET));
-    (cell, directory)
+    (
+        open_host_at(&path, &model, physical, Some(&SECRET)),
+        directory,
+    )
 }
 
 fn retained(name: &str, document: &dyn erased::Doc) {
@@ -993,12 +1011,10 @@ fn provisioned_party(
             ))
             .unwrap();
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy)
-        .with_pseudonym_secret(Some(&SECRET));
-    (host, directory)
+    (
+        open_host_at(&path, &model, physical, Some(&SECRET)),
+        directory,
+    )
 }
 
 fn assert_party_name_pseudonymized(host: &DevHost<NativeEngine>) {
@@ -1049,53 +1065,22 @@ fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
 
     let (artifacts, _) = privacy_catalog(false);
     let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
-    let metric: MetricDefinition = serde_json::from_value(json!({
-        "name": "demo.holdings",
-        "label": "demo.holdings",
-        "type": "simple",
-        "type_params": {
-            "expr": "resource_code",
-            "metric_aggregation_params": {
-                "semantic_model": "canon.Holding",
-                "agg": "count",
-                "agg_time_dimension": "observed_at"
-            }
-        },
-        "x-norn": {
-            "irVersion": "0.1",
-            "additivity": { "kind": "additive" },
-            "timeDimension": { "property": "observed_at" },
-            "owner": "demo",
-            "certified": false
-        }
-    }))
-    .unwrap();
+    let metric: MetricDefinition = serde_json::from_value(json!({"name": "demo.holdings", "label": "demo.holdings", "type": "simple", "type_params": {"expr": "resource_code", "metric_aggregation_params": {"semantic_model": "canon.Holding", "agg": "count", "agg_time_dimension": "observed_at"}}, "x-norn": {"irVersion": "0.1", "additivity": {"kind": "additive"}, "timeDimension": {"property": "observed_at"}, "owner": "demo", "certified": false}})).unwrap();
     let question = |group: Json, filter: Json| -> QuestionIR {
-        serde_json::from_value(json!({
-            "irVersion": "0.1",
-            "name": "adhoc.holdings_by_owner",
-            "objectSet": "canon.Holding",
-            "aggregate": [{ "metric": "demo.holdings" }],
-            "groupBy": group,
-            "filter": filter,
-            "window": { "start": "2026-01-01T00:00:00Z", "end": "2026-11-01T00:00:00Z" },
-            "freshness": { "kind": "live", "maxAgeMs": 5000 }
-        }))
-        .unwrap()
+        serde_json::from_value(json!({"irVersion": "0.1", "name": "adhoc.holdings_by_owner", "objectSet": "canon.Holding", "aggregate": [{"metric": "demo.holdings"}], "groupBy": group, "filter": filter, "window": {"start": "2026-01-01T00:00:00Z", "end": "2026-11-01T00:00:00Z"}, "freshness": {"kind": "live", "maxAgeMs": 5000}})).unwrap()
     };
-    let admit = |question: &QuestionIR| {
+    let refused = |question: &QuestionIR| {
         norn_checker::metric::compute::admit(
             std::slice::from_ref(&metric),
             question,
             &catalog,
             10_000,
         )
-    };
-    let refused = |question: &QuestionIR| match admit(question) {
-        Ok(_) => false,
-        Err(findings) => findings
-            .iter()
-            .any(|finding| finding.code.as_str() == "question.validation.marked_field"),
+        .is_err_and(|findings| {
+            findings
+                .iter()
+                .any(|finding| finding.code.as_str() == "question.validation.marked_field")
+        })
     };
     let owner = |property: &str| json!({ "links": ["owner"], "property": property });
 
@@ -1185,28 +1170,21 @@ fn undeclared_cell() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        let put = |object_type: &str, key: &str, property: &str, value: &str| FactWriteRow::Put {
-            object_type: object_type.into(),
-            key: key.into(),
-            values: BTreeMap::from([(property.to_owned(), V::from(value))]),
-        };
         store
             .commit(&crate::cell_fixture::writes(
                 physical("org_a").key(),
                 2,
                 vec![
-                    put(ITEM, "i1", "name", "Lathe"),
-                    put("norn.RuleRun", "r1", "detail", "rule detail"),
+                    put_one(ITEM, "i1", "name", "Lathe"),
+                    put_one("norn.RuleRun", "r1", "detail", "rule detail"),
                 ],
             ))
             .unwrap();
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical("org_a"), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy)
-        .with_pseudonym_secret(Some(&SECRET));
-    (host, directory)
+    (
+        open_host_at(&path, &model, physical("org_a"), Some(&SECRET)),
+        directory,
+    )
 }
 
 #[test]
@@ -1373,11 +1351,6 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
     .map(|object| serde_json::from_value(object).unwrap())
     .collect();
     let model = norn_cell::Model::from_definitions(&types, &[]).unwrap();
-    let put = |object_type: &str, key: &str, property: &str, value: &str| FactWriteRow::Put {
-        object_type: object_type.into(),
-        key: key.into(),
-        values: BTreeMap::from([(property.to_owned(), V::from(value))]),
-    };
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
@@ -1385,7 +1358,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
             .commit(&crate::cell_fixture::writes(
                 physical("org_a").key(),
                 2,
-                vec![put(ITEM, "i1", "name", "Lathe")],
+                vec![put_one(ITEM, "i1", "name", "Lathe")],
             ))
             .unwrap();
     }
@@ -1405,7 +1378,7 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
                         .commit(&crate::cell_fixture::writes(
                             physical("org_a").key(),
                             3,
-                            vec![put(RUN, "r1", "detail", "secret rule detail")],
+                            vec![put_one(RUN, "r1", "detail", "secret rule detail")],
                         ))
                         .unwrap();
                 })
@@ -1509,38 +1482,17 @@ fn history_matrix_collapses_only_withheld_writes() {
 fn history_keeps_equal_value_versions_when_marking_changes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
-    let object: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name": TYPE,
-        "properties": [
-            {"id": "name", "type": {"kind": "text"}},
-            {"id": "email", "type": {"kind": "text"}, "markings": ["pii.contact"]}
-        ]
-    }))
-    .unwrap();
+    let object: norn_ir::ObjectTypeDef = serde_json::from_value(json!({"name": TYPE, "properties": [{"id": "name", "type": {"kind": "text"}}, {"id": "email", "type": {"kind": "text"}, "markings": ["pii.contact"]}]})).unwrap();
     let model = norn_cell::Model::from_definitions(std::slice::from_ref(&object), &[]).unwrap();
     let artifacts = json!([
         {"irVersion":"0.1","artifactId":"shop.Customer.entity","kind":"entity","namespace":"shop","name":"Customer","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_a","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}},
-        {"irVersion":"0.1","artifactId":"shop.markings.entity","kind":"entity","namespace":"shop","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_a","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[
-            {"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}},
-            {"id":"pii.secondary","label":"Secondary","severity":"high","category":"pii.secondary","mask":{"kind":"redacted"}}
-        ]}}
+        {"irVersion":"0.1","artifactId":"shop.markings.entity","kind":"entity","namespace":"shop","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_a","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}},{"id":"pii.secondary","label":"Secondary","severity":"high","category":"pii.secondary","mask":{"kind":"redacted"}}]}}
     ]);
     let key = physical("org_a").key();
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                crate::cell_fixture::retained(
-                    serde_json::to_string(&artifacts).unwrap(),
-                    "privacy-s6",
-                    1,
-                ),
-                Some(0),
-                &key,
-            )
-            .unwrap();
+        install_retained(&mut store, &model, &artifacts, "privacy-s6", &key);
         store
             .commit(&crate::cell_fixture::writes(
                 key.clone(),
@@ -1548,39 +1500,21 @@ fn history_keeps_equal_value_versions_when_marking_changes() {
                 vec![customer("c1", "Ada", "ada@example.com")],
             ))
             .unwrap();
+        let event = V::from_json(json!({"type": "observation.recorded", "mapped": [{"objectType": TYPE, "key": "c1", "propertyProvenance": {"email": {"markings": ["pii.contact", "pii.secondary"]}}}]})).unwrap();
         store
             .commit(&CommitBatch {
                 writes: vec![customer("c1", "Ada", "ada@example.com")],
-                events: vec![
-                    V::from_json(json!({
-                        "type": "observation.recorded",
-                        "mapped": [{
-                            "objectType": TYPE,
-                            "key": "c1",
-                            "propertyProvenance": {
-                                "email": {"markings": ["pii.contact", "pii.secondary"]}
-                            }
-                        }]
-                    }))
-                    .unwrap(),
-                ],
+                events: vec![event],
                 ..crate::cell_fixture::main_batch(key, 3)
             })
             .unwrap();
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical("org_a"), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy)
-        .with_pseudonym_secret(Some(&SECRET));
+    let host = open_host_at(&path, &model, physical("org_a"), Some(&SECRET));
     let history =
         get_object_history(&host, &scope("org_a"), Some("viewer"), TYPE, "c1", &Mapping).unwrap();
+    let versions: Vec<u64> = history.versions.iter().map(|entry| entry.version).collect();
     assert_eq!(
-        history
-            .versions
-            .iter()
-            .map(|entry| entry.version)
-            .collect::<Vec<_>>(),
+        versions,
         vec![2, 1],
         "marking metadata change must not be over-merged: {history:#?}"
     );
@@ -1592,30 +1526,17 @@ fn history_keeps_equal_value_versions_when_marking_changes() {
 fn history_keeps_equal_value_versions_when_visible_writer_changes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
-    let item: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name": ITEM,
-        "properties": [{"id": "name", "type": {"kind": "text"}}]
-    }))
+    let item: norn_ir::ObjectTypeDef = serde_json::from_value(
+        json!({"name": ITEM, "properties": [{"id": "name", "type": {"kind": "text"}}]}),
+    )
     .unwrap();
-    let call: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name": norn_kernel::ACTION_CALL_TYPE,
-        "properties": [
-            {"id": "actionId", "type": {"kind": "text"}},
-            {"id": "actor", "type": {"kind": "text"}},
-            {"id": "object", "type": {"kind": "json-ext"}}
-        ]
-    }))
-    .unwrap();
+    let call: norn_ir::ObjectTypeDef = serde_json::from_value(json!({"name": norn_kernel::ACTION_CALL_TYPE, "properties": [{"id": "actionId", "type": {"kind": "text"}}, {"id": "actor", "type": {"kind": "text"}}, {"id": "object", "type": {"kind": "json-ext"}}]})).unwrap();
     let model = norn_cell::Model::from_definitions(&[item, call], &[]).unwrap();
     let key = physical("org_a").key();
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        let put_item = || FactWriteRow::Put {
-            object_type: ITEM.into(),
-            key: "i1".into(),
-            values: BTreeMap::from([("name".to_owned(), V::from("Lathe"))]),
-        };
+        let put_item = || put_one(ITEM, "i1", "name", "Lathe");
         store
             .commit(&crate::cell_fixture::writes(
                 key.clone(),
@@ -1645,18 +1566,12 @@ fn history_keeps_equal_value_versions_when_visible_writer_changes() {
             ))
             .unwrap();
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical("org_a"), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy);
+    let host = open_host_at(&path, &model, physical("org_a"), None);
     let history =
         get_object_history(&host, &scope("org_a"), Some("viewer"), ITEM, "i1", &Mapping).unwrap();
+    let versions: Vec<u64> = history.versions.iter().map(|entry| entry.version).collect();
     assert_eq!(
-        history
-            .versions
-            .iter()
-            .map(|entry| entry.version)
-            .collect::<Vec<_>>(),
+        versions,
         vec![2, 1],
         "visible writer change must not be over-merged: {history:#?}"
     );

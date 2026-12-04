@@ -129,13 +129,59 @@ mod tests {
     }
 
     fn artifact(id: &str, kind: &str, deps: &Json, payload: &Json) -> Json {
-        json!({
-            "irVersion": "0.1", "artifactId": id, "kind": kind,
-            "namespace": "shop", "name": id, "version": "0.1.0", "lifecycle": "draft",
-            "scope": {"orgId": "org_ni", "environmentId": "dev"},
-            "dependencies": deps, "provenance": {"source": "authoring_sdk"},
-            "payload": payload
-        })
+        json!({"irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": "shop", "name": id, "version": "0.1.0", "lifecycle": "draft", "scope": {"orgId": "org_ni", "environmentId": "dev"}, "dependencies": deps, "provenance": {"source": "authoring_sdk"}, "payload": payload})
+    }
+
+    fn install_defs(
+        store: &mut CellStore,
+        model: &norn_cell::Model,
+        canonical_set: String,
+        receipt: &str,
+        expected: Option<u64>,
+        scope_key: &str,
+    ) {
+        let input = norn_cell::InstalledDefinitionInput {
+            canonical_set,
+            registry: Vec::new(),
+            receipt_sha256: receipt.into(),
+            admission_receipt: None,
+            readmission: None,
+            diff: json!({}),
+            installed_at: 1,
+            layout: None,
+        };
+        store
+            .install_definitions(model.clone(), input, expected, scope_key)
+            .expect("install");
+    }
+
+    fn wrap_host<E: norn_cell::engine::SqlEngine>(store: CellStore<E>) -> DevHost<E> {
+        DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
+            .expect("host")
+            .with_authorizer(WorldPolicy)
+            .with_pseudonym_secret(Some(&SECRET_KEY))
+    }
+
+    fn put_row(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
+        FactWriteRow::Put {
+            object_type: object_type.into(),
+            key: key.into(),
+            values: values
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+        }
+    }
+
+    fn ref_link(target: &str) -> LinkChange {
+        LinkChange::Add {
+            object_type: CUSTOMER.into(),
+            link: "referred".into(),
+            source: "c1".into(),
+            target: target.into(),
+            values: BTreeMap::new(),
+            target_type: Some(CUSTOMER.into()),
+        }
     }
 
     fn customer_model_and_defs(mask: &Json) -> (norn_cell::Model, Json) {
@@ -146,9 +192,7 @@ mod tests {
                 {"id": "email", "type": {"kind": "text"}, "constraints": {"nullable": true}, "markings": ["pii.contact"]},
                 {"id": "note", "type": {"kind": "text"}, "constraints": {"nullable": true}, "markings": ["pii.contact", "pii.secret"]}
             ],
-            "links": [
-                {"id": "referred", "target": CUSTOMER, "cardinality": {"to": "many", "from": "many"}}
-            ]
+            "links": [{"id": "referred", "target": CUSTOMER, "cardinality": {"to": "many", "from": "many"}}]
         }))
         .expect("customer type");
         let model = norn_cell::Model::from_definitions(std::slice::from_ref(&customer), &[])
@@ -158,20 +202,7 @@ mod tests {
             TRANSFORM,
             "derived",
             &json!([pin]),
-            &json!({
-                "viewVersion": "0.1", "viewId": TRANSFORM,
-                "inputs": [{"artifactId": "shop.Customer.entity", "kind": "entity", "version": "0.1.0", "alias": "c"}],
-                "calc": {"kind": "relational", "output": "proj", "nodes": {
-                    "scan_c": {"op": "scan", "input": "c"},
-                    "proj": {"op": "project", "input": "scan_c", "columns": [
-                        {"name": "id", "expression": "input.id"},
-                        {"name": "region", "expression": "input.region"},
-                        {"name": "email", "expression": "input.email"},
-                        {"name": "note", "expression": "input.note"}
-                    ]}
-                }},
-                "outputSchema": {}, "maintenance": "recompute_on_read"
-            }),
+            &json!({"viewVersion": "0.1", "viewId": TRANSFORM, "inputs": [{"artifactId": "shop.Customer.entity", "kind": "entity", "version": "0.1.0", "alias": "c"}], "calc": {"kind": "relational", "output": "proj", "nodes": {"scan_c": {"op": "scan", "input": "c"}, "proj": {"op": "project", "input": "scan_c", "columns": [{"name": "id", "expression": "input.id"}, {"name": "region", "expression": "input.region"}, {"name": "email", "expression": "input.email"}, {"name": "note", "expression": "input.note"}]}}}, "outputSchema": {}, "maintenance": "recompute_on_read"}),
         );
         let artifacts = json!([
             artifact(
@@ -184,13 +215,7 @@ mod tests {
                 "shop.markings.entity",
                 "entity",
                 &json!([]),
-                &json!({
-                    "entityVersion": "2.0",
-                    "markings": [
-                        {"id": "pii.contact", "label": "Contact", "severity": "high", "category": "pii.contact", "mask": mask},
-                        {"id": "pii.secret", "label": "Secret", "severity": "high", "category": "pii.secret", "mask": {"kind": "refuse"}}
-                    ]
-                })
+                &json!({"entityVersion": "2.0", "markings": [{"id": "pii.contact", "label": "Contact", "severity": "high", "category": "pii.contact", "mask": mask}, {"id": "pii.secret", "label": "Secret", "severity": "high", "category": "pii.secret", "mask": {"kind": "refuse"}}]})
             ),
             transform
         ]);
@@ -215,81 +240,46 @@ mod tests {
             let mut store =
                 CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default())
                     .expect("store");
-            store
-                .install_definitions(
-                    model.clone(),
-                    norn_cell::InstalledDefinitionInput {
-                        canonical_set: serde_json::to_string(&artifacts).expect("defs"),
-                        registry: Vec::new(),
-                        receipt_sha256: "ni-defs".into(),
-                        admission_receipt: None,
-                        readmission: None,
-                        diff: json!({}),
-                        installed_at: 1,
-                        layout: None,
-                    },
-                    Some(0),
-                    &scope_key,
-                )
-                .expect("install");
+            install_defs(
+                &mut store,
+                &model,
+                serde_json::to_string(&artifacts).expect("defs"),
+                "ni-defs",
+                Some(0),
+                &scope_key,
+            );
             seed_customer_commits(&mut store, &scope_key, spec);
         }
         let store =
             CellStore::open(&path, model, norn_cell::StoreOptions::default()).expect("open");
-        let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
-            .expect("host")
-            .with_authorizer(WorldPolicy)
-            .with_pseudonym_secret(Some(&SECRET_KEY));
-        (host, dir)
+        (wrap_host(store), dir)
     }
 
     fn seed_customer_commits(store: &mut CellStore, scope_key: &str, spec: &ObjectWorldSpec<'_>) {
+        let cust = |key: &str, region: &str, email: &str, note: &str| {
+            put_row(
+                CUSTOMER,
+                key,
+                &[
+                    ("region", V::from(region)),
+                    ("email", V::from(email)),
+                    ("note", V::from(note)),
+                ],
+            )
+        };
         let mut writes = vec![
-            FactWriteRow::Put {
-                object_type: CUSTOMER.into(),
-                key: "c1".into(),
-                values: BTreeMap::from([
-                    ("region".into(), V::from("north")),
-                    ("email".into(), V::from(spec.secret_email)),
-                    ("note".into(), V::from(spec.secret_note)),
-                ]),
-            },
-            FactWriteRow::Put {
-                object_type: CUSTOMER.into(),
-                key: "c2".into(),
-                values: BTreeMap::from([
-                    ("region".into(), V::from("south")),
-                    ("email".into(), V::from("public-peer@example.test")),
-                    ("note".into(), V::from("peer-secret")),
-                ]),
-            },
+            cust("c1", "north", spec.secret_email, spec.secret_note),
+            cust("c2", "south", "public-peer@example.test", "peer-secret"),
         ];
-        let mut links = vec![LinkChange::Add {
-            object_type: CUSTOMER.into(),
-            link: "referred".into(),
-            source: "c1".into(),
-            target: "c2".into(),
-            values: BTreeMap::new(),
-            target_type: Some(CUSTOMER.into()),
-        }];
+        let mut links = vec![ref_link("c2")];
         if spec.hidden_link {
-            writes.push(FactWriteRow::Put {
-                object_type: CUSTOMER.into(),
-                key: "c-hidden".into(),
-                values: BTreeMap::from([
-                    ("region".into(), V::from("hidden-region")),
-                    ("email".into(), V::from(spec.secret_email)),
-                    ("note".into(), V::from(spec.secret_note)),
-                ]),
-            });
-            links.push(LinkChange::Add {
-                object_type: CUSTOMER.into(),
-                link: "referred".into(),
-                source: "c1".into(),
-                target: "c-hidden".into(),
-                values: BTreeMap::new(),
-                target_type: Some(CUSTOMER.into()),
-            });
+            writes.push(cust(
+                "c-hidden",
+                "hidden-region",
+                spec.secret_email,
+                spec.secret_note,
+            ));
+            links.push(ref_link("c-hidden"));
         }
         store
             .commit(&CommitBatch {
@@ -303,15 +293,7 @@ mod tests {
                 .commit(&crate::cell_fixture::writes(
                     scope_key.to_owned(),
                     15,
-                    vec![FactWriteRow::Put {
-                        object_type: CUSTOMER.into(),
-                        key: "c1".into(),
-                        values: BTreeMap::from([
-                            ("region".into(), V::from("north")),
-                            ("email".into(), V::from(spec.secret_email)),
-                            ("note".into(), V::from(note_v2)),
-                        ]),
-                    }],
+                    vec![cust("c1", "north", spec.secret_email, note_v2)],
                 ))
                 .expect("hidden-only note update");
         }
@@ -320,49 +302,26 @@ mod tests {
                 .commit(&crate::cell_fixture::writes(
                     scope_key.to_owned(),
                     20_u64.saturating_add(u64::try_from(idx).unwrap_or(0)),
-                    vec![FactWriteRow::Put {
-                        object_type: CUSTOMER.into(),
-                        key: "c-withheld".into(),
-                        values: BTreeMap::from([
-                            ("region".into(), V::from(*region)),
-                            ("email".into(), V::from(*email)),
-                            ("note".into(), V::from(spec.secret_note)),
-                        ]),
-                    }],
+                    vec![cust("c-withheld", region, email, spec.secret_note)],
                 ))
                 .expect("withheld write");
         }
     }
 
     fn capture_object_world_outputs(host: &DevHost<NativeEngine>) -> Vec<String> {
-        let obj = json_of(
-            &get_object(host, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
-                .expect("get_object"),
-        );
+        let (s, v) = (scope(), Some("viewer"));
+        let obj = json_of(&get_object(host, &s, v, CUSTOMER, "c1", &Mapping).expect("get_object"));
         let page = json_of(
-            &get_object_page(host, &scope(), Some("viewer"), CUSTOMER, None, 10, &Mapping)
-                .expect("get_object_page"),
+            &get_object_page(host, &s, v, CUSTOMER, None, 10, &Mapping).expect("get_object_page"),
         );
-        let queried_c1 = json_of(
-            &get_queried_object(host, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
-                .expect("get_queried_object c1"),
-        );
-        let queried_withheld = json_of(
-            &get_queried_object(
-                host,
-                &scope(),
-                Some("viewer"),
-                CUSTOMER,
-                "c-withheld",
-                &Mapping,
-            )
-            .expect("get_queried_object withheld"),
-        );
+        let queried = |id: &str| {
+            json_of(&get_queried_object(host, &s, v, CUSTOMER, id, &Mapping).expect("queried"))
+        };
         let grid = json_of(
             &get_object_query(
                 host,
-                &scope(),
-                Some("viewer"),
+                &s,
+                v,
                 CUSTOMER,
                 &ObjectQueryParams::default(),
                 &Mapping,
@@ -370,14 +329,13 @@ mod tests {
             .expect("get_object_query"),
         );
         let history = json_of(
-            &get_object_history(host, &scope(), Some("viewer"), CUSTOMER, "c1", &Mapping)
-                .expect("get_object_history"),
+            &get_object_history(host, &s, v, CUSTOMER, "c1", &Mapping).expect("get_object_history"),
         );
         let links = json_of(
             &get_object_links(
                 host,
-                &scope(),
-                Some("viewer"),
+                &s,
+                v,
                 CUSTOMER,
                 "c1",
                 &ObjectLinkParams::default(),
@@ -385,15 +343,16 @@ mod tests {
             )
             .expect("get_object_links"),
         );
+        let now = LogicalTime::from_millis(CLOCK);
         let xform = json_of(
             &get_transform_rows(
                 host,
-                &scope(),
-                Some("viewer"),
+                &s,
+                v,
                 TRANSFORM,
                 &TransformRowsParams::default(),
                 &Mapping,
-                LogicalTime::from_millis(CLOCK),
+                now,
             )
             .expect("get_transform_rows"),
         );
@@ -407,22 +366,14 @@ mod tests {
             .expect("rowId")
             .to_owned();
         let xform_lineage = json_of(
-            &get_transform_row_lineage(
-                host,
-                &scope(),
-                Some("viewer"),
-                TRANSFORM,
-                &row_id,
-                &Mapping,
-                LogicalTime::from_millis(CLOCK),
-            )
-            .expect("get_transform_row_lineage"),
+            &get_transform_row_lineage(host, &s, v, TRANSFORM, &row_id, &Mapping, now)
+                .expect("get_transform_row_lineage"),
         );
         vec![
             obj,
             page,
-            queried_c1,
-            queried_withheld,
+            queried("c1"),
+            queried("c-withheld"),
             grid,
             history,
             links,
@@ -545,14 +496,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dyn.sqlite");
         // No static markings declared on any property of `shop.Note`.
-        let note: ObjectTypeDef = serde_json::from_value(json!({
-            "name": NOTE,
-            "properties": [
-                {"id": "title", "type": {"kind": "text"}},
-                {"id": "body", "type": {"kind": "text"}, "constraints": {"nullable": true}}
-            ]
-        }))
-        .expect("note type");
+        let note: ObjectTypeDef = serde_json::from_value(json!({"name": NOTE, "properties": [{"id": "title", "type": {"kind": "text"}}, {"id": "body", "type": {"kind": "text"}, "constraints": {"nullable": true}}]}))
+            .expect("note type");
         let model =
             norn_cell::Model::from_definitions(std::slice::from_ref(&note), &[]).expect("model");
         let artifacts = json!([
@@ -566,10 +511,7 @@ mod tests {
                 "shop.dyn_markings.entity",
                 "entity",
                 &json!([]),
-                &json!({
-                    "entityVersion": "2.0",
-                    "markings": [{"id": "pii.dynamic", "label": "Dynamic", "severity": "high", "category": "pii", "mask": {"kind": "refuse"}}]
-                })
+                &json!({"entityVersion": "2.0", "markings": [{"id": "pii.dynamic", "label": "Dynamic", "severity": "high", "category": "pii", "mask": {"kind": "refuse"}}]})
             )
         ]);
         let scope_key = physical().key();
@@ -577,99 +519,82 @@ mod tests {
             let mut store =
                 CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default())
                     .expect("store");
-            store
-                .install_definitions(
-                    model.clone(),
-                    norn_cell::InstalledDefinitionInput {
-                        canonical_set: serde_json::to_string(&artifacts).expect("defs"),
-                        registry: Vec::new(),
-                        receipt_sha256: "ni-dyn".into(),
-                        admission_receipt: None,
-                        readmission: None,
-                        diff: json!({}),
-                        installed_at: 1,
-                        layout: None,
-                    },
-                    Some(0),
-                    &scope_key,
-                )
-                .expect("install");
+            install_defs(
+                &mut store,
+                &model,
+                serde_json::to_string(&artifacts).expect("defs"),
+                "ni-dyn",
+                Some(0),
+                &scope_key,
+            );
+            let event = V::from_json(json!({"type": "observation.recorded", "mapped": [{"objectType": NOTE, "key": "n1", "propertyProvenance": {"body": {"markings": ["pii.dynamic"]}}}]})).expect("event");
             store
                 .commit(&CommitBatch {
-                    writes: vec![FactWriteRow::Put {
-                        object_type: NOTE.into(),
-                        key: "n1".into(),
-                        values: BTreeMap::from([
-                            ("title".into(), V::from("Public title")),
-                            ("body".into(), V::from(secret_text)),
-                        ]),
-                    }],
-                    events: vec![
-                        V::from_json(json!({
-                            "type": "observation.recorded",
-                            "mapped": [{
-                                "objectType": NOTE,
-                                "key": "n1",
-                                "propertyProvenance": {"body": {"markings": ["pii.dynamic"]}}
-                            }]
-                        }))
-                        .expect("event"),
-                    ],
+                    writes: vec![put_row(
+                        NOTE,
+                        "n1",
+                        &[
+                            ("title", V::from("Public title")),
+                            ("body", V::from(secret_text)),
+                        ],
+                    )],
+                    events: vec![event],
                     ..crate::cell_fixture::main_batch(scope_key, 10)
                 })
                 .expect("dynamic marked write");
         }
         let store =
             CellStore::open(&path, model, norn_cell::StoreOptions::default()).expect("open");
-        let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
-            .expect("host")
-            .with_authorizer(WorldPolicy)
-            .with_pseudonym_secret(Some(&SECRET_KEY));
-        (host, dir)
+        (wrap_host(store), dir)
+    }
+
+    fn assert_export_refused(
+        host: &DevHost<NativeEngine>,
+        object_type: &str,
+        columns: &str,
+    ) -> String {
+        let transport = CountingTransport(AtomicUsize::new(0));
+        let query = ExportQuery {
+            org_id: Some("org_ni".into()),
+            environment_id: Some("dev".into()),
+            columns: columns.into(),
+            format: Some("jsonl".into()),
+        };
+        let refuse = |actor: &str| {
+            refusal_json(
+                &export_objects(host, &query, Some(actor), object_type, &Mapping, &transport)
+                    .expect_err("export must refuse"),
+            )
+        };
+        let viewer_err = refuse("viewer");
+        assert_eq!(viewer_err, refuse("denied"));
+        assert_eq!(transport.0.load(Ordering::SeqCst), 0);
+        viewer_err
     }
 
     #[test]
     fn dynamic_norn_markings_noninterference_across_objects_history_and_export() {
         let mut baseline: Option<Vec<String>> = None;
+        let (sc, viewer) = (scope(), Some("viewer"));
         for secret in ["dyn-alpha", "dyn-beta-longer-secret", "dyn-gamma-99999"] {
             let (host, _dir) = dynamic_marked_world(secret);
-            let q = json_of(
-                &get_queried_object(&host, &scope(), Some("viewer"), NOTE, "n1", &Mapping)
-                    .expect("queried"),
-            );
-            let g = json_of(
+            let obj =
+                json_of(&get_queried_object(&host, &sc, viewer, NOTE, "n1", &Mapping).expect("q"));
+            let grid = json_of(
                 &get_object_query(
                     &host,
-                    &scope(),
-                    Some("viewer"),
+                    &sc,
+                    viewer,
                     NOTE,
                     &ObjectQueryParams::default(),
                     &Mapping,
                 )
                 .expect("grid"),
             );
-            let h = json_of(
-                &get_object_history(&host, &scope(), Some("viewer"), NOTE, "n1", &Mapping)
-                    .expect("history"),
-            );
-            let transport = CountingTransport(AtomicUsize::new(0));
-            let query = ExportQuery {
-                org_id: Some("org_ni".into()),
-                environment_id: Some("dev".into()),
-                columns: "title".into(),
-                format: Some("jsonl".into()),
-            };
-            let export_err = refusal_json(
-                &export_objects(&host, &query, Some("viewer"), NOTE, &Mapping, &transport)
-                    .expect_err("dynamic marked export must refuse"),
-            );
-            let denied_err = refusal_json(
-                &export_objects(&host, &query, Some("denied"), NOTE, &Mapping, &transport)
-                    .expect_err("denied export"),
-            );
-            assert_eq!(export_err, denied_err);
-            assert_eq!(transport.0.load(Ordering::SeqCst), 0);
-            let outputs = vec![q, g, h, export_err];
+            let hist =
+                json_of(&get_object_history(&host, &sc, viewer, NOTE, "n1", &Mapping).expect("h"));
+            let export_err = assert_export_refused(&host, NOTE, "title");
+            let outputs = vec![obj, grid, hist, export_err];
             for text in &outputs {
                 assert!(!text.contains(secret), "leaked dynamic secret in {text}");
             }
@@ -682,71 +607,59 @@ mod tests {
     }
 
     fn mapped_lineage_artifacts() -> Vec<ArtifactEnvelope> {
-        let iface: ArtifactEnvelope = serde_json::from_value(artifact(
+        let parse = |v: Json| -> ArtifactEnvelope { serde_json::from_value(v).expect("artifact") };
+        let empty = json!([]);
+        let iface = parse(artifact(
             "shop.Doc.interface",
             "entity",
-            &json!([]),
+            &empty,
             &json!({"entityVersion": "2.0", "interface": {"name": "shop.Doc", "properties": [{"id": "id", "type": {"kind": "text"}}]}}),
-        ))
-        .expect("iface");
-        let pub_doc: ArtifactEnvelope = serde_json::from_value(artifact(
+        ));
+        let pub_doc = parse(artifact(
             "shop.PublicDoc.entity",
             "entity",
-            &json!([]),
+            &empty,
             &json!({"entityVersion": "2.0", "objectType": {"name": "shop.PublicDoc", "implements": ["shop.Doc"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "label", "type": {"kind": "text"}}]}}),
-        ))
-        .expect("pub_doc");
-        let sec_doc: ArtifactEnvelope = serde_json::from_value(artifact(
+        ));
+        let sec_doc = parse(artifact(
             "shop.SecretDoc.entity",
             "entity",
-            &json!([]),
+            &empty,
             &json!({"entityVersion": "2.0", "objectType": {"name": "shop.SecretDoc", "implements": ["shop.Doc"], "properties": [{"id": "id", "type": {"kind": "text"}}, {"id": "secret", "type": {"kind": "text"}, "markings": ["pii.secret"]}]}}),
-        ))
-        .expect("sec_doc");
-        let markings: ArtifactEnvelope = serde_json::from_value(artifact(
+        ));
+        let markings = parse(artifact(
             "shop.doc_markings.entity",
             "entity",
-            &json!([]),
+            &empty,
             &json!({"entityVersion": "2.0", "markings": [{"id": "pii.secret", "label": "Secret", "severity": "high", "category": "pii", "mask": {"kind": "refuse"}}]}),
-        ))
-        .expect("markings");
-        let source: ArtifactEnvelope = serde_json::from_value(artifact(
+        ));
+        let field = |ds: &str, name: &str, ord: u64| json!({"dataset": ds, "name": name, "ordinal": ord, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true});
+        let source = parse(artifact(
             "shop.doc.source",
             "source_schema",
-            &json!([]),
+            &empty,
             &json!({
                 "format": "norn.source-schema/1",
                 "source": {"system": "synthetic-doc", "instance": "demo", "version": "doc/1"},
                 "observedAt": "2026-11-02T00:00:00Z",
                 "adapter": {"name": "synthetic-record-replay", "version": "0.1.0"},
                 "rawMetadata": {"uri": "synthetic://doc", "sha256": "cc".repeat(32)},
-                "datasets": [
-                    {"id": "PublicDoc", "nativeName": "PublicDoc", "kind": "document"},
-                    {"id": "SecretDoc", "nativeName": "SecretDoc", "kind": "document"}
-                ],
-                "fields": [
-                    {"dataset": "PublicDoc", "name": "id", "ordinal": 0, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true},
-                    {"dataset": "PublicDoc", "name": "label", "ordinal": 1, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true},
-                    {"dataset": "SecretDoc", "name": "id", "ordinal": 0, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true},
-                    {"dataset": "SecretDoc", "name": "secret", "ordinal": 1, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true}
-                ],
+                "datasets": [{"id": "PublicDoc", "nativeName": "PublicDoc", "kind": "document"}, {"id": "SecretDoc", "nativeName": "SecretDoc", "kind": "document"}],
+                "fields": [field("PublicDoc", "id", 0), field("PublicDoc", "label", 1), field("SecretDoc", "id", 0), field("SecretDoc", "secret", 1)],
                 "codeSets": [],
-                "constraints": [
-                    {"id": "pk_p", "kind": "primary_key", "dataset": "PublicDoc", "fields": ["id"], "origin": "declared"},
-                    {"id": "pk_s", "kind": "primary_key", "dataset": "SecretDoc", "fields": ["id"], "origin": "declared"}
-                ]
+                "constraints": [{"id": "pk_p", "kind": "primary_key", "dataset": "PublicDoc", "fields": ["id"], "origin": "declared"}, {"id": "pk_s", "kind": "primary_key", "dataset": "SecretDoc", "fields": ["id"], "origin": "declared"}]
             }),
-        ))
-        .expect("source");
+        ));
         let pin = norn_checker::ArtifactRef::of(&source).expect("source pin");
-        let mapping: ArtifactEnvelope = serde_json::from_value(artifact(
+        let dep = |id: &str, kind: &str| json!({"artifactId": id, "kind": kind, "required": true, "version": "0.1.0"});
+        let mapping = parse(artifact(
             "shop.doc.mapping",
             "mapping",
             &json!([
-                {"artifactId": "shop.doc.source", "kind": "source_schema", "required": true, "version": "0.1.0"},
-                {"artifactId": "shop.Doc.interface", "kind": "entity", "required": true, "version": "0.1.0"},
-                {"artifactId": "shop.PublicDoc.entity", "kind": "entity", "required": true, "version": "0.1.0"},
-                {"artifactId": "shop.SecretDoc.entity", "kind": "entity", "required": true, "version": "0.1.0"}
+                dep("shop.doc.source", "source_schema"),
+                dep("shop.Doc.interface", "entity"),
+                dep("shop.PublicDoc.entity", "entity"),
+                dep("shop.SecretDoc.entity", "entity")
             ]),
             &json!({
                 "format": "norn.mapping/1",
@@ -758,8 +671,7 @@ mod tests {
                     {"id": "sec", "source": {"dataset": "SecretDoc"}, "target": {"entity": "shop.SecretDoc.entity", "interface": "shop.Doc.interface"}, "subject": "input.id", "sourceRecord": "'demo/SecretDoc/' + input.id", "properties": [{"property": "id", "value": "input.id"}, {"property": "secret", "value": "input.secret"}]}
                 ]
             }),
-        ))
-        .expect("mapping");
+        ));
         vec![iface, pub_doc, sec_doc, markings, source, mapping]
     }
 
@@ -826,26 +738,11 @@ mod tests {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).expect("db");
         store.bind("scope", &scope_key).expect("bind");
-        store
-            .install_definitions(
-                model,
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: String::from_utf8(
-                        norn_ir::canonical::canonical_json_of(&artifacts).expect("canonical"),
-                    )
-                    .expect("utf8"),
-                    registry: Vec::new(),
-                    receipt_sha256: "ni-mapped".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: 1,
-                    layout: None,
-                },
-                None,
-                &scope_key,
-            )
-            .expect("install");
+        let canonical = String::from_utf8(
+            norn_ir::canonical::canonical_json_of(&artifacts).expect("canonical"),
+        )
+        .expect("utf8");
+        install_defs(&mut store, &model, canonical, "ni-mapped", None, &scope_key);
         let mut cell: SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject> =
             SqliteCell::new(store, &scope_key, |_| BTreeMap::new()).expect("cell");
         ingest_mapped(
@@ -860,71 +757,34 @@ mod tests {
             "s1",
             &json!({"id": "s1", "secret": "top-secret-mapped-value"}),
         );
-        let host = DevHost::from_store(cell.into_store(), physical(), |cmd| cmd.payload.clone())
-            .expect("host")
-            .with_authorizer(WorldPolicy)
-            .with_pseudonym_secret(Some(&SECRET_KEY));
-        (host, dir)
+        (wrap_host(cell.into_store()), dir)
     }
 
     #[test]
     fn mapped_marked_lineage_refuses_identically_to_absent_while_unmarked_discloses() {
         let (host, _dir) = open_mapped_lineage_host();
+        let (s, v) = (scope(), Some("viewer"));
+        let lin = |ty: &str, id: &str| get_object_lineage(&host, &s, v, ty, id, &Mapping);
+        let lin_at =
+            |ty: &str, id: &str| get_object_lineage_at(&host, &s, v, (ty, id, 1), &Mapping);
         // Unmarked mapped object discloses its retained source provenance on both routes.
-        let pub_lin = get_object_lineage(
-            &host,
-            &scope(),
-            Some("viewer"),
-            "shop.PublicDoc",
-            "p1",
-            &Mapping,
-        )
-        .expect("unmarked mapped lineage discloses");
+        let pub_lin = lin("shop.PublicDoc", "p1").expect("unmarked mapped lineage discloses");
         assert!(pub_lin.bundle_digest.is_some());
-        let pub_lin_at = get_object_lineage_at(
-            &host,
-            &scope(),
-            Some("viewer"),
-            ("shop.PublicDoc", "p1", 1),
-            &Mapping,
-        )
-        .expect("unmarked mapped lineage_at discloses");
+        let pub_lin_at =
+            lin_at("shop.PublicDoc", "p1").expect("unmarked mapped lineage_at discloses");
         assert_eq!(json_of(&pub_lin), json_of(&pub_lin_at));
         // Marked mapped object WITH retained source bundle refuses identically to absent.
-        let absent = refusal_json(
-            &get_object_lineage(
-                &host,
-                &scope(),
-                Some("viewer"),
-                "shop.SecretDoc",
-                "absent",
-                &Mapping,
-            )
-            .expect_err("absent"),
+        let absent = refusal_json(&lin("shop.SecretDoc", "absent").expect_err("absent"));
+        assert_eq!(
+            refusal_json(&lin("shop.SecretDoc", "s1").expect_err("marked lineage must refuse")),
+            absent
         );
-        let marked_lin = refusal_json(
-            &get_object_lineage(
-                &host,
-                &scope(),
-                Some("viewer"),
-                "shop.SecretDoc",
-                "s1",
-                &Mapping,
-            )
-            .expect_err("marked mapped lineage must refuse"),
+        assert_eq!(
+            refusal_json(
+                &lin_at("shop.SecretDoc", "s1").expect_err("marked lineage_at must refuse")
+            ),
+            absent
         );
-        let marked_lin_at = refusal_json(
-            &get_object_lineage_at(
-                &host,
-                &scope(),
-                Some("viewer"),
-                ("shop.SecretDoc", "s1", 1),
-                &Mapping,
-            )
-            .expect_err("marked mapped lineage_at must refuse"),
-        );
-        assert_eq!(marked_lin, absent);
-        assert_eq!(marked_lin_at, absent);
     }
 
     struct OrderRuntime {
@@ -1065,59 +925,38 @@ mod tests {
         let scope_key = physical().key();
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).expect("db");
-        store
-            .install_definitions(
-                model,
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: serde_json::to_string(&artifacts).expect("defs"),
-                    registry: Vec::new(),
-                    receipt_sha256: "ni-order-defs".into(),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: 1,
-                    layout: None,
-                },
-                Some(0),
-                &scope_key,
+        install_defs(
+            &mut store,
+            &model,
+            serde_json::to_string(&artifacts).expect("defs"),
+            "ni-order-defs",
+            Some(0),
+            &scope_key,
+        );
+        let order = |key: &str, at: &str, amount: &str| {
+            put_row(
+                ORDER,
+                key,
+                &[
+                    ("occurred_at", V::from(at)),
+                    ("amount", V::from_json_text(amount).expect("dec")),
+                    ("memo", V::from(secret_memo)),
+                ],
             )
-            .expect("install");
+        };
         store
             .commit(&crate::cell_fixture::writes(
                 scope_key,
                 10,
                 vec![
-                    FactWriteRow::Put {
-                        object_type: ORDER.into(),
-                        key: "o-open".into(),
-                        values: BTreeMap::from([
-                            ("occurred_at".into(), V::from("2026-10-27T10:00:00Z")),
-                            ("amount".into(), V::from_json_text("100.00").expect("dec")),
-                            ("memo".into(), V::from(secret_memo)),
-                        ]),
-                    },
-                    FactWriteRow::Put {
-                        object_type: ORDER.into(),
-                        key: "o-secret".into(),
-                        values: BTreeMap::from([
-                            ("occurred_at".into(), V::from("2026-10-27T11:00:00Z")),
-                            (
-                                "amount".into(),
-                                V::from_json_text(secret_amount).expect("dec"),
-                            ),
-                            ("memo".into(), V::from(secret_memo)),
-                        ]),
-                    },
+                    order("o-open", "2026-10-27T10:00:00Z", "100.00"),
+                    order("o-secret", "2026-10-27T11:00:00Z", secret_amount),
                 ],
             ))
             .expect("seed orders");
         let raw_head = store.verified_head().expect("head").hash;
-        let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
-            .expect("host")
-            .with_authorizer(WorldPolicy)
-            .with_pseudonym_secret(Some(&SECRET_KEY));
         (
-            host,
+            wrap_host(store),
             OrderRuntime {
                 plan,
                 min_disclosed: 3,
@@ -1221,36 +1060,6 @@ mod tests {
             withheld_updates: &[],
             hidden_link: false,
         });
-        let transport = CountingTransport(AtomicUsize::new(0));
-        let query = ExportQuery {
-            org_id: Some("org_ni".into()),
-            environment_id: Some("dev".into()),
-            columns: "region".into(),
-            format: Some("jsonl".into()),
-        };
-        let marked_refusal = refusal_json(
-            &export_objects(
-                &host,
-                &query,
-                Some("viewer"),
-                CUSTOMER,
-                &Mapping,
-                &transport,
-            )
-            .expect_err("marked export must refuse"),
-        );
-        let denied_refusal = refusal_json(
-            &export_objects(
-                &host,
-                &query,
-                Some("denied"),
-                CUSTOMER,
-                &Mapping,
-                &transport,
-            )
-            .expect_err("unauthorized export must refuse"),
-        );
-        assert_eq!(marked_refusal, denied_refusal);
-        assert_eq!(transport.0.load(Ordering::SeqCst), 0);
+        assert_export_refused(&host, CUSTOMER, "region");
     }
 }
