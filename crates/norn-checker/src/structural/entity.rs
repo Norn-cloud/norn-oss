@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
     ArtifactEnvelope, ArtifactPayload, DiagnosticSeverity, EntityRoot, InterfaceDef, Invariant,
-    Lifecycle, LifecycleOutcome, ObjectTypeDef, Property, PropertyId, Transition,
-    TransitionTrigger,
+    Lifecycle, LifecycleOutcome, ObjectTypeDef, PropertyId, Transition, TransitionTrigger,
 };
 use serde_json::{Value, json};
 
@@ -79,7 +78,14 @@ fn object_shape(
     let lifecycle_props: BTreeSet<&PropertyId> =
         def.lifecycles.iter().map(|lc| &lc.property).collect();
     let properties = members(&mut graph, owner, &def.properties, |p| {
-        (&p.id, property_shape(p, lifecycle_props.contains(&p.id)))
+        (
+            &p.id,
+            property_shape(
+                json!(p),
+                p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
+                lifecycle_props.contains(&p.id),
+            ),
+        )
     });
     for link in &def.links {
         let mut data = shape(json!(link), &["id", "description", "inverse", "properties"]);
@@ -90,7 +96,14 @@ fn object_shape(
         }
         let node = attach(&mut graph, owner, "link", &data);
         members(&mut graph, node, &link.properties, |p| {
-            (&p.id, property_shape(p, false))
+            (
+                &p.id,
+                property_shape(
+                    json!(p),
+                    p.computed.as_ref().map(norn_ir::ZenExpression::as_str),
+                    false,
+                ),
+            )
         });
     }
     for key in &def.identity {
@@ -168,7 +181,10 @@ fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
     let lifecycle_props: BTreeSet<&PropertyId> =
         def.lifecycles.iter().map(|lc| &lc.property).collect();
     let properties = members(&mut graph, owner, &def.properties, |p| {
-        (&p.id, property_shape(p, lifecycle_props.contains(&p.id)))
+        (
+            &p.id,
+            property_shape(json!(p), None, lifecycle_props.contains(&p.id)),
+        )
     });
     for link in &def.links {
         attach(
@@ -250,12 +266,12 @@ fn attach_root_attrs(
     }
 }
 
-fn property_shape(prop: &Property, is_lifecycle_prop: bool) -> Value {
-    let mut val = shape(json!(prop), &["id", "description"]);
-    if let Some(computed) = &prop.computed
+fn property_shape(raw: Value, computed: Option<&str>, is_lifecycle_prop: bool) -> Value {
+    let mut val = shape(raw, &["id", "description"]);
+    if let Some(computed) = computed
         && let Some(fields) = val.as_object_mut()
     {
-        let digest = CanonicalNormalizer::normalize(computed.as_str()).digest;
+        let digest = CanonicalNormalizer::normalize(computed).digest;
         fields.insert("computed".to_owned(), json!(digest));
     }
     if is_lifecycle_prop && let Some(fields) = val.as_object_mut() {
