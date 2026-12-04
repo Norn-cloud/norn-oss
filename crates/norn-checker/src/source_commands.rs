@@ -743,7 +743,7 @@ mod tests {
             &payload,
             &mut ExpressionDiagnostics {
                 legacy: &mut diagnostics,
-                locations: &mut Default::default(),
+                locations: &mut std::collections::BTreeMap::new(),
             },
             Some("rule"),
         );

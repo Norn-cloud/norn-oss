@@ -3349,10 +3349,11 @@ mod tests {
                 .as_str()
                 .is_some_and(|fix| fix.contains("highlighted sub-expression"))
         );
+        let inner = "upper(upper(upper(upper(input.code))))";
         assert!(
             cost["message"]
                 .as_str()
-                .is_some_and(|message| message.contains(&source[6..source.len() - 1]))
+                .is_some_and(|message| message.contains(inner))
         );
 
         action["payload"]["derive"][1]["inputRequired"] = json!(false);
@@ -3598,7 +3599,7 @@ mod tests {
                 slice_fields.clone(),
                 BTreeMap::new(),
                 None,
-                &mut Default::default(),
+                &mut BTreeMap::new(),
             ),
             []
         );
@@ -3611,7 +3612,7 @@ mod tests {
             slice_fields,
             BTreeMap::new(),
             Some("fashion.set-season-brand"),
-            &mut Default::default(),
+            &mut BTreeMap::new(),
         );
         assert!(
             diagnostics.iter().any(|diagnostic| {
