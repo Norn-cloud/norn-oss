@@ -17,6 +17,7 @@ use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
+use norn_testkit::{expect_test::expect, hegel};
 use proptest::strategy::Strategy as _;
 
 use super::analytics_backend::{Engine, Settings};
@@ -44,13 +45,16 @@ fn load(store: &mut CellStore) {
 
 fn engine() -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().expect("engine dir");
-    let engine = Engine::new(Settings {
-        root: dir.path().to_path_buf(),
+    let engine = Engine::new(settings(dir.path())).expect("engine");
+    (dir, engine)
+}
+
+fn settings(root: &std::path::Path) -> Settings {
+    Settings {
+        root: root.to_path_buf(),
         memory_limit: "256MB".into(),
         threads: 1,
-    })
-    .expect("engine");
-    (dir, engine)
+    }
 }
 
 fn tenant() -> TenantId {
@@ -111,7 +115,7 @@ fn code(error: &CellError) -> String {
 
 /// QUERY-ENGINE-1: equal frontier, equal envelope (only the engine label differs),
 /// or the same refusal.
-fn compare(
+fn assert_parity(
     store: &CellStore,
     engine: &Engine,
     plan: &QuestionPlan,
@@ -251,7 +255,7 @@ fn query_three_scrap_yield_engine_matches_exact_after_correction_and_retraction(
     let (_dir, engine) = engine();
     let (mut store, plan, context) = fixture();
     load(&mut store);
-    compare(&store, &engine, &plan, &context).expect("answered");
+    assert_parity(&store, &engine, &plan, &context).expect("answered");
     for write in [
         put(
             "SYN-MELT-15-1",
@@ -263,7 +267,7 @@ fn query_three_scrap_yield_engine_matches_exact_after_correction_and_retraction(
         delete_row(TYPE, "SYN-MELT-15-1"),
     ] {
         commit(&mut store, vec![write]);
-        compare(&store, &engine, &plan, &context).expect("answered");
+        assert_parity(&store, &engine, &plan, &context).expect("answered");
     }
 }
 
@@ -276,19 +280,15 @@ const TIMES: [&str; 5] = [
 ];
 const METALS: [&str; 4] = ["gold", "silver", "e\u{301}", "\u{e9}"];
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(36))]
-    /// QUERY-THREE: generated populations, then corrections and retractions,
-    /// agree exactly after every commit: nulls, NFC buckets, window edges,
-    /// filters, sums and ratios, by none, one or two dimensions and every
-    /// calendar grain the shapes name.
-    #[test]
-    fn generated_histories_match_exact_envelopes(
-        rows in proptest::collection::vec((0u8..12, -5000i64..5000, proptest::option::of(-5000i64..5000), 0usize..5, 0usize..4), 1..20),
-        edits in proptest::collection::vec((0u8..12, proptest::option::of((-5000i64..5000, 0usize..4))), 0..8),
-        shape in 0u8..6,
-    ) {
+/// QUERY-THREE: populations, corrections and retractions agree after
+/// every admitted commit across window edges, nulls and NFC buckets.
+#[test]
+fn generated_histories_match_exact_envelopes() {
+    use hegel::generators as gs;
+
+    hegel::Hegel::new(|tc| {
         let (_dir, engine) = engine();
+        let shape = tc.draw(gs::integers::<u8>().max_value(5));
         let (mut store, plan, context) = match shape {
             0 => fixture(),
             1 => by_metal(true, 100),
@@ -297,32 +297,41 @@ proptest::proptest! {
             4 => shaped(false, 100, &serde_json::json!([{"path": {"property": "occurred_at"}, "grain": "day"}])),
             _ => shaped(true, 100, &serde_json::json!([])),
         };
-        let nullable = shape != 0;
-        let writes: BTreeMap<u8, FactWriteRow> = rows
-            .iter()
-            .map(|(id, input, recovered, at, metal)| {
-                let recovered = if nullable { *recovered } else { Some(recovered.unwrap_or(0)) };
-                (*id, row(&format!("G{id}"), *input, recovered, TIMES[*at], METALS[*metal]))
-            })
-            .collect();
+        let id = || tc.draw(gs::integers::<u8>().max_value(11));
+        let amount = || tc.draw(gs::integers::<i64>().min_value(-5000).max_value(4999));
+        let metal = || tc.draw(gs::sampled_from(METALS.as_slice()));
+        let length = tc.draw(gs::integers::<usize>().min_value(1).max_value(19));
+        let writes: BTreeMap<_, _> = (0..length).map(|_| {
+            let id = id();
+            let recovered = tc.draw(gs::booleans()).then(amount);
+            let recovered = if shape == 0 { Some(recovered.unwrap_or(0)) } else { recovered };
+            let at = tc.draw(gs::sampled_from(TIMES.as_slice()));
+            (id, row(&format!("G{id}"), amount(), recovered, at, metal()))
+        }).collect();
+
         commit(&mut store, writes.into_values().collect());
-        compare(&store, &engine, &plan, &context);
-        for (id, edit) in edits {
-            let write = match edit {
-                Some((input, metal)) => row(&format!("G{id}"), input, Some(input / 2), TIMES[0], METALS[metal]),
-                None => delete_row(TYPE, format!("G{id}")),
+        assert_parity(&store, &engine, &plan, &context);
+        for _ in 0..tc.draw(gs::integers::<usize>().max_value(7)) {
+            let key = format!("G{}", id());
+            let batch = if tc.draw(gs::booleans()) {
+                let input = amount();
+                row(&key, input, Some(input / 2), TIMES[0], metal())
+            } else {
+                delete_row(TYPE, key)
             };
             if store.commit(&CommitBatch {
                 world: WORLD.into(),
                 scope: "synthetic".into(),
                 logical_time: CLOCK,
-                writes: vec![write],
+                writes: vec![batch],
                 ..CommitBatch::default()
             }).is_ok() {
-                compare(&store, &engine, &plan, &context);
+                assert_parity(&store, &engine, &plan, &context);
             }
         }
-    }
+    })
+    .settings(hegel::Settings::new().test_cases(36).derandomize(true).database(None))
+    .run();
 }
 
 /// ANALYTICS-FRONTIER-1: a mirror synced past a frontier still answers that
@@ -569,13 +578,6 @@ fn a_sync_that_skips_commits_is_refused() {
 #[test]
 fn a_batch_of_another_mirror_generation_is_refused() -> Result<(), Box<dyn std::error::Error>> {
     let (dir, mut engine) = engine();
-    let reopen = || -> Result<Engine, Box<dyn std::error::Error>> {
-        Ok(Engine::new(Settings {
-            root: dir.path().to_path_buf(),
-            memory_limit: "256MB".into(),
-            threads: 1,
-        })?)
-    };
     let (mut store, _plan, _context) = by_metal(true, 100);
     commit(
         &mut store,
@@ -600,7 +602,7 @@ fn a_batch_of_another_mirror_generation_is_refused() -> Result<(), Box<dyn std::
             super::analytics_backend::mirror_rows(dir.path(), &tenant(), TYPE),
             0
         );
-        reopen()
+        Ok(Engine::new(settings(dir.path()))?)
     };
     let mut other_schema = batch.clone();
     for pin in other_schema.schema_pins.values_mut() {
@@ -738,7 +740,7 @@ fn many_small_syncs_answer_exactly_and_stay_compacted() {
         );
         sync(&store, &engine, WORLD);
         if index % 6 == 5 {
-            compare(&store, &engine, &plan, &context);
+            assert_parity(&store, &engine, &plan, &context);
         }
     }
     if let Some(segments) = super::analytics_backend::mirror_segments(dir.path(), &tenant(), TYPE) {
@@ -867,6 +869,8 @@ fn load_request(plan: &QuestionPlan, load: &str, sha256: String) -> LoadRequest 
 /// field is null; a changed file refuses by digest.
 #[test]
 fn a_load_types_rows_and_quarantines_refused_ones_with_reasons() {
+    use std::fmt::Write as _;
+
     let (_dir, engine) = engine();
     let (_store, plan, _context) = by_metal(true, 100);
     let (file, sha256) = csv(
@@ -882,43 +886,32 @@ fn a_load_types_rows_and_quarantines_refused_ones_with_reasons() {
             "\"go,ld\",2026-02-30T00:00:00Z,1,1,0",
         ],
     );
-    let response = engine
-        .load(&load_request(&plan, "load-1", sha256.clone()), file.path())
-        .expect("loaded");
-    assert_eq!(response.rows, 2);
-    assert_eq!(response.rejected, 5);
-    assert_eq!(
-        response.reasons,
-        BTreeMap::from([
-            ("bulk.not_decimal".into(), 1),
-            ("bulk.not_timestamp".into(), 2),
-            ("bulk.required".into(), 1),
-            ("bulk.scale_exceeded".into(), 1),
-        ])
-    );
-    // Declared pointwise laws quarantine the rows that break them.
     let mut lawful = load_request(&plan, "load-laws", sha256.clone());
     for column in &mut lawful.table.columns {
-        if column.id == "metal" {
-            column.laws = vec![norn_cell::analytics::PointLaw::OneOf(vec!["gold".into()])];
-        } else if column.id == "input" {
-            column.laws = vec![norn_cell::analytics::PointLaw::Min("1.6".into())];
-        }
+        use norn_cell::analytics::PointLaw;
+        column.laws = match column.id.as_str() {
+            "metal" => vec![PointLaw::OneOf(vec!["gold".into()])],
+            "input" => vec![PointLaw::Min("1.6".into())],
+            _ => continue,
+        };
     }
-    let laws = engine
-        .load(&lawful, file.path())
-        .expect("loaded under laws");
-    // The first reason in column order: `input` is checked before `occurred_at`.
-    assert_eq!(laws.rows, 1, "{laws:?}");
-    assert_eq!(
-        laws.reasons,
-        BTreeMap::from([
-            ("bulk.below_min".into(), 3),
-            ("bulk.not_decimal".into(), 1),
-            ("bulk.required".into(), 1),
-            ("bulk.scale_exceeded".into(), 1),
-        ])
-    );
+    let mut report = String::new();
+    for request in [load_request(&plan, "load-1", sha256.clone()), lawful] {
+        let response = engine.load(&request, file.path()).expect("loaded");
+        writeln!(
+            report,
+            "{}: {} admitted, {} rejected\n{:?}",
+            request.load, response.rows, response.rejected, response.reasons
+        )
+        .expect("write load summary");
+    }
+    // Reason precedence follows column order, including for rows that fail two checks.
+    expect![[r#"
+        load-1: 2 admitted, 5 rejected
+        {"bulk.not_decimal": 1, "bulk.not_timestamp": 2, "bulk.required": 1, "bulk.scale_exceeded": 1}
+        load-laws: 1 admitted, 6 rejected
+        {"bulk.below_min": 3, "bulk.not_decimal": 1, "bulk.required": 1, "bulk.scale_exceeded": 1}
+    "#]].assert_eq(&report);
     let mut unchecked = load_request(&plan, "load-unchecked", sha256.clone());
     unchecked.table.columns[0].laws = vec![norn_cell::analytics::PointLaw::Unchecked];
     assert_eq!(
@@ -965,12 +958,7 @@ fn a_direct_load_whose_lineage_write_fails_commits_nothing() {
     // Inject the failure: the tenant's metadata refuses one key.
     drop(engine);
     super::analytics_backend::refuse_meta_key(dir.path(), &tenant(), "lineage:load-2");
-    let engine = Engine::new(Settings {
-        root: dir.path().to_path_buf(),
-        memory_limit: "256MB".into(),
-        threads: 1,
-    })
-    .expect("engine");
+    let engine = Engine::new(settings(dir.path())).expect("engine");
     engine
         .load(&load_request(&plan, "load-2", second_sha), second.path())
         .expect_err("the lineage write is refused");
@@ -1369,11 +1357,11 @@ fn bulk_path_measurements() {
 /// by week and location, by location alone (as of the window's end), and
 /// ungrouped.
 mod snapshot {
-    use super::{Engine, compare, engine};
+    use super::{Engine, assert_parity, engine};
     use crate::suites::builders::put_row;
     use norn_cell::compute::QueryContext;
     use norn_cell::test_door::TestCommit as _;
-    use norn_cell::{CellStore, CommitBatch, FactWriteRow, Model};
+    use norn_cell::{CellStore, CommitBatch, Model};
     use norn_checker::entity_scopes::ScopedView;
     use norn_checker::metric::compute::QuestionPlan;
     use norn_ir::{
@@ -1497,7 +1485,7 @@ mod snapshot {
         ]
     }
 
-    fn check(
+    fn assert_snapshot_history(
         engine: &Engine,
         history: &[(usize, Option<i64>, usize, bool)],
         north_only: bool,
@@ -1515,7 +1503,7 @@ mod snapshot {
                 location,
             );
         }
-        compare(&store, engine, &plan, &context());
+        assert_parity(&store, engine, &plan, &context());
     }
 
     #[test]
@@ -1534,7 +1522,7 @@ mod snapshot {
         for shape in shapes() {
             for north_only in [false, true] {
                 let (_dir, engine) = engine();
-                check(&engine, &history, north_only, &shape);
+                assert_snapshot_history(&engine, &history, north_only, &shape);
             }
         }
     }
@@ -1550,7 +1538,7 @@ mod snapshot {
             shape in 0usize..4,
         ) {
             let (_dir, engine) = engine();
-            check(&engine, &history, north_only, &shapes()[shape]);
+            assert_snapshot_history(&engine, &history, north_only, &shapes()[shape]);
         }
     }
 }
@@ -1561,8 +1549,8 @@ mod snapshot {
 /// through correction and retraction; and the calendar labels.
 mod scales {
     use super::{
-        CellStore, Decimal, FactWriteRow, QueryContext, QuestionPlan, RuntimeValue, TYPE, commit,
-        compare, declared, engine,
+        CellStore, Decimal, FactWriteRow, QueryContext, QuestionPlan, RuntimeValue, TYPE,
+        assert_parity, commit, declared, engine,
     };
     use crate::suites::builders::{delete_row, put_row};
     use std::collections::BTreeMap;
@@ -1615,11 +1603,11 @@ mod scales {
             let (mut store, plan, context) = by_metal(scales, false);
             for recovered in [recovered, recovered.checked_neg().expect("bounded sign")] {
                 commit(&mut store, vec![row(id, input, recovered, scales)]);
-                let answer = compare(&store, &engine, &plan, &context).expect("answered");
+                let answer = assert_parity(&store, &engine, &plan, &context).expect("answered");
                 assert_eq!(answer.rows.len(), 1, "{scales:?} {input} {recovered}");
             }
             commit(&mut store, vec![delete_row(TYPE, id)]);
-            let answer = compare(&store, &engine, &plan, &context).expect("answered");
+            let answer = assert_parity(&store, &engine, &plan, &context).expect("answered");
             assert_eq!(answer.rows.len(), 0);
         }
     }
@@ -1631,7 +1619,7 @@ mod scales {
         for sum in [true, false] {
             let (_dir, engine) = engine();
             let (mut store, plan, context) = by_metal([7, 7], sum);
-            compare(&store, &engine, &plan, &context);
+            assert_parity(&store, &engine, &plan, &context);
             commit(
                 &mut store,
                 vec![
@@ -1639,7 +1627,7 @@ mod scales {
                     row("G2", -5, 3, [7, 7]),
                 ],
             );
-            compare(&store, &engine, &plan, &context);
+            assert_parity(&store, &engine, &plan, &context);
         }
     }
 
@@ -1660,7 +1648,7 @@ mod scales {
                 .map(|(i, (input, recovered))| row(&format!("G{i}"), *input, *recovered, scales))
                 .collect();
             commit(&mut store, writes);
-            compare(&store, &engine, &plan, &context);
+            assert_parity(&store, &engine, &plan, &context);
         }
     }
 
@@ -1743,7 +1731,7 @@ mod scales {
 /// entries; an unlinked or retargeted entry moves too. Every answer equals
 /// the exact engine's (`linked_time_question.rs` is the oracle scenario).
 mod linked_time {
-    use super::{compare, engine};
+    use super::{assert_parity, engine};
     use crate::suites::builders::{add_link, put_row};
     use norn_cell::compute::QueryContext;
     use norn_cell::test_door::TestCommit as _;
@@ -1932,7 +1920,7 @@ mod linked_time {
                     link("x5", "e3", true),
                 ],
             ));
-            let answered = compare(&store, &engine, &plan, &context()).expect("answered");
+            let answered = assert_parity(&store, &engine, &plan, &context()).expect("answered");
             assert_eq!(answered.unlinked, 1, "{group_by}");
             // A corrected event time moves its entries; an unlinked entry is
             // counted again; a linked one joins a bucket.
@@ -1946,7 +1934,7 @@ mod linked_time {
                 (4, vec![event("e3", "2026-09-01T00:00:00Z")], Vec::new()),
             ] {
                 assert!(commit(&mut store, tick, writes, links));
-                compare(&store, &engine, &plan, &context());
+                assert_parity(&store, &engine, &plan, &context());
             }
         }
     }
@@ -1989,7 +1977,7 @@ mod linked_time {
                     _ => (Vec::new(), vec![link(&x, &e, false)]),
                 };
                 if commit(&mut store, tick, writes, links) {
-                    compare(&store, &engine, &plan, &context());
+                    assert_parity(&store, &engine, &plan, &context());
                 }
             }
         }
@@ -2151,7 +2139,7 @@ mod sources_pack {
 /// A property may be named like any alias the engine's SQL uses: every
 /// operation reads such a type as any other (the `label` profile fault).
 mod alias_names {
-    use super::{CLOCK, CellStore, CommitBatch, FactWriteRow, Model, RuntimeValue, engine, tenant};
+    use super::{CLOCK, CellStore, CommitBatch, Model, RuntimeValue, engine, tenant};
     use crate::suites::builders::put_row;
     use norn_cell::analytics::{
         ExportFormat, ExportRequest, PageClause, PageKey, PageOp, PageOperand, PageRequest,
@@ -2662,11 +2650,7 @@ fn store_request(
 #[test]
 fn a_landing_is_staged_by_attempt_and_read_only_at_its_stored_cache_identity() {
     let dir = tempfile::tempdir().expect("dir");
-    let settings = Settings {
-        root: dir.path().to_path_buf(),
-        memory_limit: "256MB".into(),
-        threads: 1,
-    };
+    let settings = settings(dir.path());
     let engine = Engine::new(settings.clone()).expect("engine");
     let (_store, plan, _context) = by_metal(true, 100);
     let request = landing_request(&plan);

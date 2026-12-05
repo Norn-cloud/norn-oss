@@ -161,39 +161,37 @@ fn assert_verifying<T: std::fmt::Debug>(result: Result<T, CellError>) {
     assert!(matches!(err, CellError::Verifying(_)), "got {err:?}");
 }
 
+/// The scrub of an untampered cell ends idle, serves history again, and
+/// seeds the checkpoint at the head the open verified.
 #[test]
-fn every_hundred_twenty_eighth_commit_records_the_verified_head() {
-    let (_dir, path) = seeded_tmp(EVERY.saturating_sub(1));
-    assert_eq!(
-        checkpoint(&path),
-        None,
-        "no checkpoint before {EVERY} commits"
-    );
-    cell_more(
-        &path,
-        EVERY.saturating_sub(1),
-        EVERY.saturating_mul(2).saturating_add(3),
-    );
-    let (commits, seq, hash, _root) = checkpoint(&path).expect("a checkpoint");
-    assert_eq!(
-        commits,
-        EVERY.saturating_mul(2),
-        "the last multiple of {EVERY}"
-    );
-    let store = open(&path).expect("open from the checkpoint");
-    assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
-    let entry = store
-        .read()
-        .ledger_page(seq.saturating_sub(1), 1)
-        .expect("ledger");
-    assert_eq!(
-        entry[0].hash, hash,
-        "it names the ledger head at its commit"
-    );
-    assert_eq!(
-        store.read().verify_ledger().expect("ledger").commits,
-        EVERY.saturating_mul(2).saturating_add(3)
-    );
+fn checkpoint_cadence_and_clean_scrub_preserve_the_verified_head() {
+    for (intervals, suffix) in [(1, 0), (1, 10), (2, 0), (2, 3)] {
+        let start = EVERY.saturating_sub(1);
+        let boundary = EVERY.saturating_mul(intervals);
+        let total = boundary.saturating_add(suffix);
+        let (_dir, path) = seeded_tmp(start);
+        assert_eq!(checkpoint(&path), None, "no checkpoint before {EVERY}");
+        cell_more(&path, start, total);
+        let (commits, seq, hash, _) = checkpoint(&path).expect("checkpoint");
+        assert_eq!(commits, boundary, "last multiple of {EVERY}");
+
+        let store = open(&path).expect("open from checkpoint");
+        assert!(!history_ready(&store));
+        assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
+        assert!(history_ready(&store));
+        let reader = store.read();
+        let entry = reader
+            .ledger_page(seq.saturating_sub(1), 1)
+            .expect("head entry");
+        assert_eq!(
+            entry.first().expect("checkpoint entry").hash,
+            hash,
+            "checkpoint names its commit's head"
+        );
+        reader.ledger_page(0, 4).expect("history after scrub");
+        assert_eq!(reader.verify_ledger().expect("ledger").commits, total);
+        assert_eq!(checkpoint(&path).map(|row| row.0), Some(total));
+    }
 }
 
 fn cell_more(path: &Path, from: u64, to: u64) {
@@ -1025,29 +1023,6 @@ fn a_rehashed_ledger_event_is_never_served_before_the_scrub() {
     assert!(matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }));
 }
 
-/// The scrub of an untampered cell ends idle, serves history again, and
-/// seeds the checkpoint at the head the open verified.
-#[test]
-fn the_scrub_of_an_untampered_cell_reseeds_the_checkpoint_at_the_open_head() {
-    let (_dir, path) = tmp_path();
-    let total = EVERY.saturating_add(10);
-    cell(&path, total);
-    let store = open(&path).expect("open");
-    assert!(!history_ready(&store));
-    assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
-    assert!(history_ready(&store));
-    store
-        .read()
-        .ledger_page(0, 4)
-        .expect("history is served after the scrub");
-    drop(store);
-    assert_eq!(
-        checkpoint(&path).map(|(commits, ..)| commits),
-        Some(total),
-        "seeded at the open's head"
-    );
-}
-
 /// (d) A restore that trimmed history keeps a checkpoint past its end: the
 /// open verifies from genesis instead of refusing, the scrub re-seeds the
 /// checkpoint at the restored head, and commits advance it from there. On
@@ -1429,72 +1404,34 @@ fn staged_scrub_survives_transient_engine_io_fault() {
     let store = CellStore::from_engine(engine, engine_fixture::model()).expect("open");
     assert!(!history_ready(&store));
 
-    // Inject transient COMMIT fault during Receipts phase (callback runs, then rolls back).
-    fail_next.set(true);
-    let status = store.scrub_step();
-    assert!(
-        matches!(
-            status,
-            ScrubStatus::Verifying {
-                phase: "receipts",
-                verified: 0,
-                ..
-            }
-        ),
-        "transient receipts commit fault must not mutate Run, got {status:?}"
-    );
-    assert_eq!(rolled_back.get(), 1);
-
-    // Advance into History phase.
-    loop {
+    for (failed_phase, next_phase, callbacks) in [
+        ("receipts", Some("history"), 1),
+        ("history", Some("seed"), 2),
+        ("seed", None, 3),
+    ] {
+        fail_next.set(true);
         let status = store.scrub_step();
-        if let ScrubStatus::Verifying { phase, .. } = status {
-            if phase == "history" {
-                break;
+        assert!(
+            matches!(
+                status,
+                ScrubStatus::Verifying { phase, verified, .. }
+                    if phase == failed_phase && (failed_phase == "seed" || verified == 0)
+            ),
+            "transient {failed_phase} commit fault must leave progress unchanged, got {status:?}"
+        );
+        assert_eq!(rolled_back.get(), callbacks);
+        if let Some(next_phase) = next_phase {
+            loop {
+                match store.scrub_step() {
+                    ScrubStatus::Verifying { phase, .. } if phase == next_phase => break,
+                    ScrubStatus::Verifying { phase, .. } => assert_eq!(phase, failed_phase),
+                    status @ (ScrubStatus::Idle | ScrubStatus::Fenced { .. }) => {
+                        panic!("expected {next_phase} phase, got {status:?}");
+                    }
+                }
             }
-            assert_eq!(phase, "receipts", "expected receipts or history phase");
-        } else {
-            panic!("expected history phase, got {status:?}");
         }
     }
-
-    // Inject transient COMMIT fault during History phase (callback runs, then rolls back).
-    fail_next.set(true);
-    let status = store.scrub_step();
-    assert!(
-        matches!(
-            status,
-            ScrubStatus::Verifying {
-                phase: "history",
-                verified: 0,
-                ..
-            }
-        ),
-        "transient history commit fault must not mutate Run, got {status:?}"
-    );
-    assert_eq!(rolled_back.get(), 2);
-
-    // Advance into Seed phase.
-    loop {
-        let status = store.scrub_step();
-        if let ScrubStatus::Verifying { phase, .. } = status {
-            if phase == "seed" {
-                break;
-            }
-            assert_eq!(phase, "history", "expected history or seed phase");
-        } else {
-            panic!("expected seed phase, got {status:?}");
-        }
-    }
-
-    // Inject transient COMMIT fault during Seed phase (checkpoint write rolls back).
-    fail_next.set(true);
-    let status = store.scrub_step();
-    assert!(
-        matches!(status, ScrubStatus::Verifying { phase: "seed", .. }),
-        "transient seed commit fault must retry cleanly, got {status:?}"
-    );
-    assert_eq!(rolled_back.get(), 3);
     assert_eq!(
         checkpoint(&path).map(|(commits, ..)| commits),
         Some(EVERY),
@@ -2479,18 +2416,50 @@ impl SqlEngine for RowBoundedEngine {
     }
 }
 
-fn scrub_measuring_total_wake_rows(
-    store: &CellStore<RowBoundedEngine>,
-    armed: &Cell<bool>,
-    wake_rows: &Cell<usize>,
-) -> ScrubStatus {
-    armed.set(true);
-    loop {
-        wake_rows.set(0);
-        let status = store.scrub_step();
-        if !matches!(status, ScrubStatus::Verifying { .. }) {
-            return status;
+struct MeasuredScrub {
+    store: CellStore<RowBoundedEngine>,
+    armed: std::rc::Rc<Cell<bool>>,
+    wake_rows: std::rc::Rc<Cell<usize>>,
+    max_wake_rows: std::rc::Rc<Cell<usize>>,
+}
+
+impl MeasuredScrub {
+    fn open(path: &Path) -> Self {
+        let armed = std::rc::Rc::new(Cell::new(false));
+        let wake_rows = std::rc::Rc::new(Cell::new(0));
+        let max_wake_rows = std::rc::Rc::new(Cell::new(0));
+        let engine = RowBoundedEngine {
+            inner: NativeEngine::open(path, keyed()).expect("native engine"),
+            armed: std::rc::Rc::clone(&armed),
+            wake_rows: std::rc::Rc::clone(&wake_rows),
+            max_wake_rows: std::rc::Rc::clone(&max_wake_rows),
+        };
+        let store =
+            CellStore::from_engine(engine, engine_fixture::model()).expect("checkpointed open");
+        Self {
+            store,
+            armed,
+            wake_rows,
+            max_wake_rows,
         }
+    }
+
+    fn assert_finishes_within_bound(self) {
+        self.armed.set(true);
+        loop {
+            self.wake_rows.set(0);
+            let status = self.store.scrub_step();
+            assert!(
+                self.max_wake_rows.get() <= 512,
+                "read {} rows in one wake",
+                self.max_wake_rows.get()
+            );
+            if !matches!(status, ScrubStatus::Verifying { .. }) {
+                assert_eq!(status, ScrubStatus::Idle);
+                break;
+            }
+        }
+        assert!(history_ready(&self.store));
     }
 }
 
@@ -2502,20 +2471,9 @@ fn restart_scrub_after_large_sibling_suffix_stays_within_512_row_bound() {
     let initial = EVERY.saturating_add(10);
     cell(&path, initial);
 
-    let armed = std::rc::Rc::new(Cell::new(false));
-    let wake_rows = std::rc::Rc::new(Cell::new(0));
-    let max_wake_rows = std::rc::Rc::new(Cell::new(0));
-    let store = CellStore::from_engine(
-        RowBoundedEngine {
-            inner: NativeEngine::open(&path, keyed()).expect("native engine"),
-            armed: std::rc::Rc::clone(&armed),
-            wake_rows: std::rc::Rc::clone(&wake_rows),
-            max_wake_rows: std::rc::Rc::clone(&max_wake_rows),
-        },
-        engine_fixture::model(),
-    )
-    .expect("checkpointed open");
-    assert!(!history_ready(&store));
+    let measured = MeasuredScrub::open(&path);
+    let store = &measured.store;
+    assert!(!history_ready(store));
     assert!(matches!(store.scrub_step(), ScrubStatus::Verifying { .. }));
 
     // Sibling adds 600 commits (> RECEIPT_STEP = 256) before the next wake.
@@ -2528,15 +2486,7 @@ fn restart_scrub_after_large_sibling_suffix_stays_within_512_row_bound() {
     }
     drop(sibling);
 
-    let status = scrub_measuring_total_wake_rows(&store, &armed, &wake_rows);
-    assert_eq!(status, ScrubStatus::Idle);
-    assert!(
-        max_wake_rows.get() <= 512,
-        "scrub restart exceeded 512-row total per-wake bound: saw {} total rows in one wake",
-        max_wake_rows.get()
-    );
-    assert!(history_ready(&store));
-    drop(store);
+    measured.assert_finishes_within_bound();
     assert_eq!(
         checkpoint(&path).map(|(commits, ..)| commits),
         Some(final_commits),
@@ -2551,19 +2501,8 @@ fn quantity_scrub_after_large_sibling_suffix_stays_within_512_total_rows_per_wak
     let (_dir, path) = tmp_path();
     quantity_cell(&path);
 
-    let armed = std::rc::Rc::new(Cell::new(false));
-    let wake_rows = std::rc::Rc::new(Cell::new(0));
-    let max_wake_rows = std::rc::Rc::new(Cell::new(0));
-    let store = CellStore::from_engine(
-        RowBoundedEngine {
-            inner: NativeEngine::open(&path, keyed()).expect("native engine"),
-            armed: std::rc::Rc::clone(&armed),
-            wake_rows: std::rc::Rc::clone(&wake_rows),
-            max_wake_rows: std::rc::Rc::clone(&max_wake_rows),
-        },
-        engine_fixture::model(),
-    )
-    .expect("checkpointed open");
+    let measured = MeasuredScrub::open(&path);
+    let store = &measured.store;
     assert!(matches!(store.scrub_step(), ScrubStatus::Verifying { .. }));
 
     // 270 quantity commits (> 256) would exceed 512 total rows if selector + receipts
@@ -2586,15 +2525,7 @@ fn quantity_scrub_after_large_sibling_suffix_stays_within_512_total_rows_per_wak
     }
     drop(sibling);
 
-    let status = scrub_measuring_total_wake_rows(&store, &armed, &wake_rows);
-    assert_eq!(status, ScrubStatus::Idle);
-    assert!(
-        max_wake_rows.get() <= 512,
-        "quantity scrub exceeded 512-row total per-wake bound: saw {} total rows in one wake",
-        max_wake_rows.get()
-    );
-    assert!(history_ready(&store));
-    drop(store);
+    measured.assert_finishes_within_bound();
     assert_eq!(
         checkpoint(&path).map(|(commits, ..)| commits),
         Some(final_commits),
@@ -2668,29 +2599,9 @@ fn multi_row_commits_history_scrub_stays_within_512_total_rows_per_wake() {
     assert_eq!(checkpoint(&path).map(|(c, ..)| c), Some(EVERY));
 
     // Clean checkpointed open: every scrub wake must read <= 512 total SQL rows.
-    let armed = std::rc::Rc::new(Cell::new(false));
-    let wake_rows = std::rc::Rc::new(Cell::new(0));
-    let max_wake_rows = std::rc::Rc::new(Cell::new(0));
-    let store = CellStore::from_engine(
-        RowBoundedEngine {
-            inner: NativeEngine::open(&path, keyed()).expect("native engine"),
-            armed: std::rc::Rc::clone(&armed),
-            wake_rows: std::rc::Rc::clone(&wake_rows),
-            max_wake_rows: std::rc::Rc::clone(&max_wake_rows),
-        },
-        engine_fixture::model(),
-    )
-    .expect("checkpointed open");
-    assert!(!history_ready(&store));
-    let status = scrub_measuring_total_wake_rows(&store, &armed, &wake_rows);
-    assert_eq!(status, ScrubStatus::Idle);
-    assert!(
-        max_wake_rows.get() <= 512,
-        "multi-row history scrub exceeded 512 total rows in one wake: saw {}",
-        max_wake_rows.get()
-    );
-    assert!(history_ready(&store));
-    drop(store);
+    let measured = MeasuredScrub::open(&path);
+    assert!(!history_ready(&measured.store));
+    measured.assert_finishes_within_bound();
 
     // Tamper one late snapshot (slot 295, verified on a resumed wake) of the jumbo commit.
     let tampered = dir.path().join("multi-tampered.sqlite");

@@ -148,13 +148,46 @@ fn deterministic_cell_id(seed: u64, step: usize, stream: u64) -> DstResult<CellI
         .map_err(|err| fail(seed, step, format!("deterministic cell_id: {err}")))
 }
 
-fn assert_batch_counts(suite: &str, counters: &[(&str, u64)]) -> DstResult<()> {
-    for &(name, count) in counters {
-        if count == 0 {
-            return Err(format!(
-                "{suite}: default seed batch never exercised required branch `{name}`"
-            ));
+// A counter's name is also its coverage requirement. Adding an operation
+// here makes the seed batch check it and include it in the aggregate.
+macro_rules! coverage {
+    ($name:ident, $suite:literal, [$($counter:ident),+ $(,)?]) => {
+        #[derive(Debug, Default, Clone)]
+        struct $name { $($counter: u64),+ }
+
+        impl $name {
+            fn merge(&mut self, other: &Self) {
+                $(self.$counter = self.$counter.saturating_add(other.$counter);)+
+            }
+
+            fn assert_covered(&self) -> DstResult<()> {
+                for (branch, count) in [$( (stringify!($counter), self.$counter) ),+] {
+                    if count == 0 {
+                        return Err(format!(
+                            "{}: default seed batch never exercised required branch `{branch}`",
+                            $suite,
+                        ));
+                    }
+                }
+                Ok(())
+            }
         }
+    };
+}
+
+fn assert_seed_batch<C: Default>(
+    defaults: &[u64],
+    run: impl Fn(u64) -> DstResult<C>,
+    merge: impl Fn(&mut C, &C),
+    assert_covered: impl FnOnce(&C) -> DstResult<()>,
+) -> DstResult<()> {
+    let plan = dst_seeds(defaults)?;
+    let mut total = C::default();
+    for seed in plan.seeds {
+        merge(&mut total, &run(seed)?);
+    }
+    if plan.assert_batch_coverage {
+        assert_covered(&total)?;
     }
     Ok(())
 }
@@ -642,94 +675,27 @@ impl RefModel {
 
 // ------------------------------------------------------------------ Part 1: Native CellHost DST
 
-#[derive(Debug, Default, Clone)]
-struct MainCoverage {
-    object_conflict: u64,
-    link_conflict: u64,
-    link_read_conflict: u64,
-    qty_stale_version: u64,
-    qty_delayed_replay: u64,
-    qty_idempotency_conflict: u64,
-    outbox_claim_crash_unknown: u64,
-    outbox_generation_supersession: u64,
-    outbox_completed: u64,
-    outbox_consumed: u64,
-    timer_aba_reschedule_refusal: u64,
-    observation_dedup_consume: u64,
-    engine_fault_crash: u64,
-    engine_fault_io: u64,
-    sqlite_reopen: u64,
-}
-
-impl MainCoverage {
-    fn merge(&mut self, other: &Self) {
-        self.object_conflict = self.object_conflict.saturating_add(other.object_conflict);
-        self.link_conflict = self.link_conflict.saturating_add(other.link_conflict);
-        self.link_read_conflict = self
-            .link_read_conflict
-            .saturating_add(other.link_read_conflict);
-        self.qty_stale_version = self
-            .qty_stale_version
-            .saturating_add(other.qty_stale_version);
-        self.qty_delayed_replay = self
-            .qty_delayed_replay
-            .saturating_add(other.qty_delayed_replay);
-        self.qty_idempotency_conflict = self
-            .qty_idempotency_conflict
-            .saturating_add(other.qty_idempotency_conflict);
-        self.outbox_claim_crash_unknown = self
-            .outbox_claim_crash_unknown
-            .saturating_add(other.outbox_claim_crash_unknown);
-        self.outbox_generation_supersession = self
-            .outbox_generation_supersession
-            .saturating_add(other.outbox_generation_supersession);
-        self.outbox_completed = self.outbox_completed.saturating_add(other.outbox_completed);
-        self.outbox_consumed = self.outbox_consumed.saturating_add(other.outbox_consumed);
-        self.timer_aba_reschedule_refusal = self
-            .timer_aba_reschedule_refusal
-            .saturating_add(other.timer_aba_reschedule_refusal);
-        self.observation_dedup_consume = self
-            .observation_dedup_consume
-            .saturating_add(other.observation_dedup_consume);
-        self.engine_fault_crash = self
-            .engine_fault_crash
-            .saturating_add(other.engine_fault_crash);
-        self.engine_fault_io = self.engine_fault_io.saturating_add(other.engine_fault_io);
-        self.sqlite_reopen = self.sqlite_reopen.saturating_add(other.sqlite_reopen);
-    }
-
-    fn assert_covered(&self) -> DstResult<()> {
-        assert_batch_counts(
-            "dst_cell_host_adversarial_schedule_and_crash_recovery",
-            &[
-                ("object_conflict", self.object_conflict),
-                ("link_conflict", self.link_conflict),
-                ("link_read_conflict", self.link_read_conflict),
-                ("qty_stale_version", self.qty_stale_version),
-                ("qty_delayed_replay", self.qty_delayed_replay),
-                ("qty_idempotency_conflict", self.qty_idempotency_conflict),
-                (
-                    "outbox_claim_crash_unknown",
-                    self.outbox_claim_crash_unknown,
-                ),
-                (
-                    "outbox_generation_supersession",
-                    self.outbox_generation_supersession,
-                ),
-                ("outbox_completed", self.outbox_completed),
-                ("outbox_consumed", self.outbox_consumed),
-                (
-                    "timer_aba_reschedule_refusal",
-                    self.timer_aba_reschedule_refusal,
-                ),
-                ("observation_dedup_consume", self.observation_dedup_consume),
-                ("engine_fault_crash", self.engine_fault_crash),
-                ("engine_fault_io", self.engine_fault_io),
-                ("sqlite_reopen", self.sqlite_reopen),
-            ],
-        )
-    }
-}
+coverage!(
+    MainCoverage,
+    "dst_cell_host_adversarial_schedule_and_crash_recovery",
+    [
+        object_conflict,
+        link_conflict,
+        link_read_conflict,
+        qty_stale_version,
+        qty_delayed_replay,
+        qty_idempotency_conflict,
+        outbox_claim_crash_unknown,
+        outbox_generation_supersession,
+        outbox_completed,
+        outbox_consumed,
+        timer_aba_reschedule_refusal,
+        observation_dedup_consume,
+        engine_fault_crash,
+        engine_fault_io,
+        sqlite_reopen,
+    ]
+);
 
 struct NativeDstHarness {
     seed: u64,
@@ -1615,34 +1581,11 @@ impl NativeDstHarness {
 
 // ------------------------------------------------------------------ Part 2: DO vs Native equivalence
 
-#[derive(Debug, Default, Clone)]
-struct DoCoverage {
-    commits: u64,
-    stale_refusals: u64,
-    commit_faults: u64,
-    reopens: u64,
-}
-
-impl DoCoverage {
-    fn merge(&mut self, other: &Self) {
-        self.commits = self.commits.saturating_add(other.commits);
-        self.stale_refusals = self.stale_refusals.saturating_add(other.stale_refusals);
-        self.commit_faults = self.commit_faults.saturating_add(other.commit_faults);
-        self.reopens = self.reopens.saturating_add(other.reopens);
-    }
-
-    fn assert_covered(&self) -> DstResult<()> {
-        assert_batch_counts(
-            "dst_do_engine_commit_fault_and_native_equivalence",
-            &[
-                ("commits", self.commits),
-                ("stale_refusals", self.stale_refusals),
-                ("commit_faults", self.commit_faults),
-                ("reopens", self.reopens),
-            ],
-        )
-    }
-}
+coverage!(
+    DoCoverage,
+    "dst_do_engine_commit_fault_and_native_equivalence",
+    [commits, stale_refusals, commit_faults, reopens,]
+);
 
 fn open_native_cell(
     seed: u64,
@@ -1702,8 +1645,36 @@ fn assert_native_do_eq(
     )
 }
 
+#[derive(Clone, Copy)]
+struct DoStep {
+    account: usize,
+    stale: bool,
+    balance: i64,
+    commit_fault: bool,
+    reopen: bool,
+}
+
 fn run_do_vs_native_seed(seed: u64, steps: usize) -> DstResult<DoCoverage> {
     let mut rng = SplitMix64::new(seed);
+    let schedule = (0..steps).map(|_| {
+        let account = rng.index(3);
+        let stale = rng.coin(1, 4);
+        let balance = i64::try_from(rng.bound(500)).unwrap_or(0);
+        DoStep {
+            account,
+            stale,
+            balance,
+            commit_fault: !stale && rng.coin(1, 5),
+            reopen: rng.coin(1, 5),
+        }
+    });
+    run_do_vs_native(seed, schedule)
+}
+
+fn run_do_vs_native(
+    seed: u64,
+    schedule: impl IntoIterator<Item = DoStep>,
+) -> DstResult<DoCoverage> {
     let mut cov = DoCoverage::default();
     let dir = simulator_dir(seed, 0)?;
     let (native_path, do_path) = (
@@ -1715,16 +1686,15 @@ fn run_do_vs_native_seed(seed: u64, steps: usize) -> DstResult<DoCoverage> {
     let mut do_cell = open_do_cell(seed, 0, 2, &do_path, &faults)?;
     assert_native_do_eq(seed, 0, "initial", &native_cell, &do_cell)?;
 
-    for step in 1..=steps {
-        let key = account_key(rng.index(3));
+    for (step, turn) in (1..).zip(schedule) {
+        let key = account_key(turn.account);
         let cur = native_cell.load(&key).ctx(seed, step, "load")?;
-        let stale = rng.coin(1, 4);
-        let expected = if stale {
+        let expected = if turn.stale {
             FactVersion(cur.version.0.saturating_add(7))
         } else {
             cur.version
         };
-        let bal = i64::try_from(rng.bound(500)).unwrap_or(0);
+        let bal = turn.balance;
         let commit = CellCommit {
             writes: vec![FactWrite {
                 key: key.clone(),
@@ -1739,7 +1709,7 @@ fn run_do_vs_native_seed(seed: u64, steps: usize) -> DstResult<DoCoverage> {
             }],
             ..CellCommit::empty()
         };
-        if !stale && rng.coin(1, 5) {
+        if turn.commit_fault {
             let before = dump_of(&do_cell, seed, step)?;
             faults.arm(EngineFault {
                 kind: EngineFaultKind::Commit,
@@ -1772,7 +1742,7 @@ fn run_do_vs_native_seed(seed: u64, steps: usize) -> DstResult<DoCoverage> {
             cov.stale_refusals = cov.stale_refusals.saturating_add(1);
         }
         assert_native_do_eq(seed, step, "after commit", &native_cell, &do_cell)?;
-        if rng.coin(1, 5) {
+        if turn.reopen {
             native_cell = open_native_cell(seed, step, 2, &native_path)?;
             do_cell = open_do_cell(seed, step, 2, &do_path, &faults)?;
             cov.reopens = cov.reopens.saturating_add(1);
@@ -1784,41 +1754,17 @@ fn run_do_vs_native_seed(seed: u64, steps: usize) -> DstResult<DoCoverage> {
 
 // ------------------------------------------------------------------ Part 3: ActionCommit DST
 
-#[derive(Debug, Default, Clone)]
-struct ActionCoverage {
-    commits: u64,
-    stale_precondition_reads: u64,
-    replays: u64,
-    idempotency_conflicts: u64,
-    reopens: u64,
-}
-
-impl ActionCoverage {
-    fn merge(&mut self, other: &Self) {
-        self.commits = self.commits.saturating_add(other.commits);
-        self.stale_precondition_reads = self
-            .stale_precondition_reads
-            .saturating_add(other.stale_precondition_reads);
-        self.replays = self.replays.saturating_add(other.replays);
-        self.idempotency_conflicts = self
-            .idempotency_conflicts
-            .saturating_add(other.idempotency_conflicts);
-        self.reopens = self.reopens.saturating_add(other.reopens);
-    }
-
-    fn assert_covered(&self) -> DstResult<()> {
-        assert_batch_counts(
-            "dst_action_commit_idempotency_and_stale_precondition",
-            &[
-                ("commits", self.commits),
-                ("stale_precondition_reads", self.stale_precondition_reads),
-                ("replays", self.replays),
-                ("idempotency_conflicts", self.idempotency_conflicts),
-                ("reopens", self.reopens),
-            ],
-        )
-    }
-}
+coverage!(
+    ActionCoverage,
+    "dst_action_commit_idempotency_and_stale_precondition",
+    [
+        commits,
+        stale_precondition_reads,
+        replays,
+        idempotency_conflicts,
+        reopens,
+    ]
+);
 
 struct AllowAll;
 
@@ -2230,46 +2176,18 @@ fn run_action_dst_seed(seed: u64, steps: usize) -> DstResult<ActionCoverage> {
     ActionDstHarness::open(seed)?.run(steps)
 }
 
-#[derive(Debug, Default, Clone)]
-struct ConfidentialityCoverage {
-    secret_writes: u64,
-    stale_version_refusals: u64,
-    tainted_note_writes: u64,
-    paired_links: u64,
-    reopens: u64,
-    declassifications: u64,
-}
-
-impl ConfidentialityCoverage {
-    fn merge(&mut self, other: &Self) {
-        self.secret_writes = self.secret_writes.saturating_add(other.secret_writes);
-        self.stale_version_refusals = self
-            .stale_version_refusals
-            .saturating_add(other.stale_version_refusals);
-        self.tainted_note_writes = self
-            .tainted_note_writes
-            .saturating_add(other.tainted_note_writes);
-        self.paired_links = self.paired_links.saturating_add(other.paired_links);
-        self.reopens = self.reopens.saturating_add(other.reopens);
-        self.declassifications = self
-            .declassifications
-            .saturating_add(other.declassifications);
-    }
-
-    fn assert_covered(&self) -> DstResult<()> {
-        assert_batch_counts(
-            "dst_two_execution_confidentiality_noninterference",
-            &[
-                ("secret_writes", self.secret_writes),
-                ("stale_version_refusals", self.stale_version_refusals),
-                ("tainted_note_writes", self.tainted_note_writes),
-                ("paired_links", self.paired_links),
-                ("reopens", self.reopens),
-                ("declassifications", self.declassifications),
-            ],
-        )
-    }
-}
+coverage!(
+    ConfidentialityCoverage,
+    "dst_two_execution_confidentiality_noninterference",
+    [
+        secret_writes,
+        stale_version_refusals,
+        tainted_note_writes,
+        paired_links,
+        reopens,
+        declassifications,
+    ]
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct PublicObservation {
@@ -2906,58 +2824,69 @@ impl ConfidentialityPair {
 
 #[test]
 fn dst_cell_host_adversarial_schedule_and_crash_recovery() -> DstResult<()> {
-    let plan = dst_seeds(MAIN_SEEDS)?;
-    let mut cov = MainCoverage::default();
-    for seed in plan.seeds {
-        let run = NativeDstHarness::open(seed, 4)?.run_steps(30)?;
-        cov.merge(&run);
-    }
-    if plan.assert_batch_coverage {
-        cov.assert_covered()?;
-    }
-    Ok(())
+    assert_seed_batch(
+        MAIN_SEEDS,
+        |seed| NativeDstHarness::open(seed, 4)?.run_steps(30),
+        MainCoverage::merge,
+        MainCoverage::assert_covered,
+    )
 }
 
 #[test]
 fn dst_do_engine_commit_fault_and_native_equivalence() -> DstResult<()> {
-    let plan = dst_seeds(DO_SEEDS)?;
-    let mut cov = DoCoverage::default();
-    for seed in plan.seeds {
-        let run = run_do_vs_native_seed(seed, 20)?;
-        cov.merge(&run);
-    }
-    if plan.assert_batch_coverage {
-        cov.assert_covered()?;
-    }
-    Ok(())
+    assert_seed_batch(
+        DO_SEEDS,
+        |seed| run_do_vs_native_seed(seed, 20),
+        DoCoverage::merge,
+        DoCoverage::assert_covered,
+    )
 }
 
 #[test]
 fn dst_action_commit_idempotency_and_stale_precondition() -> DstResult<()> {
-    let plan = dst_seeds(ACTION_SEEDS)?;
-    let mut cov = ActionCoverage::default();
-    for seed in plan.seeds {
-        let run = run_action_dst_seed(seed, 20)?;
-        cov.merge(&run);
-    }
-    if plan.assert_batch_coverage {
-        cov.assert_covered()?;
-    }
-    Ok(())
+    assert_seed_batch(
+        ACTION_SEEDS,
+        |seed| run_action_dst_seed(seed, 20),
+        ActionCoverage::merge,
+        ActionCoverage::assert_covered,
+    )
 }
 
 #[test]
 fn dst_two_execution_confidentiality_noninterference() -> DstResult<()> {
-    let plan = dst_seeds(CONF_SEEDS)?;
-    let mut cov = ConfidentialityCoverage::default();
-    for seed in plan.seeds {
-        let run = ConfidentialityPair::new(seed)?.run(24)?;
-        cov.merge(&run);
-    }
-    if plan.assert_batch_coverage {
-        cov.assert_covered()?;
-    }
-    Ok(())
+    assert_seed_batch(
+        CONF_SEEDS,
+        |seed| ConfidentialityPair::new(seed)?.run(24),
+        ConfidentialityCoverage::merge,
+        ConfidentialityCoverage::assert_covered,
+    )
+}
+
+#[test]
+fn native_and_do_preserve_equivalent_state_over_generated_commit_schedules() {
+    use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+
+    Hegel::new(|tc| {
+        let length = tc.draw(gs::integers::<usize>().min_value(1).max_value(20));
+        let schedule = (0..length).map(|_| {
+            let stale = tc.draw(gs::booleans());
+            DoStep {
+                account: tc.draw(gs::integers::<usize>().max_value(2)),
+                stale,
+                balance: tc.draw(gs::integers::<i64>().min_value(0).max_value(499)),
+                commit_fault: !stale && tc.draw(gs::booleans()),
+                reopen: tc.draw(gs::booleans()),
+            }
+        });
+        assert_eq!(run_do_vs_native(0, schedule).map(|_| ()), Ok(()));
+    })
+    .settings(
+        Settings::new()
+            .test_cases(16)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 type SnapshotHook<'a> = &'a dyn Fn() -> Result<(), CellError>;
