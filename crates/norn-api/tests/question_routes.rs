@@ -1311,6 +1311,10 @@ fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
             .collect()
     };
     let mut set: Vec<norn_ir::ArtifactEnvelope> = [
+        "core.Change.interface",
+        "core.Evidence.interface",
+        "core.Observation.interface",
+        "core.Occurrence.interface",
         "core.TimeInterval.interface",
         "identity.BusinessUnit.entity",
         "identity.Directory.interface",
@@ -1318,6 +1322,7 @@ fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
         "party.Organization.entity",
         "norn.SourceEvidence.interface",
         "norn.SourceDocument.interface",
+        "norn.ObservedLinkClaim.entity",
         "core.value_types.entity",
         "std.value_types.entity",
         "core.units",

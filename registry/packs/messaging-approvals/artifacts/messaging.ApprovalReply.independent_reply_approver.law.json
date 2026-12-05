@@ -1,0 +1,50 @@
+{
+  "artifactId": "messaging.ApprovalReply.independent_reply_approver.law",
+  "dependencies": [
+    {
+      "artifactId": "messaging.ApprovalReply.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Separation of duties: a messaging approval reply cannot be signed off by the requester.",
+  "namespace": "messaging",
+  "payload": {
+    "id": "messaging.ApprovalReply.independent_reply_approver",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "messaging",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/messaging-approvals/messaging-approvals.pack.ts"
+    },
+    "rationale": "Separation of duties: a messaging approval reply cannot be signed off by the requester.",
+    "response": {
+      "expression": "self.approver_id != self.requester_id",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "messaging.ApprovalReply"
+      ],
+      "root": {
+        "id": "messaging.ApprovalReply",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "messaging.ApprovalReply"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.ApprovalReply.independent_reply_approver.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

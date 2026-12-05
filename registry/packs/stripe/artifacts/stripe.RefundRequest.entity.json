@@ -1,0 +1,251 @@
+{
+  "artifactId": "stripe.RefundRequest.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Stripe refund request",
+  "namespace": "stripe",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Governed Stripe refund commitment anchored to L2 REA core.Commitment.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "refund_request_id"
+          ]
+        }
+      ],
+      "implements": [
+        "core.Commitment"
+      ],
+      "lifecycles": [
+        {
+          "description": "Refund authorization and settlement lifecycle: requested -> approved -> settled | refused.",
+          "endings": [
+            {
+              "outcome": "completed",
+              "state": "settled"
+            },
+            {
+              "outcome": "cancelled",
+              "state": "refused"
+            }
+          ],
+          "immutable": [
+            "settled",
+            "refused"
+          ],
+          "initial": [
+            "requested"
+          ],
+          "property": "refund_status",
+          "terminal": [
+            "settled",
+            "refused"
+          ],
+          "transitions": [
+            {
+              "from": [
+                "requested"
+              ],
+              "id": "approve",
+              "to": "approved"
+            },
+            {
+              "from": [
+                "approved"
+              ],
+              "id": "settle",
+              "to": "settled"
+            },
+            {
+              "from": [
+                "requested",
+                "approved"
+              ],
+              "id": "refuse",
+              "to": "refused"
+            }
+          ]
+        }
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "id": "provider",
+          "target": "stripe.Counterparty"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "id": "receiver",
+          "target": "stripe.Counterparty"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "resource",
+          "target": "core.Resource"
+        }
+      ],
+      "name": "stripe.RefundRequest",
+      "properties": [
+        {
+          "id": "refund_request_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "charge_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "reason",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "duplicate"
+              },
+              {
+                "value": "fraudulent"
+              },
+              {
+                "value": "requested_by_customer"
+              }
+            ]
+          }
+        },
+        {
+          "default": "requested",
+          "id": "refund_status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "requested"
+              },
+              {
+                "value": "approved"
+              },
+              {
+                "value": "settled"
+              },
+              {
+                "value": "refused"
+              }
+            ]
+          }
+        },
+        {
+          "default": "requested",
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "requested"
+              },
+              {
+                "value": "promised"
+              },
+              {
+                "value": "fulfilled"
+              },
+              {
+                "value": "cancelled"
+              },
+              {
+                "value": "breached"
+              }
+            ]
+          }
+        },
+        {
+          "id": "due_at",
+          "type": {
+            "kind": "ref",
+            "name": "iso8601.timestamp"
+          }
+        },
+        {
+          "id": "quantity",
+          "type": {
+            "additivity": {
+              "kind": "additive"
+            },
+            "kind": "ref",
+            "name": "core.quantity",
+            "unitSource": [
+              "unit",
+              "currency"
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "unit",
+          "type": {
+            "kind": "ref",
+            "name": "ucum.unit_code"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "currency",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        },
+        {
+          "id": "amount_cents",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "requester_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "approver_id",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.RefundRequest.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

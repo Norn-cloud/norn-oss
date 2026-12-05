@@ -131,18 +131,7 @@ fn wire(value: serde_json::Value) -> JsonValue {
 }
 
 fn lowered_goals() -> serde_json::Value {
-    json!({
-        "goalTiers": { "g.safe": "safety_harm_floor", "g.dept": "operational_target" },
-        "objectives": [
-            {"id":"o.cost","goalId":"g.dept","scopeOwner":"dept","metricExpr":"budget.spend","direction":"minimize","priorityTier":"operational_target","unitCode":"USD","weight":1},
-            {"id":"o.care","goalId":"g.safe","scopeOwner":"org","metricExpr":"budget.spend","direction":"maximize","priorityTier":"safety_harm_floor","unitCode":"EUR","weight":1,"targetValue":2,"epsilonTolerance":0}
-        ],
-        "constraints": [
-            {"id":"c.lo","goalId":"g.safe","scopeOwner":"org","metricExpr":"staff.ratio","predicateExpr":"staff.ratio >= 10","priorityTier":"safety_harm_floor","nonCompensatory":true,"lowerBound":10,"unitCode":"1","sourceArtifactId":"c.lo"},
-            {"id":"c.hi","goalId":"g.dept","scopeOwner":"dept","metricExpr":"staff.ratio","predicateExpr":"staff.ratio <= 5","priorityTier":"legal_normative","nonCompensatory":true,"upperBound":5,"unitCode":"1","sourceArtifactId":"c.hi"}
-        ],
-        "contributions": [{"id":"k.1","sourceGoalId":"g.dept","targetGoalId":"g.safe","effect":"hurts"}]
-    })
+    json!({"goalTiers": {"g.safe": "safety_harm_floor", "g.dept": "operational_target"}, "objectives": [{"id":"o.cost","goalId":"g.dept","scopeOwner":"dept","metricExpr":"budget.spend","direction":"minimize","priorityTier":"operational_target","unitCode":"USD","weight":1}, {"id":"o.care","goalId":"g.safe","scopeOwner":"org","metricExpr":"budget.spend","direction":"maximize","priorityTier":"safety_harm_floor","unitCode":"EUR","weight":1,"targetValue":2,"epsilonTolerance":0}], "constraints": [{"id":"c.lo","goalId":"g.safe","scopeOwner":"org","metricExpr":"staff.ratio","predicateExpr":"staff.ratio >= 10","priorityTier":"safety_harm_floor","nonCompensatory":true,"lowerBound":10,"unitCode":"1","sourceArtifactId":"c.lo"}, {"id":"c.hi","goalId":"g.dept","scopeOwner":"dept","metricExpr":"staff.ratio","predicateExpr":"staff.ratio <= 5","priorityTier":"legal_normative","nonCompensatory":true,"upperBound":5,"unitCode":"1","sourceArtifactId":"c.hi"}], "contributions": [{"id":"k.1","sourceGoalId":"g.dept","targetGoalId":"g.safe","effect":"hurts"}]})
 }
 
 fn compile_records(value: serde_json::Value) -> norn_projections::OptimizationProblemSpec {
@@ -155,15 +144,9 @@ fn compile_records(value: serde_json::Value) -> norn_projections::OptimizationPr
 #[test]
 fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
     let input = GoalProgramInput::from_lowered_json(&wire(lowered_goals())).expect("lowers");
-    let record_spec = compile_records(json!([
-        ["goals.Constraint", {"id":"c.hi","name":"Cap","goal_id":"g.dept","metric_expr":"staff.ratio","predicate_expr":"staff.ratio <= 5","priority_tier":"legal_normative","non_compensatory":true,"upper_bound":5,"unit_code":"1","source_artifact_id":"c.hi","rationale":"cap"}],
-        ["goals.Goal", {"id":"g.safe","name":"Safety","priority_tier":"safety_harm_floor","scope_owner":"org","status":"active"}],
-        ["goals.Goal", {"id":"g.dept","name":"Ops","priority_tier":"operational_target","scope_owner":"dept","status":"active"}],
-        ["goals.Objective", {"id":"o.care","name":"Care","goal":"g.safe","scope_owner":"org","metric_expr":"budget.spend","direction":"maximize","priority_tier":"safety_harm_floor","unit_code":"EUR","target_value":2,"epsilon_tolerance":0,"upper_bound":null,"weight":null}],
-        ["goals.Objective", {"id":"o.cost","name":"Cost","goal":"g.dept","scope_owner":"dept","metric_expr":"budget.spend","direction":"minimize","priority_tier":"operational_target","unit_code":"USD"}],
-        ["goals.Constraint", {"id":"c.lo","name":"Floor","goal":"g.safe","scope_owner":null,"metric_expr":null,"predicate_expr":"staff.ratio >= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"lower_bound":null,"upper_bound":null,"unit_code":"1","source_artifact_id":null,"rationale":"c.lo"}],
-        ["goals.Contribution", {"id":"k.1","source_goal":"g.dept","target_goal":"g.safe","effect":"hurts","rationale":null}],
-    ]));
+    let record_spec = compile_records(
+        json!([["goals.Constraint", {"id":"c.hi","name":"Cap","goal_id":"g.dept","metric_expr":"staff.ratio","predicate_expr":"staff.ratio <= 5","priority_tier":"legal_normative","non_compensatory":true,"upper_bound":5,"unit_code":"1","source_artifact_id":"c.hi","rationale":"cap"}], ["goals.Goal", {"id":"g.safe","name":"Safety","priority_tier":"safety_harm_floor","scope_owner":"org","status":"active"}], ["goals.Goal", {"id":"g.dept","name":"Ops","priority_tier":"operational_target","scope_owner":"dept","status":"active"}], ["goals.Objective", {"id":"o.care","name":"Care","goal":"g.safe","scope_owner":"org","metric_expr":"budget.spend","direction":"maximize","priority_tier":"safety_harm_floor","unit_code":"EUR","target_value":2,"epsilon_tolerance":0,"upper_bound":null,"weight":null}], ["goals.Objective", {"id":"o.cost","name":"Cost","goal":"g.dept","scope_owner":"dept","metric_expr":"budget.spend","direction":"minimize","priority_tier":"operational_target","unit_code":"USD"}], ["goals.Constraint", {"id":"c.lo","name":"Floor","goal":"g.safe","scope_owner":null,"metric_expr":null,"predicate_expr":"staff.ratio >= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"lower_bound":null,"upper_bound":null,"unit_code":"1","source_artifact_id":null,"rationale":"c.lo"}], ["goals.Contribution", {"id":"k.1","source_goal":"g.dept","target_goal":"g.safe","effect":"hurts","rationale":null}]]),
+    );
     let spec = compile_optimization_problem(&input).expect("compiles lowered JSON");
     assert_eq!(
         (&spec, spec.to_json()),

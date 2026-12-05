@@ -1,0 +1,34 @@
+{
+  "profile": "synthetic-google-sheets/1",
+  "capability": "synthetic_snapshot_incremental",
+  "snapshotWatermark": 1,
+  "productionCdc": false,
+  "snapshot": [
+    {
+      "dataset": "SheetRow",
+      "record": {
+        "id": "sheet-syn-1!A2:D2",
+        "spreadsheet_id": "sheet-syn-1",
+        "sheet_range": "Ledger!A2:D2",
+        "row_index": 2,
+        "row_key": "inv-001",
+        "cells_json": "[\"inv-001\",\"USD\",\"42.00\",\"posted\"]"
+      }
+    }
+  ],
+  "incremental": [
+    {
+      "sequence": 2,
+      "operation": "upsert",
+      "dataset": "SheetRow",
+      "record": {
+        "id": "sheet-syn-1!A3:D3",
+        "spreadsheet_id": "sheet-syn-1",
+        "sheet_range": "Ledger!A3:D3",
+        "row_index": 3,
+        "row_key": "inv-002",
+        "cells_json": "[\"inv-002\",\"USD\",\"18.50\",\"posted\"]"
+      }
+    }
+  ]
+}

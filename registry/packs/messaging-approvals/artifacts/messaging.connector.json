@@ -1,0 +1,72 @@
+{
+  "artifactId": "messaging.connector",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "connector",
+  "lifecycle": "active",
+  "name": "Messaging approval channel connector",
+  "namespace": "messaging",
+  "payload": {
+    "auth": {
+      "authId": "messaging_bot_token",
+      "kind": "api_key",
+      "name": "Authorization",
+      "placement": "header",
+      "prefix": "Bearer ",
+      "secretRef": "secrets.messaging.bot_token"
+    },
+    "connectorVersion": "0.1",
+    "cursor": {
+      "cursorId": "messaging_history_cursor",
+      "resourceId": "channel_history",
+      "storageKey": "messaging.history.cursor"
+    },
+    "deadLetterPolicy": {
+      "maxFailures": 3,
+      "route": "ledger"
+    },
+    "extensions": {
+      "norn.poll/1": {
+        "feeds": [
+          {
+            "recordKeyPath": "/ts",
+            "resourceId": "channel_history"
+          }
+        ]
+      }
+    },
+    "mappings": [
+      {
+        "externalSource": "slack",
+        "kind": "external_id",
+        "resourceId": "channel_history",
+        "sourcePath": "/ts",
+        "targetObjectKind": "messaging.InboundEvidence"
+      },
+      {
+        "kind": "field",
+        "resourceId": "channel_history",
+        "sourcePath": "/text",
+        "targetField": "body_text",
+        "targetObjectKind": "messaging.InboundEvidence"
+      }
+    ],
+    "resources": [
+      {
+        "cursorParam": "cursor",
+        "endpoint": "/api/conversations.history",
+        "itemsPath": "/messages",
+        "kind": "cursor",
+        "missingItemsIsEmpty": true,
+        "nextCursorPath": "/response_metadata/next_cursor",
+        "resourceId": "channel_history"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.connector.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

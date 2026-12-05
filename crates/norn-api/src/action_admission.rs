@@ -549,49 +549,21 @@ mod tests {
     /// A broader writer of a narrower extension's property, as a set admitted
     /// before scoped admission retains it.
     fn legacy_set() -> Vec<ArtifactEnvelope> {
-        let sku = json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "retail.Sku",
-                "properties": [{ "id": "sku_code", "type": { "kind": "text" } }],
-                "identity": [{ "name": "primary", "properties": ["sku_code"] }]
-            }
-        });
-        let extension = json!({
-            "entityVersion": "2.0",
-            "objectTypeExtension": {
-                "namespace": "acme",
-                "target": "retail.Sku",
-                "properties": [{ "id": "acme__secret_tag", "type": { "kind": "text" }, "constraints": { "nullable": true } }]
-            }
-        });
-        let writer = json!({
-            "actionId": "retail.write_secret", "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true, "ledgered": true,
-            "inputSchema": {
-                "type": "object",
-                "properties": { "sku_code": { "type": "string" }, "acme__secret_tag": { "type": "string" } },
-                "required": ["sku_code"], "additionalProperties": false
-            },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            "effectProgram": {
-                "kind": "upsert_input_object", "objectKind": "retail.Sku",
-                "objectIdField": "sku_code", "entityArtifactId": "retail.Sku.entity", "entityArtifactVersion": "1.0.0"
-            },
-            "writes": [{ "entityKind": "retail.Sku", "change": "created" }, { "entityKind": "retail.Sku", "change": "modified" }]
-        });
+        let sku = json!({"entityVersion":"2.0","objectType":{"name":"retail.Sku","properties":[{"id":"sku_code","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["sku_code"]}]}});
+        let extension = json!({"entityVersion":"2.0","objectTypeExtension":{"namespace":"acme","target":"retail.Sku","properties":[{"id":"acme__secret_tag","type":{"kind":"text"},"constraints":{"nullable":true}}]}});
+        let writer = json!({"actionId":"retail.write_secret","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"sku_code":{"type":"string"},"acme__secret_tag":{"type":"string"}},"required":["sku_code"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"effectProgram":{"kind":"upsert_input_object","objectKind":"retail.Sku","objectIdField":"sku_code","entityArtifactId":"retail.Sku.entity","entityArtifactVersion":"1.0.0"},"writes":[{"entityKind":"retail.Sku","change":"created"},{"entityKind":"retail.Sku","change":"modified"}]});
         vec![
             envelope("retail.Sku.entity", "entity", &json!({}), &sku),
             envelope(
                 "acme.SkuExt.entity",
                 "entity",
-                &json!({ "orgId": "org_demo", "environmentId": "dev" }),
+                &json!({"orgId":"org_demo","environmentId":"dev"}),
                 &extension,
             ),
             envelope(
                 "retail.write_secret",
                 "action",
-                &json!({ "orgId": "org_demo" }),
+                &json!({"orgId":"org_demo"}),
                 &writer,
             ),
         ]
@@ -720,20 +692,17 @@ mod tests {
         let same = prepare_action_model_for(&model, &undeclared).expect("served model");
         assert_eq!(call_record_properties(&same), plain);
 
-        let declared = rule(&json!({
-            "ruleId": "document.review",
-            "principalInputs": [{"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}]
-        }));
-        let recorded = prepare_action_model_for(&model, &[declared]).expect("served model");
-        assert_eq!(
-            Serving::of(&recorded),
-            Serving {
-                actions: true,
-                principal_inputs: true,
-                function_commands: false,
-                observed_tombstone: ObservedTombstone::Absent,
-            }
+        let declared = rule(
+            &json!({"ruleId":"document.review","principalInputs":[{"name":"isReviewer","kind":{"holdsRole":{"role":"reviewer","at":"resource"}}}]}),
         );
+        let recorded = prepare_action_model_for(&model, &[declared]).expect("served model");
+        let want = Serving {
+            actions: true,
+            principal_inputs: true,
+            function_commands: false,
+            observed_tombstone: ObservedTombstone::Absent,
+        };
+        assert_eq!(Serving::of(&recorded), want);
         let props = call_record_properties(&recorded);
         assert_eq!(props.last().map(String::as_str), Some("principalInputs"));
         assert_eq!(props.split_last().map(|(_, r)| r), Some(plain.as_slice()));
@@ -746,31 +715,19 @@ mod tests {
         );
         assert!(prepare_action_model_installed(&model, &[], "unrecorded").is_err());
 
-        let kept = prepare_action_model_keeping(
-            &model,
-            &undeclared,
-            Serving {
-                principal_inputs: true,
-                ..Serving::ACTIONS
-            },
-        )
-        .expect("served model");
+        let keep = Serving {
+            principal_inputs: true,
+            ..Serving::ACTIONS
+        };
+        let kept = prepare_action_model_keeping(&model, &undeclared, keep).expect("served model");
         assert!(Serving::of(&kept).principal_inputs);
         let dropped =
             prepare_action_model_keeping(&model, &undeclared, Serving::ACTIONS).expect("served");
         assert_eq!(dropped.model_hash(), plain_model.model_hash());
         assert_ne!(kept.model_hash(), plain_model.model_hash());
 
-        let mapping = envelope(
-            "demo.items.mapping",
-            "mapping",
-            &json!({}),
-            &json!({
-                "mappingVersion": "1.0",
-                "source": {"schemaId": "demo.source", "version": "1.0.0", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
-                "maps": []
-            }),
-        );
+        let map_body = json!({"mappingVersion":"1.0","source":{"schemaId":"demo.source","version":"1.0.0","sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"maps":[]});
+        let mapping = envelope("demo.items.mapping", "mapping", &json!({}), &map_body);
         let with_mapping =
             prepare_action_model_for(&model, std::slice::from_ref(&mapping)).expect("mapped");
         assert!(with_mapping.has_type(norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE));

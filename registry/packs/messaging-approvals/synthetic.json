@@ -1,0 +1,38 @@
+{
+  "profile": "synthetic-messaging-approvals/1",
+  "capability": "synthetic_snapshot_incremental",
+  "snapshotWatermark": 1,
+  "productionCdc": false,
+  "snapshot": [
+    {
+      "dataset": "ChannelMessage",
+      "record": {
+        "id": "msg-syn-001",
+        "issuer": "slack:T001",
+        "ts": "1762084800.000100",
+        "digest": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "accepted_at": 1762084800,
+        "channel": "C_FINANCE",
+        "user": "U_BOB",
+        "text": "Approved stripe.RefundRequest:rf_001 after verifying invoice match."
+      }
+    }
+  ],
+  "incremental": [
+    {
+      "sequence": 2,
+      "operation": "upsert",
+      "dataset": "ChannelMessage",
+      "record": {
+        "id": "msg-syn-002",
+        "issuer": "slack:T001",
+        "ts": "1762084860.000200",
+        "digest": "sha256:4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+        "accepted_at": 1762084860,
+        "channel": "C_FINANCE",
+        "user": "U_CAROL",
+        "text": "Confirmed payout settlement receipt for po_001."
+      }
+    }
+  ]
+}

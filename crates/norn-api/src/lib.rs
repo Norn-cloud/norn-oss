@@ -43,6 +43,8 @@ pub mod builtin_pages;
 pub mod cell_definitions;
 /// Retained (non-kernel) definitions: admit, install, retire, list, get.
 pub mod definition_routes;
+/// Governed multi-part artifact staging and atomic activation.
+pub mod definition_staging;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub mod explore;
 /// The `flow` retained-definition kind (automations lowered by `lowerFlow`).

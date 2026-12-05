@@ -1,0 +1,116 @@
+{
+  "artifactId": "messaging.ApprovalReply.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Messaging approval reply",
+  "namespace": "messaging",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Signed approval decision received over a messaging channel, anchored to L1 core.Evidence with separation of duties.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "reply_id"
+          ]
+        }
+      ],
+      "implements": [
+        "core.Evidence"
+      ],
+      "name": "messaging.ApprovalReply",
+      "properties": [
+        {
+          "id": "reply_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "issuer",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_version",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "digest",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "accepted_at",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "subject_ref",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "channel_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "requester_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "approver_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "decision",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "pending"
+              },
+              {
+                "value": "approved"
+              },
+              {
+                "value": "rejected"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "rationale",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.ApprovalReply.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

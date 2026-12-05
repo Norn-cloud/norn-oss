@@ -1,0 +1,101 @@
+{
+  "artifactId": "sheets.RangeSync.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Google Sheets range sync occurrence",
+  "namespace": "sheets",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Committed Google Sheets range sync or append occurrence anchored to L1 core.Occurrence.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "sync_id"
+          ]
+        }
+      ],
+      "implements": [
+        "core.Occurrence"
+      ],
+      "name": "sheets.RangeSync",
+      "properties": [
+        {
+          "id": "sync_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "seq",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "written",
+          "type": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "id": "linked",
+          "type": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "attribution",
+          "type": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "id": "spreadsheet_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "sheet_range",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "rows_appended",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "direction",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "pull"
+              },
+              {
+                "value": "append"
+              }
+            ]
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.RangeSync.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

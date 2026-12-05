@@ -54,6 +54,7 @@
 pub mod action;
 mod action_aggregate;
 pub mod action_commit;
+pub mod agent_capability;
 pub mod agreement_replay;
 pub mod authz;
 mod authz_action;
@@ -176,6 +177,11 @@ pub use action_commit::{
     owned_rows_manifest_key, prepare_action_input, prepare_action_input_for_call,
     prepare_action_intent, retained_person_matches, validate_accountable_person,
     validate_automation_static_input,
+};
+pub use agent_capability::{
+    AgentCapabilityKind, AgentCapabilityRefusal, AgentInvocationRequest,
+    AgentStepCapabilityManifest, ArtifactSliceKind, AuthorizedAgentInvocation, ConnectorEffectGate,
+    HiddenActingPrincipal, HumanRatificationToken, PhaseIsolationMode, authorize_agent_invocation,
 };
 pub use cell_host::{Authorized, Checked, CommitSeal, Committed, Proposed};
 pub use cell_host::{

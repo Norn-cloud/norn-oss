@@ -18,7 +18,7 @@
     "crates/norn-cell-do/src/dev.rs": 1059,
     "crates/norn-cell-do/src/mcp.rs": 1468,
     "crates/norn-cell-do/src/policy.rs": 1070,
-    "crates/norn-cell-do/src/server.rs": 2293,
+    "crates/norn-cell-do/src/server.rs": 2347,
     "crates/norn-cell-do/src/tenant.rs": 1169,
     "crates/norn-cell-rivet/src/actor.rs": 1216,
     "crates/norn-cell-rivet/src/conformance.rs": 1119,

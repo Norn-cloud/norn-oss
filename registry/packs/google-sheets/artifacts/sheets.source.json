@@ -1,0 +1,118 @@
+{
+  "artifactId": "sheets.source",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "source_schema",
+  "lifecycle": "active",
+  "name": "Google Sheets Values API v4 observed schema",
+  "namespace": "sheets",
+  "payload": {
+    "adapter": {
+      "name": "norn-sheets-pull",
+      "version": "1"
+    },
+    "constraints": [
+      {
+        "dataset": "SheetRow",
+        "fields": [
+          "id"
+        ],
+        "id": "sheet_row_pk",
+        "kind": "primary_key",
+        "origin": "declared"
+      }
+    ],
+    "datasets": [
+      {
+        "id": "SheetRow",
+        "kind": "table",
+        "nativeName": "values"
+      }
+    ],
+    "fields": [
+      {
+        "dataset": "SheetRow",
+        "name": "id",
+        "nativeType": "string",
+        "ordinal": 0,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "SheetRow",
+        "name": "spreadsheet_id",
+        "nativeType": "string",
+        "ordinal": 1,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "SheetRow",
+        "name": "sheet_range",
+        "nativeType": "string",
+        "ordinal": 2,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "SheetRow",
+        "name": "row_index",
+        "nativeType": "integer",
+        "ordinal": 3,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "integer"
+        }
+      },
+      {
+        "dataset": "SheetRow",
+        "name": "row_key",
+        "nativeType": "string",
+        "ordinal": 4,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "SheetRow",
+        "name": "cells_json",
+        "nativeType": "string",
+        "ordinal": 5,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      }
+    ],
+    "format": "norn.source-schema/1",
+    "observedAt": "2026-11-04T00:00:00Z",
+    "rawMetadata": {
+      "sha256": "86210032448ec3d47bdf762c579b23e50db87053df5f5cf6c06979f737def545",
+      "uri": "registry/packs/google-sheets/synthetic.json"
+    },
+    "source": {
+      "instance": "emulate",
+      "system": "google_sheets",
+      "version": "v4"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.source.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

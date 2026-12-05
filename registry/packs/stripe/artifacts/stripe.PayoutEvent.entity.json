@@ -1,0 +1,184 @@
+{
+  "artifactId": "stripe.PayoutEvent.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Stripe payout event",
+  "namespace": "stripe",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Posted Stripe payout anchored to L2 REA core.EconomicEvent.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "payout_id"
+          ]
+        }
+      ],
+      "implements": [
+        "core.EconomicEvent"
+      ],
+      "links": [
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "id": "provider",
+          "target": "core.Agent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "id": "receiver",
+          "target": "core.Agent"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "required": true,
+            "to": "one"
+          },
+          "id": "resource",
+          "target": "core.Resource"
+        },
+        {
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "id": "fulfils",
+          "target": "core.Commitment"
+        },
+        {
+          "cardinality": {
+            "from": "one",
+            "to": "one"
+          },
+          "id": "reverses",
+          "target": "core.EconomicEvent"
+        }
+      ],
+      "name": "stripe.PayoutEvent",
+      "properties": [
+        {
+          "id": "payout_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "action",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "transfer_ownership"
+              },
+              {
+                "value": "transfer_custody"
+              },
+              {
+                "value": "consume"
+              },
+              {
+                "value": "produce"
+              }
+            ]
+          }
+        },
+        {
+          "id": "occurred_at",
+          "type": {
+            "kind": "ref",
+            "name": "iso8601.timestamp"
+          }
+        },
+        {
+          "id": "quantity",
+          "type": {
+            "additivity": {
+              "kind": "additive"
+            },
+            "kind": "ref",
+            "name": "core.quantity",
+            "unitSource": [
+              "unit",
+              "currency"
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "unit",
+          "type": {
+            "kind": "ref",
+            "name": "ucum.unit_code"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "currency",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        },
+        {
+          "id": "destination_account",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "arrival_date",
+          "type": {
+            "kind": "ref",
+            "name": "iso8601.date"
+          }
+        },
+        {
+          "id": "payout_status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "paid"
+              },
+              {
+                "value": "pending"
+              },
+              {
+                "value": "in_transit"
+              },
+              {
+                "value": "canceled"
+              },
+              {
+                "value": "failed"
+              }
+            ]
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.PayoutEvent.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

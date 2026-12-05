@@ -479,53 +479,44 @@ mod tests {
     fn host() -> DevHost<NativeEngine> {
         host_with(&[SOURCE])
     }
-    /// A host whose one installed revision is `sources`, admitted by both rings.
     fn host_with(texts: &[&str]) -> DevHost<NativeEngine> {
         let scope = CellScope {
             org_id: "org_demo".into(),
             environment_id: "dev".into(),
         };
-        let context = EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
+        let empty = BTreeSet::new();
+        let ctx = EntityArtifactSetContext {
+            registry: &empty,
             base: &[],
             tenant: None,
         };
-        let sources: Vec<RuntimeValue> = texts
+        let srcs: Vec<_> = texts
             .iter()
-            .map(|text| RuntimeValue::from_json_text(text).unwrap())
+            .map(|t| RuntimeValue::from_json_text(t).unwrap())
             .collect();
-        let checked = check_artifact_set_with_receipt(
-            &ReceiptSources::new(&sources, &[]).unwrap(),
-            &context,
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .unwrap();
-        assert!(checked.receipt.admitted);
+        let rs = ReceiptSources::new(&srcs, &[]).unwrap();
+        let lim = ResourceLimitProfile::norn_limits_v1();
+        let chk = check_artifact_set_with_receipt(&rs, &ctx, &lim).unwrap();
+        assert!(chk.receipt.admitted);
+        let rcpt = String::from_utf8(chk.receipt.canonical_json().unwrap()).unwrap();
         let input = InstalledDefinitionInput {
             canonical_set: format!("[{}]", texts.join(",")),
             registry: vec!["synthetic.library@1.0.0".into()],
-            receipt_sha256: checked.receipt.content_sha256().unwrap(),
-            admission_receipt: Some(
-                String::from_utf8(checked.receipt.canonical_json().unwrap()).unwrap(),
-            ),
+            receipt_sha256: chk.receipt.content_sha256().unwrap(),
+            admission_receipt: Some(rcpt),
             readmission: None,
             diff: serde_json::json!({}),
             installed_at: 1,
             layout: None,
         };
-        let store = CellStore::provision_definitions(
-            NativeEngine::open_in_memory().unwrap(),
-            Model::from_definitions(&[], &[]).unwrap(),
-            &input,
-            &scope.key(),
-        )
-        .unwrap();
-        DevHost::from_store(store, scope, |command| command.payload.clone()).unwrap()
+        let eng = NativeEngine::open_in_memory().unwrap();
+        let m = Model::from_definitions(&[], &[]).unwrap();
+        let store = CellStore::provision_definitions(eng, m, &input, &scope.key()).unwrap();
+        DevHost::from_store(store, scope, |c| c.payload.clone()).unwrap()
     }
     fn installed(host: &DevHost<NativeEngine>) -> InstalledDefinitionSet {
-        host.cell()
-            .unwrap()
-            .store()
+        let cell = host.cell().unwrap();
+        cell.store()
             .read()
             .installed_definitions(None)
             .unwrap()
@@ -536,49 +527,46 @@ mod tests {
     }
     struct Fixture;
     impl Authorizer for Fixture {
-        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-            if request.actor == Some("reviewer@demo") {
+        fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
+            if req.actor == Some("reviewer@demo") {
                 Ok(())
             } else {
-                crate::authz::DenyAll.authorize(request)
+                crate::authz::DenyAll.authorize(req)
             }
         }
     }
     #[test]
     fn default_deny_and_explicit_scope_precede_disclosure() {
-        let actor = Some("reviewer@demo");
-        let host = host();
+        let (actor, host) = (Some("reviewer@demo"), host());
         assert_eq!(get_defs(&host, &query(), actor).unwrap_err().status, 403);
         let host = host.with_authorizer(Fixture);
         assert_eq!(get_defs(&host, &query(), None).unwrap_err().status, 403);
-        let mut bad = query();
-        bad.org_id = Some("foreign".into());
-        let refused = get_defs(&host, &bad, actor).unwrap_err();
-        assert_eq!(refused.code, "authz.denied");
-        bad.org_id = None;
-        let refused = get_defs(&host, &bad, actor).unwrap_err();
-        assert_eq!(refused.code, "authz.denied");
+        for org in [Some("foreign".into()), None] {
+            let mut bad = query();
+            bad.org_id = org;
+            let err = get_defs(&host, &bad, actor).unwrap_err();
+            assert_eq!(err.code, "authz.denied");
+        }
     }
     #[test]
     fn denied_read_refusals_do_not_disclose_the_physical_scope() {
         for host in [host(), host().with_authorizer(Fixture)] {
             for actor in [None, Some("clerk@demo"), Some("reviewer@demo")] {
-                let mut matching = query();
-                matching.version = Some(999);
-                let baseline = get_defs(&host, &matching, actor).unwrap_err();
-                let expected = serde_json::to_string(&baseline).unwrap();
+                let mut m = query();
+                m.version = Some(999);
+                let base = get_defs(&host, &m, actor).unwrap_err();
+                let exp = serde_json::to_string(&base).unwrap();
                 for org in [None, Some("foreign"), Some("org_demo")] {
-                    for environment in [None, Some("foreign"), Some("dev")] {
-                        let request = DefinitionsQuery {
+                    for env in [None, Some("foreign"), Some("dev")] {
+                        let req = DefinitionsQuery {
                             org_id: org.map(str::to_owned),
-                            environment_id: environment.map(str::to_owned),
+                            environment_id: env.map(str::to_owned),
                             version: Some(999),
                         };
-                        let refusal = get_defs(&host, &request, actor).unwrap_err();
-                        let wire = serde_json::to_string(&refusal).unwrap();
-                        if baseline.status == 403 {
-                            assert_eq!(refusal.status, baseline.status);
-                            assert_eq!(wire.as_bytes(), expected.as_bytes());
+                        let err = get_defs(&host, &req, actor).unwrap_err();
+                        let wire = serde_json::to_string(&err).unwrap();
+                        if base.status == 403 {
+                            assert_eq!((err.status, wire.as_str()), (base.status, exp.as_str()));
                         }
                         assert!(!wire.contains(&host.scope().org_id), "{wire}");
                         assert!(!wire.contains(&host.scope().environment_id), "{wire}");
@@ -589,111 +577,79 @@ mod tests {
     }
     #[test]
     fn authorization_runs_for_matching_foreign_and_missing_scopes() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         struct Counting(Arc<AtomicUsize>);
         impl Authorizer for Counting {
-            fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
                 self.0.fetch_add(1, Ordering::Relaxed);
-                crate::authz::DenyAll.authorize(request)
+                crate::authz::DenyAll.authorize(req)
             }
         }
         let calls = Arc::new(AtomicUsize::new(0));
         let host = host().with_authorizer(Counting(Arc::clone(&calls)));
         for org in [Some("org_demo"), Some("foreign"), None] {
-            let mut request = query();
-            request.org_id = org.map(str::to_owned);
-            assert_eq!(
-                get_defs(&host, &request, None).unwrap_err().code,
-                "authz.denied"
-            );
+            let mut req = query();
+            req.org_id = org.map(str::to_owned);
+            let err = get_defs(&host, &req, None).unwrap_err();
+            assert_eq!(err.code, "authz.denied");
         }
         assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
-    /// A workspace that installed no Studio page (here one retail rule) is still served Studio's
-    /// record page, built in, beside its own definitions and outside their receipt.
     #[test]
     fn a_workspace_without_studio_definitions_is_served_the_record_page() {
         use crate::builtin_pages::{PAGES, RECORD_PAGE_ID};
         let host = host().with_authorizer(Fixture);
         let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
-        assert_eq!(
-            served.artifacts.len(),
-            1,
-            "the workspace's own revision is unchanged"
-        );
+        assert_eq!(served.artifacts.len(), 1);
         let [page] = served.builtins.as_slice() else {
             panic!("expected one built-in page, got {}", served.builtins.len());
         };
-        let envelope: serde_json::Value = serde_json::from_str(page.artifact.get()).unwrap();
-        assert_eq!(envelope["artifactId"], RECORD_PAGE_ID);
-        assert_eq!(envelope["kind"], "widget");
-        let committed = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../registry/studio/artifacts/norn.studio.record.widget.json"),
-        )
-        .unwrap();
-        assert_eq!(
-            envelope,
-            serde_json::from_str::<serde_json::Value>(&committed).unwrap()
-        );
-        assert_eq!(
-            page.sha256,
-            crate::uploads::sha256_hex(committed.as_bytes())
-        );
+        let env: serde_json::Value = serde_json::from_str(page.artifact.get()).unwrap();
+        assert_eq!(env["artifactId"], RECORD_PAGE_ID);
+        assert_eq!(env["kind"], "widget");
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../registry/studio/artifacts/norn.studio.record.widget.json");
+        let txt = std::fs::read_to_string(p).unwrap();
+        let exp: serde_json::Value = serde_json::from_str(&txt).unwrap();
+        assert_eq!(env, exp);
+        assert_eq!(page.sha256, crate::uploads::sha256_hex(txt.as_bytes()));
         assert_eq!(PAGES.len(), 1);
         let wire: serde_json::Value = serde_json::to_value(&served).unwrap();
-        assert_eq!(
-            wire["builtins"][0]["artifact"]["artifactId"],
-            RECORD_PAGE_ID
-        );
-        assert_eq!(wire["builtins"][0]["sha256"], page.sha256.as_str());
+        let b0 = &wire["builtins"][0];
+        assert_eq!(b0["artifact"]["artifactId"], RECORD_PAGE_ID);
+        assert_eq!(b0["sha256"], page.sha256.as_str());
     }
-    /// A workspace that installed its own record page is served that one, and no built-in.
     #[test]
     fn a_workspace_record_page_replaces_the_builtin() {
         let page = crate::builtin_pages::PAGES[0].1;
         let host = host_with(&[SOURCE, page.trim()]).with_authorizer(Fixture);
         let served = get_defs(&host, &query(), Some("reviewer@demo")).unwrap();
         assert_eq!(served.artifacts.len(), 2);
-        assert!(served.artifacts.iter().any(|artifact| {
-            artifact
-                .get()
-                .contains(crate::builtin_pages::RECORD_PAGE_ID)
-        }));
-        assert!(served.builtins.is_empty(), "the installed page wins");
+        let id = crate::builtin_pages::RECORD_PAGE_ID;
+        assert!(served.artifacts.iter().any(|a| a.get().contains(id)));
+        assert!(served.builtins.is_empty());
     }
     #[test]
     fn admitted_document_and_missing_version_preserve_cell_state() {
-        let actor = Some("reviewer@demo");
-        let host = host().with_authorizer(Fixture);
+        let (actor, host) = (Some("reviewer@demo"), host().with_authorizer(Fixture));
         let before = host.cell().unwrap().store().verified_head().unwrap();
-        let result = get_defs(&host, &query(), actor).unwrap();
-        assert!(result.admitted && result.artifacts.len() == 1);
-        assert_eq!(result.artifacts.first().unwrap().get(), SOURCE.trim());
-        assert_eq!(result.registry, ["synthetic.library@1.0.0"]);
-        assert!(result.diagnostics.is_none() && result.layout_diagnostics.is_none());
-        let installed = installed(&host);
-        assert_eq!(
-            result.receipt.get(),
-            installed.admission_receipt.as_deref().unwrap()
-        );
-        assert_eq!(
-            norn_checker::admission_receipt_sha256(result.receipt.get()).unwrap(),
-            result.receipt_sha256
-        );
+        let res = get_defs(&host, &query(), actor).unwrap();
+        assert!(res.admitted && res.artifacts.len() == 1);
+        assert_eq!(res.artifacts.first().unwrap().get(), SOURCE.trim());
+        assert_eq!(res.registry, ["synthetic.library@1.0.0"]);
+        assert!(res.diagnostics.is_none() && res.layout_diagnostics.is_none());
+        let inst = installed(&host);
+        let got = res.receipt.get();
+        assert_eq!(got, inst.admission_receipt.as_deref().unwrap());
+        let sha = norn_checker::admission_receipt_sha256(got).unwrap();
+        assert_eq!(sha, res.receipt_sha256);
         let mut absent = query();
         absent.version = Some(999);
         assert_eq!(get_defs(&host, &absent, actor).unwrap_err().status, 404);
-        assert_eq!(
-            before,
-            host.cell().unwrap().store().verified_head().unwrap()
-        );
+        let after = host.cell().unwrap().store().verified_head().unwrap();
+        assert_eq!(before, after);
     }
-    /// The three-systems set admitted over its `core`/`std` base: the wire
-    /// artifacts, the base ids and one retained set builder per artifact list.
     struct OverBase {
         artifacts: Vec<serde_json::Value>,
         base_ids: Vec<String>,
@@ -702,42 +658,37 @@ mod tests {
     }
     impl OverBase {
         fn admit() -> Self {
-            let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(include_str!(
-                "../../../fixtures/demo/explorer/three-systems.definitions.json"
-            ))
-            .unwrap();
-            let value = |a: &norn_ir::ArtifactEnvelope| {
+            let src =
+                include_str!("../../../fixtures/demo/explorer/three-systems.definitions.json");
+            let arts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(src).unwrap();
+            let val = |a: &norn_ir::ArtifactEnvelope| {
                 RuntimeValue::from_json(serde_json::to_value(a).unwrap()).unwrap()
             };
-            let (base, candidates): (Vec<_>, Vec<_>) = artifacts.iter().cloned().partition(|a| {
+            let (base, cands): (Vec<_>, Vec<_>) = arts.iter().cloned().partition(|a| {
                 a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std.")
             });
-            let checked = check_artifact_set_with_receipt(
-                &ReceiptSources::new(
-                    &candidates.iter().map(value).collect::<Vec<_>>(),
-                    &base.iter().map(value).collect::<Vec<_>>(),
-                )
-                .unwrap(),
-                &EntityArtifactSetContext {
-                    registry: &BTreeSet::new(),
-                    base: &base,
-                    tenant: None,
-                },
-                &ResourceLimitProfile::norn_limits_v1(),
-            )
-            .unwrap();
-            assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
+            let cv: Vec<_> = cands.iter().map(val).collect();
+            let bv: Vec<_> = base.iter().map(val).collect();
+            let (reg, lim) = (BTreeSet::new(), ResourceLimitProfile::norn_limits_v1());
+            let ctx = EntityArtifactSetContext {
+                registry: &reg,
+                base: &base,
+                tenant: None,
+            };
+            let rs = ReceiptSources::new(&cv, &bv).unwrap();
+            let chk = check_artifact_set_with_receipt(&rs, &ctx, &lim).unwrap();
+            assert!(chk.receipt.admitted, "{:?}", chk.diagnostics);
+            let raw = chk.receipt.canonical_json().unwrap();
             Self {
-                artifacts: artifacts
+                artifacts: arts
                     .iter()
                     .map(|a| serde_json::to_value(a).unwrap())
                     .collect(),
                 base_ids: base.iter().map(|a| a.artifact_id.clone()).collect(),
-                receipt: String::from_utf8(checked.receipt.canonical_json().unwrap()).unwrap(),
-                digest: checked.receipt.content_sha256().unwrap(),
+                receipt: String::from_utf8(raw).unwrap(),
+                digest: chk.receipt.content_sha256().unwrap(),
             }
         }
-        /// The same receipt and digest over `artifacts` as the retained set.
         fn retained(&self, artifacts: Vec<serde_json::Value>) -> InstalledDefinitionSet {
             let set = RuntimeValue::from_json(serde_json::Value::Array(artifacts)).unwrap();
             InstalledDefinitionSet {
@@ -757,101 +708,102 @@ mod tests {
             verify_retained(&self.retained(artifacts), host().scope())
         }
     }
-
-    /// A receipt whose base is retained in the same set verifies here and
-    /// names that base, in any retained order; the base is never resolved
-    /// from outside the cell.
     #[test]
     fn retained_base_definitions_verify_and_are_listed() {
-        let admitted = OverBase::admit();
-        let mut expected = admitted.base_ids.clone();
-        expected.sort();
-        let mut listed = admitted.verify(admitted.artifacts.clone()).unwrap();
+        let adm = OverBase::admit();
+        let mut exp = adm.base_ids.clone();
+        exp.sort();
+        let mut listed = adm.verify(adm.artifacts.clone()).unwrap();
         listed.sort();
-        assert_eq!(listed, expected);
+        assert_eq!(listed, exp);
         assert_ne!(listed.len(), 0);
-        let mut reordered = admitted.artifacts.clone();
-        reordered.reverse();
-        let mut listed = admitted.verify(reordered).unwrap();
+        let mut rev = adm.artifacts.clone();
+        rev.reverse();
+        let mut listed = adm.verify(rev).unwrap();
         listed.sort();
-        assert_eq!(listed, expected);
+        assert_eq!(listed, exp);
     }
-
-    /// Every substitution of a retained base artifact refuses against the
-    /// original receipt and digest; an incomplete base is context-unavailable.
     #[test]
     fn substituted_replayed_or_missing_base_artifacts_refuse() {
-        let admitted = OverBase::admit();
-        let (a, b) = (
-            admitted.position(&admitted.base_ids[0]),
-            admitted.position(&admitted.base_ids[1]),
-        );
-        let unavailable = "defs.receipt_context_unavailable";
-        let mut substituted = admitted.artifacts.clone();
-        substituted[a]["lifecycle"] = "deprecated".into();
-        assert_eq!(admitted.verify(substituted).unwrap_err().code, "host.error");
-        let mut versioned = admitted.artifacts.clone();
-        versioned[a]["version"] = "9.9.9".into();
-        assert_eq!(admitted.verify(versioned).unwrap_err().code, unavailable);
-        let mut replayed = admitted.artifacts.clone();
-        replayed[a]["version"] = "0.0.1".into();
-        replayed[a]["lifecycle"] = "superseded".into();
-        assert_eq!(admitted.verify(replayed).unwrap_err().code, unavailable);
-        let mut duplicated = admitted.artifacts.clone();
-        duplicated[b] = duplicated[a].clone();
-        assert_eq!(admitted.verify(duplicated).unwrap_err().code, "host.error");
-        let mut partial = admitted.artifacts.clone();
-        partial.remove(b);
-        let refused = admitted.verify(partial).unwrap_err();
-        assert_eq!((refused.status, refused.code.as_str()), (409, unavailable));
-        assert_eq!(
-            serde_json::to_string(&refused).unwrap(),
-            serde_json::to_string(&context_unavailable()).unwrap()
-        );
+        let adm = OverBase::admit();
+        let a = adm.position(&adm.base_ids[0]);
+        let b = adm.position(&adm.base_ids[1]);
+        let unavail = "defs.receipt_context_unavailable";
+        let mut sub = adm.artifacts.clone();
+        sub[a]["lifecycle"] = "deprecated".into();
+        assert_eq!(adm.verify(sub).unwrap_err().code, "host.error");
+        let mut ver = adm.artifacts.clone();
+        ver[a]["version"] = "9.9.9".into();
+        assert_eq!(adm.verify(ver).unwrap_err().code, unavail);
+        let mut rep = adm.artifacts.clone();
+        rep[a]["version"] = "0.0.1".into();
+        rep[a]["lifecycle"] = "superseded".into();
+        assert_eq!(adm.verify(rep).unwrap_err().code, unavail);
+        let mut dup = adm.artifacts.clone();
+        dup[b] = dup[a].clone();
+        assert_eq!(adm.verify(dup).unwrap_err().code, "host.error");
+        let mut part = adm.artifacts.clone();
+        part.remove(b);
+        let r = adm.verify(part).unwrap_err();
+        assert_eq!((r.status, r.code.as_str()), (409, unavail));
+        let got = serde_json::to_string(&r).unwrap();
+        let exp = serde_json::to_string(&context_unavailable()).unwrap();
+        assert_eq!(got, exp);
     }
-
     #[test]
     fn retained_receipt_checks_sources_and_context_without_readmission() {
         let host = host();
-        let installed = installed(&host);
+        let inst = installed(&host);
         let verify = |set: &InstalledDefinitionSet| verify_retained(set, host.scope());
-        let rewrite = |set: &mut InstalledDefinitionSet, key: &str, value: serde_json::Value| {
-            let mut receipt =
-                norn_ir::RuntimeValue::from_json_text(set.admission_receipt.as_deref().unwrap())
-                    .unwrap();
-            let value = RuntimeValue::from_json_text(value.to_string()).unwrap();
-            receipt.as_object_mut().unwrap().insert(key.into(), value);
-            set.admission_receipt =
-                Some(String::from_utf8(receipt.canonical_json().unwrap()).unwrap());
-            set.receipt_sha256 =
-                norn_checker::admission_receipt_sha256(set.admission_receipt.as_deref().unwrap())
-                    .unwrap();
+        let rewrite = |set: &mut InstalledDefinitionSet, k: &str, v: serde_json::Value| {
+            let txt = set.admission_receipt.as_deref().unwrap();
+            let mut r = RuntimeValue::from_json_text(txt).unwrap();
+            let v = RuntimeValue::from_json_text(v.to_string()).unwrap();
+            r.as_object_mut().unwrap().insert(k.into(), v);
+            let out = String::from_utf8(r.canonical_json().unwrap()).unwrap();
+            set.receipt_sha256 = norn_checker::admission_receipt_sha256(&out).unwrap();
+            set.admission_receipt = Some(out);
         };
-        assert!(verify(&installed).is_ok());
-        let mut bad = installed.clone();
+        assert!(verify(&inst).is_ok());
+        let mut bad = inst.clone();
         bad.receipt_sha256 = "0".repeat(64);
         assert_eq!(verify(&bad).unwrap_err().status, 500);
-        let wrong_set = serde_json::json!({"artifacts":[],"base":[],"sha256":"0".repeat(64)});
-        let wrong_env =
-            serde_json::json!({"id":"norn.expr.env","version":1,"sha256":"0".repeat(64)});
-        let external_base = serde_json::json!({"artifacts":[],"base":[{}],"sha256":"0".repeat(64)});
-        let future_limits =
-            serde_json::json!({"id":"future.limits","version":99,"sha256":"0".repeat(64)});
-        let future_checker = serde_json::json!({"name":"norn-checker","version":"999.0.0"});
-        let unavailable = "defs.receipt_context_unavailable";
-        for (key, value, expected) in [
+        let z = "0".repeat(64);
+        let unavail = "defs.receipt_context_unavailable";
+        let cases = [
             ("admitted", serde_json::json!(false), "host.error"),
-            ("artifactSet", wrong_set, "host.error"),
-            ("typeEnv", wrong_env, "host.error"),
-            ("artifactSet", external_base, unavailable),
-            ("limitProfile", future_limits, unavailable),
-            ("checker", future_checker, unavailable),
-        ] {
-            let mut bad = installed.clone();
-            rewrite(&mut bad, key, value);
-            assert_eq!(verify(&bad).unwrap_err().code, expected, "{key}");
+            (
+                "artifactSet",
+                serde_json::json!({"artifacts":[],"base":[],"sha256":z}),
+                "host.error",
+            ),
+            (
+                "typeEnv",
+                serde_json::json!({"id":"norn.expr.env","version":1,"sha256":z}),
+                "host.error",
+            ),
+            (
+                "artifactSet",
+                serde_json::json!({"artifacts":[],"base":[{}],"sha256":z}),
+                unavail,
+            ),
+            (
+                "limitProfile",
+                serde_json::json!({"id":"future.limits","version":99,"sha256":z}),
+                unavail,
+            ),
+            (
+                "checker",
+                serde_json::json!({"name":"norn-checker","version":"999.0.0"}),
+                unavail,
+            ),
+        ];
+        for (k, v, exp) in cases {
+            let mut bad = inst.clone();
+            rewrite(&mut bad, k, v);
+            assert_eq!(verify(&bad).unwrap_err().code, exp, "{k}");
         }
-        let mut bad = installed;
+        let mut bad = inst;
         bad.canonical_set = "[]".into();
         assert_eq!(verify(&bad).unwrap_err().status, 500);
     }

@@ -1,0 +1,50 @@
+{
+  "artifactId": "stripe.RefundRequest.positive_refund_and_distinct_approver.law",
+  "dependencies": [
+    {
+      "artifactId": "stripe.RefundRequest.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Refund requests must have strictly positive minor units and enforce separation of duties.",
+  "namespace": "stripe",
+  "payload": {
+    "id": "stripe.RefundRequest.positive_refund_and_distinct_approver",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "stripe",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/stripe/stripe.pack.ts"
+    },
+    "rationale": "Refund requests must have strictly positive minor units and enforce separation of duties.",
+    "response": {
+      "expression": "(self.amount_cents > 0) and ((self.approver_id == null) or (self.approver_id != self.requester_id))",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "stripe.RefundRequest"
+      ],
+      "root": {
+        "id": "stripe.RefundRequest",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "stripe.RefundRequest"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.RefundRequest.positive_refund_and_distinct_approver.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

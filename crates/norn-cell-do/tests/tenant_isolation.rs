@@ -513,41 +513,34 @@ type Probe = (&'static str, String, String);
 /// The rows of `route`: its own method, with the body it takes. Exhaustive
 /// over [`Route`]: a route without a row does not compile.
 fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
-    let Ids {
-        kind,
-        object,
-        decision,
-        run,
-        definition,
-        action,
-        question,
-        transform,
-        row,
-        guard,
-        upload,
-        connection,
-        ..
-    } = ids;
+    let (kind, object, action) = (&ids.kind, &ids.object, &ids.action);
+    let (definition, transform, upload) = (&ids.definition, &ids.transform, &ids.upload);
     let get = |path: String| vec![("GET", path, String::new())];
     let post = |path: String, body: Value| vec![("POST", path, body.to_string())];
+    let raw = |m, p: &str, b: &str| vec![(m, p.to_owned(), b.to_owned())];
     match route {
         Route::Access => get("/v1/access".into()),
         Route::ActionCatalog => get("/v1/actions".into()),
         Route::Provision => post("/v1/cell:provision".into(), json!({})),
-        Route::DefinitionsPlan => {
-            post("/v1/cell/definitions:plan".into(), json!({"artifacts": []}))
-        }
-        Route::DefinitionsApply => post(
-            "/v1/cell/definitions:apply".into(),
-            json!({"artifacts": [], "expectedVersion": 1}),
+        Route::DefinitionsPlan => raw("POST", "/v1/cell/definitions:plan", r#"{"artifacts":[]}"#),
+        Route::DefinitionsApply => raw(
+            "POST",
+            "/v1/cell/definitions:apply",
+            r#"{"artifacts":[],"expectedVersion":1}"#,
         ),
         Route::Action => post(
             format!("/v1/actions/{action}"),
             json!({"input": {"id": object}}),
         ),
         Route::DefinitionsCatalog => get("/v1/definitions".into()),
-        Route::DefinitionsAdmit => post("/v1/definitions:admit".into(), json!({})),
-        Route::DefinitionsInstall => post("/v1/definitions:install".into(), json!({})),
+        Route::DefinitionsAdmit => raw("POST", "/v1/definitions:admit", "{}"),
+        Route::DefinitionsInstall => raw("POST", "/v1/definitions:install", "{}"),
+        Route::DefinitionsStageBegin => raw("POST", "/v1/definitions:stage", "{}"),
+        Route::DefinitionsStagePart => raw("PUT", "/v1/definitions:stage/stg-1/parts/0", "{}"),
+        Route::DefinitionsStageGet => get("/v1/definitions:stage/stg-1".into()),
+        Route::DefinitionsStageAbort => raw("DELETE", "/v1/definitions:stage/stg-1:abort", ""),
+        Route::DefinitionsStageAdmit => raw("POST", "/v1/definitions:stage/stg-1:admit", "{}"),
+        Route::DefinitionsStageInstall => raw("POST", "/v1/definitions:stage/stg-1:install", "{}"),
         Route::DefinitionsList => get("/v1/definitions:list".into()),
         Route::Definition => get(format!("/v1/definitions/{definition}")),
         Route::DefinitionRetire => post(format!("/v1/definitions/{definition}:retire"), json!({})),
@@ -560,14 +553,14 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
         Route::ObjectFindings => get(format!("/v1/objects/{kind}/{object}/findings")),
         Route::ObjectHistory => get(format!("/v1/objects/{kind}/{object}/history")),
         Route::GuardPrompt => post("/v1/guard:prompt".into(), json!({"prompt": object})),
-        Route::GuardRestore => post(format!("/v1/guard/{guard}:restore"), json!({})),
+        Route::GuardRestore => post(format!("/v1/guard/{}:restore", ids.guard), json!({})),
         Route::ObjectReveal => post(format!("/v1/objects/{kind}/{object}/reveal"), json!({})),
         Route::ObjectsQuarantined => get(format!("/v1/objects/{kind}:quarantined")),
-        Route::QuestionAnswer => get(format!("/v1/questions/{question}/answer")),
-        Route::QuestionTrace => get(format!("/v1/questions/{question}/trace")),
+        Route::QuestionAnswer => get(format!("/v1/questions/{}/answer", ids.question)),
+        Route::QuestionTrace => get(format!("/v1/questions/{}/trace", ids.question)),
         Route::QuestionsEvaluate => post("/v1/questions:evaluate".into(), json!({})),
         Route::QuestionsTrace => post("/v1/questions:trace".into(), json!({})),
-        Route::SourceSync => post(format!("/v1/sources/{connection}:sync"), json!({})),
+        Route::SourceSync => post(format!("/v1/sources/{}:sync", ids.connection), json!({})),
         Route::UploadBegin => post("/v1/uploads:begin".into(), json!({"name": "rows.csv"})),
         Route::UploadRead => post("/v1/uploads:read".into(), json!({"upload": upload})),
         Route::UploadComplete => post(format!("/v1/uploads/{upload}:complete"), json!({})),
@@ -578,18 +571,21 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
         Route::QuestionsMetrics => get("/v1/questions:metrics".into()),
         Route::RunStart => post(
             "/v1/runs".into(),
-            json!({"flow": definition, "runId": format!("{run}-x")}),
+            json!({"flow": definition, "runId": format!("{}-x", ids.run)}),
         ),
-        Route::Run => get(format!("/v1/runs/{run}")),
+        Route::Run => get(format!("/v1/runs/{}", ids.run)),
         Route::QuestionsCatalog => get("/v1/questions:catalog".into()),
         Route::Decisions => get("/v1/decisions".into()),
         Route::DecisionsRequested => get("/v1/decisions:requested".into()),
         Route::Decide => post(
-            format!("/v1/decisions/{decision}:decide"),
+            format!("/v1/decisions/{}:decide", ids.decision),
             json!({"choice": "approve", "idempotencyKey": "k-1"}),
         ),
         Route::TransformRows => get(format!("/v1/transforms/{transform}/rows")),
-        Route::TransformRowLineage => get(format!("/v1/transforms/{transform}/rows/{row}/lineage")),
+        Route::TransformRowLineage => get(format!(
+            "/v1/transforms/{transform}/rows/{}/lineage",
+            ids.row
+        )),
         Route::TransformPlan => get(format!("/v1/transforms/{transform}/plan")),
         Route::ObjectExport => get(format!("/v1/objects/{kind}:export")),
         Route::DatasetLoad => post("/v1/datasets:load".into(), json!({"upload": upload})),
@@ -610,7 +606,10 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
         ),
         Route::ScenarioObjects => get(format!("/v1/scenarios/scn-1/objects/{kind}")),
         Route::ScenarioObject => get(format!("/v1/scenarios/scn-1/objects/{kind}/{object}")),
-        Route::ScenarioAnswer => get(format!("/v1/scenarios/scn-1/questions/{question}/answer")),
+        Route::ScenarioAnswer => get(format!(
+            "/v1/scenarios/scn-1/questions/{}/answer",
+            ids.question
+        )),
     }
 }
 

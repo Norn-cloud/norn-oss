@@ -2,6 +2,9 @@ pub mod cedar;
 /// Ontology-native Ring-0 data science primitives (censoring/survival,
 /// bitemporal forecasting + `MinT`, conformal calibration, statistical checker).
 pub mod data_science;
+/// Pure-Rust Ring-0 Fellegi-Sunter Entity Resolution with Arabic/multilingual
+/// normalization, governed lineage clustering, and deterministic vector ANN.
+pub mod entity_resolution;
 pub mod interop;
 pub mod lifecycle;
 pub mod lineage;
@@ -30,6 +33,16 @@ pub use data_science::{
     chi_squared_survival_p_value, derive_lifecycle_observations, detect_changepoints,
     detect_residual_anomalies, fit_weibull_survival, kaplan_meier, kaplan_meier_with_confidence,
     reconcile_hierarchy, run_bitemporal_tournament, validate_asof_knowledge,
+};
+pub use entity_resolution::{
+    BlockingKeySpec, BlockingRule, ComparisonLevel, ComparisonRule, DistanceMetric,
+    EntityLineageStore, EntityRecord, EntityResolutionError, FellegiSunterConfig,
+    FellegiSunterModel, FieldEvidence, FieldParameters, MatchProposal, MergeDecision, MergeRequest,
+    ProposalStatus, ProposedCluster, QuantizationMode, RecordBlock, ResolvedCluster, SplitDecision,
+    SplitRequest, VectorEntry, VectorIndex, VectorSearchHit, build_record_blocks,
+    cluster_proposals, compute_blocking_keys, jaro_similarity, jaro_winkler_similarity,
+    levenshtein_distance, normalize_arabic_char, normalize_text, normalized_levenshtein_similarity,
+    phonetic_blocking_key, prefix_blocking_key, token_jaccard_similarity, tokenize_normalized,
 };
 pub use interop::{
     ExportScope, InteropError, dcat_catalog, openlineage_run_events, prov_document,

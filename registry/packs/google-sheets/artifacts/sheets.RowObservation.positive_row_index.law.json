@@ -1,0 +1,50 @@
+{
+  "artifactId": "sheets.RowObservation.positive_row_index.law",
+  "dependencies": [
+    {
+      "artifactId": "sheets.RowObservation.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Google Sheets rows use 1-based A1 indexing; non-positive row numbers are invalid.",
+  "namespace": "sheets",
+  "payload": {
+    "id": "sheets.RowObservation.positive_row_index",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "sheets",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/google-sheets/google-sheets.pack.ts"
+    },
+    "rationale": "Google Sheets rows use 1-based A1 indexing; non-positive row numbers are invalid.",
+    "response": {
+      "expression": "self.row_index >= 1",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "sheets.RowObservation"
+      ],
+      "root": {
+        "id": "sheets.RowObservation",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "sheets.RowObservation"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.RowObservation.positive_row_index.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

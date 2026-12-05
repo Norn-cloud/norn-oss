@@ -208,6 +208,38 @@
       ]
     },
     {
+      "id": "stripe",
+      "category": "connector",
+      "path": "registry/packs/stripe",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "sources"
+      ]
+    },
+    {
+      "id": "google-sheets",
+      "category": "connector",
+      "path": "registry/packs/google-sheets",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "sources"
+      ]
+    },
+    {
+      "id": "messaging-approvals",
+      "category": "connector",
+      "path": "registry/packs/messaging-approvals",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "governance",
+        "sources"
+      ]
+    },
+    {
       "id": "locale-ar",
       "category": "lexicon",
       "path": "registry/packs/locale-ar",

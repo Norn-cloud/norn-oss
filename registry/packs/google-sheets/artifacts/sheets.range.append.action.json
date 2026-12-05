@@ -1,0 +1,112 @@
+{
+  "artifactId": "sheets.range.append.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Append rows via POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append",
+  "namespace": "sheets",
+  "payload": {
+    "access": {
+      "artifactId": "sheets.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "sheets.range.append",
+    "commands": [
+      {
+        "connector": "sheets.connector",
+        "doctype": "ValuesAppend",
+        "fields": {
+          "sheet_range": "input.sheet_range",
+          "spreadsheet_id": "input.spreadsheet_id",
+          "values_json": "input.values_json"
+        },
+        "operation": "create"
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "sheets.RangeSync.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "sync_id",
+      "objectKind": "sheets.RangeSync",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "pull",
+            "append"
+          ],
+          "type": "string"
+        },
+        "rows_appended": {
+          "type": "integer"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "sheet_range": {
+          "type": "string"
+        },
+        "spreadsheet_id": {
+          "type": "string"
+        },
+        "sync_id": {
+          "type": "string"
+        },
+        "values_json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sync_id",
+        "seq",
+        "spreadsheet_id",
+        "sheet_range",
+        "rows_appended",
+        "direction",
+        "values_json"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "sync_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sync_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((input.rows_appended > 0) and (input.spreadsheet_id != '')) and (input.sheet_range != '')"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Append rows via POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "sheets.RangeSync"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.range.append.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

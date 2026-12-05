@@ -1,0 +1,95 @@
+{
+  "artifactId": "stripe.refund.issue.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Settle approved refund via POST /v1/refunds",
+  "namespace": "stripe",
+  "payload": {
+    "access": {
+      "artifactId": "stripe.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "stripe.refund.issue",
+    "commands": [
+      {
+        "connector": "stripe.connector",
+        "doctype": "Refund",
+        "fields": {
+          "amount": "input.amount_cents",
+          "charge": "input.charge_id",
+          "reason": "input.reason"
+        },
+        "operation": "create"
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "stripe.RefundRequest.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "refund_status",
+      "objectIdField": "refund_request_id",
+      "objectKind": "stripe.RefundRequest",
+      "transition": "settle"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "amount_cents": {
+          "type": "integer"
+        },
+        "charge_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "refund_request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "refund_request_id",
+        "charge_id",
+        "amount_cents",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "refund_request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "refund_request_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(input.amount_cents > 0) and (input.charge_id != '')"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Settle approved refund via POST /v1/refunds",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "stripe.RefundRequest"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.refund.issue.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

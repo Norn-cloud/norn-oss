@@ -17,6 +17,8 @@
 mod cedar;
 #[path = "data_science.rs"]
 mod data_science;
+#[path = "entity_resolution.rs"]
+mod entity_resolution;
 #[path = "interop_exports.rs"]
 mod interop_exports;
 #[path = "lifecycle_diagram.rs"]

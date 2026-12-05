@@ -19,18 +19,10 @@ fn manifest_err(doc: &Value) -> String {
     }
 }
 fn declared(arguments: &Value) -> Value {
-    json!({
-        "name": "norn_get_object", "title": "Read a record", "description": "One record by type and id.",
-        "inputSchema": {"type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": {"type": {"x-norn-domain": "objectType"}, "id": {"type": "string"}, "detail": {"type": "string"}}},
-        "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
-        "view": "records", "offered": "always", "arguments": arguments,
-    })
+    json!({"name": "norn_get_object", "title": "Read a record", "description": "One record by type and id.", "inputSchema": {"type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": {"type": {"x-norn-domain": "objectType"}, "id": {"type": "string"}, "detail": {"type": "string"}}}, "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}, "view": "records", "offered": "always", "arguments": arguments})
 }
 fn document(tool: &Value) -> Value {
-    json!({
-        "/v1/objects/{type}/{id}": {"get": {"operationId": "get_object", "parameters": [{"in": "query", "name": "orgId"}, {"in": "query", "name": "environmentId"}, {"in": "path", "name": "type"}, {"in": "path", "name": "id"}], TOOL_EXTENSION: tool}},
-        "/v1/inbox": {"get": {"operationId": "get_inbox"}},
-    })
+    json!({"/v1/objects/{type}/{id}": {"get": {"operationId": "get_object", "parameters": [{"in": "query", "name": "orgId"}, {"in": "query", "name": "environmentId"}, {"in": "path", "name": "type"}, {"in": "path", "name": "id"}], TOOL_EXTENSION: tool}}, "/v1/inbox": {"get": {"operationId": "get_inbox"}}})
 }
 fn bound() -> Value {
     json!([{"name": "type", "in": "path"}, {"name": "id", "in": "path"}, {"name": "detail", "in": "local"}])
@@ -46,22 +38,12 @@ fn a_tool_is_read_from_the_operation_that_declares_it() {
         "an operation without a tool is no tool"
     );
     let tool = manifest.tool("norn_get_object").expect("declared");
+    assert_eq!(tool.operation_id, "get_object");
     assert_eq!(
-        (
-            tool.operation_id.as_str(),
-            tool.method,
-            tool.path.as_str(),
-            tool.offered,
-            tool.view.as_deref()
-        ),
-        (
-            "get_object",
-            ToolMethod::Get,
-            "/v1/objects/{type}/{id}",
-            Offered::Always,
-            Some("records")
-        )
+        (tool.method, tool.offered, tool.view.as_deref()),
+        (ToolMethod::Get, Offered::Always, Some("records"))
     );
+    assert_eq!(tool.path, "/v1/objects/{type}/{id}");
     let first = &tool.arguments[0];
     assert_eq!(
         (
@@ -85,6 +67,10 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
             .expect("fits");
     let tool = manifest.tool("norn_get_object").expect("declared");
     let types = vec!["demo.Batch".to_owned()];
+    let domains = |object_types: &'static [String]| Domains {
+        object_types,
+        questions: &[],
+    };
     let projected = serde_json::to_value(route_tool(
         tool,
         &Domains {
@@ -103,14 +89,7 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
     );
     assert_eq!(projected["annotations"]["readOnlyHint"], true);
     assert!(projected.get("_meta").is_none() && projected.get("outputSchema").is_none());
-    let open = serde_json::to_value(route_tool(
-        tool,
-        &Domains {
-            object_types: &[],
-            questions: &[],
-        },
-    ))
-    .expect("JSON");
+    let open = serde_json::to_value(route_tool(tool, &domains(&[]))).expect("JSON");
     assert_eq!(
         open["inputSchema"]["properties"]["type"],
         json!({"type": "string", "description": "An object type from norn_catalog."})
