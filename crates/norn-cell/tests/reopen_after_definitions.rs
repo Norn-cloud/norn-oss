@@ -7,25 +7,102 @@
     missing_docs,
     reason = "integration-test assertions"
 )]
-//! once a cell has installed definitions, later installs and the
-//! writes between them never leave a cell its own open refuses. A creation's
-//! ledger payload is proven against the stored snapshot under the model its
-//! commit pins, never only under today's model. (Writes before the first
-//! install, deletes, type removal and transitions are .)
+
+//! Reopened cells prove each creation against the definition set its commit pins.
 
 use super::builders::{install_input, put_row};
-use norn_cell::test_door::TestCommit as _;
-use std::collections::BTreeMap;
+use norn_cell::test_door::{
+    BatchBudgets, BatchFallbacks, BatchStatements, RECORD_READ_EVIDENCE_BYTES, TestCommit as _,
+    with_batch_budgets, with_batch_budgets_charged,
+};
+use std::{collections::BTreeMap, path::Path};
 
 use norn_cell::{
-    CellError, CellStore, CommitBatch, FactWriteRow, InstalledDefinitionInput, MAIN_WORLD, Model,
-    RestoreError, StoreOptions,
+    CellError, CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD, Model, RestoreError,
+    StoreOptions,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue as Value};
 use norn_testkit::hegel::{Hegel, Settings, generators as gs};
 use serde_json::json;
 
+const ITEM: &str = "install.Item";
 const SCOPE: &str = "org_demo/dev";
+
+fn open(path: &Path, model: Model) -> CellStore {
+    CellStore::open(path, model, StoreOptions::default()).expect("store")
+}
+
+fn install(store: &mut CellStore, model: &Model, set: &str, at: u64, previous: u64) {
+    store
+        .install_definitions(model.clone(), input(set, at), Some(previous), SCOPE)
+        .expect("install definitions");
+}
+
+fn seeded(path: &Path, model: &Model, set: &str, at: u64) -> CellStore {
+    let mut store = open(path, model.clone());
+    store.bind("scope", SCOPE).expect("bind");
+    install(&mut store, model, set, at, 0);
+    store
+}
+
+fn item_row(read: &norn_cell::StoreReader<'_>, key: &str) -> norn_cell::ObjectRecord {
+    read.object(MAIN_WORLD, ITEM, key)
+        .expect("read")
+        .expect("row")
+}
+
+fn assert_tampered(store: CellStore, path: &Path, model: Model, sql: &str) {
+    assert_proven(&store, sql);
+    drop(store);
+    edit_rows(path, sql);
+    let reopened = open(path, model);
+    let result = reopened.read().observation_findings(MAIN_WORLD, ITEM, "a");
+    assert!(
+        matches!(result, Err(CellError::UnprovenCorrection)),
+        "{sql}: {result:?}"
+    );
+}
+
+fn assert_unproven<T: std::fmt::Debug>(result: Result<T, CellError>, label: &str, read: &str) {
+    assert!(
+        matches!(result, Err(CellError::UnprovenCorrection)),
+        "{label}: {read}: {result:?}"
+    );
+}
+
+fn assert_unproven_item(
+    read: &norn_cell::StoreReader<'_>,
+    row: &norn_cell::ObjectRecord,
+    label: &str,
+) {
+    let key = &row.id;
+    assert_unproven(
+        read.observation_findings(MAIN_WORLD, ITEM, key),
+        label,
+        "findings",
+    );
+    assert_unproven(
+        read.observation_is_quarantined(MAIN_WORLD, row),
+        label,
+        "quarantine",
+    );
+    assert_unproven(
+        read.authoritative_object(MAIN_WORLD, ITEM, key),
+        label,
+        "authoritative object",
+    );
+}
+
+fn assert_proven(store: &CellStore, context: &str) {
+    assert_eq!(
+        store
+            .read()
+            .observation_findings(MAIN_WORLD, ITEM, "a")
+            .expect("proven"),
+        [],
+        "{context}"
+    );
+}
 
 fn item(extra: &[serde_json::Value]) -> serde_json::Value {
     let mut properties = vec![
@@ -37,15 +114,19 @@ fn item(extra: &[serde_json::Value]) -> serde_json::Value {
     json!({ "name": "install.Item", "properties": properties })
 }
 
-fn definitions(definition: &serde_json::Value) -> (Model, String) {
-    let typed: ObjectTypeDef = serde_json::from_value(definition.clone()).expect("typed");
-    let model = Model::from_definitions(&[typed], &[]).expect("model");
-    let artifacts = json!([{
+fn entity(definition: &serde_json::Value) -> serde_json::Value {
+    json!({
         "irVersion": "0.1", "artifactId": "install.Item.entity", "kind": "entity", "namespace": "install", "name": "Item", "version": "0.1.0", "lifecycle": "draft",
         "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
         "provenance": { "source": "authoring_sdk", "sourcePath": "test" },
         "payload": { "entityVersion": "2.0", "objectType": definition }
-    }]);
+    })
+}
+
+fn definitions(definition: &serde_json::Value) -> (Model, String) {
+    let typed: ObjectTypeDef = serde_json::from_value(definition.clone()).expect("typed");
+    let model = Model::from_definitions(&[typed], &[]).expect("model");
+    let artifacts = json!([entity(definition)]);
     let canonical = Value::from_json(artifacts)
         .expect("exact")
         .canonical_json()
@@ -62,46 +143,30 @@ fn input(canonical_set: &str, at: u64) -> InstalledDefinitionInput {
     )
 }
 
-/// A creation that names only `code`: the writer fills `note` (null) and
-/// `tier` (its default), so the stored snapshot is not the payload.
-fn create(key: &str, at: u64) -> CommitBatch {
-    let event = Value::from_json(json!({
-        "op": "created", "key": { "objectType": "install.Item", "key": key },
-        "values": { "code": key }
-    }))
-    .expect("event");
+/// The writer fills omitted members, so the stored snapshot differs from the payload.
+fn creation(key: &str, at: u64, note: Option<&str>) -> CommitBatch {
+    let mut fields = serde_json::Map::from_iter([("code".into(), json!(key))]);
+    if let Some(note) = note {
+        fields.insert("note".into(), json!(note));
+    }
+    let values = fields
+        .iter()
+        .map(|(key, value)| (key.clone(), event(value)))
+        .collect();
     CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: SCOPE.to_owned(),
         logical_time: at,
-        events: vec![event],
-        writes: vec![put_row(
-            "install.Item",
-            key.to_owned(),
-            BTreeMap::from([("code".to_owned(), Value::from(key))]),
-        )],
+        events: vec![event(&json!({
+            "op": "created", "key": {"objectType": ITEM, "key": key}, "values": fields
+        }))],
+        writes: vec![put_row(ITEM, key, values)],
         ..CommitBatch::default()
     }
 }
 
-/// [`create`], with `note` holding a value.
-fn create_noted(key: &str, at: u64) -> CommitBatch {
-    let mut batch = create(key, at);
-    batch.events = vec![
-        Value::from_json(json!({
-            "op": "created", "key": { "objectType": "install.Item", "key": key },
-            "values": { "code": key, "note": "foo" }
-        }))
-        .expect("event"),
-    ];
-    if let Some(FactWriteRow::Put { values, .. }) = batch.writes.first_mut() {
-        values.insert("note".to_owned(), Value::from("foo"));
-    }
-    batch
-}
-
 /// Edit every stored item row outside the cell: `set` is a SQL assignment.
-fn edit_rows(path: &std::path::Path, set: &str) {
+fn edit_rows(path: &Path, set: &str) {
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
     let engine = NativeEngine::open(path, StoreOptions::default()).expect("engine");
     let table: String = engine
@@ -116,16 +181,11 @@ fn edit_rows(path: &std::path::Path, set: &str) {
         .expect("edited");
 }
 
-/// Counting only held values never proves an edited row. A value the proof
-/// holds and the row lost, a value the row holds where the proof holds none,
-/// and a value in a member the proof never had (one installed later) are all
-/// unproven corrections.
+/// Lost, added, and newly introduced values all require proof.
 #[test]
 fn a_row_edited_outside_the_cell_is_an_unproven_correction() {
     let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&[json!({
-        "id": "remark", "type": { "kind": "text" }, "constraints": { "nullable": true }
-    })]));
+    let (second, second_set) = definitions(&item(&[nullable("remark", None)]));
     for (noted, set, grown) in [
         (true, "\"p:note\" = NULL", false),
         (false, "\"p:note\" = \"p:code\"", false),
@@ -133,49 +193,29 @@ fn a_row_edited_outside_the_cell_is_an_unproven_correction() {
     ] {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
-        let mut store =
-            CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-        store.bind("scope", SCOPE).expect("bind");
+        let mut store = seeded(&path, &first, &first_set, 10);
         store
-            .install_definitions(first.clone(), input(&first_set, 10), Some(0), SCOPE)
-            .expect("first definitions");
-        let created = if noted {
-            create_noted("a", 15)
-        } else {
-            create("a", 15)
-        };
-        store.commit(&created).expect("created");
+            .commit(&creation("a", 15, noted.then_some("foo")))
+            .expect("created");
         let served = if grown {
-            store
-                .install_definitions(second.clone(), input(&second_set, 20), Some(1), SCOPE)
-                .expect("second definitions");
+            install(&mut store, &second, &second_set, 20, 1);
             second.clone()
         } else {
             first.clone()
         };
-        assert_eq!(
-            store
-                .read()
-                .observation_findings(MAIN_WORLD, "install.Item", "a")
-                .expect("proven"),
-            [],
-            "{set}"
-        );
-        drop(store);
-        edit_rows(&path, set);
-        let reopened = CellStore::open(&path, served, StoreOptions::default()).expect("reopened");
-        let refused = reopened
-            .read()
-            .observation_findings(MAIN_WORLD, "install.Item", "a");
-        assert!(
-            matches!(refused, Err(norn_cell::CellError::UnprovenCorrection)),
-            "{set}: {refused:?}"
-        );
+        assert_tampered(store, &path, served, set);
     }
 }
 
-/// The members installs on live rows: each declares a default, which
-/// the install materializes on the rows that were already there.
+fn nullable(id: &str, default: Option<&str>) -> serde_json::Value {
+    let mut field = json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": true}});
+    if let Some(value) = default {
+        field["default"] = json!(value);
+    }
+    field
+}
+
+/// Defaults materialize on rows that predate the install.
 fn defaulted(grade: &str) -> [serde_json::Value; 2] {
     [
         json!({ "id": "grade", "type": { "kind": "text" }, "default": grade }),
@@ -204,33 +244,24 @@ fn migrated_rows_remain_proven_under_their_writing_contract() {
         let (first, first_set) = definitions(&item(&[]));
         let (second, second_set) = definitions(&item(&profile));
         assert_ne!(first.model_hash(), second.model_hash());
-        let mut store =
-            CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-        store.bind("scope", SCOPE).expect("bind");
+        let mut store = seeded(&path, &first, &first_set, 10);
         store
-            .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-            .expect("initial definitions");
-        store
-            .commit(&create("a", 15))
+            .commit(&creation("a", 15, None))
             .expect("create under initial definitions");
+        install(&mut store, &second, &second_set, 20, 1);
         store
-            .install_definitions(second.clone(), input(&second_set, 20), Some(1), SCOPE)
-            .expect("add members");
-        store
-            .commit(&create("b", 25))
+            .commit(&creation("b", 25, None))
             .expect("create under expanded definitions");
         assert_proven_migrated_rows(&store, &values);
         let mut active = second;
         if values.iter().any(|(id, _)| *id == "grade") {
             let (next, set) = definitions(&item(&defaulted("premium")));
-            store
-                .install_definitions(next.clone(), input(&set, 30), Some(2), SCOPE)
-                .expect("change declared default");
+            install(&mut store, &next, &set, 30, 2);
             assert_proven_migrated_rows(&store, &values);
             active = next;
         }
         drop(store);
-        let reopened = CellStore::open(&path, active, StoreOptions::default()).expect("reopen");
+        let reopened = open(&path, active);
         assert_proven_migrated_rows(&reopened, &values);
     }
 }
@@ -238,10 +269,7 @@ fn migrated_rows_remain_proven_under_their_writing_contract() {
 fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
     let read = store.read();
     for key in ["a", "b"] {
-        let row = read
-            .object(MAIN_WORLD, "install.Item", key)
-            .expect("read")
-            .expect("row");
+        let row = item_row(&read, key);
         for (property, expected) in values {
             assert_eq!(
                 row.values.get(*property),
@@ -250,7 +278,7 @@ fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
             );
         }
         assert_eq!(
-            read.observation_findings(MAIN_WORLD, "install.Item", key)
+            read.observation_findings(MAIN_WORLD, ITEM, key)
                 .expect("proven row"),
             []
         );
@@ -260,7 +288,7 @@ fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
                 .expect("quarantine")
         );
         assert!(
-            read.authoritative_object(MAIN_WORLD, "install.Item", key)
+            read.authoritative_object(MAIN_WORLD, ITEM, key)
                 .expect("authoritative read")
                 .is_some()
         );
@@ -281,10 +309,7 @@ fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
     }
 }
 
-/// accepting an installed default proves nothing else. A member the
-/// proof never named that holds any other value, and any value of a member
-/// the row's version committed to that was changed or erased, are unproven
-/// corrections, before and after a later install changes the default.
+/// Changing a default cannot prove edits to old rows.
 #[test]
 fn an_installed_default_does_not_prove_an_edited_row() {
     let (first, first_set) = definitions(&item(&[]));
@@ -301,65 +326,23 @@ fn an_installed_default_does_not_prove_an_edited_row() {
     ] {
         let directory = tempfile::tempdir().expect("directory");
         let path = directory.path().join("cell.sqlite");
-        let mut store =
-            CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-        store.bind("scope", SCOPE).expect("bind");
+        let mut store = seeded(&path, &first, &first_set, 10);
         store
-            .install_definitions(first.clone(), input(&first_set, 10), Some(0), SCOPE)
-            .expect("first definitions");
-        store.commit(&create_noted("a", 15)).expect("created");
-        store
-            .install_definitions(second.clone(), input(&second_set, 20), Some(1), SCOPE)
-            .expect("second definitions");
+            .commit(&creation("a", 15, Some("foo")))
+            .expect("created");
+        install(&mut store, &second, &second_set, 20, 1);
         let served = if changed_default {
-            store
-                .install_definitions(third.clone(), input(&third_set, 30), Some(2), SCOPE)
-                .expect("third definitions");
+            install(&mut store, &third, &third_set, 30, 2);
             third.clone()
         } else {
             second.clone()
         };
-        assert_eq!(
-            store
-                .read()
-                .observation_findings(MAIN_WORLD, "install.Item", "a")
-                .expect("proven"),
-            [],
-            "{set}"
-        );
-        drop(store);
-        edit_rows(&path, set);
-        let reopened = CellStore::open(&path, served, StoreOptions::default()).expect("reopened");
-        let refused = reopened
-            .read()
-            .observation_findings(MAIN_WORLD, "install.Item", "a");
-        assert!(
-            matches!(refused, Err(norn_cell::CellError::UnprovenCorrection)),
-            "{set} (changed default: {changed_default}): {refused:?}"
-        );
+        assert_tampered(store, &path, served, set);
     }
 }
-/// Exact authenticated schema replay: a v1 row keeps the value its
-/// install history materialized, and editing SQLite out-of-band to any other
-/// value (even one a later install declares) fails closed with
-/// `UnprovenCorrection`, never passing via a union of defaults.
-/// - v2 defaults `grade` to `'standard'`, v3 to `'premium'`: tampered to
-///   `'premium'`.
-/// - a nullable `grade` added WITH a default materializes `'standard'`:
-///   tampered to `NULL`.
-/// - a nullable `remark` added WITHOUT a default materializes `NULL`, and a
-///   v3 default `'premium'` keeps it: tampered to `'premium'`.
+/// A later default cannot replace the value materialized by an earlier install.
 #[test]
 fn a_v1_row_tampered_to_another_installed_value_is_unproven() {
-    let nullable = |id: &str| json!({ "id": id, "type": { "kind": "text" }, "constraints": { "nullable": true } });
-    let nullable_defaulted = |id: &str, default: &str| {
-        json!({
-            "id": id,
-            "type": { "kind": "text" },
-            "constraints": { "nullable": true },
-            "default": default
-        })
-    };
     let cases = [
         (
             "v2 default tampered to v3 default",
@@ -374,7 +357,7 @@ fn a_v1_row_tampered_to_another_installed_value_is_unproven() {
         ),
         (
             "nullable with default tampered to null",
-            vec![vec![nullable_defaulted("grade", "standard")]],
+            vec![vec![nullable("grade", Some("standard"))]],
             "grade",
             Some(Value::from("standard")),
             "\"p:grade\" = NULL",
@@ -383,8 +366,8 @@ fn a_v1_row_tampered_to_another_installed_value_is_unproven() {
         (
             "nullable without default tampered to v3 default",
             vec![
-                vec![nullable("remark")],
-                vec![nullable_defaulted("remark", "premium")],
+                vec![nullable("remark", None)],
+                vec![nullable("remark", Some("premium"))],
             ],
             "remark",
             Some(Value::Null),
@@ -401,13 +384,8 @@ fn a_v1_row_tampered_to_another_installed_value_is_unproven() {
             .map(|extra| definitions(&item(extra)))
             .collect();
 
-        let mut store =
-            CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-        store.bind("scope", SCOPE).expect("bind");
-        store
-            .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-            .expect("first definitions");
-        store.commit(&create("a", 15)).expect("created");
+        let mut store = seeded(&path, &first, &first_set, 10);
+        store.commit(&creation("a", 15, None)).expect("created");
         let mut last = None;
         for ((model, set), (at, version)) in later.into_iter().zip([(20, 1), (30, 2)]) {
             store
@@ -417,54 +395,20 @@ fn a_v1_row_tampered_to_another_installed_value_is_unproven() {
         }
         let last = last.expect("at least one later install");
         if let Some(materialized) = &materialized {
-            let row = store
-                .read()
-                .object(MAIN_WORLD, "install.Item", "a")
-                .expect("read")
-                .expect("row");
+            let row = item_row(&store.read(), "a");
             assert_eq!(row.values.get(field), Some(materialized), "{label}");
         }
-        assert_eq!(
-            store
-                .read()
-                .observation_findings(MAIN_WORLD, "install.Item", "a")
-                .expect("proven before tamper"),
-            [],
-            "{label}"
-        );
+        assert_proven(&store, label);
         drop(store);
 
         edit_rows(&path, tamper);
-        let reopened = CellStore::open(&path, last, StoreOptions::default()).expect("reopened");
+        let reopened = open(&path, last);
         let read = reopened.read();
-        let row = read
-            .object(MAIN_WORLD, "install.Item", "a")
-            .expect("raw read")
-            .expect("row");
+        let row = item_row(&read, "a");
         if let Some(tampered) = &tampered {
             assert_eq!(row.values.get(field), Some(tampered), "{label}");
         }
-        assert!(
-            matches!(
-                read.observation_findings(MAIN_WORLD, "install.Item", "a"),
-                Err(CellError::UnprovenCorrection)
-            ),
-            "{label}: findings"
-        );
-        assert!(
-            matches!(
-                read.observation_is_quarantined(MAIN_WORLD, &row),
-                Err(CellError::UnprovenCorrection)
-            ),
-            "{label}: quarantine"
-        );
-        assert!(
-            matches!(
-                read.authoritative_object(MAIN_WORLD, "install.Item", "a"),
-                Err(CellError::UnprovenCorrection)
-            ),
-            "{label}: authoritative object"
-        );
+        assert_unproven_item(&read, &row, label);
     }
 }
 
@@ -493,19 +437,7 @@ fn definitions_with_law(
         "response": { "kind": "predicate", "expression": expression }
     });
     let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(json!([
-        {
-            "irVersion": "0.1",
-            "artifactId": "install.Item.entity",
-            "kind": "entity",
-            "namespace": "install",
-            "name": "Item",
-            "version": "0.1.0",
-            "lifecycle": "draft",
-            "scope": { "orgId": "org_demo", "environmentId": "dev" },
-            "dependencies": [],
-            "provenance": { "source": "authoring_sdk", "sourcePath": "test" },
-            "payload": { "entityVersion": "2.0", "objectType": definition }
-        },
+        entity(definition),
         {
             "irVersion": "0.1",
             "artifactId": artifact_id,
@@ -537,16 +469,7 @@ fn definitions_with_law(
 /// Capture one real observed `install.Item` through `SqliteCell` +
 /// `commit_observed_snapshot`, emitting an authentic quarantining finding when
 /// the observation breaks the active governing law.
-fn capture_observed_item(
-    cell: &mut norn_cell::SqliteCell<
-        norn_kernel::ObservationEvent,
-        BTreeMap<String, Value>,
-        BTreeMap<String, Value>,
-    >,
-    delivery: &str,
-    key: &str,
-    code: &str,
-) {
+fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &str) {
     use norn_kernel::snapshot_observe::{ObservedSnapshot, commit_observed_snapshot};
     use norn_kernel::{
         CellHost as _, DecisionTurn, FactKey, ObservationId, Observed, Provenance, TypeCatalog,
@@ -598,10 +521,7 @@ fn capture_observed_item(
         .expect("observed snapshot captured with finding");
 }
 
-/// Exact authenticated schema replay: a quarantined v1 observation
-/// cannot pass `proves()` or escape quarantine in `review_findings_at` via
-/// out-of-band SQLite edits targeting v2/v3 default or nullable columns — every
-/// such edit must fail closed with `UnprovenCorrection`.
+/// Edits to migrated columns cannot clear quarantine.
 #[test]
 fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits() {
     let cases: [(&str, serde_json::Value, Option<serde_json::Value>, &str); 3] = [
@@ -613,28 +533,14 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
         ),
         (
             "nullable-with-default tampered to NULL",
-            item(&[json!({
-                "id": "grade",
-                "type": { "kind": "text" },
-                "constraints": { "nullable": true },
-                "default": "standard"
-            })]),
+            item(&[nullable("grade", Some("standard"))]),
             None,
             "\"p:grade\" = NULL",
         ),
         (
             "nullable-without-default tampered from NULL to v3-added default",
-            item(&[json!({
-                "id": "remark",
-                "type": { "kind": "text" },
-                "constraints": { "nullable": true }
-            })]),
-            Some(item(&[json!({
-                "id": "remark",
-                "type": { "kind": "text" },
-                "constraints": { "nullable": true },
-                "default": "premium"
-            })])),
+            item(&[nullable("remark", None)]),
+            Some(item(&[nullable("remark", Some("premium"))])),
             "\"p:remark\" = 'premium'",
         ),
     ];
@@ -645,19 +551,14 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
         let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", "self.code == \"ok\"");
         let (second, second_set) = definitions_with_law(&v2_def, "code_ok", "self.code == \"ok\"");
 
-        let mut store =
-            CellStore::open(&path, first.clone(), StoreOptions::default()).expect("store");
-        store.bind("scope", SCOPE).expect("bind");
-        store
-            .install_definitions(first, input(&first_set, 10), Some(0), SCOPE)
-            .expect("v1");
+        let store = seeded(&path, &first, &first_set, 10);
         let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
         capture_observed_item(&mut cell, "obs-1", "a", "bad");
 
         assert!(
             cell.store()
                 .read()
-                .authoritative_object(MAIN_WORLD, "install.Item", "a")
+                .authoritative_object(MAIN_WORLD, ITEM, "a")
                 .expect("authoritative")
                 .is_none(),
             "{label}: v1 observation should be quarantined"
@@ -678,10 +579,7 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
 
         {
             let read = cell.store().read();
-            let row = read
-                .object(MAIN_WORLD, "install.Item", "a")
-                .expect("read")
-                .expect("row");
+            let row = item_row(&read, "a");
             assert_eq!(
                 read.observations_quarantined_batch(MAIN_WORLD, &[&row])
                     .expect("batch quarantine before tamper"),
@@ -689,7 +587,7 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
                 "{label}: the batch must evaluate the retained ancestor finding"
             );
             let findings = read
-                .observation_findings(MAIN_WORLD, "install.Item", "a")
+                .observation_findings(MAIN_WORLD, ITEM, "a")
                 .expect("findings before tamper");
             assert_eq!(findings.len(), 1, "{label}: {findings:?}");
             assert_eq!(findings[0].status, norn_ir::DataQualityFindingStatus::Open);
@@ -699,7 +597,7 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
                 "{label}: row should be quarantined before tamper"
             );
             assert!(
-                read.authoritative_object(MAIN_WORLD, "install.Item", "a")
+                read.authoritative_object(MAIN_WORLD, ITEM, "a")
                     .expect("authoritative")
                     .is_none(),
                 "{label}: quarantined row must be excluded from authoritative reads"
@@ -708,40 +606,15 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
         drop(cell);
 
         edit_rows(&path, tamper_sql);
-        let reopened = CellStore::open(&path, served, StoreOptions::default()).expect("reopened");
+        let reopened = open(&path, served);
         let read = reopened.read();
-        let row = read
-            .object(MAIN_WORLD, "install.Item", "a")
-            .expect("raw read")
-            .expect("row");
-        assert!(
-            matches!(
-                read.observations_quarantined_batch(MAIN_WORLD, &[&row]),
-                Err(norn_cell::CellError::UnprovenCorrection)
-            ),
-            "{label}: the batch must refuse a tampered row"
+        let row = item_row(&read, "a");
+        assert_unproven(
+            read.observations_quarantined_batch(MAIN_WORLD, &[&row]),
+            label,
+            "batch",
         );
-        assert!(
-            matches!(
-                read.observation_is_quarantined(MAIN_WORLD, &row),
-                Err(norn_cell::CellError::UnprovenCorrection)
-            ),
-            "{label}: tampered row must fail closed on quarantine check"
-        );
-        assert!(
-            matches!(
-                read.authoritative_object(MAIN_WORLD, "install.Item", "a"),
-                Err(norn_cell::CellError::UnprovenCorrection)
-            ),
-            "{label}: tampered row must fail closed on authoritative read"
-        );
-        assert!(
-            matches!(
-                read.observation_findings(MAIN_WORLD, "install.Item", "a"),
-                Err(norn_cell::CellError::UnprovenCorrection)
-            ),
-            "{label}: tampered row must fail closed on findings read"
-        );
+        assert_unproven_item(&read, &row, label);
     }
 }
 
@@ -807,11 +680,7 @@ fn assert_interleaved_history(steps: Vec<Step>) {
     let path = directory.path().join("cell.sqlite");
     let mut installs = 1_usize;
     let (model, set) = migrated(0);
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(model, input(&set, 1), Some(0), SCOPE)
-        .expect("first definitions");
+    let mut store = seeded(&path, &model, &set, 1);
     let mut clock = 10_u64;
     for step in steps {
         clock += 10;
@@ -820,7 +689,7 @@ fn assert_interleaved_history(steps: Vec<Step>) {
                 let key = format!("k{key}");
                 if store
                     .read()
-                    .object(MAIN_WORLD, "install.Item", &key)
+                    .object(MAIN_WORLD, ITEM, &key)
                     .expect("read")
                     .is_some()
                 {
@@ -834,17 +703,14 @@ fn assert_interleaved_history(steps: Vec<Step>) {
                         values.insert(format!("extra{n}"), json!(format!("d{n}")));
                     }
                 }
-                let mut batch = create(&key, clock);
+                let mut batch = creation(&key, clock, None);
                 batch.events = vec![event(&json!({ "op": "created",
                     "key": { "objectType": "install.Item", "key": key }, "values": values }))];
                 store.commit(&batch).expect("an admitted creation");
             }
             Step::Modify { key } => {
                 let key = format!("k{key}");
-                let Some(record) = store
-                    .read()
-                    .object(MAIN_WORLD, "install.Item", &key)
-                    .expect("read")
+                let Some(record) = store.read().object(MAIN_WORLD, ITEM, &key).expect("read")
                 else {
                     continue;
                 };
@@ -852,7 +718,7 @@ fn assert_interleaved_history(steps: Vec<Step>) {
                 let before = record.values.clone();
                 let mut after = before.clone();
                 after.insert("code".to_owned(), Value::from(code.as_str()));
-                let mut batch = create(&key, clock);
+                let mut batch = creation(&key, clock, None);
                 batch.writes = vec![put_row(
                     "install.Item",
                     key.clone(),
@@ -882,14 +748,12 @@ fn assert_interleaved_history(steps: Vec<Step>) {
             }
             Step::Reopen => {
                 drop(store);
-                store = CellStore::open(&path, migrated(installs - 1).0, StoreOptions::default())
-                    .expect("a cell its own admitted history produced opens");
+                store = open(&path, migrated(installs - 1).0);
             }
         }
     }
     drop(store);
-    let store = CellStore::open(&path, migrated(installs - 1).0, StoreOptions::default())
-        .expect("a cell its own admitted history produced opens");
+    let store = open(&path, migrated(installs - 1).0);
     let read = store.read();
     for entry in read.ledger(0).expect("ledger") {
         if matches!(
@@ -907,11 +771,7 @@ fn assert_interleaved_history(steps: Vec<Step>) {
     }
 }
 
-/// The operator path for a cell whose open refuses, whatever the cause: the
-/// diagnosis names the first refused entry without writing the file, and the
-/// restore rebuilds the proven prefix into a new file that opens. A journal
-/// or receipt table that lost its tail, or all three logs at once, reads as a
-/// cut too, never as a fully proven history.
+/// Diagnosis and restore preserve the proven prefix across corruption and truncated logs.
 #[tokio::test]
 async fn a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix() {
     for damage in [
@@ -931,14 +791,10 @@ async fn refused_cell_restores(damage: &str) {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let (model, set) = migrated(0);
-    let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(model.clone(), input(&set, 10), Some(0), SCOPE)
-        .expect("definitions");
+    let mut store = seeded(&path, &model, &set, 10);
     for (n, key) in ["a", "b", "c"].into_iter().enumerate() {
         store
-            .commit(&create(key, 20 + u64::try_from(n).expect("small")))
+            .commit(&creation(key, 20 + u64::try_from(n).expect("small"), None))
             .expect("created");
     }
     drop(store);
@@ -1058,14 +914,11 @@ async fn refused_cell_restores(damage: &str) {
         "the source is only read"
     );
 
-    let reopened = CellStore::open(&target, model, StoreOptions::default())
-        .expect("the restored prefix opens");
+    let reopened = open(&target, model);
     let read = reopened.read();
     for (key, present) in [("a", true), ("b", true), ("c", false)] {
         assert_eq!(
-            read.object(MAIN_WORLD, "install.Item", key)
-                .expect("read")
-                .is_some(),
+            read.object(MAIN_WORLD, ITEM, key).expect("read").is_some(),
             present,
             "{key}"
         );
@@ -1081,13 +934,9 @@ type ItemCell = norn_cell::SqliteCell<
 /// Six observed items under `self.code == "ok"`: clean small ones, a small
 /// quarantined one and quarantined ones whose snapshots are several KiB, each
 /// written by its own commit and receipt.
-fn quarantine_mix(path: &std::path::Path) -> ItemCell {
+fn quarantine_mix(path: &Path) -> ItemCell {
     let (model, set) = definitions_with_law(&item(&[]), "code_ok", "self.code == \"ok\"");
-    let mut store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
-    store.bind("scope", SCOPE).expect("bind");
-    store
-        .install_definitions(model, input(&set, 10), Some(0), SCOPE)
-        .expect("v1");
+    let store = seeded(path, &model, &set, 10);
     let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
     let large = "x".repeat(4096);
     let larger = "y".repeat(8192);
@@ -1126,7 +975,7 @@ fn fact_row_bytes() -> String {
 /// The distinct charged sizes of (fact row + its receipt row) per fact
 /// version, and of receipt rows: every threshold at which a batch read changes
 /// its plan.
-fn evidence_sizes(path: &std::path::Path) -> (Vec<usize>, Vec<usize>) {
+fn evidence_sizes(path: &Path) -> (Vec<usize>, Vec<usize>) {
     let raw = rusqlite::Connection::open(path).expect("size probe");
     let sizes = |sql: &str| -> Vec<usize> {
         let mut statement = raw.prepare(sql).expect("size query");
@@ -1152,19 +1001,35 @@ fn evidence_sizes(path: &std::path::Path) -> (Vec<usize>, Vec<usize>) {
     )
 }
 
-/// the batched quarantine read reads the longest prefix whose evidence
-/// fits its byte budget, leaves the rest to a later statement, sends a first
-/// record that alone exceeds the budget to the point read, and sends a record
-/// whose receipt it did not prefetch to the point read. At every such
-/// threshold it answers exactly as the point read does, in input order.
+fn quarantine_batch(
+    read: &norn_cell::StoreReader<'_>,
+    rows: &[&norn_cell::ObjectRecord],
+    budgets: BatchBudgets,
+) -> (
+    Result<Vec<bool>, CellError>,
+    BatchFallbacks,
+    BatchStatements,
+) {
+    with_batch_budgets_charged(budgets, || {
+        read.observations_quarantined_batch(MAIN_WORLD, rows)
+    })
+}
+
+fn evidence_budget(evidence_bytes: Option<usize>) -> BatchBudgets {
+    BatchBudgets {
+        evidence_bytes,
+        ..BatchBudgets::default()
+    }
+}
+
+/// Batch results match point reads across every evidence and receipt budget threshold.
 #[test]
 fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() {
-    use norn_cell::test_door::{BatchBudgets, BatchFallbacks, with_batch_budgets_charged};
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let cell = quarantine_mix(&path);
     let read = cell.store().read();
-    let listed = read.list(MAIN_WORLD, "install.Item", 16).expect("rows");
+    let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
     assert_eq!(listed.len(), 6);
     let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
     let point: Vec<bool> = rows
@@ -1191,11 +1056,9 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
                 evidence_bytes,
                 receipt_prefetch_bytes,
             };
-            let (batch, fallbacks, statements) = with_batch_budgets_charged(budgets, || {
-                read.observations_quarantined_batch(MAIN_WORLD, &rows)
-            });
+            let (batch, fallbacks, statements) = quarantine_batch(&read, &rows, budgets);
             assert_eq!(batch.expect("batch read"), point, "{budgets:?}");
-            let budget = evidence_bytes.unwrap_or(norn_cell::test_door::RECORD_READ_EVIDENCE_BYTES);
+            let budget = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
             assert!(
                 statements.max_bytes <= budget,
                 "{budgets:?}: {statements:?}"
@@ -1222,19 +1085,14 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
     );
 }
 
-/// the batched quarantine read charges each clean record every column
-/// of its fact row and emitting receipt row. At exactly their combined size it
-/// reads the records in one statement and returns exactly that many bytes; one
-/// byte below it defers the last record, or sends a lone record to the point
-/// read.
+/// Exact-fit and one-byte-short budgets select different batch paths.
 #[test]
 fn batched_quarantine_charges_snapshot_hash_and_receipt_bytes_exactly() {
-    use norn_cell::test_door::{BatchBudgets, BatchFallbacks, with_batch_budgets_charged};
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let cell = quarantine_mix(&path);
     let read = cell.store().read();
-    let listed = read.list(MAIN_WORLD, "install.Item", 16).expect("rows");
+    let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
     let clean: Vec<_> = listed
         .iter()
         .filter(|row| row.id == "k0" || row.id == "k3")
@@ -1285,13 +1143,8 @@ fn batched_quarantine_charges_snapshot_hash_and_receipt_bytes_exactly() {
         (&clean[..], sizes[0] + sizes[1], BatchFallbacks::default()),
         (&clean[..], sizes[0] + sizes[1] - 1, deferred),
     ] {
-        let budgets = BatchBudgets {
-            evidence_bytes: Some(bytes),
-            receipt_prefetch_bytes: None,
-        };
-        let (batch, fallbacks, statements) = with_batch_budgets_charged(budgets, || {
-            read.observations_quarantined_batch(MAIN_WORLD, rows)
-        });
+        let budgets = evidence_budget(Some(bytes));
+        let (batch, fallbacks, statements) = quarantine_batch(&read, rows, budgets);
         assert_eq!(batch.expect("batch read"), &point[..rows.len()], "{bytes}");
         assert_eq!(fallbacks, expected, "{bytes} of {sizes:?}");
         if expected == BatchFallbacks::default() {
@@ -1301,15 +1154,9 @@ fn batched_quarantine_charges_snapshot_hash_and_receipt_bytes_exactly() {
     }
 }
 
-/// a clean record whose emitting receipt is missing or altered is
-/// refused by the batched quarantine read, whether its receipt was prefetched,
-/// skipped for the point read, or the record itself was sent to the point read
-/// past the evidence budget; it never reads as "not quarantined". Each case
-/// takes the named path and fails with the receipt refusal the point read
-/// gives.
+/// A missing or altered emitting receipt fails closed on every batch path.
 #[test]
 fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
-    use norn_cell::test_door::{BatchBudgets, BatchFallbacks, with_batch_budgets};
     let skipped = BatchFallbacks {
         receipt_point_reads: 1,
         ..BatchFallbacks::default()
@@ -1353,7 +1200,7 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
         );
         drop(raw);
         let read = cell.store().read();
-        let listed = read.list(MAIN_WORLD, "install.Item", 16).expect("rows");
+        let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
         let rows: Vec<_> = listed.iter().collect();
         assert_eq!(rows[0].id, "k0");
         let refused = read
@@ -1369,13 +1216,7 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
                 },
                 skipped,
             ),
-            (
-                BatchBudgets {
-                    evidence_bytes: Some(0),
-                    receipt_prefetch_bytes: None,
-                },
-                lone,
-            ),
+            (evidence_budget(Some(0)), lone),
         ] {
             let (batch, fallbacks) = with_batch_budgets(budgets, || {
                 read.observations_quarantined_batch(MAIN_WORLD, &rows)
@@ -1389,26 +1230,17 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
     }
 }
 
-/// a fact row whose integer `commit_seq` holds a long text value (the
-/// table is not STRICT) is charged that text's length, so a budget that admits
-/// the intact record sends the damaged one to the point read without the batch
-/// statement returning it. Under every budget the batch read fails closed with
-/// the point read's own refusal, and no statement returns more than its
-/// budget.
+/// A large text value in an integer slot is charged and refused by every read path.
 #[test]
 fn batched_quarantine_charges_and_refuses_text_in_an_integer_column() {
-    use norn_cell::test_door::{BatchBudgets, BatchFallbacks, with_batch_budgets_charged};
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let cell = quarantine_mix(&path);
     let read = cell.store().read();
-    let listed = read.list(MAIN_WORLD, "install.Item", 16).expect("rows");
+    let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
     let rows: Vec<_> = listed.iter().filter(|row| row.id == "k0").collect();
     assert_eq!(rows.len(), 1);
-    let (intact, fallbacks, statements) =
-        with_batch_budgets_charged(BatchBudgets::default(), || {
-            read.observations_quarantined_batch(MAIN_WORLD, &rows)
-        });
+    let (intact, fallbacks, statements) = quarantine_batch(&read, &rows, BatchBudgets::default());
     assert_eq!(intact.expect("intact batch read"), [false]);
     assert_eq!(fallbacks, BatchFallbacks::default());
     let intact_bytes = statements.max_bytes;
@@ -1449,15 +1281,10 @@ fn batched_quarantine_charges_and_refuses_text_in_an_integer_column() {
         (Some(intact_bytes), lone),
         (Some(0), lone),
     ] {
-        let budgets = BatchBudgets {
-            evidence_bytes,
-            receipt_prefetch_bytes: None,
-        };
-        let (batch, fallbacks, statements) = with_batch_budgets_charged(budgets, || {
-            read.observations_quarantined_batch(MAIN_WORLD, &rows)
-        });
+        let budgets = evidence_budget(evidence_bytes);
+        let (batch, fallbacks, statements) = quarantine_batch(&read, &rows, budgets);
         assert_eq!(fallbacks, taken, "{budgets:?}");
-        let budget = evidence_bytes.unwrap_or(norn_cell::test_door::RECORD_READ_EVIDENCE_BYTES);
+        let budget = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
         assert!(
             statements.max_bytes <= budget,
             "{budgets:?}: {statements:?}"

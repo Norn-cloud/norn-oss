@@ -206,6 +206,12 @@ fn capture_snapshot(cell: &mut Cell, rows: &[Value]) {
     }
 }
 
+fn seeded_snapshot(path: &Path, many: bool, rows: &[Value]) -> Cell {
+    let mut cell = setup_variant(path, many);
+    capture_snapshot(&mut cell, rows);
+    cell
+}
+
 fn raw_in(row: &Value, event: &str, partition: &str) -> (Observed<RuntimeValue>, MappingInput) {
     observed_row("erpnext", row, event, partition, None)
 }
@@ -214,9 +220,13 @@ fn raw_of(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
     raw_in(row, event, "snapshot")
 }
 
-fn one_by_one(cell: &mut Cell, (row, event, partition): (&Value, &str, &str)) -> String {
+fn retain(cell: &mut Cell, row: &Value, event: &str, partition: &str) -> String {
     let (raw, input) = raw_in(row, event, partition);
-    let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("cap");
+    cell.inject_mapping_bundle(&raw, &input).expect("capture").0
+}
+
+fn one_by_one(cell: &mut Cell, (row, event, partition): (&Value, &str, &str)) -> String {
+    let id = retain(cell, row, event, partition);
     cell.process_mapping_outcome(&id).expect("proc");
     id
 }
@@ -534,6 +544,19 @@ fn held(cell: &Cell) -> Vec<DataQualityFinding> {
         .collect()
 }
 
+fn assert_held(cell: &Cell) {
+    assert_eq!((refers(cell).len(), held(cell).len()), (0, 1));
+}
+
+fn dispute_rows() -> (Value, Value, Value, Value) {
+    (
+        party_row("referred", "Referred"),
+        party_row("referred", "Referred, re-sent"),
+        party_row("zed", "Zed"),
+        alias_row("referred-desk", "referred", "Referred desk"),
+    )
+}
+
 fn capture_members(cell: &mut Cell, batch: &[Value]) -> (Vec<String>, Provenance) {
     let mut ids = Vec::new();
     let mut provenance = None;
@@ -698,8 +721,7 @@ fn link_retargeting_and_withdrawal_preserve_unrelated_contributors() {
     let dir = tempfile::tempdir().expect("dir");
     let rows = snapshot_rows();
 
-    let mut cell = setup(&dir.path().join("retarget.sqlite"));
-    capture_snapshot(&mut cell, &rows);
+    let mut cell = seeded_snapshot(&dir.path().join("retarget.sqlite"), false, &rows);
     let ch = provider_row(&rows, CUSTODIAN);
     capture(&mut cell, "erpnext", &ch, "2");
     assert_eq!(
@@ -714,8 +736,7 @@ fn link_retargeting_and_withdrawal_preserve_unrelated_contributors() {
         (before, BTreeSet::from([OWNER.into()]))
     );
 
-    let mut cell = setup_variant(&dir.path().join("authored.sqlite"), true);
-    capture_snapshot(&mut cell, &rows);
+    let mut cell = seeded_snapshot(&dir.path().join("authored.sqlite"), true, &rows);
     CellHost::commit(
         &mut cell,
         CellCommit {
@@ -742,8 +763,7 @@ fn link_retargeting_and_withdrawal_preserve_unrelated_contributors() {
         BTreeSet::from([CUSTOMER.into(), CUSTODIAN.into()])
     );
 
-    let mut cell = setup_variant(&dir.path().join("clear.sqlite"), true);
-    capture_snapshot(&mut cell, &rows);
+    let mut cell = seeded_snapshot(&dir.path().join("clear.sqlite"), true, &rows);
     capture(
         &mut cell,
         "odoo",
@@ -758,8 +778,7 @@ fn link_retargeting_and_withdrawal_preserve_unrelated_contributors() {
         assert_eq!(graph(&cell), exp);
     }
 
-    let mut cell = setup(&dir.path().join("part.sqlite"));
-    capture_snapshot(&mut cell, &rows);
+    let mut cell = seeded_snapshot(&dir.path().join("part.sqlite"), false, &rows);
     let id = retain_in(&mut cell, "erpnext", &rows[6], "snapshot", "second");
     cell.process_mapping_bundle(&id).expect("2nd");
     let cls: Vec<_> = claims(&cell)
@@ -790,13 +809,12 @@ fn older_claims_and_late_targets_follow_the_current_provider() {
     let dir = tempfile::tempdir().expect("directory");
     let rows = snapshot_rows();
     let ch = provider_row(&rows, CUSTODIAN);
-    let mut cell = setup(&dir.path().join("late.sqlite"));
-    capture_snapshot(&mut cell, &rows);
+    let mut cell = seeded_snapshot(&dir.path().join("late.sqlite"), false, &rows);
     let cust = provider_row(&rows, CUSTOMER);
-    capture(&mut cell, "erpnext", &ch, "3");
-    assert_eq!(provider(&cell), BTreeSet::from([CUSTODIAN.into()]));
-    capture(&mut cell, "erpnext", &cust, "2");
-    assert_eq!(provider(&cell), BTreeSet::from([CUSTODIAN.into()]));
+    for (row, event) in [(&ch, "3"), (&cust, "2")] {
+        capture(&mut cell, "erpnext", row, event);
+        assert_eq!(provider(&cell), BTreeSet::from([CUSTODIAN.into()]));
+    }
     let late = claims(&cell)
         .into_iter()
         .find(|c| {
@@ -815,8 +833,7 @@ fn older_claims_and_late_targets_follow_the_current_provider() {
     capture(&mut cell, "erpnext", &rows[1], "snapshot");
     assert_eq!(provider(&cell), BTreeSet::from([CUSTODIAN.into()]));
 
-    let mut cell = setup(&dir.path().join("nulls.sqlite"));
-    capture_snapshot(&mut cell, &rows);
+    let mut cell = seeded_snapshot(&dir.path().join("nulls.sqlite"), false, &rows);
     assert_eq!(count_snapshot(&cell), (10, 0));
     let line = authoritative(&cell, "canon.OrderLine", ORDER_LINE);
     assert!(
@@ -1056,13 +1073,8 @@ fn process_historical_page(
 #[test]
 fn disputes_and_retries_agree_across_single_and_legacy_pages() {
     let dir = tempfile::tempdir().expect("dir");
-    let (referred, resend, zed, other, update) = (
-        party_row("referred", "Referred"),
-        party_row("referred", "Referred, re-sent"),
-        party_row("zed", "Zed"),
-        party_row("other", "Other"),
-        alias_row("referred-desk", "referred", "Referred desk"),
-    );
+    let (referred, resend, zed, update) = dispute_rows();
+    let other = party_row("other", "Other");
 
     let (mut s, mut p) = (
         referring_cell(dir.path(), "split-s.sqlite"),
@@ -1081,15 +1093,14 @@ fn disputes_and_retries_agree_across_single_and_legacy_pages() {
     p.process_mapping_page(&pg).expect("pg");
     same_end_state(&s, &p).expect("split");
     for c in [&s, &p] {
-        assert!((refers(c).is_empty()) && held(c).len() == 1);
+        assert_held(c);
     }
 
     let mut pair = Vec::new();
     for (name, retried) in [("ra.sqlite", false), ("rt.sqlite", true)] {
         let mut c = referring_cell(dir.path(), name);
         one_by_one(&mut c, (&referred, "1", "snapshot"));
-        let (raw, inp) = raw_in(&update, "2", "desk");
-        let (pend, _) = c.inject_mapping_bundle(&raw, &inp).expect("cap");
+        let pend = retain(&mut c, &update, "2", "desk");
         if !retried {
             c.process_mapping_outcome(&pend).expect("ra");
         }
@@ -1098,7 +1109,7 @@ fn disputes_and_retries_agree_across_single_and_legacy_pages() {
         if retried {
             c.process_mapping_outcome(&pend).expect("rt");
         }
-        assert!(refers(&c).is_empty() && held(&c).len() == 1);
+        assert_held(&c);
         pair.push(c);
     }
     same_end_state(&pair[0], &pair[1]).expect("retry");
@@ -1108,14 +1119,13 @@ fn disputes_and_retries_agree_across_single_and_legacy_pages() {
         let path = dir.path().join(name);
         let mut c = referring_cell(dir.path(), name);
         one_by_one(&mut c, (&referred, "1", "snapshot"));
-        let (raw, inp) = raw_in(&update, "2", "desk");
-        let (pend, _) = c.inject_mapping_bundle(&raw, &inp).expect("cap");
+        let pend = retain(&mut c, &update, "2", "desk");
         if legacy {
             let (ms, provenance) = capture_members(&mut c, &batch);
             let pg = page_row(&mut c, &ms, provenance);
             let outs = process_historical_page(&mut c, &path, &pg, &ms[0]);
             assert!(outs.iter().all(|(_, o)| *o == MappingOutcome::Landed));
-            assert!(refers(&c).is_empty());
+            assert_eq!(refers(&c).len(), 0);
         } else {
             for r in &batch {
                 one_by_one(&mut c, (r, "1", "snapshot"));
@@ -1125,7 +1135,7 @@ fn disputes_and_retries_agree_across_single_and_legacy_pages() {
             c.process_mapping_outcome(&pend).expect("rt"),
             MappingOutcome::Landed
         );
-        assert!(refers(&c).is_empty() && held(&c).len() == 1);
+        assert_held(&c);
         leg_pair.push(c);
     }
     same_end_state(&leg_pair[0], &leg_pair[1]).expect("legacy");
@@ -1134,10 +1144,7 @@ fn disputes_and_retries_agree_across_single_and_legacy_pages() {
 #[test]
 fn retries_after_an_action_creates_the_target_keep_the_edge_held() {
     let dir = tempfile::tempdir().expect("directory");
-    let referred = party_row("referred", "Referred");
-    let resend = party_row("referred", "Referred, re-sent");
-    let zed = party_row("zed", "Zed");
-    let update = alias_row("referred-desk", "referred", "Referred desk");
+    let (referred, resend, zed, update) = dispute_rows();
     let zed_key = FactKey::new("canon.Party", ZED);
     let vals = {
         let mut c = referring_cell(dir.path(), "vals.sqlite");
@@ -1147,8 +1154,7 @@ fn retries_after_an_action_creates_the_target_keep_the_edge_held() {
     for (name, retried) in [("act-ra.sqlite", false), ("act-rt.sqlite", true)] {
         let mut c = referring_cell(dir.path(), name);
         one_by_one(&mut c, (&referred, "1", "snapshot"));
-        let (raw, inp) = raw_in(&update, "2", "desk");
-        let (pend, _) = c.inject_mapping_bundle(&raw, &inp).expect("cap");
+        let pend = retain(&mut c, &update, "2", "desk");
         if !retried {
             c.process_mapping_outcome(&pend).expect("ra");
         }
@@ -1173,7 +1179,7 @@ fn retries_after_an_action_creates_the_target_keep_the_edge_held() {
                 MappingOutcome::Landed
             );
         }
-        assert!(refers(&c).is_empty() && held(&c).len() == 1);
+        assert_held(&c);
     }
 }
 
@@ -1196,19 +1202,20 @@ fn dispute_order_controls_page_admission_and_held_edges() {
     assert!(cap.records[0].starts_with("mapping-conflict:") && cap.pages.len() == 1);
 
     let mut c = referring_cell(dir.path(), "two.sqlite");
-    for part in ["snapshot", "desk"] {
-        one_by_one(&mut c, (&referred, "1", part));
-    }
-    for part in ["snapshot", "desk"] {
-        one_by_one(&mut c, (&resend, "1", part));
+    for row in [&referred, &resend] {
+        for part in ["snapshot", "desk"] {
+            one_by_one(&mut c, (row, "1", part));
+        }
     }
     one_by_one(&mut c, (&zed, "1", "snapshot"));
     let h = held(&c);
-    assert!(
-        refers(&c).is_empty()
-            && h.len() == 1
-            && h[0].provenance.len() == 2
-            && h[0].message.matches("conflict ").count() == 2
+    assert_eq!((refers(&c).len(), h.len()), (0, 1));
+    assert_eq!(
+        (
+            h[0].provenance.len(),
+            h[0].message.matches("conflict ").count()
+        ),
+        (2, 2)
     );
 
     let edge = BTreeSet::from([(REFERRED.to_owned(), ZED.to_owned())]);
@@ -1373,26 +1380,30 @@ fn bundles(cell: &Cell, alias: &str) -> Vec<MappingBundle> {
         .expect("retained mapping bundles")
 }
 
+fn retain_decimal_holding(cell: &mut Cell, alias: &str) -> (Value, String) {
+    let rows = snapshot_rows();
+    let dataset = "Warehouse Lot Balance";
+    for row in rows.iter().filter(|row| row["dataset"] != dataset) {
+        capture(cell, "erpnext", row, "snapshot");
+    }
+    let mut holding = dataset_row(&rows, dataset).clone();
+    holding["record"]["quantity"] = json!("200.50");
+    holding["record"]["name"] = json!(alias);
+    let id = retain_in(cell, "erpnext", &holding, "snapshot", "snapshot");
+    (holding, id)
+}
+
 #[test]
 fn legacy_decimal_text_requires_explicit_reprocessing() {
     let dir = tempfile::tempdir().expect("directory");
-    let rows = snapshot_rows();
     let alias = "SYN-ERPNEXT-legacy";
 
     let path = dir.path().join("legacy.sqlite");
     let mut cell = setup(&path);
-    for r in rows
-        .iter()
-        .filter(|r| r["dataset"] != "Warehouse Lot Balance")
-    {
-        capture(&mut cell, "erpnext", r, "snapshot");
-    }
-    let mut holding = dataset_row(&rows, "Warehouse Lot Balance").clone();
-    holding["record"]["quantity"] = json!("200.50");
-    holding["record"]["name"] = json!(alias);
-    let id = retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
+    let (holding, id) = retain_decimal_holding(&mut cell, alias);
     let cur = bundles(&cell, alias).remove(0);
-    assert!(cur.diagnostics.is_empty() && !cur.records.is_empty() && cur.derivation == 2);
+    assert_eq!((cur.diagnostics.len(), cur.derivation), (0, 2));
+    cur.records.first().expect("mapped record");
     let mut arts = fixture_artifacts();
     arts.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
     let compiled = norn_checker::mapping::compile_mapping_artifact(
@@ -1474,25 +1485,15 @@ fn legacy_decimal_text_requires_explicit_reprocessing() {
 #[test]
 fn unversioned_decimal_text_rechecks_and_lands() {
     let dir = tempfile::tempdir().expect("directory");
-    let rows = snapshot_rows();
     let alias = "SYN-ERPNEXT-main";
     let main_path = dir.path().join("main.sqlite");
-    let mut holding = dataset_row(&rows, "Warehouse Lot Balance").clone();
-    holding["record"]["quantity"] = json!("200.50");
     let mut cell = setup_with(&main_path, |a| {
         *a = serde_json::from_str(include_str!(
             "fixtures/mapping-bundle-main-definitions.json"
         ))
         .expect("defs");
     });
-    for r in rows
-        .iter()
-        .filter(|r| r["dataset"] != "Warehouse Lot Balance")
-    {
-        capture(&mut cell, "erpnext", r, "snapshot");
-    }
-    holding["record"]["name"] = json!(alias);
-    let id = retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
+    let (_, id) = retain_decimal_holding(&mut cell, alias);
     let main_bundle: Value = serde_json::from_str(include_str!(
         "fixtures/mapping-bundle-main-decimal-text.json"
     ))
@@ -1500,12 +1501,9 @@ fn unversioned_decimal_text_rechecks_and_lands() {
     assert!(main_bundle.get("derivation").is_none());
     rewrite_inbox(&main_path, &id, main_bundle);
     let bs = bundles(&cell, alias);
-    assert!(
-        bs.len() == 1
-            && bs[0].derivation == 1
-            && bs[0].diagnostics.is_empty()
-            && !bs[0].records.is_empty()
-    );
+    assert_eq!(bs.len(), 1);
+    assert_eq!((bs[0].derivation, bs[0].diagnostics.len()), (1, 0));
+    bs[0].records.first().expect("mapped record");
     assert_eq!(
         cell.process_mapping_outcome(&id).expect("o"),
         MappingOutcome::Landed
