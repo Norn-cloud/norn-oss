@@ -46,6 +46,8 @@ pub use grades::{grades_sidecar_json, rule_grades_json};
 #[cfg(feature = "checker")]
 mod obligations;
 #[cfg(feature = "checker")]
+pub use norn_projections::optimization;
+#[cfg(feature = "checker")]
 pub use obligations::{OBLIGATIONS_SUMMARY_FORMAT, analyze_obligations_json};
 #[cfg(feature = "checker")]
 mod profile;
