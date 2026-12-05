@@ -52,6 +52,7 @@ mod finite;
 /// The `perform` records of a lowered flow's decide rule.
 pub mod flow_performs;
 pub mod flow_source_map;
+pub mod formal;
 pub mod function;
 /// Per-rule grades and the `norn-checker/grades@1` sidecar (`GRADE-1`).
 pub mod grades;
@@ -154,6 +155,18 @@ pub use entity_model::{
 };
 pub use envelope::{ArtifactValidation, plan_graph_load, validate_artifact};
 pub use flow_source_map::validate_flow_source_map;
+pub use formal::{
+    AllenRelation, Bound, BrokenTransition, DeterministicLts, FairLivelockLasso, GuardEntailment,
+    GuardLoweringResult, GuardSatResult, LassoStep, LivenessEdge, LivenessGraph, LivenessVerdict,
+    MinimalMachine, MinimizationReport, OctagonConstraint, OctagonDomain, OctagonError,
+    QuotientTransition, RedundantStateGroup, SizeChange, SizeChangeGraph, StateObservation,
+    StrandedReason, StrandedState, TerminationVerdict, TraceStep, TransitionModeKey,
+    TransitionSignature, TransitionTriggerKey, UpgradeLts, UpgradeTransition, UpgradeVerdict,
+    VarId, add_allen_relation, check_fair_liveness, check_guard_entailment,
+    check_guard_satisfiable, check_guards_overlap, check_lifecycle_upgrade,
+    check_size_change_termination, check_stuttering_simulation, lower_guard_conjunction,
+    minimize_lifecycle, minimize_lts,
+};
 pub use jdm_profile::{RuleClosure, RuleClosureError, rule_closure};
 pub use layout::{
     PreparedArtifact, extract_inline_layout, hydrate_inline_layout,
