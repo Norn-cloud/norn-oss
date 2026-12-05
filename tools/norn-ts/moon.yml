@@ -28,6 +28,7 @@ tasks:
       - "group://rust-shared"
       - "group://crates-native"
       - "group://crates-wasm-pkg"
+      - "/docs/authoring/agent-handbook.md"
       - "/docs/authoring/runnable/**/*"
       - "/scripts/ci/runnable_status.py"
     deps:

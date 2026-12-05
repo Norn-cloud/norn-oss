@@ -4,8 +4,8 @@ Norn is an embedded Rust core for typed definitions, checked decisions and trans
 The checker issues content-addressed admission receipts; the kernel admits effects;
 SQLite cells record ordered commits (storage v13 with rebuildable link-claim frontier and source delete tombstones). TypeScript definitions compile to the same IR.
 
-Start with [the quickstart](QUICK_START.md) or, for coding agents authoring apps, the
-[CURRENT-only Agent Handbook](docs/authoring/agent-handbook.md). Run native Rust `norn`
+Start with [the quickstart](QUICK_START.md) and the
+[checked TypeScript recipes](docs/authoring/agent-handbook.md). Run native Rust `norn`
 (`check --source`, `compile`, `fmt`, `test`, `dev`, `mcp`, `eval`, `cell`, `perform`, `pack`) and the
 TypeScript project/SDK CLI `norn-ts` (`setup`, `init`, `codegen`, `dev`, `plan`, `apply` in
 `tools/norn-ts`). Embed `norn-cell` and `norn-kernel` for execution; `packages/norn-sdk`

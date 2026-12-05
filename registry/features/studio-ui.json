@@ -54,7 +54,7 @@
       "title": "Studio decisions inbox and workflow run detail",
       "domain": "studio-ui",
       "specContracts": [
-        "docs/spec/core/04-transactions-effects.md",
+        "sdks/openapi/norn-api.openapi.json",
         "apps/studio/DESIGN.md"
       ],
       "status": "implemented",

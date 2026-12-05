@@ -15,7 +15,7 @@ Two distinct CLIs ship in this repository:
 | Commands | `check` (`--source` or `--artifacts`), `compile`, `fmt`, `profile`, `question`, `dashboard`, `test`, `dev`, `explain`, `eval`, `mcp`, `remote`, `cell`, `source`, `capabilities`, `openapi`, `source-digest`, `version` | `setup`, `init`, `codegen --ts`, `seed`, `plan`, `apply`, plus TS-wrapped `dev`, `fmt`, `check`, `compile`, `profile`, `question`, `dashboard`, `explain` |
 | Use it to | compile, format, check, test, explain, serve MCP, evaluate decisions, and manage hosted cells natively | fetch prebuilt runtime binaries, scaffold projects, generate `@norn/sdk` types, and run the TS dev/deploy wrapper |
 
-If you are a coding agent building a Norn app, start with the [Agent Handbook (CURRENT syntax only)](docs/authoring/agent-handbook.md).
+For supported authoring syntax, see the [TypeScript declarations](tools/norn-ts/profile/norn-authoring.d.ts).
 
 ## Fastest setup from a checkout (`norn setup`)
 
@@ -63,7 +63,7 @@ export NORN_DEV_HOST_BIN="$TARGET/release/norn-dev-host"
 
 To install only the Rust `norn` from a tag:
 `cargo install --locked --git https://github.com/Norn-cloud/norn-oss --tag TAG norn-cli`.
-For a step-by-step walkthrough, follow [the authoring tutorial](docs/authoring/tutorial.md) or [the Agent Handbook](docs/authoring/agent-handbook.md).
+Try the [runnable authoring example](docs/authoring/runnable/README.md).
 
 ## From a release (`cli-<sha>` and `drop-*`)
 
@@ -148,5 +148,5 @@ admits against the hosted roles (`viewer`, `member`, `admin`, `owner`); a call
 it gates waits until someone other than its requester decides it, so ask in one
 Studio and decide in the reviewer's. Holding every role is not holding every action: an action whose `access` names a
 policy is decided by that policy for both principals, as on a hosted cell. See
-[the Agent Handbook](docs/authoring/agent-handbook.md) for verified end-to-end
-examples with approvals, laws, and access policies.
+[the checked TypeScript recipes](docs/authoring/agent-handbook.md) for examples
+with approval actions, laws, and access policies.

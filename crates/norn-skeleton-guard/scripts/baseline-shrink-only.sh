@@ -14,6 +14,8 @@
 # All guard baselines are shrink-only. A file or ratchet rule absent on the
 # base ref is treated as a first introduction and is not compared (its schema is
 # still validated when present on disk).
+# Markdown also freezes paths and ceilings. Its first baseline may list only
+# Markdown already present on the base, and strict entries may only shrink.
 # Usage: baseline-shrink-only.sh [base-ref]
 set -euo pipefail
 
@@ -21,6 +23,7 @@ base="${1:-origin/main}"
 baseline_file="crates/norn-skeleton-guard/baseline.json"
 loc_file="crates/norn-skeleton-guard/loc-baseline.json"
 test_loc_file="crates/norn-skeleton-guard/test-loc-baseline.json"
+md_file="crates/norn-skeleton-guard/md-doc-baseline.json"
 repo_root="$(git rev-parse --show-toplevel)"
 cd "${repo_root}"
 
@@ -79,6 +82,44 @@ validate_test_loc_schema() {
 if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
   printf '::error::base ref %s does not resolve to a commit.\n' "${base}"
   exit 1
+fi
+
+md_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${md_file}")"
+if [[ -n "${md_entry}" || -e "${md_file}" ]]; then
+  if ! jq -ne --slurpfile new "${md_file}" '
+    ($new | length == 1)
+    and ($new[0] | type == "object" and keys == ["editable", "shrink_only"])
+    and ($new[0] | all(.[]; type == "object" and all(.[];
+      type == "number" and . == floor and . >= 0)))
+  ' >/dev/null 2>&1; then
+    printf '::error::%s is missing or malformed.\n' "${md_file}"
+    exit 1
+  fi
+  if [[ -n "${md_entry}" ]]; then
+    md_old="$(git show "${base}:${md_file}")"
+  else
+    md_old="$(git ls-tree -rlz --full-tree "${base}^{commit}" | jq -Rs '
+      [split("\u0000")[] | select(test("\\.md$"; "i"))
+       | capture("^[0-9]+ blob [0-9a-f]+ +(?<size>[0-9]+)\t(?<key>[\\s\\S]+)$")
+       | {key, value: (.size | tonumber)}] | from_entries
+      | {editable: ., shrink_only: .}
+    ')"
+  fi
+  md_grew="$(jq -rn --argjson old "${md_old}" --arg prior "${md_entry}" --slurpfile new "${md_file}" '
+    ["editable", "shrink_only"][] as $section
+    | $old[$section] as $was
+    | $new[0][$section] | to_entries[]
+    | if $was[.key] == null then
+        "\($section): new entry \(.key) is forbidden"
+      elif .value > $was[.key] and ($prior != "" or $section == "shrink_only") then
+        "\($section): \(.key) ceiling rose from \($was[.key]) to \(.value) bytes"
+      else empty end
+  ')"
+  if [[ -n "${md_grew}" ]]; then
+    printf '::error::%s grew relative to %s:\n%s\n' "${md_file}" "${base}" "${md_grew}"
+    exit 1
+  fi
+  echo "${md_file}: no entries added and no ceiling raised relative to ${base}."
 fi
 
 baseline_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${baseline_file}")"

@@ -16,7 +16,8 @@ use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::loc_cap::{
     MAX_NON_TEST_LOC, check_loc_cap, loc_baseline_json, loc_counts, non_test_loc,
 };
-use serde_json::json;
+use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
+use serde_json::{Value, json};
 
 fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
     violations.iter().map(|v| v.rule).collect()
@@ -189,32 +190,28 @@ fn run_shrink_gate(repo: &Path) -> (bool, String) {
     clippy::disallowed_methods,
     reason = "initialize a disposable git repo to test baseline-shrink-only.sh"
 )]
-fn init_shrink_repo(
-    base_baseline: &serde_json::Value,
-    base_loc: &serde_json::Value,
-) -> tempfile::TempDir {
+fn init_shrink_repo(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
-    write_file(
-        root,
-        "crates/norn-skeleton-guard/baseline.json",
-        &base_baseline.to_string(),
-    );
-    write_file(
-        root,
-        "crates/norn-skeleton-guard/loc-baseline.json",
-        &base_loc.to_string(),
-    );
+    for &(path, text) in files {
+        write_file(dir.path(), path, text);
+    }
     for args in [
         &["init", "--quiet"][..],
-        &["config", "user.email", "test@example.com"][..],
-        &["config", "user.name", "Test"][..],
         &["add", "."][..],
-        &["commit", "--quiet", "-m", "base"][..],
+        &[
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--quiet",
+            "-m",
+            "base",
+        ][..],
     ] {
         assert!(
             std::process::Command::new("git")
-                .current_dir(root)
+                .current_dir(dir.path())
                 .args(args)
                 .status()
                 .expect("git")
@@ -224,166 +221,151 @@ fn init_shrink_repo(
     dir
 }
 
+const BASELINE: &str = "crates/norn-skeleton-guard/baseline.json";
+const LOC: &str = "crates/norn-skeleton-guard/loc-baseline.json";
+const STRICT_DOC: &str = "docs/spec.md";
+const EDITABLE_DOC: &str = "README.md";
+
+fn loc_fixtures() -> [(&'static str, String); 2] {
+    [
+        (
+            BASELINE,
+            json!({
+                "norn_edges": [], "third_party": [], "norn_ir_validators": [],
+                "ring0_ui_modules": ["crates/norn-checker/src/ui_view.rs"],
+                "ratchets": {
+                    "ignore-without-issue": {}, "test-sleep": {}, "test-without-assertion": {},
+                    "too-many-lines-allow": { "crates/a/src/lib.rs": 2 }, "inner-allow": {}
+                }
+            })
+            .to_string(),
+        ),
+        (LOC, loc_fixture(&json!({ "crates/a/src/lib.rs": 1_200 }))),
+    ]
+}
+
+fn loc_fixture(files: &Value) -> String {
+    json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": files }).to_string()
+}
+
 #[test]
 fn shrink_only_script_rejects_loc_ratchet_and_ui_growth() {
-    let base_baseline = json!({
-        "norn_edges": [],
-        "third_party": [],
-        "norn_ir_validators": [],
-        "ring0_ui_modules": ["crates/norn-checker/src/ui_view.rs"],
-        "ratchets": {
-            "ignore-without-issue": {},
-            "test-sleep": {},
-            "test-without-assertion": {},
-            "too-many-lines-allow": { "crates/a/src/lib.rs": 2 },
-            "inner-allow": {}
-        }
-    });
-    let base_loc = json!({
-        "max_non_test_loc": MAX_NON_TEST_LOC,
-        "files": { "crates/a/src/lib.rs": 1_200 }
-    });
-    let dir = init_shrink_repo(&base_baseline, &base_loc);
+    let [(base, base_json), (loc, loc_json)] = loc_fixtures();
+    let dir = init_shrink_repo(&[(base, &base_json), (loc, &loc_json)]);
     let root = dir.path();
-
     let (ok, out) = run_shrink_gate(root);
     assert!(ok, "{out}");
 
-    // Shrinking ceilings, ratchet counts, and UI lists passes.
+    let mut skeleton: Value = serde_json::from_str(&base_json).expect("fixture");
+    skeleton["ring0_ui_modules"] = json!([]);
+    skeleton["ratchets"]["too-many-lines-allow"]["crates/a/src/lib.rs"] = json!(1);
+    write_file(root, base, &skeleton.to_string());
     write_file(
         root,
-        "crates/norn-skeleton-guard/baseline.json",
-        &json!({
-            "norn_edges": [],
-            "third_party": [],
-            "norn_ir_validators": [],
-            "ring0_ui_modules": [],
-            "ratchets": {
-                "ignore-without-issue": {},
-                "test-sleep": {},
-                "test-without-assertion": {},
-                "too-many-lines-allow": { "crates/a/src/lib.rs": 1 },
-                "inner-allow": {}
-            }
-        })
-        .to_string(),
-    );
-    write_file(
-        root,
-        "crates/norn-skeleton-guard/loc-baseline.json",
-        &json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": { "crates/a/src/lib.rs": 1_150 } })
-            .to_string(),
+        loc,
+        &loc_fixture(&json!({ "crates/a/src/lib.rs": 1_150 })),
     );
     let (ok, out) = run_shrink_gate(root);
     assert!(ok, "{out}");
 
-    // Raising a loc-baseline ceiling or adding a new file fails.
-    write_file(
-        root,
-        "crates/norn-skeleton-guard/loc-baseline.json",
-        &json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": { "crates/a/src/lib.rs": 1_201 } })
-            .to_string(),
-    );
-    let (ok, out) = run_shrink_gate(root);
-    assert!(!ok && out.contains("ceiling rose"), "{out}");
+    for (files, message) in [
+        (json!({ "crates/a/src/lib.rs": 1_201 }), "ceiling rose"),
+        (
+            json!({ "crates/a/src/lib.rs": 1_200, "crates/b/src/lib.rs": 1_050 }),
+            "new entry",
+        ),
+    ] {
+        write_file(root, loc, &loc_fixture(&files));
+        let (ok, out) = run_shrink_gate(root);
+        assert!(!ok && out.contains(message), "{out}");
+    }
 
-    write_file(
-        root,
-        "crates/norn-skeleton-guard/loc-baseline.json",
-        &json!({
-            "max_non_test_loc": MAX_NON_TEST_LOC,
-            "files": { "crates/a/src/lib.rs": 1_200, "crates/b/src/lib.rs": 1_050 }
-        })
-        .to_string(),
-    );
-    let (ok, out) = run_shrink_gate(root);
-    assert!(!ok && out.contains("new entry"), "{out}");
-
-    // Adding a UI module to ring0_ui_modules fails.
-    write_file(
-        root,
-        "crates/norn-skeleton-guard/loc-baseline.json",
-        &base_loc.to_string(),
-    );
-    write_file(
-        root,
-        "crates/norn-skeleton-guard/baseline.json",
-        &json!({
-            "norn_edges": [],
-            "third_party": [],
-            "norn_ir_validators": [],
-            "ring0_ui_modules": [
-                "crates/norn-checker/src/ui_view.rs",
-                "crates/norn-checker/src/ui_new.rs"
-            ],
-            "ratchets": base_baseline["ratchets"]
-        })
-        .to_string(),
-    );
+    write_file(root, loc, &loc_json);
+    skeleton["ring0_ui_modules"] = json!([
+        "crates/norn-checker/src/ui_view.rs",
+        "crates/norn-checker/src/ui_new.rs"
+    ]);
+    write_file(root, base, &skeleton.to_string());
     let (ok, out) = run_shrink_gate(root);
     assert!(!ok && out.contains("ring0_ui_modules"), "{out}");
 }
 
 #[test]
 fn shrink_only_script_rejects_empty_and_malformed_json() {
-    let base_baseline = json!({
-        "norn_edges": [],
-        "third_party": [],
-        "norn_ir_validators": [],
-        "ring0_ui_modules": ["crates/norn-checker/src/ui_view.rs"],
-        "ratchets": {
-            "ignore-without-issue": {},
-            "test-sleep": {},
-            "test-without-assertion": {},
-            "too-many-lines-allow": { "crates/a/src/lib.rs": 2 },
-            "inner-allow": {}
-        }
-    });
-    let base_loc = json!({
-        "max_non_test_loc": MAX_NON_TEST_LOC,
-        "files": { "crates/a/src/lib.rs": 1_200 }
-    });
-    let dir = init_shrink_repo(&base_baseline, &base_loc);
+    let [(base, base_json), (loc, loc_json)] = loc_fixtures();
+    let dir = init_shrink_repo(&[(base, &base_json), (loc, &loc_json)]);
     let root = dir.path();
+    for (rel, original, extra) in [
+        (loc, loc_json, [r#"{"max_non_test_loc": 1000, "files": null}"#, r#"{"max_non_test_loc": "1000", "files": {}}"#].as_slice()),
+        (base, base_json, [r#"{"norn_edges":[],"third_party":[],"norn_ir_validators":[],"ring0_ui_modules":null,"ratchets":{}}"#].as_slice()),
+    ] {
+        for bad in ["", "null", "{}"].into_iter().chain(extra.iter().copied()) {
+            write_file(root, rel, bad);
+            let (ok, out) = run_shrink_gate(root);
+            assert!(!ok, "{rel} with `{bad}` must fail closed; got:\n{out}");
+        }
+        write_file(root, rel, &original);
+    }
+}
 
-    // Empty, malformed, or wrong-typed JSON files must fail closed standalone.
-    for (rel, bad_payload) in [
-        ("crates/norn-skeleton-guard/loc-baseline.json", ""),
-        ("crates/norn-skeleton-guard/loc-baseline.json", "null"),
-        ("crates/norn-skeleton-guard/loc-baseline.json", "{}"),
+fn markdown_fixture(bytes: u64) -> String {
+    json!({ "editable": { EDITABLE_DOC: 4 }, "shrink_only": { STRICT_DOC: bytes } }).to_string()
+}
+
+#[test]
+fn markdown_guard_checks_paths_bytes_and_both_budget_modes() {
+    let baseline = markdown_fixture(2);
+    let dir = init_shrink_repo(&[(STRICT_DOC, "é"), (EDITABLE_DOC, "a")]);
+    let root = dir.path();
+    let rules = |baseline: &str, ratchet| {
+        rules_of(&check_markdown_docs(root, baseline, ratchet).expect("Markdown check"))
+    };
+
+    write_file(root, EDITABLE_DOC, "abcd");
+    assert_eq!(rules(&baseline, true), Vec::<&str>::new());
+    write_file(root, EDITABLE_DOC, "abcde");
+    assert_eq!(rules(&baseline, true), ["markdown-ceiling"]);
+    write_file(root, EDITABLE_DOC, "abcd");
+
+    write_file(root, STRICT_DOC, "é!");
+    assert_eq!(rules(&baseline, false), ["markdown-ceiling"]);
+    write_file(root, STRICT_DOC, "a");
+    assert_eq!(rules(&baseline, false), Vec::<&str>::new());
+    assert_eq!(rules(&baseline, true), ["markdown-ratchet"]);
+    let shrunk = markdown_fixture(1);
+    assert_eq!(rules(&shrunk, true), Vec::<&str>::new());
+
+    write_file(root, "docs/new.MD", "");
+    assert_eq!(rules(&shrunk, true), ["markdown-unlisted"]);
+}
+
+#[test]
+fn shrink_only_script_freezes_markdown_paths_and_ceilings() {
+    let baseline = markdown_fixture(2);
+    let dir = init_shrink_repo(&[(MARKDOWN_BASELINE, &baseline)]);
+    let root = dir.path();
+    for (next, message) in [
+        (markdown_fixture(1), None),
+        (markdown_fixture(3), Some("ceiling rose")),
         (
-            "crates/norn-skeleton-guard/loc-baseline.json",
-            r#"{"max_non_test_loc": 1000, "files": null}"#,
+            json!({ "editable": { EDITABLE_DOC: 5 }, "shrink_only": {} }).to_string(),
+            Some("ceiling rose"),
         ),
         (
-            "crates/norn-skeleton-guard/loc-baseline.json",
-            r#"{"max_non_test_loc": "1000", "files": {}}"#,
-        ),
-        ("crates/norn-skeleton-guard/baseline.json", ""),
-        ("crates/norn-skeleton-guard/baseline.json", "null"),
-        ("crates/norn-skeleton-guard/baseline.json", "{}"),
-        (
-            "crates/norn-skeleton-guard/baseline.json",
-            r#"{"norn_edges":[],"third_party":[],"norn_ir_validators":[],"ring0_ui_modules":null,"ratchets":{}}"#,
+            json!({ "editable": { STRICT_DOC: 2 }, "shrink_only": {} }).to_string(),
+            Some("new entry"),
         ),
     ] {
-        write_file(
-            root,
-            "crates/norn-skeleton-guard/baseline.json",
-            &base_baseline.to_string(),
-        );
-        write_file(
-            root,
-            "crates/norn-skeleton-guard/loc-baseline.json",
-            &base_loc.to_string(),
-        );
-        write_file(root, rel, bad_payload);
+        write_file(root, MARKDOWN_BASELINE, &next);
         let (ok, out) = run_shrink_gate(root);
         assert!(
-            !ok,
-            "{rel} with `{bad_payload}` must fail closed; got:\n{out}"
+            message.map_or(ok, |text| !ok && out.contains(text)),
+            "{out}"
         );
     }
+    std::fs::remove_file(root.join(MARKDOWN_BASELINE)).expect("remove baseline");
+    let (ok, out) = run_shrink_gate(root);
+    assert!(!ok && out.contains("missing or malformed"), "{out}");
 }
 
 #[test]

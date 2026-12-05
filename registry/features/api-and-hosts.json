@@ -13,7 +13,7 @@
       "title": "Action invocation and multi-step flow runs API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/04-transactions-effects.md",
+        "sdks/openapi/norn-api.openapi.json",
         "docs/spec/core/07-world-boundary.md"
       ],
       "status": "implemented",
@@ -94,7 +94,7 @@
       "title": "Human approvals, decision queue, and inbox API",
       "domain": "api-and-hosts",
       "specContracts": [
-        "docs/spec/core/04-transactions-effects.md",
+        "sdks/openapi/norn-api.openapi.json",
         "docs/spec/core/05-laws-authority.md"
       ],
       "status": "implemented",
