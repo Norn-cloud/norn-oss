@@ -1,3380 +1,44 @@
-//! Artifact-set checks for the versioned Widget UX authoring contract.
+//! Admission for Widget UX documents and their artifact dependencies.
 
 use crate::{JsonAt, TestMust};
-use std::collections::BTreeSet;
-
 use norn_checker::{Diagnostic, EntityArtifactSetContext};
 use norn_ir::ArtifactEnvelope;
 use norn_ui_checker::check_artifact_set;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 const WIDGET_ID: &str = "commerce.widget.orders";
-const WIDGET_FIXTURE: &str = include_str!("../../../fixtures/ir/ux-orders-customer.widget.json");
-const RECORD_PAGE: &str =
-    include_str!("../../../registry/studio/artifacts/norn.studio.record.widget.json");
-const DECISION_SHEET: &str =
-    include_str!("../../../apps/studio/src/decisions/decision-sheet.widget.json");
-
-fn widget() -> Value {
-    serde_json::from_str(WIDGET_FIXTURE).req("UX fixture should be JSON")
-}
-
-fn envelope(value: Value) -> ArtifactEnvelope {
-    serde_json::from_value(value).req("artifact envelope should decode")
-}
 
 fn j(raw: &str) -> Value {
     serde_json::from_str(raw).req(raw)
 }
 
-fn ux_mut(value: &mut Value) -> &mut Value {
-    value.at_mut("payload").at_mut("ux")
+fn widget() -> Value {
+    j(include_str!(
+        "../../../fixtures/ir/ux-orders-customer.widget.json"
+    ))
 }
 
-fn ptr_mut<'a>(value: &'a mut Value, pointer: &str) -> &'a mut Value {
-    value.pointer_mut(pointer).req(pointer)
+fn envelope(value: Value) -> ArtifactEnvelope {
+    serde_json::from_value(value).req("artifact envelope")
 }
 
-fn arr_mut<'a>(value: &'a mut Value, pointer: &str) -> &'a mut Vec<Value> {
-    ptr_mut(value, pointer).as_array_mut().req(pointer)
-}
-
-fn set_key(value: &mut Value, pointer: &str, key: &str, new: Value) {
-    ptr_mut(value, pointer).set(key, new);
-}
-
-fn del_key(value: &mut Value, pointer: &str, key: &str) {
-    let _ = ptr_mut(value, pointer)
-        .as_object_mut()
-        .req(pointer)
-        .remove(key);
-}
-
-fn push_ptr(value: &mut Value, pointer: &str, item: Value) {
-    arr_mut(value, pointer).push(item);
-}
-
-fn find_by_mut<'a>(value: &'a mut Value, pointer: &str, key: &str, id: &str) -> &'a mut Value {
-    arr_mut(value, pointer)
-        .iter_mut()
-        .find(|item| item.at(key) == id)
-        .req(id)
-}
-
-fn field_index(value: &Value, field_id: &str) -> usize {
-    value
-        .pointer("/payload/ux/fields")
-        .req("fields")
-        .as_array()
-        .req("fields array")
-        .iter()
-        .position(|field| field.at("fieldId") == field_id)
-        .req(field_id)
-}
-
-fn dep_entry(artifact_id: &str, kind: &str) -> Value {
-    json!({ "artifactId": artifact_id, "kind": kind, "version": "0.1.0", "required": true })
-}
-
-fn push_dep(artifact: &mut Value, artifact_id: &str, kind: &str) {
-    push_ptr(artifact, "/dependencies", dep_entry(artifact_id, kind));
-}
-
-fn field_node(node_id: &str, field_id: &str) -> Value {
-    json!({ "nodeId": node_id, "component": { "kind": "field", "fieldId": field_id }, "children": [] })
-}
-
-fn widget_with(change: impl FnOnce(&mut Value)) -> Value {
-    let mut value = widget();
-    change(ux_mut(&mut value));
-    value
-}
-
-fn apply_edits(root: &mut Value, edits: &[&str]) {
-    for &spec in edits {
-        if let Some(id) = spec.strip_prefix("drop ") {
-            drop_transition(root, id);
-        } else if let Some(rest) = spec.strip_prefix("del ") {
-            let (ptr, key) = rest.split_once(' ').req(spec);
-            del_key(root, if ptr == "." { "" } else { ptr }, key);
-        } else if let Some(rest) = spec.strip_prefix("push ") {
-            let (ptr, raw) = rest.split_once(" = ").req(spec);
-            push_ptr(root, if ptr == "." { "" } else { ptr }, j(raw));
-        } else if let Some(rest) = spec.strip_prefix("set ") {
-            let (lhs, raw) = rest.split_once(" = ").req(spec);
-            let (ptr, key) = lhs.split_once(' ').req(spec);
-            set_key(root, if ptr == "." { "" } else { ptr }, key, j(raw));
-        } else {
-            unreachable!("unknown edit spec: {spec}");
-        }
-    }
-}
-
-fn entity(
-    artifact_id: &str,
-    object_name: &str,
-    properties: &Value,
-    identity: &str,
-    links: &Value,
-) -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": artifact_id, "kind": "entity",
-        "namespace": artifact_id.split('.').next().req("namespace"),
-        "name": object_name, "version": "0.1.0", "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [], "provenance": { "source": "authoring_sdk" },
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": object_name, "properties": properties, "links": links,
-                "identity": [{ "name": "primary", "properties": [identity] }]
-            }
-        }
-    })
-}
-
-fn order_entity() -> Value {
-    entity(
-        "commerce.Order.entity",
-        "commerce.Order",
-        &j(r#"[
-            {"id":"order_id","type":{"kind":"text"}},
-            {"id":"order_number","type":{"kind":"text"}},
-            {"id":"customer_number","type":{"kind":"text"}},
-            {"id":"status","type":{"kind":"text"}},
-            {"id":"revision","type":{"kind":"integer"}},
-            {"id":"is_priority","type":{"kind":"boolean"}},
-            {"id":"optional_note","type":{"kind":"text"},"constraints":{"nullable":true}}
-        ]"#),
-        "order_id",
-        &j(
-            r#"[{"id":"customer","target":"crm.Customer","cardinality":{"to":"one","from":"many"}}]"#,
-        ),
-    )
-}
-
-fn customer_entity() -> Value {
-    entity(
-        "crm.Customer.entity",
-        "crm.Customer",
-        &j(r#"[
-            {"id":"customer_number","type":{"kind":"text"}},
-            {"id":"display_name","type":{"kind":"text"}},
-            {"id":"revision","type":{"kind":"text"}}
-        ]"#),
-        "customer_number",
-        &json!([]),
-    )
-}
-
-fn action_artifact() -> Value {
-    j(r#"{
-        "irVersion":"0.1","artifactId":"commerce.order.approve.action","kind":"action",
-        "namespace":"commerce","name":"Approve order","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{
-            "actionId":"commerce.order.approve","scopeRequired":["orgId","environmentId"],
-            "idempotent":true,"ledgered":true,"ledgerCategory":"commerce.order",
-            "inputSchema":{
-                "type":"object",
-                "properties":{
-                    "orderId":{"type":"string"},"reason":{"type":"string"},"note":{"type":"string"},
-                    "comment":{"type":["string","null"]},
-                    "metadata":{"type":"object","properties":{"source":{"type":"string"},"ticket":{"type":"string"}},"required":["source"],"additionalProperties":false},
-                    "expectedVersion":{"type":"integer"}
-                },
-                "required":["orderId","reason"],"additionalProperties":false
-            },
-            "outputSchema":{"type":"object","properties":{},"additionalProperties":false}
-        }
-    }"#)
-}
-
-fn transition_order_entity() -> Value {
-    let mut entity = order_entity();
-    *ptr_mut(&mut entity, "/payload/objectType/properties/3") = j(
-        r#"{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]},"default":"draft"}"#,
-    );
-    set_key(
-        &mut entity,
-        "/payload/objectType",
-        "lifecycles",
-        j(
-            r#"[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]"#,
-        ),
-    );
-    entity
-}
-
-fn fixture_approve_transition_action() -> Value {
-    let mut action = action_artifact();
-    apply_edits(
-        &mut action,
-        &[
-            r#"set /payload writes = [{"entityKind":"commerce.Order","change":"modified"}]"#,
-            r#"set /payload effectProgram = {"kind":"fire_transition","objectIdField":"orderId","objectKind":"commerce.Order","entityArtifactId":"commerce.Order.entity","entityArtifactVersion":"0.1.0","lifecycle":"status","transition":"approve"}"#,
-        ],
-    );
-    action
-}
-
-fn zero_input_action_artifact() -> Value {
-    let mut action = action_artifact();
-    apply_edits(
-        &mut action,
-        &[
-            r#"set . artifactId = "commerce.order.noop.action""#,
-            r#"set . name = "No-op order action""#,
-            r#"set /payload actionId = "commerce.order.noop""#,
-            r#"set /payload inputSchema = {"type":"object","properties":{},"additionalProperties":false}"#,
-        ],
-    );
-    action
-}
-
-fn required_version_action_artifact() -> Value {
-    let mut action = action_artifact();
-    apply_edits(
-        &mut action,
-        &[
-            r#"set . artifactId = "commerce.order.edit.action""#,
-            r#"set . name = "Edit order""#,
-            r#"set /payload actionId = "commerce.order.edit""#,
-            r#"set /payload/inputSchema required = ["orderId","reason","expectedVersion"]"#,
-        ],
-    );
-    action
-}
-
-fn support_artifacts() -> Vec<Value> {
-    vec![order_entity(), customer_entity(), action_artifact()]
-}
-
-fn ordered_rows_support() -> Vec<Value> {
-    let mut parent = order_entity();
-    apply_edits(
-        &mut parent,
-        &[
-            r#"push /payload/objectType/links = {"id":"items","target":"commerce.OrderItem","cardinality":{"to":"many","from":"one"}}"#,
-            r#"set /payload/objectType ownedCollections = [{"id":"items","childType":"commerce.OrderItem","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":3}]"#,
-        ],
-    );
-    let child = entity(
-        "commerce.OrderItem.entity",
-        "commerce.OrderItem",
-        &j(r#"[
-            {"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},
-            {"id":"item_code","type":{"kind":"text"}},{"id":"quantity","type":{"kind":"integer"}},
-            {"id":"optional_note","type":{"kind":"text"},"constraints":{"nullable":true}}
-        ]"#),
-        "row_id",
-        &json!([]),
-    );
-    let mut artifacts = vec![parent, child, customer_entity(), action_artifact()];
-    for (artifact_id, action_id) in [
-        (
-            "commerce.order.create-with-rows.action",
-            "commerce.order.create-with-rows",
-        ),
-        (
-            "commerce.order.edit-with-rows.action",
-            "commerce.order.edit-with-rows",
-        ),
-    ] {
-        let mut act = j(r#"{
-            "irVersion":"0.1","kind":"action","namespace":"commerce","version":"0.1.0","lifecycle":"draft",
-            "scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk"},
-            "dependencies":[
-                {"artifactId":"commerce.Order.entity","kind":"entity","version":"0.1.0","required":true},
-                {"artifactId":"commerce.OrderItem.entity","kind":"entity","version":"0.1.0","required":true}
-            ],
-            "payload":{
-                "scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"ledgerCategory":"commerce.order",
-                "inputSchema":{"type":"object","properties":{
-                    "orderId":{"type":"string"},"parent":{"type":["null","boolean","number","string","array","object"]},
-                    "rows":{"type":["null","boolean","number","string","array","object"]},"expectedParentVersion":{"type":"string"}
-                },"required":["orderId","parent","rows","expectedParentVersion"],"additionalProperties":false},
-                "outputSchema":{"type":"object","properties":{},"additionalProperties":false},
-                "writes":[
-                    {"entityKind":"commerce.Order","change":"created"},{"entityKind":"commerce.Order","change":"modified"},
-                    {"entityKind":"commerce.OrderItem","change":"created"},{"entityKind":"commerce.OrderItem","change":"modified"},
-                    {"entityKind":"commerce.OrderItem","change":"deleted"}
-                ],
-                "effectProgram":{
-                    "kind":"mutate_parent_with_rows","objectIdField":"orderId","objectKind":"commerce.Order",
-                    "entityArtifactId":"commerce.Order.entity","entityArtifactVersion":"0.1.0",
-                    "parentValuesField":"parent","rowOpsField":"rows","parentVersionField":"expectedParentVersion",
-                    "collections":[{"id":"items"}]
-                }
-            }
-        }"#);
-        act.set("artifactId", json!(artifact_id));
-        act.set("name", json!(action_id));
-        set_key(&mut act, "/payload", "actionId", json!(action_id));
-        artifacts.push(act);
-    }
-    artifacts
-}
-
-fn ordered_rows_with_display_only_properties() -> Vec<Value> {
-    let mut artifacts = ordered_rows_support();
-    let parent = artifacts.first_mut().req("parent");
-    *find_by_mut(parent, "/payload/objectType/properties", "id", "status") = j(
-        r#"{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]},"default":"draft"}"#,
-    );
-    apply_edits(
-        parent,
-        &[
-            r#"push /payload/objectType/properties = {"id":"display_label","type":{"kind":"text"},"computed":"self.order_number + \" view\""}"#,
-            r#"set /payload/objectType lifecycles = [{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]"#,
-        ],
-    );
-    let child = artifacts.get_mut(1).req("child");
-    apply_edits(
-        child,
-        &[
-            r#"push /payload/objectType/properties = {"id":"display_label","type":{"kind":"text"},"computed":"self.item_code + \" view\""}"#,
-            r#"push /payload/objectType/properties = {"id":"row_state","type":{"kind":"enum","values":[{"value":"draft"},{"value":"archived"}]},"default":"draft"}"#,
-            r#"set /payload/objectType lifecycles = [{"property":"row_state","initial":["draft"],"terminal":["archived"],"transitions":[{"id":"archive","from":["draft"],"to":"archived"}]}]"#,
-        ],
-    );
-    artifacts
-}
-
-fn ordered_rows_widget() -> Value {
-    let mut value = widget();
-    for (id, kind) in [
-        ("commerce.OrderItem.entity", "entity"),
-        ("commerce.order.create-with-rows.action", "action"),
-        ("commerce.order.edit-with-rows.action", "action"),
-    ] {
-        push_dep(&mut value, id, kind);
-    }
-    apply_edits(
-        ux_mut(&mut value),
-        &[
-            r#"push /dataBindings = {"bindingId":"edit-order-detail","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"kind":"object_detail","key":[{"propertyId":"order_id","value":{"kind":"literal","value":"ORD-1"}}]}}"#,
-            r#"push /dataBindings = {"bindingId":"edit-order-items","object":{"id":"commerce.OrderItem.entity","version":"0.1.0"},"query":{"kind":"link_traversal","sourceBindingId":"edit-order-detail","linkId":"items","maxDepth":1,"maxRows":3,"page":{"size":3,"maxSize":3}}}"#,
-            r#"push /actionBindings = {"bindingId":"create-order-rows","action":{"id":"commerce.order.create-with-rows.action","version":"0.1.0"},"inputMapping":{"orderId":"input.draft.orderId","parent":"input.draft.parent","rows":"input.draft.rows","expectedParentVersion":"\"0\""},"inputs":{"draftFormId":"create-order-form"},"requiredCapability":"commerce.order.write"}"#,
-            r#"push /actionBindings = {"bindingId":"edit-order-rows","action":{"id":"commerce.order.edit-with-rows.action","version":"0.1.0"},"inputMapping":{"orderId":"input.recordKey","parent":"input.draft.parent","rows":"input.draft.rows","expectedParentVersion":"input.recordVersion"},"inputs":{"draftFormId":"edit-order-form","recordBindingId":"edit-order-detail"},"requiredCapability":"commerce.order.write"}"#,
-            r#"push /forms = {"formId":"create-order-form","mode":"create","inputNames":["orderId","parent","rows"],"submitBindingId":"create-order-rows","submit":{"label":{"en":"Create order"},"confirmation":{"severity":"destructive","strength":"click"}}}"#,
-            r#"push /forms = {"formId":"edit-order-form","mode":"edit","dataBindingId":"edit-order-detail","inputNames":["parent","rows"],"submitBindingId":"edit-order-rows","submit":{"label":{"en":"Save order"},"confirmation":{"severity":"destructive","strength":"click"}}}"#,
-            r#"push /fields = {"fieldId":"create-order-id","target":{"kind":"form_input","formId":"create-order-form","inputName":"orderId"},"label":{"en":"Order id"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"create-order-number","target":{"kind":"parent_property","formId":"create-order-form","inputName":"parent","propertyId":"order_number"},"label":{"en":"Order number"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"create-parent-order-id","target":{"kind":"parent_property","formId":"create-order-form","inputName":"parent","propertyId":"order_id"},"label":{"en":"Stored order id"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"create-parent-customer","target":{"kind":"parent_property","formId":"create-order-form","inputName":"parent","propertyId":"customer_number"},"label":{"en":"Customer number"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"create-parent-status","target":{"kind":"parent_property","formId":"create-order-form","inputName":"parent","propertyId":"status"},"label":{"en":"Status"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"create-parent-revision","target":{"kind":"parent_property","formId":"create-order-form","inputName":"parent","propertyId":"revision"},"label":{"en":"Revision"},"control":"number"}"#,
-            r#"push /fields = {"fieldId":"create-parent-priority","target":{"kind":"parent_property","formId":"create-order-form","inputName":"parent","propertyId":"is_priority"},"label":{"en":"Priority"},"control":"checkbox"}"#,
-            r#"push /fields = {"fieldId":"create-item-code","target":{"kind":"child_row_property","formId":"create-order-form","collectionId":"items","propertyId":"item_code"},"label":{"en":"Item code"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"create-item-quantity","target":{"kind":"child_row_property","formId":"create-order-form","collectionId":"items","propertyId":"quantity"},"label":{"en":"Quantity"},"control":"number"}"#,
-            r#"push /fields = {"fieldId":"edit-order-number","target":{"kind":"parent_property","formId":"edit-order-form","inputName":"parent","propertyId":"order_number"},"label":{"en":"Order number"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"edit-item-code","target":{"kind":"child_row_property","formId":"edit-order-form","collectionId":"items","propertyId":"item_code"},"label":{"en":"Item code"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"edit-item-quantity","target":{"kind":"child_row_property","formId":"edit-order-form","collectionId":"items","propertyId":"quantity"},"label":{"en":"Quantity"},"control":"number"}"#,
-            r#"push /fields = {"fieldId":"edit-item-note","target":{"kind":"child_row_property","formId":"edit-order-form","collectionId":"items","propertyId":"optional_note"},"label":{"en":"Note"},"control":"text","readOnlyWhen":{"expression":"input.row.item_code == \"LOCKED\"","inputs":{"rowGridId":"edit-order-grid"}}}"#,
-            r#"push /pages/0/root/children = {"nodeId":"create-order-form-node","component":{"kind":"form","formId":"create-order-form"},"children":[{"nodeId":"create-order-id-node","component":{"kind":"field","fieldId":"create-order-id"},"children":[]},{"nodeId":"create-order-number-node","component":{"kind":"field","fieldId":"create-order-number"},"children":[]},{"nodeId":"create-parent-order-id-node","component":{"kind":"field","fieldId":"create-parent-order-id"},"children":[]},{"nodeId":"create-parent-customer-node","component":{"kind":"field","fieldId":"create-parent-customer"},"children":[]},{"nodeId":"create-parent-status-node","component":{"kind":"field","fieldId":"create-parent-status"},"children":[]},{"nodeId":"create-parent-revision-node","component":{"kind":"field","fieldId":"create-parent-revision"},"children":[]},{"nodeId":"create-parent-priority-node","component":{"kind":"field","fieldId":"create-parent-priority"},"children":[]},{"nodeId":"create-order-grid","component":{"kind":"child_grid","formId":"create-order-form","label":{"en":"Items"},"collectionId":"items","orderingKey":"idx","rowOpsInputName":"rows","maxRows":3,"fieldIds":["create-item-code","create-item-quantity"]},"children":[]}]}"#,
-            r#"push /pages/0/root/children = {"nodeId":"edit-order-detail-node","component":{"kind":"detail","dataBindingId":"edit-order-detail"},"children":[]}"#,
-            r#"push /pages/0/root/children = {"nodeId":"edit-order-form-node","component":{"kind":"form","formId":"edit-order-form"},"children":[{"nodeId":"edit-order-number-node","component":{"kind":"field","fieldId":"edit-order-number"},"children":[]},{"nodeId":"edit-order-grid","component":{"kind":"child_grid","formId":"edit-order-form","label":{"en":"Items"},"collectionId":"items","orderingKey":"idx","dataBindingId":"edit-order-items","rowOpsInputName":"rows","maxRows":3,"fieldIds":["edit-item-code","edit-item-quantity","edit-item-note"]},"children":[]}]}"#,
-        ],
-    );
-    value
-}
-
-fn ordered_rows_display_widget() -> Value {
-    let mut value = ordered_rows_widget();
-    let ux = ux_mut(&mut value);
-    for field_id in ["create-parent-status", "edit-order-number"] {
-        find_by_mut(ux, "/fields", "fieldId", field_id).set("control", json!("display"));
-    }
-    apply_edits(
-        ux,
-        &[
-            r#"push /fields = {"fieldId":"edit-parent-display-label","target":{"kind":"parent_property","formId":"edit-order-form","inputName":"parent","propertyId":"display_label"},"label":{"en":"Parent display label"},"control":"display"}"#,
-            r#"push /fields = {"fieldId":"edit-parent-lifecycle-state","target":{"kind":"parent_property","formId":"edit-order-form","inputName":"parent","propertyId":"status"},"label":{"en":"Parent lifecycle state"},"control":"display"}"#,
-            r#"push /fields = {"fieldId":"edit-item-display-label","target":{"kind":"child_row_property","formId":"edit-order-form","collectionId":"items","propertyId":"display_label"},"label":{"en":"Item display label"},"control":"display"}"#,
-            r#"push /fields = {"fieldId":"edit-item-lifecycle-state","target":{"kind":"child_row_property","formId":"edit-order-form","collectionId":"items","propertyId":"row_state"},"label":{"en":"Item lifecycle state"},"control":"display"}"#,
-        ],
-    );
-    let edit_form = find_by_mut(
-        ux,
-        "/pages/0/root/children",
-        "nodeId",
-        "edit-order-form-node",
-    );
-    arr_mut(edit_form, "/children").extend([
-        field_node(
-            "edit-parent-display-label-node",
-            "edit-parent-display-label",
-        ),
-        field_node(
-            "edit-parent-lifecycle-state-node",
-            "edit-parent-lifecycle-state",
-        ),
-    ]);
-    set_key(
-        find_by_mut(edit_form, "/children", "nodeId", "edit-order-grid"),
-        "/component",
-        "fieldIds",
-        j(
-            r#"["edit-item-code","edit-item-quantity","edit-item-note","edit-item-display-label","edit-item-lifecycle-state"]"#,
-        ),
-    );
-    value
-}
-
-fn findings(widget: Value) -> Vec<Diagnostic> {
-    findings_with_base(widget, &[])
-}
-
-fn findings_with_base(widget: Value, base: &[Value]) -> Vec<Diagnostic> {
-    findings_with_support(widget, support_artifacts(), base)
-}
-
-fn findings_with_support(
-    widget: Value,
-    support_artifacts: Vec<Value>,
-    base: &[Value],
-) -> Vec<Diagnostic> {
-    let mut values = support_artifacts;
-    values.push(widget);
-    let artifacts: Vec<_> = values.into_iter().map(envelope).collect();
-    let base: Vec<_> = base.iter().cloned().map(envelope).collect();
-    check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    )
-}
-
-fn widget_findings(widget: Value) -> Vec<Diagnostic> {
-    findings(widget)
-        .into_iter()
-        .filter(|finding| finding.artifact_id.as_deref() == Some(WIDGET_ID))
-        .collect()
-}
-
-fn widget_findings_with_base(widget: Value, base: &[Value]) -> Vec<Diagnostic> {
-    findings_with_base(widget, base)
-        .into_iter()
-        .filter(|finding| finding.artifact_id.as_deref() == Some(WIDGET_ID))
-        .collect()
-}
-
-fn assert_issue(found: &[Diagnostic], pointer_part: &str, message_part: &str) {
-    assert!(
-        found.iter().any(|finding| {
-            finding
-                .span
-                .as_ref()
-                .is_some_and(|span| span.pointer.contains(pointer_part))
-                && finding.message.contains(message_part)
-        }),
-        "expected finding at *{pointer_part}* containing {message_part:?}; got {found:#?}"
-    );
-}
-
-fn assert_clean(found: &[Diagnostic]) {
-    assert_eq!(found, [], "expected a clean artifact set; got {found:#?}");
-}
-
-/// For fixtures that deliberately strip a widget down to one reference-semantics question (an
-/// isolated page or binding): the contract must be clean except for the named interaction findings
-/// that stripping causes. Interaction rules judge whole documents and are covered by
-/// `tests/ui_interaction.rs`.
-fn assert_contract_clean(found: &[Diagnostic], expected_interaction: &[&str]) {
-    let unexpected: Vec<&Diagnostic> = found
-        .iter()
-        .filter(|finding| !expected_interaction.contains(&finding.code.as_str()))
-        .collect();
-    assert_eq!(
-        unexpected.len(),
-        0,
-        "expected a clean widget contract; got {unexpected:#?}"
-    );
-}
-
-fn assert_edit_matrix(cases: &[(&[&str], &str, &str)]) {
-    for &(edits, pointer, message) in cases {
-        assert_issue(
-            &widget_findings(widget_with(|ux| apply_edits(ux, edits))),
-            pointer,
-            message,
-        );
-    }
-}
-
-fn with_base_order(base_properties: &Value) -> Vec<Value> {
-    let mut support = support_artifacts();
-    apply_edits(
-        support.first_mut().req("order"),
-        &[
-            r#"set . dependencies = [{"artifactId":"commerce.BaseOrder.entity","kind":"entity","version":"0.1.0","required":true}]"#,
-            r#"set /payload/objectType extends = "commerce.BaseOrder""#,
-            r#"set /payload/objectType/identity/0 name = "order_local""#,
-        ],
-    );
-    support.push(entity(
-        "commerce.BaseOrder.entity",
-        "commerce.BaseOrder",
-        base_properties,
-        "base_id",
-        &json!([]),
-    ));
-    support
-}
-
-fn overflow_order_support(extra_prop: &str) -> Vec<Value> {
-    let mut support = support_artifacts();
-    let properties = arr_mut(
-        support.first_mut().req("order"),
-        "/payload/objectType/properties",
-    );
-    for index in 0..100 {
-        properties
-            .push(json!({ "id": format!("extra_field_{index:03}"), "type": { "kind": "text" } }));
-    }
-    properties.push(json!({ "id": extra_prop, "type": { "kind": "text" } }));
-    support
-}
-
-fn add_approve_form_field(
-    ux: &mut Value,
-    input_name: &str,
-    field_id: &str,
-    control: &str,
-    map_expr: Option<&str>,
-    required_when: Option<Value>,
-) {
-    push_ptr(ux, "/forms/0/inputNames", json!(input_name));
-    if let Some(expr) = map_expr {
-        set_key(
-            ux,
-            "/actionBindings/0/inputMapping",
-            input_name,
-            json!(expr),
-        );
-    }
-    let mut field = json!({
-        "fieldId": field_id,
-        "target": { "kind": "form_input", "formId": "approve-form", "inputName": input_name },
-        "label": { "en": input_name }, "control": control
-    });
-    if let Some(condition) = required_when {
-        field.set("requiredWhen", condition);
-    }
-    push_ptr(ux, "/fields", field);
-    push_ptr(
-        ux,
-        "/pages/0/root/children/2/children",
-        json!({
-            "nodeId": format!("{field_id}-node"), "semanticId": format!("{field_id}-field"),
-            "component": { "kind": "field", "fieldId": field_id }, "children": []
-        }),
-    );
-}
-
-// ============================================================================
-// Ordered rows and owned child grids
-// ============================================================================
-
-#[test]
-fn create_and_edit_forms_admit_bounded_owned_child_grids_with_row_conditions() {
-    assert_clean(&findings_with_support(
-        ordered_rows_widget(),
-        ordered_rows_support(),
-        &[],
-    ));
-}
-
-#[test]
-fn keyless_parent_row_edit_form_accepts_runtime_detail_and_requires_exact_parent() {
-    let mut value = ordered_rows_widget();
-    let ux = ux_mut(&mut value);
-    let page_id = ptr_mut(ux, "/pages/0/pageId")
-        .as_str()
-        .req("page id")
-        .to_owned();
-    apply_edits(
-        ux,
-        &[
-            r#"set /pages/0 contextParams = [{"paramId":"key","type":"text","required":true,"runtimeKeyOf":{"id":"commerce.Order.entity","version":"0.1.0"}}]"#,
-            "del . app",
-        ],
-    );
-    set_key(
-        find_by_mut(ux, "/dataBindings", "bindingId", "edit-order-detail"),
-        "",
-        "query",
-        json!({ "kind": "object_runtime_detail", "pageId": page_id, "parameterId": "key" }),
-    );
-    let mut support = ordered_rows_support();
-    del_key(
-        support.first_mut().req("parent"),
-        "/payload/objectType",
-        "identity",
-    );
-    assert_clean(&findings_with_support(value.clone(), support.clone(), &[]));
-    set_key(
-        find_by_mut(
-            ux_mut(&mut value),
-            "/dataBindings",
-            "bindingId",
-            "edit-order-detail",
-        ),
-        "/object",
-        "id",
-        json!("commerce.OrderItem.entity"),
-    );
-    assert_issue(
-        &findings_with_support(value, support, &[]),
-        "/dataBindingId",
-        "edit form must bind the exact parent entity detail",
-    );
-}
-
-#[test]
-fn child_action_derivations_require_display_controls_in_create_and_edit_grids() {
-    let mut support = ordered_rows_support();
-    arr_mut(
-        support.get_mut(1).req("child"),
-        "/payload/objectType/properties",
-    )
-    .extend([
-        j(r#"{"id":"double_quantity","type":{"kind":"integer"}}"#),
-        j(r#"{"id":"has_quantity","type":{"kind":"boolean"}}"#),
-    ]);
-    for action in support.iter_mut().filter(|a| {
-        a.pointer("/payload/effectProgram/kind") == Some(&json!("mutate_parent_with_rows"))
-    }) {
-        set_key(
-            action,
-            "/payload/effectProgram/collections/0",
-            "derive",
-            j(r#"{"double_quantity":"self.quantity * 2","has_quantity":"self.quantity > 0"}"#),
-        );
-    }
-    let mut widget = ordered_rows_widget();
-    for mode in ["create", "edit"] {
-        for property in ["double_quantity", "has_quantity"] {
-            let field_id = format!("{mode}-{property}");
-            push_ptr(
-                ux_mut(&mut widget),
-                "/fields",
-                json!({
-                    "fieldId": field_id,
-                    "target": { "kind": "child_row_property", "formId": format!("{mode}-order-form"), "collectionId": "items", "propertyId": property },
-                    "label": { "en": property }, "control": "display"
-                }),
-            );
-            push_ptr(
-                ordered_grid_mut(ux_mut(&mut widget), mode),
-                "/component/fieldIds",
-                json!(field_id),
-            );
-        }
-    }
-    assert_clean(&findings_with_support(widget.clone(), support.clone(), &[]));
-    for mode in ["create", "edit"] {
-        for (property, control) in [("double_quantity", "number"), ("has_quantity", "checkbox")] {
-            let mut editable = widget.clone();
-            let index = field_index(&editable, &format!("{mode}-{property}"));
-            let fptr = format!("/fields/{index}");
-            set_key(ux_mut(&mut editable), &fptr, "control", json!(control));
-            set_key(
-                ux_mut(&mut editable),
-                &fptr,
-                "readOnlyWhen",
-                j(r#"{"expression":"true","inputs":{}}"#),
-            );
-            let found = findings_with_support(editable, support.clone(), &[]);
-            assert_issue(
-                &found,
-                &format!("/fields/{index}/control"),
-                "action-derived properties",
-            );
-            assert_issue(&found, "/component/fieldIds/", "action-derived properties");
-        }
-    }
-}
-
-#[test]
-fn ordered_rows_lifecycle_controls_and_defaults() {
-    let support = ordered_rows_with_display_only_properties();
-    assert_clean(&findings_with_support(
-        ordered_rows_display_widget(),
-        support.clone(),
-        &[],
-    ));
-    for (field_id, expected_msg) in [
-        (
-            "edit-parent-lifecycle-state",
-            "lifecycle-managed parent properties are read-only",
-        ),
-        (
-            "edit-item-lifecycle-state",
-            "lifecycle-managed properties are read-only",
-        ),
-    ] {
-        let mut editable = ordered_rows_display_widget();
-        let index = field_index(&editable, field_id);
-        set_key(
-            ux_mut(&mut editable),
-            &format!("/fields/{index}"),
-            "control",
-            json!("text"),
-        );
-        assert_issue(
-            &findings_with_support(editable, support.clone(), &[]),
-            &format!("/fields/{index}/control"),
-            expected_msg,
-        );
-    }
-    for (entity_idx, prop_id, pointer, expected_msg) in [
-        (
-            1,
-            "row_state",
-            "/component/fieldIds",
-            "child grid Add requires lifecycle property \"row_state\" to declare a default in one of its initial states",
-        ),
-        (
-            0,
-            "status",
-            "/submitBindingId",
-            "create form requires lifecycle property \"status\" to declare a default in one of its initial states",
-        ),
-    ] {
-        let mut no_default = ordered_rows_with_display_only_properties();
-        del_key(
-            find_by_mut(
-                no_default.get_mut(entity_idx).req("entity"),
-                "/payload/objectType/properties",
-                "id",
-                prop_id,
-            ),
-            "",
-            "default",
-        );
-        assert_issue(
-            &findings_with_support(ordered_rows_display_widget(), no_default, &[]),
-            pointer,
-            expected_msg,
-        );
-    }
-}
-
-fn ordered_grid_mut<'a>(ux: &'a mut Value, mode: &str) -> &'a mut Value {
-    let form = find_by_mut(
-        ux,
-        "/pages/0/root/children",
-        "nodeId",
-        &format!("{mode}-order-form-node"),
-    );
-    find_by_mut(form, "/children", "nodeId", &format!("{mode}-order-grid"))
-}
-
-const ORDERED_ROWS_REFUSALS: &[SupportRefusalCase] = &[
-    (
-        |w, _| {
-            arr_mut(ux_mut(w), "/fields").retain(|f| f.at("fieldId") != "create-parent-customer");
-        },
-        "/forms/",
-        "required parent property \"customer_number\"",
-    ),
-    (
-        |w, _| {
-            let ux = ux_mut(w);
-            set_key(
-                ordered_grid_mut(ux, "create"),
-                "/component",
-                "fieldIds",
-                json!(["create-item-code"]),
-            );
-            arr_mut(ux, "/fields").retain(|f| f.at("fieldId") != "create-item-quantity");
-        },
-        "/component/fieldIds",
-        "required child property \"quantity\"",
-    ),
-    (
-        |w, _| {
-            apply_edits(
-                ux_mut(w),
-                &[
-                    r#"set /actionBindings/1/inputMapping parent = "input.draft.parent.order_number""#,
-                ],
-            );
-        },
-        "/actionBindings/1/inputMapping/parent",
-        "ZEN mapping",
-    ),
-    (
-        |w, _| {
-            let field = find_by_mut(ux_mut(w), "/fields", "fieldId", "edit-item-note");
-            set_key(
-                field,
-                "/readOnlyWhen/inputs",
-                "rowGridId",
-                json!("create-order-grid"),
-            );
-        },
-        "/readOnlyWhen/inputs/rowGridId",
-        "exact enclosing ChildGrid",
-    ),
-    (
-        |w, _| {
-            set_key(
-                ordered_grid_mut(ux_mut(w), "edit"),
-                "/component",
-                "orderingKey",
-                json!("rank"),
-            );
-        },
-        "component/orderingKey",
-        "must match the owned collection",
-    ),
-    (
-        |w, _| {
-            set_key(
-                ordered_grid_mut(ux_mut(w), "edit"),
-                "/component",
-                "maxRows",
-                json!(4),
-            );
-        },
-        "component/maxRows",
-        "must be positive and no greater",
-    ),
-    (
-        |w, support| {
-            apply_edits(
-                support.get_mut(1).req("child"),
-                &[
-                    r#"push /payload/objectType/properties = {"id":"computed_quantity","type":{"kind":"integer"},"computed":"self.quantity * 2"}"#,
-                ],
-            );
-            let field = find_by_mut(ux_mut(w), "/fields", "fieldId", "edit-item-quantity");
-            apply_edits(
-                field,
-                &[
-                    r#"set . readOnlyWhen = {"expression":"input.row.computed_quantity > 0","inputs":{"rowGridId":"edit-order-grid"}}"#,
-                ],
-            );
-        },
-        "/readOnlyWhen",
-        "computed_quantity",
-    ),
-];
-
-#[test]
-fn ordered_rows_coverage_conditions_and_bounds() {
-    for &(edit, pointer, message) in ORDERED_ROWS_REFUSALS {
-        let mut widget = ordered_rows_widget();
-        let mut support = ordered_rows_support();
-        edit(&mut widget, &mut support);
-        assert_issue(
-            &findings_with_support(widget, support, &[]),
-            pointer,
-            message,
-        );
-    }
-}
-
-#[test]
-fn child_grid_row_ids_must_admit_generated_uuids() {
-    for (type_raw, constraints_raw, refused) in [
-        (r#"{"kind":"text","format":"email"}"#, "{}", true),
-        (r#"{"kind":"text"}"#, r#"{"minLength":100}"#, true),
-        (r#"{"kind":"text"}"#, r#"{"maxLength":20}"#, true),
-        (r#"{"kind":"text"}"#, r#"{"pattern":"^ROW-[0-9]+$"}"#, true),
-        (
-            r#"{"kind":"text","format":"uuid"}"#,
-            r#"{"minLength":36,"maxLength":36}"#,
-            false,
-        ),
-    ] {
-        let mut support = ordered_rows_support();
-        let prop = find_by_mut(
-            support.get_mut(1).req("child"),
-            "/payload/objectType/properties",
-            "id",
-            "row_id",
-        );
-        prop.set("type", j(type_raw));
-        prop.set("constraints", j(constraints_raw));
-        let found = findings_with_support(ordered_rows_widget(), support, &[]);
-        if refused {
-            assert_issue(&found, "/component/collectionId", "generated UUIDs");
-        } else {
-            assert_clean(&found);
-        }
-    }
-}
-
-#[test]
-fn generated_parent_key_controls_require_display_including_inherited_keys() {
-    for inherited in [false, true] {
-        let mut support = ordered_rows_support();
-        set_key(
-            support.first_mut().req("parent"),
-            "/payload/objectType/identity/0",
-            "namingSeries",
-            j(
-                r#"{"pattern":"ORD-{#####}","timezone":"UTC","resetPolicy":"never","gapPolicy":"gapless_within_commit"}"#,
-            ),
-        );
-        if inherited {
-            let mut base = support.first().req("parent").clone();
-            apply_edits(
-                &mut base,
-                &[
-                    r#"set . artifactId = "commerce.OrderBase.entity""#,
-                    r#"set . name = "commerce.OrderBase""#,
-                    r#"set /payload/objectType name = "commerce.OrderBase""#,
-                    "set /payload/objectType links = []",
-                    "set /payload/objectType ownedCollections = []",
-                ],
-            );
-            apply_edits(
-                support.first_mut().req("parent"),
-                &[
-                    "set /payload/objectType identity = []",
-                    r#"set /payload/objectType extends = "commerce.OrderBase""#,
-                    "set /payload/objectType properties = []",
-                ],
-            );
-            support.push(base);
-        }
-        let mut widget = ordered_rows_widget();
-        let ux = ux_mut(&mut widget);
-        arr_mut(ux, "/forms").retain(|f| f.at("formId") != "create-order-form");
-        arr_mut(ux, "/fields")
-            .retain(|f| f.pointer("/target/formId") != Some(&json!("create-order-form")));
-        arr_mut(ux, "/actionBindings").retain(|b| b.at("bindingId") != "create-order-rows");
-        arr_mut(ux, "/pages/0/root/children")
-            .retain(|n| n.at("nodeId") != "create-order-form-node");
-        push_ptr(
-            ux,
-            "/fields",
-            j(
-                r#"{"fieldId":"edit-generated-key","target":{"kind":"parent_property","formId":"edit-order-form","inputName":"parent","propertyId":"order_id"},"label":{"en":"Generated key"},"control":"display"}"#,
-            ),
-        );
-        push_ptr(
-            find_by_mut(
-                ux,
-                "/pages/0/root/children",
-                "nodeId",
-                "edit-order-form-node",
-            ),
-            "/children",
-            field_node("edit-generated-key-node", "edit-generated-key"),
-        );
-        assert_clean(&findings_with_support(widget.clone(), support.clone(), &[]));
-        let index = field_index(&widget, "edit-generated-key");
-        let fptr = format!("/fields/{index}");
-        for conditional in [false, true] {
-            set_key(ux_mut(&mut widget), &fptr, "control", json!("text"));
-            if conditional {
-                set_key(
-                    ux_mut(&mut widget),
-                    &fptr,
-                    "readOnlyWhen",
-                    j(r#"{"expression":"true","inputs":{}}"#),
-                );
-            }
-            assert_issue(
-                &findings_with_support(widget.clone(), support.clone(), &[]),
-                &format!("/fields/{index}/control"),
-                "generated parent properties are also read-only",
-            );
-        }
-    }
-}
-
-// ============================================================================
-// Core orders fixture, transitions, and base UX refusal matrices
-// ============================================================================
-
-#[test]
-fn orders_page_composes_bounded_reads_customer_navigation_and_action_form() {
-    assert_clean(&findings(widget()));
-}
-
-#[test]
-fn fixture_row_transition_uses_the_runtime_id_instead_of_the_business_order_id() {
-    let mut value = widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /actionBindings/0/inputMapping orderId = "input.recordKey""#,
-                r#"set /actionBindings/0/inputMapping reason = "\"Approved\"""#,
-                "del /actionBindings/0/inputs draftFormId",
-                "del /actionPlacements/0 formId",
-                "set . forms = []",
-            ],
-        );
-        arr_mut(ux, "/fields").retain(|f| f.pointer("/target/kind") != Some(&json!("form_input")));
-        arr_mut(ux, "/pages/0/root/children").remove(2);
-    });
-    let support = vec![
-        transition_order_entity(),
-        customer_entity(),
-        fixture_approve_transition_action(),
-    ];
-    assert_clean(&findings_with_support(value.clone(), support.clone(), &[]));
-    set_key(
-        ux_mut(&mut value),
-        "/actionBindings/0/inputMapping",
-        "orderId",
-        json!("input.record.order_id"),
-    );
-    assert_issue(
-        &findings_with_support(value, support, &[]),
-        "/pages/0/root/children/0/children/1",
-        "objectIdField must map directly from input.recordKey",
-    );
-}
-
-const BASE_MAPPING_AND_CONDITION_REFUSALS: &[(&[&str], &str, &str)] = &[
-    (
-        &[r#"set /fields/0/target/property propertyId = "order_numeral""#],
-        "/fields/0/target/property",
-        "property",
-    ),
-    (
-        &[
-            r#"set /actionBindings/0/inputs recordBindingId = "orders""#,
-            r#"set /actionBindings/0/inputMapping reason = "input.record.revision""#,
-        ],
-        "/actionBindings/0/inputMapping/reason",
-        "incompatible",
-    ),
-    (
-        &["del /actionBindings/0/inputMapping orderId"],
-        "/forms/0/submitBindingId",
-        "required submit input",
-    ),
-    (
-        &[r#"set /actionBindings/0/inputMapping undeclared = "input.draft.reason""#],
-        "/actionBindings/0/inputMapping/undeclared",
-        "not declared",
-    ),
-    (
-        &[r#"set /actionBindings/0/inputMapping reason = "null""#],
-        "/actionBindings/0/inputMapping/reason",
-        "incompatible",
-    ),
-    (
-        &[r#"set /actionBindings/0/inputMapping note = "input.record.optional_note""#],
-        "/actionBindings/0/inputMapping/note",
-        "may be null",
-    ),
-    (
-        &[r#"set /actionBindings/0/inputMapping metadata = "input.draft.reason""#],
-        "/actionBindings/0/inputMapping/metadata",
-        "incompatible",
-    ),
-    (
-        &[r#"set /forms/0 submitBindingId = "missing-action""#],
-        "/forms/0/submitBindingId",
-        "does not exist",
-    ),
-    (
-        &[r#"set /fields/0/visibleWhen expression = "input.record.status""#],
-        "/fields/0/visibleWhen",
-        "Boolean",
-    ),
-    (
-        &[r#"set /fields/0/visibleWhen expression = "input.actor.role == \"admin\"""#],
-        "/fields/0/visibleWhen",
-        "type-check",
-    ),
-    (
-        &[
-            r#"set /fields/0 visibleWhen = {"expression":"input.context.customerNumber != \"\"","inputs":{"contextPageId":"customer"}}"#,
-        ],
-        "/fields/0/visibleWhen/inputs/contextPageId",
-        "page",
-    ),
-    (
-        &[
-            r#"set /actionBindings/0/inputs contextPageId = "customer""#,
-            r#"set /actionBindings/0/inputMapping reason = "input.context.customerNumber""#,
-        ],
-        "/actionBindings/0",
-        "page",
-    ),
-];
-
-const BASE_BOUNDS_NAV_AND_TREE_REFUSALS: &[(&[&str], &str, &str)] = &[
-    (
-        &[r#"set /pages/0/root/children/0/component selection = "none""#],
-        "/dataBindings/1/query/sourceBindingId",
-        "source",
-    ),
-    (
-        &[
-            r#"push /overrides = {"targetSemanticId":"missing-semantic-id","value":{"kind":"label","value":{"en":"Missing"}}}"#,
-        ],
-        "/overrides/0/targetSemanticId",
-        "composed baseline page",
-    ),
-    (
-        &[r#"set /pages/0/root/children/0 nodeId = "orders-page""#],
-        "/pages/0/root/children/0/nodeId",
-        "unique",
-    ),
-    (
-        &["set /dataBindings/0/query/page maxSize = 0"],
-        "/dataBindings/0/query/page",
-        "positive",
-    ),
-    (
-        &["set /dataBindings/1/query maxRows = 0"],
-        "/dataBindings/1/query",
-        "positive",
-    ),
-    (
-        &["del /dataBindings/1/query maxRows"],
-        "/payload/ux",
-        "missing field",
-    ),
-    (
-        &["del /dataBindings/0/query/page maxSize"],
-        "/payload/ux",
-        "missing field",
-    ),
-    (
-        &[r#"set /dataBindings/1/query linkId = "unknown_link""#],
-        "/dataBindings/1/query/linkId",
-        "not declared",
-    ),
-    (
-        &[r#"set /dataBindings/1 object = {"id":"commerce.Order.entity","version":"0.1.0"}"#],
-        "/dataBindings/1/object",
-        "target",
-    ),
-    (
-        &[r#"set /fields/0 control = "number""#],
-        "/fields/0/control",
-        "incompatible",
-    ),
-    (
-        &[r#"set /navigationItems/0/destination pageId = "unknown-page""#],
-        "/navigationItems/0/destination/pageId",
-        "does not exist",
-    ),
-    (
-        &[r#"set /navigationItems/0 requiredCapability = " ""#],
-        "/navigationItems/0/requiredCapability",
-        "must not be blank",
-    ),
-    (
-        &[r#"set /app navigationItemIds = ["customer-nav"]"#],
-        "/navigationItems/0/destination/parameters/customerNumber",
-        "not available in this list row or detail context",
-    ),
-    (
-        &[
-            r#"set /forms/0/submit/confirmation severity = "irreversible""#,
-            r#"set /forms/0/submit/confirmation strength = "none""#,
-        ],
-        "/forms/0/submit/confirmation/strength",
-        "irreversible actions need typed confirmation",
-    ),
-    (
-        &[
-            r#"set /forms/0/submit/confirmation severity = "irreversible""#,
-            r#"set /forms/0/submit/confirmation strength = "typed""#,
-            "del /forms/0/submit/confirmation phrase",
-        ],
-        "/forms/0/submit/confirmation/phrase",
-        "typed confirmation requires nonblank localized confirmation text",
-    ),
-    (
-        &[
-            r#"set /pages/0/root/children/0/component selection = "multiple""#,
-            "del /actionPlacements/0 formId",
-        ],
-        "/forms/0/dataBindingId",
-        "prefill requires a declared record or list-row source",
-    ),
-    (
-        &[
-            r#"set /dataBindings/0/query filters = [{"property":{"bindingId":"orders","propertyId":"status"},"operator":"eq","value":{"kind":"record","property":{"bindingId":"orders","propertyId":"$key"}}}]"#,
-        ],
-        "/dataBindings/0/query/filters/0/value",
-        "runtime keys cannot supply query or filter values",
-    ),
-    (
-        &[
-            r#"set /dataBindings/2/query/key/0 value = {"kind":"record","property":{"bindingId":"orders","propertyId":"$key"}}"#,
-        ],
-        "/dataBindings/2/query/key/0/value",
-        "runtime keys cannot supply query or filter values",
-    ),
-];
-
-#[test]
-fn base_widget_ux_refusal_matrices() {
-    assert_clean(&widget_findings(widget_with(|ux| {
-        set_key(
-            ux,
-            "/actionBindings/0/inputMapping",
-            "comment",
-            json!("null"),
-        );
-    })));
-    assert_edit_matrix(BASE_MAPPING_AND_CONDITION_REFUSALS);
-    assert_edit_matrix(BASE_BOUNDS_NAV_AND_TREE_REFUSALS);
-}
-
-#[test]
-fn footer_and_toolbar_placement_invariants() {
-    for (mut value, edit, pointer, message) in [
-        (
-            widget_with_toolbar_action(),
-            r#"set /actionBindings/1/inputs selectionBindingId = "orders""#,
-            "/actionBindings/1",
-            "selection",
-        ),
-        (
-            widget_with_secondary_footer_action(),
-            r#"set /actionPlacements/1 bindingId = "approve""#,
-            "/pages/0/root/children/2/children/2/component/placementId",
-            "own submit action as a secondary footer action",
-        ),
-        (
-            widget_with_secondary_footer_action(),
-            r#"set /actionPlacements/1 formId = "approve-form""#,
-            "/actionPlacements/1/formId",
-            "must use the form's submit action binding",
-        ),
-    ] {
-        apply_edits(ux_mut(&mut value), &[edit]);
-        assert_issue(&widget_findings(value), pointer, message);
-    }
-}
-
-// ============================================================================
-// Record query cycles, nullable filters, sort/filter indexes, integer proofs
-// ============================================================================
-
-fn add_customer_detail_from_record(value: &mut Value, binding_id: &str, source_id: &str) {
-    let ux = ux_mut(value);
-    let mut binding = ptr_mut(ux, "/dataBindings/2").clone();
-    binding.set("bindingId", json!(binding_id));
-    set_key(
-        &mut binding,
-        "/query/key/0",
-        "value",
-        json!({ "kind": "record", "property": { "bindingId": source_id, "propertyId": "customer_number" } }),
-    );
-    push_ptr(ux, "/dataBindings", binding);
-    push_ptr(
-        ux,
-        "/pages/1/root/children",
-        json!({ "nodeId": format!("{binding_id}-node"), "component": { "kind": "detail", "dataBindingId": binding_id }, "children": [] }),
-    );
-}
-
-#[test]
-fn record_query_dependency_cycles_and_acyclicity() {
-    let mut acyclic = widget();
-    add_customer_detail_from_record(&mut acyclic, "related-customer", "customer-detail");
-    add_customer_detail_from_record(&mut acyclic, "related-customer-copy", "related-customer");
-    assert_clean(&widget_findings(acyclic));
-
-    let cases: &[WidgetCodeCase] = &[
-        (
-            |v| {
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"set /dataBindings/2/query/key/0 value = {"kind":"record","property":{"bindingId":"customer-detail","propertyId":"customer_number"}}"#,
-                    ],
-                );
-                add_customer_detail_from_record(v, "downstream-customer", "customer-detail");
-            },
-            "/dataBindings/2/query/key/0/value/property/bindingId",
-            &["customer-detail"],
-            &["downstream-customer"],
-        ),
-        (
-            |v| {
-                add_customer_detail_from_record(v, "related-customer", "customer-detail");
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"set /dataBindings/2/query/key/0 value = {"kind":"record","property":{"bindingId":"related-customer","propertyId":"customer_number"}}"#,
-                    ],
-                );
-            },
-            "/dataBindings/2/query/key/0/value/property/bindingId",
-            &["customer-detail", "related-customer"],
-            &[],
-        ),
-        (
-            |v| {
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"set /dataBindings/0/query/filters/0 value = {"kind":"record","property":{"bindingId":"orders","propertyId":"status"}}"#,
-                    ],
-                );
-            },
-            "/dataBindings/0/query/filters/0/value/property/bindingId",
-            &["orders"],
-            &[],
-        ),
-        (
-            |v| {
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"set /pages/0/root/children/1/component selection = "single""#,
-                        r#"set /dataBindings/0/query/filters/0 value = {"kind":"record","property":{"bindingId":"order-customers","propertyId":"display_name"}}"#,
-                    ],
-                );
-            },
-            "/dataBindings/0/query/filters/0/value/property/bindingId",
-            &["orders", "order-customers"],
-            &[],
-        ),
-    ];
-    for &(mutate, pointer, must_mention, must_not_mention) in cases {
-        let mut value = widget();
-        mutate(&mut value);
-        let found = widget_findings(value);
-        assert_issue(&found, pointer, "query record dependency cycle");
-        assert_eq!(
-            found.len(),
-            1,
-            "the cycle is the only invalid contract: {found:#?}"
-        );
-        let msg = &found.first().req("cycle finding").message;
-        for m in must_mention {
-            assert!(msg.contains(m), "expected {m} in {msg:?}");
-        }
-        for ex in must_not_mention {
-            assert!(!msg.contains(ex), "unexpected {ex} in {msg:?}");
-        }
-    }
-}
-
-#[test]
-fn nullable_filter_literals_require_an_operand_for_every_ordered_operator() {
-    const FILTER: &str = "/dataBindings/0/query/filters/0";
-    const VALUE: &str = "/dataBindings/0/query/filters/0/value";
-    let widget = widget_with(|ux| {
-        set_key(
-            ux,
-            "/dataBindings/0/query/filters/0/property",
-            "propertyId",
-            json!("optional_note"),
-        );
-    });
-    for (type_raw, nonnull) in [
-        (r#"{"kind":"text"}"#, json!("note")),
-        (r#"{"kind":"integer"}"#, json!(42)),
-        (r#"{"kind":"date"}"#, json!("2026-10-07")),
-        (
-            r#"{"kind":"timestamp","timezone":"utc"}"#,
-            json!("2026-10-07T00:00:00Z"),
-        ),
-    ] {
-        let mut support = support_artifacts();
-        set_key(
-            support.first_mut().req("order"),
-            "/payload/objectType/properties/6",
-            "type",
-            j(type_raw),
-        );
-        let check = |op, operand: Value| {
-            let mut value = widget.clone();
-            let filter = ptr_mut(ux_mut(&mut value), FILTER);
-            filter.set("operator", json!(op));
-            filter.set("value", json!({ "kind": "literal", "value": operand }));
-            findings_with_support(value, support.clone(), &[])
-        };
-        for op in ["lt", "lte", "gt", "gte"] {
-            let found = check(op, Value::Null);
-            assert_issue(&found, VALUE, "cannot be null");
-            assert_eq!(found.len(), 1);
-            assert_clean(&check(op, nonnull.clone()));
-        }
-        for (op, operand) in [
-            ("eq", Value::Null),
-            ("neq", Value::Null),
-            ("in", json!([null, nonnull])),
-        ] {
-            assert_clean(&check(op, operand));
-        }
-        if nonnull == json!(42) {
-            assert_issue(&check("gt", json!(1.5)), VALUE, "integer");
-        }
-    }
-}
-
-#[test]
-fn list_sort_binding_index_and_hierarchy_invariants() {
-    let multiple = widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"push /dataBindings/0/query/sort = {"property":{"bindingId":"orders","propertyId":"revision"},"direction":"asc"}"#,
-            ],
-        );
-    });
-    assert_issue(
-        &widget_findings(multiple),
-        "/dataBindings/0/query/sort",
-        "at most one sort key",
-    );
-
-    let mut computed = support_artifacts();
-    set_key(
-        computed.first_mut().req("order"),
-        "/payload/objectType/properties/1",
-        "computed",
-        json!("self.order_id"),
-    );
-    assert_issue(
-        &findings_with_support(widget(), computed, &[]),
-        "/dataBindings/0/query/sort/0/property",
-        "computed sort properties have no stored column",
-    );
-
-    let mut ts = support_artifacts();
-    set_key(
-        ts.first_mut().req("order"),
-        "/payload/objectType/properties/1",
-        "type",
-        j(r#"{"kind":"timestamp","timezone":"utc"}"#),
-    );
-    assert_issue(
-        &findings_with_support(widget(), ts, &[]),
-        "/dataBindings/0/query/sort/0/property",
-        "no exact binding-index order",
-    );
-
-    let overflow = widget_with(|ux| {
-        set_key(
-            ux,
-            "/dataBindings/0/query/sort/0/property",
-            "propertyId",
-            json!("overflow_sort"),
-        );
-    });
-    assert_issue(
-        &findings_with_support(overflow, overflow_order_support("overflow_sort"), &[]),
-        "/dataBindings/0/query/sort/0/property",
-        "overflow payload",
-    );
-
-    let root_support = with_base_order(&j(
-        r#"[{"id":"base_id","type":{"kind":"text"}},{"id":"base_number","type":{"kind":"text"}}]"#,
-    ));
-    let root_sort = widget_with(|ux| {
-        set_key(
-            ux,
-            "/dataBindings/0/query/sort/0/property",
-            "propertyId",
-            json!("base_number"),
-        );
-    });
-    assert_clean(&findings_with_support(root_sort, root_support, &[]));
-    assert_issue(
-        &findings_with_support(
-            widget(),
-            with_base_order(&j(r#"[{"id":"base_id","type":{"kind":"text"}}]"#)),
-            &[],
-        ),
-        "/dataBindings/0/query/sort/0/property",
-        "declared below the hierarchy root",
-    );
-}
-
-#[test]
-fn filters_require_direct_stored_columns_for_binding_indexes() {
-    let filter_on = |prop: &str, val: Value| {
-        widget_with(|ux| {
-            set_key(ux, "/fields/0", "control", json!("display"));
-            set_key(ux, "/dataBindings/0/query", "sort", json!([]));
-            set_key(
-                ux,
-                "/dataBindings/0/query/filters/0",
-                "property",
-                json!({ "bindingId": "orders", "propertyId": prop }),
-            );
-            set_key(
-                ux,
-                "/dataBindings/0/query/filters/0",
-                "value",
-                json!({ "kind": "literal", "value": val }),
-            );
-        })
-    };
-    let mut computed = support_artifacts();
-    set_key(
-        computed.first_mut().req("order"),
-        "/payload/objectType/properties/1",
-        "computed",
-        json!("self.order_id"),
-    );
-    assert_issue(
-        &findings_with_support(filter_on("order_number", json!("ORD-100")), computed, &[]),
-        "/dataBindings/0/query/filters/0/property",
-        "computed filter properties have no stored column",
-    );
-    for (type_raw, val) in [
-        (
-            r#"{"kind":"timestamp","timezone":"utc"}"#,
-            json!("2026-10-07T00:00:00Z"),
-        ),
-        (r#"{"kind":"decimal","scale":2}"#, Value::Null),
-    ] {
-        let mut s = support_artifacts();
-        set_key(
-            s.first_mut().req("order"),
-            "/payload/objectType/properties/1",
-            "type",
-            j(type_raw),
-        );
-        set_key(
-            s.first_mut().req("order"),
-            "/payload/objectType/properties/1",
-            "constraints",
-            j(r#"{"nullable":true}"#),
-        );
-        assert_clean(&findings_with_support(
-            filter_on("order_number", val),
-            s,
-            &[],
-        ));
-    }
-    assert_issue(
-        &findings_with_support(
-            filter_on("overflow_filter", json!("x")),
-            overflow_order_support("overflow_filter"),
-            &[],
-        ),
-        "/dataBindings/0/query/filters/0/property",
-        "overflow payload",
-    );
-}
-
-type SupportRefusalCase = (fn(&mut Value, &mut Vec<Value>), &'static str, &'static str);
-type WidgetCodeCase = (
-    fn(&mut Value),
-    &'static str,
-    &'static [&'static str],
-    &'static [&'static str],
-);
-type IntegerExpressionCase = (&'static str, Option<&'static str>);
-type IntegerSchemaCases = (&'static str, &'static str, &'static [IntegerExpressionCase]);
-const INTEGER_PROOF_CASES: &[IntegerSchemaCases] = &[
-    (
-        "expectedVersion",
-        "",
-        &[
-            ("42", None),
-            ("input.record.revision", None),
-            ("1.5", Some("integer")),
-            ("input.record.revision + 1", Some("integer")),
-            ("3 / 2", Some("integer")),
-        ],
-    ),
-    (
-        "count",
-        r#"{"type":"integer"}"#,
-        &[
-            ("{source: 'ui', count: 42}", None),
-            ("({source: 'ui', count: (input.record.revision)})", None),
-            ("{source: 'ui', count: 1.5}", Some("integer")),
-            (r#"{source: "ui", count: 1.5}"#, Some("integer")),
-            ("{source: 'ui', count: 1 + 1}", Some("integer")),
-            (
-                "{source: 'ui', count: input.record.revision + 1}",
-                Some("integer"),
-            ),
-        ],
-    ),
-    (
-        "samples",
-        r#"{"type":"array","items":{"type":"integer"}}"#,
-        &[
-            (
-                "{source: 'ui', samples: [(1), input.record.revision, 2]}",
-                None,
-            ),
-            ("{source: 'ui', samples: [42.0]}", None),
-            ("{source: 'ui', samples: [1, 1.5]}", Some("integer")),
-            (
-                "{source: 'ui', samples: [1, input.record.revision + 1]}",
-                Some("integer"),
-            ),
-        ],
-    ),
-    (
-        "samples",
-        r#"{"type":"array","items":{"type":["integer","null"]}}"#,
-        &[(
-            "{source: 'ui', samples: [1, null, input.record.revision]}",
-            Some("may be null"),
-        )],
-    ),
-    (
-        "rows",
-        r#"{"type":"array","items":{"type":"object","properties":{"count":{"type":["integer","null"]}},"required":["count"],"additionalProperties":false}}"#,
-        &[
-            ("{source: 'ui', rows: [{count: 1}, {count: null}]}", None),
-            (
-                "{source: 'ui', rows: [{count: 1}, {count: null}, {count: 1.5}]}",
-                Some("integer"),
-            ),
-        ],
-    ),
-    (
-        "rows",
-        r#"{"type":"array","items":{"type":"object","properties":{"counts":{"type":"array","items":{"type":"integer"}}},"required":["counts"],"additionalProperties":false}}"#,
-        &[
-            (
-                "{source: 'ui', rows: [{counts: [1, input.record.revision]}, {counts: [(2), 3]}]}",
-                None,
-            ),
-            (
-                "{source: 'ui', rows: [{counts: [1]}, {counts: [2, 1.5]}]}",
-                Some("integer"),
-            ),
-            (
-                "{source: 'ui', rows: [{counts: [1]}, {counts: [input.record.revision + 1]}]}",
-                Some("integer"),
-            ),
-        ],
-    ),
-    (
-        "matrix",
-        r#"{"type":"array","items":{"type":"array","items":{"type":"integer"}}}"#,
-        &[
-            (
-                "{source: 'ui', matrix: [[1, 2], [input.record.revision, 3]]}",
-                None,
-            ),
-            ("{source: 'ui', matrix: [[1], [2, 1.5]]}", Some("integer")),
-        ],
-    ),
-];
-
-/// Integer proof survives typed members and collections only when every
-/// expression preserves the integral declaration.
-#[test]
-fn integer_action_inputs_require_an_integral_proof() {
-    const MAPPING: &str = "/actionBindings/0/inputMapping";
-    for &(member, schema, expressions) in INTEGER_PROOF_CASES {
-        let mut support = support_artifacts();
-        let input = if schema.is_empty() {
-            "expectedVersion"
-        } else {
-            set_key(
-                support.get_mut(2).req("action"),
-                "/payload/inputSchema/properties/metadata/properties",
-                member,
-                j(schema),
-            );
-            "metadata"
-        };
-        for &(expression, expected) in expressions {
-            let value = widget_with(|ux| set_key(ux, MAPPING, input, json!(expression)));
-            let found = if schema.is_empty() {
-                widget_findings(value)
-            } else {
-                findings_with_support(value, support.clone(), &[])
-            };
-            match expected {
-                Some(message) => assert_issue(&found, &format!("{MAPPING}/{input}"), message),
-                None => assert_clean(&found),
-            }
-        }
-    }
-}
-
-// ============================================================================
-// Form inputs, edit version conflicts, array inputs, dependencies & scope
-// ============================================================================
-
-#[test]
-fn optional_and_display_form_input_contracts() {
-    assert_clean(&widget_findings(widget_with(|ux| {
-        add_approve_form_field(
-            ux,
-            "note",
-            "approve-note",
-            "text",
-            Some("input.draft.note"),
-            None,
-        );
-    })));
-    assert_issue(
-        &widget_findings(widget_with(|ux| {
-            add_approve_form_field(ux, "comment", "approve-comment", "text_area", None, None);
-        })),
-        "/forms/0/inputNames/2",
-        "no action input mapping",
-    );
-    assert_clean(&widget_findings(widget_with(|ux| {
-        add_approve_form_field(
-            ux,
-            "comment",
-            "approve-comment-display",
-            "display",
-            Some("input.draft.comment"),
-            None,
-        );
-    })));
-    assert_edit_matrix(&[
-        (
-            &[r#"set /fields/5 control = "display""#],
-            "/fields/5/target/initial",
-            "required display form input",
-        ),
-        (
-            &["del /fields/4/target initial"],
-            "/fields/4/target/initial",
-            "required display form input",
-        ),
-        (
-            &[r#"set /fields/4/target/initial propertyId = "revision""#],
-            "/fields/4/target/initial",
-            "type does not fit",
-        ),
-        (
-            &[
-                r#"set /forms/0 dataBindingId = "order-customers""#,
-                r#"set /fields/4/target initial = {"bindingId":"order-customers","propertyId":"display_name"}"#,
-            ],
-            "/fields/4/target/initial",
-            "unavailable from the form's record source",
-        ),
-    ]);
-}
-
-#[test]
-fn a_nullable_form_input_must_stay_clearable() {
-    let clear_pointers = |required_when: Option<Value>| -> Vec<String> {
-        findings(widget_with(|ux| {
-            add_approve_form_field(
-                ux,
-                "comment",
-                "approve-comment",
-                "text_area",
-                Some("input.draft.comment"),
-                required_when,
-            );
-        }))
-        .into_iter()
-        .filter(|f| f.code.as_str() == "widget.interaction.nullable_without_clear")
-        .map(|f| f.span.map_or_default(|span| span.pointer))
-        .collect()
-    };
-    assert_eq!(clear_pointers(None).len(), 0);
-    let found = clear_pointers(Some(j(r#"{"expression":"true","inputs":{}}"#)));
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(
-        found[0].starts_with("/payload/ux/pages/0/root/children/2/children/"),
-        "{found:?}"
-    );
-}
-
-#[test]
-fn optional_array_action_inputs_accept_an_empty_array_mapping() {
-    let mut array_action = action_artifact();
-    apply_edits(
-        &mut array_action,
-        &[
-            r#"set . artifactId = "commerce.order.tag.action""#,
-            r#"set . name = "Tag orders""#,
-            r#"set /payload actionId = "commerce.order.tag""#,
-            r#"set /payload inputSchema = {"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}},"required":[],"additionalProperties":false}"#,
-        ],
-    );
-    let mut value = widget();
-    push_dep(&mut value, "commerce.order.tag.action", "action");
-    apply_edits(
-        ux_mut(&mut value),
-        &[
-            r#"push /actionBindings = {"bindingId":"tag-orders","action":{"id":"commerce.order.tag.action","version":"0.1.0"},"inputMapping":{"tags":"[]"},"inputs":{},"requiredCapability":"commerce.order.tag"}"#,
-        ],
-    );
-    let mut support = support_artifacts();
-    support.push(array_action);
-    assert_contract_clean(
-        &findings_with_support(value, support, &[]),
-        &["widget.interaction.control_missing_for_transition"],
-    );
-}
-
-#[test]
-fn edit_forms_require_a_matching_version_input_mapping() {
-    let mut valid = widget();
-    push_dep(&mut valid, "commerce.order.edit.action", "action");
-    let ux = ux_mut(&mut valid);
-    apply_edits(
-        ux,
-        &[
-            r#"push /dataBindings = {"bindingId":"order-detail","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"kind":"object_detail","key":[{"propertyId":"order_id","value":{"kind":"literal","value":"ORD-100"}}]}}"#,
-            r#"set /actionBindings/0 action = {"id":"commerce.order.edit.action","version":"0.1.0"}"#,
-            r#"set /actionBindings/0/inputs recordBindingId = "order-detail""#,
-            r#"set /actionBindings/0/inputMapping expectedVersion = "input.record.revision""#,
-            r#"set /forms/0 mode = "edit""#,
-            r#"set /forms/0 dataBindingId = "order-detail""#,
-            r#"set /forms/0 versionConflictBinding = {"property":{"bindingId":"order-detail","propertyId":"revision"},"inputName":"expectedVersion","onConflict":"reject_and_retain_draft"}"#,
-            r#"set /actionPlacements/0/enabledWhen/inputs recordBindingId = "order-detail""#,
-            r#"set /actionPlacements/0 location = "detail""#,
-            "del /actionPlacements/0 selectionBindingId",
-            r#"set /fields/4/target initial = {"bindingId":"order-detail","propertyId":"order_id"}"#,
-        ],
-    );
-    let action_node = arr_mut(ux, "/pages/0/root/children/0/children").remove(1);
-    push_ptr(
-        ux,
-        "/pages/0/root/children",
-        json!({
-            "nodeId": "order-detail-edit-surface-node", "semanticId": "order-detail-edit-surface",
-            "component": { "kind": "detail", "dataBindingId": "order-detail" }, "children": [action_node]
-        }),
-    );
-    let mut support = support_artifacts();
-    support.push(required_version_action_artifact());
-    assert_clean(&findings_with_support(valid.clone(), support.clone(), &[]));
-    apply_edits(
-        ux_mut(&mut valid),
-        &[
-            r#"set /actionBindings/0/inputs recordBindingId = "orders""#,
-            r#"set /actionBindings/0/inputMapping expectedVersion = "input.record.revision""#,
-        ],
-    );
-    assert_issue(
-        &findings_with_support(valid, support, &[]),
-        "/forms/0/versionConflictBinding/inputName",
-        "matching edited record",
-    );
-}
-
-#[test]
-fn references_require_exact_envelope_dependencies_and_compatible_scope() {
-    let mut missing_dep = widget();
-    missing_dep.set(
-        "dependencies",
-        json!([
-            dep_entry("commerce.Order.entity", "entity"),
-            dep_entry("commerce.order.approve.action", "action")
-        ]),
-    );
-    assert_issue(
-        &widget_findings(missing_dep),
-        "/dataBindings/1/object",
-        "dependency",
-    );
-
-    let mut customer = customer_entity();
-    set_key(&mut customer, "/scope", "orgId", json!("org_elsewhere"));
-    let found = findings_with_support(
-        widget(),
-        vec![order_entity(), customer, action_artifact()],
-        &[],
-    );
-    assert!(
-        found
-            .iter()
-            .any(|f| f.artifact_id.as_deref() == Some(WIDGET_ID)
-                && f.code.as_str() == "artifact_set.scope.incompatible_reference"),
-        "expected scope incompatibility on the widget reference; got {found:#?}"
-    );
-}
-
-// ============================================================================
-// Composition, baseline overrides, and enum selects
-// ============================================================================
-
-fn baseline_widget(semantic_id: &str) -> Value {
-    let mut base = j(r#"{
-        "irVersion":"0.1","artifactId":"commerce.widget.baseline","kind":"widget",
-        "namespace":"commerce","name":"Baseline widget","version":"0.1.0","lifecycle":"draft",
-        "scope":{"orgId":"org_demo","environmentId":"dev"},
-        "dependencies":[{"artifactId":"crm.Customer.entity","kind":"entity","version":"0.1.0","required":true}],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{
-            "widgetVersion":"0.1","widgetId":"commerce.widget.baseline",
-            "dataDependencies":[],"viewStates":[{"stateId":"ready","kind":"ready"}],
-            "actionBindings":[],"permissions":[],
-            "ux":{
-                "uxVersion":"0.1",
-                "pages":[{"pageId":"baseline-page","name":"Baseline","contextParams":[],"root":{"nodeId":"baseline-root","component":{"kind":"field","fieldId":"baseline-revision-field"},"children":[]}}],
-                "dataBindings":[{"bindingId":"orders","object":{"id":"crm.Customer.entity","version":"0.1.0"},"query":{"kind":"object_detail","key":[{"propertyId":"customer_number","value":{"kind":"literal","value":"C-001"}}]}}],
-                "actionBindings":[],
-                "fields":[{"fieldId":"baseline-revision-field","target":{"kind":"property","property":{"bindingId":"orders","propertyId":"revision"}},"label":{"en":"Revision"},"control":"text"}],
-                "forms":[],"actionPlacements":[],"navigationItems":[],"overrides":[]
-            }
-        }
-    }"#);
-    set_key(
-        ux_mut(&mut base),
-        "/pages/0/root",
-        "semanticId",
-        json!(semantic_id),
-    );
-    base
-}
-
-fn required_form_input_baseline() -> Value {
-    let mut baseline = baseline_widget("baseline-form-surface");
-    baseline.set(
-        "dependencies",
-        json!([dep_entry("commerce.order.approve.action", "action")]),
-    );
-    apply_edits(
-        ux_mut(&mut baseline),
-        &[
-            "set . dataBindings = []",
-            r#"set . actionBindings = [{"bindingId":"baseline-submit","action":{"id":"commerce.order.approve.action","version":"0.1.0"},"inputMapping":{"orderId":"\"ORD-100\"","reason":"input.draft.reason"},"inputs":{"draftFormId":"baseline-form"},"requiredCapability":"commerce.order.approve"}]"#,
-            r#"set . forms = [{"formId":"baseline-form","mode":"action_input","inputNames":["reason"],"submitBindingId":"baseline-submit","submit":{"label":{"en":"Approve"},"confirmation":{"severity":"safe","strength":"none"}}}]"#,
-            r#"set . fields = [{"fieldId":"baseline-required-reason","target":{"kind":"form_input","formId":"baseline-form","inputName":"reason"},"label":{"en":"Reason"},"control":"text_area"}]"#,
-            r#"set /pages/0/root component = {"kind":"form","formId":"baseline-form"}"#,
-            r#"set /pages/0/root children = [{"nodeId":"baseline-required-reason-node","semanticId":"baseline-required-alias","component":{"kind":"field","fieldId":"baseline-required-reason"},"children":[]}]"#,
-        ],
-    );
-    baseline
-}
-
-fn compose_baseline(mut value: Value) -> Value {
-    set_key(ux_mut(&mut value), "", "overrides", json!([]));
-    push_dep(&mut value, "commerce.widget.baseline", "widget");
-    apply_edits(
-        ux_mut(&mut value),
-        &[
-            r#"push /pages/0/root/children = {"nodeId":"baseline-composition-node","semanticId":"baseline-composition","component":{"kind":"composition","widget":{"id":"commerce.widget.baseline","version":"0.1.0"},"pageId":"baseline-page"},"children":[]}"#,
-        ],
-    );
-    value
-}
-
-fn enum_select_baseline(control: &str, option_key_type: Option<&str>) -> (Value, Vec<Value>) {
-    let mut baseline = baseline_widget("baseline-revision");
-    let mut support = support_artifacts();
-    set_key(
-        support.get_mut(1).req("customer"),
-        "/payload/objectType/properties/2",
-        "type",
-        j(r#"{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}"#),
-    );
-    set_key(
-        ux_mut(&mut baseline),
-        "/fields/0",
-        "control",
-        json!(control),
-    );
-    if let Some(key_raw) = option_key_type {
-        support.push(entity(
-            "commerce.StatusOption.entity",
-            "commerce.StatusOption",
-            &json!([{ "id": "status_id", "type": j(key_raw) }]),
-            "status_id",
-            &json!([]),
-        ));
-        push_dep(&mut baseline, "commerce.StatusOption.entity", "entity");
-        apply_edits(
-            ux_mut(&mut baseline),
-            &[
-                r#"push /dataBindings = {"bindingId":"status-options","object":{"id":"commerce.StatusOption.entity","version":"0.1.0"},"query":{"kind":"object_list","filters":[],"sort":[],"page":{"size":10,"maxSize":10}}}"#,
-                r#"set /fields/0 optionQueryBindingId = "status-options""#,
-            ],
-        );
-    }
-    (baseline, support)
-}
-
-fn baseline_list_host(selection: &str, override_cond: &Value) -> (Value, Value) {
-    let mut baseline = baseline_widget("baseline-list-semantic");
-    baseline.set(
-        "dependencies",
-        json!([dep_entry("commerce.Order.entity", "entity")]),
-    );
-    *ptr_mut(ux_mut(&mut baseline), "/dataBindings/0") = widget()
-        .pointer("/payload/ux/dataBindings/0")
-        .req("orders binding")
-        .clone();
-    set_key(
-        ux_mut(&mut baseline),
-        "/fields/0/target/property",
-        "propertyId",
-        json!("order_number"),
-    );
-    set_key(
-        ux_mut(&mut baseline),
-        "/pages/0/root",
-        "component",
-        json!({ "kind": "list", "dataBindingId": "orders", "selection": selection, "fields": [{ "bindingId": "orders", "propertyId": "order_number" }] }),
-    );
-    let mut host = baseline.clone();
-    host.set("artifactId", json!(WIDGET_ID));
-    set_key(&mut host, "/payload", "widgetId", json!(WIDGET_ID));
-    push_dep(&mut host, "commerce.widget.baseline", "widget");
-    apply_edits(
-        ux_mut(&mut host),
-        &[
-            "set . fields = []",
-            r#"set /pages/0 pageId = "host-page""#,
-            r#"set /pages/0 root = {"nodeId":"host-composition","semanticId":"host-composition","component":{"kind":"composition","widget":{"id":"commerce.widget.baseline","version":"0.1.0"},"pageId":"baseline-page"},"children":[]}"#,
-        ],
-    );
-    set_key(
-        ux_mut(&mut host),
-        "",
-        "overrides",
-        json!([{ "targetSemanticId": "baseline-revision-field", "value": { "kind": "visibility", "condition": override_cond } }]),
-    );
-    (baseline, host)
-}
-
-/// a composed page is held to the declarations of the catalog entries it places, though
-/// they live outside the page.
-#[test]
-fn a_composed_page_is_held_to_its_placed_catalog_declarations() {
-    for (catalog_raw, refused) in [
-        (
-            r#"[{"entryId":"tile","label":{"en":"Tile"},"trust":"native"}]"#,
-            false,
-        ),
-        (
-            r#"[{"entryId":"tile","label":{"en":"Tile"},"trust":"native"},{"entryId":"tile","label":{"en":"Tile"},"trust":"native"}]"#,
-            true,
-        ),
-        (
-            r#"[{"entryId":"tile","label":{"en":"Tile"},"trust":"native","renders":"number"},{"entryId":"money","label":{"en":"Money"},"trust":"native","renders":"number"}]"#,
-            true,
-        ),
-        (
-            r#"[{"entryId":"tile","label":{"en":"Tile"},"trust":"native","machine":{"machineVersion":"0.1","initialStateId":"missing","fields":[],"events":[],"states":[{"stateId":"idle","role":"idle"}],"transitions":[]}}]"#,
-            true,
-        ),
-    ] {
-        let mut baseline = baseline_widget("baseline-revision");
-        let ux = ux_mut(&mut baseline);
-        ux.set("catalog", j(catalog_raw));
-        let field = ptr_mut(ux, "/pages/0/root").clone();
-        set_key(
-            ux,
-            "/pages/0",
-            "root",
-            json!({
-                "nodeId": "baseline-section", "semanticId": "baseline-section",
-                "component": { "kind": "section", "section": { "sectionId": "baseline", "kind": "section", "label": { "en": "Baseline" }, "fields": [], "order": 1 } },
-                "children": [field, { "nodeId": "baseline-tile", "semanticId": "baseline-tile", "component": { "kind": "catalog", "entry": { "entryId": "tile" } }, "children": [] }]
-            }),
-        );
-        let found = widget_findings_with_base(compose_baseline(widget()), &[baseline]);
-        assert_eq!(
-            found
-                .iter()
-                .any(|f| f.message.contains("fails typed UX validation")),
-            refused,
-            "{found:#?}"
-        );
-    }
-}
-
-#[test]
-fn enum_selects_and_imported_override_contexts() {
-    let mut bad_override = compose_baseline(widget());
-    apply_edits(
-        ux_mut(&mut bad_override),
-        &[
-            r#"push /overrides = {"targetSemanticId":"baseline-revision","value":{"kind":"control","control":"number"}}"#,
-        ],
-    );
-    assert_issue(
-        &findings_with_base(bad_override, &[baseline_widget("baseline-revision")]),
-        "/overrides/0/control",
-        "incompatible",
-    );
-
-    let mut select_base = baseline_widget("baseline-revision");
-    apply_edits(
-        ux_mut(&mut select_base),
-        &[
-            r#"push /dataBindings = {"bindingId":"customer-options","object":{"id":"crm.Customer.entity","version":"0.1.0"},"query":{"kind":"object_list","filters":[],"sort":[],"page":{"size":10,"maxSize":10}}}"#,
-            r#"set /fields/0 control = "select""#,
-            r#"set /fields/0 optionQueryBindingId = "customer-options""#,
-        ],
-    );
-    let mut select_host = compose_baseline(widget());
-    apply_edits(
-        ux_mut(&mut select_host),
-        &[
-            r#"set . overrides = [{"targetSemanticId":"baseline-revision","value":{"kind":"control","control":"select"}}]"#,
-        ],
-    );
-    assert_clean(&findings_with_base(select_host, &[select_base]));
-
-    let matching = r#"{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}"#;
-    for (option_key, direct_ok, override_check) in [
-        (None, true, Some(true)),
-        (Some(matching), true, Some(true)),
-        (Some(r#"{"kind":"integer"}"#), false, Some(false)),
-        (
-            Some(r#"{"kind":"enum","values":[{"value":"draft"},{"value":"cancelled"}]}"#),
-            false,
-            None,
-        ),
-    ] {
-        let (direct, support) = enum_select_baseline("select", option_key);
-        let found = findings_with_support(direct, support, &[]);
-        if direct_ok {
-            assert_clean(&found);
-        } else {
-            assert_issue(&found, "/fields/0/control", "incompatible");
-        }
-        if let Some(compatible) = override_check {
-            let (baseline, support) = enum_select_baseline("display", option_key);
-            assert_clean(&findings_with_support(
-                baseline.clone(),
-                support.clone(),
-                &[],
-            ));
-            let mut host = compose_baseline(widget());
-            apply_edits(
-                ux_mut(&mut host),
-                &[
-                    r#"set . overrides = [{"targetSemanticId":"baseline-revision-field","value":{"kind":"control","control":"select"}}]"#,
-                ],
-            );
-            let found = findings_with_support(host, support, &[baseline]);
-            if compatible {
-                assert_clean(&found);
-            } else {
-                assert_issue(&found, "/overrides/0/control", "incompatible");
-            }
-        }
-    }
-}
-
-#[test]
-fn composed_control_overrides_keep_required_form_initialization_metadata() {
-    let baseline = required_form_input_baseline();
-    assert_clean(&findings(baseline.clone()));
-    for target in ["baseline-required-alias", "baseline-required-reason"] {
-        let mut host = compose_baseline(widget());
-        set_key(
-            ux_mut(&mut host),
-            "",
-            "overrides",
-            json!([{ "targetSemanticId": target, "value": { "kind": "control", "control": "display" } }]),
-        );
-        assert_issue(
-            &findings_with_base(host, std::slice::from_ref(&baseline)),
-            "/overrides/0/value/control",
-            "required display form input",
-        );
-    }
-    let mut initialized = required_form_input_baseline();
-    push_dep(&mut initialized, "crm.Customer.entity", "entity");
-    let detail_binding = baseline_widget("baseline-detail")
-        .pointer("/payload/ux/dataBindings/0")
-        .req("detail")
-        .clone();
-    set_key(
-        ux_mut(&mut initialized),
-        "",
-        "dataBindings",
-        json!([detail_binding]),
-    );
-    apply_edits(
-        ux_mut(&mut initialized),
-        &[
-            r#"set /forms/0 dataBindingId = "orders""#,
-            r#"set /fields/0/target initial = {"bindingId":"orders","propertyId":"revision"}"#,
-        ],
-    );
-    assert_clean(&findings(initialized.clone()));
-    let mut host = compose_baseline(widget());
-    apply_edits(
-        ux_mut(&mut host),
-        &[
-            r#"set . overrides = [{"targetSemanticId":"baseline-required-alias","value":{"kind":"control","control":"display"}}]"#,
-        ],
-    );
-    assert_clean(&findings_with_base(host, &[initialized]));
-}
-
-#[test]
-fn composing_one_page_preserves_unrelated_forms_and_override_only_placements() {
-    let mut multi = baseline_widget("baseline-revision");
-    push_dep(&mut multi, "commerce.order.approve.action", "action");
-    apply_edits(
-        ux_mut(&mut multi),
-        &[
-            r#"set . actionBindings = [{"bindingId":"unrelated-submit","action":{"id":"commerce.order.approve.action","version":"0.1.0"},"inputMapping":{"orderId":"input.draft.orderId","reason":"input.draft.reason"},"inputs":{"draftFormId":"unrelated-form"},"requiredCapability":"commerce.order.approve"}]"#,
-            r#"set . forms = [{"formId":"unrelated-form","mode":"action_input","inputNames":["orderId","reason"],"submitBindingId":"unrelated-submit","submit":{"label":{"en":"Approve"},"confirmation":{"severity":"confirm","strength":"click"}}}]"#,
-            r#"push /fields = {"fieldId":"unrelated-order-id","target":{"kind":"form_input","formId":"unrelated-form","inputName":"orderId"},"label":{"en":"Order ID"},"control":"text"}"#,
-            r#"push /fields = {"fieldId":"unrelated-reason","target":{"kind":"form_input","formId":"unrelated-form","inputName":"reason"},"label":{"en":"Reason"},"control":"text_area"}"#,
-            r#"push /pages = {"pageId":"unrelated-page","name":"Unrelated action form","contextParams":[],"root":{"nodeId":"unrelated-root","semanticId":"unrelated-root-semantic","component":{"kind":"form","formId":"unrelated-form"},"children":[{"nodeId":"unrelated-order-id-node","component":{"kind":"field","fieldId":"unrelated-order-id"},"children":[]},{"nodeId":"unrelated-reason-node","component":{"kind":"field","fieldId":"unrelated-reason"},"children":[]}]}}"#,
-        ],
-    );
-    assert_clean(&findings(multi.clone()));
-    let host = widget_with(|ux| {
-        set_key(
-            ux,
-            "/pages/1/root",
-            "semanticId",
-            json!("unrelated-root-semantic"),
-        );
-    });
-    assert_clean(&findings_with_base(compose_baseline(host), &[multi]));
-
-    let mut act_base = baseline_widget("baseline-action-semantic");
-    push_dep(&mut act_base, "commerce.order.approve.action", "action");
-    apply_edits(
-        ux_mut(&mut act_base),
-        &[
-            "set . fields = []",
-            r#"set . actionBindings = [{"bindingId":"baseline-approve","action":{"id":"commerce.order.approve.action","version":"0.1.0"},"inputMapping":{"orderId":"\"ORD-100\"","reason":"\"Approved\""},"inputs":{},"requiredCapability":"commerce.order.approve"}]"#,
-            r#"set . actionPlacements = [{"placementId":"baseline-action","bindingId":"baseline-approve","label":{"en":"Approve"},"location":"toolbar","order":1,"selectionInputMapping":{},"confirmation":{"severity":"safe","strength":"none"}}]"#,
-            r#"set /pages/0/root component = {"kind":"action","placementId":"baseline-action"}"#,
-        ],
-    );
-    assert_clean(&findings(act_base.clone()));
-    let mut host = widget_with_toolbar_action();
-    let _ = arr_mut(ux_mut(&mut host), "/pages/0/root/children").pop();
-    let mut host = compose_baseline(host);
-    apply_edits(
-        ux_mut(&mut host),
-        &[
-            r#"set . overrides = [{"targetSemanticId":"baseline-action-semantic","value":{"kind":"action_placement","placementId":"approve-secondary-footer"}}]"#,
-        ],
-    );
-    assert_clean(&findings_with_base(host, &[act_base]));
-}
-
-#[test]
-fn composed_binding_surface_isolation() {
-    let (baseline, mut host) = baseline_list_host(
-        "none",
-        &j(
-            r#"{"expression":"input.record.status == \"draft\"","inputs":{"recordBindingId":"orders"}}"#,
-        ),
-    );
-    assert_clean(&findings(baseline.clone()));
-    assert_clean(&findings_with_base(
-        host.clone(),
-        std::slice::from_ref(&baseline),
-    ));
-    let composition = ptr_mut(ux_mut(&mut host), "/pages/0/root").clone();
-    set_key(
-        ux_mut(&mut host),
-        "/dataBindings/0/query/page",
-        "maxSize",
-        json!(20),
-    );
-    set_key(
-        ux_mut(&mut host),
-        "/pages/0",
-        "root",
-        json!({
-            "nodeId": "host-root",
-            "component": { "kind": "section", "section": { "sectionId": "host-section", "kind": "section", "label": { "en": "Host" }, "fields": [], "order": 1 } },
-            "children": [composition, { "nodeId": "host-alias-list", "component": { "kind": "list", "dataBindingId": "orders", "fields": [], "selection": "none" }, "children": [] }]
-        }),
-    );
-    let found = findings_with_base(host, &[baseline]);
-    assert_issue(
-        &found,
-        "/overrides/0/value/condition/inputs/recordBindingId",
-        "record input",
-    );
-    assert_eq!(
-        found.len(),
-        1,
-        "the imported row cannot borrow an alias binding"
-    );
-
-    let (baseline, mut host) = baseline_list_host(
-        "single",
-        &j(r#"{"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}}"#),
-    );
-    assert_clean(&findings(baseline.clone()));
-    assert_clean(&findings_with_base(
-        host.clone(),
-        std::slice::from_ref(&baseline),
-    ));
-    set_key(
-        ux_mut(&mut host),
-        "/dataBindings/0/query/page",
-        "maxSize",
-        json!(20),
-    );
-    assert_issue(
-        &findings_with_base(host, &[baseline]),
-        "/overrides/0/value/condition/inputs/selectionBindingId",
-        "selection",
-    );
-}
-
-#[test]
-fn composed_ownership_parameter_and_collision_refusals() {
-    let mut form_base = baseline_widget("baseline-form-owned");
-    push_dep(&mut form_base, "commerce.order.approve.action", "action");
-    apply_edits(
-        ux_mut(&mut form_base),
-        &[
-            "set . fields = []",
-            "set . dataBindings = []",
-            r#"set . actionBindings = [{"bindingId":"baseline-submit","action":{"id":"commerce.order.approve.action","version":"0.1.0"},"inputMapping":{"orderId":"\"ORD-100\"","reason":"\"Approved\""},"inputs":{},"requiredCapability":"commerce.order.approve"}]"#,
-            r#"set . forms = [{"formId":"baseline-form","mode":"action_input","inputNames":[],"submitBindingId":"baseline-submit","submit":{"label":{"en":"Approve"},"confirmation":{"severity":"safe","strength":"none"}}}]"#,
-            r#"set /pages/0/root component = {"kind":"form","formId":"baseline-form"}"#,
-        ],
-    );
-    assert_clean(&findings(form_base.clone()));
-    let mut host = compose_baseline(widget());
-    apply_edits(
-        ux_mut(&mut host),
-        &[
-            r#"set . overrides = [{"targetSemanticId":"baseline-form-owned","value":{"kind":"visibility","condition":{"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}}}}]"#,
-        ],
-    );
-    assert_issue(
-        &findings_with_base(host, &[form_base]),
-        "/overrides/0/value/condition/inputs/selectionBindingId",
-        "selection",
-    );
-
-    let mut sec_base = baseline_widget("baseline-order-section");
-    sec_base.set(
-        "dependencies",
-        json!([dep_entry("commerce.Order.entity", "entity")]),
-    );
-    *ptr_mut(ux_mut(&mut sec_base), "/dataBindings/0") = widget()
-        .pointer("/payload/ux/dataBindings/0")
-        .req("orders")
-        .clone();
-    apply_edits(
-        ux_mut(&mut sec_base),
-        &[
-            r#"set /fields/0/target property = {"bindingId":"orders","propertyId":"order_number"}"#,
-            r#"set /pages/0/root component = {"kind":"section","section":{"sectionId":"baseline-order-section","kind":"section","label":{"en":"Orders"},"fields":[{"bindingId":"orders","propertyId":"order_number"}],"order":1}}"#,
-            "set /pages/0/root children = []",
-        ],
-    );
-    assert_issue(
-        &findings(sec_base.clone()),
-        "/fields/0",
-        "field value requires an available",
-    );
-    assert_issue(
-        &findings_with_base(compose_baseline(widget()), &[sec_base]),
-        "/component",
-        "fails typed UX validation",
-    );
-
-    let mut param_base = baseline_widget("baseline-parameter-field");
-    apply_edits(
-        ux_mut(&mut param_base),
-        &[
-            r#"set /pages/0 contextParams = [{"paramId":"customerNumber","type":"text","required":true}]"#,
-        ],
-    );
-    assert_clean(&findings(param_base.clone()));
-    assert_issue(
-        &findings_with_base(compose_baseline(widget()), &[param_base]),
-        "/component/pageId",
-        "required context",
-    );
-
-    let found = widget_findings_with_base(
-        compose_baseline(widget()),
-        &[baseline_widget("orders-page")],
-    );
-    assert!(
-        found.iter().any(|f| f.message.contains("semantic")),
-        "expected imported semantic id collision; got {found:#?}"
-    );
-}
-
-// ============================================================================
-// Drafts, toolbar/footer placements, and multi-page / row context isolation
-// ============================================================================
-
-fn widget_with_secondary_footer_action() -> Value {
-    widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"push /actionBindings = {"bindingId":"approve-secondary","action":{"id":"commerce.order.approve.action","version":"0.1.0"},"inputMapping":{"orderId":"input.draft.orderId","reason":"input.draft.reason"},"inputs":{"draftFormId":"approve-form"},"requiredCapability":"commerce.order.approve"}"#,
-                r#"push /actionPlacements = {"placementId":"approve-secondary-footer","bindingId":"approve-secondary","label":{"en":"Save draft"},"location":"form_footer","order":2,"selectionInputMapping":{},"confirmation":{"severity":"confirm","strength":"click"}}"#,
-                r#"push /pages/0/root/children/2/children = {"nodeId":"approve-secondary-footer-node","semanticId":"approve-secondary-footer-action","component":{"kind":"action","placementId":"approve-secondary-footer"},"children":[]}"#,
-            ],
-        );
-    })
-}
-
-fn widget_with_toolbar_action() -> Value {
-    let mut value = widget_with_secondary_footer_action();
-    let ux = ux_mut(&mut value);
-    apply_edits(
-        ux,
-        &[
-            r#"set /actionBindings/1 inputMapping = {"orderId":"\"ORD-100\"","reason":"\"Approved from toolbar\""}"#,
-            "set /actionBindings/1 inputs = {}",
-            r#"set /actionPlacements/1 location = "toolbar""#,
-            r#"set /actionPlacements/1 confirmation = {"severity":"safe","strength":"none"}"#,
-        ],
-    );
-    let action_node = arr_mut(ux, "/pages/0/root/children/2/children")
-        .pop()
-        .req("secondary action");
-    push_ptr(ux, "/pages/0/root/children", action_node);
-    value
-}
-
-fn widget_with_zero_input_toolbar_action() -> Value {
-    let mut value = widget_with_toolbar_action();
-    push_dep(&mut value, "commerce.order.noop.action", "action");
-    apply_edits(
-        ux_mut(&mut value),
-        &[
-            r#"set /actionBindings/1 action = {"id":"commerce.order.noop.action","version":"0.1.0"}"#,
-            "set /actionBindings/1 inputMapping = {}",
-            "set /actionBindings/1 inputs = {}",
-        ],
-    );
-    value
-}
-
-fn widget_with_no_input_form() -> Value {
-    widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                "set /forms/0 inputNames = []",
-                r#"set /actionBindings/0 inputs = {"recordBindingId":"orders"}"#,
-                r#"set /actionBindings/0 inputMapping = {"orderId":"\"ORD-100\"","reason":"\"Approved\""}"#,
-                "set /pages/0/root/children/2 children = []",
-            ],
-        );
-        arr_mut(ux, "/fields").retain(|f| f.pointer("/target/kind") != Some(&json!("form_input")));
-    })
-}
-
-fn zero_input_widget_findings(value: Value) -> Vec<Diagnostic> {
-    let mut support = support_artifacts();
-    support.push(zero_input_action_artifact());
-    findings_with_support(value, support, &[])
-}
-
-#[test]
-fn zero_input_toolbar_binding_contracts() {
-    assert_clean(&widget_findings(widget_with_toolbar_action()));
-    assert_clean(&zero_input_widget_findings(
-        widget_with_zero_input_toolbar_action(),
-    ));
-    for (inputs_raw, pointer, message) in [
-        (
-            r#"{"recordBindingId":"missing-record"}"#,
-            "/actionBindings/1/inputs/recordBindingId",
-            "record input",
-        ),
-        (
-            r#"{"recordBindingId":"orders"}"#,
-            "/actionBindings/1/inputs/recordBindingId",
-            "record input",
-        ),
-        (
-            r#"{"selectionBindingId":"orders"}"#,
-            "/actionBindings/1/inputs/selectionBindingId",
-            "selection",
-        ),
-        (
-            r#"{"draftFormId":"approve-form"}"#,
-            "/actionBindings/1/inputs/draftFormId",
-            "every invocation",
-        ),
-        (
-            r#"{"contextPageId":"customer"}"#,
-            "/actionBindings/1/inputs/contextPageId",
-            "context is unavailable",
-        ),
-    ] {
-        let mut value = widget_with_zero_input_toolbar_action();
-        set_key(
-            ux_mut(&mut value),
-            "/actionBindings/1",
-            "inputs",
-            j(inputs_raw),
-        );
-        assert_issue(&zero_input_widget_findings(value), pointer, message);
-    }
-}
-
-#[test]
-fn empty_form_draft_and_render_node_contracts() {
-    let mut empty = widget_with_no_input_form();
-    assert_clean(&widget_findings(empty.clone()));
-    set_key(
-        ux_mut(&mut empty),
-        "/actionBindings/0/inputs",
-        "draftFormId",
-        json!("approve-form"),
-    );
-    assert_clean(&widget_findings(empty.clone()));
-    let mut bad_read = empty.clone();
-    set_key(
-        ux_mut(&mut bad_read),
-        "/actionBindings/0/inputMapping",
-        "orderId",
-        json!("input.draft.orderId"),
-    );
-    assert_issue(
-        &widget_findings(bad_read),
-        "/actionBindings/0/inputMapping/orderId",
-        "incompatible",
-    );
-    set_key(
-        ux_mut(&mut empty),
-        "/actionBindings/0/inputMapping",
-        "orderId",
-        json!("input.record.order_id"),
-    );
-    assert_clean(&widget_findings(empty.clone()));
-    set_key(
-        ux_mut(&mut empty),
-        "/actionBindings/0/inputs",
-        "draftFormId",
-        json!("other-form"),
-    );
-    assert_issue(
-        &widget_findings(empty),
-        "/forms/0/submitBindingId",
-        "declare this form",
-    );
-    assert_issue(
-        &widget_findings(widget_with(|ux| {
-            del_key(ux, "/actionBindings/0/inputs", "draftFormId");
-        })),
-        "/forms/0/submitBindingId",
-        "declare this form",
-    );
-
-    let mut unrendered = widget_with_no_input_form();
-    let form_node = arr_mut(ux_mut(&mut unrendered), "/pages/0/root/children").remove(2);
-    assert_issue(
-        &widget_findings(unrendered.clone()),
-        "/actionPlacements/0/formId",
-        "render",
-    );
-    push_ptr(ux_mut(&mut unrendered), "/pages/1/root/children", form_node);
-    assert_issue(
-        &widget_findings(unrendered),
-        "/actionPlacements/0/formId",
-        "render",
-    );
-}
-
-#[test]
-fn shared_binding_and_selection_opener_isolation() {
-    let shared_row = widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /pages/0/root/children/0/component selection = "none""#,
-                r#"set /actionBindings/0/inputMapping orderId = "input.record.order_id""#,
-            ],
-        );
-        let mut toolbar = ptr_mut(ux, "/actionPlacements/0").clone();
-        apply_edits(
-            &mut toolbar,
-            &[
-                r#"set . placementId = "approve-toolbar""#,
-                r#"set . location = "toolbar""#,
-                "del . selectionBindingId",
-                "del . enabledWhen",
-            ],
-        );
-        push_ptr(ux, "/actionPlacements", toolbar);
-        apply_edits(
-            ux,
-            &[
-                r#"push /pages/0/root/children = {"nodeId":"approve-toolbar-node","semanticId":"approve-toolbar-action","component":{"kind":"action","placementId":"approve-toolbar"},"children":[]}"#,
-            ],
-        );
-    });
-    assert_issue(&widget_findings(shared_row), "/actionBindings/0", "record");
-
-    let cond =
-        j(r#"{"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}}"#);
-    let mut opener = widget_with(|ux| {
-        set_key(ux, "/actionPlacements/0", "location", json!("selection"));
-        set_key(ux, "/actionPlacements/0", "enabledWhen", cond.clone());
-    });
-    assert_clean(&widget_findings(opener.clone()));
-    let mut submit_sel = opener.clone();
-    set_key(
-        ux_mut(&mut submit_sel),
-        "/actionBindings/0/inputs",
-        "selectionBindingId",
-        json!("orders"),
-    );
-    assert_issue(
-        &widget_findings(submit_sel),
-        "/actionBindings/0",
-        "selection",
-    );
-    set_key(ux_mut(&mut opener), "/fields/4", "visibleWhen", cond);
-    assert_issue(
-        &widget_findings(opener),
-        "/fields/4/visibleWhen/inputs/selectionBindingId",
-        "selection",
-    );
-}
-
-#[test]
-fn draft_backed_bindings_cannot_escape_their_owning_form() {
-    assert_clean(&widget_findings(widget_with_secondary_footer_action()));
-    for (location, target_ptr) in [
-        ("toolbar", "/pages/0/root/children"),
-        ("row", "/pages/0/root/children/0/children"),
-        ("selection", "/pages/0/root/children/0/children"),
-        ("detail", "/pages/1/root/children"),
-    ] {
-        let mut value = widget_with_secondary_footer_action();
-        let ux = ux_mut(&mut value);
-        set_key(ux, "/actionPlacements/1", "location", json!(location));
-        if matches!(location, "row" | "selection") {
-            set_key(
-                ux,
-                "/actionPlacements/1",
-                "selectionBindingId",
-                json!("orders"),
-            );
-        }
-        let node = arr_mut(ux, "/pages/0/root/children/2/children")
-            .pop()
-            .req("secondary action");
-        push_ptr(ux, target_ptr, node);
-        assert_issue(
-            &widget_findings(value),
-            "/actionBindings/1/inputs/draftFormId",
-            "every invocation",
-        );
-    }
-
-    let mut shared_toolbar = widget_with_secondary_footer_action();
-    let mut toolbar = ptr_mut(ux_mut(&mut shared_toolbar), "/actionPlacements/1").clone();
-    apply_edits(
-        &mut toolbar,
-        &[
-            r#"set . placementId = "secondary-toolbar""#,
-            r#"set . location = "toolbar""#,
-        ],
-    );
-    push_ptr(ux_mut(&mut shared_toolbar), "/actionPlacements", toolbar);
-    apply_edits(
-        ux_mut(&mut shared_toolbar),
-        &[
-            r#"push /pages/0/root/children = {"nodeId":"secondary-toolbar-node","component":{"kind":"action","placementId":"secondary-toolbar"},"children":[]}"#,
-        ],
-    );
-    assert_issue(
-        &widget_findings(shared_toolbar),
-        "/actionBindings/1/inputs/draftFormId",
-        "every invocation",
-    );
-
-    let mut other_form = widget_with_secondary_footer_action();
-    let ux = ux_mut(&mut other_form);
-    let mut form = ptr_mut(ux, "/forms/0").clone();
-    apply_edits(
-        &mut form,
-        &[
-            r#"set . formId = "other-form""#,
-            "set . inputNames = []",
-            r#"set . submitBindingId = "other-submit""#,
-        ],
-    );
-    let mut submit = ptr_mut(ux, "/actionBindings/0").clone();
-    apply_edits(
-        &mut submit,
-        &[
-            r#"set . bindingId = "other-submit""#,
-            "set . inputs = {}",
-            r#"set . inputMapping = {"orderId":"\"ORD-100\"","reason":"\"Approved\""}"#,
-        ],
-    );
-    push_ptr(ux, "/forms", form);
-    push_ptr(ux, "/actionBindings", submit);
-    apply_edits(
-        ux,
-        &[
-            r#"push /pages/0/root/children = {"nodeId":"other-form-node","component":{"kind":"form","formId":"other-form"},"children":[{"nodeId":"other-footer-node","component":{"kind":"action","placementId":"approve-secondary-footer"},"children":[]}]}"#,
-        ],
-    );
-    assert_issue(
-        &widget_findings(other_form),
-        "/actionBindings/1/inputs/draftFormId",
-        "every invocation",
-    );
-}
-
-#[test]
-fn draft_conditions_require_the_matching_form_at_each_render_site() {
-    let cond =
-        j(r#"{"expression":"input.draft.reason != \"\"","inputs":{"draftFormId":"approve-form"}}"#);
-    assert_clean(&widget_findings(widget_with(|ux| {
-        set_key(ux, "/fields/4", "visibleWhen", cond.clone());
-    })));
-    let mut footer = widget_with_secondary_footer_action();
-    set_key(
-        ux_mut(&mut footer),
-        "/actionPlacements/1",
-        "enabledWhen",
-        cond.clone(),
-    );
-    assert_clean(&widget_findings(footer));
-
-    for (collection, member) in [
-        ("fields", "visibleWhen"),
-        ("navigationItems", "visibleWhen"),
-        ("actionPlacements", "enabledWhen"),
-    ] {
-        assert_issue(
-            &widget_findings(widget_with(|ux| {
-                set_key(ux, &format!("/{collection}/0"), member, cond.clone());
-            })),
-            &format!("/{collection}/0/{member}/inputs/draftFormId"),
-            "matching form",
-        );
-    }
-    let mut composed = compose_baseline(widget());
-    set_key(
-        ux_mut(&mut composed),
-        "",
-        "overrides",
-        json!([{ "targetSemanticId": "baseline-revision-field", "value": { "kind": "visibility", "condition": cond } }]),
-    );
-    assert_issue(
-        &findings_with_base(composed, &[baseline_widget("baseline-root")]),
-        "/overrides/0/value/condition/inputs/draftFormId",
-        "matching form",
-    );
-}
-
-fn render_orders_list_on_customer_page(value: &mut Value) {
-    apply_edits(
-        ux_mut(value),
-        &[
-            r#"push /pages/1/root/children = {"nodeId":"customer-orders-list-node","component":{"kind":"list","dataBindingId":"orders","fields":[],"selection":"single"},"children":[]}"#,
-        ],
-    );
-}
-
-fn move_customer_navigation_to_page(value: &mut Value) {
-    let ux = ux_mut(value);
-    let navigation = arr_mut(ux, "/pages/0/root/children/0/children").remove(0);
-    apply_edits(
-        ux,
-        &[
-            r#"set /navigationItems/0 visibleWhen = {"expression":"input.record.status == \"draft\"","inputs":{"recordBindingId":"orders"}}"#,
-        ],
-    );
-    push_ptr(ux, "/pages/0/root/children", navigation);
-}
-
-type PageConsumerCase = (
-    fn() -> Value,
-    fn(&mut Value),
-    &'static str,
-    &'static str,
-    bool,
-);
-
-fn assert_page_consumer_cases(cases: &[PageConsumerCase]) {
-    for &(setup, copy_to_customer, pointer, message, recovers) in cases {
-        let mut value = setup();
-        assert_clean(&widget_findings(value.clone()));
-        copy_to_customer(&mut value);
-        assert_issue(&widget_findings(value.clone()), pointer, message);
-        if recovers {
-            render_orders_list_on_customer_page(&mut value);
-            assert_clean(&widget_findings(value));
-        }
-    }
-}
-
-#[test]
-fn selected_record_field_and_form_consumers_require_rendered_list() {
-    assert_page_consumer_cases(&[
-        (
-            || {
-                widget_with(|ux| {
-                    apply_edits(
-                        ux,
-                        &[
-                            r#"set /fields/0 visibleWhen = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}}"#,
-                        ],
-                    );
-                })
-            },
-            |v| {
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"push /pages/1/root/children = {"nodeId":"borrowed-order-number-node","semanticId":"borrowed-order-number","component":{"kind":"field","fieldId":"order-number"},"children":[]}"#,
-                    ],
-                );
-            },
-            "/fields/0/visibleWhen/inputs/selectionBindingId",
-            "selection",
-            false,
-        ),
-        (
-            widget,
-            |v| {
-                push_ptr(
-                    ux_mut(v),
-                    "/pages/1/root/children",
-                    field_node("customer-order-number-node", "order-number"),
-                );
-            },
-            "/fields/0/visibleWhen/inputs/recordBindingId",
-            "record input",
-            true,
-        ),
-        (
-            widget_with_no_input_form,
-            |v| {
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"push /pages/1/root/children = {"nodeId":"customer-approve-form-node","component":{"kind":"form","formId":"approve-form"},"children":[]}"#,
-                    ],
-                );
-            },
-            "/forms/0/dataBindingId",
-            "prefill",
-            true,
-        ),
-    ]);
-}
-
-#[test]
-fn selected_record_query_and_navigation_consumers_require_rendered_list() {
-    assert_page_consumer_cases(&[
-        (
-            || {
-                let mut v = widget();
-                let mut b = ptr_mut(ux_mut(&mut v), "/dataBindings/0").clone();
-                apply_edits(
-                    &mut b,
-                    &[
-                        r#"set . bindingId = "matching-orders""#,
-                        r#"set /query/filters/0/property bindingId = "matching-orders""#,
-                        r#"set /query/filters/0 value = {"kind":"record","property":{"bindingId":"orders","propertyId":"status"}}"#,
-                        "set /query sort = []",
-                    ],
-                );
-                push_ptr(ux_mut(&mut v), "/dataBindings", b);
-                apply_edits(
-                    ux_mut(&mut v),
-                    &[
-                        r#"push /pages/0/root/children = {"nodeId":"matching-orders-node","component":{"kind":"list","dataBindingId":"matching-orders","fields":[],"selection":"none"},"children":[]}"#,
-                    ],
-                );
-                v
-            },
-            |v| {
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"push /pages/1/root/children = {"nodeId":"customer-matching-orders-node","component":{"kind":"list","dataBindingId":"matching-orders","fields":[],"selection":"none"},"children":[]}"#,
-                    ],
-                );
-            },
-            "/dataBindings/3/query/filters/0/value",
-            "record value requires",
-            true,
-        ),
-        (
-            widget,
-            |v| {
-                let mut list = ptr_mut(ux_mut(v), "/pages/0/root/children/1").clone();
-                apply_edits(
-                    &mut list,
-                    &[
-                        r#"set . nodeId = "customer-linked-customers-node""#,
-                        r#"set . semanticId = "customer-linked-customers""#,
-                    ],
-                );
-                push_ptr(ux_mut(v), "/pages/1/root/children", list);
-            },
-            "/dataBindings/1/query/sourceBindingId",
-            "single-selection list",
-            true,
-        ),
-    ]);
-}
-
-#[test]
-fn selected_record_navigation_and_detail_consumers_require_rendered_list() {
-    assert_page_consumer_cases(&[
-        (
-            || {
-                widget_with(|ux| {
-                    apply_edits(
-                        ux,
-                        &[
-                            r#"set /navigationItems/0 visibleWhen = {"expression":"input.record.status == \"draft\"","inputs":{"recordBindingId":"orders"}}"#,
-                        ],
-                    );
-                })
-            },
-            |v| {
-                apply_edits(
-                    ux_mut(v),
-                    &[
-                        r#"push /pages/1/root/children = {"nodeId":"customer-navigation-borrowed-node","component":{"kind":"navigation","itemId":"customer-nav"},"children":[]}"#,
-                    ],
-                );
-            },
-            "/navigationItems/0/visibleWhen/inputs/recordBindingId",
-            "record input",
-            false,
-        ),
-        (
-            || {
-                let mut v = widget();
-                move_customer_navigation_to_page(&mut v);
-                set_key(
-                    ux_mut(&mut v),
-                    "/pages/0/root/children/1/component",
-                    "selection",
-                    json!("single"),
-                );
-                v
-            },
-            |v| {
-                let mut nav = ptr_mut(ux_mut(v), "/pages/0/root/children/3").clone();
-                apply_edits(
-                    &mut nav,
-                    &[
-                        r#"set . nodeId = "customer-selected-navigation-node""#,
-                        r#"set . semanticId = "customer-selected-navigation""#,
-                    ],
-                );
-                push_ptr(ux_mut(v), "/pages/1/root/children", nav);
-            },
-            "/navigationItems/0/visibleWhen/inputs/recordBindingId",
-            "record input",
-            true,
-        ),
-    ]);
-    let mut detail = widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /dataBindings/2/query/key/0 value = {"kind":"record","property":{"bindingId":"orders","propertyId":"customer_number"}}"#,
-            ],
-        );
-    });
-    assert_issue(
-        &widget_findings(detail.clone()),
-        "/dataBindings/2/query/key/0/value",
-        "record value requires",
-    );
-    render_orders_list_on_customer_page(&mut detail);
-    assert_clean(&widget_findings(detail));
-}
-
-fn widget_with_unselected_orders() -> Value {
-    widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /pages/0/root/children/0/component selection = "none""#,
-                r#"set /dataBindings/1 query = {"kind":"object_list","filters":[],"sort":[],"page":{"size":10,"maxSize":10}}"#,
-            ],
-        );
-    })
-}
-
-fn widget_with_unavailable_page_order_value(selection: &str, section: bool) -> Value {
-    widget_with(|ux| {
-        let _ = arr_mut(ux, "/pages/0/root/children/0/component/fields").remove(0);
-        set_key(
-            ux,
-            "/pages/0/root/children/0/component",
-            "selection",
-            json!(selection),
-        );
-        del_key(ux, "/fields/0", "visibleWhen");
-        if section {
-            apply_edits(
-                ux,
-                &[
-                    r#"set /pages/0/root/component/section fields = [{"bindingId":"orders","propertyId":"order_number"}]"#,
-                ],
-            );
-        } else {
-            push_ptr(
-                ux,
-                "/pages/0/root/children",
-                field_node("page-order-number-node", "order-number"),
-            );
-        }
-    })
-}
-
-#[test]
-fn row_surface_and_page_navigation_record_isolation() {
-    for section in [false, true] {
-        for selection in ["none", "multiple"] {
-            assert_issue(
-                &widget_findings(widget_with_unavailable_page_order_value(selection, section)),
-                "/fields/0",
-                "field value requires an available",
-            );
-        }
-        assert_clean(&widget_findings(widget_with_unavailable_page_order_value(
-            "single", section,
-        )));
-    }
-    assert_clean(&widget_findings(widget_with_unselected_orders()));
-
-    for keep_row_field in [false, true] {
-        let mut value = widget_with_unselected_orders();
-        if !keep_row_field {
-            let _ = arr_mut(
-                ux_mut(&mut value),
-                "/pages/0/root/children/0/component/fields",
-            )
-            .remove(0);
-        }
-        push_ptr(
-            ux_mut(&mut value),
-            "/pages/0/root/children",
-            field_node("page-order-number-node", "order-number"),
-        );
-        let found = widget_findings(value);
-        assert_issue(
-            &found,
-            "/fields/0/visibleWhen/inputs/recordBindingId",
-            "record input",
-        );
-        assert_issue(&found, "/fields/0", "field value requires an available");
-        assert_eq!(
-            found.len(),
-            2,
-            "the field and its condition both read the unavailable row"
-        );
-    }
-
-    let mut form_row = widget_with_unselected_orders();
-    apply_edits(
-        ux_mut(&mut form_row),
-        &[
-            r#"set /fields/4 visibleWhen = {"expression":"input.record.status == \"draft\"","inputs":{"recordBindingId":"orders"}}"#,
-        ],
-    );
-    assert_clean(&widget_findings(form_row));
-
-    let mut row_only = widget_with_unselected_orders();
-    move_customer_navigation_to_page(&mut row_only);
-    assert_issue(
-        &widget_findings(row_only),
-        "/navigationItems/0/visibleWhen/inputs/recordBindingId",
-        "record input",
-    );
-    let app_nav = widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /navigationItems/0 visibleWhen = {"expression":"input.record.status == \"draft\"","inputs":{"recordBindingId":"orders"}}"#,
-                r#"set /app navigationItemIds = ["customer-nav"]"#,
-            ],
-        );
-    });
-    assert_issue(
-        &widget_findings(app_nav),
-        "/navigationItems/0/visibleWhen/inputs/recordBindingId",
-        "record input",
-    );
-}
-
-// ============================================================================
-// Runtime keys and metric bucket display format
-// ============================================================================
-
-fn runtime_key_navigation_widget(source: Value) -> Value {
-    let mut parameters = serde_json::Map::new();
-    parameters.insert("orderKey".to_owned(), source);
-    widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"push /pages = {"pageId":"order-runtime-key","name":"Order runtime key","contextParams":[{"paramId":"orderKey","type":"text","required":true,"runtimeKeyOf":{"id":"commerce.Order.entity","version":"0.1.0"}}],"root":{"nodeId":"order-runtime-key-root","component":{"kind":"section","section":{"sectionId":"order-runtime-key-section","kind":"section","label":{"en":"Order runtime key"},"fields":[],"order":3}},"children":[]}}"#,
-                r#"push /app/pageRefs = {"pageId":"order-runtime-key"}"#,
-                r#"push /pages/0/root/children/0/children = {"nodeId":"order-runtime-key-navigation-node","component":{"kind":"navigation","itemId":"order-runtime-key-navigation"},"children":[]}"#,
-            ],
-        );
-        push_ptr(
-            ux,
-            "/navigationItems",
-            json!({
-                "itemId": "order-runtime-key-navigation", "label": { "en": "Open order runtime key" },
-                "requiredCapability": "commerce.order.read",
-                "destination": { "kind": "page", "pageId": "order-runtime-key", "parameters": parameters }
-            }),
-        );
-    })
-}
-
-#[test]
-fn navigation_runtime_keys_require_a_matching_marked_entity_and_record_context() {
-    let valid = runtime_key_navigation_widget(j(
-        r#"{"kind":"record","property":{"bindingId":"orders","propertyId":"$key"}}"#,
-    ));
-    assert_clean(&widget_findings(valid.clone()));
-    let mut routed = valid;
-    apply_edits(
-        ux_mut(&mut routed),
-        &[
-            r#"push /app/routes = {"routeId":"order-runtime-key-route","path":"/orders/by-runtime-key/{orderKey}","pageId":"order-runtime-key","parameters":[{"routeParameter":"orderKey","contextParameterId":"orderKey"}]}"#,
-        ],
-    );
-    assert_clean(&widget_findings(routed));
-
-    for (source_raw, extra_binding, message) in [
-        (
-            r#"{"kind":"record","property":{"bindingId":"customer-detail","propertyId":"$key"}}"#,
-            false,
-            "exact marked entity binding",
-        ),
-        (
-            r#"{"kind":"record","property":{"bindingId":"unknown-orders","propertyId":"$key"}}"#,
-            false,
-            "exact marked entity binding",
-        ),
-        (
-            r#"{"kind":"record","property":{"bindingId":"unrendered-order","propertyId":"$key"}}"#,
-            true,
-            "not available in this list row",
-        ),
-        (
-            r#"{"kind":"record","property":{"bindingId":"orders","propertyId":"order_id"}}"#,
-            false,
-            "matching runtime-key binding or marked context parameter",
-        ),
-        (
-            r#"{"kind":"literal","value":"business-1"}"#,
-            false,
-            "matching runtime-key binding or marked context parameter",
-        ),
-        (
-            r#"{"kind":"context_parameter","pageId":"customer","parameterId":"customerNumber"}"#,
-            false,
-            "same required text runtimeKeyOf entity",
-        ),
-    ] {
-        let mut value = runtime_key_navigation_widget(j(source_raw));
-        if extra_binding {
-            apply_edits(
-                ux_mut(&mut value),
-                &[
-                    r#"push /dataBindings = {"bindingId":"unrendered-order","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"kind":"object_list","filters":[],"sort":[],"page":{"size":10,"maxSize":10}}}"#,
-                ],
-            );
-        }
-        assert_issue(
-            &widget_findings(value),
-            "/navigationItems/1/destination/parameters/orderKey",
-            message,
-        );
-    }
-}
-
-#[test]
-fn navigation_forwards_runtime_key_context_only_with_the_same_entity_marker() {
-    let mut fwd = runtime_key_navigation_widget(j(
-        r#"{"kind":"record","property":{"bindingId":"orders","propertyId":"$key"}}"#,
-    ));
-    apply_edits(
-        ux_mut(&mut fwd),
-        &[
-            r#"push /pages = {"pageId":"order-runtime-key-source","name":"Order runtime key source","contextParams":[{"paramId":"sourceOrderKey","type":"text","required":true,"runtimeKeyOf":{"id":"commerce.Order.entity","version":"0.1.0"}}],"root":{"nodeId":"order-runtime-key-source-root","component":{"kind":"section","section":{"sectionId":"order-runtime-key-source-section","kind":"section","label":{"en":"Order runtime key source"},"fields":[],"order":4}},"children":[{"nodeId":"order-runtime-key-forward-node","component":{"kind":"navigation","itemId":"order-runtime-key-forward"},"children":[]}]}}"#,
-            r#"push /app/pageRefs = {"pageId":"order-runtime-key-source"}"#,
-            r#"push /navigationItems = {"itemId":"order-runtime-key-forward","label":{"en":"Forward order runtime key"},"requiredCapability":"commerce.order.read","destination":{"kind":"page","pageId":"order-runtime-key","parameters":{"orderKey":{"kind":"context_parameter","pageId":"order-runtime-key-source","parameterId":"sourceOrderKey"}}}}"#,
-        ],
-    );
-    assert_contract_clean(
-        &widget_findings(fwd.clone()),
-        &[
-            "widget.interaction.unreachable_page",
-            "widget.interaction.keyboard_unreachable_control",
-        ],
-    );
-    set_key(
-        ux_mut(&mut fwd),
-        "/pages/2/contextParams/0/runtimeKeyOf",
-        "id",
-        json!("crm.Customer.entity"),
-    );
-    assert_issue(
-        &widget_findings(fwd.clone()),
-        "/navigationItems/2/destination/parameters/orderKey",
-        "same required text runtimeKeyOf entity",
-    );
-    del_key(ux_mut(&mut fwd), "/pages/2/contextParams/0", "runtimeKeyOf");
-    assert_issue(
-        &widget_findings(fwd),
-        "/navigationItems/2/destination/parameters/orderKey",
-        "runtime-key context parameters cannot be copied to unmarked destination parameters",
-    );
-}
-
-#[test]
-fn runtime_detail_requires_the_exact_entity_marker_and_owning_page() {
-    let mut value = widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /pages/1/contextParams/0 runtimeKeyOf = {"id":"crm.Customer.entity","version":"0.1.0"}"#,
-                r#"set /dataBindings/2 query = {"kind":"object_runtime_detail","pageId":"customer","parameterId":"customerNumber"}"#,
-                "set . navigationItems = []",
-            ],
-        );
-        arr_mut(ux, "/pages/0/root/children/0/children")
-            .retain(|n| n.pointer("/component/kind") != Some(&json!("navigation")));
-    });
-    let mut base = support_artifacts();
-    del_key(
-        base.get_mut(1).req("customer"),
-        "/payload/objectType",
-        "identity",
-    );
-    assert_contract_clean(
-        &findings_with_support(value.clone(), base.clone(), &[]),
-        &[
-            "widget.interaction.unreachable_page",
-            "widget.interaction.keyboard_unreachable_control",
-        ],
-    );
-    set_key(
-        ux_mut(&mut value),
-        "/pages/1/contextParams/0/runtimeKeyOf",
-        "id",
-        json!("commerce.Order.entity"),
-    );
-    assert_issue(
-        &findings_with_support(value, base, &[]),
-        "/query/parameterId",
-        "exact bound entity",
-    );
-}
-
-fn metric_buckets_widget(nullable: bool) -> (Value, Vec<Value>) {
-    let mut support = support_artifacts();
-    push_ptr(
-        support.first_mut().req("order"),
-        "/payload/objectType/properties",
-        json!({ "id": "buckets", "type": { "kind": "json-ext" }, "constraints": { "nullable": nullable } }),
-    );
-    let value = widget_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /fields/1/target/property propertyId = "buckets""#,
-                r#"set /fields/1 format = "metric_buckets""#,
-                r#"set /pages/0/root/children/0/component/fields/1 propertyId = "buckets""#,
-            ],
-        );
-    });
-    (value, support)
-}
-
-#[test]
-fn metric_bucket_display_format_contracts() {
-    for nullable in [false, true] {
-        let (value, support) = metric_buckets_widget(nullable);
-        assert_clean(&findings_with_support(value, support, &[]));
-    }
-    assert_issue(
-        &widget_findings(widget_with(|ux| {
-            set_key(ux, "/fields/1", "format", json!("metric_buckets"));
-        })),
-        "/fields/1/format",
-        "json-ext property",
-    );
-    let (mut editable, support) = metric_buckets_widget(false);
-    set_key(
-        ux_mut(&mut editable),
-        "/fields/1",
-        "control",
-        json!("text_area"),
-    );
-    let found = findings_with_support(editable, support, &[]);
-    assert_issue(&found, "/fields/1/control", "incompatible");
-    assert_issue(&found, "/fields/1/format", "incompatible");
-    assert_issue(
-        &widget_findings(widget_with(|ux| {
-            set_key(ux, "/fields/4", "format", json!("metric_buckets"));
-        })),
-        "/fields/4/format",
-        "not an input",
-    );
+fn approve_machine() -> Value {
+    j(include_str!(
+        "../../../fixtures/ui/orders-approve.machine.json"
+    ))
 }
 
 fn machine_widget(machine: Value) -> Value {
-    widget_with(|ux| {
-        set_key(ux, "/pages/0", "machine", machine);
-        apply_edits(
-            ux,
-            &[
-                r#"set /pages/0 view = {"kind":"collection","subject":{"kind":"object_type","object":{"id":"commerce.Order.entity","version":"0.1.0"}}}"#,
-                r#"set /pages/0/root/children/0 behaviors = ["selection/selection-model","focus/roving-focus"]"#,
-            ],
-        );
-    })
-}
-
-/// The approve flow on the orders page: every outcome of the call is handled, errors recover, a
-/// cancel is a request whose outcome follows. The same document drives `@norn/demo-ui`'s machine tests.
-fn approve_machine() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../fixtures/ui/orders-approve.machine.json"
-    ))
-    .req("machine fixture should be JSON")
-}
-
-fn ui_codes(widget: Value) -> Vec<(String, String)> {
-    widget_findings(widget)
-        .into_iter()
-        .filter(|f| {
-            f.code.as_str().starts_with("widget.machine.")
-                || f.code.as_str().starts_with("widget.view.")
-        })
-        .map(|f| (f.code.as_str().to_owned(), f.message))
-        .collect()
-}
-
-fn assert_ui_code(widget: Value, code: &str, message_part: &str) {
-    let found = ui_codes(widget);
-    assert!(
-        found
-            .iter()
-            .any(|(c, m)| c == code && m.contains(message_part)),
-        "expected {code} containing {message_part:?}; got {found:#?}"
+    let mut doc = widget();
+    patches(
+        &mut doc,
+        r#"/payload/ux/pages/0/view = {"kind":"collection","subject":{"kind":"object_type","object":{"id":"commerce.Order.entity","version":"0.1.0"}}} ; /payload/ux/pages/0/root/children/0/behaviors = ["selection/selection-model","focus/roving-focus"]"#,
     );
+    doc.pointer_mut("/payload/ux/pages/0")
+        .req("orders page")
+        .set("machine", machine);
+    doc
 }
 
 fn edit(mut machine: Value, change: impl FnOnce(&mut Value)) -> Value {
@@ -3383,623 +47,885 @@ fn edit(mut machine: Value, change: impl FnOnce(&mut Value)) -> Value {
 }
 
 fn drop_transition(machine: &mut Value, id: &str) {
-    arr_mut(machine, "/transitions").retain(|t| t.at("transitionId") != id);
-}
-
-const MACHINE_REFUSALS: &[(&[&str], &str, &str)] = &[
-    (
-        &["drop on-timeout"],
-        "widget.machine.pending_outcome_uncovered",
-        "timeout",
-    ),
-    (
-        &["drop on-approval"],
-        "widget.machine.pending_outcome_uncovered",
-        "pending_approval",
-    ),
-    (
-        &["drop on-cancelled"],
-        "widget.machine.pending_outcome_uncovered",
-        "cancelled",
-    ),
-    (
-        &[r#"set /transitions/3 guard = "input.event.retryable""#],
-        "widget.machine.pending_outcome_uncovered",
-        "refused:permission",
-    ),
-    (
-        &[r#"set /events/5/source outcome = "answer_moved""#],
-        "widget.machine.outcome_impossible",
-        "answer_moved",
-    ),
-    (
-        &["drop approval-seen"],
-        "widget.machine.absorbing_state",
-        "awaiting-approval",
-    ),
-    (
-        &[r#"set /states/0 role = "pending""#],
-        "widget.machine.initial_not_idle",
-        "browsing",
-    ),
-    (
-        &["drop on-approval"],
-        "widget.machine.unreachable_state",
-        "awaiting-approval",
-    ),
-    (
-        &[
-            r#"push /events = {"eventId":"orders-changed","source":{"kind":"subscription","bindingId":"orders"}}"#,
-            "drop retry-failed",
-            r#"set /transitions/11 on = "orders-changed""#,
-        ],
-        "widget.machine.error_without_recovery",
-        "failed",
-    ),
-    (
-        &[
-            r#"push /transitions = {"transitionId":"walk-away","from":"approving","on":"dismiss","target":"browsing"}"#,
-        ],
-        "widget.machine.pending_abandoned",
-        "approving",
-    ),
-    (
-        &["set /transitions/0 effects = []"],
-        "widget.machine.pending_entered_without_start",
-        "approving",
-    ),
-    (
-        &[
-            r#"set /transitions/2 effects = [{"kind":"start","call":{"kind":"action","bindingId":"approve"}}]"#,
-        ],
-        "widget.machine.start_without_pending",
-        "browsing",
-    ),
-    (
-        &["del /states/1 deadlineMs"],
-        "widget.machine.pending_without_deadline",
-        "approving",
-    ),
-    (
-        &[
-            r#"push /events = {"eventId":"tick","source":{"kind":"timer","afterMs":1000}}"#,
-            r#"push /transitions = {"transitionId":"poll","from":"browsing","on":"tick","target":"browsing"}"#,
-        ],
-        "widget.machine.input_free_cycle",
-        "browsing",
-    ),
-    (
-        &[
-            r#"push /transitions = {"transitionId":"again","from":"refused","on":"dismiss","target":"browsing"}"#,
-        ],
-        "widget.machine.nondeterministic",
-        "dismiss",
-    ),
-    (
-        &[r#"set /transitions/3 assign = {"lastCode":"input.event.retryable"}"#],
-        "widget.machine.invalid_expression",
-        "type-check",
-    ),
-    (
-        &[r#"set /transitions/3 assign = {"missing":"input.event.code"}"#],
-        "widget.machine.unknown_reference",
-        "missing",
-    ),
-];
-
-const VIEW_REFUSALS: &[(&[&str], &str, &str)] = &[
-    (
-        &[r#"set /pages/0/view kind = "form""#],
-        "widget.view.subject_mismatch",
-        "Form",
-    ),
-    (
-        &[r#"set /pages/0/view/subject/object id = "crm.Invoice.entity""#],
-        "widget.view.subject_unbound",
-        "neither read",
-    ),
-    (
-        &[r#"set /pages/0/root behaviors = ["selection/selection-model"]"#],
-        "widget.view.behavior_unfit",
-        "orders-page",
-    ),
-];
-
-#[test]
-fn page_machine_admission_renderer_catalog_and_refusal_matrix() {
-    assert_eq!(ui_codes(machine_widget(approve_machine())), []);
-    let widget = envelope(machine_widget(approve_machine()));
-    let norn_ir::ArtifactPayload::Widget(payload) = &widget.payload else {
-        panic!("widget payload");
-    };
-    let ux: norn_ir::WidgetUx =
-        serde_json::from_value(serde_json::to_value(payload.ux.as_value().req("ux")).req("ux"))
-            .req("typed ux");
-    let catalog = norn_ui_checker::ui_sdk::renderer_capabilities(&ux);
-    for cap in [
-        "agent:confirm",
-        "agent:redaction",
-        "view:collection",
-        "component:list",
-        "behavior:selection/selection-model",
-        "behavior:focus/roving-focus",
-        "effect:start:action",
-        "effect:cancel",
-        "event:user",
-        "outcome:pending_approval",
-    ] {
-        assert!(catalog.contains(cap), "{cap} missing from {catalog:?}");
-    }
-    for &(edits, code, part) in MACHINE_REFUSALS {
-        assert_ui_code(
-            edit(approve_machine(), |m| apply_edits(m, edits)),
-            code,
-            part,
-        );
-    }
-    for &(edits, code, part) in VIEW_REFUSALS {
-        let mut w = machine_widget(approve_machine());
-        apply_edits(ux_mut(&mut w), edits);
-        assert_ui_code(w, code, part);
-    }
-}
-
-fn record_page_errors(page: Value) -> Vec<(String, String)> {
-    findings_with_support(page, Vec::new(), &[])
-        .into_iter()
-        .filter(Diagnostic::is_error)
-        .map(|f| (f.span.map_or_default(|s| s.pointer), f.message))
-        .collect()
-}
-
-fn assert_refused_at(found: &[(String, String)], pointer: &str, part: &str) {
-    assert!(
-        found
-            .iter()
-            .any(|(at, m)| at == pointer && m.contains(part)),
-        "expected a finding at {pointer} saying {part:?}; got {found:#?}"
-    );
-}
-
-fn record_page_with(change: impl FnOnce(&mut Value)) -> Value {
-    let mut page: Value = serde_json::from_str(RECORD_PAGE).req("record page should be JSON");
-    change(ux_mut(&mut page));
-    page
-}
-
-fn record_transition(id: &str) -> usize {
-    let page: Value = serde_json::from_str(RECORD_PAGE).req("record page should be JSON");
-    page.pointer("/payload/ux/pages/0/machine/transitions")
+    machine
+        .at_mut("transitions")
+        .as_array_mut()
         .req("transitions")
-        .as_array()
-        .req("transitions array")
-        .iter()
-        .position(|t| t.at("transitionId") == id)
-        .req(id)
+        .retain(|t| t.at("transitionId") != id);
 }
 
-#[test]
-fn studio_pages_are_admitted_clean_and_broken_record_pages_refuse() {
-    for (source, artifact_id) in [
-        (DECISION_SHEET, "norn.studio.decision-sheet.widget"),
-        (RECORD_PAGE, "norn.studio.record.widget"),
-    ] {
-        let doc: Value = serde_json::from_str(source).req("studio fixture");
-        let found: Vec<_> = findings_with_support(doc, Vec::new(), &[])
-            .into_iter()
-            .filter(|f| f.artifact_id.as_deref() == Some(artifact_id))
-            .collect();
-        assert_clean(&found);
-    }
-    for &(edit_spec, pointer, part) in &[
-        (
-            r#"set /catalog/0/label/msg source = "Reading a record""#,
-            "/payload/ux/catalog/0/label/msg/id",
-            "hash of its source text",
-        ),
-        (
-            r#"set /contextReads/0 keyParameterId = "key""#,
-            "/payload/ux/contextReads/0/keyParameterId",
-            "required text context parameter",
-        ),
-        (
-            r#"set /pages/0/root/component/section fields = [{"bindingId":"record","propertyId":"display_name"}]"#,
-            "/payload/ux/pages/0/root/component/section/fields/0",
-            "unknown data binding",
-        ),
-        (
-            r#"set /pages/0/root/children/0/component heldIn = ["waiting"]"#,
-            "/payload/ux/pages/0/root/children/0/component/heldIn/0",
-            "does not declare",
-        ),
-    ] {
-        assert_issue(
-            &findings_with_support(
-                record_page_with(|ux| apply_edits(ux, &[edit_spec])),
-                Vec::new(),
-                &[],
-            ),
-            pointer,
-            part,
-        );
-    }
-    let sheet: Value = serde_json::from_str(DECISION_SHEET).req("decision sheet");
-    let codes = |doc: Value| -> Vec<(String, String)> {
-        findings_with_support(doc, Vec::new(), &[])
-            .into_iter()
-            .map(|f| (f.code.as_str().to_owned(), f.message))
-            .collect()
-    };
-    let mut dead = sheet.clone();
-    arr_mut(ux_mut(&mut dead), "/pages/0/machine/events").retain(|e| e.at("eventId") != "stay");
-    arr_mut(ux_mut(&mut dead), "/pages/0/machine/transitions").retain(|t| t.at("on") != "stay");
-    let found = codes(dead);
-    assert!(
-        found
-            .iter()
-            .any(|(c, m)| c == "widget.machine.control_without_event" && m.contains("stay-button")),
-        "{found:#?}"
-    );
-
-    let mut untyped = sheet;
-    apply_edits(
-        ux_mut(&mut untyped),
-        &[
-            r#"set /pages/0/machine/events/0 payload = [{"fieldId":"confirm","type":"boolean","required":true}]"#,
-        ],
-    );
-    let found = codes(untyped);
-    assert!(
-        found
-            .iter()
-            .any(|(c, m)| c == "widget.machine.invalid_event" && m.contains("option-choice")),
-        "{found:#?}"
-    );
+fn artifact(id: &str, name: &str, kind: &str, payload: Value) -> Value {
+    let mut doc = json!({
+        "irVersion": "0.1", "artifactId": id, "kind": kind, "version": "0.1.0",
+        "name": name, "namespace": id.split('.').next().req("namespace"), "lifecycle": "draft",
+        "scope": {"orgId": "org_demo", "environmentId": "dev"},
+        "dependencies": [], "provenance": {"source": "authoring_sdk"}
+    });
+    doc.set("payload", payload);
+    doc
 }
 
-#[test]
-fn record_page_layer_visibility_and_primitive_laws() {
-    let retry = record_transition("retry");
-    let retry_ptr = format!("/payload/ux/pages/0/machine/transitions/{retry}/from");
-    for trapped in [
-        record_page_with(|ux| {
-            apply_edits(
-                ux,
-                &[r#"set /pages/0/root/children/1/component heldIn = ["showing"]"#],
-            );
+fn entity(id: &str, name: &str, key: &str, props: &str, links: &str) -> Value {
+    artifact(
+        id,
+        name,
+        "entity",
+        json!({
+            "entityVersion": "2.0", "objectType": {
+                "name": name, "properties": j(props), "links": j(links),
+                "identity": [{"name": "primary", "properties": [key]}]
+            }
         }),
-        record_page_with(|ux| {
-            let children = arr_mut(ux, "/pages/0/root/children");
-            let mut failed = children.get_mut(1).req("failed").take();
-            del_key(&mut failed, "/component", "heldIn");
-            *children.get_mut(1).req("failed slot") = json!({
-                "nodeId": "failed-layer", "component": { "kind": "catalog", "entry": { "entryId": "ui-sdk:dialog" } }, "children": [failed]
-            });
-        }),
-    ] {
-        let found = record_page_errors(trapped);
-        assert_refused_at(&found, &retry_ptr, "not drawn in `failed`");
-        assert!(
-            found
-                .iter()
-                .any(|(at, _)| at.starts_with("/payload/ux/pages/0/machine/states/5")),
-            "{found:#?}"
-        );
-    }
-
-    let mut layered = machine_widget(approve_machine());
-    apply_edits(
-        ux_mut(&mut layered),
-        &[
-            r#"push /pages/0/root/children = {"nodeId":"held-layer","component":{"kind":"catalog","entry":{"entryId":"ui-sdk:dialog"},"heldIn":["browsing"]},"children":[{"nodeId":"held-control","component":{"kind":"control","label":{"en":"Again","ar":"مجددًا"},"input":"trigger"},"children":[]}]}"#,
-            r#"push /pages/0/machine/events = {"eventId":"held-again","source":{"kind":"user","nodeId":"held-control"}}"#,
-            r#"push /pages/0/machine/transitions = {"transitionId":"held-again","from":"awaiting-approval","on":"held-again","target":"browsing"}"#,
-        ],
-    );
-    assert_ui_code(
-        layered,
-        "widget.machine.invalid_event",
-        "`held-again` comes from node `held-control`, which is not drawn in `awaiting-approval`",
-    );
-
-    let mut non_layer = machine_widget(approve_machine());
-    apply_edits(
-        ux_mut(&mut non_layer),
-        &[
-            r#"push /pages/0/root/children = {"nodeId":"scrolled","component":{"kind":"catalog","entry":{"entryId":"ui-sdk:scroll-area"}},"children":[{"nodeId":"scrolled-control","component":{"kind":"control","label":{"en":"Again","ar":"مجددًا"},"input":"trigger"},"children":[]}]}"#,
-            r#"push /pages/0/root/children = {"nodeId":"checked","component":{"kind":"catalog","entry":{"entryId":"ui-sdk:checkbox"}},"children":[]}"#,
-            r#"push /pages/0/machine/events = {"eventId":"scrolled-again","source":{"kind":"user","nodeId":"scrolled-control"}}"#,
-            r#"push /pages/0/machine/events = {"eventId":"checked-change","source":{"kind":"user","nodeId":"checked","emits":"onCheckedChange"}}"#,
-            r#"push /pages/0/machine/transitions = {"transitionId":"scrolled-again","from":"awaiting-approval","on":"scrolled-again","target":"browsing"}"#,
-            r#"push /pages/0/machine/transitions = {"transitionId":"checked-change","from":"awaiting-approval","on":"checked-change","target":"browsing"}"#,
-        ],
-    );
-    assert!(
-        !ui_codes(non_layer)
-            .iter()
-            .any(|(_, m)| m.contains("not drawn in"))
-    );
-
-    let undeclared = record_page_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"push /pages/0/root/children = {"nodeId":"held-button","component":{"kind":"catalog","entry":{"entryId":"ui-sdk:button"},"heldIn":["nowhere"]},"children":[]}"#,
-            ],
-        );
-    });
-    assert_refused_at(
-        &record_page_errors(undeclared),
-        "/payload/ux/pages/0/root/children/5/component/heldIn/0",
-        "does not declare",
-    );
+    )
 }
 
-#[test]
-fn record_page_context_read_and_message_text_laws() {
-    let cat_read = record_page_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /catalog/0 machine = {"machineVersion":"0.1","initialStateId":"idle","fields":[],"events":[{"eventId":"go","source":{"kind":"user","nodeId":"self"}}],"states":[{"stateId":"idle","role":"idle"},{"stateId":"reading","role":"pending","awaits":{"kind":"read","bindingId":"record"},"deadlineMs":1000}],"transitions":[{"transitionId":"go","from":"idle","on":"go","target":"reading","effects":[{"kind":"start","call":{"kind":"read","bindingId":"record"}}]}]}"#,
-            ],
-        );
-    });
-    let found = record_page_errors(cat_read);
-    assert_refused_at(
-        &found,
-        "/payload/ux/catalog/0/machine/states/1/awaits",
-        "read only by the machine of the page",
-    );
-    assert_refused_at(
-        &found,
-        "/payload/ux/catalog/0/machine/transitions/0/effects/0/call",
-        "read only by the machine of the page",
-    );
-
-    let data_msg = record_page_with(|ux| {
-        apply_edits(
-            ux,
-            &[
-                r#"set /pages/0/machine fields = [{"fieldId":"note","type":"json","required":false,"initial":{"msg":{"id":"not-a-hash","source":"data"}}}]"#,
-            ],
-        );
-    });
-    assert!(
-        !record_page_errors(data_msg)
-            .iter()
-            .any(|(at, _)| at.contains("/fields/0/initial"))
-    );
-
-    let hash = b"a\0b\0c".iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let shared = format!("m{hash:016x}");
-    let nul_collision = record_page_with(|ux| {
-        set_key(
-            ux,
-            "/catalog/0",
-            "label",
-            json!({ "msg": { "id": shared, "source": "b\u{0}c", "context": "a" } }),
-        );
-        set_key(
-            ux,
-            "/catalog/1",
-            "label",
-            json!({ "msg": { "id": shared, "source": "c", "context": "a\u{0}b" } }),
-        );
-    });
-    let found = record_page_errors(nul_collision);
-    assert_refused_at(&found, "/payload/ux/catalog/0/label/msg/source", "U+0000");
-    assert_refused_at(&found, "/payload/ux/catalog/1/label/msg/context", "U+0000");
-    assert_refused_at(
-        &found,
-        "/payload/ux/catalog/1/label/msg/id",
-        "names two texts",
-    );
-
-    let copied_id = record_page_with(|ux| {
-        let first_id = ptr_mut(ux, "/catalog/0/label/msg/id").clone();
-        set_key(ux, "/catalog/1/label/msg", "id", first_id);
-    });
-    assert_refused_at(
-        &record_page_errors(copied_id),
-        "/payload/ux/catalog/1/label/msg/id",
-        "names two texts",
-    );
+fn order_entity() -> Value {
+    entity(
+        "commerce.Order.entity",
+        "commerce.Order",
+        "order_id",
+        r#"[
+        {"id":"order_id","type":{"kind":"text"}},
+        {"id":"order_number","type":{"kind":"text"}},
+        {"id":"customer_number","type":{"kind":"text"}},
+        {"id":"status","type":{"kind":"text"}},
+        {"id":"revision","type":{"kind":"integer"}},
+        {"id":"is_priority","type":{"kind":"boolean"}},
+        {"id":"optional_note","type":{"kind":"text"},"constraints":{"nullable":true}}
+    ]"#,
+        r#"[{"id":"customer","target":"crm.Customer","cardinality":{"to":"one","from":"many"}}]"#,
+    )
 }
 
-fn catalog_widget() -> Value {
-    let mut widget = machine_widget(approve_machine());
-    apply_edits(
-        ux_mut(&mut widget),
-        &[
-            r#"set . catalog = [{"entryId":"kpi-tile","label":{"en":"KPI tile","ar":"بطاقة مؤشر"},"trust":"contract_checked","framework":"foldkit","density":"scan","props":[{"fieldId":"title","type":"text","required":true},{"fieldId":"note","type":"text","required":false}],"events":[{"eventId":"drill","payload":[{"fieldId":"period","type":"text","required":true}]}],"behaviors":["platform/announce"]},{"entryId":"yield-map","label":{"en":"Yield map","ar":"خريطة المردود"},"trust":"opaque_island","framework":"three","density":"focus","props":[{"fieldId":"points","type":"json","required":true}],"events":[{"eventId":"point-selected","payload":[{"fieldId":"siteId","type":"text","required":true}]}]},{"entryId":"money","label":{"en":"Money","ar":"مبلغ"},"trust":"native","renders":"number"}]"#,
-            r#"push /pages/0/root/children = {"nodeId":"kpi-node","component":{"kind":"catalog","entry":{"entryId":"kpi-tile"},"props":{"title":"\"Approvals\"","note":"input.fields.lastCode"}},"children":[]}"#,
-            r#"push /pages/0/root/children = {"nodeId":"map-node","component":{"kind":"catalog","entry":{"entryId":"yield-map"},"props":{"points":"input.fields.lastCode"}},"children":[]}"#,
-            r#"push /pages/0/machine/events = {"eventId":"drill","source":{"kind":"user","nodeId":"kpi-node","emits":"drill"},"payload":[{"fieldId":"period","type":"text","required":true}]}"#,
-            r#"push /pages/0/machine/events = {"eventId":"site","source":{"kind":"user","nodeId":"map-node","emits":"point-selected"},"payload":[{"fieldId":"siteId","type":"text","required":true}]}"#,
-            r#"push /pages/0/machine/transitions = {"transitionId":"drill-browsing","from":"browsing","on":"drill","target":"browsing"}"#,
-            r#"push /pages/0/machine/transitions = {"transitionId":"site-browsing","from":"browsing","on":"site","target":"browsing"}"#,
-        ],
-    );
-    widget
+fn customer_entity() -> Value {
+    entity(
+        "crm.Customer.entity",
+        "crm.Customer",
+        "customer_number",
+        r#"[
+        {"id":"customer_number","type":{"kind":"text"}},
+        {"id":"display_name","type":{"kind":"text"}},
+        {"id":"revision","type":{"kind":"text"}}
+    ]"#,
+        "[]",
+    )
 }
 
-const CATALOG_JOIN_REFUSALS: &[(&str, &str, &str)] = &[
-    (
-        r#"set /pages/0/root/children/3/component/entry entryId = "gauge""#,
-        "widget.catalog.unknown_entry",
-        "gauge",
-    ),
-    (
-        r#"set /pages/0/root/children/3/component/props colour = "\"red\"""#,
-        "widget.catalog.unknown_prop",
-        "colour",
-    ),
-    (
-        "del /pages/0/root/children/3/component/props title",
-        "widget.catalog.unbound_prop",
-        "title",
-    ),
-    (
-        r#"set /pages/0/root/children/3/component/props title = "1 + 1""#,
-        "widget.catalog.invalid_prop",
-        "title",
-    ),
-    (
-        r#"set /pages/0/machine/events/10/source emits = "explode""#,
-        "widget.catalog.unknown_event",
-        "explode",
-    ),
-    (
-        r#"set /pages/0/machine/events/10/payload/0 type = "integer""#,
-        "widget.catalog.event_payload_mismatch",
-        "drill",
-    ),
-    (
-        r#"set /catalog/0 renders = "number""#,
-        "widget.catalog.duplicate_renderer",
-        "number",
-    ),
-    (
-        r#"set /pages/0/machine/transitions/0 componentGuard = "When#0""#,
-        "widget.machine.component_guard_outside_catalog",
-        "ZEN",
-    ),
-];
-
-fn assert_catalog_code(widget: Value, code: &str, part: &str) {
-    let found: Vec<(String, String)> = widget_findings(widget)
-        .into_iter()
-        .map(|f| (f.code.as_str().to_owned(), f.message))
-        .collect();
-    assert!(
-        found.iter().any(|(c, m)| c == code && m.contains(part)),
-        "expected {code} containing {part:?}; got {found:#?}"
-    );
+fn action_artifact() -> Value {
+    artifact(
+        "commerce.order.approve.action",
+        "Approve order",
+        "action",
+        j(r#"{
+        "actionId":"commerce.order.approve","scopeRequired":["orgId","environmentId"],
+        "idempotent":true,"ledgered":true,"ledgerCategory":"commerce.order",
+        "inputSchema":{"type":"object","properties":{
+            "orderId":{"type":"string"},"reason":{"type":"string"},"note":{"type":"string"},
+            "comment":{"type":["string","null"]},"expectedVersion":{"type":"integer"},
+            "metadata":{"type":"object","properties":{"source":{"type":"string"},"ticket":{"type":"string"}},"required":["source"],"additionalProperties":false}
+        },"required":["orderId","reason"],"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{},"additionalProperties":false}
+    }"#),
+    )
 }
 
-#[test]
-fn catalog_join_scope_and_guard_contracts() {
-    let found = ui_codes(catalog_widget());
-    let catalog: Vec<_> = widget_findings(catalog_widget())
-        .into_iter()
-        .filter(|f| f.code.as_str().starts_with("widget.catalog."))
-        .collect();
-    assert!(
-        found.is_empty() && catalog.is_empty(),
-        "{found:#?} {catalog:#?}"
-    );
-
-    let provider_id = "commerce.catalog_provider.widget";
-    let narrow = j(r#"{"orgId":"org_demo","environmentId":"dev","tenantId":"tenant_alpha"}"#);
-    let mut provider = catalog_widget();
-    provider.set("artifactId", json!(provider_id));
-    set_key(&mut provider, "/payload", "widgetId", json!(provider_id));
-    provider.set("scope", narrow.clone());
-    let version = provider.at("version").clone();
-    for (scope, refused) in [(widget().at("scope").clone(), true), (narrow, false)] {
-        let mut consumer = catalog_widget();
-        consumer.set("scope", scope);
-        push_ptr(
-            &mut consumer,
-            "/dependencies",
-            json!({ "artifactId": provider_id, "kind": "widget", "version": version, "required": true }),
-        );
-        for node in arr_mut(ux_mut(&mut consumer), "/pages/0/root/children")
-            .iter_mut()
-            .filter(|n| n.at("nodeId") == "kpi-node")
-        {
-            set_key(
-                node,
-                "/component/entry",
-                "widget",
-                json!({ "id": provider_id, "version": version }),
-            );
-        }
-        let found = widget_findings_with_base(consumer, std::slice::from_ref(&provider));
-        assert_eq!(
-            found
-                .iter()
-                .any(|f| f.code.as_str() == "widget.catalog.unknown_entry"),
-            refused,
-            "{found:#?}"
-        );
-    }
-
-    for &(edit_spec, code, part) in CATALOG_JOIN_REFUSALS {
-        let mut w = catalog_widget();
-        apply_edits(ux_mut(&mut w), &[edit_spec]);
-        assert_catalog_code(w, code, part);
-    }
-    let mut island_machine = catalog_widget();
-    set_key(
-        ux_mut(&mut island_machine),
-        "/catalog/1",
-        "machine",
-        approve_machine(),
-    );
-    assert_catalog_code(island_machine, "widget.catalog.island_machine", "yield-map");
-
-    let mut with_guard = catalog_widget();
-    apply_edits(
-        ux_mut(&mut with_guard),
-        &[
-            r#"set /catalog/0 machine = {"machineVersion":"0.1","initialStateId":"Expanded","fields":[],"events":[{"eventId":"ClickedPin","source":{"kind":"user","nodeId":"self"}}],"states":[{"stateId":"Expanded","role":"idle"},{"stateId":"Pinned","role":"idle"}],"transitions":[{"transitionId":"pin","from":"Expanded","on":"ClickedPin","target":"Pinned","componentGuard":"When#0"},{"transitionId":"stay","from":"Expanded","on":"ClickedPin","target":"Expanded","componentGuard":"Otherwise#1"},{"transitionId":"unpin","from":"Pinned","on":"ClickedPin","target":"Expanded"}]}"#,
-        ],
-    );
-    assert_eq!(ui_codes(with_guard), []);
+fn support_artifacts() -> Vec<Value> {
+    vec![order_entity(), customer_entity(), action_artifact()]
 }
 
-// ============================================================================
-// Property-based structural invariants (proptest)
-// ============================================================================
-
-fn sorted_diagnostic_keys(
-    values: &[Value],
-    order: &[usize],
-) -> Vec<(String, Option<String>, String)> {
-    let artifacts: Vec<_> = order
-        .iter()
-        .filter_map(|&idx| values.get(idx).cloned())
-        .map(envelope)
-        .collect();
-    let mut keys: Vec<_> = check_artifact_set(
-        &artifacts,
+fn diagnose(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    check_artifact_set(
+        artifacts,
         &EntityArtifactSetContext {
             registry: &BTreeSet::new(),
-            base: &[],
+            base,
             tenant: None,
         },
     )
-    .into_iter()
-    .map(|finding| {
-        (
-            finding.code.as_str().to_owned(),
-            finding.artifact_id,
-            finding.span.map_or_default(|span| span.pointer),
-        )
-    })
-    .collect();
-    keys.sort();
-    keys
 }
 
-/// Artifact-set admission and refusal diagnostics agree across all 24 orders.
+fn findings_with_support(
+    widget: Value,
+    mut support: Vec<Value>,
+    base: &[Value],
+) -> Vec<Diagnostic> {
+    support.push(widget);
+    let inputs: Vec<_> = support.into_iter().map(envelope).collect();
+    let imports: Vec<_> = base.iter().cloned().map(envelope).collect();
+    diagnose(&inputs, &imports)
+}
+
+fn widget_findings(widget: Value) -> Vec<Diagnostic> {
+    findings_with_support(widget, support_artifacts(), &[])
+        .into_iter()
+        .filter(|f| f.artifact_id.as_deref() == Some(WIDGET_ID))
+        .collect()
+}
+
+// Patches use JSON Pointer. A terminal /- appends, a right-hand "-" removes,
+// and @fixture copies a fixture (optionally followed by a pointer into it).
+fn patches(doc: &mut Value, edits: &str) {
+    for spec in edits
+        .lines()
+        .flat_map(|line| line.split(" ; "))
+        .filter(|s| !s.is_empty())
+    {
+        let (path, raw) = spec.split_once(" = ").req(spec);
+        let (parent, member) = path.rsplit_once('/').req(path);
+        let target = doc.pointer_mut(parent).req(path);
+        let value = || match raw.strip_prefix('@') {
+            Some(reference) => {
+                let (name, pointer) = reference.split_once(' ').unwrap_or((reference, ""));
+                fixture(name).pointer(pointer).req(reference).clone()
+            }
+            None => j(raw),
+        };
+        if let Some(items) = target.as_array_mut() {
+            if member == "-" {
+                items.push(value());
+            } else {
+                let index = member.parse::<usize>().req(path);
+                if raw == "-" {
+                    drop(items.remove(index));
+                } else {
+                    *items.get_mut(index).req(path) = value();
+                }
+            }
+        } else {
+            let key = member.replace("~1", "/").replace("~0", "~");
+            if raw == "-" {
+                drop(target.as_object_mut().req(path).remove(&key).req(path));
+            } else {
+                target.set(&key, value());
+            }
+        }
+    }
+}
+
+fn wide_order() -> Value {
+    let mut order = order_entity();
+    let properties = order
+        .pointer_mut("/payload/objectType/properties")
+        .req("order properties")
+        .as_array_mut()
+        .req("property list");
+    for i in 0..100 {
+        properties.push(json!({"id": format!("extra_field_{i:03}"), "type": {"kind":"text"}}));
+    }
+    order
+}
+fn fixture(name: &str) -> Value {
+    match name {
+        "approve" => action_artifact(),
+        "customer" => customer_entity(),
+        "decision" => j(include_str!(
+            "../../../apps/studio/src/decisions/decision-sheet.widget.json"
+        )),
+        "machine" => machine_widget(approve_machine()),
+        "order" => order_entity(),
+        "orders" => widget(),
+        "record" => j(include_str!(
+            "../../../registry/studio/artifacts/norn.studio.record.widget.json"
+        )),
+        "baseline" => {
+            let mut doc = artifact(
+                "commerce.widget.baseline",
+                "Baseline widget",
+                "widget",
+                j(r#"{
+"actionBindings":[],
+"dataDependencies":[],
+"permissions":[],
+"ux":{"actionBindings":[],"actionPlacements":[],"dataBindings":[{"bindingId":"orders","object":{"id":"crm.Customer.entity","version":"0.1.0"},"query":{"key":[{"propertyId":"customer_number","value":{"kind":"literal","value":"C-001"}}],"kind":"object_detail"}}],"fields":[{"control":"text","fieldId":"baseline-revision-field","label":{"en":"Revision"},"target":{"kind":"property","property":{"bindingId":"orders","propertyId":"revision"}}}],"forms":[],"navigationItems":[],"overrides":[],"pages":[{"contextParams":[],"name":"Baseline","pageId":"baseline-page","root":{"children":[],"component":{"fieldId":"baseline-revision-field","kind":"field"},"nodeId":"baseline-root","semanticId":"baseline-revision"}}],"uxVersion":"0.1"},
+"viewStates":[{"kind":"ready","stateId":"ready"}],
+"widgetId":"commerce.widget.baseline",
+"widgetVersion":"0.1"
+}"#),
+            );
+            doc.set("dependencies", j(r#"[{"artifactId":"crm.Customer.entity","kind":"entity","required":true,"version":"0.1.0"}]"#));
+            doc
+        }
+        "row-child" => artifact(
+            "commerce.OrderItem.entity",
+            "commerce.OrderItem",
+            "entity",
+            j(r#"{
+"entityVersion":"2.0",
+"objectType":{"identity":[{"name":"primary","properties":["row_id"]}],"links":[],"name":"commerce.OrderItem","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"item_code","type":{"kind":"text"}},{"id":"quantity","type":{"kind":"integer"}},{"constraints":{"nullable":true},"id":"optional_note","type":{"kind":"text"}}]}
+}"#),
+        ),
+        "create-rows" => {
+            let mut doc = artifact(
+                "commerce.order.create-with-rows.action",
+                "commerce.order.create-with-rows",
+                "action",
+                j(r#"{
+"actionId":"commerce.order.create-with-rows",
+"effectProgram":{"collections":[{"id":"items"}],"entityArtifactId":"commerce.Order.entity","entityArtifactVersion":"0.1.0","kind":"mutate_parent_with_rows","objectIdField":"orderId","objectKind":"commerce.Order","parentValuesField":"parent","parentVersionField":"expectedParentVersion","rowOpsField":"rows"},
+"idempotent":true,
+"inputSchema":{"additionalProperties":false,"properties":{"expectedParentVersion":{"type":"string"},"orderId":{"type":"string"},"parent":{"type":["null","boolean","number","string","array","object"]},"rows":{"type":["null","boolean","number","string","array","object"]}},"required":["orderId","parent","rows","expectedParentVersion"],"type":"object"},
+"ledgerCategory":"commerce.order",
+"ledgered":true,
+"outputSchema":{"additionalProperties":false,"properties":{},"type":"object"},
+"scopeRequired":["orgId","environmentId"],
+"writes":[{"change":"created","entityKind":"commerce.Order"},{"change":"modified","entityKind":"commerce.Order"},{"change":"created","entityKind":"commerce.OrderItem"},{"change":"modified","entityKind":"commerce.OrderItem"},{"change":"deleted","entityKind":"commerce.OrderItem"}]
+}"#),
+            );
+            doc.set("dependencies", j(r#"[{"artifactId":"commerce.Order.entity","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"commerce.OrderItem.entity","kind":"entity","required":true,"version":"0.1.0"}]"#));
+            doc
+        }
+        "wide-order" => wide_order(),
+        "rows" => {
+            let mut value = widget();
+            patches(&mut value, ROW_EDITS);
+            value
+        }
+        _ => {
+            let (seed, edits) = FIXTURE_RECIPES
+                .lines()
+                .filter_map(|row| row.split_once(" | "))
+                .find_map(|(key, rest)| (key == name).then_some(rest))
+                .req(name)
+                .split_once(" | ")
+                .req(name);
+            let mut value = fixture(seed);
+            patches(&mut value, edits);
+            value
+        }
+    }
+}
+
+const ROW_EDITS: &str = r#"
+/dependencies/- = {"artifactId":"commerce.OrderItem.entity","kind":"entity","required":true,"version":"0.1.0"}
+/dependencies/- = {"artifactId":"commerce.order.create-with-rows.action","kind":"action","required":true,"version":"0.1.0"}
+/dependencies/- = {"artifactId":"commerce.order.edit-with-rows.action","kind":"action","required":true,"version":"0.1.0"}
+/payload/ux/actionBindings/- = {"action":{"id":"commerce.order.create-with-rows.action","version":"0.1.0"},"bindingId":"create-order-rows","inputMapping":{"expectedParentVersion":"\"0\"","orderId":"input.draft.orderId","parent":"input.draft.parent","rows":"input.draft.rows"},"inputs":{"draftFormId":"create-order-form"},"requiredCapability":"commerce.order.write"}
+/payload/ux/actionBindings/- = {"action":{"id":"commerce.order.edit-with-rows.action","version":"0.1.0"},"bindingId":"edit-order-rows","inputMapping":{"expectedParentVersion":"input.recordVersion","orderId":"input.recordKey","parent":"input.draft.parent","rows":"input.draft.rows"},"inputs":{"draftFormId":"edit-order-form","recordBindingId":"edit-order-detail"},"requiredCapability":"commerce.order.write"}
+/payload/ux/dataBindings/- = {"bindingId":"edit-order-detail","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"key":[{"propertyId":"order_id","value":{"kind":"literal","value":"ORD-1"}}],"kind":"object_detail"}}
+/payload/ux/dataBindings/- = {"bindingId":"edit-order-items","object":{"id":"commerce.OrderItem.entity","version":"0.1.0"},"query":{"kind":"link_traversal","linkId":"items","maxDepth":1,"maxRows":3,"page":{"maxSize":3,"size":3},"sourceBindingId":"edit-order-detail"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"create-order-id","label":{"en":"Order id"},"target":{"formId":"create-order-form","inputName":"orderId","kind":"form_input"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"create-order-number","label":{"en":"Order number"},"target":{"formId":"create-order-form","inputName":"parent","kind":"parent_property","propertyId":"order_number"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"create-parent-order-id","label":{"en":"Stored order id"},"target":{"formId":"create-order-form","inputName":"parent","kind":"parent_property","propertyId":"order_id"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"create-parent-customer","label":{"en":"Customer number"},"target":{"formId":"create-order-form","inputName":"parent","kind":"parent_property","propertyId":"customer_number"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"create-parent-status","label":{"en":"Status"},"target":{"formId":"create-order-form","inputName":"parent","kind":"parent_property","propertyId":"status"}}
+/payload/ux/fields/- = {"control":"number","fieldId":"create-parent-revision","label":{"en":"Revision"},"target":{"formId":"create-order-form","inputName":"parent","kind":"parent_property","propertyId":"revision"}}
+/payload/ux/fields/- = {"control":"checkbox","fieldId":"create-parent-priority","label":{"en":"Priority"},"target":{"formId":"create-order-form","inputName":"parent","kind":"parent_property","propertyId":"is_priority"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"create-item-code","label":{"en":"Item code"},"target":{"collectionId":"items","formId":"create-order-form","kind":"child_row_property","propertyId":"item_code"}}
+/payload/ux/fields/- = {"control":"number","fieldId":"create-item-quantity","label":{"en":"Quantity"},"target":{"collectionId":"items","formId":"create-order-form","kind":"child_row_property","propertyId":"quantity"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"edit-order-number","label":{"en":"Order number"},"target":{"formId":"edit-order-form","inputName":"parent","kind":"parent_property","propertyId":"order_number"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"edit-item-code","label":{"en":"Item code"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"item_code"}}
+/payload/ux/fields/- = {"control":"number","fieldId":"edit-item-quantity","label":{"en":"Quantity"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"quantity"}}
+/payload/ux/fields/- = {"control":"text","fieldId":"edit-item-note","label":{"en":"Note"},"readOnlyWhen":{"expression":"input.row.item_code == \"LOCKED\"","inputs":{"rowGridId":"edit-order-grid"}},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"optional_note"}}
+/payload/ux/forms/- = {"formId":"create-order-form","inputNames":["orderId","parent","rows"],"mode":"create","submit":{"confirmation":{"severity":"destructive","strength":"click"},"label":{"en":"Create order"}},"submitBindingId":"create-order-rows"}
+/payload/ux/forms/- = {"dataBindingId":"edit-order-detail","formId":"edit-order-form","inputNames":["parent","rows"],"mode":"edit","submit":{"confirmation":{"severity":"destructive","strength":"click"},"label":{"en":"Save order"}},"submitBindingId":"edit-order-rows"}
+/payload/ux/pages/0/root/children/- = {"children":[{"children":[],"component":{"fieldId":"create-order-id","kind":"field"},"nodeId":"create-order-id-node"},{"children":[],"component":{"fieldId":"create-order-number","kind":"field"},"nodeId":"create-order-number-node"},{"children":[],"component":{"fieldId":"create-parent-order-id","kind":"field"},"nodeId":"create-parent-order-id-node"},{"children":[],"component":{"fieldId":"create-parent-customer","kind":"field"},"nodeId":"create-parent-customer-node"},{"children":[],"component":{"fieldId":"create-parent-status","kind":"field"},"nodeId":"create-parent-status-node"},{"children":[],"component":{"fieldId":"create-parent-revision","kind":"field"},"nodeId":"create-parent-revision-node"},{"children":[],"component":{"fieldId":"create-parent-priority","kind":"field"},"nodeId":"create-parent-priority-node"},{"children":[],"component":{"collectionId":"items","fieldIds":["create-item-code","create-item-quantity"],"formId":"create-order-form","kind":"child_grid","label":{"en":"Items"},"maxRows":3,"orderingKey":"idx","rowOpsInputName":"rows"},"nodeId":"create-order-grid"}],"component":{"formId":"create-order-form","kind":"form"},"nodeId":"create-order-form-node"}
+/payload/ux/pages/0/root/children/- = {"children":[],"component":{"dataBindingId":"edit-order-detail","kind":"detail"},"nodeId":"edit-order-detail-node"}
+/payload/ux/pages/0/root/children/- = {"children":[{"children":[],"component":{"fieldId":"edit-order-number","kind":"field"},"nodeId":"edit-order-number-node"},{"children":[],"component":{"collectionId":"items","dataBindingId":"edit-order-items","fieldIds":["edit-item-code","edit-item-quantity","edit-item-note"],"formId":"edit-order-form","kind":"child_grid","label":{"en":"Items"},"maxRows":3,"orderingKey":"idx","rowOpsInputName":"rows"},"nodeId":"edit-order-grid"}],"component":{"formId":"edit-order-form","kind":"form"},"nodeId":"edit-order-form-node"}
+"#;
+
+// Named variants keep each refusal focused on the changed contract.
+const FIXTURE_RECIPES: &str = r#"
+catalog | machine | /payload/ux/catalog = [{"behaviors":["platform/announce"],"density":"scan","entryId":"kpi-tile","events":[{"eventId":"drill","payload":[{"fieldId":"period","required":true,"type":"text"}]}],"framework":"foldkit","label":{"ar":"بطاقة مؤشر","en":"KPI tile"},"props":[{"fieldId":"title","required":true,"type":"text"},{"fieldId":"note","required":false,"type":"text"}],"trust":"contract_checked"},{"density":"focus","entryId":"yield-map","events":[{"eventId":"point-selected","payload":[{"fieldId":"siteId","required":true,"type":"text"}]}],"framework":"three","label":{"ar":"خريطة المردود","en":"Yield map"},"props":[{"fieldId":"points","required":true,"type":"json"}],"trust":"opaque_island"},{"entryId":"money","label":{"ar":"مبلغ","en":"Money"},"renders":"number","trust":"native"}] ; /payload/ux/pages/0/machine/events/- = {"eventId":"drill","payload":[{"fieldId":"period","required":true,"type":"text"}],"source":{"emits":"drill","kind":"user","nodeId":"kpi-node"}} ; /payload/ux/pages/0/machine/events/- = {"eventId":"site","payload":[{"fieldId":"siteId","required":true,"type":"text"}],"source":{"emits":"point-selected","kind":"user","nodeId":"map-node"}} ; /payload/ux/pages/0/machine/transitions/- = {"from":"browsing","on":"drill","target":"browsing","transitionId":"drill-browsing"} ; /payload/ux/pages/0/machine/transitions/- = {"from":"browsing","on":"site","target":"browsing","transitionId":"site-browsing"} ; /payload/ux/pages/0/root/children/- = {"children":[],"component":{"entry":{"entryId":"kpi-tile"},"kind":"catalog","props":{"note":"input.fields.lastCode","title":"\"Approvals\""}},"nodeId":"kpi-node"} ; /payload/ux/pages/0/root/children/- = {"children":[],"component":{"entry":{"entryId":"yield-map"},"kind":"catalog","props":{"points":"input.fields.lastCode"}},"nodeId":"map-node"}
+rows-display | rows | /payload/ux/fields/10/control = "display" ; /payload/ux/fields/15/control = "display" ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-parent-display-label","label":{"en":"Parent display label"},"target":{"formId":"edit-order-form","inputName":"parent","kind":"parent_property","propertyId":"display_label"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-parent-lifecycle-state","label":{"en":"Parent lifecycle state"},"target":{"formId":"edit-order-form","inputName":"parent","kind":"parent_property","propertyId":"status"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-item-display-label","label":{"en":"Item display label"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"display_label"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-item-lifecycle-state","label":{"en":"Item lifecycle state"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"row_state"}} ; /payload/ux/pages/0/root/children/5/children/1/component/fieldIds = ["edit-item-code","edit-item-quantity","edit-item-note","edit-item-display-label","edit-item-lifecycle-state"] ; /payload/ux/pages/0/root/children/5/children/- = {"children":[],"component":{"fieldId":"edit-parent-display-label","kind":"field"},"nodeId":"edit-parent-display-label-node"} ; /payload/ux/pages/0/root/children/5/children/- = {"children":[],"component":{"fieldId":"edit-parent-lifecycle-state","kind":"field"},"nodeId":"edit-parent-lifecycle-state-node"}
+footer | orders | /payload/ux/actionBindings/- = {"action":{"id":"commerce.order.approve.action","version":"0.1.0"},"bindingId":"approve-secondary","inputMapping":{"orderId":"input.draft.orderId","reason":"input.draft.reason"},"inputs":{"draftFormId":"approve-form"},"requiredCapability":"commerce.order.approve"} ; /payload/ux/actionPlacements/- = {"bindingId":"approve-secondary","confirmation":{"severity":"confirm","strength":"click"},"label":{"en":"Save draft"},"location":"form_footer","order":2,"placementId":"approve-secondary-footer","selectionInputMapping":{}} ; /payload/ux/pages/0/root/children/2/children/- = {"children":[],"component":{"kind":"action","placementId":"approve-secondary-footer"},"nodeId":"approve-secondary-footer-node","semanticId":"approve-secondary-footer-action"}
+toolbar | footer | /payload/ux/actionBindings/1/inputMapping = {"orderId":"\"ORD-100\"","reason":"\"Approved from toolbar\""} ; /payload/ux/actionBindings/1/inputs = {} ; /payload/ux/actionPlacements/1/confirmation = {"severity":"safe","strength":"none"} ; /payload/ux/actionPlacements/1/location = "toolbar" ; /payload/ux/pages/0/root/children/2/children/2 = - ; /payload/ux/pages/0/root/children/- = @footer /payload/ux/pages/0/root/children/2/children/2
+noop-toolbar | toolbar | /dependencies/- = {"artifactId":"commerce.order.noop.action","kind":"action","required":true,"version":"0.1.0"} ; /payload/ux/actionBindings/1/action/id = "commerce.order.noop.action" ; /payload/ux/actionBindings/1/inputMapping = {}
+empty-form | orders | /payload/ux/actionBindings/0/inputMapping = {"orderId":"\"ORD-100\"","reason":"\"Approved\""} ; /payload/ux/actionBindings/0/inputs/draftFormId = - ; /payload/ux/fields/4 = - ; /payload/ux/fields/4 = - ; /payload/ux/forms/0/inputNames = [] ; /payload/ux/pages/0/root/children/2/children = []
+composed | orders | /dependencies/- = {"artifactId":"commerce.widget.baseline","kind":"widget","required":true,"version":"0.1.0"} ; /payload/ux/pages/0/root/children/- = {"children":[],"component":{"kind":"composition","pageId":"baseline-page","widget":{"id":"commerce.widget.baseline","version":"0.1.0"}},"nodeId":"baseline-composition-node","semanticId":"baseline-composition"}
+required-form | baseline | /dependencies/0 = @orders /dependencies/2 ; /payload/ux/actionBindings/- = {"action":{"id":"commerce.order.approve.action","version":"0.1.0"},"bindingId":"baseline-submit","inputMapping":{"orderId":"\"ORD-100\"","reason":"input.draft.reason"},"inputs":{"draftFormId":"baseline-form"},"requiredCapability":"commerce.order.approve"} ; /payload/ux/dataBindings = [] ; /payload/ux/fields/0 = {"control":"text_area","fieldId":"baseline-required-reason","label":{"en":"Reason"},"target":{"formId":"baseline-form","inputName":"reason","kind":"form_input"}} ; /payload/ux/forms/- = {"formId":"baseline-form","inputNames":["reason"],"mode":"action_input","submit":{"confirmation":{"severity":"safe","strength":"none"},"label":{"en":"Approve"}},"submitBindingId":"baseline-submit"} ; /payload/ux/pages/0/root/children/- = {"children":[],"component":{"fieldId":"baseline-required-reason","kind":"field"},"nodeId":"baseline-required-reason-node","semanticId":"baseline-required-alias"} ; /payload/ux/pages/0/root/component = {"formId":"baseline-form","kind":"form"} ; /payload/ux/pages/0/root/semanticId = "baseline-form-surface"
+row-parent | order | /payload/objectType/links/- = {"cardinality":{"from":"one","to":"many"},"id":"items","target":"commerce.OrderItem"} ; /payload/objectType/ownedCollections = [{"cascadeOnParentDelete":true,"childType":"commerce.OrderItem","id":"items","maxRows":3,"orderingKey":"idx","rowIdProperty":"row_id"}]
+edit-rows | create-rows | /artifactId = "commerce.order.edit-with-rows.action" ; /name = "commerce.order.edit-with-rows" ; /payload/actionId = "commerce.order.edit-with-rows"
+display-parent | row-parent | /payload/objectType/lifecycles = [{"initial":["draft"],"property":"status","terminal":["approved"],"transitions":[{"from":["draft"],"id":"approve","to":"approved"}]}] ; /payload/objectType/properties/3 = {"default":"draft","id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}} ; /payload/objectType/properties/- = {"computed":"self.order_number + \" view\"","id":"display_label","type":{"kind":"text"}}
+display-child | row-child | /payload/objectType/lifecycles = [{"initial":["draft"],"property":"row_state","terminal":["archived"],"transitions":[{"from":["draft"],"id":"archive","to":"archived"}]}] ; /payload/objectType/properties/- = {"computed":"self.item_code + \" view\"","id":"display_label","type":{"kind":"text"}} ; /payload/objectType/properties/- = {"default":"draft","id":"row_state","type":{"kind":"enum","values":[{"value":"draft"},{"value":"archived"}]}}
+catalog-page | baseline | /payload/ux/catalog = [{"entryId":"tile","label":{"en":"Tile"},"trust":"native"}] ; /payload/ux/pages/0/root/children/- = @baseline /payload/ux/pages/0/root ; /payload/ux/pages/0/root/children/- = {"children":[],"component":{"entry":{"entryId":"tile"},"kind":"catalog"},"nodeId":"baseline-tile","semanticId":"baseline-tile"} ; /payload/ux/pages/0/root/component = {"kind":"section","section":{"fields":[],"kind":"section","label":{"en":"Baseline"},"order":1,"sectionId":"baseline"}} ; /payload/ux/pages/0/root/nodeId = "baseline-section" ; /payload/ux/pages/0/root/semanticId = "baseline-section"
+derived-rows | rows | /payload/ux/fields/- = {"control":"display","fieldId":"create-double_quantity","label":{"en":"double_quantity"},"target":{"collectionId":"items","formId":"create-order-form","kind":"child_row_property","propertyId":"double_quantity"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"create-has_quantity","label":{"en":"has_quantity"},"target":{"collectionId":"items","formId":"create-order-form","kind":"child_row_property","propertyId":"has_quantity"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-double_quantity","label":{"en":"double_quantity"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"double_quantity"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-has_quantity","label":{"en":"has_quantity"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"has_quantity"}} ; /payload/ux/pages/0/root/children/3/children/7/component/fieldIds = ["create-item-code","create-item-quantity","create-double_quantity","create-has_quantity"] ; /payload/ux/pages/0/root/children/5/children/1/component/fieldIds = ["edit-item-code","edit-item-quantity","edit-item-note","edit-double_quantity","edit-has_quantity"]
+derived-child | row-child | /payload/objectType/properties/- = {"id":"double_quantity","type":{"kind":"integer"}} ; /payload/objectType/properties/- = {"id":"has_quantity","type":{"kind":"boolean"}}
+derive-create | create-rows | /payload/effectProgram/collections/0/derive = {"double_quantity":"self.quantity * 2","has_quantity":"self.quantity > 0"}
+derive-edit | edit-rows | /payload/effectProgram/collections/0/derive = {"double_quantity":"self.quantity * 2","has_quantity":"self.quantity > 0"}
+generated-key-form | rows | /payload/ux/actionBindings/1 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/6 = - ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-generated-key","label":{"en":"Generated key"},"target":{"formId":"edit-order-form","inputName":"parent","kind":"parent_property","propertyId":"order_id"}} ; /payload/ux/forms/1 = - ; /payload/ux/pages/0/root/children/3 = - ; /payload/ux/pages/0/root/children/4/children/- = {"children":[],"component":{"fieldId":"edit-generated-key","kind":"field"},"nodeId":"edit-generated-key-node"}
+generated-order | row-parent | /payload/objectType/identity/0/namingSeries = {"gapPolicy":"gapless_within_commit","pattern":"ORD-{#####}","resetPolicy":"never","timezone":"UTC"}
+inherited-order | row-parent | /payload/objectType/extends = "commerce.OrderBase" ; /payload/objectType/identity = [] ; /payload/objectType/properties = []
+order-base | generated-order | /artifactId = "commerce.OrderBase.entity" ; /name = "commerce.OrderBase" ; /payload/objectType/links = [] ; /payload/objectType/name = "commerce.OrderBase" ; /payload/objectType/ownedCollections = []
+runtime-nav | orders | /payload/ux/app/pageRefs/- = {"pageId":"order-runtime-key"} ; /payload/ux/navigationItems/- = {"destination":{"kind":"page","pageId":"order-runtime-key","parameters":{"orderKey":{"kind":"record","property":{"bindingId":"orders","propertyId":"$key"}}}},"itemId":"order-runtime-key-navigation","label":{"en":"Open order runtime key"},"requiredCapability":"commerce.order.read"} ; /payload/ux/pages/0/root/children/0/children/- = {"children":[],"component":{"itemId":"order-runtime-key-navigation","kind":"navigation"},"nodeId":"order-runtime-key-navigation-node"} ; /payload/ux/pages/- = {"contextParams":[{"paramId":"orderKey","required":true,"runtimeKeyOf":{"id":"commerce.Order.entity","version":"0.1.0"},"type":"text"}],"name":"Order runtime key","pageId":"order-runtime-key","root":{"children":[],"component":{"kind":"section","section":{"fields":[],"kind":"section","label":{"en":"Order runtime key"},"order":3,"sectionId":"order-runtime-key-section"}},"nodeId":"order-runtime-key-root"}}
+forwarded-key | runtime-nav | /payload/ux/app/pageRefs/- = {"pageId":"order-runtime-key-source"} ; /payload/ux/navigationItems/- = {"destination":{"kind":"page","pageId":"order-runtime-key","parameters":{"orderKey":{"kind":"context_parameter","pageId":"order-runtime-key-source","parameterId":"sourceOrderKey"}}},"itemId":"order-runtime-key-forward","label":{"en":"Forward order runtime key"},"requiredCapability":"commerce.order.read"} ; /payload/ux/pages/- = {"contextParams":[{"paramId":"sourceOrderKey","required":true,"runtimeKeyOf":{"id":"commerce.Order.entity","version":"0.1.0"},"type":"text"}],"name":"Order runtime key source","pageId":"order-runtime-key-source","root":{"children":[{"children":[],"component":{"itemId":"order-runtime-key-forward","kind":"navigation"},"nodeId":"order-runtime-key-forward-node"}],"component":{"kind":"section","section":{"fields":[],"kind":"section","label":{"en":"Order runtime key source"},"order":4,"sectionId":"order-runtime-key-source-section"}},"nodeId":"order-runtime-key-source-root"}}
+versioned-form | orders | /dependencies/- = {"artifactId":"commerce.order.edit.action","kind":"action","required":true,"version":"0.1.0"} ; /payload/ux/actionBindings/0/action/id = "commerce.order.edit.action" ; /payload/ux/actionBindings/0/inputMapping/expectedVersion = "input.record.revision" ; /payload/ux/actionBindings/0/inputs/recordBindingId = "order-detail" ; /payload/ux/actionPlacements/0/selectionBindingId = - ; /payload/ux/actionPlacements/0/enabledWhen/inputs/recordBindingId = "order-detail" ; /payload/ux/actionPlacements/0/location = "detail" ; /payload/ux/dataBindings/- = {"bindingId":"order-detail","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"key":[{"propertyId":"order_id","value":{"kind":"literal","value":"ORD-100"}}],"kind":"object_detail"}} ; /payload/ux/fields/4/target/initial/bindingId = "order-detail" ; /payload/ux/forms/0/dataBindingId = "order-detail" ; /payload/ux/forms/0/mode = "edit" ; /payload/ux/forms/0/versionConflictBinding = {"inputName":"expectedVersion","onConflict":"reject_and_retain_draft","property":{"bindingId":"order-detail","propertyId":"revision"}} ; /payload/ux/pages/0/root/children/0/children/1 = - ; /payload/ux/pages/0/root/children/- = {"children":[{"children":[],"component":{"kind":"action","placementId":"approve-submit"},"nodeId":"approve-action-node","semanticId":"approve-action"}],"component":{"dataBindingId":"order-detail","kind":"detail"},"nodeId":"order-detail-edit-surface-node","semanticId":"order-detail-edit-surface"}
+versioned-action | approve | /artifactId = "commerce.order.edit.action" ; /name = "Edit order" ; /payload/actionId = "commerce.order.edit" ; /payload/inputSchema/required/- = "expectedVersion"
+imported-row-list | baseline | /dependencies/0 = @orders /dependencies/0 ; /payload/ux/dataBindings/0 = @orders /payload/ux/dataBindings/0 ; /payload/ux/fields/0/target/property/propertyId = "order_number" ; /payload/ux/pages/0/root/component = {"dataBindingId":"orders","fields":[{"bindingId":"orders","propertyId":"order_number"}],"kind":"list","selection":"none"} ; /payload/ux/pages/0/root/semanticId = "baseline-list-semantic"
+composed-row-list | composed | /dependencies/1 = - ; /dependencies/1 = - ; /name = "Baseline widget" ; /payload/ux/app = - ; /payload/ux/actionBindings = [] ; /payload/ux/actionPlacements = [] ; /payload/ux/dataBindings/1 = - ; /payload/ux/dataBindings/1 = - ; /payload/ux/fields = [] ; /payload/ux/forms = [] ; /payload/ux/navigationItems = [] ; /payload/ux/overrides/- = {"targetSemanticId":"baseline-revision-field","value":{"condition":{"expression":"input.record.status == \"draft\"","inputs":{"recordBindingId":"orders"}},"kind":"visibility"}} ; /payload/ux/pages/0/name = "Baseline" ; /payload/ux/pages/0/pageId = "host-page" ; /payload/ux/pages/0/root = {"children":[],"component":{"kind":"composition","pageId":"baseline-page","widget":{"id":"commerce.widget.baseline","version":"0.1.0"}},"nodeId":"host-composition","semanticId":"host-composition"} ; /payload/ux/pages/1 = - ; /provenance/sourcePath = -
+imported-selection-list | imported-row-list | /payload/ux/pages/0/root/component/selection = "single"
+composed-selection-list | composed-row-list | /payload/ux/overrides/0/value/condition = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}}
+unrelated-form-page | baseline | /dependencies/- = @orders /dependencies/2 ; /payload/ux/actionBindings/- = {"action":{"id":"commerce.order.approve.action","version":"0.1.0"},"bindingId":"unrelated-submit","inputMapping":{"orderId":"input.draft.orderId","reason":"input.draft.reason"},"inputs":{"draftFormId":"unrelated-form"},"requiredCapability":"commerce.order.approve"} ; /payload/ux/fields/- = {"control":"text","fieldId":"unrelated-order-id","label":{"en":"Order ID"},"target":{"formId":"unrelated-form","inputName":"orderId","kind":"form_input"}} ; /payload/ux/fields/- = {"control":"text_area","fieldId":"unrelated-reason","label":{"en":"Reason"},"target":{"formId":"unrelated-form","inputName":"reason","kind":"form_input"}} ; /payload/ux/forms/- = {"formId":"unrelated-form","inputNames":["orderId","reason"],"mode":"action_input","submit":{"confirmation":{"severity":"confirm","strength":"click"},"label":{"en":"Approve"}},"submitBindingId":"unrelated-submit"} ; /payload/ux/pages/- = {"contextParams":[],"name":"Unrelated action form","pageId":"unrelated-page","root":{"children":[{"children":[],"component":{"fieldId":"unrelated-order-id","kind":"field"},"nodeId":"unrelated-order-id-node"},{"children":[],"component":{"fieldId":"unrelated-reason","kind":"field"},"nodeId":"unrelated-reason-node"}],"component":{"formId":"unrelated-form","kind":"form"},"nodeId":"unrelated-root","semanticId":"unrelated-root-semantic"}}
+toolbar-page | baseline | /dependencies/- = @orders /dependencies/2 ; /payload/ux/actionBindings/- = {"action":{"id":"commerce.order.approve.action","version":"0.1.0"},"bindingId":"baseline-approve","inputMapping":{"orderId":"\"ORD-100\"","reason":"\"Approved\""},"inputs":{},"requiredCapability":"commerce.order.approve"} ; /payload/ux/actionPlacements/- = {"bindingId":"baseline-approve","confirmation":{"severity":"safe","strength":"none"},"label":{"en":"Approve"},"location":"toolbar","order":1,"placementId":"baseline-action","selectionInputMapping":{}} ; /payload/ux/fields = [] ; /payload/ux/pages/0/root/component = {"kind":"action","placementId":"baseline-action"} ; /payload/ux/pages/0/root/semanticId = "baseline-action-semantic"
+enum-customer | customer | /payload/objectType/properties/2/type = {"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}
+select-with-query | baseline | /dependencies/- = {"artifactId":"commerce.StatusOption.entity","kind":"entity","required":true,"version":"0.1.0"} ; /payload/ux/dataBindings/- = {"bindingId":"status-options","object":{"id":"commerce.StatusOption.entity","version":"0.1.0"},"query":{"filters":[],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]}} ; /payload/ux/fields/0/control = "select" ; /payload/ux/fields/0/optionQueryBindingId = "status-options"
+status-option | row-child | /artifactId = "commerce.StatusOption.entity" ; /name = "commerce.StatusOption" ; /payload/objectType/identity/0/properties/0 = "status_id" ; /payload/objectType/name = "commerce.StatusOption" ; /payload/objectType/properties = [{"id":"status_id","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}}]
+noop-action | approve | /artifactId = "commerce.order.noop.action" ; /name = "No-op order action" ; /payload/actionId = "commerce.order.noop" ; /payload/inputSchema/required = - ; /payload/inputSchema/properties = {}
+nullable-form | orders | /payload/ux/actionBindings/0/inputMapping/comment = "input.draft.comment" ; /payload/ux/fields/- = {"control":"text_area","fieldId":"approve-comment","label":{"en":"comment"},"target":{"formId":"approve-form","inputName":"comment","kind":"form_input"}} ; /payload/ux/forms/0/inputNames/- = "comment" ; /payload/ux/pages/0/root/children/2/children/- = {"children":[],"component":{"fieldId":"approve-comment","kind":"field"},"nodeId":"approve-comment-node","semanticId":"approve-comment-field"}
+tenant-catalog | catalog | /artifactId = "commerce.catalog_provider.widget" ; /payload/widgetId = "commerce.catalog_provider.widget" ; /scope/tenantId = "tenant_alpha"
+"#;
+
+fn input(profile: &str) -> Value {
+    // "*" includes order, customer and approve. ":" assigns an alias.
+    // "+" imports an artifact into the base catalog. "-" leaves support empty.
+    let (main, support) = profile.split_once(' ').unwrap_or((profile, "*"));
+    let mut doc = json!({"widget": fixture(main), "base": {}});
+    let names = support.replace('*', "order customer approve");
+    for spec in names.split_whitespace().filter(|name| *name != "-") {
+        let name = spec.trim_start_matches('+');
+        let (key, seed) = name.split_once(':').unwrap_or((name, name));
+        let target = if name == spec {
+            &mut doc
+        } else {
+            doc.at_mut("base")
+        };
+        target.set(key, fixture(seed));
+    }
+    doc
+}
+
+fn evaluate(doc: Value) -> Vec<Diagnostic> {
+    let Value::Object(mut artifacts) = doc else {
+        unreachable!("artifact set object")
+    };
+    let widget = artifacts.remove("widget").req("widget");
+    let base = artifacts.remove("base").req("base");
+    let base: Vec<_> = base.as_object().req("imports").values().cloned().collect();
+    findings_with_support(widget, artifacts.into_values().collect(), &base)
+}
+
+fn pointer(diagnostic: &Diagnostic) -> &str {
+    diagnostic.span.as_ref().map_or("", |span| &span.pointer)
+}
+
+fn matches_diagnostic(d: &Diagnostic, spec: &str) -> bool {
+    let (location, message) = spec.split_once(" ~ ").unwrap_or((spec, ""));
+    let (code, at) = location.split_once(' ').unwrap_or((location, "*"));
+    let (code, artifact) = code.split_once('@').unwrap_or((code, ""));
+    let code = if code == "invalid" {
+        "widget.validation.invalid_payload"
+    } else {
+        code
+    };
+    let path = pointer(d);
+    let at_matches = at == "*" || path == at || path.strip_prefix("/payload") == Some(at);
+    d.is_error()
+        && d.code.as_str() == code
+        && at_matches
+        && d.message.contains(message)
+        && (artifact.is_empty() || d.artifact_id.as_deref() == Some(artifact))
+}
+
+fn assert_case(found: &[Diagnostic], expected: &str, case: &str) {
+    for spec in expected.split(" ; ") {
+        let (rule, argument) = spec.split_once(' ').unwrap_or((spec, ""));
+        let ok = match rule {
+            "clean" => found.is_empty(),
+            "count" => found.len() == argument.parse::<usize>().req(spec),
+            "only" => found.iter().all(|d| {
+                argument
+                    .split_whitespace()
+                    .any(|code| d.code.as_str() == code)
+            }),
+            "no-prefix" => !found.iter().any(|d| {
+                argument
+                    .split_whitespace()
+                    .any(|code| d.code.as_str().starts_with(code))
+            }),
+            "no-code" => !found.iter().any(|d| d.code.as_str() == argument),
+            "no-message" => !found.iter().any(|d| d.message.contains(argument)),
+            "no-pointer" => !found.iter().any(|d| pointer(d).contains(argument)),
+            "code-count" => {
+                let (code, count) = argument.split_once(' ').req(spec);
+                found.iter().filter(|d| d.code.as_str() == code).count()
+                    == count.parse::<usize>().req(spec)
+            }
+            _ => found.iter().any(|d| matches_diagnostic(d, spec)),
+        };
+        assert!(ok, "{case}: expected {spec:?}, got {found:#?}");
+    }
+}
+
+// A row gives the fixture profile, diagnostic assertions, and edits.
+// A diagnostic assertion names its code, exact pointer, and a message fragment.
+fn matrix(table: &str) {
+    for case in table
+        .lines()
+        .filter(|row| !row.is_empty() && !row.starts_with('#'))
+    {
+        let (profile, rest) = case.split_once(" | ").req(case);
+        let (expected, edits) = rest.split_once(" | ").unwrap_or((rest, ""));
+        let mut doc = input(profile);
+        patches(&mut doc, edits);
+        assert_case(&evaluate(doc), expected, case);
+    }
+}
+
+macro_rules! cases {
+    ($($name:ident => $rows:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            matrix($rows);
+        }
+    )*};
+}
+
+cases! {
+base_widget_refusals => r#"
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/comment = "null"
+orders | invalid /ux/fields/0/target/property/propertyId ~ property | /widget/payload/ux/fields/0/target/property/propertyId = "order_numeral"
+orders | invalid /ux/actionBindings/0/inputMapping/reason ~ incompatible | /widget/payload/ux/actionBindings/0/inputMapping/reason = "input.record.revision"
+orders | invalid /ux/forms/0/submitBindingId ~ required submit input | /widget/payload/ux/actionBindings/0/inputMapping/orderId = -
+orders | invalid /ux/actionBindings/0/inputMapping/undeclared ~ not declared | /widget/payload/ux/actionBindings/0/inputMapping/undeclared = "input.draft.reason"
+orders | invalid /ux/actionBindings/0/inputMapping/reason ~ incompatible | /widget/payload/ux/actionBindings/0/inputMapping/reason = "null"
+orders | invalid /ux/actionBindings/0/inputMapping/note ~ may be null | /widget/payload/ux/actionBindings/0/inputMapping/note = "input.record.optional_note"
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ incompatible | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "input.draft.reason"
+orders | invalid /ux/forms/0/submitBindingId ~ does not exist | /widget/payload/ux/forms/0/submitBindingId = "missing-action"
+orders | invalid /ux/fields/0/visibleWhen ~ Boolean | /widget/payload/ux/fields/0/visibleWhen/expression = "input.record.status"
+orders | invalid /ux/fields/0/visibleWhen ~ type-check | /widget/payload/ux/fields/0/visibleWhen/expression = "input.actor.role == \"admin\""
+orders | invalid /ux/fields/0/visibleWhen/inputs/contextPageId ~ page | /widget/payload/ux/fields/0/visibleWhen = @orders /payload/ux/fields/3/visibleWhen
+orders | invalid /ux/actionBindings/0/inputs/contextPageId ~ page | /widget/payload/ux/actionBindings/0/inputMapping/reason = "input.context.customerNumber" ; /widget/payload/ux/actionBindings/0/inputs/contextPageId = "customer"
+orders | invalid /ux/dataBindings/1/query/sourceBindingId ~ source | /widget/payload/ux/pages/0/root/children/0/component/selection = "none"
+orders | invalid /ux/overrides/0/targetSemanticId ~ composed baseline page | /widget/payload/ux/overrides/- = {"targetSemanticId":"missing-semantic-id","value":{"kind":"label","value":{"en":"Missing"}}}
+orders | invalid /ux/pages/0/root/children/0/nodeId ~ unique | /widget/payload/ux/pages/0/root/children/0/nodeId = "orders-page"
+orders | invalid /ux/dataBindings/0/query/page ~ positive | /widget/payload/ux/dataBindings/0/query/page/maxSize = 0
+orders | invalid /ux/dataBindings/1/query ~ positive | /widget/payload/ux/dataBindings/1/query/maxRows = 0
+orders | invalid /ux ~ missing field | /widget/payload/ux/dataBindings/1/query/maxRows = -
+orders | invalid /ux ~ missing field | /widget/payload/ux/dataBindings/0/query/page/maxSize = -
+orders | invalid /ux/dataBindings/1/query/linkId ~ not declared | /widget/payload/ux/dataBindings/1/query/linkId = "unknown_link"
+orders | invalid /ux/dataBindings/1/object ~ target | /widget/payload/ux/dataBindings/1/object/id = "commerce.Order.entity"
+orders | invalid /ux/fields/0/control ~ incompatible | /widget/payload/ux/fields/0/control = "number"
+orders | invalid /ux/navigationItems/0/destination/pageId ~ does not exist | /widget/payload/ux/navigationItems/0/destination/pageId = "unknown-page"
+orders | invalid /ux/navigationItems/0/requiredCapability ~ must not be blank | /widget/payload/ux/navigationItems/0/requiredCapability = " "
+orders | invalid /ux/navigationItems/0/destination/parameters/customerNumber ~ not available in this list row or detail context | /widget/payload/ux/app/navigationItemIds/- = "customer-nav"
+orders | invalid /ux/forms/0/submit/confirmation/strength ~ irreversible actions need typed confirmation | /widget/payload/ux/forms/0/submit/confirmation = {"message":{"en":"Approve this order?"},"severity":"irreversible","strength":"none"}
+orders | invalid /ux/forms/0/submit/confirmation/phrase ~ typed confirmation requires nonblank localized confirmation text | /widget/payload/ux/forms/0/submit/confirmation = {"message":{"en":"Approve this order?"},"severity":"irreversible","strength":"typed"}
+orders | invalid /ux/forms/0/dataBindingId ~ prefill requires a declared record or list-row source | /widget/payload/ux/actionPlacements/0/formId = - ; /widget/payload/ux/pages/0/root/children/0/component/selection = "multiple"
+orders | invalid /ux/dataBindings/0/query/filters/0/value ~ runtime keys cannot supply query or filter values | /widget/payload/ux/dataBindings/0/query/filters/0/value = {"kind":"record","property":{"bindingId":"orders","propertyId":"$key"}}
+orders | invalid /ux/dataBindings/2/query/key/0/value ~ runtime keys cannot supply query or filter values | /widget/payload/ux/dataBindings/2/query/key/0/value = {"kind":"record","property":{"bindingId":"orders","propertyId":"$key"}}
+orders | clean
+# references require exact envelope dependencies and compatible scope
+orders | invalid /ux/dataBindings/1/object ~ dependency | /widget/dependencies/1 = -
+orders | artifact_set.scope.incompatible_reference@commerce.widget.orders /dependencies/1 | /customer/scope/orgId = "org_elsewhere"
+"#;
+owned_child_grids => r#"
+# child action derivations require display controls in create and edit grids
+derived-rows order:row-parent child:derived-child customer approve derive-create derive-edit | clean
+derived-rows order:row-parent child:derived-child customer approve derive-create derive-edit | invalid /ux/fields/19/control ~ action-derived properties ; invalid /ux/pages/0/root/children/3/children/7/component/fieldIds/2 ~ action-derived properties | /widget/payload/ux/fields/19/control = "number" ; /widget/payload/ux/fields/19/readOnlyWhen = {"expression":"true","inputs":{}}
+derived-rows order:row-parent child:derived-child customer approve derive-create derive-edit | invalid /ux/fields/20/control ~ action-derived properties ; invalid /ux/pages/0/root/children/3/children/7/component/fieldIds/3 ~ action-derived properties | /widget/payload/ux/fields/20/control = "checkbox" ; /widget/payload/ux/fields/20/readOnlyWhen = {"expression":"true","inputs":{}}
+derived-rows order:row-parent child:derived-child customer approve derive-create derive-edit | invalid /ux/fields/21/control ~ action-derived properties ; invalid /ux/pages/0/root/children/5/children/1/component/fieldIds/3 ~ action-derived properties | /widget/payload/ux/fields/21/control = "number" ; /widget/payload/ux/fields/21/readOnlyWhen = {"expression":"true","inputs":{}}
+derived-rows order:row-parent child:derived-child customer approve derive-create derive-edit | invalid /ux/fields/22/control ~ action-derived properties ; invalid /ux/pages/0/root/children/5/children/1/component/fieldIds/4 ~ action-derived properties | /widget/payload/ux/fields/22/control = "checkbox" ; /widget/payload/ux/fields/22/readOnlyWhen = {"expression":"true","inputs":{}}
+# child grid row ids must admit generated uuids
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/3/children/7/component/collectionId ~ generated UUIDs ; invalid /ux/pages/0/root/children/5/children/1/component/collectionId ~ generated UUIDs | /child/payload/objectType/properties/0 = {"constraints":{},"id":"row_id","type":{"format":"email","kind":"text"}}
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/3/children/7/component/collectionId ~ generated UUIDs ; invalid /ux/pages/0/root/children/5/children/1/component/collectionId ~ generated UUIDs | /child/payload/objectType/properties/0/constraints = {"minLength":100}
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/3/children/7/component/collectionId ~ generated UUIDs ; invalid /ux/pages/0/root/children/5/children/1/component/collectionId ~ generated UUIDs | /child/payload/objectType/properties/0/constraints = {"maxLength":20}
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/3/children/7/component/collectionId ~ generated UUIDs ; invalid /ux/pages/0/root/children/5/children/1/component/collectionId ~ generated UUIDs | /child/payload/objectType/properties/0/constraints = {"pattern":"^ROW-[0-9]+$"}
+rows order:row-parent child:row-child customer approve create-rows edit-rows | clean | /child/payload/objectType/properties/0 = {"constraints":{"maxLength":36,"minLength":36},"id":"row_id","type":{"format":"uuid","kind":"text"}}
+# create and edit forms admit bounded owned child grids with row conditions
+rows order:row-parent child:row-child customer approve create-rows edit-rows | clean
+# generated parent key controls require display including inherited keys
+generated-key-form order:generated-order child:row-child customer approve create-rows edit-rows | clean
+generated-key-form order:generated-order child:row-child customer approve create-rows edit-rows | invalid /ux/fields/10/control ~ generated parent properties are also read-only | /widget/payload/ux/fields/10/control = "text"
+generated-key-form order:generated-order child:row-child customer approve create-rows edit-rows | invalid /ux/fields/10/control ~ generated parent properties are also read-only | /widget/payload/ux/fields/10/control = "text" ; /widget/payload/ux/fields/10/readOnlyWhen = {"expression":"true","inputs":{}}
+generated-key-form order:inherited-order child:row-child customer approve create-rows edit-rows order-base | clean
+generated-key-form order:inherited-order child:row-child customer approve create-rows edit-rows order-base | invalid /ux/fields/10/control ~ generated parent properties are also read-only | /widget/payload/ux/fields/10/control = "text"
+generated-key-form order:inherited-order child:row-child customer approve create-rows edit-rows order-base | invalid /ux/fields/10/control ~ generated parent properties are also read-only | /widget/payload/ux/fields/10/control = "text" ; /widget/payload/ux/fields/10/readOnlyWhen = {"expression":"true","inputs":{}}
+# keyless parent row edit form accepts runtime detail and requires exact parent
+rows order:row-parent child:row-child customer approve create-rows edit-rows | clean | /widget/payload/ux/app = - ; /widget/payload/ux/dataBindings/3/query = {"kind":"object_runtime_detail","pageId":"orders","parameterId":"key"} ; /widget/payload/ux/pages/0/contextParams/- = {"paramId":"key","required":true,"runtimeKeyOf":{"id":"commerce.Order.entity","version":"0.1.0"},"type":"text"} ; /order/payload/objectType/identity = -
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/forms/2/dataBindingId ~ edit form must bind the exact parent entity detail | /widget/payload/ux/app = - ; /widget/payload/ux/dataBindings/3/object/id = "commerce.OrderItem.entity" ; /widget/payload/ux/dataBindings/3/query = {"kind":"object_runtime_detail","pageId":"orders","parameterId":"key"} ; /widget/payload/ux/pages/0/contextParams/- = {"paramId":"key","required":true,"runtimeKeyOf":{"id":"commerce.Order.entity","version":"0.1.0"},"type":"text"} ; /order/payload/objectType/identity = -
+# ordered rows coverage conditions and bounds
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/forms/1/submitBindingId ~ required parent property "customer_number" | /widget/payload/ux/fields/9 = -
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/3/children/7/component/fieldIds ~ required child property "quantity" | /widget/payload/ux/fields/14 = - ; /widget/payload/ux/pages/0/root/children/3/children/7/component/fieldIds/1 = -
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/actionBindings/1/inputMapping/parent ~ ZEN mapping | /widget/payload/ux/actionBindings/1/inputMapping/parent = "input.draft.parent.order_number"
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/fields/18/readOnlyWhen/inputs/rowGridId ~ exact enclosing ChildGrid | /widget/payload/ux/fields/18/readOnlyWhen/inputs/rowGridId = "create-order-grid"
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/5/children/1/component/orderingKey ~ must match the owned collection | /widget/payload/ux/pages/0/root/children/5/children/1/component/orderingKey = "rank"
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/5/children/1/component/maxRows ~ must be positive and no greater | /widget/payload/ux/pages/0/root/children/5/children/1/component/maxRows = 4
+rows order:row-parent child:row-child customer approve create-rows edit-rows | invalid /ux/fields/17/readOnlyWhen ~ computed_quantity | /widget/payload/ux/fields/17/readOnlyWhen = {"expression":"input.row.computed_quantity > 0","inputs":{"rowGridId":"edit-order-grid"}} ; /child/payload/objectType/properties/- = {"computed":"self.quantity * 2","id":"computed_quantity","type":{"kind":"integer"}}
+# ordered rows lifecycle controls and defaults
+rows-display order:display-parent child:display-child customer approve create-rows edit-rows | clean
+rows-display order:display-parent child:display-child customer approve create-rows edit-rows | invalid /ux/fields/20/control ~ lifecycle-managed parent properties are read-only | /widget/payload/ux/fields/20/control = "text"
+rows-display order:display-parent child:display-child customer approve create-rows edit-rows | invalid /ux/fields/22/control ~ lifecycle-managed properties are read-only | /widget/payload/ux/fields/22/control = "text"
+rows-display order:display-parent child:display-child customer approve create-rows edit-rows | invalid /ux/pages/0/root/children/3/children/7/component/fieldIds ~ child grid Add requires lifecycle property "row_state" to declare a default in one of its initial states ; invalid /ux/pages/0/root/children/5/children/1/component/fieldIds ~ child grid Add requires lifecycle property "row_state" to declare a default in one of its initial states | /child/payload/objectType/properties/6/default = -
+rows-display order:display-parent child:display-child customer approve create-rows edit-rows | invalid /ux/forms/1/submitBindingId ~ create form requires lifecycle property "status" to declare a default in one of its initial states | /order/payload/objectType/properties/3/default = -
+"#;
+query_bindings_and_cycles => r#"
+# filters require direct stored columns for binding indexes
+orders | invalid /ux/dataBindings/0/query/filters/0/property ~ computed filter properties have no stored column | /widget/payload/ux/dataBindings/0/query/filters/0/property/propertyId = "order_number" ; /widget/payload/ux/dataBindings/0/query/filters/0/value/value = "ORD-100" ; /widget/payload/ux/dataBindings/0/query/sort = [] ; /widget/payload/ux/fields/0/control = "display" ; /order/payload/objectType/properties/1/computed = "self.order_id"
+orders | clean | /widget/payload/ux/dataBindings/0/query/filters/0/property/propertyId = "order_number" ; /widget/payload/ux/dataBindings/0/query/filters/0/value/value = "2026-10-07T00:00:00Z" ; /widget/payload/ux/dataBindings/0/query/sort = [] ; /widget/payload/ux/fields/0/control = "display" ; /order/payload/objectType/properties/1 = {"constraints":{"nullable":true},"id":"order_number","type":{"kind":"timestamp","timezone":"utc"}}
+orders | clean | /widget/payload/ux/dataBindings/0/query/filters/0/property/propertyId = "order_number" ; /widget/payload/ux/dataBindings/0/query/filters/0/value/value = null ; /widget/payload/ux/dataBindings/0/query/sort = [] ; /widget/payload/ux/fields/0/control = "display" ; /order/payload/objectType/properties/1 = {"constraints":{"nullable":true},"id":"order_number","type":{"kind":"decimal","scale":2}}
+orders order:wide-order customer approve | invalid /ux/dataBindings/0/query/filters/0/property ~ overflow payload | /widget/payload/ux/dataBindings/0/query/filters/0/property/propertyId = "overflow_filter" ; /widget/payload/ux/dataBindings/0/query/filters/0/value/value = "x" ; /widget/payload/ux/dataBindings/0/query/sort = [] ; /widget/payload/ux/fields/0/control = "display" ; /order/payload/objectType/properties/- = {"id":"overflow_filter","type":{"kind":"text"}}
+# list sort binding index and hierarchy invariants
+orders | invalid /ux/dataBindings/0/query/sort ~ at most one sort key | /widget/payload/ux/dataBindings/0/query/sort/- = {"direction":"asc","property":{"bindingId":"orders","propertyId":"revision"}}
+orders | invalid /ux/dataBindings/0/query/sort/0/property ~ computed sort properties have no stored column | /order/payload/objectType/properties/1/computed = "self.order_id"
+orders | invalid /ux/dataBindings/0/query/sort/0/property ~ no exact binding-index order | /order/payload/objectType/properties/1/type = {"kind":"timestamp","timezone":"utc"}
+orders order:wide-order customer approve | invalid /ux/dataBindings/0/query/sort/0/property ~ overflow payload | /widget/payload/ux/dataBindings/0/query/sort/0/property/propertyId = "overflow_sort" ; /order/payload/objectType/properties/- = {"id":"overflow_sort","type":{"kind":"text"}}
+orders * order-extra:order | clean | /widget/payload/ux/dataBindings/0/query/sort/0/property/propertyId = "base_number" ; /order/dependencies/- = {"artifactId":"commerce.BaseOrder.entity","kind":"entity","required":true,"version":"0.1.0"} ; /order/payload/objectType/extends = "commerce.BaseOrder" ; /order/payload/objectType/identity/0/name = "order_local" ; /order-extra/artifactId = "commerce.BaseOrder.entity" ; /order-extra/name = "commerce.BaseOrder" ; /order-extra/payload/objectType = {"identity":[{"name":"primary","properties":["base_id"]}],"links":[],"name":"commerce.BaseOrder","properties":[{"id":"base_id","type":{"kind":"text"}},{"id":"base_number","type":{"kind":"text"}}]}
+orders * order-extra:order | invalid /ux/dataBindings/0/query/sort/0/property ~ declared below the hierarchy root | /order/dependencies/- = {"artifactId":"commerce.BaseOrder.entity","kind":"entity","required":true,"version":"0.1.0"} ; /order/payload/objectType/extends = "commerce.BaseOrder" ; /order/payload/objectType/identity/0/name = "order_local" ; /order-extra/artifactId = "commerce.BaseOrder.entity" ; /order-extra/name = "commerce.BaseOrder" ; /order-extra/payload/objectType = {"identity":[{"name":"primary","properties":["base_id"]}],"links":[],"name":"commerce.BaseOrder","properties":[{"id":"base_id","type":{"kind":"text"}}]}
+# record query dependency cycles and acyclicity
+orders | clean | /widget/payload/ux/dataBindings/- = {"bindingId":"related-customer","object":{"id":"crm.Customer.entity","version":"0.1.0"},"query":{"key":[{"propertyId":"customer_number","value":{"kind":"record","property":{"bindingId":"customer-detail","propertyId":"customer_number"}}}],"kind":"object_detail"}} ; /widget/payload/ux/dataBindings/- = {"bindingId":"related-customer-copy","object":{"id":"crm.Customer.entity","version":"0.1.0"},"query":{"key":[{"propertyId":"customer_number","value":{"kind":"record","property":{"bindingId":"related-customer","propertyId":"customer_number"}}}],"kind":"object_detail"}} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"related-customer","kind":"detail"},"nodeId":"related-customer-node"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"related-customer-copy","kind":"detail"},"nodeId":"related-customer-copy-node"}
+orders | invalid /ux/dataBindings/2/query/key/0/value/property/bindingId ~ query record dependency cycle ; count 1 ; invalid /ux/dataBindings/2/query/key/0/value/property/bindingId ~ customer-detail ; no-message downstream-customer | /widget/payload/ux/dataBindings/2/query/key/0/value = {"kind":"record","property":{"bindingId":"customer-detail","propertyId":"customer_number"}} ; /widget/payload/ux/dataBindings/- = {"bindingId":"downstream-customer","object":{"id":"crm.Customer.entity","version":"0.1.0"},"query":{"key":[{"propertyId":"customer_number","value":{"kind":"record","property":{"bindingId":"customer-detail","propertyId":"customer_number"}}}],"kind":"object_detail"}} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"downstream-customer","kind":"detail"},"nodeId":"downstream-customer-node"}
+orders | invalid /ux/dataBindings/2/query/key/0/value/property/bindingId ~ query record dependency cycle ; count 1 ; invalid /ux/dataBindings/2/query/key/0/value/property/bindingId ~ customer-detail ; invalid /ux/dataBindings/2/query/key/0/value/property/bindingId ~ related-customer | /widget/payload/ux/dataBindings/2/query/key/0/value = {"kind":"record","property":{"bindingId":"related-customer","propertyId":"customer_number"}} ; /widget/payload/ux/dataBindings/- = {"bindingId":"related-customer","object":{"id":"crm.Customer.entity","version":"0.1.0"},"query":{"key":[{"propertyId":"customer_number","value":{"kind":"record","property":{"bindingId":"customer-detail","propertyId":"customer_number"}}}],"kind":"object_detail"}} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"related-customer","kind":"detail"},"nodeId":"related-customer-node"}
+orders | invalid /ux/dataBindings/0/query/filters/0/value/property/bindingId ~ query record dependency cycle ; count 1 ; invalid /ux/dataBindings/0/query/filters/0/value/property/bindingId ~ orders | /widget/payload/ux/dataBindings/0/query/filters/0/value = {"kind":"record","property":{"bindingId":"orders","propertyId":"status"}}
+orders | invalid /ux/dataBindings/0/query/filters/0/value/property/bindingId ~ query record dependency cycle ; count 1 ; invalid /ux/dataBindings/0/query/filters/0/value/property/bindingId ~ orders ; invalid /ux/dataBindings/0/query/filters/0/value/property/bindingId ~ order-customers | /widget/payload/ux/dataBindings/0/query/filters/0/value = {"kind":"record","property":{"bindingId":"order-customers","propertyId":"display_name"}} ; /widget/payload/ux/pages/0/root/children/1/component/selection = "single"
+"#;
+form_input_contracts => r#"
+# a nullable form input must stay clearable
+nullable-form | code-count widget.interaction.nullable_without_clear 0
+nullable-form | widget.interaction.nullable_without_clear /ux/pages/0/root/children/2/children/2 ; code-count widget.interaction.nullable_without_clear 1 | /widget/payload/ux/fields/6/requiredWhen = {"expression":"true","inputs":{}}
+# edit forms require a matching version input mapping
+versioned-form * versioned-action | clean
+versioned-form * versioned-action | invalid /ux/forms/0/versionConflictBinding/inputName ~ matching edited record | /widget/payload/ux/actionBindings/0/inputs/recordBindingId = "orders"
+# integer action inputs require an integral proof
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/expectedVersion = "42"
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/expectedVersion = "input.record.revision"
+orders | invalid /ux/actionBindings/0/inputMapping/expectedVersion ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/expectedVersion = "1.5"
+orders | invalid /ux/actionBindings/0/inputMapping/expectedVersion ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/expectedVersion = "input.record.revision + 1"
+orders | invalid /ux/actionBindings/0/inputMapping/expectedVersion ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/expectedVersion = "3 / 2"
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', count: 42}" ; /approve/payload/inputSchema/properties/metadata/properties/count = {"type":"integer"}
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "({source: 'ui', count: (input.record.revision)})" ; /approve/payload/inputSchema/properties/metadata/properties/count = {"type":"integer"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', count: 1.5}" ; /approve/payload/inputSchema/properties/metadata/properties/count = {"type":"integer"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: \"ui\", count: 1.5}" ; /approve/payload/inputSchema/properties/metadata/properties/count = {"type":"integer"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', count: 1 + 1}" ; /approve/payload/inputSchema/properties/metadata/properties/count = {"type":"integer"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', count: input.record.revision + 1}" ; /approve/payload/inputSchema/properties/metadata/properties/count = {"type":"integer"}
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', samples: [(1), input.record.revision, 2]}" ; /approve/payload/inputSchema/properties/metadata/properties/samples = {"items":{"type":"integer"},"type":"array"}
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', samples: [42.0]}" ; /approve/payload/inputSchema/properties/metadata/properties/samples = {"items":{"type":"integer"},"type":"array"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', samples: [1, 1.5]}" ; /approve/payload/inputSchema/properties/metadata/properties/samples = {"items":{"type":"integer"},"type":"array"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', samples: [1, input.record.revision + 1]}" ; /approve/payload/inputSchema/properties/metadata/properties/samples = {"items":{"type":"integer"},"type":"array"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ may be null | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', samples: [1, null, input.record.revision]}" ; /approve/payload/inputSchema/properties/metadata/properties/samples = {"items":{"type":["integer","null"]},"type":"array"}
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', rows: [{count: 1}, {count: null}]}" ; /approve/payload/inputSchema/properties/metadata/properties/rows = {"items":{"additionalProperties":false,"properties":{"count":{"type":["integer","null"]}},"required":["count"],"type":"object"},"type":"array"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', rows: [{count: 1}, {count: null}, {count: 1.5}]}" ; /approve/payload/inputSchema/properties/metadata/properties/rows = {"items":{"additionalProperties":false,"properties":{"count":{"type":["integer","null"]}},"required":["count"],"type":"object"},"type":"array"}
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', rows: [{counts: [1, input.record.revision]}, {counts: [(2), 3]}]}" ; /approve/payload/inputSchema/properties/metadata/properties/rows = {"items":{"additionalProperties":false,"properties":{"counts":{"items":{"type":"integer"},"type":"array"}},"required":["counts"],"type":"object"},"type":"array"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', rows: [{counts: [1]}, {counts: [2, 1.5]}]}" ; /approve/payload/inputSchema/properties/metadata/properties/rows = {"items":{"additionalProperties":false,"properties":{"counts":{"items":{"type":"integer"},"type":"array"}},"required":["counts"],"type":"object"},"type":"array"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', rows: [{counts: [1]}, {counts: [input.record.revision + 1]}]}" ; /approve/payload/inputSchema/properties/metadata/properties/rows = {"items":{"additionalProperties":false,"properties":{"counts":{"items":{"type":"integer"},"type":"array"}},"required":["counts"],"type":"object"},"type":"array"}
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', matrix: [[1, 2], [input.record.revision, 3]]}" ; /approve/payload/inputSchema/properties/metadata/properties/matrix = {"items":{"items":{"type":"integer"},"type":"array"},"type":"array"}
+orders | invalid /ux/actionBindings/0/inputMapping/metadata ~ integer | /widget/payload/ux/actionBindings/0/inputMapping/metadata = "{source: 'ui', matrix: [[1], [2, 1.5]]}" ; /approve/payload/inputSchema/properties/metadata/properties/matrix = {"items":{"items":{"type":"integer"},"type":"array"},"type":"array"}
+# optional and display form input contracts
+orders | clean | /widget/payload/ux/actionBindings/0/inputMapping/note = "input.draft.note" ; /widget/payload/ux/fields/- = {"control":"text","fieldId":"approve-note","label":{"en":"note"},"target":{"formId":"approve-form","inputName":"note","kind":"form_input"}} ; /widget/payload/ux/forms/0/inputNames/- = "note" ; /widget/payload/ux/pages/0/root/children/2/children/- = {"children":[],"component":{"fieldId":"approve-note","kind":"field"},"nodeId":"approve-note-node","semanticId":"approve-note-field"}
+nullable-form | invalid /ux/forms/0/inputNames/2 ~ no action input mapping | /widget/payload/ux/actionBindings/0/inputMapping/comment = -
+nullable-form | clean | /widget/payload/ux/fields/6/control = "display" ; /widget/payload/ux/fields/6/fieldId = "approve-comment-display" ; /widget/payload/ux/pages/0/root/children/2/children/2 = {"children":[],"component":{"fieldId":"approve-comment-display","kind":"field"},"nodeId":"approve-comment-display-node","semanticId":"approve-comment-display-field"}
+orders | invalid /ux/fields/5/target/initial ~ required display form input | /widget/payload/ux/fields/5/control = "display"
+orders | invalid /ux/fields/4/target/initial ~ required display form input | /widget/payload/ux/fields/4/target/initial = -
+orders | invalid /ux/fields/4/target/initial ~ type does not fit | /widget/payload/ux/fields/4/target/initial/propertyId = "revision"
+orders | invalid /ux/fields/4/target/initial ~ unavailable from the form's record source | /widget/payload/ux/fields/4/target/initial = {"bindingId":"order-customers","propertyId":"display_name"} ; /widget/payload/ux/forms/0/dataBindingId = "order-customers"
+orders * approve-extra:approve | only widget.interaction.control_missing_for_transition | /widget/dependencies/- = {"artifactId":"commerce.order.tag.action","kind":"action","required":true,"version":"0.1.0"} ; /widget/payload/ux/actionBindings/- = {"action":{"id":"commerce.order.tag.action","version":"0.1.0"},"bindingId":"tag-orders","inputMapping":{"tags":"[]"},"inputs":{},"requiredCapability":"commerce.order.tag"} ; /approve-extra/artifactId = "commerce.order.tag.action" ; /approve-extra/name = "Tag orders" ; /approve-extra/payload/actionId = "commerce.order.tag" ; /approve-extra/payload/inputSchema/properties = {"tags":{"items":{"type":"string"},"type":"array"}} ; /approve-extra/payload/inputSchema/required = []
+"#;
+composed_widget_contracts => r#"
+# a composed page is held to its placed catalog declarations
+composed * +page:catalog-page | no-message fails typed UX validation
+composed * +page:catalog-page | invalid /ux/pages/0/root/children/3/component ~ fails typed UX validation | /base/page/payload/ux/catalog/- = {"entryId":"tile","label":{"en":"Tile"},"trust":"native"}
+composed * +page:catalog-page | invalid /ux/pages/0/root/children/3/component ~ fails typed UX validation | /base/page/payload/ux/catalog/0/renders = "number" ; /base/page/payload/ux/catalog/- = {"entryId":"money","label":{"en":"Money"},"renders":"number","trust":"native"}
+composed * +page:catalog-page | invalid /ux/pages/0/root/children/3/component ~ fails typed UX validation | /base/page/payload/ux/catalog/0/machine = {"events":[],"fields":[],"initialStateId":"missing","machineVersion":"0.1","states":[{"role":"idle","stateId":"idle"}],"transitions":[]}
+# composed binding surface isolation
+imported-row-list | clean
+composed-row-list * +page:imported-row-list | clean
+composed-row-list * +page:imported-row-list | invalid /ux/overrides/0/value/condition/inputs/recordBindingId ~ record input ; count 1 | /widget/payload/ux/dataBindings/0/query/page/maxSize = 20 ; /widget/payload/ux/pages/0/root/semanticId = - ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"kind":"composition","pageId":"baseline-page","widget":{"id":"commerce.widget.baseline","version":"0.1.0"}},"nodeId":"host-composition","semanticId":"host-composition"} ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"dataBindingId":"orders","fields":[],"kind":"list","selection":"none"},"nodeId":"host-alias-list"} ; /widget/payload/ux/pages/0/root/component = {"kind":"section","section":{"fields":[],"kind":"section","label":{"en":"Host"},"order":1,"sectionId":"host-section"}} ; /widget/payload/ux/pages/0/root/nodeId = "host-root"
+imported-selection-list | clean
+composed-selection-list * +page:imported-selection-list | clean
+composed-selection-list * +page:imported-selection-list | invalid /ux/overrides/0/value/condition/inputs/selectionBindingId ~ selection | /widget/payload/ux/dataBindings/0/query/page/maxSize = 20
+# composed control overrides keep required form initialization metadata
+required-form | clean
+composed * +page:required-form | invalid /ux/overrides/0/value/control ~ required display form input | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-required-alias","value":{"control":"display","kind":"control"}}
+composed * +page:required-form | invalid /ux/overrides/0/value/control ~ required display form input | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-required-reason","value":{"control":"display","kind":"control"}}
+required-form | clean | /widget/dependencies/- = @orders /dependencies/1 ; /widget/payload/ux/dataBindings = @baseline /payload/ux/dataBindings ; /widget/payload/ux/fields/0/target/initial = {"bindingId":"orders","propertyId":"revision"} ; /widget/payload/ux/forms/0/dataBindingId = "orders"
+composed * +page:required-form | clean | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-required-alias","value":{"control":"display","kind":"control"}} ; /base/page/dependencies/- = @orders /dependencies/1 ; /base/page/payload/ux/dataBindings = @baseline /payload/ux/dataBindings ; /base/page/payload/ux/fields/0/target/initial = {"bindingId":"orders","propertyId":"revision"} ; /base/page/payload/ux/forms/0/dataBindingId = "orders"
+# composed ownership parameter and collision refusals
+required-form | clean | /widget/dependencies = [{"artifactId":"crm.Customer.entity","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"commerce.order.approve.action","kind":"action","required":true,"version":"0.1.0"}] ; /widget/payload/ux/actionBindings/0/inputMapping/reason = "\"Approved\"" ; /widget/payload/ux/actionBindings/0/inputs = {} ; /widget/payload/ux/fields = [] ; /widget/payload/ux/forms/0/inputNames = [] ; /widget/payload/ux/pages/0/root/children = [] ; /widget/payload/ux/pages/0/root/semanticId = "baseline-form-owned"
+composed * +page:required-form | invalid /ux/overrides/0/value/condition/inputs/selectionBindingId ~ selection | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-form-owned","value":{"condition":{"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}},"kind":"visibility"}} ; /base/page/dependencies = [{"artifactId":"crm.Customer.entity","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"commerce.order.approve.action","kind":"action","required":true,"version":"0.1.0"}] ; /base/page/payload/ux/actionBindings/0/inputMapping/reason = "\"Approved\"" ; /base/page/payload/ux/actionBindings/0/inputs = {} ; /base/page/payload/ux/fields = [] ; /base/page/payload/ux/forms/0/inputNames = [] ; /base/page/payload/ux/pages/0/root/children = [] ; /base/page/payload/ux/pages/0/root/semanticId = "baseline-form-owned"
+imported-row-list | invalid /ux/fields/0 ~ field value requires an available | /widget/payload/ux/pages/0/root/component = {"kind":"section","section":{"fields":[{"bindingId":"orders","propertyId":"order_number"}],"kind":"section","label":{"en":"Orders"},"order":1,"sectionId":"baseline-order-section"}} ; /widget/payload/ux/pages/0/root/semanticId = "baseline-order-section"
+composed * +page:imported-row-list | invalid /ux/pages/0/root/children/3/component ~ fails typed UX validation | /base/page/payload/ux/pages/0/root/component = {"kind":"section","section":{"fields":[{"bindingId":"orders","propertyId":"order_number"}],"kind":"section","label":{"en":"Orders"},"order":1,"sectionId":"baseline-order-section"}} ; /base/page/payload/ux/pages/0/root/semanticId = "baseline-order-section"
+baseline | clean | /widget/payload/ux/pages/0/contextParams/- = {"paramId":"customerNumber","required":true,"type":"text"} ; /widget/payload/ux/pages/0/root/semanticId = "baseline-parameter-field"
+composed * +page:baseline | invalid /ux/pages/0/root/children/3/component/pageId ~ required context | /base/page/payload/ux/pages/0/contextParams/- = {"paramId":"customerNumber","required":true,"type":"text"} ; /base/page/payload/ux/pages/0/root/semanticId = "baseline-parameter-field"
+composed * +page:baseline | invalid /ux/pages/0/root/children/3/component ~ semantic | /base/page/payload/ux/pages/0/root/semanticId = "orders-page"
+# composing one page preserves unrelated forms and override only placements
+unrelated-form-page | clean
+composed * +page:unrelated-form-page | clean | /widget/payload/ux/pages/1/root/semanticId = "unrelated-root-semantic"
+toolbar-page | clean
+toolbar * +page:toolbar-page | clean | /widget/dependencies/- = {"artifactId":"commerce.widget.baseline","kind":"widget","required":true,"version":"0.1.0"} ; /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-action-semantic","value":{"kind":"action_placement","placementId":"approve-secondary-footer"}} ; /widget/payload/ux/pages/0/root/children/3/component = {"kind":"composition","pageId":"baseline-page","widget":{"id":"commerce.widget.baseline","version":"0.1.0"}} ; /widget/payload/ux/pages/0/root/children/3/nodeId = "baseline-composition-node" ; /widget/payload/ux/pages/0/root/children/3/semanticId = "baseline-composition"
+# enum selects and imported override contexts
+composed * +page:baseline | invalid /ux/overrides/0/control ~ incompatible | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-revision","value":{"control":"number","kind":"control"}}
+composed * +page:select-with-query | clean | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-revision","value":{"control":"select","kind":"control"}} ; /base/page/dependencies/1 = - ; /base/page/payload/ux/dataBindings/1/bindingId = "customer-options" ; /base/page/payload/ux/dataBindings/1/object/id = "crm.Customer.entity" ; /base/page/payload/ux/fields/0/optionQueryBindingId = "customer-options"
+baseline order customer:enum-customer approve | clean | /widget/payload/ux/fields/0/control = "select"
+baseline order customer:enum-customer approve | clean | /widget/payload/ux/fields/0/control = "display"
+composed order customer:enum-customer approve +page:baseline | clean | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-revision-field","value":{"control":"select","kind":"control"}} ; /base/page/payload/ux/fields/0/control = "display"
+select-with-query order customer:enum-customer approve status-option | clean
+select-with-query order customer:enum-customer approve status-option | clean | /widget/payload/ux/fields/0/control = "display"
+composed order customer:enum-customer approve status-option +page:select-with-query | clean | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-revision-field","value":{"control":"select","kind":"control"}} ; /base/page/payload/ux/fields/0/control = "display"
+select-with-query order customer:enum-customer approve status-option | invalid /ux/fields/0/control ~ incompatible | /status-option/payload/objectType/properties/0/type = {"kind":"integer"}
+select-with-query order customer:enum-customer approve status-option | clean | /widget/payload/ux/fields/0/control = "display" ; /status-option/payload/objectType/properties/0/type = {"kind":"integer"}
+composed order customer:enum-customer approve status-option +page:select-with-query | invalid /ux/overrides/0/control ~ incompatible | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-revision-field","value":{"control":"select","kind":"control"}} ; /status-option/payload/objectType/properties/0/type = {"kind":"integer"} ; /base/page/payload/ux/fields/0/control = "display"
+select-with-query order customer:enum-customer approve status-option | invalid /ux/fields/0/control ~ incompatible | /status-option/payload/objectType/properties/0/type/values/1/value = "cancelled"
+"#;
+action_placement_and_draft_ownership => r#"
+# draft backed bindings cannot escape their owning form
+footer | clean
+toolbar | invalid /ux/actionBindings/1/inputs/draftFormId ~ every invocation | /widget/payload/ux/actionBindings = @footer /payload/ux/actionBindings ; /widget/payload/ux/actionPlacements/1/confirmation = {"severity":"confirm","strength":"click"}
+footer | invalid /ux/actionBindings/1/inputs/draftFormId ~ every invocation | /widget/payload/ux/actionPlacements/1/location = "row" ; /widget/payload/ux/actionPlacements/1/selectionBindingId = "orders" ; /widget/payload/ux/pages/0/root/children/0/children/- = @footer /payload/ux/pages/0/root/children/2/children/2 ; /widget/payload/ux/pages/0/root/children/2/children/2 = -
+footer | invalid /ux/actionBindings/1/inputs/draftFormId ~ every invocation | /widget/payload/ux/actionPlacements/1/location = "selection" ; /widget/payload/ux/actionPlacements/1/selectionBindingId = "orders" ; /widget/payload/ux/pages/0/root/children/0/children/- = @footer /payload/ux/pages/0/root/children/2/children/2 ; /widget/payload/ux/pages/0/root/children/2/children/2 = -
+footer | invalid /ux/actionBindings/1/inputs/draftFormId ~ every invocation | /widget/payload/ux/actionPlacements/1/location = "detail" ; /widget/payload/ux/pages/0 = @orders /payload/ux/pages/0 ; /widget/payload/ux/pages/1/root/children/- = @footer /payload/ux/pages/0/root/children/2/children/2
+footer | invalid /ux/actionBindings/1/inputs/draftFormId ~ every invocation | /widget/payload/ux/actionPlacements/- = {"bindingId":"approve-secondary","confirmation":{"severity":"confirm","strength":"click"},"label":{"en":"Save draft"},"location":"toolbar","order":2,"placementId":"secondary-toolbar","selectionInputMapping":{}} ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"kind":"action","placementId":"secondary-toolbar"},"nodeId":"secondary-toolbar-node"}
+footer | invalid /ux/actionBindings/1/inputs/draftFormId ~ every invocation | /widget/payload/ux/actionBindings/- = {"action":{"id":"commerce.order.approve.action","version":"0.1.0"},"bindingId":"other-submit","inputMapping":{"orderId":"\"ORD-100\"","reason":"\"Approved\""},"inputs":{},"requiredCapability":"commerce.order.approve"} ; /widget/payload/ux/forms/- = {"dataBindingId":"orders","formId":"other-form","inputNames":[],"mode":"action_input","submit":{"confirmation":{"message":{"en":"Approve this order?"},"severity":"confirm","strength":"click"},"label":{"en":"Approve order"}},"submitBindingId":"other-submit"} ; /widget/payload/ux/pages/0/root/children/- = {"children":[{"children":[],"component":{"kind":"action","placementId":"approve-secondary-footer"},"nodeId":"other-footer-node"}],"component":{"formId":"other-form","kind":"form"},"nodeId":"other-form-node"}
+# draft conditions require the matching form at each render site
+orders | clean | /widget/payload/ux/fields/4/visibleWhen = {"expression":"input.draft.reason != \"\"","inputs":{"draftFormId":"approve-form"}}
+footer | clean | /widget/payload/ux/actionPlacements/1/enabledWhen = {"expression":"input.draft.reason != \"\"","inputs":{"draftFormId":"approve-form"}}
+orders | invalid /ux/fields/0/visibleWhen/inputs/draftFormId ~ matching form | /widget/payload/ux/fields/0/visibleWhen = {"expression":"input.draft.reason != \"\"","inputs":{"draftFormId":"approve-form"}}
+orders | invalid /ux/navigationItems/0/visibleWhen/inputs/draftFormId ~ matching form | /widget/payload/ux/navigationItems/0/visibleWhen = {"expression":"input.draft.reason != \"\"","inputs":{"draftFormId":"approve-form"}}
+orders | invalid /ux/actionPlacements/0/enabledWhen/inputs/draftFormId ~ matching form | /widget/payload/ux/actionPlacements/0/enabledWhen = {"expression":"input.draft.reason != \"\"","inputs":{"draftFormId":"approve-form"}}
+composed * +page:baseline | invalid /ux/overrides/0/value/condition/inputs/draftFormId ~ matching form | /widget/payload/ux/overrides/- = {"targetSemanticId":"baseline-revision-field","value":{"condition":{"expression":"input.draft.reason != \"\"","inputs":{"draftFormId":"approve-form"}},"kind":"visibility"}} ; /base/page/payload/ux/pages/0/root/semanticId = "baseline-root"
+empty-form | clean
+empty-form | clean | /widget/payload/ux/actionBindings/0/inputs/draftFormId = "approve-form"
+empty-form | invalid /ux/actionBindings/0/inputMapping/orderId ~ incompatible | /widget/payload/ux/actionBindings/0/inputMapping/orderId = "input.draft.orderId" ; /widget/payload/ux/actionBindings/0/inputs/draftFormId = "approve-form"
+empty-form | clean | /widget/payload/ux/actionBindings/0/inputMapping/orderId = "input.record.order_id" ; /widget/payload/ux/actionBindings/0/inputs/draftFormId = "approve-form"
+empty-form | invalid /ux/forms/0/submitBindingId ~ declare this form | /widget/payload/ux/actionBindings/0/inputMapping/orderId = "input.record.order_id" ; /widget/payload/ux/actionBindings/0/inputs/draftFormId = "other-form"
+orders | invalid /ux/forms/0/submitBindingId ~ declare this form | /widget/payload/ux/actionBindings/0/inputs/draftFormId = -
+empty-form | invalid /ux/actionPlacements/0/formId ~ render | /widget/payload/ux/pages/0/root/children/2 = -
+empty-form | invalid /ux/actionPlacements/0/formId ~ render | /widget/payload/ux/pages/0/root/children/2 = - ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"formId":"approve-form","kind":"form"},"nodeId":"approve-form-node","semanticId":"approve-form-surface"}
+# footer and toolbar placement invariants
+toolbar | invalid /ux/actionBindings/1/inputs/selectionBindingId ~ selection | /widget/payload/ux/actionBindings/1/inputs/selectionBindingId = "orders"
+footer | invalid /ux/pages/0/root/children/2/children/2/component/placementId ~ own submit action as a secondary footer action | /widget/payload/ux/actionPlacements/1/bindingId = "approve"
+footer | invalid /ux/actionPlacements/1/formId ~ must use the form's submit action binding | /widget/payload/ux/actionPlacements/1/formId = "approve-form"
+# shared binding and selection opener isolation
+orders | invalid /ux/actionBindings/0/inputs/recordBindingId ~ record | /widget/payload/ux/actionBindings/0/inputMapping/orderId = "input.record.order_id" ; /widget/payload/ux/actionPlacements/- = {"bindingId":"approve","confirmation":{"severity":"safe","strength":"none"},"formId":"approve-form","label":{"en":"Approve"},"location":"toolbar","order":1,"placementId":"approve-toolbar","selectionInputMapping":{}} ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none" ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"kind":"action","placementId":"approve-toolbar"},"nodeId":"approve-toolbar-node","semanticId":"approve-toolbar-action"}
+orders | clean | /widget/payload/ux/actionPlacements/0/enabledWhen = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}} ; /widget/payload/ux/actionPlacements/0/location = "selection"
+orders | invalid /ux/actionBindings/0/inputs/selectionBindingId ~ selection | /widget/payload/ux/actionBindings/0/inputs/selectionBindingId = "orders" ; /widget/payload/ux/actionPlacements/0/enabledWhen = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}} ; /widget/payload/ux/actionPlacements/0/location = "selection"
+orders | invalid /ux/fields/4/visibleWhen/inputs/selectionBindingId ~ selection | /widget/payload/ux/actionPlacements/0/enabledWhen = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}} ; /widget/payload/ux/actionPlacements/0/location = "selection" ; /widget/payload/ux/fields/4/visibleWhen = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}}
+# zero input toolbar binding contracts
+toolbar | clean
+noop-toolbar * noop-action | clean
+noop-toolbar * noop-action | invalid /ux/actionBindings/1/inputs/recordBindingId ~ record input | /widget/payload/ux/actionBindings/1/inputs/recordBindingId = "missing-record"
+noop-toolbar * noop-action | invalid /ux/actionBindings/1/inputs/recordBindingId ~ record input | /widget/payload/ux/actionBindings/1/inputs/recordBindingId = "orders"
+noop-toolbar * noop-action | invalid /ux/actionBindings/1/inputs/selectionBindingId ~ selection | /widget/payload/ux/actionBindings/1/inputs/selectionBindingId = "orders"
+noop-toolbar * noop-action | invalid /ux/actionBindings/1/inputs/draftFormId ~ every invocation | /widget/payload/ux/actionBindings/1/inputs/draftFormId = "approve-form"
+noop-toolbar * noop-action | invalid /ux/actionBindings/1/inputs/contextPageId ~ context is unavailable | /widget/payload/ux/actionBindings/1/inputs/contextPageId = "customer"
+"#;
+record_context_at_each_render_site => r#"
+# row surface and page navigation record isolation
+orders | invalid /ux/fields/0 ~ field value requires an available | /widget/payload/ux/fields/0/visibleWhen = - ; /widget/payload/ux/pages/0/root/children/0/component/fields/0 = - ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none" ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"page-order-number-node"}
+orders | invalid /ux/fields/0 ~ field value requires an available | /widget/payload/ux/fields/0/visibleWhen = - ; /widget/payload/ux/pages/0/root/children/0/component/fields/0 = - ; /widget/payload/ux/pages/0/root/children/0/component/selection = "multiple" ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"page-order-number-node"}
+orders | clean | /widget/payload/ux/fields/0/visibleWhen = - ; /widget/payload/ux/pages/0/root/children/0/component/fields/0 = - ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"page-order-number-node"}
+orders | invalid /ux/fields/0 ~ field value requires an available | /widget/payload/ux/fields/0/visibleWhen = - ; /widget/payload/ux/pages/0/root/children/0/component/fields/0 = - ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none" ; /widget/payload/ux/pages/0/root/component/section/fields/- = {"bindingId":"orders","propertyId":"order_number"}
+orders | invalid /ux/fields/0 ~ field value requires an available | /widget/payload/ux/fields/0/visibleWhen = - ; /widget/payload/ux/pages/0/root/children/0/component/fields/0 = - ; /widget/payload/ux/pages/0/root/children/0/component/selection = "multiple" ; /widget/payload/ux/pages/0/root/component/section/fields/- = {"bindingId":"orders","propertyId":"order_number"}
+orders | clean | /widget/payload/ux/fields/0/visibleWhen = - ; /widget/payload/ux/pages/0/root/children/0/component/fields/0 = - ; /widget/payload/ux/pages/0/root/component/section/fields/- = {"bindingId":"orders","propertyId":"order_number"}
+orders | clean | /widget/payload/ux/dataBindings/1/query = {"filters":[],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]} ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none"
+orders | invalid /ux/fields/0/visibleWhen/inputs/recordBindingId ~ record input ; invalid /ux/fields/0 ~ field value requires an available ; count 2 | /widget/payload/ux/dataBindings/1/query = {"filters":[],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]} ; /widget/payload/ux/pages/0/root/children/0/component/fields/0 = - ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none" ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"page-order-number-node"}
+orders | invalid /ux/fields/0/visibleWhen/inputs/recordBindingId ~ record input ; invalid /ux/fields/0 ~ field value requires an available ; count 2 | /widget/payload/ux/dataBindings/1/query = {"filters":[],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]} ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none" ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"page-order-number-node"}
+orders | clean | /widget/payload/ux/dataBindings/1/query = {"filters":[],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]} ; /widget/payload/ux/fields/4/visibleWhen = @orders /payload/ux/fields/0/visibleWhen ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none"
+orders | invalid /ux/navigationItems/0/visibleWhen/inputs/recordBindingId ~ record input | /widget/payload/ux/dataBindings/1/query = {"filters":[],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]} ; /widget/payload/ux/navigationItems/0/visibleWhen = @orders /payload/ux/fields/0/visibleWhen ; /widget/payload/ux/pages/0/root/children/0/children/0 = - ; /widget/payload/ux/pages/0/root/children/0/component/selection = "none" ; /widget/payload/ux/pages/0/root/children/- = @orders /payload/ux/pages/0/root/children/0/children/0
+orders | invalid /ux/navigationItems/0/visibleWhen/inputs/recordBindingId ~ record input | /widget/payload/ux/app/navigationItemIds/- = "customer-nav" ; /widget/payload/ux/navigationItems/0/visibleWhen = @orders /payload/ux/fields/0/visibleWhen
+# selected record field and form consumers require rendered list
+orders | clean | /widget/payload/ux/fields/0/visibleWhen = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}}
+orders | invalid /ux/fields/0/visibleWhen/inputs/selectionBindingId ~ selection | /widget/payload/ux/fields/0/visibleWhen = {"expression":"len(input.selection) > 0","inputs":{"selectionBindingId":"orders"}} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"borrowed-order-number-node","semanticId":"borrowed-order-number"}
+orders | invalid /ux/fields/0/visibleWhen/inputs/recordBindingId ~ record input | /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"customer-order-number-node"}
+orders | clean | /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"fieldId":"order-number","kind":"field"},"nodeId":"customer-order-number-node"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"orders","fields":[],"kind":"list","selection":"single"},"nodeId":"customer-orders-list-node"}
+empty-form | invalid /ux/forms/0/dataBindingId ~ prefill | /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"formId":"approve-form","kind":"form"},"nodeId":"customer-approve-form-node"}
+empty-form | clean | /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"formId":"approve-form","kind":"form"},"nodeId":"customer-approve-form-node"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"orders","fields":[],"kind":"list","selection":"single"},"nodeId":"customer-orders-list-node"}
+# selected record navigation and detail consumers require rendered list
+orders | clean | /widget/payload/ux/navigationItems/0/visibleWhen = @orders /payload/ux/fields/0/visibleWhen
+orders | invalid /ux/navigationItems/0/visibleWhen/inputs/recordBindingId ~ record input | /widget/payload/ux/navigationItems/0/visibleWhen = @orders /payload/ux/fields/0/visibleWhen ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"itemId":"customer-nav","kind":"navigation"},"nodeId":"customer-navigation-borrowed-node"}
+orders | clean | /widget/payload/ux/navigationItems/0/visibleWhen = @orders /payload/ux/fields/0/visibleWhen ; /widget/payload/ux/pages/0/root/children/0/children/0 = - ; /widget/payload/ux/pages/0/root/children/1/component/selection = "single" ; /widget/payload/ux/pages/0/root/children/- = @orders /payload/ux/pages/0/root/children/0/children/0
+orders | invalid /ux/navigationItems/0/visibleWhen/inputs/recordBindingId ~ record input | /widget/payload/ux/navigationItems/0/visibleWhen = @orders /payload/ux/fields/0/visibleWhen ; /widget/payload/ux/pages/0/root/children/0/children/0 = - ; /widget/payload/ux/pages/0/root/children/1/component/selection = "single" ; /widget/payload/ux/pages/0/root/children/- = @orders /payload/ux/pages/0/root/children/0/children/0 ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"itemId":"customer-nav","kind":"navigation"},"nodeId":"customer-selected-navigation-node","semanticId":"customer-selected-navigation"}
+orders | clean | /widget/payload/ux/navigationItems/0/visibleWhen = @orders /payload/ux/fields/0/visibleWhen ; /widget/payload/ux/pages/0/root/children/0/children/0 = - ; /widget/payload/ux/pages/0/root/children/1/component/selection = "single" ; /widget/payload/ux/pages/0/root/children/- = @orders /payload/ux/pages/0/root/children/0/children/0 ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"itemId":"customer-nav","kind":"navigation"},"nodeId":"customer-selected-navigation-node","semanticId":"customer-selected-navigation"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"orders","fields":[],"kind":"list","selection":"single"},"nodeId":"customer-orders-list-node"}
+orders | invalid /ux/dataBindings/2/query/key/0/value ~ record value requires | /widget/payload/ux/dataBindings/2/query/key/0/value = @orders /payload/ux/navigationItems/0/destination/parameters/customerNumber
+orders | clean | /widget/payload/ux/dataBindings/2/query/key/0/value = @orders /payload/ux/navigationItems/0/destination/parameters/customerNumber ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"orders","fields":[],"kind":"list","selection":"single"},"nodeId":"customer-orders-list-node"}
+# selected record query and navigation consumers require rendered list
+orders | clean | /widget/payload/ux/dataBindings/- = {"bindingId":"matching-orders","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"filters":[{"operator":"eq","property":{"bindingId":"matching-orders","propertyId":"status"},"value":{"kind":"record","property":{"bindingId":"orders","propertyId":"status"}}}],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]}} ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"dataBindingId":"matching-orders","fields":[],"kind":"list","selection":"none"},"nodeId":"matching-orders-node"}
+orders | invalid /ux/dataBindings/3/query/filters/0/value ~ record value requires | /widget/payload/ux/dataBindings/- = {"bindingId":"matching-orders","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"filters":[{"operator":"eq","property":{"bindingId":"matching-orders","propertyId":"status"},"value":{"kind":"record","property":{"bindingId":"orders","propertyId":"status"}}}],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]}} ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"dataBindingId":"matching-orders","fields":[],"kind":"list","selection":"none"},"nodeId":"matching-orders-node"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"matching-orders","fields":[],"kind":"list","selection":"none"},"nodeId":"customer-matching-orders-node"}
+orders | clean | /widget/payload/ux/dataBindings/- = {"bindingId":"matching-orders","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"filters":[{"operator":"eq","property":{"bindingId":"matching-orders","propertyId":"status"},"value":{"kind":"record","property":{"bindingId":"orders","propertyId":"status"}}}],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]}} ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"dataBindingId":"matching-orders","fields":[],"kind":"list","selection":"none"},"nodeId":"matching-orders-node"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"matching-orders","fields":[],"kind":"list","selection":"none"},"nodeId":"customer-matching-orders-node"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"orders","fields":[],"kind":"list","selection":"single"},"nodeId":"customer-orders-list-node"}
+orders | invalid /ux/dataBindings/1/query/sourceBindingId ~ single-selection list | /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"order-customers","fields":[{"bindingId":"order-customers","propertyId":"display_name"}],"kind":"list","selection":"none"},"nodeId":"customer-linked-customers-node","semanticId":"customer-linked-customers"}
+orders | clean | /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"order-customers","fields":[{"bindingId":"order-customers","propertyId":"display_name"}],"kind":"list","selection":"none"},"nodeId":"customer-linked-customers-node","semanticId":"customer-linked-customers"} ; /widget/payload/ux/pages/1/root/children/- = {"children":[],"component":{"dataBindingId":"orders","fields":[],"kind":"list","selection":"single"},"nodeId":"customer-orders-list-node"}
+"#;
+runtime_keys_and_metric_display => r#"
+# fixture row transition uses the runtime id instead of the business order id
+empty-form order:display-parent customer approve | clean | /widget/payload/ux/actionBindings/0/inputMapping/orderId = "input.recordKey" ; /widget/payload/ux/actionPlacements/0/formId = - ; /widget/payload/ux/forms = [] ; /widget/payload/ux/pages/0/root/children/2 = - ; /order/payload/objectType/ownedCollections = - ; /order/payload/objectType/links/1 = - ; /order/payload/objectType/properties/7 = - ; /approve/payload/effectProgram = {"entityArtifactId":"commerce.Order.entity","entityArtifactVersion":"0.1.0","kind":"fire_transition","lifecycle":"status","objectIdField":"orderId","objectKind":"commerce.Order","transition":"approve"} ; /approve/payload/writes = [{"change":"modified","entityKind":"commerce.Order"}]
+empty-form order:display-parent customer approve | invalid /ux/pages/0/root/children/0/children/1 ~ objectIdField must map directly from input.recordKey | /widget/payload/ux/actionBindings/0/inputMapping/orderId = "input.record.order_id" ; /widget/payload/ux/actionPlacements/0/formId = - ; /widget/payload/ux/forms = [] ; /widget/payload/ux/pages/0/root/children/2 = - ; /order/payload/objectType/ownedCollections = - ; /order/payload/objectType/links/1 = - ; /order/payload/objectType/properties/7 = - ; /approve/payload/effectProgram = {"entityArtifactId":"commerce.Order.entity","entityArtifactVersion":"0.1.0","kind":"fire_transition","lifecycle":"status","objectIdField":"orderId","objectKind":"commerce.Order","transition":"approve"} ; /approve/payload/writes = [{"change":"modified","entityKind":"commerce.Order"}]
+# metric bucket display format contracts
+orders | clean | /widget/payload/ux/fields/1/format = "metric_buckets" ; /widget/payload/ux/fields/1/target/property/propertyId = "buckets" ; /widget/payload/ux/pages/0/root/children/0/component/fields/1/propertyId = "buckets" ; /order/payload/objectType/properties/- = {"constraints":{"nullable":false},"id":"buckets","type":{"kind":"json-ext"}}
+orders | clean | /widget/payload/ux/fields/1/format = "metric_buckets" ; /widget/payload/ux/fields/1/target/property/propertyId = "buckets" ; /widget/payload/ux/pages/0/root/children/0/component/fields/1/propertyId = "buckets" ; /order/payload/objectType/properties/- = {"constraints":{"nullable":true},"id":"buckets","type":{"kind":"json-ext"}}
+orders | invalid /ux/fields/1/format ~ json-ext property | /widget/payload/ux/fields/1/format = "metric_buckets"
+orders | invalid /ux/fields/1/control ~ incompatible ; invalid /ux/fields/1/format ~ incompatible | /widget/payload/ux/fields/1/control = "text_area" ; /widget/payload/ux/fields/1/format = "metric_buckets" ; /widget/payload/ux/fields/1/target/property/propertyId = "buckets" ; /widget/payload/ux/pages/0/root/children/0/component/fields/1/propertyId = "buckets" ; /order/payload/objectType/properties/- = {"constraints":{"nullable":false},"id":"buckets","type":{"kind":"json-ext"}}
+orders | invalid /ux/fields/4/format ~ not an input | /widget/payload/ux/fields/4/format = "metric_buckets"
+# navigation forwards runtime key context only with the same entity marker
+forwarded-key | only widget.interaction.unreachable_page widget.interaction.keyboard_unreachable_control
+forwarded-key | invalid /ux/navigationItems/2/destination/parameters/orderKey ~ same required text runtimeKeyOf entity | /widget/payload/ux/pages/2/contextParams/0/runtimeKeyOf/id = "crm.Customer.entity"
+forwarded-key | invalid /ux/navigationItems/2/destination/parameters/orderKey ~ runtime-key context parameters cannot be copied to unmarked destination parameters | /widget/payload/ux/pages/2/contextParams/0/runtimeKeyOf = -
+# navigation runtime keys require a matching marked entity and record context
+runtime-nav | clean
+runtime-nav | clean | /widget/payload/ux/app/routes/- = {"pageId":"order-runtime-key","parameters":[{"contextParameterId":"orderKey","routeParameter":"orderKey"}],"path":"/orders/by-runtime-key/{orderKey}","routeId":"order-runtime-key-route"}
+runtime-nav | invalid /ux/navigationItems/1/destination/parameters/orderKey ~ exact marked entity binding | /widget/payload/ux/navigationItems/1/destination/parameters/orderKey/property/bindingId = "customer-detail"
+runtime-nav | invalid /ux/navigationItems/1/destination/parameters/orderKey ~ exact marked entity binding | /widget/payload/ux/navigationItems/1/destination/parameters/orderKey/property/bindingId = "unknown-orders"
+runtime-nav | invalid /ux/navigationItems/1/destination/parameters/orderKey ~ not available in this list row | /widget/payload/ux/dataBindings/- = {"bindingId":"unrendered-order","object":{"id":"commerce.Order.entity","version":"0.1.0"},"query":{"filters":[],"kind":"object_list","page":{"maxSize":10,"size":10},"sort":[]}} ; /widget/payload/ux/navigationItems/1/destination/parameters/orderKey/property/bindingId = "unrendered-order"
+runtime-nav | invalid /ux/navigationItems/1/destination/parameters/orderKey ~ matching runtime-key binding or marked context parameter | /widget/payload/ux/navigationItems/1/destination/parameters/orderKey/property/propertyId = "order_id"
+runtime-nav | invalid /ux/navigationItems/1/destination/parameters/orderKey ~ matching runtime-key binding or marked context parameter | /widget/payload/ux/navigationItems/1/destination/parameters/orderKey = {"kind":"literal","value":"business-1"}
+runtime-nav | invalid /ux/navigationItems/1/destination/parameters/orderKey ~ same required text runtimeKeyOf entity | /widget/payload/ux/navigationItems/1/destination/parameters/orderKey = @orders /payload/ux/dataBindings/2/query/key/0/value
+# runtime detail requires the exact entity marker and owning page
+orders | only widget.interaction.unreachable_page widget.interaction.keyboard_unreachable_control | /widget/payload/ux/dataBindings/2/query = {"kind":"object_runtime_detail","pageId":"customer","parameterId":"customerNumber"} ; /widget/payload/ux/navigationItems = [] ; /widget/payload/ux/pages/0/root/children/0/children/0 = - ; /widget/payload/ux/pages/1/contextParams/0/runtimeKeyOf = {"id":"crm.Customer.entity","version":"0.1.0"} ; /customer/payload/objectType/identity = -
+orders | invalid /ux/dataBindings/2/query/parameterId ~ exact bound entity | /widget/payload/ux/dataBindings/2/query = {"kind":"object_runtime_detail","pageId":"customer","parameterId":"customerNumber"} ; /widget/payload/ux/navigationItems = [] ; /widget/payload/ux/pages/0/root/children/0/children/0 = - ; /widget/payload/ux/pages/1/contextParams/0/runtimeKeyOf = {"id":"commerce.Order.entity","version":"0.1.0"} ; /customer/payload/objectType/identity = -
+"#;
+page_machine_contracts => r#"
+machine | no-prefix widget.machine. widget.view.
+machine | widget.machine.pending_outcome_uncovered /ux/pages/0/machine/states/1 ~ timeout | /widget/payload/ux/pages/0/machine/transitions/6 = -
+machine | widget.machine.pending_outcome_uncovered /ux/pages/0/machine/states/1 ~ pending_approval | /widget/payload/ux/pages/0/machine/transitions/4 = -
+machine | widget.machine.pending_outcome_uncovered /ux/pages/0/machine/states/1 ~ cancelled | /widget/payload/ux/pages/0/machine/transitions/7 = -
+machine | widget.machine.pending_outcome_uncovered /ux/pages/0/machine/states/1 ~ refused:permission | /widget/payload/ux/pages/0/machine/transitions/3/guard = "input.event.retryable"
+machine | widget.machine.outcome_impossible /ux/pages/0/machine/transitions/4/on ~ answer_moved | /widget/payload/ux/pages/0/machine/events/5/source/outcome = "answer_moved"
+machine | widget.machine.absorbing_state /ux/pages/0/machine/states/2 ~ awaiting-approval | /widget/payload/ux/pages/0/machine/transitions/8 = -
+machine | widget.machine.initial_not_idle /ux/pages/0/machine/initialStateId ~ browsing | /widget/payload/ux/pages/0/machine/states/0/role = "pending"
+machine | widget.machine.unreachable_state /ux/pages/0/machine/states/2 ~ awaiting-approval | /widget/payload/ux/pages/0/machine/transitions/4 = -
+machine | widget.machine.error_without_recovery /ux/pages/0/machine/states/4 ~ failed | /widget/payload/ux/pages/0/machine/events/- = {"eventId":"orders-changed","source":{"bindingId":"orders","kind":"subscription"}} ; /widget/payload/ux/pages/0/machine/transitions/10 = - ; /widget/payload/ux/pages/0/machine/transitions/11/on = "orders-changed"
+machine | widget.machine.pending_abandoned /ux/pages/0/machine/transitions/14 ~ approving | /widget/payload/ux/pages/0/machine/transitions/- = {"from":"approving","on":"dismiss","target":"browsing","transitionId":"walk-away"}
+machine | widget.machine.pending_entered_without_start /ux/pages/0/machine/transitions/0/effects ~ approving | /widget/payload/ux/pages/0/machine/transitions/0/effects = []
+machine | widget.machine.start_without_pending /ux/pages/0/machine/transitions/2/effects ~ browsing | /widget/payload/ux/pages/0/machine/transitions/2/effects = [{"call":{"bindingId":"approve","kind":"action"},"kind":"start"}]
+machine | widget.machine.pending_without_deadline /ux/pages/0/machine/states/1 ~ approving | /widget/payload/ux/pages/0/machine/states/1/deadlineMs = -
+machine | widget.machine.input_free_cycle /ux/pages/0/machine/states/0 ~ browsing | /widget/payload/ux/pages/0/machine/events/- = {"eventId":"tick","source":{"afterMs":1000,"kind":"timer"}} ; /widget/payload/ux/pages/0/machine/transitions/- = {"from":"browsing","on":"tick","target":"browsing","transitionId":"poll"}
+machine | widget.machine.nondeterministic /ux/pages/0/machine/transitions/14 ~ dismiss | /widget/payload/ux/pages/0/machine/transitions/- = {"from":"refused","on":"dismiss","target":"browsing","transitionId":"again"}
+machine | widget.machine.invalid_expression /ux/pages/0/machine/transitions/3/assign/lastCode ~ type-check | /widget/payload/ux/pages/0/machine/transitions/3/assign/lastCode = "input.event.retryable"
+machine | widget.machine.unknown_reference /ux/pages/0/machine/transitions/3/assign/missing ~ missing | /widget/payload/ux/pages/0/machine/transitions/3/assign = {"missing":"input.event.code"}
+machine | widget.view.subject_mismatch /ux/pages/0/view ~ Form | /widget/payload/ux/pages/0/view/kind = "form"
+machine | widget.view.subject_unbound /ux/pages/0/view/subject ~ neither read | /widget/payload/ux/pages/0/view/subject/object/id = "crm.Invoice.entity"
+machine | widget.view.behavior_unfit /ux/pages/0/root/behaviors/0 ~ orders-page | /widget/payload/ux/pages/0/root/behaviors = ["selection/selection-model"]
+"#;
+studio_record_and_decision_pages => r#"
+# record page context read and message text laws
+record - | invalid /ux/catalog/0/machine/states/1/awaits ~ read only by the machine of the page ; invalid /ux/catalog/0/machine/transitions/0/effects/0/call ~ read only by the machine of the page | /widget/payload/ux/catalog/0/machine = {"events":[{"eventId":"go","source":{"kind":"user","nodeId":"self"}}],"fields":[],"initialStateId":"idle","machineVersion":"0.1","states":[{"role":"idle","stateId":"idle"},{"awaits":{"bindingId":"record","kind":"read"},"deadlineMs":1000,"role":"pending","stateId":"reading"}],"transitions":[{"effects":[{"call":{"bindingId":"record","kind":"read"},"kind":"start"}],"from":"idle","on":"go","target":"reading","transitionId":"go"}]}
+record - | no-pointer /fields/0/initial | /widget/payload/ux/pages/0/machine/fields/- = {"fieldId":"note","initial":{"msg":{"id":"not-a-hash","source":"data"}},"required":false,"type":"json"}
+record - | invalid /ux/catalog/0/label/msg/source ~ U+0000 ; invalid /ux/catalog/1/label/msg/context ~ U+0000 ; invalid /ux/catalog/1/label/msg/id ~ names two texts | /widget/payload/ux/catalog/0/label/msg = {"context":"a","id":"m3fae46fc8499a3af","source":"b\u0000c"} ; /widget/payload/ux/catalog/1/label/msg = {"context":"a\u0000b","id":"m3fae46fc8499a3af","source":"c"}
+record - | invalid /ux/catalog/1/label/msg/id ~ names two texts | /widget/payload/ux/catalog/1/label/msg/id = "mab651c50e3d7818b"
+# record page layer visibility and primitive laws
+record - | widget.machine.invalid_event /ux/pages/0/machine/transitions/15/from ~ not drawn in `failed` ; widget.machine.absorbing_state /ux/pages/0/machine/states/5 | /widget/payload/ux/pages/0/root/children/1/component/heldIn/0 = "showing"
+record - | widget.machine.invalid_event /ux/pages/0/machine/transitions/15/from ~ not drawn in `failed` ; widget.machine.absorbing_state /ux/pages/0/machine/states/5 | /widget/payload/ux/pages/0/root/children/1/children/- = {"children":[],"component":{"entry":{"entryId":"record-failed"},"kind":"catalog"},"nodeId":"record-failed"} ; /widget/payload/ux/pages/0/root/children/1/component = {"entry":{"entryId":"ui-sdk:dialog"},"kind":"catalog"} ; /widget/payload/ux/pages/0/root/children/1/nodeId = "failed-layer"
+machine | widget.machine.invalid_event /ux/pages/0/machine/transitions/14/from ~ `held-again` comes from node `held-control`, which is not drawn in `awaiting-approval` | /widget/payload/ux/pages/0/machine/events/- = {"eventId":"held-again","source":{"kind":"user","nodeId":"held-control"}} ; /widget/payload/ux/pages/0/machine/transitions/- = {"from":"awaiting-approval","on":"held-again","target":"browsing","transitionId":"held-again"} ; /widget/payload/ux/pages/0/root/children/- = {"children":[{"children":[],"component":{"input":"trigger","kind":"control","label":{"ar":"مجددًا","en":"Again"}},"nodeId":"held-control"}],"component":{"entry":{"entryId":"ui-sdk:dialog"},"heldIn":["browsing"],"kind":"catalog"},"nodeId":"held-layer"}
+machine | no-message not drawn in | /widget/payload/ux/pages/0/machine/events/- = {"eventId":"scrolled-again","source":{"kind":"user","nodeId":"scrolled-control"}} ; /widget/payload/ux/pages/0/machine/events/- = {"eventId":"checked-change","source":{"emits":"onCheckedChange","kind":"user","nodeId":"checked"}} ; /widget/payload/ux/pages/0/machine/transitions/- = {"from":"awaiting-approval","on":"scrolled-again","target":"browsing","transitionId":"scrolled-again"} ; /widget/payload/ux/pages/0/machine/transitions/- = {"from":"awaiting-approval","on":"checked-change","target":"browsing","transitionId":"checked-change"} ; /widget/payload/ux/pages/0/root/children/- = {"children":[{"children":[],"component":{"input":"trigger","kind":"control","label":{"ar":"مجددًا","en":"Again"}},"nodeId":"scrolled-control"}],"component":{"entry":{"entryId":"ui-sdk:scroll-area"},"kind":"catalog"},"nodeId":"scrolled"} ; /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"entry":{"entryId":"ui-sdk:checkbox"},"kind":"catalog"},"nodeId":"checked"}
+record - | invalid /ux/pages/0/root/children/5/component/heldIn/0 ~ does not declare | /widget/payload/ux/pages/0/root/children/- = {"children":[],"component":{"entry":{"entryId":"ui-sdk:button"},"heldIn":["nowhere"],"kind":"catalog"},"nodeId":"held-button"}
+# studio pages are admitted clean and broken record pages refuse
+decision - | clean
+record - | clean
+record - | invalid /ux/catalog/0/label/msg/id ~ hash of its source text | /widget/payload/ux/catalog/0/label/msg/source = "Reading a record"
+record - | invalid /ux/contextReads/0/keyParameterId ~ required text context parameter | /widget/payload/ux/contextReads/0/keyParameterId = "key"
+record - | invalid /ux/pages/0/root/component/section/fields/0/bindingId ~ unknown data binding | /widget/payload/ux/pages/0/root/component/section/fields/- = {"bindingId":"record","propertyId":"display_name"}
+record - | invalid /ux/pages/0/root/children/0/component/heldIn/0 ~ does not declare | /widget/payload/ux/pages/0/root/children/0/component/heldIn/0 = "waiting"
+decision - | widget.machine.control_without_event /ux/pages/0/machine/events ~ stay-button | /widget/payload/ux/pages/0/machine/events/7 = - ; /widget/payload/ux/pages/0/machine/transitions/31 = -
+decision - | widget.machine.invalid_event /ux/pages/0/machine/events/0/payload ~ option-choice | /widget/payload/ux/pages/0/machine/events/0/payload/0 = -
+"#;
+catalog_placement_and_scope => r#"
+catalog | no-prefix widget.catalog. widget.machine. widget.view.
+catalog * +page:tenant-catalog | widget.catalog.unknown_entry /ux/pages/0/root/children/3/component/entry | /widget/dependencies/- = {"artifactId":"commerce.catalog_provider.widget","kind":"widget","required":true,"version":"0.1.0"} ; /widget/payload/ux/pages/0/root/children/3/component/entry/widget = {"id":"commerce.catalog_provider.widget","version":"0.1.0"}
+catalog * +page:tenant-catalog | no-code widget.catalog.unknown_entry | /widget/dependencies/- = {"artifactId":"commerce.catalog_provider.widget","kind":"widget","required":true,"version":"0.1.0"} ; /widget/payload/ux/pages/0/root/children/3/component/entry/widget = {"id":"commerce.catalog_provider.widget","version":"0.1.0"} ; /widget/scope/tenantId = "tenant_alpha"
+catalog | widget.catalog.unknown_entry /ux/pages/0/root/children/3/component/entry ~ gauge | /widget/payload/ux/pages/0/root/children/3/component/entry/entryId = "gauge"
+catalog | widget.catalog.unknown_prop /ux/pages/0/root/children/3/component/props/colour ~ colour | /widget/payload/ux/pages/0/root/children/3/component/props/colour = "\"red\""
+catalog | widget.catalog.unbound_prop /ux/pages/0/root/children/3/component/props ~ title | /widget/payload/ux/pages/0/root/children/3/component/props/title = -
+catalog | widget.catalog.invalid_prop /ux/pages/0/root/children/3/component/props/title ~ title | /widget/payload/ux/pages/0/root/children/3/component/props/title = "1 + 1"
+catalog | widget.catalog.unknown_event /ux/pages/0/machine/events/10/source/emits ~ explode | /widget/payload/ux/pages/0/machine/events/10/source/emits = "explode"
+catalog | widget.catalog.event_payload_mismatch /ux/pages/0/machine/events/10/payload ~ drill | /widget/payload/ux/pages/0/machine/events/10/payload/0/type = "integer"
+catalog | widget.catalog.duplicate_renderer /ux/catalog/2/renders ~ number | /widget/payload/ux/catalog/0/renders = "number"
+catalog | widget.machine.component_guard_outside_catalog /ux/pages/0/machine/transitions/0/componentGuard ~ ZEN | /widget/payload/ux/pages/0/machine/transitions/0/componentGuard = "When#0"
+catalog | widget.catalog.island_machine /ux/catalog/1/machine ~ yield-map | /widget/payload/ux/catalog/1/machine = @machine /payload/ux/pages/0/machine
+catalog | no-prefix widget.machine. widget.view. | /widget/payload/ux/catalog/0/machine = {"events":[{"eventId":"ClickedPin","source":{"kind":"user","nodeId":"self"}}],"fields":[],"initialStateId":"Expanded","machineVersion":"0.1","states":[{"role":"idle","stateId":"Expanded"},{"role":"idle","stateId":"Pinned"}],"transitions":[{"componentGuard":"When#0","from":"Expanded","on":"ClickedPin","target":"Pinned","transitionId":"pin"},{"componentGuard":"Otherwise#1","from":"Expanded","on":"ClickedPin","target":"Expanded","transitionId":"stay"},{"from":"Pinned","on":"ClickedPin","target":"Expanded","transitionId":"unpin"}]}
+"#;
+}
+
+const NULL_FILTER: &str =
+    "invalid /ux/dataBindings/0/query/filters/0/value ~ cannot be null ; count 1";
+const FRACTION_FILTER: &str = "invalid /ux/dataBindings/0/query/filters/0/value ~ integer";
+const BLANK_CAPABILITY: &str =
+    "invalid /ux/navigationItems/0/requiredCapability ~ must not be blank";
+const UNKNOWN_PROPERTY: &str = "invalid /ux/fields/0/target/property/propertyId ~ property";
+
+#[test]
+fn pending_approval_diagnostics_match_the_golden() {
+    let mut doc = input("machine");
+    drop_transition(
+        doc.pointer_mut("/widget/payload/ux/pages/0/machine")
+            .req("approve machine"),
+        "on-approval",
+    );
+    assert_eq!(
+        snapshot(&evaluate(doc)),
+        concat!(
+            "Error widget.machine.pending_outcome_uncovered commerce.widget.orders /payload/ux/pages/0/machine/states/1 ",
+            "pending state `approving` has no unguarded transition for: pending_approval\n",
+            "Error widget.machine.unreachable_state commerce.widget.orders /payload/ux/pages/0/machine/states/2 ",
+            "state `awaiting-approval` is unreachable from the initial state",
+        )
+    );
+}
+#[test]
+fn nullable_filter_operands_follow_the_operator_domain() {
+    let filter = "/widget/payload/ux/dataBindings/0/query/filters/0";
+    for (kind, operand) in [
+        (r#"{"kind":"text"}"#, json!("note")),
+        (r#"{"kind":"integer"}"#, json!(42)),
+        (r#"{"kind":"date"}"#, json!("2026-10-07")),
+        (
+            r#"{"kind":"timestamp","timezone":"utc"}"#,
+            json!("2026-10-07T00:00:00Z"),
+        ),
+    ] {
+        let mut doc = input("orders");
+        let edits = format!(
+            r#"/order/payload/objectType/properties/6/type = {kind} ; {filter}/property/propertyId = "optional_note""#
+        );
+        patches(&mut doc, &edits);
+        let verify = |operator: &str, value: &Value, expected: &str| {
+            let mut candidate = doc.clone();
+            let literal = json!({"kind":"literal","value":value});
+            let edits = format!("{filter}/operator = {operator:?} ; {filter}/value = {literal}");
+            patches(&mut candidate, &edits);
+            assert_case(&evaluate(candidate), expected, &edits);
+        };
+        for operator in ["lt", "lte", "gt", "gte"] {
+            verify(operator, &Value::Null, NULL_FILTER);
+            verify(operator, &operand, "clean");
+        }
+        verify("eq", &Value::Null, "clean");
+        verify("neq", &Value::Null, "clean");
+        verify("in", &json!([null, operand]), "clean");
+        if operand == json!(42) {
+            verify("gt", &json!(1.5), FRACTION_FILTER);
+        }
+    }
+}
+
+#[test]
+fn renderer_capabilities_cover_the_approve_flow() {
+    let doc = machine_widget(approve_machine());
+    let ux: norn_ir::WidgetUx =
+        serde_json::from_value(doc.pointer("/payload/ux").req("UX").clone()).req("typed UX");
+    let capabilities = norn_ui_checker::ui_sdk::renderer_capabilities(&ux);
+    for cap in "agent:confirm agent:redaction view:collection component:list behavior:selection/selection-model \
+                behavior:focus/roving-focus effect:start:action effect:cancel event:user outcome:pending_approval".split_whitespace() {
+        assert!(capabilities.contains(cap), "{cap} missing from {capabilities:?}");
+    }
+}
+
+fn snapshot(findings: &[Diagnostic]) -> String {
+    let mut lines: Vec<_> = findings
+        .iter()
+        .map(|d| {
+            format!(
+                "{:?} {} {} {} {}",
+                d.severity,
+                d.code.as_str(),
+                d.artifact_id.as_deref().unwrap_or("-"),
+                pointer(d),
+                d.message
+            )
+        })
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
 #[test]
 fn artifact_set_checking_is_permutation_invariant() {
-    let clean = [
-        order_entity(),
-        customer_entity(),
-        action_artifact(),
-        widget(),
-    ];
-    let mut broken = clean.clone();
-    *broken.last_mut().req("widget") =
-        widget_with(|ux| del_key(ux, "/actionBindings/0/inputMapping", "orderId"));
-    let expected = sorted_diagnostic_keys(&broken, &[0, 1, 2, 3]);
-    assert_ne!(expected, []);
+    let mut broken = widget();
+    patches(
+        &mut broken,
+        "/payload/ux/actionBindings/0/inputMapping/orderId = -",
+    );
+    let mut admitted: Vec<_> = support_artifacts().into_iter().map(envelope).collect();
+    admitted.push(envelope(widget()));
+    let mut refused = admitted.clone();
+    *refused.last_mut().req("orders widget") = envelope(broken);
+    let golden = snapshot(&diagnose(&refused, &[]));
+    assert_ne!(golden, "");
     for first in 0..4 {
         for second in 0..3 {
             for third in 0..2 {
@@ -4010,13 +936,16 @@ fn artifact_set_checking_is_permutation_invariant() {
                     remaining.remove(third),
                     remaining.remove(0),
                 ];
-                assert!(
-                    sorted_diagnostic_keys(&clean, &order).is_empty(),
-                    "{order:?}"
-                );
+                let permute = |artifacts: &[ArtifactEnvelope]| -> Vec<_> {
+                    order
+                        .iter()
+                        .map(|index| artifacts.get(*index).req("permutation").clone())
+                        .collect()
+                };
+                assert!(diagnose(&permute(&admitted), &[]).is_empty(), "{order:?}");
                 assert_eq!(
-                    sorted_diagnostic_keys(&broken, &order),
-                    expected,
+                    snapshot(&diagnose(&permute(&refused), &[])),
+                    golden,
                     "{order:?}"
                 );
             }
@@ -4026,92 +955,40 @@ fn artifact_set_checking_is_permutation_invariant() {
 
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(32))]
-    /// Monotonicity / refusal boundary: list page bounds admit iff `0 < size <= maxSize`,
-    /// and traversal bounds admit iff `0 < size <= maxSize <= maxRows`.
     #[test]
-    fn prop_page_and_traversal_bounds_refusal_boundary(
-        size in 0_u32..=20,
-        max_size in 0_u32..=20,
-        max_rows in 0_u32..=20,
-    ) {
-        let list_widget = widget_with(|ux| {
-            set_key(ux, "/dataBindings/0/query", "page", json!({ "size": size, "maxSize": max_size }));
-        });
-        let list_valid = size > 0 && max_size > 0 && size <= max_size;
-        let list_found = widget_findings(list_widget);
-        proptest::prop_assert_eq!(
-            list_found.is_empty(),
-            list_valid,
-            "list bounds ({}, {}): {:#?}",
-            size,
-            max_size,
-            list_found
-        );
-
-        let traversal_widget = widget_with(|ux| {
-            set_key(ux, "/dataBindings/1/query", "maxRows", json!(max_rows));
-            set_key(ux, "/dataBindings/1/query", "page", json!({ "size": size, "maxSize": max_size }));
-        });
-        let traversal_valid = list_valid && max_rows > 0 && max_size <= max_rows;
-        let traversal_found = widget_findings(traversal_widget);
-        proptest::prop_assert_eq!(
-            traversal_found.is_empty(),
-            traversal_valid,
-            "traversal bounds ({}, {}, {}): {:#?}",
-            size,
-            max_size,
-            max_rows,
-            traversal_found
-        );
+    fn page_bounds(size in 0_u32..=20, max in 0_u32..=20, rows in 0_u32..=20) {
+        let page = json!({"size": size, "maxSize": max});
+        for (binding, valid) in [(0, 0 < size && size <= max), (1, 0 < size && size <= max && max <= rows)] {
+            let mut doc = widget();
+            let query = format!("/payload/ux/dataBindings/{binding}/query");
+            patches(&mut doc, &format!("{query}/page = {page}"));
+            if binding == 1 {
+                patches(&mut doc, &format!("{query}/maxRows = {rows}"));
+            }
+            let found = widget_findings(doc);
+            proptest::prop_assert_eq!(found.is_empty(), valid, "{:?}", found);
+        }
     }
 
-    /// Integral proof boundary: exact integer literals admit for integer action inputs,
-    /// while any non-integral decimal literal refuses with an integer-proof error.
     #[test]
-    fn prop_integer_action_input_literal_proof_boundary(
-        whole in 0_u32..=100_000,
-        frac_prefix in 0_u32..=99,
-        frac_last in 1_u32..=9,
-    ) {
-        let int_expr = format!("{whole}");
-        let int_found = widget_findings(widget_with(|ux| set_key(ux, "/actionBindings/0/inputMapping", "expectedVersion", json!(int_expr))));
-        proptest::prop_assert_eq!(int_found, Vec::new());
-
-        let frac_expr = format!("{whole}.{frac_prefix:02}{frac_last}");
-        let frac_found = widget_findings(widget_with(|ux| set_key(ux, "/actionBindings/0/inputMapping", "expectedVersion", json!(frac_expr))));
-        proptest::prop_assert!(
-            frac_found.iter().any(|f| {
-                f.span.as_ref().is_some_and(|s| s.pointer.contains("/actionBindings/0/inputMapping/expectedVersion"))
-                    && f.message.contains("integer")
-            }),
-            "expected integer refusal for {frac_expr}; got {frac_found:#?}"
-        );
+    fn integer_literals(whole in 0_u32..=100_000, digits in 0_u32..=99, nonzero in 1_u32..=9) {
+        let mut doc = widget();
+        let pointer = "/payload/ux/actionBindings/0/inputMapping/expectedVersion";
+        patches(&mut doc, &format!("{pointer} = \"{whole}\""));
+        proptest::prop_assert!(widget_findings(doc.clone()).is_empty());
+        patches(&mut doc, &format!("{pointer} = \"{whole}.{digits:02}{nonzero}\""));
+        let found = widget_findings(doc);
+        proptest::prop_assert!(found.iter().any(|d| self::pointer(d) == pointer && d.message.contains("integer")), "{:?}", found);
     }
 
-    /// Blank capabilities and undeclared entity properties always refuse at their exact pointers.
     #[test]
-    fn prop_blank_capabilities_and_unknown_properties_always_refuse(
-        blank in "[ \t\r\n]{0,8}",
-        suffix in "[a-z]{1,10}",
-    ) {
-        let cap_found = widget_findings(widget_with(|ux| set_key(ux, "/navigationItems/0", "requiredCapability", json!(blank))));
-        proptest::prop_assert!(
-            cap_found.iter().any(|f| {
-                f.span.as_ref().is_some_and(|s| s.pointer.contains("/navigationItems/0/requiredCapability"))
-                    && f.message.contains("must not be blank")
-            }),
-            "expected blank capability refusal; got {cap_found:#?}"
-        );
-
-        let prop_name = format!("unknown_{suffix}");
-        let prop_found = widget_findings(widget_with(|ux| set_key(ux, "/fields/0/target/property", "propertyId", json!(prop_name))));
-        proptest::prop_assert!(
-            prop_found.iter().any(|f| {
-                f.span.as_ref().is_some_and(|s| s.pointer.contains("/fields/0/target/property"))
-                    && f.message.contains("property")
-            }),
-            "expected unknown property refusal for {prop_name}; got {prop_found:#?}"
-        );
+    fn blank_capabilities_and_unknown_properties(blank in "[ \t\r\n]{0,8}", suffix in "[a-z]{1,10}") {
+        let mut doc = widget();
+        patches(&mut doc, &format!("/payload/ux/navigationItems/0/requiredCapability = {}", json!(blank)));
+        assert_case(&widget_findings(doc), BLANK_CAPABILITY, "blank capability");
+        let mut doc = widget();
+        patches(&mut doc, &format!("/payload/ux/fields/0/target/property/propertyId = \"unknown_{suffix}\""));
+        assert_case(&widget_findings(doc), UNKNOWN_PROPERTY, "unknown property");
     }
 }
 
