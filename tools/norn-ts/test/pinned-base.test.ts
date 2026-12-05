@@ -32,7 +32,7 @@ test("pins resolve by exact case-sensitive id and version, with their dependency
 
 test("a declared, non-core or unknown pin adds nothing", () => {
   expect(pinnedBase([envelope("demo.A.entity", [["core.units", "1.0.0"]]), registryCopy("core.units")])).toEqual([])
-  expect(pinnedBase([envelope("demo.A.entity", [["core.Entitlement.entity", registryCopy("core.Entitlement.entity").version]])])).toEqual([])
+  expect(ids(pinnedBase([envelope("demo.A.entity", [["core.Entitlement.entity", registryCopy("core.Entitlement.entity").version]])]))).toEqual(["core.Entitlement.entity"])
   expect(pinnedBase([envelope("demo.A.entity", [["demo.Other.entity"], ["core.no_such_artifact"]])])).toEqual([])
   expect(pinnedBase([envelope("demo.Bare.entity")])).toEqual([])
 })
@@ -41,7 +41,7 @@ test("a project copy of a trusted artifact must equal the host's trusted base", 
   expect(untrustedBase([registryCopy("core.units")])).toBeUndefined()
   expect(untrustedBase([{ ...registryCopy("core.units"), name: "Shadowed units" }])).toBe("core.units differs from the trusted base copy")
   expect(untrustedBase([envelope("core.invented.entity")])).toBe("core.invented.entity is in the trusted core/std namespace but not in the host's trusted base")
-  expect(untrustedBase([registryCopy("core.Entitlement.entity")])).toBe("core.Entitlement.entity is in the trusted core/std namespace but not in the host's trusted base")
+  expect(untrustedBase([registryCopy("core.Entitlement.entity")])).toBeUndefined()
   expect(untrustedBase([envelope("demo.A.entity")])).toBeUndefined()
 })
 

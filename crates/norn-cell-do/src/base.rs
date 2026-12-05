@@ -18,16 +18,30 @@ use norn_api::provision::TrustedBase;
 use crate::seed::SeedError;
 
 /// The trusted base: one artifact envelope each.
-pub const SOURCES: [&str; 35] = [
+pub const SOURCES: [&str; 47] = [
     include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.AgentRole.interface.json"),
+    include_str!(
+        "../../../registry/packs/rea/artifacts/core.BalancedConversion.inputs_and_outputs.law.json"
+    ),
+    include_str!("../../../registry/packs/rea/artifacts/core.BalancedConversion.interface.json"),
+    include_str!("../../../registry/core/artifacts/core.Change.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
+    include_str!(
+        "../../../registry/packs/rea/artifacts/core.DualityExchange.duality_transfers.law.json"
+    ),
+    include_str!("../../../registry/packs/rea/artifacts/core.DualityExchange.interface.json"),
+    include_str!(
+        "../../../registry/packs/rea/artifacts/core.DualityExchange.participation_agents.law.json"
+    ),
     include_str!("../../../registry/packs/rea/artifacts/core.EconomicEvent.interface.json"),
     include_str!(
         "../../../registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
     ),
+    include_str!("../../../registry/core/artifacts/core.Entitlement.entity.json"),
+    include_str!("../../../registry/core/artifacts/core.Evidence.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Exchange.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Hold.interface.json"),
     include_str!(
@@ -38,6 +52,10 @@ pub const SOURCES: [&str; 35] = [
         "../../../registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
     ),
     include_str!("../../../registry/packs/rea/artifacts/core.LedgerEffect.interface.json"),
+    include_str!("../../../registry/core/artifacts/core.Measure.interface.json"),
+    include_str!("../../../registry/core/artifacts/core.Observation.interface.json"),
+    include_str!("../../../registry/core/artifacts/core.Occurrence.interface.json"),
+    include_str!("../../../registry/core/artifacts/core.Principal.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.ReversibleEvent.interface.json"),
