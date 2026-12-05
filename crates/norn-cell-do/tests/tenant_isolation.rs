@@ -65,8 +65,6 @@ const LINEAGE_KEY: [u8; 32] = [7; 32];
 /// An item only tenant B holds.
 const B_ITEM: &str = "B-ONLY-ITEM-7";
 
-// ------------------------------------------------------------------ engine
-
 /// The native engine, counting every storage call a request makes.
 struct Counting {
     inner: NativeEngine,
@@ -120,8 +118,6 @@ impl SqlEngine for Counting {
     }
 }
 
-// ------------------------------------------------------------------ tokens
-
 fn signed(signer: &SigningKey, kind: &str, org: &str, role: &str) -> String {
     let amr = if kind == "service" {
         "api_key"
@@ -130,7 +126,6 @@ fn signed(signer: &SigningKey, kind: &str, org: &str, role: &str) -> String {
     };
     let sub = format!("{role}-of-{org}");
     let mut norn = json!({ "kind": kind, "org": org, "role": role, "amr": amr });
-    // As Studio issues it: a user's token names the person accountable for it.
     if kind == "user" {
         norn["accountablePerson"] = json!(sub);
     }
@@ -162,8 +157,6 @@ impl PrincipalResolver for Counted {
         self.inner.caller()
     }
 }
-
-// ------------------------------------------------------------------- cells
 
 /// One scope's cell as the deployed host serves it: its tenant, token
 /// resolver and source/upload routes, with the analytics engine enabled.
@@ -287,7 +280,6 @@ fn send(
     auth: Option<&str>,
     body: &str,
 ) -> Answer {
-    // Nothing left over from setting the cell up, or an earlier request.
     drop(host.tenant.take_engine_call(NOW * 1000));
     let due = host.tenant.next_due().unwrap();
     host.calls.set(0);
@@ -514,8 +506,6 @@ impl Ids {
         out
     }
 }
-
-// ------------------------------------------------------------------- table
 
 /// One request row: method, path, body.
 type Probe = (&'static str, String, String);
@@ -758,8 +748,6 @@ fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
     }
 }
 
-// ----------------------------------------------------------------- outsider
-
 /// The principals of another tenant, and of nobody, as B's host sees them.
 fn outsiders() -> &'static [Option<String>] {
     static OUTSIDERS: std::sync::OnceLock<Vec<Option<String>>> = std::sync::OnceLock::new();
@@ -774,7 +762,6 @@ fn outsiders() -> &'static [Option<String>] {
                 Some(user("org_a", "member")),
                 Some(user("org_a", "viewer")),
                 Some(signed(key(), "service", "org_a", "owner")),
-                // B's own organization, signed by a key B's issuer never published.
                 Some(signed(&forged, "user", &b, "owner")),
                 Some("Bearer nonsense".to_owned()),
             ]
@@ -831,7 +818,6 @@ fn another_tenants_principal_at_b_learns_nothing() {
         format!("{at_b}&state=pending"),
         format!("{at_b}&limit=zz"),
     ];
-    // B's own data, which no outsider's answer may carry.
     let owner = user(&ids.scope.org_id, "owner");
     let own = send(
         &mut b,
@@ -844,7 +830,6 @@ fn another_tenants_principal_at_b_learns_nothing() {
     assert_eq!(own.response.status, 200);
     let compared = assert_outsider_matrix(&mut b, &mut nowhere, &ids, &queries, &ids.private());
     assert!(compared > 4000, "{compared}");
-    // B's owner still reads B, unchanged by any of it.
     assert_eq!(
         send(
             &mut b,
@@ -857,7 +842,6 @@ fn another_tenants_principal_at_b_learns_nothing() {
         .response,
         own.response
     );
-    // The engine assertion has teeth: B's owner's profile asks olapd.
     let profiled = send(
         &mut b,
         "GET",
@@ -869,8 +853,6 @@ fn another_tenants_principal_at_b_learns_nothing() {
     assert!(profiled.engine, "{:?}", profiled.response);
 }
 
-// ------------------------------------------------------------------- inside
-
 /// Inside A's own cell, A's members naming B's scope and ids are answered as
 /// if naming a scope and ids that exist nowhere: the same status, the same
 /// bytes up to the names themselves, at the same cost.
@@ -879,8 +861,6 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
     let (_, b_ids) = tenant_b();
     let scope_a = scope("org_a", "prod");
     let mut a = seeded(&scope_a, None);
-    // A member's first request compiles the cell's policies once; the
-    // comparisons below measure steady-state work.
     let warm = send(
         &mut a,
         "GET",
@@ -903,7 +883,6 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
         for ((method, path, body), (_, absent_path, absent_body)) in
             named_rows.iter().zip(&absent_rows)
         {
-            // B's scope against one that exists nowhere.
             let to_b = send(&mut a, method, path, &named_scope, Some(&member), body);
             let to_none = send(
                 &mut a,
@@ -935,13 +914,10 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
             );
             compared += 1;
         }
-        // B's ids under A's own scope, on the reads (a write under A's
-        // own scope would change A): as ids that exist nowhere.
         for ((method, path, body), (_, absent_path, absent_body)) in
             named_rows.iter().zip(&absent_rows)
         {
             let read = *method == "GET" || path.ends_with(":decide");
-            // Only the rows that name one of B's ids say anything here.
             let names_an_id = path != absent_path || body != absent_body;
             if !read || !names_an_id || Route::of(path).is_none() {
                 continue;
@@ -976,8 +952,6 @@ fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
     }
     assert!(compared > 400, "{compared}");
 }
-
-// --------------------------------------------------- live data, and the gate
 
 /// The analytics cell as the deployed host builds it (its K1 rows, its
 /// published metrics), with a loaded dataset recorded: a cell whose live
@@ -1055,8 +1029,6 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
     let mut nowhere = vacant(&scope);
     let at_b = query(&scope);
     let owner = user(&scope.org_id, "owner");
-    // Positive controls: the owner lists the published metrics, and the
-    // dataset's grid is the engine's (only a loaded dataset routes there).
     let metrics = send(
         &mut b,
         "GET",
@@ -1156,8 +1128,6 @@ fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
     );
     assert!(gate.outsider::<Counting>(&tokens, &request).is_none());
 }
-
-// ----------------------------------------------------- a parked call by id
 
 /// A hosted cell of `scope`, provisioned as the deployed host provisions one
 /// (the trusted base and the tenant's own set): a cell an action can park on.
@@ -1283,7 +1253,6 @@ fn a_parked_call_by_id_is_its_requesters_alone() {
     for phase in ["pending", "approved"] {
         for role in ["owner", "admin", "viewer"] {
             let member = user(&ids.scope.org_id, role);
-            // Warm: a first request compiles the member's policies once.
             send(&mut b, "GET", path, &absent, Some(&member), "");
             let by_id = send(&mut b, "GET", path, &named, Some(&member), "");
             let no_id = send(&mut b, "GET", path, &absent, Some(&member), "");
@@ -1388,7 +1357,6 @@ fn incident_ids_do_not_leak_another_tenants_errors() {
 
     let internal = |cause: &str| norn_api::refusal::Refusal::host(cause);
 
-    // World 1: 17 Tenant B internal errors occur between Tenant A's two errors.
     let a1 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-1")));
     for index in 0..17 {
         let b = parse_opaque(&norn_cell_do::incident::respond(internal(&format!(
@@ -1398,7 +1366,6 @@ fn incident_ids_do_not_leak_another_tenants_errors() {
     }
     let a2 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-2")));
 
-    // World 2: 0 Tenant B internal errors occur between Tenant A's two errors.
     let a3 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-3")));
     let a4 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-4")));
 
@@ -1408,7 +1375,6 @@ fn incident_ids_do_not_leak_another_tenants_errors() {
             .collect();
     assert_eq!(all.len(), 4, "incident ids must be distinct: {all:?}");
 
-    // Operator logs retain `(seq N)` ordering strictly server-side.
     let logged = norn_cell_do::incident::recent();
     for id in [&a1, &a2, &a3, &a4] {
         let line = logged

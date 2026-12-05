@@ -380,7 +380,6 @@ pub fn serve_with(
         };
         let (gate, admission, jobs) = (Arc::clone(&gate), Arc::clone(&admission), jobs.clone());
         let spawned = std::thread::Builder::new().spawn(move || {
-            // A broken connection affects only itself.
             let _ignored = preadmit(stream, &gate, &admission, &jobs, pending);
         });
         if spawned.is_err() {
@@ -411,7 +410,6 @@ fn work(queue: &Mutex<Receiver<Job>>, engine: &dyn AnalyticalEngine, gate: &Gate
     loop {
         let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(job) = next else { return };
-        // A broken connection affects only itself.
         let _ignored = route(
             &Call {
                 stream: &job.stream,
@@ -615,8 +613,6 @@ fn preadmit(
         if head.method == "GET" && head.path == "/healthz" {
             return respond(&stream, 200, "application/json", b"{\"ok\":true}");
         }
-        // Refuse a credential that does not verify, a body over the bound,
-        // and a body the daemon has no room for, before any body is read.
         let verified = match gate.verify_head(&head) {
             Ok(verified) => verified,
             Err(denied) => {
@@ -931,7 +927,6 @@ fn store(
     body: &StoreBody,
 ) -> EngineOutcome<Box<serde_json::value::RawValue>> {
     let request = body.request();
-    // The engine sends only files whose answer names both digests.
     let sha256 = |file: Option<&norn_cell::analytics::LandedFile>| {
         file.map_or_default(|file| file.sha256.clone())
     };

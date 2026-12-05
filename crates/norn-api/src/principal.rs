@@ -208,8 +208,6 @@ impl TokenVerifier {
             "service" => (ActorKind::Service, "service"),
             _ => return None,
         };
-        // `oauth`: a person's own grant to an assistant they connected (MCP
-        // authorization); the token still names that person and their role.
         let methods: &[&str] = if actor_kind == ActorKind::Service {
             &["api_key"]
         } else {
@@ -227,9 +225,6 @@ impl TokenVerifier {
             return None;
         }
         let subject_id = format!("{prefix}:{}", claims.sub);
-        // AUTH-INDEPENDENT-PERSON: only the issuer's explicit claim names the
-        // person behind a user; the subject (a session, an assistant's grant)
-        // never stands in for one, and a service key names none.
         let accountable_person = match norn.accountable_person {
             Some(_) if actor_kind == ActorKind::Service => return None,
             Some(person) => {

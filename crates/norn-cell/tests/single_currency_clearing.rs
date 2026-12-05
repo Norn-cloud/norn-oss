@@ -481,8 +481,6 @@ mod tests {
     }
 
     fn screening_dispatch(payment_id: &str, generation: u64) -> DispatchedCommand {
-        // Keep the screening command deadline well past the hold TTL (T0 + 2_000 + TTL_MS)
-        // so the hold-expiry test exercises hold expiry rather than screening receipt expiry.
         let invocation: FunctionInvocation = serde_json::from_value(json!({
         "tenant": SCOPE,
         "world": "main",
@@ -637,7 +635,6 @@ mod tests {
         cell.commit_quantity(&fund_req, "fund-debtor-10k")
             .expect("fund debtor $10,000.00");
 
-        // Seed REA `core.Agent` participants and `core.Resource` liquidity book for required links.
         let obj = |v: Json| -> JsonObject { serde_json::from_value(v).expect("object") };
         let mut seed = CellCommit::empty();
         seed.writes = vec![
@@ -1021,8 +1018,6 @@ mod tests {
         model: &Model,
         pack: &ClearingPack,
     ) {
-        // Blocker witness 1: ReserveFunds refuses an amount_minor different from the
-        // approved payment's immutable amount_minor, leaving DB state untouched.
         let before_bad_reserve = cell.store().read().dump().expect("dump before bad reserve");
         let wrong_vers = reserve_versions(cell, "RES-BAD-AMT", "999999");
         let bad_amt_err = call_clearing(
@@ -1068,7 +1063,6 @@ mod tests {
         )
         .expect("reserve matching amount_minor");
 
-        // Exercise REA `clearing.LiquidityHold` (`core.Hold`) bound to the reserved payment.
         call_clearing(
             cell,
             model,
@@ -1106,8 +1100,6 @@ mod tests {
         pack: &ClearingPack,
         digest: &Digest,
     ) -> Json {
-        // Blocker witness 2: SettlePayment refuses a caller-supplied reservation_id
-        // that disagrees with the payment's stored reservation_id.
         let before_bad_settle = cell.store().read().dump().expect("dump before bad settle");
         let versions = settle_versions(cell, "RES-1", "POST-1");
         let bad_res_err = call_clearing(
@@ -1181,8 +1173,6 @@ mod tests {
         pack: &ClearingPack,
         versions: &Json,
     ) {
-        // Exercise REA `clearing.ClearingEntry` (`core.LedgerEffect`) and its
-        // governing USD-only law (`clearing.entry.single_currency_usd`).
         let before_eur = cell.store().read().dump().expect("dump before EUR entry");
         let eur_err = call_clearing(
             cell,
@@ -1242,8 +1232,6 @@ mod tests {
             Some("USD")
         );
 
-        // Hold-expiry race Ordering B (capture wins): after capture succeeded at T0+5_000,
-        // attempting to expire RES-1 past the hold TTL refuses with QuantityError::Terminal.
         cell.advance_to(LogicalTime::from_millis(T0 + 2_000 + TTL_MS + 1));
         let mut expire_req = QuantityRequest {
             version: QUANTITY_CELL_VERSION.into(),
@@ -1285,7 +1273,6 @@ mod tests {
         digest: &Digest,
         settle_vers: &Json,
     ) {
-        // Orderly disk reopen & idempotent retry (not a crash-before-fsync fault test).
         let mut reopened =
             Sqlite::open(path, model.clone(), StoreOptions::default(), SCOPE, |_| {
                 JsonObject::new()
@@ -1312,8 +1299,6 @@ mod tests {
         assert!(matches!(replayed, ActionOutcome::Replayed { .. }));
         assert_eq!(usd_balance_minor(&reopened, "debtor_usd"), 750_000);
 
-        // Isolated receipt replay against a second fresh reserved payment (PMT-1B / RES-1B)
-        // with live balance versions so only receipt consumption can refuse it.
         initiate_approve_and_reserve(
             &mut reopened,
             model,
@@ -1447,7 +1432,6 @@ mod tests {
         pack: &ClearingPack,
         digest: &Digest,
     ) {
-        // Synchronous rule-writer + acceptReceipt refuses with UnsupportedEffect.
         let before_sync_writer = cell.store().read().dump().expect("dump before rule writer");
         let mut rule_settle = pack.actions["clearing.payment.settle"].clone();
         rule_settle.synchronous_rule = Some(ActionRuleRef {
@@ -1475,7 +1459,6 @@ mod tests {
             before_sync_writer
         );
 
-        // Command-authority recheck refusal on settlement returns ReceiptRefusal::NotAccepted.
         cell.set_result_authorizer(Some(Box::new(RevokedAuthority)));
         let before_revoked = cell.store().read().dump().expect("dump before revoked");
         let versions = settle_versions(cell, "RES-2", "POST-2-REV");
@@ -1734,8 +1717,6 @@ mod tests {
             Some("reserved")
         );
 
-        // Hold-expiry race Ordering A (expiry wins): after expired capture refuses above,
-        // explicit QuantityOperation::Expire succeeds at the same timestamp.
         if matches!(case, AdversarialCase::ExpiredHold) {
             let mut expire_req = QuantityRequest {
                 version: QUANTITY_CELL_VERSION.into(),

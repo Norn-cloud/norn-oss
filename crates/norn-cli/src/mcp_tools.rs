@@ -240,10 +240,6 @@ pub(crate) fn confine_path(path: &Path, workspace_root: &Path) -> Result<PathBuf
     } else {
         workspace_root.join(path)
     };
-    // `workspace_root` is the session root, resolved once when the session started; it is not
-    // re-resolved here, so replacing it mid-session cannot move the boundary.
-    // Lexical first: an absolute path outside the root is refused before any filesystem access
-    // names it, and every accepted path walks its components (`..` included) from the root.
     let rel = candidate.strip_prefix(workspace_root).map_err(|_outside| {
         Refusal::invalid("paths must stay within the current working directory")
     })?;
@@ -377,7 +373,6 @@ fn param_texts(
                 | RuntimeValue::Object(_) => Err(mismatch()),
             })
             .collect(),
-        // A flag is present (one item) when true and absent when false.
         (ParamKind::Flag, RuntimeValue::Bool(enabled)) => Ok(if enabled {
             vec!["true".to_owned()]
         } else {

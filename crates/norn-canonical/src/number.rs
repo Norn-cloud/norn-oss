@@ -80,9 +80,6 @@ impl JsonNumber {
                 value: literal.to_owned(),
                 offset: 0,
             })?;
-        // `serde_json`'s primitive `f64` path (`deserialize_f64`) is the same
-        // parser in both profiles; `str::parse` would differ from it on
-        // literals the historical parser does not round correctly.
         let value = serde_json::from_str::<f64>(literal)
             .ok()
             .filter(|value| value.is_finite())
@@ -229,10 +226,6 @@ impl JsonNumber {
         match self.kind {
             JsonNumberKind::NonNegativeInteger(value) => serde_json::Number::from(value),
             JsonNumberKind::NegativeInteger(value) => serde_json::Number::from(value),
-            // `from_f64` renders with the same formatter `serialize_f64`
-            // uses, so both profiles serialize the result identically.
-            // `value` is finite by construction, so `from_f64` cannot fail;
-            // the zero fallback is unreachable and keeps this total.
             JsonNumberKind::Float => serde_json::Number::from_f64(self.value)
                 .unwrap_or_else(|| serde_json::Number::from(0_u8)),
         }
@@ -756,7 +749,6 @@ mod tests {
         assert_eq!(from_value, expected);
         assert_eq!(converted, expected);
 
-        // The private token is honoured only when serde_json itself uses it.
         let token = r#"{"$serde_json::private::Number":"1"}"#;
         let decoded: Result<Tree, _> =
             super::deserialize_json_tree(&mut serde_json::Deserializer::from_str(token));
@@ -803,9 +795,6 @@ mod tests {
                 2.0_f64.powi(64),
             ),
             ("1e-99999999999999999999", JsonNumberKind::Float, 0.0),
-            // The default profile already parses an underflowing negative
-            // literal to `-0.0`, indistinguishable from `-0`, so it collapses
-            // too; only value-based collapse is profile-independent.
             ("-1e-999", JsonNumberKind::NonNegativeInteger(0), 0.0),
         ];
         for (literal, kind, value) in cases {
@@ -842,7 +831,6 @@ mod tests {
         ] {
             let parsed = serde_json::from_str::<serde_json::Number>(source).expect(source);
             let class = JsonNumber::from_parsed_serde(&parsed).expect(source);
-            // Serialized bytes, not `Display`: Legacy0 hashes `serde_json::to_vec`.
             let serialized = serde_json::to_string(&class.to_serde()).expect(source);
             assert_eq!(serialized, expected, "{source}");
         }

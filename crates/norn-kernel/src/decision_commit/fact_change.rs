@@ -17,8 +17,6 @@ fn slice_identity(
     if working.contains_key(&key) || slice.contains_key(&key) {
         return key;
     }
-    // Only objects that exist: an absent read (an optional or missing entry)
-    // is not an object a write could mean.
     let read: BTreeSet<&FactKey> = slice
         .iter()
         .filter(|(_, state)| state.values.is_some())
@@ -55,8 +53,6 @@ pub(super) fn apply_change<X>(
     fuel: &mut TurnFuel,
 ) -> Result<FactEvent, DecisionRefusal<X>> {
     let key = match change {
-        // Only a write to an object the decision read is resolved: a create
-        // or delete names exactly the identity it means.
         FactChange::Set { .. } | FactChange::Transition { .. } => {
             slice_identity(catalog, slice, working, fact_key(change))
         }
@@ -70,8 +66,6 @@ pub(super) fn apply_change<X>(
                 values: state.values.clone(),
                 written: false,
             },
-            // An object the decision never read can only be created, and
-            // only if it was never written (the CAS checks that at commit).
             None if matches!(change, FactChange::Create { .. }) => Working {
                 expected: FactVersion::ABSENT,
                 values: None,
@@ -181,11 +175,6 @@ fn check_change<'a, X>(
     origin: AdmissionOrigin,
     stamp: Option<&CreatorStamp>,
 ) -> Result<&'a norn_checker::EffectiveObjectType, DecisionRefusal<X>> {
-    // A type with no effective view cannot prove which properties are
-    // protected, so every change to its rows (create, set, transition and
-    // delete) is refused. A type the catalog does not declare was already
-    // refused above as unknown, so here this is a declared type whose
-    // effective view is refused.
     let Some(effective) = catalog.effective_type(&key.object_type) else {
         return Err(DecisionRefusal::InvalidOutput {
             reason: format!(

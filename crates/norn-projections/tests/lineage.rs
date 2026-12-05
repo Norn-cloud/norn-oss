@@ -142,7 +142,6 @@ fn lineage_why_is_order_1001_on_hold() {
         ]
     );
 
-    // The hold itself: commit 3's ledger event is the declared transition.
     let hold = chain.node("commit:main/3").expect("the hold commit");
     assert_eq!(hold.label, "commit main/3 by credit.hold_policy@2");
     assert_eq!(hold.events.len(), 1);
@@ -150,7 +149,6 @@ fn lineage_why_is_order_1001_on_hold() {
     assert_eq!(event["op"], "transitioned");
     assert_eq!(event["to"], "on_hold");
 
-    // Transforms ride on the mappedBy edges.
     let mapped: Vec<Option<&str>> = chain
         .edges
         .iter()
@@ -162,7 +160,6 @@ fn lineage_why_is_order_1001_on_hold() {
         [Some("sales_order.header"), Some("customer.credit")]
     );
 
-    // The causes of the hold commit, in order.
     let causes: Vec<&str> = chain
         .causes("commit:main/3")
         .map(|edge| edge.to.as_str())
@@ -177,7 +174,6 @@ fn lineage_why_is_order_1001_on_hold() {
         ]
     );
 
-    // The pipeline that runs a mapping is not a cause of the order.
     assert!(
         chain
             .node("object:technical.Pipeline/erpnext.nightly")
@@ -301,8 +297,6 @@ fn lineage_two_views_from_one_artifact_set() {
     let views = project_views(&defs);
     assert_eq!(views, project_views(&defs), "the projection is pure");
 
-    // Business view: the two business types, their properties, and only the
-    // business link (customer); no technical type, no lineage link.
     let business: Vec<(&str, Vec<&str>, Vec<&str>)> = views
         .business
         .types
@@ -331,8 +325,6 @@ fn lineage_two_views_from_one_artifact_set() {
         ]
     );
 
-    // Technical view: all nine assets, and four bindings (two families on
-    // each business type).
     let assets: Vec<Option<TechnicalType>> = views
         .technical
         .assets

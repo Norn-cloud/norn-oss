@@ -154,7 +154,6 @@ fn unknown_types_and_properties_are_refused_against_the_model() {
 #[test]
 fn property_kinds_the_fold_cannot_read_are_refused() {
     for (edit, needle) in [
-        // A window over a text property.
         (
             json!({"window": {"property": "account", "start": "from", "end": "to",
                 "startInclusive": true, "endInclusive": true}}),
@@ -164,27 +163,22 @@ fn property_kinds_the_fold_cannot_read_are_refused() {
             json!({"filter": {"account_copy": "account"}}),
             "is computed",
         ),
-        // A filter whose input has another value class.
         (
             json!({"filter": {"account": "limit"}}),
             "cannot be compared",
         ),
-        // A sum without a declared additivity contract.
         (
             json!({"aggregate": {"kind": "sum", "property": "rate"}}),
             "additive",
         ),
-        // A nullable sum.
         (
             json!({"aggregate": {"kind": "sum", "property": "credit"}}),
             "non-nullable",
         ),
-        // A semi-additive sum across a time window.
         (
             json!({"aggregate": {"kind": "sum", "property": "balance"}}),
             "semi-additive",
         ),
-        // A sum over a non-numeric property.
         (
             json!({"aggregate": {"kind": "sum", "property": "account"}}),
             "non-nullable decimal or integer",

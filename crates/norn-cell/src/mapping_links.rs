@@ -346,9 +346,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
             }
         }
         if !all_active_smaller {
-            // Late out-of-order arrival: include the maximal inactive claims
-            // strictly older than `version` so the late claim records its
-            // order over earlier history without superseding newer active claims.
             let inactive = self.inactive_claims_for_contribution(contribution)?;
             let mut older = Vec::new();
             for row in inactive {
@@ -723,9 +720,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                 return Err(CellError::UnsupportedMappingProfile);
             }
             let before = links.len();
-            // OBS-LINK-DISPUTE-1: a contribution with ANY non-superseded
-            // disputed claim stays frozen even if a sibling non-disputed
-            // carry-forward claim in the same contribution agrees on its target.
             let disputed_contributions: BTreeSet<&str> = group
                 .iter()
                 .zip(&ranked)

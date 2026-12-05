@@ -59,36 +59,28 @@ pub(crate) type ComposedUx<'r> = dyn Fn(&WidgetArtifactRef) -> Option<WidgetUx> 
 #[derive(Debug, Default)]
 struct Facts {
     app_present: bool,
-    // entry(P). routed_page(P). app_page(P). page_named(P).
     entry: BTreeSet<String>,
     routed_page: BTreeSet<String>,
     app_page: BTreeSet<String>,
     page_named: BTreeSet<String>,
-    // named_scope(E): E sits on a named composed baseline page (its own page name counts as a region).
     named_scope: BTreeSet<String>,
-    // in_page(N, P). parent(N, Parent).
     in_page: BTreeMap<String, String>,
     parent: BTreeMap<String, String>,
-    // interactive(N). label(N, Locale, Ok). has_label(N).
     interactive: BTreeSet<String>,
     label: BTreeSet<(String, String, bool)>,
     has_label: BTreeSet<String>,
-    // dialog(N). dismissal(N, Method). action_node(N). named_container(N).
     dialog: BTreeSet<String>,
     dismissal: BTreeSet<Pair>,
     action_node: BTreeSet<String>,
     named_container: BTreeSet<String>,
-    // nullable_field(F). clear_capable(F). always_required(F).
     nullable_field: BTreeSet<String>,
     clear_capable: BTreeSet<String>,
     always_required: BTreeSet<String>,
-    // declared_item(I). hidden_item(I). shell_item(I). nav_node(N, I). item_page(I, Q).
     declared_item: BTreeSet<String>,
     hidden_item: BTreeSet<String>,
     shell_item: BTreeSet<String>,
     nav_node: BTreeSet<Pair>,
     item_page: BTreeMap<String, String>,
-    // action_binding(B). uses(B).
     action_binding: BTreeSet<String>,
     uses: BTreeSet<String>,
     node_pointer: BTreeMap<String, String>,
@@ -129,8 +121,6 @@ pub(crate) fn check(
         .collect()
 }
 
-// Element keys are injective across kinds, so a generated element can never collide with a declared
-// node id: `n:` declared node, `s:` shell item, `i:` grid row input, `c:` node of a composed baseline.
 fn node_key(id: &str) -> String {
     format!("n:{id}")
 }
@@ -375,12 +365,10 @@ impl Facts {
             self.entry.insert(app.entry_page_id.clone());
             self.app_page
                 .extend(app.page_refs.iter().map(|page| page.page_id.clone()));
-            // A route is an entry the host provides (deep link, record page opened elsewhere).
             self.routed_page
                 .extend(app.routes.iter().map(|route| route.page_id.clone()));
             for item_id in &app.navigation_item_ids {
                 self.shell_item.insert(item_id.clone());
-                // A shell item is a control like any other: it needs a name.
                 if let Some(item) = items.get(item_id.as_str()) {
                     let element = shell_key(item_id);
                     let pointer = self
@@ -466,7 +454,6 @@ impl Facts {
             return;
         };
         let index = UxIndex::from_ux(&baseline);
-        // The baseline's own overrides apply first; the host's overrides replace them.
         let mut overrides = label_overrides(&baseline);
         overrides.extend(context.label_overrides.iter().map(|(k, v)| (*k, *v)));
         let mut controls = control_overrides(&baseline);
@@ -547,8 +534,6 @@ impl Facts {
                 self.interactive.insert(id.to_owned());
                 self.add_label(id, context.effective(node, label));
             }
-            // A catalog component names itself through its entry's label; its own contract is
-            // checked by `ui_catalog`.
             WidgetComponent::List { .. }
             | WidgetComponent::Detail { .. }
             | WidgetComponent::Composition { .. }
@@ -580,14 +565,12 @@ impl Facts {
             {
                 let element = input_key(id, field_id);
                 self.interactive.insert(element.clone());
-                // A row input is named by its field's label, or the override a host gives that field.
                 let label = context
                     .label_overrides
                     .get(field_id.as_str())
                     .copied()
                     .unwrap_or(&field.label);
                 self.add_label(&element, label);
-                // It lives inside its grid, on the grid's page.
                 self.parent.insert(element.clone(), id.to_owned());
                 if let Some(page) = self.in_page.get(id).cloned() {
                     self.in_page.insert(element.clone(), page);
@@ -690,9 +673,7 @@ fn pointer_of(map: &BTreeMap<String, String>, id: &str) -> String {
 
 /// Stratum 0: ancestors and reachability. Stratum 1 and 2: rules with negation. Findings last.
 fn derive(facts: &Facts) -> Vec<Finding> {
-    // rule: ancestor(N, A) :- parent(N, A).  ancestor(N, A) :- parent(N, M), ancestor(M, A).
     let ancestor = ancestors(&facts.parent);
-    // rule: control_edge(P, Q) :- nav_node(N, I), !hidden_item(I), in_page(N, P), item_page(I, Q).
     let mut edges = BTreeSet::new();
     for (node, item) in &facts.nav_node {
         if facts.hidden_item.contains(item) {
@@ -704,8 +685,6 @@ fn derive(facts: &Facts) -> Vec<Finding> {
             edges.insert((page.clone(), destination.clone()));
         }
     }
-    // rule: seed(P) :- entry(P).  seed(P) :- routed_page(P).
-    // rule: seed(Q) :- shell_item(I), !hidden_item(I), item_page(I, Q).   (the shell is on every page)
     let mut seed = BTreeSet::new();
     if facts.app_present {
         seed.extend(facts.entry.iter().cloned());
@@ -718,7 +697,6 @@ fn derive(facts: &Facts) -> Vec<Finding> {
             }
         }
     }
-    // rule: reach(P) :- seed(P).  reach(Q) :- reach(P), control_edge(P, Q).
     let reach = reachable(&seed, &edges);
 
     let mut has_dismissal: BTreeSet<&String> = BTreeSet::new();
@@ -740,9 +718,6 @@ fn derive(facts: &Facts) -> Vec<Finding> {
     findings
 }
 
-// rule: bad_label(E) :- label(E, _, false).
-// rule: named(E) :- has_label(E), !bad_label(E).
-// rule: unnamed(E) :- interactive(E), !named(E).
 fn unnamed_controls(facts: &Facts, findings: &mut Vec<Finding>) {
     let bad: BTreeSet<&String> = facts
         .label
@@ -764,24 +739,12 @@ fn unnamed_controls(facts: &Facts, findings: &mut Vec<Finding>) {
     }
 }
 
-// rule: has_dismissal(D) :- dismissal(D, _).
-// rule: keyboard_close(D) :- dismissal(D, "visible_close").
-// rule: keyboard_close(D) :- dismissal(D, "escape").
-// rule: no_keyboard_close(D) :- dialog(D), has_dismissal(D), !keyboard_close(D).
-// rule: has_invoker(D) :- ancestor(A, D), action_node(A).
-// rule: restore_ok(D) :- has_invoker(D).
-// rule: restore_ok(D) :- ancestor(D, C), named_container(C).
-// rule: restore_ok(D) :- in_page(D, P), page_named(P).
-// rule: restore_ok(D) :- ancestor(D, C), named_scope(C).
-// rule: no_restore(D) :- dialog(D), !restore_ok(D).
-// rule: too_deep(D) :- dialog(D), count { A : ancestor(D, A), dialog(A) } >= 3.
 fn dialog_rules(
     facts: &Facts,
     ancestor: &BTreeMap<String, Vec<String>>,
     (has_dismissal, keyboard_close): (&BTreeSet<&String>, &BTreeSet<&String>),
     findings: &mut Vec<Finding>,
 ) {
-    // has_invoker(D): every action node marks the dialogs above it.
     let mut has_invoker: BTreeSet<&String> = BTreeSet::new();
     for action in &facts.action_node {
         for outer in ancestor.get(action).into_iter().flatten() {
@@ -841,8 +804,6 @@ fn dialog_rules(
     }
 }
 
-// rule: no_clear(F) :- nullable_field(F), interactive(F), !clear_capable(F).
-// rule: no_clear(F) :- nullable_field(F), always_required(F).
 fn nullable_rules(facts: &Facts, findings: &mut Vec<Finding>) {
     for field in &facts.nullable_field {
         let cannot_hold_null = !facts.clear_capable.contains(field);
@@ -865,13 +826,6 @@ fn nullable_rules(facts: &Facts, findings: &mut Vec<Finding>) {
     }
 }
 
-// rule: unreachable_page(P) :- app_page(P), !reach(P).
-// rule: rendered_item(I) :- nav_node(_, I), !hidden_item(I).
-// rule: rendered_item(I) :- shell_item(I), !hidden_item(I).
-// rule: missing_control(I) :- declared_item(I), !rendered_item(I).
-// rule: used_binding(B) :- uses(B).   dead_binding(B) :- action_binding(B), !used_binding(B).
-// rule: illegal_control(N) :- nav_node(N, I), item_page(I, Q), app_present, !app_page(Q).
-// rule: illegal_control(I) :- shell_item(I), item_page(I, Q), !app_page(Q).
 fn transition_rules(facts: &Facts, reach: &BTreeSet<String>, findings: &mut Vec<Finding>) {
     if facts.app_present {
         for page in &facts.app_page {
@@ -949,8 +903,6 @@ fn offers_page_outside_app(facts: &Facts, item: &str) -> bool {
         .is_some_and(|page| !facts.app_page.contains(page))
 }
 
-// rule: kb_trap(E) :- interactive(E), ancestor(E, D), dialog(D), has_dismissal(D), !keyboard_close(D).
-// rule: kb_trap(E) :- interactive(E), in_page(E, P), app_page(P), !reach(P).
 fn keyboard_rules(
     facts: &Facts,
     ancestor: &BTreeMap<String, Vec<String>>,
@@ -964,7 +916,6 @@ fn keyboard_rules(
                 && dismissable.contains(outer)
                 && !keyboard_close.contains(outer)
         });
-        // Only the app's own pages can strand a control; a composed page sits on its host page.
         let stranded = facts
             .in_page
             .get(element)
@@ -993,7 +944,6 @@ mod tests {
 
     #[test]
     fn generated_element_keys_never_collide_with_declared_nodes() {
-        // A node literally named like a grid row input, or like a composed child, stays distinct.
         assert_ne!(node_key("g#f"), input_key(&node_key("g"), "f"));
         assert_ne!(node_key("a::b"), composed_key(&node_key("a"), "b"));
         assert_ne!(composed_key("ab", "c"), composed_key("a", "bc"));

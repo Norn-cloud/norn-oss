@@ -210,7 +210,6 @@ fn a_source_without_the_key_permits_what_the_canon_forbids_as_a_warning() {
             .message
             .contains("breaks canon.line_has_invoice: SLine(_:n0, _:n1)")
     );
-    // Overlap, not contradiction: one customer per invoice is still valid data.
     let data = [fact("SInvoice", &["inv1", "acme", "paid"])];
     assert_eq!(check_instance(&exchange, &data, ChaseBudget::default()), []);
 }
@@ -238,9 +237,6 @@ fn a_status_mapped_to_two_canon_states_is_incompatible() {
     ));
     let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
-    // Lines imply an invoice through the foreign key, so both relations fail;
-    // the same source data is also the witness that `canon.one_state` is not
-    // guaranteed.
     assert_eq!(
         codes_of(&findings),
         [codes::INCOMPATIBLE, codes::INCOMPATIBLE, codes::UNPRESERVED]
@@ -486,8 +482,6 @@ fn a_redundant_self_join_does_not_hide_an_unmapped_column() {
     ] {
         assert_eq!(report(&body, &t_id), ["S.note never reaches the target"]);
     }
-    // Parent-child: `S(id, parent), S(parent, x) -> T(id)` selects ids whose
-    // parent exists, so `note` (the parent column) is used.
     let parent = [
         atom("S", &[var("id"), var("parent")]),
         atom("S", &[var("parent"), var("x")]),
@@ -534,8 +528,6 @@ fn a_mapping_unknown_value_is_not_a_false_unpreserved_witness() {
     };
     let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
-    // `SB` alone still permits two customers for one invoice; only the
-    // `map.a`/`map.b` pairing was a false witness.
     let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
     assert!(messages.iter().all(|m| !m.contains("SA(")), "{messages:?}");
     let data = [fact("SA", &["x"]), fact("SB", &["x", "acme"])];
@@ -563,7 +555,6 @@ fn a_grounded_witness_never_collides_with_a_real_constant() {
     let exchange = exchange_of(&schema, &source, &mapping, &target);
     let findings = check_schema_compatibility(&exchange, ChaseBudget::default());
     assert_eq!(codes_of(&findings), [codes::UNPRESERVED], "{findings:?}");
-    // The same holds for concrete data.
     let data = [fact("S", &["x"])];
     assert_eq!(
         codes_of(&check_instance(&exchange, &data, ChaseBudget::default())),

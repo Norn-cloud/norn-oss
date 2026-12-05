@@ -67,7 +67,6 @@ pub fn start(
         ("kind".to_owned(), text("start")),
         ("runId".to_owned(), text(run_id)),
     ]);
-    // An absent run: `slice.run` evaluates to null.
     turn(
         rule,
         environment_hash,
@@ -131,8 +130,6 @@ pub fn result(
         ("attempt".to_owned(), step.attempt),
         (member.to_owned(), value),
     ]);
-    // An unset property is absent from the slice, as the closed slice schema
-    // expects; the stored object carries it as null.
     let run = run
         .into_iter()
         .filter(|(_, value)| !matches!(value, RuntimeValue::Null))

@@ -100,8 +100,6 @@ pub(crate) fn to_variable(value: &Value) -> Result<Variable, ExprError> {
         Value::Object(entries) => {
             let mut map = VariableMap::with_capacity(entries.len());
             for (key, item) in entries {
-                // P6: two distinct keys that are one key after NFC are refused,
-                // never silently overwritten by whichever sorts last.
                 let key = nfc_cow(key);
                 if map
                     .insert(Variable::key(&key), to_variable(item)?)

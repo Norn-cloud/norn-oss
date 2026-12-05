@@ -741,37 +741,24 @@ mod tests {
     fn malformed_checkpoint_rows_are_unauthentic() -> Result<(), CellError> {
         let key = CheckpointKey::from_bytes(random_bytes()?);
         let cases = [
-            // Non-integer commits (SQLite allows text in non-STRICT tables).
             "INSERT INTO _norn_open_checkpoint VALUES (1, 'bad', 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            // Negative commits.
             "INSERT INTO _norn_open_checkpoint VALUES (1, -5, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            // Out-of-range positive integer (> MAX_SAFE_INTEGER / i64::MAX).
             "INSERT INTO _norn_open_checkpoint VALUES (1, 9223372036854775807, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
             "INSERT INTO _norn_open_checkpoint VALUES (1, 9007199254740993, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            // Out-of-range negative integer (i64::MIN).
             "INSERT INTO _norn_open_checkpoint VALUES (1, -9223372036854775808, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            // Float and non-finite float (+Inf, -Inf) in integer and text columns.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1.5, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
             "INSERT INTO _norn_open_checkpoint VALUES (1, 9e999, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, -9e999, 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            // Invalid UTF-8 bytes stored with TEXT storage class.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, CAST(X'fffe' AS TEXT), 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', 1, CAST(X'fffe' AS TEXT), 'd', '00')",
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', CAST(X'fffe' AS TEXT))",
-            // BLOB in integer and text columns.
             "INSERT INTO _norn_open_checkpoint VALUES (1, X'deadbeef', 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', X'0102')",
-            // Short MAC hex.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', 'abcd')",
-            // Non-hex MAC.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', 'zzzz')",
-            // Half-null boundary.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', 5, NULL, 'q', NULL, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
-            // Half-null export pin.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', 1, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
-            // Non-text hash column.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 42, 'r', NULL, NULL, 'q', NULL, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
-            // commits > 0 with seq == 0.
             "INSERT INTO _norn_open_checkpoint VALUES (1, 5, 0, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
         ];
         for sql in cases {

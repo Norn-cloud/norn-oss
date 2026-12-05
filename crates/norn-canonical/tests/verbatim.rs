@@ -36,8 +36,6 @@ fn existing_law_fixtures_keep_every_serialized_byte() {
 
 #[test]
 fn typed_field_order_and_unsized_strings_are_verbatim() {
-    // No Norn dependency: this stands for a typed envelope, whose declared
-    // field order differs from the Norn1 key order even with BTreeMap enabled.
     #[derive(Serialize)]
     struct Envelope<'a> {
         z_expression: &'a str,
@@ -76,8 +74,6 @@ fn nfc_equivalent_literals_identifiers_and_keys_remain_distinct() {
             );
         }
     }
-    // Exact authority profiles can retain both keys; ordinary Norn1 still
-    // refuses the normalization collision.
     let profile = json!({"é":"one","e\u{301}":"two"});
     let bytes = assert_legacy_bytes(&profile);
     assert!(parse_json_verbatim(bytes).is_ok());
@@ -91,7 +87,6 @@ fn map_order_matches_the_active_backend_instead_of_normalizing_it() {
     fields.insert("a".into(), json!(2));
     let value = Value::Object(fields);
     let bytes = assert_legacy_bytes(&value);
-    // Insertion order is selected only by the existing serde_json feature.
     let expected: &[u8] = if value
         .as_object()
         .expect("map")
@@ -121,8 +116,6 @@ fn exact_large_typed_integers_and_number_profile_tokens_are_preserved() {
         parse_json_verbatim(b"[9007199254740993,18446744073709551617]")
             .expect("exact decimal meaning")
     );
-    // Both builds keep their CURRENT typed representation. Default Serde JSON
-    // rounds the last input through f64; arbitrary_precision retains its token.
     let source = "[1.50,1e+2,-0.0,9007199254740993,18446744073709551617]";
     let value: Value = serde_json::from_str(source).expect("numeric tokens");
     let bytes = assert_legacy_bytes(&value);

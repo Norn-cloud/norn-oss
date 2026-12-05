@@ -102,7 +102,6 @@ pub fn table_schema(
             })
         })
         .collect();
-    // The mirror's row format is part of the pin: a new format resyncs.
     let pin = crate::codec::hash_json(&(name, &columns, MIRROR_FORMAT))?;
     Ok(TableSchema {
         name: name.to_owned(),
@@ -159,8 +158,6 @@ fn filter(plan: &QuestionPlan, filter: &MetricFilter) -> Result<Filter, CellErro
         {
             Test::Equals(Literal::Number(number.canonical()))
         }
-        // A literal of another kind, or with more fractional digits than any
-        // stored value has, equals no stored value.
         _ => Test::NeverPresent,
     };
     Ok(Filter {
@@ -264,7 +261,6 @@ pub fn lower(plan: &QuestionPlan) -> Result<Lowered, CellError> {
         .iter()
         .map(|dimension| {
             if !dimension.path.links.is_empty() {
-                // Admission keeps a linked path for the linked time alone.
                 let linked = plan.time_link().is_some_and(|link| {
                     dimension.path.links.as_slice() == std::slice::from_ref(&link.link)
                         && dimension.path.property == link.property.id

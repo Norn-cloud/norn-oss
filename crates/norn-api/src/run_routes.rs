@@ -559,7 +559,6 @@ pub fn start_run<E: SqlEngine>(
         .flow_run(MAIN_WORLD, &body.run_id)
         .map_err(Refusal::host)?
     {
-        // An exact retry returns the run; another flow's id never leaks.
         return if row.flow.id == body.flow && readable(host, &cell.store().read(), access, &row)? {
             Ok((
                 StatusCode::OK,
@@ -676,7 +675,6 @@ fn commit_start<E: SqlEngine>(
                 turn_refused(code, "the run start was refused")
             };
         }
-        // A storage failure is the host's, never the caller's conflict.
         Refusal::host(host_error)
     })?;
     Ok(())
@@ -824,9 +822,6 @@ fn phase(state: &str) -> Option<Phase<'_>> {
     if let Some(step) = state.strip_prefix("awaiting_perform_") {
         return Some(Phase::Performing(step));
     }
-    // A step with a retry policy waits on attempt `n`'s result in
-    // `awaiting_retry_<step>_attempt_<n>`, and on the retry timer before
-    // attempt `n` in `retrying_<step>_attempt_<n>`.
     if let Some(rest) = state.strip_prefix("awaiting_retry_") {
         return rest
             .rsplit_once("_attempt_")
@@ -851,7 +846,6 @@ fn timeline<E: SqlEngine>(
     terminal: bool,
 ) -> Result<Vec<RunStep>, Refusal> {
     if flow.state_property.is_empty() {
-        // A retired flow: its state names are not known to be `lowerFlow`'s.
         return Ok(Vec::new());
     }
     let reader = store.read();
@@ -927,12 +921,10 @@ fn close(
 /// its steps. Pure: the same states always give the same timeline.
 fn steps_from(flow: &FlowView, states: &[(Option<String>, u64)], terminal: bool) -> Vec<RunStep> {
     let mut steps: Vec<RunStep> = Vec::new();
-    // The index of the step the run is in, and whether it waits on a timer.
     let mut current: Option<(usize, bool)> = None;
     for (state, at) in states {
         let at = *at;
         let Some(state) = state.as_deref() else {
-            // The run object was deleted: the run has ended.
             close(&mut steps, &mut current, at, None);
             continue;
         };
@@ -959,7 +951,6 @@ fn steps_from(flow: &FlowView, states: &[(Option<String>, u64)], terminal: bool)
             }
             Some(Phase::Started) | None => continue,
         };
-        // A retry or a timer inside the same step keeps it open.
         if current
             .and_then(|(index, _)| steps.get(index))
             .is_some_and(|step| step.id == id)
@@ -977,7 +968,6 @@ fn steps_from(flow: &FlowView, states: &[(Option<String>, u64)], terminal: bool)
         if terminal {
             step.status = RunStepStatus::Done;
         } else {
-            // The cell runs no tool, timer or person itself: the step waits.
             step.status = RunStepStatus::Waiting;
             step.waiting_on = Some(if timer || step.kind == RunStepKind::Wait {
                 StepWait::Timer

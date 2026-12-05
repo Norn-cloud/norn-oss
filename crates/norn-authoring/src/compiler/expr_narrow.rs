@@ -110,7 +110,6 @@ fn narrow_schema(schema: &ValueSchema, path: &[String]) -> ValueSchema {
         .properties
         .insert(head.clone(), narrow_schema(member, tail));
     if !object.required.contains(head) {
-        // Keep declaration order: the narrowed schema may reach an output.
         let mut required: Vec<String> = object
             .property_order
             .iter()

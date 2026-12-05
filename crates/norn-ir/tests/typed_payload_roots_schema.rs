@@ -111,7 +111,6 @@ fn payload_root_schemas_are_checked_in_and_current() {
         update,
     );
 
-    // A versioned observation finding is a first-class typed payload.
     assert_schema_is_current(
         &schema_dir,
         "data_quality_finding.schema.json",
@@ -157,9 +156,6 @@ fn assert_schema_is_current(
 
 #[test]
 fn payload_root_schemas_mark_unconditionally_required_members() {
-    // Entity, Policy, BusinessPack and Mapping have several closed forms;
-    // see `entity_payload_schema_is_the_v1_or_v2_typed_root` and
-    // `policy_and_business_pack_schemas_are_their_typed_forms`.
     let expected = [
         (ArtifactKind::Relation, &["from", "to"][..]),
         (
@@ -431,9 +427,6 @@ fn policy_and_business_pack_schemas_are_their_typed_forms() {
             );
         }
     }
-    // The pack forms are disjoint on `packKind`: the ontology form requires
-    // "ontology"; the closed composition form admits only "composition" or no
-    // `packKind` at all (legacy IR 0.1 packs).
     let schema = serde_json::to_value(artifact_payload_schema(&ArtifactKind::BusinessPack))
         .expect("business pack schema should serialize");
     let defs = &schema["$defs"];
@@ -458,8 +451,6 @@ fn policy_and_business_pack_schemas_are_their_typed_forms() {
         serde_json::json!(["composition"])
     );
 
-    // The policy forms are disjoint on `policyVersion`: required by the
-    // obligations form, not admitted by the closed approval form.
     let schema = serde_json::to_value(artifact_payload_schema(&ArtifactKind::Policy))
         .expect("policy schema should serialize");
     assert!(
@@ -478,8 +469,6 @@ fn setting_schema_types_value_by_value_type() {
     let branches = schema["oneOf"]
         .as_array()
         .expect("setting schema should branch on valueType");
-    // The branches are disjoint: `valueType` is required and each branch fixes
-    // a different literal.
     assert!(schema.get("anyOf").is_none());
     assert!(
         schema["required"]
@@ -618,8 +607,6 @@ fn typed_payload_roots_use_legacy_json_value_wire_encoding() {
             "{kind:?} payload changed its legacy JSON wire encoding"
         );
 
-        // Standalone, the closed root set is adjacently tagged exactly like the envelope:
-        // `kind` is the tag and `payload` is the legacy root object.
         let tagged = serde_json::to_value(&typed).expect("tagged payload should serialize");
         assert_eq!(
             tagged,
@@ -648,16 +635,12 @@ fn envelope_kind_is_the_payload_tag_and_mismatched_roots_cannot_be_encoded_by_ki
         "scope": {},
         "dependencies": [],
         "provenance": { "source": "system" },
-        // `actionId` would have steered the removed shape heuristic to Action; the envelope
-        // tag is authoritative and the key is kept as an unknown field for the validator.
         "payload": { "from": "A", "to": "B", "actionId": "x" }
     });
     let envelope: ArtifactEnvelope =
         serde_json::from_value(source.clone()).expect("envelope should deserialize");
     assert_eq!(envelope.kind(), ArtifactKind::Relation);
     assert!(matches!(envelope.payload, ArtifactPayload::Relation(_)));
-    // The unknown key is kept for the checker, which reports it as a diagnostic
-    // (asserted in norn-checker's typed_payload_roots_compatibility tests).
     assert!(
         envelope.payload.unknown_fields().contains("actionId"),
         "unknown payload field stays a diagnostic"

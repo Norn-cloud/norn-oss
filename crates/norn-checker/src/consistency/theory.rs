@@ -243,8 +243,6 @@ pub fn lower_path_equations(
         .iter()
         .filter_map(path_equation_declaration)
         .collect();
-    // Declaration IDs accept arbitrary nonempty strings, so no delimiter is
-    // reserved. Reserve every declaration before allocating inherited IDs.
     let mut rule_ids: BTreeSet<String> = declarations
         .iter()
         .flat_map(|(artifact, _, value)| declared_equation_rule_ids(&artifact.artifact_id, value))
@@ -295,8 +293,6 @@ pub fn lower_path_equations(
                 refuse(&origin, format!("{label}: ID must be nonempty and unique"));
                 continue;
             }
-            // Inherited equations constrain each subtype's effective links, whose
-            // relations are distinct from the declaring type's relations.
             let instances = catalog
                 .object_type_names()
                 .filter(|name| catalog.lineage(name).is_some_and(|l| l.contains(&owner)));

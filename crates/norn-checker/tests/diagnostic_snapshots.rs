@@ -147,7 +147,6 @@ fn check_invalid_corpus(dir: &str, snapshot_dir: &str) -> std::collections::BTre
         .expect("manifest lists fixtures");
     assert_ne!(entries.len(), 0, "the invalid-fixture manifest is empty");
 
-    // Every fixture file is listed, so none silently drops out.
     let mut on_disk: Vec<String> = fs::read_dir(&dir)
         .expect("fixture directory should be readable")
         .map(|entry| {
@@ -178,7 +177,6 @@ fn check_invalid_corpus(dir: &str, snapshot_dir: &str) -> std::collections::BTre
         let file = field(entry, "file");
         let code = field(entry, "code");
         if code.starts_with("widget.") {
-            // Widget payload fixtures are validated by Ring-1 `norn-ui-checker`.
             continue;
         }
         covered.insert(code.to_owned());
@@ -222,7 +220,6 @@ fn check_invalid_corpus(dir: &str, snapshot_dir: &str) -> std::collections::BTre
             fs::write(&snapshot, &rendered).expect("snapshot should be writable");
             continue;
         }
-        // Compared as JSON values, so the check is independent of key order.
         let checked_in: Option<Value> = fs::read_to_string(&snapshot)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());

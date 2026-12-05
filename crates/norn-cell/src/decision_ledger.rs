@@ -99,8 +99,6 @@ pub(crate) const DDL: [&str; 6] = [
 )"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_approved_call/run" ON "_norn_approved_call" ("world", "run_id", "decision_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_approved_call/consumed" ON "_norn_approved_call" ("world", "consumed_seq")"#,
-    // S5a: the step attempt whose own dispatch made each commit that ran a
-    // flow step's call ([`STEP_CALL_OWNED`]), from the ledger alone.
     r#"CREATE TABLE IF NOT EXISTS "_norn_step_call" (
   "world" TEXT NOT NULL,
   "commit_seq" INTEGER NOT NULL,
@@ -252,7 +250,6 @@ fn resolutions(batch: &CommitBatch) -> Result<Vec<DecisionResolved>, CellError> 
             .ok_or_else(|| refused("decision.resolution_invalid"))?;
         found.push(resolved);
     }
-    // One decision per commit: it consumes exactly its own command's result.
     if found.len() > 1 {
         return Err(refused("decision.resolution_invalid"));
     }
@@ -372,8 +369,6 @@ pub(crate) fn check<E: SqlEngine>(
             return Err(refused("decision.resolved"));
         }
     }
-    // S8: an approval is never refused by the commit that consumes it (both
-    // would pass against the state before the commit).
     let refused_now = refusals(batch)?;
     let consumed_now = consumptions(batch)?;
     if consumed_now.iter().any(|consumed| {
@@ -390,8 +385,6 @@ pub(crate) fn check<E: SqlEngine>(
             None => return Err(refused("approval.refusal_invalid")),
         }
     }
-    // S6c: an approval is consumed once, by a commit, only while no refusal
-    // is recorded for it.
     for consumed in consumed_now {
         match reader.approved_call(&batch.world, &consumed.decision_id)? {
             Some(call) if call.refused.is_none() && call.consumed_seq.is_none() => {}
@@ -399,7 +392,6 @@ pub(crate) fn check<E: SqlEngine>(
             None => return Err(refused("approval.consumption_invalid")),
         }
     }
-    // S5a: a commit is owned by at most one step attempt.
     owners(batch)?;
     Ok(())
 }

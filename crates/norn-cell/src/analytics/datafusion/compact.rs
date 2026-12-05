@@ -91,8 +91,6 @@ pub(super) fn compact(
         mirror::remove_unnamed(tenant, &replacement.path)?;
         return Err(refused);
     }
-    // The replaced objects are named by nothing now (unless another record
-    // names the same bytes): remove them.
     for segment in &segments {
         if segment.path != replacement.path {
             mirror::remove_unnamed(tenant, &segment.path)?;
@@ -212,7 +210,6 @@ pub(super) fn merge(
             }
         }
         let Some(id) = least else { break };
-        // Every row of this identity, segment by segment.
         let mut rows = Vec::new();
         let mut held = 0_usize;
         for input in &mut inputs {

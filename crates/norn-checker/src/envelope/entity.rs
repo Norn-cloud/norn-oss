@@ -80,7 +80,6 @@ pub(super) fn validate_entity_payload(
         );
     }
 
-    // `fields` is required and must be an object (field-name → field-def map).
     match payload.get("fields") {
         None => {
             diagnostics.push(kind_invalid(

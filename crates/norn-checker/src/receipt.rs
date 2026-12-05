@@ -66,9 +66,6 @@ pub const EXPR_PROFILE: &str = norn_expr::check::CHECKER_PROFILE;
 /// The hash profile of every hash in a receipt.
 pub const RECEIPT_HASH_PROFILE: HashProfile = HashProfile::Norn1;
 
-// Definition receipts existed at `/3`; `/1` and `/2` predate the installed
-// definition receipt path. Keep every persisted identity explicit here so a
-// future checker/profile bump does not orphan dormant cells.
 const HISTORIC_ADMISSION_PROFILES: &[(&str, &str)] = &[
     ("0.1.0", "norn-zen/3"),
     ("0.1.0", "norn-zen/4"),
@@ -1016,8 +1013,6 @@ fn has_errors(diagnostics: &[Diagnostic]) -> bool {
 }
 
 pub(crate) fn hash_serde_json(value: &serde_json::Value) -> Result<String, CanonicalJsonError> {
-    // Re-canonicalized under Norn1, so key order and number spelling do not
-    // matter.
     let bytes = norn_canonical::canonical_json_of(value)?;
     Ok(RECEIPT_HASH_PROFILE.hash_canonical_bytes(&bytes))
 }

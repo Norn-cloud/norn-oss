@@ -273,8 +273,6 @@ pub fn check_commit_stamped<E: 'static, C, T, V: CommitView + ?Sized>(
     view: &V,
     proof: &CreatorStampProof,
 ) -> Result<CommitVersions, CommitError<V::Error>> {
-    // Recheck the final ledger payload against the admitted envelope; a host
-    // that attaches events checks them too (`CreatorStampProof::check_events`).
     proof.check_events::<V::Error>(commit.events.len().saturating_add(commit.links.len()))?;
     let trust = if proof.binds(commit, *model, view)? {
         KernelTrust::Stamped(&proof.stamp)
@@ -312,8 +310,6 @@ pub(crate) fn check_protected<E, C, T, V: CommitView + ?Sized>(
     };
     let authorized = authorization.map(ObservationAuthorization::indexed);
     for write in &commit.writes {
-        // Only the exact write a sealed observation prepared is exempt; any
-        // other write in the same commit is an ordinary command mutation.
         if authorized
             .as_ref()
             .is_some_and(|index| index.authorizes(write))
@@ -321,8 +317,6 @@ pub(crate) fn check_protected<E, C, T, V: CommitView + ?Sized>(
             continue;
         }
         let key = model.canonical(&write.key);
-        // A stale write (a concurrent create or update won) is the retryable
-        // `Conflict` the version check reports, never a protected refusal.
         if view.version(&key).map_err(CommitError::Host)? != write.expected {
             continue;
         }

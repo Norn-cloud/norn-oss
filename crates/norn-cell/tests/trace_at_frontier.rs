@@ -65,7 +65,6 @@ fn an_additive_and_a_ratio_card_trace_at_their_answers_frontier() {
             .find(|(_, row)| !row.members.is_empty())
             .map(|(bucket, row)| (bucket.clone(), row.members.len()))
             .expect("a bucket with members");
-        // A later commit moves the current answer; the trace is of the given one.
         store
             .commit(&CommitBatch {
                 world: WORLD.into(),

@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct IdentityEvidence {
     pub(crate) bundle: MappingBundle,
-    // Numeric bytes survive the inbox text profile without changing the spelling proof.
     pub(crate) identity: [Vec<u8>; 5],
     pub(crate) finding: DataQualityFinding,
 }
@@ -187,9 +186,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// Every captured identity dispute with its inbox position, in capture order.
     pub(crate) fn identity_evidence(&self) -> Result<Vec<(u64, IdentityEvidence)>, CellError> {
-        // Case-insensitive range bounds (`:` = 0x3A, `;` = 0x3B) match `LIKE 'mapping-identity:%'`
-        // via `_norn_inbox/id_nocase` while still surfacing malformed mixed-case IDs for refusal.
-        // Bounds are bound as parameters so no literal `;` appears in SQL (`WriteRevision::read_only`).
         let rows = self.conn.query(
             &format!(
                 "SELECT position, observation_id, observed FROM {INBOX} \

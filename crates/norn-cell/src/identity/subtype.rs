@@ -26,8 +26,6 @@ impl<'a> KeyRows<'a> {
         };
         let mut from = vec![quote_identifier(&owner.table)];
         for table in tables.iter().filter(|table| table.table != owner.table) {
-            // The owner drives the scan. Even with many unrelated ancestor
-            // rows, each match is one primary-key lookup.
             from.push(format!(
                 " CROSS JOIN {} ON {} = {} AND {} = {}",
                 quote_identifier(&table.table),
@@ -155,8 +153,6 @@ pub(crate) fn sync<E: SqlEngine>(
                     format!("{name} = excluded.{name}")
                 })
                 .collect::<Vec<_>>();
-            // A conflict on the business-key index must abort the write.
-            // Only the same object's existing key row may be overwritten.
             engine.execute(
                 &format!(
                     "{} {select} WHERE {} = ?1 AND {} = ?2 ON CONFLICT ({}, {}) DO UPDATE SET {}",

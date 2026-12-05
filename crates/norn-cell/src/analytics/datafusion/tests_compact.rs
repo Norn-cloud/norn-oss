@@ -136,8 +136,6 @@ fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
     );
     assert_eq!(usize::try_from(merged.rows).expect("rows"), compacted.len());
     assert_eq!(resolved_text(&mirror::intervals(compacted)), reference);
-    // The history is about 1 MiB of notes; the merge held far less, and
-    // within its share of the bound, however long the history grows.
     assert!(total > 900, "{total}");
     assert!(merged.peak < memory.div_euclid(2), "{merged:?}");
     let longer = history(&engine, 36);
@@ -302,17 +300,14 @@ fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
     }
     let before = objects(dir.path());
     assert_eq!(before.len(), 3);
-    // A batch that does not continue the frontier refuses and leaves nothing.
     assert!(engine.sync(&batch(7, 8, 5, 16, "m1")).is_err());
     assert_eq!(objects(dir.path()), before);
-    // What a crash between install and publish would leave behind.
     let orphan = before
         .first()
         .and_then(|path| path.parent())
         .expect("objects dir")
         .join(format!("{}.parquet", "0".repeat(64)));
     std::fs::write(&orphan, b"PAR1").expect("orphan");
-    // An object another record names (as a dataset's files are) is kept.
     let kept = orphan.with_file_name(format!("{}.parquet", "1".repeat(64)));
     std::fs::write(&kept, b"PAR1").expect("kept");
     engine

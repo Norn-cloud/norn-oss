@@ -279,8 +279,6 @@ mod ring0_boundary_tests {
         let mut malformed_widget: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/ir/retail-replenishment.widget.json"
         ))?;
-        // Include BOTH an unknown payload field (caught by `validate_root_shape`)
-        // AND null `projectionHints` (caught by `check_typed_root`).
         if let Some(payload) = malformed_widget
             .get_mut("payload")
             .and_then(serde_json::Value::as_object_mut)

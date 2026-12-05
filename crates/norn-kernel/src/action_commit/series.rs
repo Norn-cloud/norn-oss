@@ -56,9 +56,6 @@ where
         format!("{}/{}", call.action.action_id, call.idempotency_key),
     );
     for _attempt in 0..MAX_NAMING_SERIES_RETRIES {
-        // A replay is resolved before reading the counter or ledger clock. It
-        // therefore retains the original generated key after time or counter
-        // state advances.
         let recorded = host.load(&record_key).map_err(host_failure)?;
         if let Some(record) = recorded_generated_call(
             &recorded,
@@ -204,8 +201,6 @@ where
         match outcome {
             Err(ActionRefusal::Decision(DecisionRefusal::Stale { .. })) => {}
             Err(refusal @ ActionRefusal::Decision(DecisionRefusal::NotPending { .. })) => {
-                // A consumed delivery is not retried, but an exact concurrent
-                // winner may have committed this call under the same key.
                 let raced = host.load(&record_key).map_err(host_failure)?;
                 if let Some(record) = recorded_generated_call(
                     &raced,

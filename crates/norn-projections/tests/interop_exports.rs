@@ -138,8 +138,6 @@ fn interop_exports_openlineage_run_events_validate() {
         );
     }
 
-    // The hold: decided by the credit policy, reading the customer and the
-    // order, writing the order.
     let hold = &events[0];
     assert_eq!(hold["eventType"], "COMPLETE");
     assert_eq!(hold["eventTime"], "2026-09-30T08:15:00Z");
@@ -170,8 +168,6 @@ fn interop_exports_openlineage_run_events_validate() {
         [pair(norn_namespace, "commerce.SalesOrder")]
     );
 
-    // The ingest commits: the job is the mapping version, the input is the
-    // ERPNext source table it read.
     let order_ingest = &events[1];
     assert_eq!(order_ingest["job"]["name"], "erpnext.sales_order@3");
     assert!(
@@ -243,8 +239,6 @@ fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
 
 #[test]
 fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode() {
-    // Naive concatenation with ':' would make these pairs collide:
-    // ("tenant/a", "b:c") and ("tenant/a:b", "c").
     let first_scope = ExportScope::new("tenant/a").expect("valid cell id");
     let second_scope = ExportScope::new("tenant/a:b").expect("valid cell id");
     assert_ne!(
@@ -321,8 +315,6 @@ fn interop_exports_prov_document_validates() {
                 .is_some_and(|id| id.starts_with("cell:")))
     );
 
-    // Every member name is a term of the vendored context (top level, or
-    // scoped to the statement's @type), or a prefixed name.
     let context: Value = serde_json::from_str(&interop_input("prov-jsonld.context.jsonld"))
         .expect("context is JSON");
     let terms = context["@context"].as_object().expect("context terms");

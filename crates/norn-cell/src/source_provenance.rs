@@ -67,10 +67,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     ) -> Result<Option<InstanceSourceProvenance>, CellError> {
         self.check_live()?;
         let invalid = || CellError::MappingBundleMismatch;
-        // An exhausted budget is a bound, not corrupt evidence: the route serves
-        // it as 413 `core.compute.bound_exceeded`, never a partial trace.
         let exhausted = || CellError::ComputeRefused("core.compute.bound_exceeded");
-        // Proving the version reads the same receipt (see below).
         let instance = match budget.with_allowance(TRACE_RECEIPT_ALLOWANCE, |budget| {
             self.object_at_version_with_budget(
                 world,

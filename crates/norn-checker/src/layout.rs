@@ -379,9 +379,6 @@ fn extract_rows_and_columns(
                     ],
                 ));
             }
-            // Row layout is sidecar-only. Do not migrate any unprefixed row
-            // member: every key other than the stable `_id` and `_description`
-            // can be a declared semantic expression-cell id.
         }
     }
 

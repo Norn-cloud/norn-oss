@@ -41,8 +41,6 @@ fn lineage_rejects_foreign_world_collisions_and_newer_versions() {
         };
         input.commits.push(fork);
 
-        // Refuse both a same-version writer collision and a higher fork
-        // version before either can influence a main-world answer.
         for _ in 0..2 {
             assert_eq!(explain(&input, &fact), Err(expected.clone()));
             assert_eq!(

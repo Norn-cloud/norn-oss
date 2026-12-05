@@ -257,10 +257,6 @@ fn denials_are_one_opaque_document_and_commit_nothing() {
         assert_eq!(refused.status, 403);
         assert_eq!(serde_json::to_string(&refused).unwrap(), opaque);
     }
-    // A caller the host does not grant the action learns nothing from the
-    // known action's own refusals: input its schema refuses and a stale
-    // definitions pin read byte for byte as the unknown action does, because
-    // the host grant is decided before the action is looked up.
     let invalid = melt_body("melt-x", "not-a-decimal", "10", "denied-invalid");
     let stale = ActionQuery {
         version: Some(99),
@@ -277,10 +273,6 @@ fn denials_are_one_opaque_document_and_commit_nothing() {
             assert_eq!(serde_json::to_string(&refused).unwrap(), opaque);
         }
     }
-    // The host grants every `CallAction` to HOST_ONLY and HIDDEN; the kernel
-    // denies one (permission) and hides the target from the other
-    // (`target_not_found`). A known action with a made-up target reads byte
-    // for byte as an unknown action, so neither reveals which actions exist.
     let bogus = melt_body("melt-bogus", "12", "10", "bogus");
     let query = scoped("org_demo");
     for actor in [Some(HOST_ONLY), Some(HIDDEN)] {
@@ -296,7 +288,6 @@ fn denials_are_one_opaque_document_and_commit_nothing() {
 #[test]
 fn law_precondition_and_stale_pin_refuse_without_effects() {
     let operator = Some(OPERATOR);
-    // A writer that records no loss breaks the fine-mass law: 10 != 8 + 0.
     let lawless = host_with(OMITS_LOSS);
     let untouched = dump(&lawless);
     let law = melt_body("melt-l", "10", "8", "law");
@@ -409,7 +400,6 @@ fn bodies_are_bounded_and_decoded_exactly_before_any_decision() {
         input["big"],
         RuntimeValue::from_json_text("7922816251426433759354395033").unwrap()
     );
-    // A number no exact decimal holds is refused, never rounded.
     let inexact = r#"{"input":{"big":123456789012345678901234567890},"idempotencyKey":"k"}"#;
     assert_eq!(decode_action_request(inexact).unwrap_err().status, 400);
 }
@@ -568,13 +558,9 @@ fn the_kernel_turn_runs_on_the_cell_clock_a_refusal_advanced() {
     let query = scoped("org_demo");
     let later = LogicalTime::from_millis(1_767_225_600_000);
     let earlier = LogicalTime::from_millis(1_767_225_599_000);
-    // The kernel hides every target from HIDDEN: refused after the cell clock
-    // moved to `later`, committing nothing, so the stored floor stays behind.
     let hidden = melt_body("melt-h", "12", "10", "hidden");
     let refused = call_at(&host, &query, Some(HIDDEN), MELT_ACTION, &hidden, later).unwrap_err();
     assert_eq!(refused.status, 403);
-    // A call carrying the older time still runs its turn (and so any naming
-    // series it allocates) on the clock its receipt records.
     assert_eq!(
         turn_clock(&mut host.cell().unwrap(), earlier).unwrap(),
         later
@@ -740,7 +726,6 @@ fn cached_and_uncached_definitions_admit_and_refuse_identically() {
             ));
         }
         assert_eq!(answers.0, answers.1, "{writer}");
-        // The lawful writer commits; the lawless one is refused by the law.
         let expected = if writer == DERIVES_LOSS {
             "Ok"
         } else {
@@ -859,8 +844,6 @@ fn a_warm_host_refuses_definitions_edited_in_place_as_a_fresh_host_does() {
         let first = LogicalTime::from_millis(1_700_000_000_000);
         let later = LogicalTime::from_millis(1_700_000_000_001);
         let warming = melt_body("melt-1", "12", "10", "one");
-        // The first call verifies and keeps the retained set; the twin takes
-        // the same commit, so both files hold the same cell.
         call_at(
             &warm,
             &scoped("org_demo"),
@@ -906,13 +889,11 @@ fn a_warm_host_refuses_definitions_edited_in_place_as_a_fresh_host_does() {
         };
         let refused = warm_answer.as_ref().expect_err(column);
         match fresh {
-            // A fresh host that opens refuses the call itself: the same answer.
             Ok(fresh) => assert_eq!(
                 format!("{warm_answer:?}"),
                 format!("{:?}", answer(&fresh)),
                 "{column}"
             ),
-            // A fresh host that refuses to open serves nothing: a host refusal.
             Err(_refused_open) => assert_eq!(refused.status, 500, "{column}: {refused:?}"),
         }
         assert_eq!(
@@ -920,7 +901,6 @@ fn a_warm_host_refuses_definitions_edited_in_place_as_a_fresh_host_does() {
             before,
             "{column}: a refused call writes nothing"
         );
-        // A refused verification is never kept: the next call refuses again.
         assert_eq!(
             format!("{:?}", answer(&warm)),
             format!("{warm_answer:?}"),
@@ -996,7 +976,6 @@ fn a_trigger_installed_from_outside_cannot_edit_the_definitions_on_a_host_commit
         "the retained set is untouched"
     );
     assert_eq!(dump(&warm), before, "a refused call writes nothing");
-    // The next call refuses the same way: nothing stale was served or kept.
     assert_eq!(format!("{:?}", answer(&warm)), format!("{warm_answer:?}"));
     let fresh = {
         let (model, input) = action_cell::melt_install(
@@ -1031,7 +1010,6 @@ fn an_install_drops_the_verified_definitions_of_the_last_revision() {
     let (model, input) = action_cell::melt_install(
         DERIVES_LOSS,
         crate::action_admission::prepare_action_model,
-        // After the first call: the cell's clock never runs backwards.
         1_700_000_000_001,
     );
     let later = LogicalTime::from_millis(1_700_000_000_002);
@@ -1069,7 +1047,6 @@ fn action_request_and_receipt_thread_optional_trace_and_refuse_invalid_trace() {
     let query = scoped("org_demo");
     let digest = format!("sha256:{}", "d".repeat(64));
 
-    // Omitting trace omits `trace` in the serialized receipt JSON.
     let plain = call(
         &host,
         &query,
@@ -1085,7 +1062,6 @@ fn action_request_and_receipt_thread_optional_trace_and_refuse_invalid_trace() {
         "absent trace must stay omitted from serialized ActionReceipt: {plain_json}"
     );
 
-    // Supplying trace persists and returns it on commit and replay.
     let traced_body = json!({
         "input": { "id": "melt-traced", "input_fine_g": "12", "output_fine_g": "10" },
         "idempotencyKey": "k-traced",
@@ -1109,7 +1085,6 @@ fn action_request_and_receipt_thread_optional_trace_and_refuse_invalid_trace() {
     assert_eq!(replayed.trace.as_ref(), Some(&expected));
     assert_eq!(replayed.receipt, committed.receipt);
 
-    // Conflicting trace under the same idempotency key refuses 409.
     let conflict_body = json!({
         "input": { "id": "melt-traced", "input_fine_g": "12", "output_fine_g": "10" },
         "idempotencyKey": "k-traced",
@@ -1122,7 +1097,6 @@ fn action_request_and_receipt_thread_optional_trace_and_refuse_invalid_trace() {
         (409, "action.idempotency_conflict")
     );
 
-    // Malformed trace refuses 400 before touching storage.
     let before = dump(&host);
     for bad_trace in [
         json!(null),
@@ -1391,7 +1365,6 @@ fn parameter_slice_executes_end_to_end_through_api_and_cell_store() {
     let query = scoped("org_demo");
     seed_parameter_settings(&host);
 
-    // June 30 call succeeds with 0.10 and pins vat-june version 1 in norn.ActionCall.
     let june_body = json!({
         "input": {"id": "rec-june", "registry_id": "reg-main", "tax_rate": "0.10", "effective_at": "2026-06-30T23:59:59Z"},
         "idempotencyKey": "k-june"
@@ -1425,7 +1398,6 @@ fn parameter_slice_executes_end_to_end_through_api_and_cell_store() {
     assert_eq!(stored_record.parameter_pins[0].setting.key, "vat-june");
     assert_eq!(stored_record.parameter_pins[0].version, 1);
 
-    // Missing window (May 1) refuses 422 core.composition.parameter_missing without mutating state.
     let before_missing = dump(&host);
     let missing_body = json!({
         "input": {"id": "rec-may", "registry_id": "reg-main", "tax_rate": "0.10", "effective_at": "2026-05-01T00:00:00Z"},
@@ -1446,7 +1418,6 @@ fn parameter_slice_executes_end_to_end_through_api_and_cell_store() {
     );
     assert_eq!(dump(&host), before_missing);
 
-    // Unauthorized caller gets opaque 403 authz.denied (fail closed).
     let hidden = call(
         &host,
         &query,
@@ -1563,7 +1534,6 @@ fn open_checkpoint_scrub_actions_refusals_and_fenced_timers() {
     let query = scoped("org_demo");
     let operator = Some(OPERATOR);
 
-    // Reopen from checkpoint: starts in Receipts phase (idempotency unproven).
     let reopened_store = CellStore::open(&path, model, options).unwrap();
     assert!(matches!(
         reopened_store.scrub_status(),
@@ -1591,7 +1561,6 @@ fn open_checkpoint_scrub_actions_refusals_and_fenced_timers() {
         );
     }
 
-    // Advance scrub past Receipts phase into History phase.
     {
         let cell = host.cell().unwrap();
         loop {
@@ -1628,7 +1597,6 @@ fn open_checkpoint_scrub_actions_refusals_and_fenced_timers() {
         ("order-1", created.version)
     );
 
-    // Replay during History scrub preserves S5b and refuses 503 cell.verifying.
     let replay_err = call(&host, &query, operator, ORDER_EDIT, &noop_body).unwrap_err();
     assert_eq!(
         (
@@ -1815,7 +1783,6 @@ fn open_checkpoint_failed_fence_write_keeps_alarm_armed_until_persisted() {
         "failed fence write must keep next_due armed (not None)"
     );
 
-    // Next alarm wake retries durable persistence and succeeds -> alarm clears!
     let persisted_work = crate::timers::run_due(&host, now).expect("retry run_due must not throw");
     assert!(!crate::timers::is_fence_persist_pending(&host));
     assert_eq!(
@@ -1935,7 +1902,6 @@ fn unchanged_target_fresh_and_replayed_receipts_agree_across_sibling_update() {
     let host = DevHost::from_store(store, scope, |cmd| cmd.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
-    // Complete scrub first so replay `version_as_of` succeeds immediately after.
     assert_eq!(
         host.cell().unwrap().store().scrub_to_end(),
         norn_cell::ScrubStatus::Idle
@@ -2102,7 +2068,6 @@ fn ancestor_addressed_noop_and_replay_report_subtype_target_version() {
     let host = host_of(store);
     let query = scoped("org_demo");
 
-    // Seed concrete subtype at version 1, then bump to version 2.
     let v1 = call(
         &host,
         &query,
@@ -2122,9 +2087,6 @@ fn ancestor_addressed_noop_and_replay_report_subtype_target_version() {
     .unwrap();
     assert_eq!(v2.version, 2);
 
-    // Ancestor-addressed upsert with subtype slice read and unchanged property
-    // values: `FactChange::Set` writes the concrete subtype to v3 via
-    // `slice_identity`, and fresh must report v3 (not stale or v0).
     let noop_body =
         r#"{"input":{"order_id":"ord-1","title":"ready"},"idempotencyKey":"noop-ancestor-1"}"#;
     let fresh = call(
@@ -2138,8 +2100,6 @@ fn ancestor_addressed_noop_and_replay_report_subtype_target_version() {
     assert_eq!(fresh.outcome, ActionCallOutcome::Committed);
     assert_eq!(fresh.version, 3);
 
-    // Mutate concrete subtype to v4 AFTER the ancestor-addressed commit so live
-    // version != 3.
     let v4 = call(
         &host,
         &query,
@@ -2150,7 +2110,6 @@ fn ancestor_addressed_noop_and_replay_report_subtype_target_version() {
     .unwrap();
     assert_eq!(v4.version, 4);
 
-    // Replay must still report historical version 3 (not live version 4 or v0).
     let replayed = call(
         &host,
         &query,

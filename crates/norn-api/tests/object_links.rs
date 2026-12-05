@@ -155,7 +155,6 @@ fn a_link_to_a_hidden_row_is_neither_listed_nor_counted() {
         assert_eq!(edges(&few), visible, "limit {limit}");
         let wire = serde_json::to_string(&few).unwrap();
         assert!(!wire.contains("\"h\""), "limit {limit}: {wire}");
-        // A last page names no next page: none of the hidden links remain.
         assert!(few.last().unwrap().next.is_none(), "limit {limit}");
         assert!(
             few.iter()

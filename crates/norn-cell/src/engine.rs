@@ -565,12 +565,8 @@ impl NativeEngine {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        // A double-quoted name that matches no column must be an error, never a
-        // string literal: a stale property column name would otherwise read back
-        // as its own text.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-        // The cell runs a bounded set of statement shapes; keep them prepared.
         conn.set_prepared_statement_cache_capacity(512);
         let user_sql = Arc::new(AtomicBool::new(false));
         let authorizer_flag = Arc::clone(&user_sql);
@@ -578,8 +574,6 @@ impl NativeEngine {
         let installing = Arc::clone(&definitions);
         let target = Arc::new(std::sync::Mutex::new(None::<String>));
         let statement_target = Arc::clone(&target);
-        // Let SQLite parse transaction controls, including quoted SQL and
-        // multi-statement batches. Only the adapter may control transactions.
         conn.authorizer(Some(move |context: AuthContext<'_>| {
             let written = if let AuthAction::Insert { table_name }
             | AuthAction::Update { table_name, .. }
@@ -596,9 +590,6 @@ impl NativeEngine {
                 if context.accessor.is_some() {
                     return true;
                 }
-                // SQLite's own schema tables, which DDL writes as it runs,
-                // carry no row of a statement's: they neither name nor
-                // break its target.
                 if table
                     .get(..7)
                     .is_some_and(|head| head.eq_ignore_ascii_case("sqlite_"))
@@ -875,7 +866,6 @@ impl SqlEngine for NativeEngine {
         )?;
         let out = f();
         let ended = tx.rollback();
-        // `f`'s own error wins over a failure to end the read.
         let value = out?;
         ended?;
         Ok(value)
@@ -939,11 +929,6 @@ impl SqlEngine for NativeEngine {
         validate_bindings(sql, params)?;
         let _user_sql = UserSql::enter(&self.user_sql);
         self.next_statement();
-        // Every statement is prepared under the same authorizer state (the
-        // user-SQL flag is set for every call; a definition-writes scope
-        // flushes what it prepared when it ends), so a cached statement was
-        // authorized exactly as a fresh one would be; a denied statement
-        // fails to prepare and is never cached.
         self.conn
             .prepare_cached(sql)?
             .execute(rusqlite::params_from_iter(params))?;
@@ -990,8 +975,6 @@ impl SqlEngine for NativeEngine {
             self.conn.execute_batch(sql)?;
             return Ok(());
         }
-        // Inside a definition-writes scope each statement of the batch is
-        // prepared with its own target and stepped to completion.
         let mut batch = rusqlite::Batch::new(&self.conn, sql);
         loop {
             self.next_statement();
@@ -1009,8 +992,6 @@ impl SqlEngine for NativeEngine {
         if !self.conn.is_autocommit() {
             return Err(CellError::Engine("nested transaction refused".to_owned()).into());
         }
-        // RAII rolls back on error and unwinding. SQL in the closure uses the
-        // same connection while this immediate transaction owns its writer.
         let tx = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
@@ -1143,8 +1124,6 @@ mod definition_writes {
         engine
             .definition_writes(|| engine.execute(write, &[SqlValue::Integer(1)]))
             .expect("an install writes");
-        // The statement prepared inside the scope is not served from the
-        // cache outside it: it is authorized again, and refused.
         assert!(engine.execute(write, &[SqlValue::Integer(2)]).is_err());
         assert!(
             engine

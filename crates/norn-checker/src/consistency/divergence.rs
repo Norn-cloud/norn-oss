@@ -111,7 +111,6 @@ pub fn find_divergences(
         };
         theory.dependencies.push(functional(property));
         let mut inputs = facts.clone();
-        // Kept aligned with `inputs`, so a dropped fact drops its owner.
         let mut owners = owner.clone();
         while let ChaseOutcome::Conflict(conflict) = chase(&theory, &inputs, budget)? {
             let (left, left_owner, right, right_owner) =
@@ -153,7 +152,6 @@ pub fn find_divergences(
                 left: (left_owner, value(left_fact)),
                 right: (right_owner, value(right_fact)),
             });
-            // Drop the second value and look for the next divergence.
             inputs.remove(right);
             owners.remove(right);
         }

@@ -225,8 +225,6 @@ impl<'a> Checker<'a, '_> {
         (decl.link.inverse.clone(), decl.link.properties.clone())
     }
 
-    // ----- scope ---------------------------------------------------------
-
     fn interface_named(&self, name: &ObjectTypeName) -> Option<&'a InterfaceDef> {
         self.interfaces
             .get(&InterfaceName(name.as_str().to_owned()))
@@ -317,8 +315,6 @@ impl<'a> Checker<'a, '_> {
         ids
     }
 
-    // ----- registration ----------------------------------------------------
-
     /// Index every link that names an inverse role by its target, base layer
     /// first. Overrides name none: their inverse role is the inherited
     /// link's.
@@ -372,8 +368,6 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    // ----- member tables -----------------------------------------------------
-
     /// The effective member table of a registered type (memoized). Building
     /// it reports every member conflict it contains.
     fn link_table(&mut self, name: &'a ObjectTypeName) -> Rc<LinkTable<'a>> {
@@ -401,8 +395,6 @@ impl<'a> Checker<'a, '_> {
                 position,
             }));
         }
-        // Inverse roles that target the type, or an interface it lists and
-        // no supertype already implements.
         let inherited: BTreeSet<&str> = self
             .parent(name)
             .map_or_else(BTreeSet::new, |parent| self.held_interfaces(parent));
@@ -454,10 +446,8 @@ impl<'a> Checker<'a, '_> {
         };
         let own = Origin::Type(name);
         match (existing.kind, member.kind) {
-            // The same inverse role, reached twice.
             (MemberKind::Inverse(first), MemberKind::Inverse(second))
                 if std::ptr::eq(first.link, second.link) => {}
-            // Declared twice in one declaration: `duplicate_*` there.
             (
                 MemberKind::Property(_) | MemberKind::Link(_),
                 MemberKind::Property(_) | MemberKind::Link(_),
@@ -467,7 +457,6 @@ impl<'a> Checker<'a, '_> {
                     table.insert(id, member);
                 }
             }
-            // A type's own link narrowing an inherited one.
             (MemberKind::Link(_), MemberKind::Link(_)) if member.origin == own => {
                 table.insert(id, member);
             }
@@ -560,8 +549,6 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    // ----- declarations ------------------------------------------------------
-
     /// The links an object type declares: ids, targets, inverse roles, link
     /// properties, namespaces, and overrides.
     pub(super) fn check_type_links(
@@ -592,9 +579,6 @@ impl<'a> Checker<'a, '_> {
                     self.check_member_namespace(&at, "id", "link", link.id.as_str(), tenant);
                     self.check_inverse(&at, link, tenant);
                 }
-                // A collision with an inherited property or inverse role is
-                // reported by the member table; a duplicate id where it is
-                // declared.
                 Some(MemberKind::Property(_) | MemberKind::Inverse(_)) | None => {}
             }
         }
@@ -776,7 +760,7 @@ impl<'a> Checker<'a, '_> {
         };
         let id = inverse.as_str();
         if !matches_grammar(&MEMBER_ID_GRAMMAR, id) {
-            return; // `invalid_link_id`
+            return;
         }
         self.check_member_namespace(at, "inverse", "inverse role", id, namespace);
         if namespace.is_none() && self.definition_foreign(&link.target) {
@@ -801,7 +785,6 @@ impl<'a> Checker<'a, '_> {
         target: &ObjectTypeName,
         id: &str,
     ) -> Option<(&'a InterfaceName, &'static str)> {
-        // Only an interface target is inherited by other interfaces' implementors.
         if !self
             .interfaces
             .contains_key(&InterfaceName(target.as_str().to_owned()))
@@ -831,8 +814,6 @@ impl<'a> Checker<'a, '_> {
         }
         None
     }
-
-    // ----- interface link requirements -------------------------------------
 
     /// Required links of the interfaces a type lists: conflicts among every
     /// requirement the type is held to, then conformance of each.
@@ -893,7 +874,7 @@ impl<'a> Checker<'a, '_> {
                 .flatten()
                 .min();
             if first.is_none() && !has_base_ancestor {
-                continue; // local supertype checks its own interface requirements
+                continue;
             }
             if conflicted.iter().any(|property| property.as_str() == id) {
                 continue;
@@ -1012,10 +993,6 @@ impl<'a> Checker<'a, '_> {
             ));
             return;
         };
-        // When an interface is inherited through `extends` (`position.is_none()`),
-        // avoid emitting duplicate `interface_link_*` diagnostics at `/extends`
-        // when `check_link_override` already rejected this type's direct override
-        // of the inherited link for target mismatch or widened cardinality.
         let overridden_link = if position.is_none()
             && matches!(decl.origin, Origin::Type(owner) if owner.as_str() == child_name)
         {
@@ -1080,8 +1057,6 @@ impl<'a> Checker<'a, '_> {
             "inverse({})",
             link_witness::format_link_contract(decl.source, view)
         );
-        // A law reads a to-one requirement as one target, which an inverse
-        // role does not bind: only a to-many requirement takes one.
         if requirement.cardinality.to != Multiplicity::Many {
             self.out.push(link_witness::inverse_requires_forward_link(
                 child_name, name, id, expected, actual, at,
@@ -1137,8 +1112,6 @@ impl<'a> Checker<'a, '_> {
         }
         None
     }
-
-    // ----- invariants --------------------------------------------------------
 
     /// Invariant ids (unique across the type's effective contract, including
     /// supertype and interface invariants), namespaces, and non-blank
@@ -1199,9 +1172,6 @@ impl<'a> Checker<'a, '_> {
             }
         }
 
-        // A newly implemented interface adds its invariant contract to the
-        // type. IDs share the effective invariant namespace with object
-        // invariants and with the other implemented interfaces.
         let mut effective_ids = inherited.clone();
         for (position, interface) in self.held_with_positions(def, ancestors) {
             let Some(index) = position else { continue };
@@ -1294,10 +1264,6 @@ impl<'a> Checker<'a, '_> {
         let Ok(expression) = norn_expr::Expression::compile(invariant.expression.as_str()) else {
             return;
         };
-        // A per-artifact object check has no installed base layer. Its
-        // missing supertype is already a model-level refusal, so defer this
-        // invariant's member typing until the complete model is available,
-        // while still enforcing profile source bounds and construct allowlist.
         if let InvariantSubject::Object(name) = subject
             && self.types.get(name).is_some_and(|entry| {
                 entry
@@ -1322,11 +1288,6 @@ impl<'a> Checker<'a, '_> {
             self.check_invariant_profile_constructs(at, invariant);
             return;
         }
-        // Only local, catalog-absent per-artifact (T2) checking defers member
-        // typing on unresolved `PropertyType::Ref` properties, because no
-        // property-type catalog is loaded yet. Even then, source bounds and
-        // the profile construct/builtin allowlist still fail closed locally.
-        // Whole-model (T3) checking never skips `check_invariant_type`.
         if self.local_only
             && self.context.catalog.is_empty()
             && self.subject_has_unresolved_property_ref(subject)

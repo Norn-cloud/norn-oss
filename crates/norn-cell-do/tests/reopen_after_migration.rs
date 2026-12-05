@@ -268,29 +268,22 @@ fn a_migrated_and_backfilled_cell_opens_cold() {
     let provisioned = cell.call("POST", PROVISION_PATH, &submission());
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
 
-    // The first load, in pages.
     for page in [0..20, 20..40] {
         let loaded = cell.load(page.clone(), None);
         assert_eq!(loaded["landed"], page.len(), "{loaded}");
     }
-    // A cold open before the migration is the control.
     drop(cell);
     let mut cell = Cell::opened(&path);
     assert_eq!(cell.applications().len(), 40);
 
-    // The migration: four members with defaults for live rows.
     cell.apply(&migrated());
-    // The backfill: the same rows at sourceVersion 2, so the mapping writes
-    // real values. One page is sent twice, as after a lost answer.
     for page in [0..20, 20..40, 20..40] {
         cell.load(page, Some("2"));
     }
-    // A law change, then rows that are new under it.
     cell.apply(&law_changed());
     let loaded = cell.load(40..50, None);
     assert_eq!(loaded["landed"], 10, "{loaded}");
 
-    // The cold open of the incident.
     drop(cell);
     let mut cell = Cell::opened(&path);
     let applications = cell.applications();
@@ -299,7 +292,6 @@ fn a_migrated_and_backfilled_cell_opens_cold() {
         .iter()
         .find(|record| record["id"] == "APP-0001")
         .expect("a backfilled row");
-    // The backfill wrote mapped values, not the migration's defaults.
     assert_eq!(
         backfilled["values"]["started_on"],
         json!("2026-10-02T00:00:00Z"),

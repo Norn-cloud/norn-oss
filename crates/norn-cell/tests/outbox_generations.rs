@@ -115,10 +115,8 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
 
     let g0 = make_command("charge-1", 0, 100, None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
-    // Identical replay is an idempotent no-op.
     enqueue_cmd(&mut cell, g0.clone())?;
 
-    // Different payload at same active generation fails closed.
     let diverged_payload = make_command("charge-1", 0, 200, None)?;
     let err = enqueue_cmd(&mut cell, diverged_payload);
     assert!(matches!(
@@ -129,7 +127,6 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
         }))
     ));
 
-    // Different dedup contract at same active generation fails closed.
     let diverged_dedup = make_command("charge-1", 0, 100, Some("operationKeyIdempotent"))?;
     let err = enqueue_cmd(&mut cell, diverged_dedup);
     assert!(matches!(
@@ -140,11 +137,9 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
         }))
     ));
 
-    // Advance unclaimed gen 0 -> gen 1.
     let g1 = make_command("charge-1", 1, 150, None)?;
     enqueue_cmd(&mut cell, g1.clone())?;
 
-    // Diverged replay of prior superseded gen 0 still fails closed.
     let prior_diverged = make_command("charge-1", 0, 999, None)?;
     let err = enqueue_cmd(&mut cell, prior_diverged);
     assert!(matches!(
@@ -154,10 +149,8 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
             ..
         }))
     ));
-    // Identical replay of prior superseded gen 0 is an idempotent no-op.
     enqueue_cmd(&mut cell, g0)?;
 
-    // Claim, complete, and consume gen 1.
     let claimed = cell.claim_perform()?;
     assert_eq!(claimed, ClaimOutcome::Fresh(g1.clone()));
     let done = cell.complete_perform(&g1, rv(json!({ "ok": true }))?)?;
@@ -167,7 +160,6 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
         generation: g1.generation,
     }))?;
 
-    // Diverged replay of consumed gen 1 fails closed; identical replay is a no-op.
     let consumed_diverged = make_command("charge-1", 1, 151, None)?;
     let err = enqueue_cmd(&mut cell, consumed_diverged);
     assert!(matches!(
@@ -187,8 +179,6 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
     let path = dir.path().join("cell.sqlite");
     let mut cell = open_cell(&path)?;
 
-    // 1. Default contract (`ProviderDedupContract::None`): ambiguous dispatch
-    // blocks reissue until durable `AuthorizeReissue` is recorded.
     let g0 = make_command("pay-1", 0, 50, None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g0.clone()));
@@ -224,8 +214,6 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
         generation: g1.generation,
     }))?;
 
-    // 2. Declared `OperationKeyIdempotent` contract allows automatic reissue
-    // with the exact same business payload, but refuses when payload changes.
     let idem0 = make_command("idem-1", 0, 75, Some("operationKeyIdempotent"))?;
     enqueue_cmd(&mut cell, idem0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(idem0));
@@ -281,7 +269,6 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
     enqueue_cmd(&mut cell, g1.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g1.clone()));
 
-    // Forged proof fails closed with `InvalidDispatchProof`.
     let forged = DispatchProof {
         claim_commit_seq: proof0.claim_commit_seq.saturating_add(99),
         ..proof0
@@ -296,7 +283,6 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
         })
     ));
 
-    // Valid DispatchProof attaches immutably to gen 0 without touching gen 1.
     cell.record_late_outcome(&g0.id, proof0, true, &outcome0)?;
     let count_after_first = cell.store().read().outbox_records("wire-1")?.len();
     cell.record_late_outcome(&g0.id, proof0, true, &outcome0)?;
@@ -305,7 +291,6 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
         count_after_first
     );
 
-    // Conflicting outcome for gen 0 fails closed with `OutcomeDiverged`.
     let conflict = rv(json!({ "ok": false, "error": "timeout" }))?;
     let err = cell.record_late_outcome(&g0.id, proof0, false, &conflict);
     assert!(matches!(
@@ -316,7 +301,6 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
         })
     ));
 
-    // Active head (gen 1) is completely unaffected by gen 0's late outcome.
     let head = cell.store().read().head_command()?.ok_or("missing head")?;
     assert_eq!(head.command.generation, 1);
     assert_eq!(head.result, None);
@@ -330,7 +314,6 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
     assert_eq!(ledger.head_projection().outcome, None);
     assert_eq!(ledger.prior_confirmed_successes(), vec![0]);
 
-    // Completing and consuming gen 1 preserves gen 0's prior confirmed success.
     let outcome1 = rv(json!({ "ok": true, "providerTx": "tx-1" }))?;
     assert!(cell.complete_perform(&g1, outcome1)?.is_some());
     cell.commit(CellCommit::empty().consuming(Consumed::Result {
@@ -415,8 +398,6 @@ fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers() -> TestResult {
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(claimed.clone()));
     drop(cell);
 
-    // Simulate a storage-v10 store (pre-`_norn_outbox_record`, stamped v10, with
-    // a restore fence on `wait-1`).
     let raw = NativeEngine::open(&path, StoreOptions::default())?;
     raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
     raw.execute(
@@ -462,7 +443,6 @@ fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers() -> TestResult {
         wait_ledger.head_projection().state,
         OutboxState::ReconciliationRequired { fenced_at: 0 }
     );
-    // Unauthorized reissue on upgraded ambiguous command fails closed.
     let err = enqueue_cmd(&mut upgraded, make_command("claim-1", 1, 20, None)?);
     assert!(matches!(
         err,
@@ -496,7 +476,6 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
     assert!(cell.complete_perform(&g1, saved.clone())?.is_some());
     drop(cell);
 
-    // Downgrade to v10 and install a restore fence over the saved SQL result.
     let raw = NativeEngine::open(&path, StoreOptions::default())?;
     raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
     raw.execute(
@@ -515,8 +494,6 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
     drop(raw);
 
     let mut upgraded = open_cell(&path)?;
-    // Migration recovers gen-0's provable original payload digest & dedup contract,
-    // never substituting gen-1's head metadata.
     let ledger = upgraded
         .store()
         .read()
@@ -526,7 +503,6 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
     assert_eq!(gen0.payload_digest, expected_g0_digest);
     assert_eq!(gen0.dedup_contract, ProviderDedupContract::None);
     assert_ne!(gen0.payload_digest, ledger.active().payload_digest);
-    // Restored fence masks `pending_result` even though SQL still holds the saved result.
     assert!(
         upgraded
             .store()
@@ -534,7 +510,6 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
             .pending_result("multi-1", 1)?
             .is_none()
     );
-    // Prior gen-0 dispatch proof survived upgrade and accepts late evidence.
     let proof0 = upgraded
         .store()
         .read()
@@ -550,7 +525,6 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
             .prior_confirmed_successes(),
         vec![0]
     );
-    // Reconciling gen 1 with `ConfirmedOutcome(..., None)` validates against and unmasks saved SQL result.
     let digest = outcome_digest(&saved)?;
     upgraded.reconcile_outbox(
         &g1.id,
@@ -641,8 +615,6 @@ fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCase
     };
     prop_assert_eq!(stored_digest, head.payload_digest);
     prop_assert_eq!(entry.result.is_some(), head.outcome.is_some());
-    // When all records belong to a single epoch, full-log replay matches the
-    // active ledger identically.
     let Ok(pending) = reader.pending_command(command_id) else {
         return Err(TestCaseError::fail("pending_command read failed"));
     };

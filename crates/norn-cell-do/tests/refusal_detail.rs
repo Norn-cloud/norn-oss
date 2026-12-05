@@ -41,8 +41,6 @@ fn only_admins_and_owners_read_a_law_refusal() {
         let (status, refusal) = correct(&mut cell, role, "30.00");
         assert_eq!(status, 422, "{role}: {refusal}");
         let reason = &refusal["reason"];
-        // The ledger law or the lines law, whichever the kernel checks first:
-        // both govern the document, and 30.00 breaks both.
         assert!(
             reason["law"]
                 .as_str()
@@ -53,8 +51,6 @@ fn only_admins_and_owners_read_a_law_refusal() {
             reason["subject"].to_string().contains("SCAN-INV-1041"),
             "{role}: {refusal}"
         );
-        // The refused total and the values the document holds it against:
-        // its booked entry's amount, or every line amount the law summed.
         assert_eq!(reason["values"]["total"], json!(30), "{role}: {refusal}");
         assert!(
             reason["values"]["ledger_entry.amount"] == json!(30.5)
@@ -63,8 +59,6 @@ fn only_admins_and_owners_read_a_law_refusal() {
         );
     }
 
-    // A member may call the correction and is refused the same way, without
-    // the law, its subject or its values.
     let (status, member) = correct(&mut cell, "member", "30.00");
     let (admin_status, admin) = correct(&mut cell, "admin", "30.00");
     assert_eq!(status, admin_status, "{member}");
@@ -76,7 +70,6 @@ fn only_admins_and_owners_read_a_law_refusal() {
         "{member}"
     );
 
-    // A viewer may not call it: the one opaque denial, no detail.
     let (status, viewer) = correct(&mut cell, "viewer", "30.00");
     assert_eq!(status, 403, "{viewer}");
     assert!(viewer.get("reason").is_none_or(Value::is_null), "{viewer}");
@@ -85,7 +78,6 @@ fn only_admins_and_owners_read_a_law_refusal() {
         "{viewer}"
     );
 
-    // Nothing above committed: the consistent correction is the first.
     let (status, receipt) = correct(&mut cell, "admin", "30.50");
     assert_eq!(status, 200, "{receipt}");
     assert_ne!(receipt["outcome"], "refused", "{receipt}");
@@ -155,7 +147,6 @@ fn retained_refusal_documents_are_the_cells_own() {
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));
     let record = "/v1/objects/docs.ScannedDocument/SCAN-INV-1041";
-    // The inconsistent correction each role sends: a total the printed lines do not sum to.
     let refused = json!({ "input": { "id": "SCAN-INV-1041", "currency": "USD", "total": "30.00",
                                      "correction_reason": "typo",
                                      "correction_evidence": "SCAN-INV-1041~total" } });
@@ -175,7 +166,6 @@ fn retained_refusal_documents_are_the_cells_own() {
                 &cell.read(role, &format!("{record}/{leaf}"), ""),
             );
         }
-        // The printed lines the law sums, each with where its amount was read from.
         for line in ["SCAN-INV-1041~line-1", "SCAN-INV-1041~line-2"] {
             let path = format!("/v1/objects/docs.DocumentLine/{line}");
             retained(
@@ -219,13 +209,10 @@ fn retained_refusal_documents_are_the_cells_own() {
             ),
         );
     }
-    // The admin's next send, with the total the lines sum to: the cell admits it.
     let body = json!({ "idempotencyKey": "inv-0041-admin-30.50",
         "input": { "id": "SCAN-INV-1041", "currency": "USD", "total": "30.50",
                    "correction_reason": "typo",
                    "correction_evidence": "SCAN-INV-1041~total" } });
-    // The inputs each answer was recorded for: the replay answers a call only
-    // when its whole input is one of them.
     retained_value(
         "requests.json",
         &json!({ "refusal": refused["input"], "receipt": body["input"] }),

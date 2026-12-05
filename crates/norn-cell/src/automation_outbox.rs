@@ -435,9 +435,6 @@ pub(crate) fn record<E: SqlEngine>(
                         reason: "automation continuation does not match replay".to_owned(),
                     });
                 }
-                // Version 1 never wrote evidence and version 2 always does:
-                // a record pairing them otherwise is refused, since its
-                // continuation would expand in the order its version names.
                 let same_partition = match (row.matcher_version, &export.automation_inline) {
                     (1, None) => !commit_has_nfc_ambiguous_target(batch, written),
                     (1, Some(_)) | (_, None) => false,
@@ -449,8 +446,6 @@ pub(crate) fn record<E: SqlEngine>(
                         matcher_version: row.matcher_version,
                     });
                 }
-                // The exported row and evidence are hashed evidence: they keep
-                // the matcher version that wrote them.
                 RecordedAutomation {
                     continuation: Some(row.clone()),
                     inline: export.automation_inline.clone(),
@@ -552,7 +547,6 @@ fn record_row_triggers<E: SqlEngine>(
 ) -> Result<Option<AutomationContinuationCursor>, CellError> {
     let model = reader.model();
     let mut actions_by_target = HashMap::new();
-    // The first call per target in replay order names its primary action.
     for &(_, call) in ctx.call_order {
         actions_by_target
             .entry((call.target_root.as_str(), call.target_key.as_str()))
@@ -580,7 +574,6 @@ fn record_row_triggers<E: SqlEngine>(
             continue;
         };
         if at_or_after(root, key, row_cutoff) {
-            // Its preimage was never read: defer it and the rest.
             return Ok(Some(AutomationContinuationCursor::Row {
                 root_type: root.clone(),
                 object_id: key.clone(),
@@ -705,7 +698,6 @@ fn record_action_triggers<E: SqlEngine>(
             continue;
         }
         if at_or_after(norn_kernel::ACTION_CALL_TYPE, call_key, call_cutoff) {
-            // Its target preimage was never read: defer it and the rest.
             return Ok(Some(AutomationContinuationCursor::Action {
                 action_call_key: call_key.clone(),
                 action_id: call.action_id.clone(),
@@ -1630,7 +1622,6 @@ mod tests {
             1
         );
 
-        // Retiring `ops.on_create` atomically voids its pending candidates and removes its index row.
         retire_automation(&mut store, &model, &canonical, 3, "ops.on_create", 1, 150)?;
         assert_eq!(
             store.read().pending_automation_trigger_count(MAIN_WORLD)?,
@@ -1705,7 +1696,6 @@ mod tests {
             &json!({ "kind": "event", "event": "action", "actionId": "demo.ticket.remove" }),
         )?;
 
-        // 1. Receipt-only call targeting an absent object (no business row write).
         let absent_call = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -1734,10 +1724,8 @@ mod tests {
         assert_eq!(absent_triggers.before_values, None);
         assert_eq!(absent_triggers.after_values, None);
 
-        // Seed a live ticket `t-live`.
         store.commit(&ticket_batch("seed-live", 110, "open"))?;
 
-        // 2. Receipt-only call on existing unchanged target `t-1`: before == after.
         let unchanged_call = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -1773,8 +1761,6 @@ mod tests {
     }
 
     fn assert_delete_and_fact_create_triggers(store: &mut CellStore) -> TestResult {
-        // 3. Action that deletes its target (for example owned-row parent delete):
-        //    `before_values = Some(prior)`, `after_values = None`.
         let delete_call = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -1813,8 +1799,6 @@ mod tests {
             "deleted target must have after_values = None"
         );
 
-        // 4. Canonical `FactChange::Create` for `norn.ActionCall` in `batch.facts`
-        //    is also collected and triggers `event:action`.
         let fact_create_call = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -1924,7 +1908,6 @@ mod tests {
         store: &mut CellStore,
         overflow_batch: &CommitBatch,
     ) -> TestResult {
-        // 1. A rolled-back transaction leaves neither candidates nor a continuation row.
         let aborted = store.commit_probed(overflow_batch, &mut |point| {
             if point == CommitPoint::FactsApplied {
                 return Err(CellError::Engine(
@@ -1969,7 +1952,6 @@ mod tests {
         let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
-        // Single active rule watching `demo.Ticket` creates.
         install_automation_for(
             &mut store,
             &model,
@@ -1982,14 +1964,10 @@ mod tests {
 
         assert_unrelated_write_skips_outbox(&mut store)?;
 
-        // Single-rule large-batch write exceeding MAX_CANDIDATES_PER_COMMIT.
         let overflow_count = MAX_CANDIDATES_PER_COMMIT.saturating_add(5);
         let overflow_batch = overflow_batch(overflow_count);
         assert_overflow_rolls_back(&mut store, &overflow_batch)?;
 
-        // 2. The real commit succeeds without refusal: every business row lands,
-        //    exactly MAX_CANDIDATES_PER_COMMIT inline candidates are persisted,
-        //    and one continuation row captures the exact resume cursor and versions.
         let CommitOutcome::Committed(receipt) = store.commit(&overflow_batch)? else {
             return Err("expected committed receipt".into());
         };
@@ -2052,7 +2030,6 @@ mod tests {
         overflow_batch: &CommitBatch,
         cont: &AutomationOutboxContinuation,
     ) -> TestResult {
-        // 3. Idempotent on trigger_commit_seq: replay and duplicate insert keep the original row.
         assert!(matches!(
             store.commit(overflow_batch)?,
             CommitOutcome::Replayed(_)
@@ -2077,7 +2054,6 @@ mod tests {
         commit_seq: u64,
         cont: AutomationOutboxContinuation,
     ) -> TestResult {
-        // 4. Reopen durability: both inline candidates and continuation row survive restart.
         let reopened = CellStore::open(path, model.clone(), StoreOptions::default())?;
         assert_eq!(
             reopened
@@ -2154,7 +2130,6 @@ mod tests {
                         .as_ref(),
                     Some(&original)
                 );
-                // The whole inline candidate set, not only the continuation.
                 assert_eq!(
                     restored
                         .read()
@@ -2174,7 +2149,6 @@ mod tests {
     }
 
     fn assert_rule_pages(conn: &impl SqlEngine) -> TestResult {
-        // Keyset paging with LIMIT 2 walks all 3 row rules cleanly without duplicates.
         let p1 = query_row_rules_page(conn, "demo.Ticket", None, 2)?;
         assert!(p1.has_more);
         let p1_ids: Vec<&str> = p1.rules.iter().map(|r| r.automation_id.as_str()).collect();
@@ -2184,7 +2158,6 @@ mod tests {
         let p2_ids: Vec<&str> = p2.rules.iter().map(|r| r.automation_id.as_str()).collect();
         assert_eq!(p2_ids, ["ops.r3"]);
 
-        // Keyset paging with LIMIT 1 walks both action rules cleanly.
         let a1 = query_action_rules_page(conn, "demo.ticket.ping", None, 1)?;
         assert!(a1.has_more);
         assert_eq!(a1.rules.len(), 1);
@@ -2246,8 +2219,6 @@ mod tests {
 
         assert_rule_pages(store.read().conn)?;
 
-        // 86 rows × 3 rules = 258 matches: 85*3 = 255 on t-0000..t-0084 plus
-        // ops.r1 on t-0085 hits 256 inline; ops.r2 on t-0085 pauses mid-rule-list.
         let writes: Vec<FactWriteRow> = (0..86_usize)
             .map(|idx| FactWriteRow::Put {
                 object_type: "demo.Ticket".to_owned(),
@@ -2293,7 +2264,6 @@ mod tests {
     }
 
     fn seed_ticket_a(store: &mut CellStore) -> TestResult {
-        // Seed live `demo.TicketA` under key `s-1`.
         let create_a = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -2359,7 +2329,6 @@ mod tests {
 
         seed_ticket_a(&mut store)?;
 
-        // Replace `demo.TicketA` with sibling `demo.TicketB` in one commit.
         let replace_with_b = CommitBatch {
             world: MAIN_WORLD.to_owned(),
             scope: SCOPE.to_owned(),
@@ -2390,7 +2359,6 @@ mod tests {
             .automation_triggers_for_commit(MAIN_WORLD, receipt.body.commit_seq)?;
         assert_eq!(triggers.len(), 2, "{triggers:?}");
 
-        // Common ancestor `demo.Ticket` sees an update with TicketA before and TicketB after.
         let base_update = triggers
             .iter()
             .find(|trigger| trigger.key.automation_id == "ops.base_updated")
@@ -2411,7 +2379,6 @@ mod tests {
             Some(&Value::String("from-b".into()))
         );
 
-        // New sibling `demo.TicketB` fires `event:created` (NOT `event:updated`) with no before-state.
         let sibling_create = triggers
             .iter()
             .find(|trigger| trigger.key.automation_id == "ops.b_created")
@@ -2691,7 +2658,6 @@ mod tests {
             vec![DECOMPOSED.to_owned()]
         );
 
-        // The export carries NFC identities, the cursor included.
         let record = store
             .export_record(commit_seq)?
             .ok_or("missing overflow record")?;
@@ -2836,7 +2802,6 @@ mod tests {
         let (store, model, commit_seq) =
             commit_created_tickets(&dir.path().join("swap.sqlite"), &ids)?;
 
-        // Version 2, live: `Å` (raw U+212B) inline, paused at `×`.
         let live = store
             .read()
             .automation_outbox_continuation(commit_seq)?
@@ -2851,7 +2816,6 @@ mod tests {
         assert_eq!(live_ids.len(), MAX_CANDIDATES_PER_COMMIT);
         assert!(live_ids.contains(ANGSTROM) && !live_ids.contains(DECOMPOSED));
 
-        // The version 2 export restores, with the same candidates.
         let record = store
             .export_record(commit_seq)?
             .ok_or("missing overflow record")?;
@@ -2864,9 +2828,6 @@ mod tests {
             nfc_candidates(&store, commit_seq)?
         );
 
-        // A v1 export of the commit: version 1 emitted `é` and paused at `×`,
-        // the same cursor. It carries no evidence and its targets are
-        // NFC-ambiguous, so the restore refuses it and writes nothing.
         let mut v1 = record.clone();
         v1.automation_inline = None;
         v1.automation_continuation = Some(AutomationOutboxContinuation {
@@ -2881,10 +2842,6 @@ mod tests {
         );
         assert!(!v1_target.exists());
 
-        // A v1 row cannot carry evidence: version 1 never wrote any, and the
-        // row would expand in raw order from a cursor found in NFC order. The
-        // uncapped replay reaches the same cursor and candidates, and is
-        // refused all the same.
         let mut mixed = record.clone();
         mixed.automation_continuation = Some(AutomationOutboxContinuation {
             matcher_version: 1,
@@ -2898,7 +2855,6 @@ mod tests {
         );
         assert!(!mixed_target.exists());
 
-        // Evidence of another partition (the v1 one) is refused too.
         let mut swapped = record;
         swapped.automation_inline = Some(AutomationInlineEvidence {
             candidates_hash: crate::codec::hash_json("the v1 partition")?,
@@ -3060,7 +3016,6 @@ mod tests {
             &json!({ "kind": "lifecycle_entered", "property": "status", "state": "stalled" }),
         )?;
         let count = MAX_PREIMAGES_PER_COMMIT.saturating_add(44);
-        // Written in reverse so batch order is not replay order.
         let ids: Vec<String> = (0..count).rev().map(|idx| format!("p-{idx:04}")).collect();
         let batch = CommitBatch {
             world: MAIN_WORLD.to_owned(),
@@ -3089,8 +3044,6 @@ mod tests {
             return Err("expected committed receipt".into());
         };
         let commit_seq = receipt.body.commit_seq;
-        // Nothing entered `stalled`, so nothing matched inline; the targets
-        // past the budget are deferred all the same.
         assert_eq!(
             store
                 .read()
@@ -3119,7 +3072,6 @@ mod tests {
             restored.read().automation_outbox_continuation(commit_seq)?,
             Some(continuation)
         );
-        // The pause carried evidence of its (empty) inline candidate set.
         assert_eq!(
             record
                 .automation_inline
@@ -3156,7 +3108,6 @@ mod tests {
         let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
         store.bind("scope", SCOPE)?;
         store.install_definitions(model.clone(), install_input(&canonical, 10), Some(0), SCOPE)?;
-        // Watches `demo.Note`, so calls on tickets scan it but never match.
         install_automation_for(
             &mut store,
             &model,

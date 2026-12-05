@@ -757,8 +757,6 @@ fn real_ml_pack_passes_sqlite_mbt_cedar_matrix_and_dst() -> Result<(), String> {
     )?;
     assert_eq!(dst.cases_run, 12);
 
-    // Promote and retire are separated from the registrant (`independentOf`), so
-    // the static gap detector no longer asks whether they need SoD.
     let gaps = analyze_static_gaps(&pack);
     assert!(
         !gaps.questions().iter().any(|g| matches!(
@@ -884,10 +882,6 @@ fn real_canon_pack_runs_static_gap_and_mbt_cleanly() -> Result<(), String> {
         | StructuralGap::ImmutableFinancialUnverifiedReversal { object_type, .. } => {
             object_type.starts_with("canon.")
         }
-        // `canon.OrderLine` inherits the active `core.Commitment` lifecycle
-        // (`promise`, `fulfil`, `cancel`, `breach`) while `canon` itself is a
-        // pure observation pack with zero actions; any other `canon.*`
-        // transition-without-action finding remains a defect.
         StructuralGap::TransitionWithoutAction {
             object_type,
             lifecycle,
@@ -909,8 +903,6 @@ fn real_canon_pack_runs_static_gap_and_mbt_cleanly() -> Result<(), String> {
         !has_canon_lifecycle_or_reversal_defect,
         "canon.* entities should have no lifecycle or missing-reversal defects:\n{gaps}"
     );
-    // `canon` declares entities with invariants and zero actions, so OrphanField
-    // must report invariant-referenced fields even when the writer set is empty.
     assert!(
         gaps.defects().iter().any(|gap| matches!(
             gap,
@@ -919,7 +911,6 @@ fn real_canon_pack_runs_static_gap_and_mbt_cleanly() -> Result<(), String> {
         )),
         "expected OrphanField on action-less canon.Delivery.quantity:\n{gaps}"
     );
-    // Static Gap Detector genuinely flags real core.analytics.Restatement gaps.
     assert!(
         gaps.defects().iter().any(|gap| matches!(
             gap,
@@ -958,7 +949,6 @@ const KNOWN_PACK_DEFECTS: &[(&str, &str)] = &[
         "canon",
         r#"OrphanField { object_type: "canon.Holding", property: "cost_currency", referenced_in: ["invariant:cost_has_currency"] }"#,
     ),
-    // `org` and `time` declare their entities and laws, not their writers.
     (
         "org",
         r#"OrphanField { object_type: "org.Membership", property: "valid_from", referenced_in: ["law:org.Membership.valid_date_range:response"] }"#,
@@ -1011,7 +1001,6 @@ fn every_registry_pack_has_no_unexpected_structural_defects() -> Result<(), Stri
         "unexpected structural defects:\n{}",
         unexpected.join("\n")
     );
-    // The known list only shrinks: a defect fixed is removed from it.
     for (pack, known) in KNOWN_PACK_DEFECTS {
         assert!(
             seen.contains(&((*pack).to_owned(), (*known).to_owned())),
@@ -1265,7 +1254,6 @@ fn o2c_sod_pack_achieves_100_percent_domain_coverage_with_crash_reopen_dst() -> 
     let mbt = run_pack_mbt(&pack, |_| {
         SqlitePackHost::open(&pack, Arc::clone(&recorder))
     })?;
-    // Every declared transition, immutable terminal refusal, Cedar/SoD rule, and law must be 100% covered!
     mbt.coverage.check_transitions_covered()?;
     mbt.coverage.check_immutable_refusals_covered()?;
     mbt.coverage.check_cedar_covered()?;

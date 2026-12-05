@@ -39,7 +39,6 @@ use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase, generators
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-// ------------------------------------------------------------------ laws
 /// `LawInput` with serde, so the SQLite driver can store it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum WireInput {
@@ -185,7 +184,6 @@ impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
             .transaction(|| {
                 let result = f();
                 if result.is_err() && self.faults.fired() {
-                    // The bug: commit what the faulted transaction wrote.
                     Ok(result)
                 } else {
                     result.map(Ok)
@@ -194,8 +192,6 @@ impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
             .and_then(|result| result)
     }
 }
-// Exercise the Workers transaction glue through the same SQL subset used
-// for the SQLite control.
 #[derive(Debug)]
 struct Restricted<S>(S);
 
@@ -819,7 +815,6 @@ fn cell_host_mutant_recording_a_stale_result_is_caught() {
             route: Route::InOrder,
         })),
     ];
-    // The healthy driver refuses the stale result on the same sequence.
     let healthy =
         run_cell_host_sequence::<LawSqlite<false, NativeEngine, true>>(transitions.clone());
     assert_eq!(healthy, Ok(()));
@@ -938,8 +933,6 @@ fn consume(cell: &mut LawNative, performed: &Performed<WireInput>) {
 }
 
 fn perform_main(cell: &mut LawNative) -> String {
-    // A claim whose outcome is unknown refuses here, identically in both
-    // mains. Any other refusal on main is a bug, never an equal outcome.
     let performed = match cell.perform() {
         Ok(performed) => performed,
         Err(error @ CellError::PerformOutcomeUnknown { .. }) => return format!("{error}"),
@@ -1161,7 +1154,6 @@ impl ForkTrace {
                         assert!(pending, "refused with nothing to perform");
                         assert_eq!(fork.store().image().expect("image"), before);
                     }
-                    // Only a simulated result is ever delivered in a fork.
                     Ok(Some(performed)) => consume(fork, &performed),
                     Ok(None) => assert!(
                         !pending,

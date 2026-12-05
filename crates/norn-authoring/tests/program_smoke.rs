@@ -47,13 +47,11 @@ fn bounded_vfs_enforces_quotas_fail_closed() -> Result<(), AuthoringError> {
     assert!(matches!(err, Err(AuthoringError::VfsQuotaExceeded(_))));
     assert!(vfs.quota_breached());
 
-    // Once breached, reads and subsequent inserts fail closed.
     assert!(!vfs.file_exists("/a.ts"));
     assert!(vfs.read_file("/a.ts").is_none());
     let second = vfs.add_file("/c.ts", "1");
     assert!(matches!(second, Err(AuthoringError::VfsQuotaExceeded(_))));
 
-    // Path traversal is rejected.
     let mut clean_vfs = BoundedVfs::default();
     let traversal = clean_vfs.add_file("/a/../escape.ts", "export const x = 1");
     assert!(matches!(traversal, Err(AuthoringError::InvalidPath { .. })));
@@ -183,7 +181,6 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix()
     let profile = Profile::load()?;
     let mut vfs = BoundedVfs::default();
 
-    // Reserved pinned namespaces reject caller files even before any disk mount.
     let reserved_effect_dts = format!("{PINNED_EFFECT_VIRTUAL_ROOT}/dist/Effect.d.ts");
     let spoof_effect = vfs.add_file(
         &reserved_effect_dts,
@@ -205,9 +202,6 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix()
     ));
     assert!(!vfs.file_exists("/@norn/authoring/extra.d.ts"));
 
-    // Even if a caller file sits under a custom `with_effect_dist_prefix`,
-    // both `resolve_profile_module` and `ProfileChecker` import admission require
-    // verified pinned membership (`is_pinned_file`).
     vfs.add_file(
         "/app/node_modules/effect/package.json",
         "{\"name\":\"effect\",\"exports\":{\"./Effect\":{\"types\":\"./dist/Effect.d.ts\"}}}\n",
@@ -311,7 +305,6 @@ fn pinned_mount_ignores_internal_symlinks() -> Result<(), Box<dyn std::error::Er
     assert_eq!(mounted, 2);
     assert!(vfs.is_pinned_file("/__norn_pinned__/symtest/dist/Effect.d.ts"));
     assert!(!vfs.file_exists("/__norn_pinned__/symtest/dist/Leaked.d.ts"));
-    // Mounted prefix is reserved against caller writes.
     let caller_write = vfs.add_file(
         "/__norn_pinned__/symtest/dist/Caller.d.ts",
         "export declare const x: number\n",
@@ -344,7 +337,6 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
 
     let mut vfs = BoundedVfs::default();
 
-    // Generic mount API must reject `/node_modules/effect`, any descendant, and any ancestor.
     for forbidden in [
         PINNED_EFFECT_VIRTUAL_ROOT,
         "/node_modules/effect/sub",
@@ -357,7 +349,6 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
         );
     }
 
-    // Reject direct add_pinned_file on reserved roots, descendants, and ancestors.
     for forbidden_file in [
         PINNED_EFFECT_VIRTUAL_ROOT,
         "/node_modules/effect/dist/Effect.d.ts",
@@ -373,7 +364,6 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
         );
     }
 
-    // Reject direct add_pinned_file colliding with an ordinary caller directory path.
     vfs.add_file("/caller_dir/a.ts", "export const x = 1;\n")?;
     let dir_collision = vfs.add_pinned_file("/caller_dir", "export {};\n");
     assert!(matches!(
@@ -381,7 +371,6 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
         Err(AuthoringError::InvalidPath { .. })
     ));
 
-    // Strict ancestor/descendant mount overlaps are rejected.
     vfs.mount_pinned_package_dir("/__norn_pinned__/a", &pkg_dir)?;
     let child_overlap = vfs.mount_pinned_package_dir("/__norn_pinned__/a/b", &pkg_dir);
     assert!(matches!(
@@ -453,7 +442,6 @@ fn effect_remount_preserves_on_failure_and_evicts_stale_files_on_success()
     assert!(vfs.is_pinned_file(&stale_file));
     assert!(vfs.directory_exists(&stale_dir));
 
-    // A failed remount over an existing valid effect mount must leave prior files intact.
     let failed_remount = vfs.mount_pinned_effect_dir(&bad_dir, &profile);
     assert!(matches!(
         failed_remount,
@@ -466,7 +454,6 @@ fn effect_remount_preserves_on_failure_and_evicts_stale_files_on_success()
         Some("export declare function gen(): void\n")
     );
 
-    // Re-mount v2 over the same effect root: stale files and stale directories must vanish.
     let second_count = vfs.mount_pinned_effect_dir(&v2_dir, &profile)?;
     std::fs::remove_dir_all(&base)?;
 
@@ -710,7 +697,6 @@ fn confined_effect_mount_refuses_a_package_that_resolves_outside_the_boundary()
     )?;
     let workspace = base.join("ws");
     std::fs::create_dir_all(workspace.join("node_modules"))?;
-    // The link a racing writer would swap in after the caller's own no-symlink check.
     let linked = workspace.join("node_modules/effect");
     std::os::unix::fs::symlink(&outside, &linked)?;
 

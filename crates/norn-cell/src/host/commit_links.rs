@@ -35,8 +35,6 @@ pub(super) fn bounded_links_of<S: SqlEngine>(
     else {
         return Ok(None);
     };
-    // An oversized candidate is omitted by the page reader with zero decoded
-    // bytes. Such a page cannot prove an empty, complete neighborhood.
     if page.has_more_candidates || (page.candidate_count > 0 && page.candidate_bytes == 0) {
         return Ok(None);
     }

@@ -13,7 +13,6 @@
     reason = "each suite keeps the visibility it had as its own test binary"
 )]
 
-// Shared test support, compiled once for every suite in this binary.
 #[path = "support/cell_fixture.rs"]
 mod cell_fixture;
 #[cfg(not(target_arch = "wasm32"))]

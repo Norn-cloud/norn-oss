@@ -79,7 +79,6 @@ fn proved_needs_universal_current_evidence_and_solver_agreement() {
             Some(&current),
             Grade::Unknown,
         ),
-        // A universal proof does not need commit enforcement; a Checked grade does.
         (&rule(false, false), &solver, Some(&current), Grade::Proved),
         (&rule(false, false), &solver, None, Grade::Unknown),
         (&rule(false, false), &enumeration, None, Grade::Unknown),
@@ -258,8 +257,6 @@ fn registry_rules_grade_from_real_evidence_only() {
         counts.get("checked").copied().unwrap_or_default(),
         counts.get("unknown").copied().unwrap_or_default(),
     ];
-    // The public registry supplies checked evidence for these rules. Without
-    // attached proof evidence none of its rules are Proved.
     assert_eq!(
         found[0], 0,
         "proved, checked, unknown {found:?}: {listing:#?}"

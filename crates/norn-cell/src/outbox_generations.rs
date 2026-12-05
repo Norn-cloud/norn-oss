@@ -332,8 +332,6 @@ pub(crate) fn restore_consumed_result<E: SqlEngine>(
         Some(existing) if existing == result => HeadSettlement::AlreadySettled,
         Some(_) => return Err(mismatch()),
     };
-    // Older generation runs can survive command replacement without
-    // ever having been consumed. Recover the recorded history, without IO.
     let existing = store.read().runs(&command.command_id)?;
     if existing.iter().any(|run| !runs.contains(run)) {
         return Err(mismatch());
@@ -738,9 +736,6 @@ impl<E: SqlEngine> Writer<'_, E> {
                         });
                     }
                 }
-                // Active head has no stored outcome: `ConfirmedOutcome` must
-                // carry the payload so `_norn_outbox.result` stays in lockstep
-                // with `HeadProjection`.
                 None => {
                     return Err(CellError::OutboxLedgerRefused {
                         command_id: command_id.to_owned(),
@@ -951,22 +946,18 @@ mod tests {
             GenerationLifecycle::Consumed
         );
 
-        // Parked command with a perform claim is impossible.
         assert!(matches!(
             GenerationLifecycle::from_row_parts(Queue::Parked, 5, Some(6), false, None),
             Err(CellError::LedgerCorrupt { seq: 5, .. })
         ));
-        // Perform claim predating enqueue is impossible.
         assert!(matches!(
             GenerationLifecycle::from_row_parts(Queue::Fifo, 5, Some(4), false, None),
             Err(CellError::LedgerCorrupt { seq: 5, .. })
         ));
-        // Consumption predating enqueue is impossible.
         assert!(matches!(
             GenerationLifecycle::from_row_parts(Queue::Fifo, 5, None, true, Some(4)),
             Err(CellError::LedgerCorrupt { seq: 5, .. })
         ));
-        // Consumption predating perform claim is impossible.
         assert!(matches!(
             GenerationLifecycle::from_row_parts(Queue::Fifo, 5, Some(7), true, Some(6)),
             Err(CellError::LedgerCorrupt { seq: 5, .. })
@@ -1012,8 +1003,6 @@ mod tests {
             })
         ));
 
-        // Control decisions ignore any carried outcome payload so previously
-        // accepted exports that recorded one still restore identically.
         for control in [
             ReconciliationDecision::AuthorizeReissue { next_generation: 1 },
             ReconciliationDecision::RequireCompensation,

@@ -66,8 +66,6 @@ fn every_variant_round_trips_exact_values_through_the_ledger_codec() -> TestResu
         let expected = RuntimeValue::from_json_text(&text)?;
         let event: FactEvent = serde_json::from_str(&text)?;
         assert_eq!(runtime::encode(&event)?, expected, "wire changed: {text}");
-        // SqliteCell::commits uses this same decode boundary. Serialization
-        // sorts fields, so decoding also exercises fields before the op tag.
         let replayed: FactEvent = runtime::decode(&expected)?;
         assert_eq!(replayed, event);
     }
@@ -86,7 +84,6 @@ fn each_variant_requires_every_member_and_rejects_nonnullable_nulls() -> TestRes
                 runtime::decode::<FactEvent>(&RuntimeValue::Object(missing)).is_err(),
                 "accepted missing {name}: {text}"
             );
-            // Set.value and CounterSeeded.scope carry the whole runtime domain.
             let untyped = (name == "value"
                 && fields.get("op").and_then(RuntimeValue::as_str) == Some("set"))
                 || (name == "scope"
@@ -141,8 +138,6 @@ fn duplicate_members_and_unknown_operations_are_rejected() -> TestResult {
         let record = RuntimeValue::from_json_text(&text)?;
         let fields = record.as_object().ok_or("event must be an object")?;
         for (name, value) in fields {
-            // Feed the text directly: a map would erase the duplicate before
-            // it reached the wire decoder, including duplicate null values.
             let duplicate = format!(
                 "{{{}:{},{}",
                 serde_json::to_string(name)?,
@@ -347,8 +342,6 @@ fn tagged_events_serialize_decimals_honestly_with_serde_json_to_value() -> TestR
         Some(42.25)
     );
 
-    // High-precision decimals that f64 cannot represent exactly must error on
-    // `serde_json::to_value` rather than silently rounding or leaking RawValue.
     let high_precision_obs: ObservationEvent = serde_json::from_str(&format!(
         r#"{{"op":"observed_fact","event":{{"op":"set","key":{KEY},"property":"amount","value":0.1234567890123456789012345678}},"provenance":{prov}}}"#
     ))?;

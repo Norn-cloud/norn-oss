@@ -398,9 +398,6 @@ pub fn canonical_timestamp(value: &str) -> Result<String, TemporalError> {
     timestamp_shape(value)?;
     let canonical = rfc3339_utc(&utc_reading(value)?)?;
 
-    // UTC conversion near the supported year boundaries can produce a signed
-    // or five-digit year. Such an instant cannot be stored in our admitted
-    // four-digit RFC 3339 subset.
     timestamp_shape(&canonical)?;
     Ok(canonical)
 }
@@ -700,8 +697,6 @@ mod tests {
     #[test]
     fn spring_forward_and_fall_back_move_the_local_date() {
         let ny = "America/New_York";
-        // 2024-03-10 spring forward: 04:30Z is 23:30 EST the day before, and
-        // a day later 04:30Z is 00:30 EDT.
         assert_eq!(
             naming_series_date_at(1_710_045_000_000, ny),
             Ok(ymd(2024, 3, 9))
@@ -710,7 +705,6 @@ mod tests {
             naming_series_date_at(1_710_131_400_000, ny),
             Ok(ymd(2024, 3, 11))
         );
-        // 2024-11-03 fall back: 04:30Z is 00:30 EDT, a day later 23:30 EST.
         assert_eq!(
             naming_series_date_at(1_730_608_200_000, ny),
             Ok(ymd(2024, 11, 3))
@@ -720,8 +714,6 @@ mod tests {
             Ok(ymd(2024, 11, 3))
         );
 
-        // America/Sao_Paulo moved its clocks at local midnight. Spring forward
-        // 2018-11-04T03:00Z: 23:59:59.999 on 3 November, then 01:00 on the 4th.
         let sp = "America/Sao_Paulo";
         assert_eq!(
             naming_series_date_at(1_541_300_399_999, sp),
@@ -731,8 +723,6 @@ mod tests {
             naming_series_date_at(1_541_300_400_000, sp),
             Ok(ymd(2018, 11, 4))
         );
-        // Fall back 2019-02-17T02:00Z: midnight of the 17th becomes 23:00 on
-        // the 16th again, so the 16th lasts until 03:00Z.
         assert_eq!(
             naming_series_date_at(1_550_368_799_999, sp),
             Ok(ymd(2019, 2, 16))
@@ -836,16 +826,8 @@ mod tests {
     #[test]
     fn naming_series_date_refuses_extreme_instants_without_panicking() {
         for (epoch_millis, timezone) in [
-            (
-                // chrono 0.4's `DateTime::<Utc>::MAX_UTC`, the old upper bound.
-                8_210_266_876_799_999,
-                "Etc/GMT-14",
-            ),
-            (
-                // chrono 0.4's `DateTime::<Utc>::MIN_UTC`, the old lower bound.
-                -8_334_601_315_200_000,
-                "Etc/GMT+12",
-            ),
+            (8_210_266_876_799_999, "Etc/GMT-14"),
+            (-8_334_601_315_200_000, "Etc/GMT+12"),
             (i64::MAX, "UTC"),
             (i64::MIN, "UTC"),
         ] {
@@ -859,9 +841,6 @@ mod tests {
 
     #[test]
     fn a_pre_1970_instant_just_before_a_transition_keeps_the_earlier_offset() {
-        // Africa/Addis_Ababa moved from UTC+2:45 to UTC+3 at local midnight
-        // 1942-08-01, i.e. 1942-07-31T21:15:00Z. One millisecond earlier the
-        // old offset still applies: it is 23:59:59.999 on 31 July locally.
         assert_eq!(
             naming_series_date_at(-865_305_900_001, "Africa/Addis_Ababa"),
             naming_series_date_at(-865_305_901_000, "Africa/Addis_Ababa"),
@@ -882,9 +861,6 @@ mod tests {
         let b26 = TzdbBundle::v2026c();
         assert_eq!(b25.release(), NAMING_SERIES_TZDB_VERSION);
         assert_eq!(b26.release(), "2026c");
-        // tzdb 2026c moved America/Edmonton to year-round UTC-6 from
-        // 2026-12-01; in 2025b it is back on MST (UTC-7) that winter, so
-        // 2027-01-01T06:30Z is 2026-12-31 23:30 in 2025b and 2027-01-01 00:30 in 2026c.
         assert_eq!(
             naming_series_date_at(1_798_785_000_000, "America/Edmonton"),
             Ok(NamingSeriesDate {
@@ -946,13 +922,9 @@ mod tests {
             for name in &names {
                 assert_eq!(validate_timezone_in(name, bundle), Ok(()), "{name}");
             }
-            // Links from `backward` and `etcetera` are names in their own right.
             for name in ["US/Eastern", "Etc/GMT+5", "UTC", "Zulu", "Asia/Calcutta"] {
                 assert!(names.contains(&name), "{name}");
             }
-            // `Factory` (tzdb's `factory` file) was never part of chrono-tz, the
-            // lookup is case-sensitive as chrono-tz's `FromStr` was, and only
-            // whole names match.
             for name in [
                 "Factory",
                 "factory",
@@ -1002,7 +974,6 @@ mod tests {
 
     #[test]
     fn resolve_local_timestamp_handles_unambiguous_gaps_folds_and_validation() {
-        // Unambiguous standard and DST wall times, including fractional seconds.
         assert_eq!(
             resolve_local_timestamp("2025-01-15T09:30:00", "America/New_York", DstPolicy::Reject),
             Ok("2025-01-15T14:30:00Z".to_owned())
@@ -1016,7 +987,6 @@ mod tests {
             Ok("2025-07-04T16:00:00.125Z".to_owned())
         );
 
-        // DST spring-forward gap: always refused regardless of policy.
         for policy in [DstPolicy::Reject, DstPolicy::Earlier, DstPolicy::Later] {
             assert_eq!(
                 resolve_local_timestamp("2025-03-09T02:30:00", "America/New_York", policy),
@@ -1025,7 +995,6 @@ mod tests {
             );
         }
 
-        // DST fall-back fold: refused under Reject, deterministic under Earlier/Later.
         assert_eq!(
             resolve_local_timestamp("2025-11-02T01:30:00", "America/New_York", DstPolicy::Reject),
             Err(TemporalError::AmbiguousLocalTime)
@@ -1043,7 +1012,6 @@ mod tests {
             Ok("2025-11-02T06:30:00Z".to_owned())
         );
 
-        // Invalid local timestamps (offsets, Z, year 0000, invalid calendar date).
         for bad in [
             "2025-03-09T14:00:00Z",
             "2025-03-09T14:00:00-05:00",
@@ -1059,7 +1027,6 @@ mod tests {
             );
         }
 
-        // Invalid timezones (including `Factory` and non-canonical case).
         for tz in ["Factory", "america/new_york", "Not/A_Zone", ""] {
             assert_eq!(
                 resolve_local_timestamp("2025-03-09T14:00:00", tz, DstPolicy::Reject),
@@ -1071,23 +1038,19 @@ mod tests {
 
     #[test]
     fn resolve_local_timestamp_refuses_year_0001_and_9999_utc_shift_overflow() {
-        // Positive offset (+09:00 / Etc/GMT-9) shifts 0001-01-01T00:30:00 back into year 0000 UTC.
         assert_eq!(
             resolve_local_timestamp("0001-01-01T00:30:00", "Etc/GMT-9", DstPolicy::Reject),
             Err(TemporalError::InstantOutOfRange)
         );
-        // Exactly at the lower boundary stays within year 0001 UTC.
         assert_eq!(
             resolve_local_timestamp("0001-01-01T09:00:00", "Etc/GMT-9", DstPolicy::Reject),
             Ok("0001-01-01T00:00:00Z".to_owned())
         );
 
-        // Negative offset (-05:00 / Etc/GMT+5) shifts 9999-12-31T23:30:00 forward past year 9999 UTC.
         assert_eq!(
             resolve_local_timestamp("9999-12-31T23:30:00", "Etc/GMT+5", DstPolicy::Reject),
             Err(TemporalError::InstantOutOfRange)
         );
-        // Exactly at the upper boundary stays within year 9999 UTC.
         assert_eq!(
             resolve_local_timestamp("9999-12-31T18:59:59", "Etc/GMT+5", DstPolicy::Reject),
             Ok("9999-12-31T23:59:59Z".to_owned())

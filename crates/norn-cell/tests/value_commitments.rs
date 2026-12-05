@@ -1795,8 +1795,6 @@ fn fact_version_receipts_reject_missing_or_tampered_identity_lookup_and_receipt(
         );
     }
     let conn = rusqlite::Connection::open(path).expect("corruption fixture");
-    // The locator's seq is not itself a proof: even authentic other receipts
-    // must refuse a wrong target or a different version of this same target.
     for seq in [second_seq, unrelated_seq, 0, 999_999] {
         conn.execute(
             "UPDATE _norn_fact_values SET commit_seq = ?1 WHERE id = 'item' AND version = 1",

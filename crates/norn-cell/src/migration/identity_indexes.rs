@@ -103,7 +103,6 @@ pub(super) fn preflight<E: SqlEngine>(
                     } else {
                         let column = candidate.column(owner, property.as_str())?;
                         let literal = context.for_column(column.column)?.index_value(owner_ref)?;
-                        // Cast supplies the affinity ALTER TABLE will apply to the default.
                         format!("CAST({literal} AS {})", column.column.encoding.sql_type())
                     };
                 components.push(expression);

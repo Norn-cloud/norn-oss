@@ -73,8 +73,6 @@ impl<E: SqlEngine> PreimageBudget<'_, '_, E> {
         if self.before.len() >= self.limit {
             return Ok(false);
         }
-        // Query through `root` so a write addressing a supertype or subtype
-        // always resolves the live concrete record before mutation.
         let prior = self.reader.object(self.world, root, key)?;
         self.before.insert(lookup_key, prior);
         Ok(true)
@@ -250,8 +248,6 @@ pub(crate) fn capture_before<E: SqlEngine>(
     if watched_row_roots.is_empty() && watched_actions.is_empty() {
         return Ok(AutomationWatch::default());
     }
-    // Targets whose preimage inline matching may read, deduplicated by
-    // `(root, key)`, then captured in replay order up to the budget.
     let mut row_targets: BTreeMap<(&str, &str), bool> = BTreeMap::new();
     let mut type_has_row_rules: HashMap<&str, bool> = HashMap::new();
     let mut target_matches_row_rules: HashMap<&str, bool> = HashMap::new();
@@ -294,9 +290,6 @@ pub(crate) fn capture_before<E: SqlEngine>(
     action_order.sort_by_cached_key(|&(key, _)| replay_key(norn_kernel::ACTION_CALL_TYPE, key));
     let mut action_cutoff = None;
     for (call_key, call) in action_order {
-        // A call defers only on its own target: a preimage already held
-        // completes it even past a row cutoff, and any other read fails once
-        // the budget is spent. A Pass 1 pause skips Pass 2 regardless.
         let captured = !model.has_type(&call.target_type)
             || budget.capture(&call.target_root, &call.target_key)?;
         if !captured {
@@ -324,9 +317,6 @@ fn target_type_may_match_row_rules<'a, E: SqlEngine>(
     }
     let model = reader.model();
     let mut matched = false;
-    // Check ancestors (including `target_type`) so sibling replacements still
-    // capture preimages for common-ancestor rules, and descendants so a
-    // supertype write (e.g. `FactChange::Set`) still captures subtype preimages.
     let candidates = model.chain(target_type)?.iter().map(String::as_str).chain(
         model.object_types().filter_map(|def| {
             let name = def.name.as_str();

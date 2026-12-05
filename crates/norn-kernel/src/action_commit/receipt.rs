@@ -47,7 +47,6 @@ pub(super) fn resolve_receipt_effect<H: CellHost + ?Sized>(
         .map_err(refuse)?;
     let (digest, result, acceptance) = binding.into_parts();
     if acceptance.requires_cell_lane || acceptance.destination.is_some() {
-        // Predicate pins and written destinations need their own fences.
         return Err(refuse(ReceiptRefusal::EffectUnsupported));
     }
     let mut changes = Vec::with_capacity(declaration.result_bindings.len().saturating_add(1));
@@ -456,8 +455,6 @@ fn collect_create_law_property_reads<'a>(
                 .iter()
                 .filter(|binding| binding.link == *link_id);
             let Some(binding) = matching.next() else {
-                // `target` is newly created and creates no link for `link_id`,
-                // so `self.<link_id>` evaluates to `null` without reading facts.
                 continue;
             };
             if matching.next().is_some() {

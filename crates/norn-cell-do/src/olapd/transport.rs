@@ -212,7 +212,6 @@ fn read_body_within(
             let grown = body.len().saturating_mul(2).max(BODY_STEP).min(head.length);
             body.reserve_exact(grown.saturating_sub(body.len()));
         }
-        // Never more than the spare capacity: the read cannot grow the buffer.
         let step = body
             .capacity()
             .saturating_sub(body.len())
@@ -360,7 +359,6 @@ mod tests {
     #[test]
     fn a_transfer_is_granted_its_grace_and_its_bytes_at_the_floor_rate() {
         assert_eq!(write_budget(0_usize), TRANSFER_GRACE);
-        // An answer: 20 MiB at 128 KiB/s is 160 s, plus the grace.
         assert_eq!(
             write_budget(20_971_520_usize),
             TRANSFER_GRACE.saturating_add(Duration::from_secs(160))
@@ -369,7 +367,6 @@ mod tests {
             write_budget(u64::MAX),
             TRANSFER_GRACE.saturating_add(Duration::from_millis(140_737_488_355_327_999))
         );
-        // A body: what arrived, at 1 MiB/s.
         assert_eq!(
             budget(TRANSFER_GRACE, MAX_BODY_BYTES, MIN_READ_BYTES_PER_SEC),
             TRANSFER_GRACE.saturating_add(Duration::from_secs(64))

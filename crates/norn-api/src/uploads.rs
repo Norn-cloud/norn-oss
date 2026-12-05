@@ -322,7 +322,6 @@ impl ColumnKind {
             Self::Integer => "integer",
             Self::Decimal => "decimal",
             Self::Boolean => "boolean",
-            // Text the mapping converts with `timestamp()`, as the packs do.
             Self::Datetime | Self::Text => "string",
         }
     }
@@ -514,8 +513,6 @@ fn classify(value: &str) -> ColumnKind {
     } else if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false") {
         ColumnKind::Boolean
     } else if norn_checker::is_canonical_timestamp(value) {
-        // The engine's own grammar: a column is Datetime only when every
-        // value survives the mapping's `timestamp(...)`.
         ColumnKind::Datetime
     } else {
         ColumnKind::Text
@@ -840,7 +837,6 @@ fn shapes(
     ];
     let mut map_properties = vec![json!({"property": "row_id", "value": "input.row_id"})];
     for (ordinal, (column, kind)) in (1_u32..).zip(columns) {
-        // A nullable date-time stays text: the mapping has no null-safe timestamp conversion.
         let kind = &if *kind == ColumnKind::Datetime && column.nullable {
             ColumnKind::Text
         } else {
@@ -1210,7 +1206,6 @@ mod tests {
         let reason = generate(&duplicated, &request(vec![], vec!["sku"]), "u", &sha, "t")
             .expect_err("refused");
         assert_eq!(reason, "rows 1 and 3 share the key");
-        // No key: rows are told apart by their row ids alone.
         assert!(generate(&duplicated, &request(vec![], vec![]), "u", &sha, "t").is_ok());
     }
 

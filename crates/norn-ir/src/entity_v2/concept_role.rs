@@ -79,7 +79,6 @@ mod tests {
         let roles = ConceptRole::ALL;
 
         let declared_choices = std::iter::once(None).chain(roles.iter().copied().map(Some));
-        // Every parent sequence over `roles` of length 0 through 4.
         let mut sequences: Vec<Vec<ConceptRole>> = vec![Vec::new()];
         let mut frontier: Vec<Vec<ConceptRole>> = vec![Vec::new()];
         for _ in 0..4 {
@@ -122,7 +121,6 @@ mod tests {
             }
         }
 
-        // 3 declarations x (1 + 2 + 4 + 8 + 16) parent sequences for the two roles.
         assert_eq!(checked, 93);
     }
 }

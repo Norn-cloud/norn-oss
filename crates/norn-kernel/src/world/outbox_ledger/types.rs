@@ -46,7 +46,6 @@ impl OutboxDigest {
         self.0
             .iter()
             .fold(String::with_capacity(64), |mut text, byte| {
-                // Writing into a `String` is infallible.
                 let _written = write!(text, "{byte:02x}");
                 text
             })

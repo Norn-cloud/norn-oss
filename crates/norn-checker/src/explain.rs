@@ -670,9 +670,6 @@ mod law_goal_tests {
 
     #[test]
     fn a_law_the_catalog_omits_does_not_shift_the_next_law_onto_its_goals() {
-        // The induction indexes every law artifact of the pool: `a.law` is 0
-        // and `b.law` is 1. A catalog that dropped `a.law` lists `b.law` first;
-        // an index rebuilt from that catalog would hand `b.law` the goals of `a.law`.
         let induction_laws = ["a.law".to_owned(), "b.law".to_owned()];
         let first = json!({"law": 0, "goal": {"kind": "initialization"}});
         let second = json!({"law": 1, "goal": {"kind": "non_vacuity"}});

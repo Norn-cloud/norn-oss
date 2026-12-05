@@ -351,8 +351,6 @@ pub struct NornInstanceSourceProvenance {
     pub field_provenance: BTreeMap<String, serde_json::Value>,
 }
 
-// `schema_with` replaces the field's schema, doc comment included, so each
-// helper restates its field's description.
 fn values_schema() -> Object {
     free_form(
         "Every stored property by property id; decimals are exact JSON number tokens.",

@@ -156,14 +156,9 @@ pub(crate) fn serve(
                 drop(stream);
                 continue;
             };
-            // Every connection up to MAX_THREADS is read on its own thread so
-            // a silent client never holds up the accept loop; past
-            // MAX_CONNECTIONS it gets one answer and closes. Builder errors
-            // drop the closure (releasing `slot`) without panicking the loop.
             let _ignored = std::thread::Builder::new()
                 .name("norn-dev-http".to_owned())
                 .spawn_scoped(scope, move || {
-                    // A broken connection, even a panicking one, affects only itself.
                     let _ignored = connection(&stream, handler, slot.within_bound);
                     drop(slot);
                 });
@@ -205,8 +200,6 @@ fn connection(stream: &TcpStream, handler: &Handler<'_>, persistent: bool) -> st
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream);
     for served in 0_usize.. {
-        // Between requests, a closed, failed or idle connection just ends:
-        // an unasked answer would be read as the reply to the next request.
         if served > 0 {
             reader.get_ref().set_read_timeout(Some(IDLE))?;
             if reader.fill_buf().map_or(true, <[u8]>::is_empty) {
@@ -215,7 +208,6 @@ fn connection(stream: &TcpStream, handler: &Handler<'_>, persistent: bool) -> st
         }
         let (response, open) = match read_request(&mut reader) {
             Ok(parsed) => (handler.answer(&parsed), persistent && parsed.keep_alive),
-            // The request's framing is unknown past a refused head or body.
             Err(refused) => (refusal(&refused), false),
         };
         write_response(stream, &response, open)?;
@@ -412,9 +404,7 @@ pub(crate) fn answer(
     if let Some(response) = crate::connect::observations(host, principals, request) {
         return response;
     }
-    // The hosted host's definition kinds: an approval names hosted roles.
     let kinds = super::policy::dev_kinds();
-    // The active revision's metrics, derived before the request runs.
     let questions = match questions.questions_at(host, request.now.saturating_mul(1_000)) {
         Ok(questions) => questions,
         Err(refused) => return refusal(&refused),
@@ -657,7 +647,6 @@ mod tests {
         );
         assert_eq!(status, 404, "{own}");
 
-        // Without a session token nothing is listed or decided.
         let (status, _) = call(&dev, None, ("POST", &decide, SCOPE), &choice);
         assert_ne!(status, 200);
 
@@ -680,8 +669,6 @@ mod tests {
         assert_eq!(status, 200, "{committed}");
         assert_eq!(melt(&dev), 200);
 
-        // The approved call committed as its requester, never as the
-        // reviewer who approved it: the version's writer names the developer.
         let path = "/v1/objects/constitution.Melt/melt-7/history";
         let (status, history) = call(&dev, Some(DEVELOPER_TOKEN), ("GET", path, SCOPE), "");
         assert_eq!(status, 200, "{history}");
@@ -824,9 +811,6 @@ mod tests {
             anonymous,
             (outside.status, serde_json::from_str(&outside.body).unwrap())
         );
-        // The developer reaches the loader, which refuses a load with no rows
-        // before it looks up the mapping. A real load is driven end to end in
-        // norn-ts `three_systems_dev_load`.
         let (status, refused) = call(&dev, Some(DEVELOPER_TOKEN), ("POST", path, SCOPE), &body);
         assert_eq!(status, 400, "{refused}");
         assert!(
@@ -1027,14 +1011,12 @@ mod oauth_tests {
         let complete = format!("/v1/connections/acme.main/oauth:complete?{QUERY}");
         let body = serde_json::json!({ "state": state, "completionKey": key }).to_string();
 
-        // Before the redirect: pending, and the state is not spent.
         let (status, pending) = send(port, "POST", &complete, Some(BEARER), &body);
         assert_eq!(
             (status, &pending["code"]),
             (409, &serde_json::json!("connection.oauth_pending"))
         );
 
-        // The provider's redirect, as a browser sends it: no credential.
         let (status, parked) = send(
             port,
             "GET",
@@ -1061,7 +1043,6 @@ mod oauth_tests {
         assert_eq!(status, 400);
         assert_eq!(bodies.lock().unwrap().len(), 0);
 
-        // The starting session completes: exchanged once, with the code.
         let (status, connected) = send(port, "POST", &complete, Some(BEARER), &body);
         assert_eq!(status, 200, "{connected}");
         assert_eq!(connected["state"], "connected");
@@ -1071,7 +1052,6 @@ mod oauth_tests {
         assert!(
             exchanged[0].contains("code=the-code-1") && exchanged[0].contains("code_verifier=")
         );
-        // Spent: a replay finds nothing reserved.
         let (status, _) = send(port, "POST", &complete, Some(BEARER), &body);
         assert_eq!(status, 400);
         assert_eq!(opens.load(Ordering::SeqCst), 1);
@@ -1159,16 +1139,12 @@ mod keepalive_tests {
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
-        // Three requests on one connection, as Bun's fetch reuses its pool;
-        // a host that closed after the first answer reset the second.
         for sku in 0..3 {
             request(&mut stream, sku, false);
             let (status, connection, body) = answer(&mut reader);
             assert_eq!((status, connection.as_str()), (409, "keep-alive"), "{body}");
             assert!(body.contains("defs.not_provisioned"), "{body}");
         }
-        // Two pipelined requests, the second asking to close: both are
-        // answered in order, then the connection ends.
         request(&mut stream, 3, false);
         request(&mut stream, 4, true);
         assert_eq!(answer(&mut reader).1, "keep-alive");
@@ -1215,8 +1191,6 @@ mod keepalive_tests {
     #[test]
     fn an_idle_connection_does_not_hold_up_another_client() {
         let (port, _dir) = host();
-        // A client that connects and stays silent, as a browser's spare
-        // connection does, gets its own thread: the next client is answered.
         let _idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
@@ -1237,7 +1211,6 @@ mod keepalive_tests {
         write!(stream, "{head}\r\n\r\n{body}").unwrap();
         let (status, connection, _) = answer(&mut reader);
         let mut rest = Vec::new();
-        // A read error here leaves `rest` as read so far; callers assert on it.
         if let Err(_closed) = reader.read_to_end(&mut rest) {}
         (status, connection, rest)
     }
@@ -1247,9 +1220,6 @@ mod keepalive_tests {
         let (port, _dir) = host();
         let target =
             "POST /v1/actions/shop.product.add?orgId=local&environmentId=dev HTTP/1.1\r\nhost: x";
-        // Two lengths make the body boundary ambiguous: refuse and close, so
-        // no leftover byte is ever read as a second request. (No body is sent:
-        // unread bytes at close would make the kernel reset the connection.)
         let (status, connection, rest) = raw(
             port,
             &format!("{target}\r\ncontent-length: 2\r\ncontent-length: 40"),
@@ -1287,11 +1257,9 @@ mod keepalive_tests {
     #[test]
     fn a_client_over_the_bound_does_not_stall_the_accept_loop() {
         let (port, _dir) = host();
-        // Fill every slot, plus one over the bound, with silent clients.
         let _silent: Vec<_> = (0..=MAX_CONNECTIONS)
             .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
             .collect();
-        // A further client is still answered promptly (one answer, then close).
         let started = std::time::Instant::now();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream

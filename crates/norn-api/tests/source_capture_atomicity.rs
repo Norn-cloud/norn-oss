@@ -406,7 +406,6 @@ mod tests {
             Err(SourceCaptureError::LeaseFenced(_))
         ));
 
-        // After lease A expires, worker B takes over (generation 2) and completes.
         let t_b = T0.saturating_add(RUN_LEASE_MS);
         let mut winner_sources = rest_sources(ERPNEXT_CONFIG);
         winner_sources
@@ -432,8 +431,6 @@ mod tests {
         let wm_after_b = conn_after_b.get("watermark").cloned();
         assert_ne!(wm_after_b, Some(RuntimeValue::String("{}".into())));
 
-        // Stale run A now receives its old HTTP response and must be fenced
-        // without clobbering worker B's `source.Connection` or cursors.
         let feed = profile
             .feeds
             .iter()
@@ -939,9 +936,6 @@ mod tests {
         );
         assert_eq!(pending.records.len(), 2);
 
-        // Capture conflicting resends for both source events so commit-time
-        // `check_mapping_bundle` quarantines both members while leaving them
-        // pending in `_norn_inbox`.
         let conflict_advance = CursorAdvanceSpec {
             connection_id: "erpnext.rest".into(),
             dataset,
@@ -984,8 +978,6 @@ mod tests {
         let artifacts = rest_artifacts(&[]);
         let (host, fail_cursor, fail_ledger) = open_faultable_host(&artifacts, None);
         let dataset = "Warehouse Lot Balance".to_owned();
-        // A non-NFC `name` on row 1 after valid row 0 emits a new
-        // `mapping-identity:` finding and triggers `MappingPageSpansDispute`.
         let (rows, next_wm) = seal_holding_rows(|items| {
             items[1]["name"] = json!("WLB-cafe\u{0301}");
         });
@@ -1005,7 +997,6 @@ mod tests {
             panic!("expected dispute fallback plan for mid-page identity finding");
         };
 
-        // Transient store fault during row 0 retains row 0 without committing cursor.
         fail_ledger.store(true, Ordering::Release);
         assert!(
             host.step_source_dispute_fallback(&mut fallback, T0.saturating_add(2), 1)
@@ -1019,7 +1010,6 @@ mod tests {
             "cursor must not advance on row 0 fault"
         );
 
-        // Clearing the fault lets row 0 complete without skipping it.
         fail_ledger.store(false, Ordering::Release);
         let first_step = host
             .step_source_dispute_fallback(&mut fallback, T0.saturating_add(3), 1)
@@ -1027,7 +1017,6 @@ mod tests {
         assert_eq!(first_step.len(), 1);
         assert!(!fallback.is_complete());
 
-        // Advancing the step clock past lease expiry fences row 1 even without takeover.
         let expired_ms = T0.saturating_add(3).saturating_add(RUN_LEASE_MS);
         assert!(matches!(
             host.step_source_dispute_fallback(&mut fallback, expired_ms, 1),
@@ -1035,8 +1024,6 @@ mod tests {
         ));
         assert!(!fallback.is_complete());
 
-        // Final cursor-write fault after row 1 pops must leave `is_complete() == false`
-        // until a retry commits `_norn_source_cursor`.
         fail_cursor.store(true, Ordering::Release);
         assert!(
             host.step_source_dispute_fallback(&mut fallback, T0.saturating_add(4), 1)
@@ -1205,7 +1192,6 @@ mod tests {
                         .expect("feed");
                     let body = empty_page(&profile, &feed.dataset).to_string();
                     if seen == feed_count {
-                        // Fault ledger writes for the final `source.Connection` / `source.SyncRun` report.
                         fail_ledger.store(true, Ordering::Release);
                     }
                     t = t.saturating_add(1);
@@ -1251,8 +1237,6 @@ mod tests {
             SANDBOX_HOSTS,
         )
         .expect("no secrets");
-        // Same-millisecond claim (`T0`, identical `{connection}/{now_ms}` run id)
-        // must still be fenced while worker A holds the active lease.
         worker_b
             .claim("erpnext.rest", Trigger::Manual, "user:worker-b@demo", T0)
             .expect("claim b");
@@ -1340,7 +1324,6 @@ mod tests {
             }
             row
         };
-        // Landing an OLDER source version must NOT clear the unresolved quarantine.
         host.ingest(&[with_version("2020-01-01 00:00:00", "older-party-1")])
             .expect("land older version");
         assert!(
@@ -1348,7 +1331,6 @@ mod tests {
                 .expect("still unresolved")
                 .contains(&dataset)
         );
-        // Landing a STRICTLY NEWER corrected version clears unresolved quarantine.
         host.ingest(&[with_version("2099-01-01 00:00:00", "corrected-party-1")])
             .expect("land newer version");
         assert!(
@@ -1639,7 +1621,6 @@ mod tests {
                 .expect("rel");
         };
         ingest_bad(&open_native_host_at(&artifacts, db.path()), "erpnext.a", T0);
-        // Simulate pre-upgrade store where `_norn_source_evidence` was empty.
         NativeEngine::open(db.path(), StoreOptions::default())
             .expect("sqlite")
             .execute("DELETE FROM \"_norn_source_evidence\"", &[])
@@ -1652,8 +1633,6 @@ mod tests {
                 .contains(&dataset),
             "sibling B's post-upgrade attribution must not hide legacy quarantine from A"
         );
-        // Verify a landed unscoped correction clears A, then strip its attribution
-        // (simulating an unattributed pre-upgrade landed row) and verify A's veto returns.
         let mut corr_row = rows[0].clone();
         if let RuntimeValue::Object(obj) = &mut corr_row.0.input {
             obj.insert(

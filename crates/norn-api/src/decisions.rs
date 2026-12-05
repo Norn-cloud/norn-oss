@@ -487,7 +487,6 @@ pub(crate) fn open_decision<E: SqlEngine>(
     pending: &PendingCommand,
 ) -> Result<Option<OpenDecision>, Refusal> {
     if pending.result.is_some() {
-        // Already answered; the consuming commit is pending.
         return Ok(None);
     }
     parked_decision(store, pending)
@@ -614,7 +613,6 @@ pub(crate) fn scan_open_decisions<E: SqlEngine>(
         }
         match page.next_after {
             Some(next) if left > 0 => after = next,
-            // Spent: capped only when a command is left unread.
             Some(next) => {
                 let rest = store.read().parked_command_after(next);
                 return Ok((open, rest.map_err(Refusal::host)?));
@@ -742,7 +740,6 @@ fn call_run<E: SqlEngine>(
 ) -> Result<DecisionRun, Refusal> {
     let run_id = match &call.call.attempt {
         Some(attempt) => Some(attempt.run_id.clone()),
-        // Parked before attempts were recorded.
         None => crate::flow_driver::run_waiting_on(store, &call.call.idempotency_key)?,
     };
     let Some(run_id) = run_id else {
@@ -837,7 +834,6 @@ fn document<E: SqlEngine>(
             slot.insert(installed_flow(store, &run.flow.id).ok())
         }
     };
-    // A decision of a retired flow's run waits, but is not listed.
     let Some(flow) = flow else {
         return Ok(None);
     };
@@ -1147,8 +1143,6 @@ fn requested_call<E: SqlEngine>(
         return Ok(None);
     }
     if pending.result.is_none() {
-        // Its deadline passed and the expiry is not recorded yet: it never
-        // runs, whatever records it.
         let status = if decision.expires_at_ms <= now_ms {
             RequestedStatus::Expired
         } else {
@@ -1162,7 +1156,6 @@ fn requested_call<E: SqlEngine>(
         .map_err(Refusal::host)?
         .filter(|row| row.resolved.command_id == command_id)
     else {
-        // A result is recorded and its resolving commit is still to come.
         return Ok(None);
     };
     let approved = row.resolved.resolution == Resolution::Decided
@@ -1182,8 +1175,6 @@ fn requested_call<E: SqlEngine>(
             return Ok(None);
         };
         let (_held, state) = crate::approvals::approved_state(cell, &approved_row)?;
-        // A call approved before approved calls were recorded as direct is
-        // offered only when its approval still binds it to a direct call.
         if crate::approvals::binding(cell, &approved_row, held)?
             != crate::approvals::Binding::Direct
         {
@@ -1242,7 +1233,6 @@ pub fn requested_decisions<E: SqlEngine>(
     let now_ms = now.as_millis().max(cell.now().as_millis());
     let mut items = Vec::new();
     let mut capped = false;
-    // No verified principal: nobody's requester, so nothing is theirs.
     if let Some(principal) = host.authorizer.verified_principal(actor) {
         let own = cell
             .store()
@@ -1267,12 +1257,9 @@ pub fn requested_decisions<E: SqlEngine>(
             else {
                 continue;
             };
-            // Without an id only the calls that wait: pending a decider
-            // before their deadline, or approved and not yet run.
             if wanted.is_none() && !(item.status == RequestedStatus::Pending || item.can_run) {
                 continue;
             }
-            // The limit counts only the caller's own calls that wait.
             if items.len() == MAX_DECISION_SCAN {
                 capped = true;
                 break;
@@ -1336,8 +1323,6 @@ pub fn decide<E: SqlEngine>(
     as_requester: AsStarter<'_>,
 ) -> Result<Decided, Box<DecideRefusal>> {
     let (mut decided, approved) = decide_held(host, request, access, disclosure)?;
-    // The cell and the definitions epoch are released: an approved call
-    // still to run goes through the ordinary dispatch as its requester.
     if let Some(decision_id) = approved {
         decided.call = run_approved(host, &decision_id, disclosure, request.now, as_requester)
             .map_err(Box::from)?;
@@ -1456,7 +1441,6 @@ fn run_approved<E: SqlEngine>(
         version: held.call.definitions_version,
     };
     let mut commit = || -> Result<(), Refusal> {
-        // S2: the request's verified principal, compared under dispatch's hold.
         let principal = host
             .authorizer
             .verified_principal(&held.call.requester.subject);
@@ -1480,10 +1464,6 @@ fn run_approved<E: SqlEngine>(
     };
     let tried = match as_requester(&held.call.requester, &mut commit) {
         Some(Err(refusal)) => Some(refusal.code),
-        // Either the call ran cleanly, or the requester's current authority
-        // cannot be established on this request (it is not the requester's
-        // own): nothing runs, and the call stays approved and not executed for
-        // the requester's retry.
         Some(Ok(())) | None => None,
     };
     let _epoch = host.definition_read()?;
@@ -1527,7 +1507,6 @@ fn record<E: SqlEngine>(
         .ok_or_else(not_found)?;
     let flow = installed_flow(cell.store(), &row.flow.id).map_err(|_retired| not_found())?;
     let output = decision_output(body);
-    // The flow must accept the answer; the commit records and consumes it.
     let commit = result_turn(
         cell,
         &flow,
@@ -1627,8 +1606,6 @@ pub(crate) fn settled_elsewhere(error: &norn_kernel::CommitError<norn_cell::Cell
 
 fn resolution_refused(error: norn_kernel::CommitError<norn_cell::CellError>) -> Refusal {
     let norn_kernel::CommitError::Host(host_error) = error else {
-        // The run changed under the turn: the recorded answer stays
-        // pending, and the same call resolves it again.
         return Refusal::new(
             StatusCode::CONFLICT,
             decision_codes::RESOLVED,
@@ -1718,15 +1695,12 @@ pub(crate) fn expire<E: SqlEngine>(
         return Ok(());
     };
     let failure = expired_failure();
-    // The flow must accept the failure; the commit records and consumes it.
     let commit = result_turn(
         cell,
         &flow,
         decision_delivery(decision, StepOutcome::Failure(failure.clone())),
         now,
     )?;
-    // An expiry an earlier engine recorded apart is resumed with exactly that
-    // recorded result; anything else settled meanwhile is left as it is.
     let settlement = if expiry_recorded(cell.store(), decision)? {
         Settlement::Recorded
     } else {
@@ -1873,8 +1847,6 @@ fn answer<E: SqlEngine>(
         },
         run: DecidedRun {
             id: row.resolved.run_id.clone(),
-            // An approval of a direct call has no run; gate run state by the
-            // shared Run read gate while preserving the caller's receipt.
             state: if reader.reads_run(cell, &row.resolved.run_id)? {
                 cell.store()
                     .read()

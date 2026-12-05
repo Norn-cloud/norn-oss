@@ -229,7 +229,6 @@ fn boundary_walk(value: &Variable, cap: u64, queued: &mut u64) -> u64 {
     let mut units: u64 = 1;
     let mut pending = vec![value.clone()];
     *queued = 1;
-    // Pays a child's unit and key bytes, then queues it; `false` once past `cap`.
     let mut enqueue =
         |units: &mut u64, key: usize, child: &Variable, pending: &mut Vec<Variable>| {
             *units = units.saturating_add(1).saturating_add(bytes(key));

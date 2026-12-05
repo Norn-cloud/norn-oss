@@ -212,7 +212,6 @@ fn narrow_lifecycle(declared: &Lifecycle, wide: &Lifecycle, states: &[String]) -
             machine.path_properties.push(property.clone());
         }
     }
-    // Endings and events are inherited; redeclared events cannot widen ignored states.
     for ending in &wide.endings {
         if states.contains(&ending.state)
             && !machine.endings.iter().any(|own| own.state == ending.state)

@@ -126,8 +126,6 @@ fn a_row_edited_outside_the_cell_is_an_unproven_correction() {
     let (second, second_set) = definitions(&item(&[json!({
         "id": "remark", "type": { "kind": "text" }, "constraints": { "nullable": true }
     })]));
-    // Whether the row was created holding a note, the edit, and whether the
-    // install that adds `remark` came first.
     for (noted, set, grown) in [
         (true, "\"p:note\" = NULL", false),
         (false, "\"p:note\" = \"p:code\"", false),
@@ -155,7 +153,6 @@ fn a_row_edited_outside_the_cell_is_an_unproven_correction() {
         } else {
             first.clone()
         };
-        // Unedited, the row is the one its proof commits to.
         assert_eq!(
             store
                 .read()
@@ -294,12 +291,9 @@ fn an_installed_default_does_not_prove_an_edited_row() {
     let (second, second_set) = definitions(&item(&defaulted("standard")));
     let (third, third_set) = definitions(&item(&defaulted("premium")));
     for (set, changed_default) in [
-        // The installed member holds a value that is not its default.
         ("\"p:grade\" = 'forged'", false),
         ("\"p:weight\" = 4", false),
-        // Neither the introducing default nor the active one.
         ("\"p:grade\" = 'forged'", true),
-        // A member the row's version committed to is changed or erased.
         ("\"p:code\" = 'forged'", false),
         ("\"p:tier\" = 'forged'", true),
         ("\"p:note\" = NULL", false),
@@ -660,7 +654,6 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
         let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
         capture_observed_item(&mut cell, "obs-1", "a", "bad");
 
-        // Confirm `a` is quarantined at v1 before any schema migration.
         assert!(
             cell.store()
                 .read()
@@ -683,8 +676,6 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
             second
         };
 
-        // Before tamper: the v1 observation is proven, quarantined, and has one
-        // open integrity finding.
         {
             let read = cell.store().read();
             let row = read
@@ -716,9 +707,6 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
         }
         drop(cell);
 
-        // Tamper the migrated column out-of-band: exact schema replay must
-        // refuse with `UnprovenCorrection` rather than admitting the row or
-        // letting it proceed through `review_findings_at`.
         edit_rows(&path, tamper_sql);
         let reopened = CellStore::open(&path, served, StoreOptions::default()).expect("reopened");
         let read = reopened.read();
@@ -954,10 +942,6 @@ async fn refused_cell_restores(damage: &str) {
             .expect("created");
     }
     drop(store);
-    // Stand-in for any unprovable commit: the last creation's snapshot no
-    // longer matches its commitment.
-    // Or: the journal lost its last record, so a restore can rebuild no
-    // further than commit 3.
     let raw = rusqlite::Connection::open(&path).expect("operator seam");
     let residue: String = raw
         .query_row(
@@ -977,7 +961,6 @@ async fn refused_cell_restores(damage: &str) {
         raw.execute("DELETE FROM _norn_export_journal WHERE commit_seq = 4", [])
             .expect("tamper");
     } else if damage == "receipt" {
-        // Or the receipts lost their last row.
         raw.execute("DELETE FROM _norn_receipt WHERE commit_seq = 4", [])
             .expect("tamper");
     } else if damage == "altered-receipt" {
@@ -996,7 +979,6 @@ async fn refused_cell_restores(damage: &str) {
         )
         .expect("tamper");
     } else {
-        // Or all three logs lost commit 4 together; the clock still names it.
         for table in ["_norn_receipt", "_norn_ledger", "_norn_export_journal"] {
             raw.execute(&format!("DELETE FROM {table} WHERE commit_seq = 4"), [])
                 .expect("tamper");
@@ -1038,7 +1020,6 @@ async fn refused_cell_restores(damage: &str) {
 
     let target = directory.path().join("restored.sqlite");
     let staging = directory.path().join("staging");
-    // A cut the operator has not named is refused, whatever else holds.
     for through in [None, Some(4), Some(2)] {
         let refused = CellStore::restore_proven_prefix(
             &path,
@@ -1185,7 +1166,6 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
     let read = cell.store().read();
     let listed = read.list(MAIN_WORLD, "install.Item", 16).expect("rows");
     assert_eq!(listed.len(), 6);
-    // Revisit every record so a chunk holds one receipt more than once.
     let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
     let point: Vec<bool> = rows
         .iter()
@@ -1255,7 +1235,6 @@ fn batched_quarantine_charges_snapshot_hash_and_receipt_bytes_exactly() {
     let cell = quarantine_mix(&path);
     let read = cell.store().read();
     let listed = read.list(MAIN_WORLD, "install.Item", 16).expect("rows");
-    // k0 and k3 are clean, each written by its own receipt.
     let clean: Vec<_> = listed
         .iter()
         .filter(|row| row.id == "k0" || row.id == "k3")
@@ -1315,8 +1294,6 @@ fn batched_quarantine_charges_snapshot_hash_and_receipt_bytes_exactly() {
         });
         assert_eq!(batch.expect("batch read"), &point[..rows.len()], "{bytes}");
         assert_eq!(fallbacks, expected, "{bytes} of {sizes:?}");
-        // What the statements returned is what they charged: all of the
-        // budget when every record fits, never more.
         if expected == BatchFallbacks::default() {
             assert_eq!(statements.max_bytes, bytes, "{statements:?}");
         }
@@ -1341,9 +1318,6 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
         budget_point_reads: 1,
         ..BatchFallbacks::default()
     };
-    // Per damage, the path the production budgets take and the refusal: a
-    // missing receipt is never prefetched and leaves the value unproven; an
-    // altered one is prefetched, and its receipt hash does not verify.
     let unproven: fn(&CellError) -> bool =
         |error| matches!(error, CellError::HistoricalValueUnproven(_));
     let corrupt: fn(&CellError) -> bool = |error| matches!(error, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));

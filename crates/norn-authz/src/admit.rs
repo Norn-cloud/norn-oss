@@ -141,9 +141,6 @@ pub(crate) fn admit(
         return Err(AuthzError::new(diagnostics));
     }
 
-    // The scope conjunct is an exact record comparison; it only means
-    // "same org/tenant/..." when all three sides are `Norn::Scope`. A
-    // projection that types `scope` otherwise (say `String`) is rejected here.
     let mut probes = PolicySet::new();
     for policy in &policies {
         match Policy::parse(Some(PolicyId::new(&policy.id)), &policy.scope_probe) {

@@ -40,8 +40,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let root = manifest.join("../..").canonicalize()?;
     let mut output = String::from("&[\n");
-    // Whole source trees intentionally over-invalidate: new modules and caps,
-    // exact-site lowering, value operations and proc macros cannot be omitted.
     for path in [
         "crates/norn-expr/src",
         "crates/norn-expr/build.rs",

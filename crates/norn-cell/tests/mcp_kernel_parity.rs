@@ -365,9 +365,6 @@ fn check_preparation_parity(
     projected_required: &BTreeSet<String>,
     decimal_shape: DecimalShape,
 ) -> Result<(), TestCaseError> {
-    // `$root` is unsupported by admitted evaluation and `$` is an undeclared
-    // context identifier in standard ZEN; both exist here to test fail-closed
-    // actor-derivation and non-root `$` parity in parts 2, 3, and 4.
     let has_root_expr = steps.iter().any(|(_, kind, _)| {
         matches!(
             kind,
@@ -417,14 +414,10 @@ proptest! {
         };
         let (projected_props, projected_required) = schema_keys(&tool.input_schema);
 
-        // 1. No raw JSON number survives on any decimal schema node.
         prop_assert!(!schema_has_raw_decimal_number(&JsonValue::Object(
             tool.input_schema.clone()
         )));
 
-        // 2. Standalone `action_tool` agrees with `action_tool_with_server_filled`
-        //    on all well-formed ZEN expressions (malformed expressions rely on
-        //    the kernel's fail-closed `actor_derived_fields` set).
         let has_malformed = steps.iter().any(|(_, kind, _)| kind.is_malformed());
         if !has_malformed {
             let Ok(standalone) = action_tool(&action) else {
@@ -456,9 +449,6 @@ proptest! {
             );
         }
 
-        // 4. Required-derivation parity: any non-actor field with an
-        //    input_required=true derivation stays required in MCP, and omitting
-        //    it is refused by the kernel.
         let required_non_actor: BTreeSet<String> = action
             .derive
             .iter()
@@ -487,10 +477,6 @@ proptest! {
             );
         }
 
-        // 5. Runtime parity + decimal wire parity: without contradictory
-        //    actor-derived + input_required=true steps on the same field,
-        //    supplying `projected_required` succeeds in plain evaluation
-        //    unless a step is malformed or calls `trim(null)` at runtime.
         let has_contradiction = action
             .derive
             .iter()
@@ -567,8 +553,6 @@ fn has_derive_finding_at(envelope: &Value, pointer: &str) -> bool {
 
 #[test]
 fn checker_refuses_invalid_coalesce_while_kernel_plain_eval_accepts_non_null_string() {
-    // 1. Required schema field with input_required=true is non-optional String:
-    //    static checker refuses `??`, while runtime plain evaluation accepts supplied string.
     let (required_coalesce, required_env) = build_action_envelope(
         [true, false, false, false],
         &[(0, ExprKind::DefaultInput, true)],
@@ -592,8 +576,6 @@ fn checker_refuses_invalid_coalesce_while_kernel_plain_eval_accepts_non_null_str
         "plain runtime evaluation should accept supplied string on `??`: {res:?}"
     );
 
-    // 2. Earlier derivation restores non-optional String before step 1:
-    //    static checker refuses step 1 `??`, while runtime plain evaluation succeeds.
     let (refilled_coalesce, refilled_env) = build_action_envelope(
         [false, false, false, false],
         &[
@@ -619,7 +601,6 @@ fn checker_refuses_invalid_coalesce_while_kernel_plain_eval_accepts_non_null_str
         "plain runtime evaluation should accept refilled string on `??`: {res:?}"
     );
 
-    // 3. Optional derivation calling `trim(input.a)` is refused both statically and at runtime.
     let (optional_trim, optional_trim_env) = build_action_envelope(
         [false, false, false, false],
         &[(0, ExprKind::TrimInput, false)],

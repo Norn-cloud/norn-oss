@@ -7,7 +7,6 @@
 //! lists them; `autotests = false`), and a fixture in any other crate writes
 //! through the kernel path (`tests/support/governed.rs`).
 
-// Shared test support, compiled once for every suite in this module.
 #[path = "../tests/builders.rs"]
 mod builders;
 #[path = "../tests/common/mod.rs"]

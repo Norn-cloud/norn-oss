@@ -90,7 +90,6 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
     let env = probe_env();
     let limits = roomy_limits();
 
-    // Positive admission + metered execution within static cost bound.
     for (source, expected_ty, expected_val) in [
         (
             "intervals_overlap(timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T18:00:00Z'), timestamp('2025-03-09T16:00:00Z'), timestamp('2025-03-09T20:00:00Z'))",
@@ -130,7 +129,6 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         assert_eq!(evaluation.value(), &expected_val, "{source}");
     }
 
-    // Runtime refusal on improper intervals and DST edge cases.
     for failing in [
         "intervals_overlap(timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T16:00:00Z'))",
         "interval_gap_seconds(timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T14:00:00Z'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T16:00:00Z'))",
@@ -149,7 +147,6 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         );
     }
 
-    // Static type / literal refusals: mixed date/timestamp, raw strings, invalid tz, Factory, bad policy, offset-bearing local time.
     for bad in [
         "intervals_overlap(date('2025-03-09'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T15:00:00Z'), timestamp('2025-03-09T16:00:00Z'))",
         "intervals_overlap(input.timestamp_utc, input.timestamp_utc, input.timestamp_utc, input.timestamp_utc)",
@@ -162,7 +159,6 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         refused(bad, &Type::Json, &[codes::TYPE_ERROR]);
     }
 
-    // Anti-cheat guardrail: no epoch-seconds / epoch-millis conversion builtins exist.
     for forbidden in [
         "epoch_seconds(timestamp('2025-03-09T14:00:00Z'))",
         "epoch_millis(timestamp('2025-03-09T14:00:00Z'))",
@@ -199,8 +195,6 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
         for &(c, d) in &intervals {
             let pair = format!("[{a}, {b}) and [{c}, {d})");
 
-            // Jointly exhaustive and pairwise disjoint: exactly one endpoint
-            // predicate holds, and the classifier returns it.
             let relation = allen_relation(&a, &b, &c, &d).expect("proper intervals");
             let holding: Vec<AllenRelation> = AllenRelation::ALL
                 .into_iter()
@@ -208,7 +202,6 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
                 .collect();
             assert_eq!(holding, vec![relation], "{pair}");
 
-            // Converse: swapping the intervals swaps every relation.
             assert_eq!(
                 allen_relation(&c, &d, &a, &b),
                 Some(relation.converse()),
@@ -223,8 +216,6 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
                 );
             }
 
-            // Boundary: the relation shares an instant exactly when some grid
-            // instant lies in both half-open intervals.
             let shared = (0..6_u8).any(|t| a <= t && t < b && c <= t && t < d);
             assert_eq!(relation.shares_instant(), shared, "{pair}");
             assert_eq!(
@@ -239,7 +230,6 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
                 "{pair}"
             );
 
-            // The shipped `norn-zen/7` builtins agree on the same intervals.
             let args = [a, b, c, d].map(grid_timestamp).join(", ");
             let builtin = |name: &str| {
                 eval(&format!("{name}({args})"), Value::object::<&str>([]))
@@ -271,15 +261,11 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
             }
         }
     }
-    // Non-vacuity: the grid realizes every one of the thirteen relations.
     assert_eq!(seen.len(), AllenRelation::ALL.len());
 
-    // Adjacent `[a, b)` and `[b, c)` meet without overlapping.
     assert_eq!(allen_relation(&0, &2, &2, &5), Some(AllenRelation::Meets));
     assert!(!AllenRelation::Meets.shares_instant());
 
-    // Compositions used for scheduling: `(first, second, composed)`. Every
-    // one must be reached on the grid, so none passes vacuously.
     const COMPOSITIONS: [(AllenRelation, AllenRelation, AllenRelation); 9] = [
         (
             AllenRelation::Before,
@@ -344,7 +330,6 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
     }
     assert!(reached.iter().all(|count| *count > 0), "{reached:?}");
 
-    // Fail closed: an improper interval has no relation and satisfies none.
     for (start, end, other_start, other_end) in [(3, 3, 0, 1), (4, 2, 0, 1), (0, 1, 5, 5)] {
         assert_eq!(allen_relation(&start, &end, &other_start, &other_end), None);
         assert!(
@@ -366,7 +351,6 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
     };
 
     const POLICIES: [DstPolicy; 3] = [DstPolicy::Reject, DstPolicy::Earlier, DstPolicy::Later];
-    // (zone, civil day, next civil day, gap minutes, fold minutes, physical seconds)
     const DAYS: [(&str, &str, &str, i64, i64, i64); 8] = [
         (
             "America/New_York",
@@ -385,11 +369,9 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
             60,
             90_000,
         ),
-        // Egypt moves its clocks at local midnight.
         ("Africa/Cairo", "2025-04-25", "2025-04-26", 60, 0, 82_800),
         ("Africa/Cairo", "2025-07-01", "2025-07-02", 0, 0, 86_400),
         ("Africa/Cairo", "2025-10-30", "2025-10-31", 0, 60, 90_000),
-        // Lord Howe Island shifts by half an hour.
         (
             "Australia/Lord_Howe",
             "2025-10-05",
@@ -414,8 +396,6 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
             let context = format!("{zone} {day} (tzdb {})", bundle.release());
             let resolve =
                 |local: &str, policy| resolve_local_timestamp_in(local, zone, policy, bundle);
-            // The first instant of a civil day: its first wall-clock minute
-            // that exists (01:00 when the clocks spring forward at midnight).
             let first_instant = |date: &str| {
                 (0..1_440)
                     .find_map(|minute| {
@@ -431,19 +411,15 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
                 let local = format!("{day}T{:02}:{:02}:00", minute / 60, minute % 60);
                 let [reject, earlier, later] = POLICIES.map(|policy| resolve(&local, policy));
                 match reject {
-                    // An unambiguous wall time needs no policy.
                     Ok(_) => {
                         assert_eq!(earlier, reject, "{context} {local}");
                         assert_eq!(later, reject, "{context} {local}");
                     }
-                    // A nonexistent wall time is refused under every policy.
                     Err(TemporalError::NonexistentLocalTime) => {
                         gap_minutes += 1;
                         assert_eq!(earlier, reject, "{context} {local}");
                         assert_eq!(later, reject, "{context} {local}");
                     }
-                    // A repeated wall time is refused unless a side is chosen,
-                    // and the two sides are the fold apart.
                     Err(TemporalError::AmbiguousLocalTime) => {
                         fold_minutes += 1;
                         let earlier = seconds(&earlier.expect("earlier side"));
@@ -455,15 +431,11 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
             }
             assert_eq!((gap_minutes, fold_minutes), (gap, fold), "{context}");
 
-            // One civil day, and never a silently assumed 24 hours.
             let length = first_instant(next) - first_instant(day);
             assert_eq!(length, physical, "{context}");
             assert_eq!(length, 86_400 - gap * 60 + fold * 60, "{context}");
         }
 
-        // Cairo, 2025-04-25: the civil day has no midnight. The last second of
-        // the 24th and the first instant of the 25th (01:00) are one second
-        // apart, and nothing in between resolves under any policy.
         let cairo =
             |local: &str, policy| resolve_local_timestamp_in(local, "Africa/Cairo", policy, bundle);
         for policy in POLICIES {
@@ -489,9 +461,6 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
         }
     }
 
-    // The same separation in checked expressions: one civil day apart is
-    // 23, 24 or 25 physical hours, and a physical day added to a 23-hour
-    // day's midnight lands at 01:00 on the next civil day.
     let empty = || Value::object::<&str>([]);
     let physical = |zone: &str, day: &str, next: &str| {
         format!(
@@ -528,8 +497,6 @@ fn civil_days_keep_their_physical_length_and_dst_gaps_fail_closed() {
         .unwrap(),
         Value::Bool(true)
     );
-    // Cairo's 2025-04-25 has no midnight, so measuring it from midnight is a
-    // refusal, not a 24-hour answer.
     assert!(matches!(
         eval(
             &physical("Africa/Cairo", "2025-04-25", "2025-04-26"),
@@ -553,9 +520,6 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
     let env = probe_env();
     let limits = roomy_limits();
 
-    // 2027-01-01T06:30:00Z in America/Edmonton:
-    // - 2025b: MST (UTC-7) -> 2026-12-31 23:30 (naming-series year 2026)
-    // - 2026c: permanent MDT/CST (UTC-6) -> 2027-01-01 00:30 (naming-series year 2027)
     let epoch_ms = 1_798_785_000_000_i64;
     assert_eq!(
         naming_series_date_at_in(epoch_ms, "America/Edmonton", b25),
@@ -592,7 +556,6 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
         Ok("2027-01-01T06:30:00Z".to_owned())
     );
 
-    // Same expression checked and evaluated under explicit 2025b vs 2026c bundles.
     let source = "resolve_local_timestamp('2026-12-31T23:30:00', 'America/Edmonton', 'reject')";
     let expr = Expression::compile(source)?;
     let ts_utc = Type::Timestamp {
@@ -604,7 +567,6 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
         .map_err(|diags| format!("check 2026c: {diags:?}"))?;
     let root = Value::object([("input", Value::object(std::iter::empty::<(&str, Value)>()))]);
 
-    // Interleaved same-thread evaluations prove zero thread-local/global leakage.
     for _ in 0..4 {
         let out_25 =
             expr.evaluate_in(&root, EvaluationBudget::new(checked_25.cost().units()), b25)?;
@@ -614,7 +576,6 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
         assert_eq!(out_26.value(), &Value::from("2027-01-01T05:30:00Z"));
     }
 
-    // PreparedAdmission is digest-bound to the TzdbBundle it was admitted under.
     let prepared_25 = expr.prepare_admitted_in(&env, &ts_utc, b25);
     let prepared_26 = expr.prepare_admitted_in(&env, &ts_utc, b26);
     assert_eq!(prepared_25.tzdb_sha256(), b25.sha256());
@@ -669,7 +630,6 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
         Err(ExprError::TzdbMismatch { .. })
     ));
 
-    // UnaryTest::evaluate_in honors explicit bundle selection too.
     let unary = UnaryTest::compile(
         "timestamp($) == resolve_local_timestamp('2026-12-31T23:30:00', 'America/Edmonton', 'reject')",
     )?;
@@ -677,7 +637,6 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
     assert!(unary.evaluate_in(&root, &subject, EvaluationBudget::default(), b25)?);
     assert!(!unary.evaluate_in(&root, &subject, EvaluationBudget::default(), b26)?);
 
-    // Concurrent multi-thread evaluations with 2025b and 2026c produce exact independent results.
     let handles: Vec<_> = (0..8)
         .map(|worker| {
             let expr = expr.clone();
@@ -706,12 +665,11 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
         handle.join().map_err(|_panic| "worker thread panicked")??;
     }
 
-    // Literal admission honors the explicit bundle (custom subset bundle with only UTC rejects America/Edmonton).
     let utc_tzif = b25.tzif("UTC").ok_or("missing UTC tzif")?;
     let utc_len = u32::try_from(utc_tzif.len())?;
     let mut only_utc = Vec::new();
     only_utc.extend_from_slice(norn_expr::temporal::TZDB_BUNDLE_MAGIC);
-    only_utc.extend_from_slice(&5_u16.to_le_bytes()); // "2099u"
+    only_utc.extend_from_slice(&5_u16.to_le_bytes());
     only_utc.extend_from_slice(&0_u16.to_le_bytes());
     only_utc.extend_from_slice(&1_u32.to_le_bytes());
     only_utc.extend_from_slice(&3_u32.to_le_bytes());
@@ -820,11 +778,9 @@ fn tzdb_bundles_decode_and_catalog_enforces_immutable_releases()
     assert_eq!(catalog.get_by_sha256(TZDB_SHA256_2025B), Some(b25));
     assert_eq!(catalog.default_bundle(), b25);
 
-    // Idempotent re-registration of identical (release, sha256) succeeds.
     let same = catalog.clone().with_bundle(b25.clone())?;
     assert_eq!(same.default_bundle(), b25);
 
-    // Conflicting bundle claiming an existing release (e.g. "2025b") is refused.
     let utc_tzif = b25.tzif("UTC").ok_or("missing UTC tzif")?;
     let impostor = TzdbBundle::from_bytes(&encode_tzdb_synthetic("2025b", &[("UTC", utc_tzif)])?)?;
     assert_eq!(
@@ -834,7 +790,6 @@ fn tzdb_bundles_decode_and_catalog_enforces_immutable_releases()
         })
     );
 
-    // Distinct release id installs cleanly without changing default.
     let custom = TzdbBundle::from_bytes(&encode_tzdb_synthetic("2099z", &[("UTC", utc_tzif)])?)?;
     let extended = catalog.with_bundle(custom.clone())?;
     assert_eq!(extended.get("2099z"), Some(&custom));
@@ -849,7 +804,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
 
     let utc_tzif = TzdbBundle::v2025b().tzif("UTC").ok_or("missing UTC tzif")?;
 
-    // Valid shared-alias bundle passes.
     let valid = encode_tzdb_raw(
         "2099z",
         &[("Etc/UTC", 0, utc_tzif.len()), ("UTC", 0, utc_tzif.len())],
@@ -857,7 +811,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
     )?;
     assert_eq!(TzdbBundle::from_bytes(&valid)?.zone_count(), 2);
 
-    // Digest mismatch, bad magic, truncated header, non-zero reserved, length mismatch.
     assert!(matches!(
         TzdbBundle::from_bytes_verified(&valid, &"0".repeat(64)),
         Err(TzdbBundleError::DigestMismatch { .. })
@@ -885,7 +838,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         Err(TzdbBundleError::LengthMismatch { .. })
     ));
 
-    // Unsorted, duplicate, Factory, and invalid TZif rejected.
     let unsorted = encode_tzdb_synthetic("2099z", &[("UTC", utc_tzif), ("Etc/UTC", utc_tzif)])?;
     assert_eq!(
         TzdbBundle::from_bytes(&unsorted),
@@ -911,7 +863,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         })
     );
 
-    // Trailing garbage byte or newline after valid TZif footer is rejected by exact RFC 8536 framing.
     let mut tzif_plus_junk = utc_tzif.to_vec();
     tzif_plus_junk.push(b'X');
     let junk_bundle = encode_tzdb_synthetic("2099z", &[("UTC", &tzif_plus_junk)])?;
@@ -931,8 +882,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         })
     );
 
-    // Partially overlapping distinct payload intervals fail deterministically with the partition error
-    // BEFORE any per-blob TZif parsing runs.
     let mut two_blobs = Vec::new();
     two_blobs.extend_from_slice(utc_tzif);
     two_blobs.extend_from_slice(utc_tzif);
@@ -946,24 +895,8 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         Err(TzdbBundleError::OverlappingOrUnreferencedPayload)
     );
 
-    // RFC 9636 §3.3.2: TZif V2 rejects V3-only transition rule hours (< 0 or > 24),
-    // while TZif V3 accepts the exact same footer.
     let make_tzif_with_footer = |version: u8, footer: &str| -> Vec<u8> {
         let mut blob = Vec::new();
-        // V1 header (44 bytes): typecnt = 1, charcnt = 4 ("UTC\0"), all other counts = 0.
-        blob.extend_from_slice(b"TZif");
-        blob.push(version);
-        blob.extend_from_slice(&[0_u8; 15]);
-        blob.extend_from_slice(&0_u32.to_be_bytes()); // isutcnt
-        blob.extend_from_slice(&0_u32.to_be_bytes()); // isstdcnt
-        blob.extend_from_slice(&0_u32.to_be_bytes()); // leapcnt
-        blob.extend_from_slice(&0_u32.to_be_bytes()); // timecnt
-        blob.extend_from_slice(&1_u32.to_be_bytes()); // typecnt
-        blob.extend_from_slice(&4_u32.to_be_bytes()); // charcnt
-        // V1 data: 1 ttinfo (6 bytes) + "UTC\0" (4 bytes).
-        blob.extend_from_slice(&[0_u8; 6]);
-        blob.extend_from_slice(b"UTC\0");
-        // V2/V3 header + identical data.
         blob.extend_from_slice(b"TZif");
         blob.push(version);
         blob.extend_from_slice(&[0_u8; 15]);
@@ -975,7 +908,17 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         blob.extend_from_slice(&4_u32.to_be_bytes());
         blob.extend_from_slice(&[0_u8; 6]);
         blob.extend_from_slice(b"UTC\0");
-        // Footer: \n<POSIX TZ>\n
+        blob.extend_from_slice(b"TZif");
+        blob.push(version);
+        blob.extend_from_slice(&[0_u8; 15]);
+        blob.extend_from_slice(&0_u32.to_be_bytes());
+        blob.extend_from_slice(&0_u32.to_be_bytes());
+        blob.extend_from_slice(&0_u32.to_be_bytes());
+        blob.extend_from_slice(&0_u32.to_be_bytes());
+        blob.extend_from_slice(&1_u32.to_be_bytes());
+        blob.extend_from_slice(&4_u32.to_be_bytes());
+        blob.extend_from_slice(&[0_u8; 6]);
+        blob.extend_from_slice(b"UTC\0");
         blob.push(b'\n');
         blob.extend_from_slice(footer.as_bytes());
         blob.push(b'\n');
@@ -1003,7 +946,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         );
     }
 
-    // Unreferenced trailing byte in payload section rejected.
     let mut with_gap = utc_tzif.to_vec();
     with_gap.push(0);
     let unreferenced = encode_tzdb_raw("2099z", &[("UTC", 0, utc_tzif.len())], &with_gap)?;
@@ -1012,7 +954,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         Err(TzdbBundleError::OverlappingOrUnreferencedPayload)
     );
 
-    // Out-of-bounds TZif offset/len rejected.
     let mut oob = encode_tzdb_synthetic("2099z", &[("UTC", utc_tzif)])?;
     let bad_len = u32::try_from(utc_tzif.len())?
         .checked_add(1)
@@ -1026,7 +967,6 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         Err(TzdbBundleError::OutOfBoundsEntry { index: 0 })
     );
 
-    // Oversized buffer rejected BEFORE hashing by both from_bytes and from_bytes_verified.
     let oversized = vec![0_u8; MAX_TZDB_BUNDLE_BYTES.checked_add(1).ok_or("size + 1")?];
     assert_eq!(
         TzdbBundle::from_bytes(&oversized),

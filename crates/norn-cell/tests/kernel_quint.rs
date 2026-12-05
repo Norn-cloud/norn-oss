@@ -803,7 +803,6 @@ fn projection_trust_quint_traces() {
                             .expect("balance"),
                     )
                     .expect("serialize");
-                    // Use the production balanced fund template: all partitions get n.
                     let fences = (0..16)
                         .filter(|i| i % 4 != 3)
                         .map(|i| fence(i, number(&original["version"])))
@@ -820,7 +819,6 @@ fn projection_trust_quint_traces() {
                     intact_ledger = engine
                         .query("SELECT * FROM _norn_ledger ORDER BY seq", &[])
                         .expect("immutable chain before forgery");
-                    // Forge both caches consistently: matching history is insufficient.
                     for table in ["_norn_quantity_balance", "_norn_quantity_history"] {
                         engine.execute(&format!("UPDATE \"{table}\" SET \"posted\"=?1 WHERE \"account\"='lot0' AND \"unit\"='u0' AND \"layer\"='l0'"),
                             &[norn_cell::engine::SqlValue::Text((2+projection).to_string())]).expect("forge projection");

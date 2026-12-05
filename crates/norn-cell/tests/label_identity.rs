@@ -139,7 +139,6 @@ fn admit_and_install(artifacts: &[ArtifactEnvelope]) -> (Vec<String>, BTreeMap<S
     store
         .install_definitions(model, input, Some(0), "org_demo/dev")
         .expect("installed");
-    // The catalog read projects the installed set, label catalogs included.
     CatalogSnapshot::read_active(&store, &BTreeSet::new()).expect("catalog reads project it");
     let installed = store
         .read()
@@ -222,8 +221,6 @@ fn envelope(id: &str, root: &LabelCatalogRoot) -> ArtifactEnvelope {
 }
 
 fn text() -> impl Strategy<Value = String> {
-    // Arabic, Latin and digits, with interior spaces and Arabic punctuation;
-    // never blank and never a bidi control.
     "[A-Za-z\u{0621}-\u{064A}0-9][A-Za-z\u{0621}-\u{064A}\u{0660}-\u{0669}0-9 \u{060C}-]{0,23}"
 }
 

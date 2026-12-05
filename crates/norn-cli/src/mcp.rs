@@ -194,8 +194,6 @@ pub(crate) fn explore_stream(root: &Path, mut input: &[u8]) -> Result<Vec<u8>, S
 }
 
 pub(super) fn serve(explore: bool) -> Result<(String, bool), String> {
-    // The workspace root is trusted operator configuration (like the CLI's working directory):
-    // resolve it once here, so no call re-resolves it and a later swap cannot move the boundary.
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .map_err(|e| e.to_string())?;
@@ -793,7 +791,6 @@ export const Ticket = Norn.type({
 "#,
         );
 
-        // Without --org/--env, confined MCP must NOT read parent/norn.json above workspace_root.
         let without_scope = crate::mcp_tools::call_tool(
             "norn.check",
             RuntimeObject::from([("source".into(), RuntimeValue::String("src/model.ts".into()))]),
@@ -805,7 +802,6 @@ export const Ticket = Norn.type({
             "expected missing-scope refusal without reading parent norn.json, got: {refusal:?}"
         );
 
-        // With explicit --org/--env, confined MCP admits without tripping parent zero-CI or outside tool_root.
         let with_scope = crate::mcp_tools::call_tool(
             "norn.check",
             RuntimeObject::from([

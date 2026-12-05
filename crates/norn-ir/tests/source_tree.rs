@@ -23,8 +23,6 @@ const TREE: &[(&str, &[u8])] = &[
 fn the_digest_is_pinned_and_well_formed() {
     let pinned = digest(TREE).unwrap();
     assert!(norn_ir::function::Digest(pinned.clone()).is_well_formed());
-    // A change to the algorithm (domain, entry shape, order or hashing) moves
-    // this vector; update it only with a new SOURCE_TREE_DOMAIN version.
     assert_eq!(pinned, include_str!("fixtures/source-tree.digest").trim());
 }
 
@@ -43,7 +41,6 @@ fn every_change_to_a_path_or_its_bytes_changes_the_digest() {
     for changed in [edited, renamed, removed, added, crlf] {
         assert_ne!(digest(changed).unwrap(), base);
     }
-    // Moving bytes between files is a different tree too.
     let swapped: &[(&str, &[u8])] = &[
         TREE[0],
         ("src/lib.rs", TREE[2].1),
@@ -107,16 +104,11 @@ fn unicode_paths_hash_by_their_exact_bytes() {
         digest(decomposed).unwrap(),
         "an NFC-equivalent rename is a different tree"
     );
-    // Both spellings in one tree are two files, not a duplicate path.
     assert!(digest(&UNICODE_TREE[..2]).is_ok());
 }
 
 #[test]
 fn the_unicode_vector_is_pinned_and_sorted_by_raw_bytes() {
-    // The vector was computed independently: Python sorting entries by UTF-8
-    // path bytes (the decomposed `e\u{301}` sorts before `z`, while its NFC form
-    // sorts after it; U+FF61 sorts before U+1F600, unlike UTF-16 order) and
-    // encoding them with `json.dumps(sort_keys=True, ensure_ascii=False)`.
     assert_eq!(
         digest(UNICODE_TREE).unwrap(),
         include_str!("fixtures/source-tree-unicode.digest").trim()

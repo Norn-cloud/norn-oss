@@ -78,7 +78,6 @@ pub(crate) fn check(
             &mut findings,
         );
     }
-    // A custom catalog entry implements behaviours of the pinned UI SDK, by name.
     let known = crate::ui_sdk::catalog().map(|catalog| &catalog.behaviors);
     for (index, entry) in ux.catalog.iter().enumerate() {
         for (at, behavior) in entry.behaviors.iter().enumerate() {

@@ -914,8 +914,6 @@ pub(crate) fn check_constraints(
             }
             _ => {}
         }
-        // The engine's own constructor decides representability, so the range
-        // is not restated here.
         if let Err(range_error) = bound.as_str().parse::<norn_expr::Number>() {
             out.push(error(
                 codes::BOUND_OUT_OF_RANGE,
@@ -1030,7 +1028,6 @@ impl<'a> Decimal<'a> {
             integer,
             fraction,
         };
-        // Negative zero is zero.
         decimal.negative &= !decimal.is_zero();
         Some(decimal)
     }
@@ -1049,8 +1046,6 @@ impl<'a> Decimal<'a> {
     }
 
     fn cmp_magnitude(&self, other: &Self) -> std::cmp::Ordering {
-        // Integer parts have no leading zeros, so length orders them first;
-        // trailing-zero-free fraction digit strings order lexicographically.
         self.integer
             .len()
             .cmp(&other.integer.len())
@@ -1080,7 +1075,6 @@ impl Ord for Decimal<'_> {
 }
 
 pub(crate) fn matches_grammar(grammar: &LazyLock<Option<regex_lite::Regex>>, text: &str) -> bool {
-    // The grammars are crate constants and always compile; fail closed if not.
     grammar.as_ref().is_some_and(|regex| regex.is_match(text))
 }
 

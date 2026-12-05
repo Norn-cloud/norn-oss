@@ -124,10 +124,8 @@ fn number_text(double: f64) -> Result<String, String> {
         return Err(format!("{double} is not a finite number"));
     }
     if double == 0.0 {
-        // -0 spells as 0.
         return Ok("0".to_owned());
     }
-    // Rust's `{:e}` gives the shortest digits that round-trip: `d[.ddd]e[-]x`.
     let scientific = format!("{:e}", double.abs());
     let (mantissa, exponent) = scientific
         .split_once('e')
@@ -137,8 +135,6 @@ fn number_text(double: f64) -> Result<String, String> {
         .parse()
         .map_err(|_unparsed| format!("unexpected exponent in {scientific}"))?;
     let k = i64::try_from(digits.len()).map_err(|_overflow| "too many digits".to_owned())?;
-    // value = 0.d1…dk × 10^n. A double's exponent is within ±324 and it has
-    // at most 17 digits, so no operation below saturates.
     let n = exponent.saturating_add(1);
     let zeros = |count: i64| "0".repeat(usize::try_from(count).unwrap_or(0));
     let split = |at: i64| {
@@ -230,7 +226,6 @@ mod tests {
 
     #[test]
     fn members_sort_by_utf16_code_units() {
-        // U+FB33 sorts after U+1F600 in UTF-16 (0xD83D < 0xFB33), unlike in UTF-8.
         let text = "{\"\\uFB33\":1,\"\\uD83D\\uDE00\":2,\"\\u00E9\":3,\"\\u20AC\":4,\"a\":5}";
         assert_eq!(
             canonicalize_text(text).unwrap(),

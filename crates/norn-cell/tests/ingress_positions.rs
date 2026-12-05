@@ -89,7 +89,6 @@ fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation() {
     assert_eq!(store.read().ledger(0).expect("ledger"), ledger);
     assert_eq!(store.read().verify_ledger().expect("head"), head);
 
-    // Dedupe and pending generation replacement allocate no new position.
     assert!(
         !store
             .inject("seed", &RuntimeValue::Null)
@@ -120,7 +119,6 @@ fn queue_positions_at_the_exact_integer_limit_refuse_without_mutation() {
 #[test]
 fn canonical_observation_bytes_are_bounded_before_inbox_persistence() {
     let mut store = CellStore::open_in_memory(common::corpus_model()).expect("store");
-    // Canonical JSON string quotes contribute two bytes to the row payload.
     let content_bytes = MAX_OBSERVATION_BYTES.checked_sub(2).expect("quotes");
     let at_limit = RuntimeValue::String("x".repeat(content_bytes));
     assert!(store.inject("exact", &at_limit).expect("exact cap"));

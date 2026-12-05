@@ -399,8 +399,6 @@ fn approved_release_refuses_clock_deriving_action_while_prepare_exposes_writes()
     let raw_create: JsonObject =
         serde_json::from_value(json!({ "id": "po_approval", "payslip_id": "ps_approval" }))
             .unwrap();
-    // Preparing still computes proposed writes so conditional `when` gates can
-    // inspect whether the call falls outside the gate.
     let prepared = norn_kernel::prepare_action_intent(
         &cell,
         &catalog,
@@ -426,7 +424,6 @@ fn approved_release_refuses_clock_deriving_action_while_prepare_exposes_writes()
         intent.writes
     );
 
-    // Committing under an approved intent at a later clock refuses fail-closed.
     let mut approved_call = call(
         &create_action,
         "test.payout.create.action",

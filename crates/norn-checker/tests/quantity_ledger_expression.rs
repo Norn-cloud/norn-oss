@@ -58,7 +58,6 @@ fn source(result_scale: u8, expression: LedgerAmountExpressionNode) -> LedgerAmo
 
 #[test]
 fn exact_affine_expression_lowers_to_one_canonical_sorted_term_per_parameter() {
-    // 2.50 + ((quantity * 1.25) - (quantity * 0.25)) = 2.5 + quantity.
     let expression = LedgerAmountExpressionNode::Add {
         left: Box::new(literal(&"250", 2)),
         right: Box::new(LedgerAmountExpressionNode::Subtract {

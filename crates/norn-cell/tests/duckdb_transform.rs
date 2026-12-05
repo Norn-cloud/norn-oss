@@ -452,7 +452,6 @@ fn quantities_grouped_by_unit_and_currency_lower_identically() {
             evaluate(&store, plan, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
         );
     }
-    // Kilograms in dollars are summed apart from pounds in either currency.
     let exact = store
         .evaluate_transform(&grouped, WORLD, SCOPE, |_| Ok(RowAccess::Read))
         .expect("exact");

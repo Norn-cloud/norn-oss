@@ -586,8 +586,6 @@ impl<'a> Context<'a> {
                 if builder.out.is_empty() {
                     builder.fail(codes::INVALID_PLAN, "the node cannot be typed", pointer);
                 }
-                // A node that fails leaves its consumers unchecked; their
-                // findings would only repeat this one.
                 break;
             }
         }
@@ -747,9 +745,8 @@ fn topological(plan: &norn_ir::RelationalPlan, out: &mut Vec<Diagnostic>) -> Opt
     if out.len() > before {
         return None;
     }
-    // Depth-first from the output: post-order is an evaluation order.
     let mut order = Vec::new();
-    let mut state: BTreeMap<&str, bool> = BTreeMap::new(); // false = visiting, true = done
+    let mut state: BTreeMap<&str, bool> = BTreeMap::new();
     let mut stack: Vec<(&str, bool)> = vec![(plan.output.as_str(), false)];
     while let Some((id, expanded)) = stack.pop() {
         if expanded {
@@ -990,8 +987,6 @@ impl Builder<'_, '_> {
                     });
                     (!single).then(|| Origin::new(alias, path.property.as_str()))
                 } else {
-                    // A currency read through a link cannot be grouped by a
-                    // column of this row: every aggregate of it refuses.
                     Some(Origin::new(alias, ""))
                 }
             } else {
@@ -1298,8 +1293,6 @@ impl Builder<'_, '_> {
             return None;
         }
         let (right_id, right_type, right_alias) = self.rooted(&right, at)?;
-        // Which side repeats: a value is fanned when the join can pair it
-        // with more than one row of the other side.
         let (on, left_fans, right_fans) = match &join.on {
             JoinOn::Link(link) => {
                 let Some(column) = left.column(&link.column) else {
@@ -1455,7 +1448,6 @@ impl Builder<'_, '_> {
                         normalize.clone(),
                     ));
                 }
-                // The right side is unique on its key: many-to-one.
                 (AdmittedJoin::Key { pairs }, false, true)
             }
         };
@@ -1566,8 +1558,6 @@ impl Builder<'_, '_> {
     /// USD with EGP or kg with lb. Only a count of rows is exempt.
     fn partitioned(&mut self, column: &Column, keys: &[&Column], function: &str, at: &str) -> bool {
         let grouped = |source: &Origin| keys.iter().any(|key| key.exact.as_ref() == Some(source));
-        // Readers wrote the stored property (`SUM(o.amount)`), not the plan's
-        // copy of it: name the property when the column is one.
         let measured = column.exact.as_ref().map_or_else(
             || format!("{:?}", column.name),
             |origin| format!("{}.{}", origin.alias, origin.property),
@@ -1732,9 +1722,6 @@ impl Builder<'_, '_> {
             if !self.measure_law(&column, function, sum, &pointer) {
                 continue;
             }
-            // Counting rows carries no unit. Counting distinct values does:
-            // 10 USD and 10 EGP are one number but two amounts, so it is
-            // partitioned like any aggregate of the quantity.
             if measure.function != AggregateFn::Count
                 && !self.partitioned(&column, &key_refs, function, &pointer)
             {
@@ -1765,8 +1752,6 @@ impl Builder<'_, '_> {
             output.origins.clone_from(&column.origins);
             output.markings.clone_from(&column.markings);
             if quantity {
-                // The quantity keeps its currency and unit sources: they are
-                // group keys of this row, so the output says what it is in.
                 output.currency.clone_from(&column.currency);
                 output.units.clone_from(&column.units);
             }
@@ -2072,16 +2057,12 @@ impl Builder<'_, '_> {
                     merged.exact = None;
                 }
                 if merged.identity != other.identity {
-                    // Ids of different types name different objects; the
-                    // branch column is part of the union's identity.
                     merged.identity = None;
                 }
                 merged.origins.extend(other.origins.iter().cloned());
                 merged.markings.extend(other.markings.iter().cloned());
                 merged.fanned |= other.fanned;
                 if merged.currency != other.currency {
-                    // Branches read different stored properties: summing
-                    // across them needs a common column, never inferred.
                     merged.currency = merged.currency.map(|_| Origin::new("", ""));
                 }
                 if merged.units != other.units {
@@ -2132,7 +2113,6 @@ impl Builder<'_, '_> {
             }
         }
         let order_by = self.order(&schema, &dedupe.key, &dedupe.order_by, at)?;
-        // A value is no longer repeated once its owner's id is in the key.
         let owners: BTreeSet<String> = dedupe
             .key
             .iter()

@@ -197,7 +197,6 @@ fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_buck
             1
         )
     );
-    // METRIC-LINK-MOVES: correcting e2's time moves x3 into the first week.
     commit(
         &mut store,
         2,
@@ -223,7 +222,6 @@ fn a_linked_time_question_at_a_knowledge_cutoff_is_refused() {
         source_cursors: BTreeMap::new(),
         watermarks: BTreeMap::new(),
     };
-    // Refuses even on an empty population before scanning any subject.
     let empty_err = store
         .evaluate_question_known_at(
             &plan,
@@ -386,8 +384,6 @@ fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
         ],
         vec![link("x1", "e-live")],
     );
-    // Change partition source `unit` on `x1` so `answer_disagreements` selects
-    // `x1` as a genuine disagreement candidate and invokes the membership check.
     commit(
         &mut store,
         2,

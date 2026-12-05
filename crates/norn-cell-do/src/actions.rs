@@ -197,7 +197,6 @@ fn narrowed(
                 continue;
             }
             rules.push(AccessRule {
-                // Length-prefixed, so no two (policy, rule) pairs share an id.
                 rule_id: format!("{}:{policy_id}.{}", policy_id.len(), rule.rule_id),
                 actions,
                 ..rule.clone()
@@ -288,7 +287,6 @@ impl ActionPolicy {
         scope: &CellScope,
     ) -> Result<Option<Self>, SeedError> {
         let mut actions: Vec<(&ArtifactEnvelope, ActionRoot)> = Vec::new();
-        // Policy artifacts in the access form, by id, with their version.
         let mut policies: BTreeMap<&str, (&str, AccessIr)> = BTreeMap::new();
         for artifact in artifacts {
             match artifact.kind() {
@@ -318,9 +316,6 @@ impl ActionPolicy {
                 | ArtifactKind::Model => {}
             }
         }
-        // Which policy governs each action: the one its `access` ref names, at
-        // the version the ref pins or, failing that, the version its required
-        // dependency on that policy pins (as the checker resolves it).
         let mut governs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for (envelope, action) in &actions {
             let Some(reference) = &action.access else {

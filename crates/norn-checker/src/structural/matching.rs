@@ -408,7 +408,6 @@ impl<'a> Search<'a> {
                 })
                 .collect();
             ordered.sort_by_key(|(posting, _)| posting.len());
-            // A qualifying pair must share a prefix feature once the suffix alone falls below the cutoff.
             let mut remaining = features.weight;
             let mut prefix = Vec::new();
             for (posting, count) in ordered {
@@ -437,7 +436,6 @@ impl<'a> Search<'a> {
                 query.rank,
             )
         });
-        // Interleave queries so a dense posting for one unit cannot take the entire budget.
         let mut pending = VecDeque::from(queries);
         while let Some(mut query) = pending.pop_front() {
             let Some(other_rank) = query.next_posting() else {
@@ -486,7 +484,6 @@ impl<'a> Search<'a> {
         self.stats.compared = self.stats.compared.saturating_add(1);
         let shared = query.features.shared_weight(comparison);
         let union = left.saturating_add(right).saturating_sub(shared);
-        // Full structural identity requires the exact check, even for equal bags.
         let similarity = ratio_bps(shared, union).min(BPS.saturating_sub(1));
         let priority = if mode == Mode::Peer {
             similarity

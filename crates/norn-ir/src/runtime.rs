@@ -246,8 +246,6 @@ impl Decimal {
         };
         let value = rust_decimal::Decimal::from_str_exact(canonical).map_err(|_error| inexact())?;
         let value = value.normalize();
-        // `from_str_exact` refuses rounding; the round trip guards any other
-        // representation change.
         if value.to_string() != canonical {
             return Err(inexact());
         }
@@ -317,8 +315,6 @@ impl Decimal {
         if !value.is_finite() {
             return Err(RuntimeValueError::NonFinite);
         }
-        // `Display` for `f64` is the shortest text that parses back to the
-        // same bits, never in exponent form.
         Self::parse(&format!("{value}"))
     }
 }
@@ -383,7 +379,6 @@ impl Ord for Decimal {
 
 impl Hash for Decimal {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Values are kept normalized, so the canonical text is the value.
         self.canonical().hash(state);
     }
 }
@@ -426,14 +421,9 @@ fn builds_serde_json_value<S>() -> bool {
 
 impl Serialize for Decimal {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // An in-memory `serde_json::Value` holds numbers as `f64`/`u64`/`i64`
-        // (without `arbitrary_precision`): a decimal it cannot hold is
-        // an error, never a silent rounding. Text serialization is exact.
         if builds_serde_json_value::<S>() {
             return self.serialize_binary(serializer);
         }
-        // A raw JSON number token: exact with `serde_json`, independent of
-        // `arbitrary_precision`.
         let raw = RawValue::from_string(self.canonical()).map_err(serde::ser::Error::custom)?;
         raw.serialize(serializer)
     }
@@ -700,8 +690,6 @@ impl Serialize for RuntimeValue {
 
 impl<'de> Deserialize<'de> for RuntimeValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // The raw text of the whole value, then an exact parse: numbers never
-        // reach `serde_json`'s binary number types.
         let raw = Box::<RawValue>::deserialize(deserializer)?;
         Self::from_json_text(raw.get()).map_err(D::Error::custom)
     }
@@ -844,7 +832,6 @@ impl ToRuntime for u32 {
 
 impl ToRuntime for usize {
     fn to_runtime(&self) -> RuntimeValue {
-        // `usize` is at most 64 bits on every supported target.
         u64::try_from(*self).map_or(RuntimeValue::Null, |value| value.to_runtime())
     }
 }

@@ -52,8 +52,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if limit == 0 || after >= u64::try_from(MAX_SAFE_INTEGER).unwrap_or(0) {
             return Ok(Some(page));
         }
-        // Check end-of-history even with no rows left: exactly exhausting the
-        // admitted scan is valid, but another real ledger row must refuse.
         let lengths = self.conn.query(
             &format!("SELECT \"seq\", \"commit_seq\", json_extract(\"event\", '$.op') IN ('data_quality_finding', 'observed_out_of_band'), json_extract(\"event\", '$.type') = 'observation.recorded', {EVENT_BYTES} + octet_length(\"world\") + octet_length(\"prev_hash\") + octet_length(\"hash\") + 64 FROM \"{LEDGER}\" WHERE \"seq\" > ?1 ORDER BY \"seq\" LIMIT ?2"),
             params![to_i64(after, "seq")?, i64::try_from(limit.min(budget.remaining_rows().saturating_add(1))).unwrap_or(MAX_SAFE_INTEGER)],
@@ -61,9 +59,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if lengths.len() > budget.remaining_rows() {
             return Ok(None);
         }
-        // Reserve the outer page, then charge every same-commit lookup row to
-        // the same request budget. The extra row is a refusal sentinel, never
-        // an invitation to parse another commit or all future ledger history.
         let mut work_rows = lengths.len();
         let mut bytes = 0_u64;
         let mut candidates = Vec::new();
@@ -93,9 +88,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                     for values in lookup {
                         if let Some(length) = SqlRow(values).get::<Option<i64>>(0)? {
                             found = true;
-                            // Actual finding evidence is subject to the byte
-                            // policy even when it lies beyond this outer page.
-                            // Unrelated raw observation bodies stay excluded.
                             bytes = bytes.saturating_add(to_u64(length, "finding lookup length")?);
                         }
                     }

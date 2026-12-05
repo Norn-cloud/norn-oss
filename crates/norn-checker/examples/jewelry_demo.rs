@@ -41,7 +41,6 @@ fn target_wording() -> DemoResult<RequirementWording> {
     Ok(wording)
 }
 
-// TARGET #58: structured bilingual authoring still needs a Rust adapter to the compiled TS law.
 fn target_requirement(law: LawIR) -> DemoResult<StructuredRequirement> {
     Ok(StructuredRequirement {
         norm: DeonticRule {

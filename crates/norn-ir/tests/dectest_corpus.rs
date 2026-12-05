@@ -149,7 +149,6 @@ fn cases(text: &str) -> Vec<Case> {
             continue;
         }
         let parts = tokens(line);
-        // Directives (`precision: 9`) and the version line.
         if parts.first().is_some_and(|first| first.ends_with(':')) {
             continue;
         }
@@ -350,9 +349,6 @@ fn run_parse(case: &Case, tally: &mut Tally) {
         return;
     };
     let parsed = Decimal::parse(text);
-    // Deliberate divergence: `Decimal::parse` reads a JSON text, and RFC 8259
-    // §2 allows insignificant whitespace around its value; dectest's number
-    // strings allow none (`basx512 "12 " -> NaN`).
     let token = text.trim_matches(JSON_WHITESPACE);
     if token != text && json_number(token) {
         match (Exact::read(token).filter(Exact::in_range), parsed) {

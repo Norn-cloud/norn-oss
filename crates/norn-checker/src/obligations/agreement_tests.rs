@@ -148,7 +148,6 @@ fn decimal_overflow_fails_closed_and_never_rounds() {
         assert!(report.fail_closed > 0, "{source}: {report:?}");
         assert!(report.agreed > 0, "{source}: {report:?}");
     }
-    // Sums past the integer range stay inside the engine range: both evaluators are exact.
     let integers = BTreeMap::from([
         ("n".to_owned(), Field::integer()),
         ("m".to_owned(), Field::integer()),
@@ -261,9 +260,6 @@ fn artifacts_in(dir: &Path) -> Vec<ArtifactEnvelope> {
 /// core artifacts it builds on, and the ids it declares itself.
 pub(crate) fn corpus() -> Vec<(String, Vec<ArtifactEnvelope>, BTreeSet<String>)> {
     let root = workspace();
-    // The base every directory is graded over: L1 core plus the L2 REA and
-    // Place profiles that left it (decision 2026-11-29), so packs written
-    // against the former core still resolve.
     let core: Vec<ArtifactEnvelope> = [
         "registry/core/artifacts",
         "registry/packs/rea/artifacts",
@@ -335,8 +331,6 @@ fn registry_and_fixture_rules_agree_with_the_evaluator() {
     assert!(disagreed.is_empty(), "{disagreed:#?}");
     assert!(escaped.is_empty(), "seeded mutants escaped: {escaped:#?}");
     assert!(passed.len() >= 3, "modelled rules: {passed:#?}");
-    // The public corpus has one mutable comparison. The synthetic oracles
-    // above exercise both mutation operators independently of that corpus.
     assert!(mutants > 0, "no mutants over {passed:#?}");
 }
 
@@ -364,8 +358,6 @@ fn the_expression_corpora_agree_with_the_evaluator() {
         constant >= 10,
         "{constant} constant corpus expressions modelled"
     );
-    // The numeric atoms and operators of norn-expr's generated corpus
-    // (`generated_accepted_expressions_are_total_and_typed`).
     let atoms = ["self.price", "self.stock", "0", "-1.5"];
     let operators = ["+", "-", "==", "!=", "<", ">="];
     let fields = decimals(&["price", "stock"], 2);

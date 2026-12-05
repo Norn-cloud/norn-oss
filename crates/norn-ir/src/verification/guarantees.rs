@@ -309,7 +309,6 @@ fn nonblank_reason<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 mod integer_text {
     use serde::{Deserialize, Deserializer, Serializer};
     pub(super) fn schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        // Each branch fixes the first digit below the bound, retaining the prefix.
         fn magnitude(maximum: u64) -> String {
             let digits = maximum.to_string();
             let mut alternatives = vec!["[1-9][0-9]{0,17}".to_owned(), digits.clone()];
@@ -329,7 +328,6 @@ mod integer_text {
             }
             format!("({})", alternatives.join("|"))
         }
-        // ECMAScript `$` admits a final line terminator; require actual end of input.
         schemars::json_schema!({"type": "string", "pattern": format!("^(0|{}|-{})(?![\\s\\S])",
             magnitude(i64::MAX.unsigned_abs()), magnitude(i64::MIN.unsigned_abs()))})
     }

@@ -676,7 +676,6 @@ impl<H: PackHost> DstCaseState<'_, H> {
             };
         };
 
-        // Kernel enforces object-level immutability before transition source or guards.
         if super::coverage::is_effectively_immutable(self.pack, target.object_type) {
             return match res {
                 Err(DecisionRefusal::InvalidOutput { reason })
@@ -832,7 +831,6 @@ impl<H: PackHost> DstCaseState<'_, H> {
         proposed_values.insert(mut_prop.clone(), mut_val.clone());
         let expected_law_violation = self.predict_law_violation(&key, &proposed_values);
 
-        // Kernel enforces object-level immutability before lifecycle-state immutability or laws.
         match (obj_immutable, imm_lc, expected_law_violation, res) {
             (true, _, _, Err(DecisionRefusal::InvalidOutput { reason }))
                 if reason.ends_with(" is immutable") =>

@@ -387,8 +387,6 @@ where
             ))
         },
     );
-    // Only action-only fixtures opt into slice reads; packs declaring `norn.read`
-    // policies enforce those policies through the read PDP on every slice read.
     let authorizer = if rc.cedar.has_read_policies {
         let read_tpl = Arc::clone(&template);
         let read_type_tpl = Arc::clone(&template);

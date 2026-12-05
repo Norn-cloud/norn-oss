@@ -96,7 +96,6 @@ pub(super) struct HistoryCursor {
     progress: HistoryProgress,
 }
 
-// The frontier shares buffered payloads. Definitions only append during a wake.
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
 struct HistoryProgress {

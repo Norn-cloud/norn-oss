@@ -84,7 +84,6 @@ fn install(artifacts: &[ArtifactEnvelope]) -> DemoResult<CellStore> {
 }
 
 fn access(scope: &ScopeKey, capabilities: Vec<String>) -> DemoResult<(Pdp, AccessRequest)> {
-    // Virtual descriptors belong only to the Cedar projection, never the stored model.
     let types = resource_types()?;
     let projection = norn_projections::project_cedar_schema(&types, &[], &[]);
     let host = norn_projections::project_host_access_schema(&types);
@@ -184,7 +183,6 @@ fn rehearse(input: &str) -> DemoResult<()> {
     let store = install(&artifacts)?;
     let snapshot = CatalogSnapshot::read_active(&store, &BTreeSet::new())?;
     let head = store.verified_head()?;
-    // This local fixture's physical scope and read grant are host-owned inputs.
     let scope = ScopeKey {
         org: "org_demo".into(),
         tenant: None,

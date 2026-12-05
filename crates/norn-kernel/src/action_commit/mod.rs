@@ -429,9 +429,6 @@ fn authorize_upsert_target<H: CellHost + ?Sized>(
     crate::check_fact_key_identity(target)
         .map_err(|error| ActionRefusal::Decision(DecisionRefusal::from_commit(error)))?;
     let state = host.load(target).map_err(host_failure)?;
-    // A create has no resource state to inspect yet. Its identity/scope and
-    // proposed-resource authorization is checked after the prepared write is
-    // available, without sending an empty resource to the policy engine.
     if !state.exists() {
         return Ok(state);
     }
@@ -541,8 +538,6 @@ where
         },
     )?;
     let record = action_record_with_transition(record, &prepared.events);
-    // Transition metadata is added after the earlier precondition/evidence
-    // checks, so include the finalized receipt in the aggregate output bound.
     check_action_record_size::<H::Error>(call.action, &record, limits)?;
     let mut events = prepared.events;
     if let Some(candidate) = &series_candidate {
@@ -590,9 +585,6 @@ where
         None => None,
     };
     check_action_turn_meter::<H::Error>(meter.as_deref(), counts)?;
-    // Precision granted after full snapshots were loaded cannot erase their
-    // value-dependent admission. Revocation refuses before any write rather
-    // than using empty values under newly dependent authorization.
     if reference_only && !authorizer.supports_action_reference_lineage(call.action) {
         return Err(ActionRefusal::TargetNotFound);
     }
@@ -781,9 +773,6 @@ fn action_commit_conflict<H: CellHost + ?Sized>(
         &error,
     )?;
     if generated_key {
-        // A generated candidate may lose the counter CAS to a different key.
-        // The allocation loop reloads the call record and revalidates replay
-        // against the winner's exact key before trying a new candidate.
         return Err(precondition_read_refusal(&error, precondition_reads)
             .unwrap_or_else(|| ActionRefusal::Decision(DecisionRefusal::from_commit(error))));
     }
@@ -795,13 +784,8 @@ fn action_commit_conflict<H: CellHost + ?Sized>(
             | CommitError::PredicateReadConflict { .. }
             | CommitError::NotPending { .. }
     ) {
-        // A concurrent call committed first (it changed the target,
-        // or consumed the same delivery): replay it if it was this
-        // same call, else report the original refusal.
         let raced = host.load(record_key).map_err(host_failure)?;
         if let Some(outcome) = replay(&raced, record, &call.idempotency_key)? {
-            // The winner may have changed authorization-relevant
-            // values. A replay must use current authorization too.
             authorize_target(host, call, effective_input, authorizer, &record.object)?;
             return Ok(outcome);
         }
@@ -922,9 +906,6 @@ fn authorize_proposed_target<X>(
         target_values: Some(values),
     }) {
         Ok(()) => Ok(()),
-        // Invisibility continues to conceal the target, even for a create.
-        // A policy denial is a real authorization refusal because the
-        // proposed resource values are now available to decide against.
         Err(ActionDenial::Invisible) => Err(ActionRefusal::TargetNotFound),
         Err(ActionDenial::Forbidden { reason }) => Err(ActionRefusal::PermissionDenied { reason }),
     }

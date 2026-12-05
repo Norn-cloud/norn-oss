@@ -183,8 +183,6 @@ proptest! {
                 NornQueryTotal { count: seen.min(limit), approximate: seen > limit }
             });
             prop_assert_eq!(counts.get(object_type).copied(), expected, "{}", object_type);
-            // The list itself agrees: it refuses where the catalog has no
-            // count, and reports the same total where the count is exact.
             let listed = get_object_query(&cell, &scope, actor, object_type, &ObjectQueryParams::default(), &Mapping);
             match expected {
                 None => prop_assert!(listed.is_err()),

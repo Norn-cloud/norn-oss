@@ -212,8 +212,6 @@ pub fn get_defs_counted<E: SqlEngine>(
     access: &dyn ObjectAccess,
 ) -> Result<DefsResponse, Refusal> {
     let mut response = get_defs(host, query, actor)?;
-    // Counted after the catalog's epoch guard is released: each count takes
-    // its own, as the list does.
     let scope = ScopeQuery {
         org_id: query.org_id.clone(),
         environment_id: query.environment_id.clone(),
@@ -236,7 +234,6 @@ pub fn object_counts<E: SqlEngine>(
     access: &dyn ObjectAccess,
     bound: usize,
 ) -> BTreeMap<String, NornQueryTotal> {
-    // The type names only; the cell lock is released before any count.
     let types: Vec<String> = match host.cell() {
         Ok(cell) => cell
             .store()
@@ -345,7 +342,6 @@ pub(crate) fn admit_retained(
         tenant: None,
     };
     let limits = ResourceLimitProfile::norn_limits_v1();
-    // Both rings, as the set was admitted: a retained widget is judged by the UI laws.
     let checked = norn_ui_checker::check_artifact_set_with_verified_receipt(
         &sources,
         &context,
@@ -429,7 +425,6 @@ fn retained_receipt(
             candidates.push(source);
         }
     }
-    // An external base (absent from the retained set) cannot be verified here.
     if base.len() != base_refs.len() {
         return Err(context_unavailable());
     }
@@ -792,25 +787,19 @@ mod tests {
             admitted.position(&admitted.base_ids[1]),
         );
         let unavailable = "defs.receipt_context_unavailable";
-        // (a) Same id and version, other content: the content hash differs.
         let mut substituted = admitted.artifacts.clone();
         substituted[a]["lifecycle"] = "deprecated".into();
         assert_eq!(admitted.verify(substituted).unwrap_err().code, "host.error");
-        // (b) Another version of a base artifact is not the receipt's base.
         let mut versioned = admitted.artifacts.clone();
         versioned[a]["version"] = "9.9.9".into();
         assert_eq!(admitted.verify(versioned).unwrap_err().code, unavailable);
-        // (c) An older base artifact replayed against the newer receipt.
         let mut replayed = admitted.artifacts.clone();
         replayed[a]["version"] = "0.0.1".into();
         replayed[a]["lifecycle"] = "superseded".into();
         assert_eq!(admitted.verify(replayed).unwrap_err().code, unavailable);
-        // (d) Base B missing, replaced by a duplicate of A: the base count
-        // still matches, but the base set is not the receipt's.
         let mut duplicated = admitted.artifacts.clone();
         duplicated[b] = duplicated[a].clone();
         assert_eq!(admitted.verify(duplicated).unwrap_err().code, "host.error");
-        // A partly missing base is the generic context-unavailable refusal.
         let mut partial = admitted.artifacts.clone();
         partial.remove(b);
         let refused = admitted.verify(partial).unwrap_err();

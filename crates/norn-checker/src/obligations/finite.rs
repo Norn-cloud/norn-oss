@@ -142,8 +142,6 @@ fn scaled(text: &str, scale: u32) -> Result<i64, String> {
     )?;
     Ok(result)
 }
-// The admitted common grammar has identical precedence in ZEN and Quint. Lex every
-// byte; never substitute substrings or pass unrecognized source through to Quint.
 pub(super) fn expression(
     source: &str,
     fields: &BTreeMap<String, String>,

@@ -3,10 +3,6 @@
     clippy::integer_division,
     clippy::modulo_arithmetic
 )]
-// TODO(rust-safety): staged warn-tier downgrades from the workspace lint law
-// (docs/platform/rust-safety-baseline.md); norn-ir is clean at the deny tier. Counts as of
-// 2026-08-19: missing_docs 183, clippy::pedantic ~44 (doc_markdown 9, too_many_lines 7,
-// must_use_candidate 5, misc). Burn down, then delete.
 #![allow(
     missing_docs,
     reason = "TODO(rust-safety): 183 undocumented public items; document then remove"
@@ -997,14 +993,6 @@ macro_rules! define_payload_root {
             }
         }
     ) => {
-        // Closed payload root for one artifact kind. Wire encoding goes through the kind
-        // root's JSON object: decoding is lenient so the existing validators keep reporting
-        // unknown fields and malformed `extensions` as path-based diagnostics, and encoding
-        // is the sorted legacy object so canonical and raw artifact hashes are unchanged.
-        // The JSON Schema is derived from the declared fields and is closed; each member
-        // declared `as Type` publishes `Type` as its schema contract while its storage
-        // stays the raw wire value. A root whose members depend on each other (forms,
-        // tagged values) publishes its strict typed root instead (`schemars(with)`).
         #[derive(Debug, Clone, PartialEq, JsonSchema)]
         #[serde(
             rename_all = "camelCase",
@@ -1013,9 +1001,6 @@ macro_rules! define_payload_root {
         $(#[$container])*
         pub struct $name {
             $(
-                // No `default`: schemars marks these members required. Serde itself decodes
-                // through `from_json_object`, which keeps a missing member as `Absent` so the
-                // validators report it.
                 #[serde(skip_serializing_if = "PayloadField::is_absent")]
                 pub $required_field: PayloadField<$required_ty, $wire>,
             )*
@@ -1134,10 +1119,6 @@ macro_rules! define_payload_root {
 }
 
 define_payload_root!(
-    // The lenient `entity` wire root declares the members of both EntityIR
-    // forms. Its published JSON Schema is the strict typed root `EntityRoot`
-    // (v1 or v2, selected by `entityVersion`), which norn-checker decodes it
-    // into; the doc comment below is that schema's description.
     /// The payload of an `entity` artifact: EntityIR v1 (`objectKind` and a
     /// `fields` map; no `entityVersion`) or EntityIR v2 (`entityVersion`
     /// "2.0" and exactly one definition: `objectType`, `interface`,
@@ -1171,7 +1152,6 @@ impl EntityPayload {
     }
 }
 
-// RelationIR v1 ([`RelationRoot`]); v2 relations are links on the entity root.
 define_payload_root!(RelationPayload {
     required { from => "from" as String, to => "to" as String }
     optional { cardinality => "cardinality" as RelationCardinalityV1 }
@@ -1279,10 +1259,6 @@ define_payload_root!(CustomizationPayload {
 });
 
 define_payload_root!(
-    // The lenient `setting` wire root. Its published JSON Schema is the strict
-    // typed root `SettingRoot`, whose `value` is typed by `valueType`; the
-    // per-member contract of `value` here is any JSON because it depends on
-    // its sibling. The doc comment below is that schema's description.
     /// The payload of a `setting` artifact: one reviewed, effective-dated
     /// value whose JSON type is fixed by `valueType`.
     #[schemars(with = "SettingRoot")]
@@ -1304,10 +1280,6 @@ define_payload_root!(
 );
 
 define_payload_root!(
-    // The lenient `business_pack` wire root declares the members of both pack
-    // forms. Its published JSON Schema is the strict typed root
-    // `BusinessPackRoot`, whose forms are told apart by `packKind`; the doc
-    // comment below is that schema's description.
     /// The payload of a `business_pack` artifact: a composition pack
     /// (`packKind: "composition"`, or omitted by IR `0.1` packs; `provides`,
     /// `artifacts`), an ontology pack (`packKind: "ontology"`; `sources`,
@@ -1334,10 +1306,6 @@ define_payload_root!(
 );
 
 define_payload_root!(
-    // The lenient `policy` wire root declares the members of all three Access
-    // forms. Its published JSON Schema is the strict typed root `PolicyRoot`
-    // (access, obligations, or approval form); the doc comment below is that
-    // schema's description.
     /// The payload of a `policy` (Access) artifact: the `AccessIR` form
     /// (`accessVersion` present), the versioned obligations form (any of
     /// `policyVersion`, `obligations`, `scopeRequired` present), or the
@@ -1360,7 +1328,6 @@ define_payload_root!(
     }
 );
 
-// The View root ([`ViewIrPayload`]).
 define_payload_root!(
     /// The payload of a `source_schema` artifact: a discovered source schema
     /// ([`source_schema::SourceSchemaIr`]).
@@ -1738,7 +1705,6 @@ impl Serialize for ArtifactEnvelope {
             scope: ScopeRefWire(&self.scope),
             dependencies: &self.dependencies,
             provenance: ArtifactProvenanceWire(&self.provenance),
-            // The bare kind-root object; `kind` above is the tag.
             payload: self.payload.to_json_value(),
         }
         .serialize(serializer)
@@ -1768,8 +1734,6 @@ impl Serialize for ScopeRefWire<'_> {
     where
         S: serde::Serializer,
     {
-        // Existing authoring fixtures omit unset optional fields. Persisted snapshots historically
-        // encode those fields as CBOR `null`, so retain that binary form for their stable hashes.
         if serializer.is_human_readable() {
             ScopeRefJson::from(self.0).serialize(serializer)
         } else {
@@ -1932,8 +1896,6 @@ impl<'de> Deserialize<'de> for ArtifactEnvelopeWire {
             return ArtifactEnvelopeWireDecoded::deserialize(deserializer).map(Self::from);
         }
 
-        // Capture the complete envelope before serde's flattened payload path
-        // buffers members through JsonValue's f64 number representation.
         let raw = Box::<RawValue>::deserialize(deserializer)?;
         let probe: ArtifactEnvelopeWidgetProbe =
             serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
@@ -2250,7 +2212,6 @@ mod tests {
     }
 
     fn entity_payload() -> JsonValue {
-        // Minimal valid entity payload: `fields` is required and must be an object.
         let mut fields_map: BTreeMap<String, JsonValue> = BTreeMap::new();
         let mut field_def: BTreeMap<String, JsonValue> = BTreeMap::new();
         field_def.insert("type".to_string(), JsonValue::String("text".to_string()));
@@ -2411,7 +2372,6 @@ mod tests {
 
     #[test]
     fn roundtrip_derived_view_ir_payload() {
-        // The typed View root decodes the validator-accepted payload and re-encodes it unchanged.
         let source = valid_derived_payload();
         let payload: ViewIrPayload =
             serde_json::from_value(source.clone()).expect("should deserialize");

@@ -617,9 +617,6 @@ fn collect(
         | Node::Number(_)
         | Node::String(_)
         | Node::Error { node: None, .. } => {}
-        // `$root` denotes the whole ZEN environment, not a field whose value
-        // can be resolved to the requested input object. Treat it as a
-        // pass-through so metadata consumers take the conservative union.
         Node::Root => output.whole_root = true,
         Node::Identifier(name) if *name == root => output.whole_root = true,
         Node::Identifier(name) => {
@@ -857,8 +854,6 @@ mod tests {
             read("sum(map(self.lines, #.document.total)) > 0"),
             one("lines", &["document.total"])
         );
-        // The whole element, and anything a nested closure reads, are reads it
-        // cannot resolve; the nested call's own argument is an outer read.
         assert_eq!(read("len(map(self.lines, #)) > 0"), one("lines", &[""]));
         assert_eq!(
             read("len(map(self.lines, map(#.parts, #.x))) > 0"),
@@ -879,15 +874,12 @@ mod tests {
 
     #[test]
     fn unary_tests_read_only_what_they_name_and_never_the_subject() {
-        // A string that merely spells the root, and a member of another
-        // root, read nothing of `principal`.
         for source in ["'principal', 'interest'", "> slice.principal_cap", "[1..5]"] {
             assert_eq!(
                 super::unary_test_reads(source, "principal").expect("a unary test"),
                 ExpressionReads::default(),
                 "{source}"
             );
-            // The same text is not a standard expression.
             assert!(expression_reads("> 5", "principal").is_err());
         }
         let reads = super::unary_test_reads("< principal.limit, > principal.floor", "principal")

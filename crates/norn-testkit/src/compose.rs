@@ -391,9 +391,6 @@ where
             turn
         );
 
-        // After every turn — not only at the end — the product's state,
-        // ledger prefix, and effect prefix equal the components'. A product
-        // that disturbs the other side and later restores it is caught here.
         let (left_state, left_ledger) = component_prefix(&left, left_done);
         let (right_state, right_ledger) = component_prefix(&right, right_done);
         prop_assert_eq!(

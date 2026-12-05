@@ -618,8 +618,6 @@ fn provisioning_binds_an_injected_identity_where_sql_identity_functions_are_excl
                 default.as_ref().err()
             );
             prop_assert!(fresh());
-            // A storage fault leaves either a fresh engine or, past the commit
-            // point (a lost reply), the complete provisioned cell; never a part.
             let mut committed = false;
             if let Some(index) = fault {
                 let fail = index.index(steps).saturating_add(1);

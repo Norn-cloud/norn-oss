@@ -135,8 +135,6 @@ fn oracle<M: DeciderModel>(
     turn: &TurnOf<M>,
     expected: Expected,
 ) -> StepResult<M::Decider> {
-    // Determinism is checked for every generated observation, including
-    // historical worlds that `step` refuses before consulting `decide`.
     let first = decider.decide(before, &turn.input, &turn.observations);
     let second = decider.decide(before, &turn.input, &turn.observations);
     assert_eq!(
@@ -247,8 +245,6 @@ impl<M: DeciderModel> StateMachineTest for DeciderMachine<M> {
                 sut.ledger.extend(accepted.events);
             }
             Err(_) => {
-                // A refused turn has no events or effects by construction
-                // (`StepError` carries none); the state must be untouched.
                 assert_eq!(
                     sut.state, before,
                     "law violated: a refused turn changed state"
@@ -264,8 +260,6 @@ impl<M: DeciderModel> StateMachineTest for DeciderMachine<M> {
             replayed, sut.state,
             "law violated: replay(ledger) != materialized state"
         );
-        // Folding is a monoid action of the ledger on states: resuming a
-        // replay from any split point reaches the same state.
         for split in 0..=sut.ledger.len() {
             let (prefix, suffix) = sut.ledger.split_at(split);
             let resumed = fold(&sut.decider, replay(&sut.decider, prefix), suffix);

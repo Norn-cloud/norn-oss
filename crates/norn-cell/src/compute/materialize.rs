@@ -450,8 +450,6 @@ impl<E: SqlEngine> CellStore<E> {
             table: "_norn_transform_materialization".to_owned(),
             column: "result".to_owned(),
         };
-        // A result stored by an earlier envelope format is a cache miss: the
-        // read recomputes it. One that decodes must verify.
         let Ok(result) = serde_json::from_str::<TransformResult>(&text) else {
             return Ok(None);
         };

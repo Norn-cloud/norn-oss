@@ -255,9 +255,7 @@ fn admits_direct_multi_hop_cross_entity_and_base_compensations() {
     let archive = contact_action("archive", Some("crm.contact.restore"), |spec| {
         spec.lifecycle = ArtifactLifecycle::Draft;
     });
-    // Multi-hop reachability: approve -> approved -> posted -> archived, where restore fires.
     let approve = contact_action("approve", Some("crm.contact.restore"), |_| {});
-    // Cross-entity compensation (e.g. posting compensated by creating a separate Refund).
     let refund = refund_create_action("fin.refund.create.action", "fin.refund.create");
     let post = contact_action("post", Some("fin.refund.create"), |_| {});
 
@@ -313,7 +311,6 @@ fn refuses_candidate_to_base_compensation_cycle() {
         "{base_cycle_errors:?}"
     );
 
-    // Direct candidate <-> base 2-cycle: candidate recurs via the base action's compensation.
     let base_returning = contact_action("restore", Some("crm.contact.archive"), |_| {});
     let cand_returning = contact_action("archive", Some("crm.contact.restore"), |_| {});
     let mutual_base_errors =
@@ -326,9 +323,6 @@ fn refuses_candidate_to_base_compensation_cycle() {
 
 #[test]
 fn skips_spurious_cycle_on_ambiguous_return_edge() {
-    // Candidate `archive` duplicates base `archive` and points to `restore`,
-    // which points back to `archive` (ambiguous across candidate + base).
-    // Duplicate + ambiguity are reported without a misleading cycle finding.
     let base_archive = contact_action("archive", None, |spec| {
         spec.artifact_id = "crm.contact.archive.base.action";
     });

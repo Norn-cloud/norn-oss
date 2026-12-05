@@ -520,7 +520,6 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         expected_slots: usize,
         rows: impl Iterator<Item = SqlRow>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
-        // A matching sparse snapshot pin proves that omitted slots are empty.
         let mut result: EffectiveMarkings = self
             .model
             .effective_property_markings(object_type)?
@@ -872,8 +871,6 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         if self.model.tables(object_type)?.is_empty() {
             return Err(CellError::UnknownObjectType(object_type.to_owned()));
         }
-        // Bound the entire indexed `(world, root_type)` primary-key range so
-        // sibling subtypes cannot force an unbounded scan before LIMIT triggers.
         let bound_sql = format!(
             "SELECT COUNT(*) FROM ( \
                SELECT 1 FROM \"{fv}\" \

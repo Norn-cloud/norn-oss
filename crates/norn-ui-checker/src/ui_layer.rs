@@ -278,9 +278,6 @@ impl Layer<'_> {
         }
         let mut inside = BTreeSet::new();
         descendants(self.node, &mut inside);
-        // Escape is the dismissal every person can make: it closes the layer and raises
-        // `onOpenChange`, or it is refused and raises `onDismissAttempt`. A computed
-        // `dismissible` may do either, so each needs its own way out.
         let escape = if escape_closes {
             Some(OPEN_CHANGE)
         } else {

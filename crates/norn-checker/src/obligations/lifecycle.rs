@@ -106,7 +106,6 @@ fn push(
     Ok(())
 }
 
-// Match the native governing-law resolver's applicability and B2 scope boundary.
 fn unsupported_binding(
     object: &EffectiveObjectType,
     laws: &[(&ArtifactEnvelope, LawIR)],

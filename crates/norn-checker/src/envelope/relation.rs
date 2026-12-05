@@ -36,10 +36,6 @@ pub(super) fn validate_relation_payload(
         CODE,
     );
 
-    // Canonical RelationIR v0: `from`/`to` name the source and target entity kinds
-    // (entity-kind references such as "retail.Item"), and both are required. The relation's
-    // kind is its artifact identity (id/name), not a payload field — mirrors the reset-era
-    // retail pack, the only concrete RelationIR producer.
     if let Some(source) = require_non_empty_field(
         payload,
         "from",
@@ -70,7 +66,6 @@ pub(super) fn validate_relation_payload(
         ));
     }
 
-    // Optional `cardinality`: when present it must name a known relation cardinality.
     if let Some(cardinality) = payload.get("cardinality") {
         match cardinality.as_string() {
             Some("one_to_one" | "one_to_many" | "many_to_one" | "many_to_many") => {}

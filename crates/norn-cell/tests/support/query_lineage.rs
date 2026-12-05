@@ -168,7 +168,6 @@ pub(crate) fn loaded_with_extra_source_bytes(
                 .expect("envelope")
                 .insert("payload_digest".into(), V::from(digest));
         }
-        // The cell computes both the mapping and its bundle identity before processing.
         let (id, _) = store
             .inject_mapping_bundle(&raw, &input)
             .expect("sealed capture");

@@ -498,7 +498,6 @@ fn decimal_wire_schema_rewrites_nested_arrays_and_server_filled_ignores_string_a
     assert_eq!(props["amount"]["anyOf"][0]["type"], "string");
     assert!(props.get("note").is_none());
     assert!(props.get("actor_input").is_none());
-    // Already-nullable property is not wrapped in nested anyOf.
     assert_eq!(props["already_nullable"]["anyOf"][0]["type"], "string");
     assert_eq!(props["already_nullable"]["anyOf"][1]["type"], "null");
 }

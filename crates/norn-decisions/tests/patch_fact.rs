@@ -88,7 +88,6 @@ fn malformed_patches_are_refused() {
     ] {
         assert!(lower_fact_record(&record(text)).is_err(), "{case}");
     }
-    // `patch` is never a canonical fact change on its own.
     assert!(
         norn_ir::runtime::decode::<FactChange>(&record(
             r#"{"op":"patch","objectType":"stock.Bin","key":"B"}"#

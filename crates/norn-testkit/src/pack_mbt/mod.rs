@@ -152,7 +152,6 @@ impl AdmittedPack {
             name: name.into(),
             ..Self::default()
         };
-        // A map names its target by entity artifact id; resolved to the type below.
         let mut entity_types = BTreeMap::new();
         let mut mapped: Vec<(String, BTreeSet<String>)> = Vec::new();
         for envelope in envelopes {

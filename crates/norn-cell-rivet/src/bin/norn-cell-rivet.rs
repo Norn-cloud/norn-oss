@@ -67,7 +67,6 @@ async fn main() -> Result<()> {
         )
     });
     let mut runner_config = rivetkit::ServeConfig::from_env()?;
-    // The runner joins the named engine and never starts or downloads one.
     runner_config.engine_spawn = rivetkit::EngineSpawnMode::Never;
     runner_config.engine_auto_download = false;
     let shutdown = CancellationToken::new();
@@ -138,7 +137,6 @@ async fn serve_actors(config: rivetkit::ServeConfig, shutdown: CancellationToken
                 tracing::warn!(error = %format!("{error:#}"), retry_in = ?backoff, "joining the engine failed; retrying");
             }
         }
-        // A connection that lasted resets the backoff.
         if started.elapsed() > LONGEST.saturating_mul(2) {
             backoff = FIRST;
         }

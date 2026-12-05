@@ -537,7 +537,6 @@ fn lifecycle_diagrams_match_the_projection() {
         "commerce.PurchaseOrder.entity.v2"
     );
     assert_eq!(diagrams[0]["property"], "status");
-    // The golden of norn-projections' tests/lifecycle_diagram.rs.
     assert_eq!(
         diagrams[0]["mermaid"],
         "stateDiagram-v2
@@ -616,7 +615,6 @@ fn runtime_values_match_the_pinned_golden() {
     let golden: Value = serde_json::from_str(&golden).expect("golden");
     assert_eq!(output["canonical"], golden["hashed"]["norn1Canonical"]);
     assert_eq!(output["sha256"], golden["hashed"]["norn1Sha256"]);
-    // Out of range is an input error, never a rounding.
     assert!(output_of("runtime-value-out-of-range").starts_with("error: "));
 }
 
@@ -776,7 +774,6 @@ fn agent_admission_reports_every_rule_with_a_payload_pointer() {
             "/budgets/maxRuns",
             "T2",
         ),
-        // 1000.00000000000000000000001 would round to the cap through f64.
         (
             "agent.validation.budget_unbounded",
             "/budgets/maxCostUsd",

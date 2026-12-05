@@ -220,12 +220,10 @@ mod tests {
     fn parse_is_exact_or_rejected() -> Result<(), crate::ExprError> {
         assert_eq!("1.50".parse::<Number>()?, "1.5".parse::<Number>()?);
         assert_eq!("-0".parse::<Number>()?.as_str(), "0");
-        // Beyond f64's exact-integer range, still exact.
         assert_eq!(
             "9007199254740993".parse::<Number>()?.as_str(),
             "9007199254740993"
         );
-        // Beyond the engine's 96-bit decimal: rejected, never rounded.
         assert!("79228162514264337593543950336".parse::<Number>().is_err());
         assert!("0.00000000000000000000000000001".parse::<Number>().is_err());
         Ok(())

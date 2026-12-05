@@ -202,7 +202,6 @@ type WindowKey = (i64, u32);
 impl PredicateWindow {
     fn key(&self, value: &str) -> Option<WindowKey> {
         match self.kind {
-            // A valid `YYYY-MM-DD` spelling orders lexically by day.
             PredicateWindowKind::Date => {
                 norn_expr::temporal::validate_date(value)
                     .ok()
@@ -308,7 +307,6 @@ pub(crate) fn recheck_predicate_reads<V: CommitView + ?Sized>(
             members.sort();
             members
         };
-        // One more than recorded is enough to see any phantom addition.
         let limit = read.members.len().saturating_add(1);
         let Some(current) = view
             .predicate_members(&read.predicate, limit)

@@ -1,4 +1,3 @@
-// Fixture decoding and exact outcome matching use expect/panic only in this test.
 #![allow(
     clippy::expect_used,
     clippy::panic,

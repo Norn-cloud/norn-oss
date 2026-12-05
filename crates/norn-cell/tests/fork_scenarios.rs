@@ -207,7 +207,6 @@ fn seed_main_with_payment_and_timer(cell: &mut SimCell) -> TestResult {
                     values: conversion_values(100_000, 80_000, "2026-07-08T00:00:00Z")?,
                 },
             },
-            // Dated 2026-07-15: excluded when effective clock is 2026-07-10, included after +14d.
             FactWrite {
                 key: FactKey::new(query_support::TYPE, "lot-future-effective"),
                 expected: FactVersion(0),
@@ -357,7 +356,6 @@ fn run_scripted_scenario(
         },
     )?;
 
-    // At effective = 2026-07-10T00:00:00Z, lot-future-effective (2026-07-15) is excluded.
     let early =
         scenario.evaluate_question(plan, query_context_with_heartbeat(CLOCK), |_| Ok(true))?;
     assert_eq!(
@@ -367,13 +365,11 @@ fn run_scripted_scenario(
     assert_eq!(early.result.freshness, Freshness::Exact);
     assert!(!early.result.rows.contains_key("\"2026-07-13\""));
 
-    // Advance ONLY effective clock +14 days (to 2026-07-24): recorded clock & due timers stay at CLOCK.
     let eff = scenario.advance_effective_by(14 * DAY_MS)?;
     assert_eq!(eff.effective.as_millis(), EFFECTIVE_START + 14 * DAY_MS);
     assert_eq!(eff.recorded.as_millis(), CLOCK);
     assert_eq!(scenario.clock_due()?, None);
 
-    // Effective advance alone now includes lot-future-effective (2026-07-15) and changes pins.
     let obs_pay = scenario.observations("apply-payment-fixture")?;
     assert_eq!(obs_pay.clock, eff);
     assert_eq!(
@@ -384,7 +380,6 @@ fn run_scripted_scenario(
     );
     consume_simulated_payment(&mut scenario, obs_pay.entropy)?;
 
-    // Advance recorded virtual clock +2 days -> due timer fires; old CLOCK heartbeat is now Stale.
     scenario.advance_recorded_by(2 * DAY_MS)?;
     let obs_timer = scenario.observations("fire-restock-timer")?;
     consume_due_timer(&mut scenario, "lot-timer", obs_timer.entropy)?;
@@ -441,7 +436,6 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
         Err(CellError::WorldSimulationForbidden)
     ));
 
-    // Opening with recorded clock behind cell.now() refuses stale_input.
     let behind_open = ForkScenario::open(
         behind_cell,
         BTreeMap::new(),
@@ -453,7 +447,6 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
         Err(CellError::ComputeRefused("core.compute.stale_input"))
     ));
 
-    // WORLD-FORK: fork refuses real perform and refuses unfixtured apply_fixture_perform.
     let mut scenario = ForkScenario::open(
         fork_cell,
         BTreeMap::new(),
@@ -474,7 +467,6 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
     ));
     assert_eq!(fork_dispatches.load(Ordering::SeqCst), 0);
 
-    // QueryContext scope & world mismatches fail closed instead of being overwritten.
     let mut bad_scope = query_context_with_heartbeat(CLOCK);
     bad_scope.scope = "other_org/prod".to_owned();
     assert!(matches!(
@@ -488,7 +480,6 @@ fn main_cell_refuses_fork_scenario_and_guards_clocks_scopes_and_fixtures() -> Te
         Err(CellError::ForkInvalidWorld)
     ));
 
-    // Rewinding virtual effective or recorded clocks fails closed.
     assert!(matches!(
         scenario.advance_effective_to(LogicalTime::from_millis(CLOCK - 1)),
         Err(CellError::ComputeRefused("core.compute.stale_input"))
@@ -517,7 +508,6 @@ fn deterministic_scenario_replay_produces_identical_entropy_images_and_metrics()
     assert_eq!(after_1, after_2);
     assert_eq!(img_1, img_2);
 
-    // Different seed changes entropy AND the entropy-driven turn's metric answer.
     let (ctx_b, _early_b, after_b, _img_b) =
         run_scripted_scenario(main_cell.store(), &plan, "replay-sim", SEED_B)?;
     assert_ne!(ctx_1.recorded_entropy, ctx_b.recorded_entropy);
@@ -564,7 +554,6 @@ fn open_decision_scenario_d1(
     let sim_d1 = d1
         .apply_fixture_perform()?
         .ok_or("expected D1 fixture result")?;
-    // Consume cmd-pay-1 and enqueue a follow-up supplier command for nested S_1 to simulate.
     d1.commit(
         CellCommit {
             writes: vec![FactWrite {
@@ -705,7 +694,6 @@ fn qualify_nested_stress_scenario(
         s1.store().transparency_checkpoint(),
         Err(CellError::ForkEvidenceForbidden)
     ));
-    // Nested S_1 inherits pending cmd-carrier-s1 and refuses real perform or unfixtured apply.
     assert!(matches!(
         s1.perform(),
         Err(CellError::WorldPerformForbidden)
@@ -720,7 +708,6 @@ fn qualify_nested_stress_scenario(
     let obs_timer = s1.observations("s1-stress-timer")?;
     consume_due_timer(&mut s1, "lot-s1-stress", obs_timer.entropy)?;
 
-    // Evaluate S_1 with refreshed heartbeat vs stale heartbeat.
     let s1_stale = s1.evaluate_question(plan, query_context_with_heartbeat(CLOCK), |_| Ok(true))?;
     assert_eq!(s1_stale.result.freshness, Freshness::Stale);
     let s1_answer = s1.evaluate_question(
@@ -756,7 +743,6 @@ fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> 
     let mut main_cell = open_sim_cell(main_store, Arc::clone(&main_dispatches))?;
     seed_main_with_payment_and_timer(&mut main_cell)?;
 
-    // Build an identical reference main cell (trace `t \ F`) to verify FORK-NONINTERFERE.
     let ref_dispatches = Arc::new(AtomicU64::new(0));
     let mut ref_main = open_sim_cell(
         CellStore::open_in_memory(model)?,
@@ -771,14 +757,12 @@ fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> 
     let d1_answer =
         d1.evaluate_question(&plan, query_context_with_heartbeat(CLOCK), |_| Ok(true))?;
 
-    // Interleave real main perform + commit while forks exist (FORK-NONINTERFERE).
     execute_main_perform_and_consume(&mut main_cell)?;
     execute_main_perform_and_consume(&mut ref_main)?;
 
     qualify_nested_stress_scenario(&d1, &d1_answer, main_base.commits, &plan)?;
     assert_eq!(d1_dispatches.load(Ordering::SeqCst), 0);
 
-    // D_1 is completely uncontaminated by S_1 (still has pending cmd-carrier-s1 and unchanged image).
     assert_eq!(d1.pending_commands()?.len(), 1);
     assert_eq!(d1.store().image()?, d1_image_before_s1);
     assert_eq!(d1.context(), &d1_ctx_before_s1);
@@ -787,7 +771,6 @@ fn nested_scenario_s1_isolates_virtual_clock_and_fixtures_from_d1_and_main() -> 
         d1_answer
     );
 
-    // FORK-NONINTERFERE: main matches reference trace `t \ F` across ledger, outbox, and metrics.
     assert_eq!(main_dispatches.load(Ordering::SeqCst), 1);
     assert_eq!(ref_dispatches.load(Ordering::SeqCst), 1);
     assert_eq!(main_cell.pending_commands()?.len(), 0);

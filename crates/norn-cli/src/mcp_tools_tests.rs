@@ -318,7 +318,6 @@ fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_t
         "src/app/model.ts",
         &format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}"),
     );
-    // A `../` import that stays inside the root still resolves (through the root handle).
     let compiled = call(
         &ws,
         "norn.compile",
@@ -328,7 +327,6 @@ fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_t
         compiled.get("count").and_then(Value::as_u64).unwrap() >= 1,
         "{compiled}"
     );
-    // The fd-relative walker never receives a `..` in confined mode: it refuses one outright.
     let root = crate::authoring::TrustedDir::open(&ws.0).unwrap();
     let mut budget = crate::authoring::InvocationBudget::new();
     let refused = root

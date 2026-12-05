@@ -458,8 +458,6 @@ fn read_candidates<E: SqlEngine>(
             .map_err(Refusal::host)?;
         context.push((row, sources));
     }
-    // Marked values anywhere in the cell, bounded: they are tokenized
-    // wherever the text names them, whoever may read them.
     let mut scanned = Vec::new();
     if !catalog.is_empty() {
         let mut budget = MAX_SCAN_ROWS;
@@ -576,9 +574,7 @@ fn tokenize(
     scanned: &[Candidate],
 ) -> Tokenized {
     let mut tokens = Tokens::default();
-    // Context fields first, so their tokens number from 1 in reading order.
     let (field_tokens, mut withheld) = context_tokens(&mut tokens, context_fields, revealed);
-    // 1. Revealable marked values in the text (longest first, never inside a token).
     let mut values: Vec<&Candidate> = context_fields
         .iter()
         .filter(|candidate| candidate.text && revealed(candidate))
@@ -620,7 +616,6 @@ fn tokenize(
             }
         }
     }
-    // 2. The detector pass over what is left.
     for (kind, start, end) in detect(text) {
         if overlaps(&spans, start, end) {
             continue;
@@ -808,8 +803,6 @@ fn guarded_at<E: SqlEngine>(
     reader: &StoreReader<'_, E>,
     guard_id: u64,
 ) -> Result<Option<Guarded>, Refusal> {
-    // Ledger positions are ordered by commit (a commit without events has
-    // none): search the first position whose commit is not before it.
     let entry_at = |seq: u64| -> Result<Option<norn_cell::LedgerEntry>, Refusal> {
         Ok(reader
             .ledger_page(seq.saturating_sub(1), 1)
@@ -975,8 +968,6 @@ fn scope_gate<E: SqlEngine>(
     scope: &ScopeQuery,
     actor: &str,
 ) -> Result<(), Refusal> {
-    // The guard is a member's metadata-level call: the same grant as
-    // reading the cell's definitions, in the cell's own scope.
     host.scope()
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_outside| crate::authz::read_denied())?;
@@ -1002,7 +993,6 @@ fn restore_one<E: SqlEngine>(
     let kept = || Ok((entry.token.clone(), "kept".to_owned()));
     match entry.source {
         NornGuardSource::Detected => match &entry.literal {
-            // The author typed it; nobody else gets it back.
             Some(literal) if event.actor == actor => Ok((literal.clone(), "restored".to_owned())),
             _ => kept(),
         },
@@ -1012,8 +1002,6 @@ fn restore_one<E: SqlEngine>(
             else {
                 return kept();
             };
-            // The row as it is now, its current markings joined with those
-            // the guard saw: a marking added since still decides.
             let read = {
                 let cell = host.cell()?;
                 let reader = cell.store().read();
@@ -1065,7 +1053,6 @@ fn restore_one<E: SqlEngine>(
                 reveals.push(receipt.commit_seq);
                 return Ok((value, "restored".to_owned()));
             }
-            // Everyone else reads the field's projection.
             let mask =
                 privacy::strongest(catalog, &markings).unwrap_or(norn_ir::MaskPolicy::Refuse {});
             match row.values.get_mut(property) {

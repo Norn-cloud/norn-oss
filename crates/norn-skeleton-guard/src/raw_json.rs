@@ -105,7 +105,6 @@ impl RawJsonBytesVisitor {
                     self.use_tree(prefix, item);
                 }
             }
-            // `use serde_json::*;` imports `to_vec` and friends unqualified.
             syn::UseTree::Glob(_) => {
                 if prefix.last().is_some_and(|last| self.crates.contains(last)) {
                     self.found.push("serde_json::*".to_owned());

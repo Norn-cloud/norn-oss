@@ -608,8 +608,6 @@ fn check_evidence_list(
     }
 }
 
-// Source compiler output is a proposal. Canonical admission remains owned by
-// the checker, rather than duplicated in the IO-free syntax compiler.
 fn check_standard_source_admission(document: &SourceSchemaIr, out: &mut Vec<Diagnostic>) {
     if document.adapter.name != norn_ir::source_schema::XSD_READER_ADAPTER {
         return;
@@ -621,7 +619,6 @@ fn check_standard_source_admission(document: &SourceSchemaIr, out: &mut Vec<Diag
         .and_then(|slots| slots.get(slot))
         .and_then(norn_ir::JsonValue::as_object)
         .and_then(|profile| profile.get("admission"));
-    // JSON Pointer to the admission: the slot name's `/` escapes as `~1`.
     let pointer = format!(
         "/extensions/{}/admission",
         slot.replace('~', "~0").replace('/', "~1")
@@ -629,9 +626,6 @@ fn check_standard_source_admission(document: &SourceSchemaIr, out: &mut Vec<Diag
     match admission {
         Some(source) => {
             for mut diagnostic in crate::ontology::check_source_admission(source) {
-                // The pack checker validates the admission as `sources[0]` of a
-                // synthetic pack and reports a dotted path; translate the part
-                // inside that source into JSON Pointer segments.
                 let inner = diagnostic.path.take().unwrap_or_default();
                 diagnostic.path = Some(format!("{pointer}{}", admission_pointer(&inner)));
                 out.push(diagnostic.into());

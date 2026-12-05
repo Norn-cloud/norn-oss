@@ -126,8 +126,6 @@ pub(super) fn build_action_commands<X>(
                 "actionCall".to_owned(),
                 RuntimeValue::String(action_call.to_owned()),
             );
-            // The normal decision commit derives the command id and external
-            // idempotency key from the action turn and this stable index.
             Ok(record)
         })
         .collect()
@@ -400,9 +398,6 @@ fn prepare_action_input_inner<'a, X>(
 ) -> Result<ActionInputPreparation<'a>, ActionRefusal<X>> {
     let profile = ResourceLimitProfile::norn_limits_v1();
     let max_input_bytes = usize::try_from(profile.slice.max_canonical_bytes).unwrap_or(usize::MAX);
-    // Rejects injected identity fields and, for prepared actions, refuses
-    // oversized raw input by its canonical size before any clone, decode or
-    // normalization work.
     check_action_identity_input::<X>(action, raw_input, actor, max_input_bytes)?;
     let has_preparation = has_action_preparation_features(action);
     let normalized = normalize_action_input::<X>(action, raw_input)?;
@@ -498,7 +493,6 @@ pub(super) fn check_action_identity_input<X>(
     actor: Option<&str>,
     max_bytes: usize,
 ) -> Result<(), ActionRefusal<X>> {
-    // Validate the principal before any traversal of caller input.
     if actor.is_some_and(|a| {
         a.len() > max_bytes || a.trim().is_empty() || norn_ir::canonical::nfc(a) != a
     }) {
@@ -787,8 +781,6 @@ pub(super) fn action_expression_context(
     let slice = expression_object(slice)?;
     context.insert("input".to_owned(), ExprValue::Object(input));
     context.insert("slice".to_owned(), ExprValue::Object(slice));
-    // A declared `aggregates` operand shadows an input field of that name,
-    // which stays reachable as `input.aggregates` (as the checker types it).
     if let Some(aggregates) = aggregates {
         context.insert(
             "aggregates".to_owned(),
@@ -866,8 +858,6 @@ pub(super) fn check_action_record_size<X>(
     record: &ActionCallRecord,
     limits: &EnvelopeLimits,
 ) -> Result<(), ActionRefusal<X>> {
-    // Existing actions without the new preparation phases retain their
-    // admitted input/receipt behavior, including command-only actions.
     if !has_action_preparation_features(action)
         && !record.effective_input.as_ref().is_some_and(|effective| {
             record

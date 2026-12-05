@@ -668,9 +668,6 @@ impl Model {
                 return Ok(Expr::Other(self.render_blank(blank, depth)?));
             };
             let has_qualifier = one(OWL_ON_CLASS).is_some() || one(OWL_ON_DATA_RANGE).is_some();
-            // A restriction with more than one constructor (or mismatched
-            // qualifier) is not one OWL restriction; keep it whole rather than
-            // pick one reading.
             let constructors = self
                 .subjects
                 .get(blank)

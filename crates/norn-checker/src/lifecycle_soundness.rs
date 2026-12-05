@@ -399,9 +399,6 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
         || machine.transitions.iter().any(|edge| {
             edge.trigger.is_some() || edge.mode.is_some() || edge.compensated_by.is_some()
         });
-    // With no ending, completion is undefined: report that once and skip the
-    // completion findings (traps, unknown completion, deadlines without a
-    // remedy), but still check events, waits, timer cycles and compensation.
     let no_ending = net.endings.iter().all(Option::is_none);
     if no_ending {
         if !opted_in {
@@ -420,7 +417,6 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
     let state_name = |state: usize| machine.states.get(state).copied().unwrap_or_default();
     let mut stuck = BTreeSet::new();
     for (state, outcome) in verdict.states.iter().enumerate() {
-        // A state without any exit is `lifecycle.validation.dead_end_state`'s.
         if no_ending || !outcome.reachable || outcome.deadlock {
             continue;
         }
@@ -565,7 +561,6 @@ fn check_compensation(machine: &Machine<'_>, out: &mut Vec<Finding>) {
                 ))
             )
         };
-        // Product state `2 * state + owed`.
         let mut product = Net {
             states: states.saturating_mul(2),
             initial: machine
@@ -598,7 +593,6 @@ fn check_compensation(machine: &Machine<'_>, out: &mut Vec<Finding>) {
                     } else {
                         owed
                     };
-                    // Reachability only: every declared step counts.
                     product.edges.push(NetEdge::guarded(
                         from.saturating_mul(2).saturating_add(owed),
                         to.saturating_mul(2).saturating_add(after),
@@ -752,7 +746,6 @@ pub fn cancellation_gate(
     let mut blocking = BTreeSet::new();
     for (state, outcome) in verdict.states.iter().enumerate() {
         let name = machine.states.get(state).copied().unwrap_or_default();
-        // A terminal state has already ended; cancelling there opens no new dead end.
         if !open.get(state).copied().unwrap_or(false)
             || outcome.completion == Completion::Must
             || machine.terminal.contains(name)
@@ -887,7 +880,6 @@ mod tests {
     #[test]
     fn a_planted_trap_is_found_though_every_state_has_an_exit() {
         let mut chart = order(&json!({}));
-        // review <-> appeal: both have exits, neither reaches an ending.
         chart["transitions"] = json!([
             {"id": "confirm", "from": ["draft"], "to": "confirmed"},
             {"id": "discard", "from": ["draft"], "to": "cancelled"},
@@ -935,7 +927,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(codes::COMPLETION_UNKNOWN, true)]
         );
-        // Without any LIFE-SOUND member the Unknown is left to the bounded graph.
         let mut legacy = chart;
         legacy["endings"] = json!([]);
         if let Some(ship) = legacy["transitions"][2].as_object_mut() {
@@ -1020,7 +1011,6 @@ mod tests {
         let found = codes_of(&lifecycle(chart), &states);
         assert!(!found.contains(&codes::WAIT_WITHOUT_DEADLINE), "{found:?}");
         assert!(found.contains(&codes::TIMER_CYCLE), "{found:?}");
-        // review escalates back to confirmed, so the deadline has a remedy.
         assert!(
             !found.contains(&codes::DEADLINE_WITHOUT_REMEDY),
             "{found:?}"
@@ -1082,7 +1072,6 @@ mod tests {
 
     #[test]
     fn a_cancellable_deadline_is_admitted_only_where_every_cancelling_state_still_ends_well() {
-        // confirm opens the deadline; shipped is completed, refunded compensated.
         let chart = || {
             json!({
                 "property": "status", "initial": ["draft"],
@@ -1118,7 +1107,6 @@ mod tests {
             cancellation_gate(&lifecycle(chart()), &states, "post"),
             Err(CancellationRefusal::UnknownTrigger)
         );
-        // review can now only be cancelled: a cancelled ending is not good or compensated.
         let mut dead = chart();
         dead["transitions"][3] = json!({"id": "drop", "from": ["review"], "to": "cancelled"});
         let Err(CancellationRefusal::DeadEnd(failure)) =
@@ -1129,7 +1117,6 @@ mod tests {
         assert_eq!(failure.states, ["review"]);
         assert_eq!(failure.unreachable, ["review"]);
         assert_eq!(failure.blocking.len(), 0);
-        // a guarded refund leaves review Unknown: the guard is the smallest blocking set.
         let mut guarded = chart();
         guarded["transitions"][3]["guards"] = json!(["self.paid"]);
         let Err(CancellationRefusal::DeadEnd(failure)) =
@@ -1141,7 +1128,6 @@ mod tests {
         assert_eq!(failure.unreachable.len(), 0);
         assert_eq!(failure.blocking, ["refund"]);
         assert!(failure.message().contains("smallest blocking set"));
-        // An unclassified terminal is not a declared good ending.
         let mut undeclared = chart();
         undeclared["endings"] = json!([]);
         assert!(matches!(

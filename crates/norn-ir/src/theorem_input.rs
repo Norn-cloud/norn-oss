@@ -79,8 +79,6 @@ where
 }
 
 fn closed_source_law_schema(schema: &mut schemars::Schema) {
-    // Keep the canonical LawIR reference, adding only this input profile's
-    // restrictions. General LawIR continues to support its existing vocabulary.
     schema.insert(
         "allOf".to_owned(),
         serde_json::json!([{

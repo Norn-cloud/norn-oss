@@ -168,7 +168,6 @@ fn a_null_enum_member_counts_only_where_the_type_admits_null() {
 
 #[test]
 fn reference_fan_out_is_bounded_by_the_node_budget() {
-    // Four references per level, sixteen levels: 4^16 leaves within the depth limit.
     let mut defs = serde_json::Map::new();
     for level in 1_u32..16 {
         let next = format!("#/$defs/{}", level.saturating_add(1));

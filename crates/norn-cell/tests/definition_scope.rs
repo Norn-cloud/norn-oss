@@ -64,7 +64,6 @@ fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
     let model = item_model()?;
     let mut store = CellStore::open_in_memory(model.clone())?;
 
-    // Different orgId must fail closed.
     let wrong_org = entity_envelope(
         "defs.Item.entity",
         "defs.Item",
@@ -92,7 +91,6 @@ fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
         "check_definitions_in_scope must refuse wrong-org artifact: {checked:?}"
     );
 
-    // Narrower tenant-scoped extension must fail closed against org_demo/dev cell scope.
     let valid_item = entity_envelope(
         "defs.Item.entity",
         "defs.Item",
@@ -134,7 +132,6 @@ fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
         "install_definitions must refuse narrower tenant extension outside cell scope: {ext_err:?}"
     );
 
-    // Same cell scope succeeds.
     store.install_definitions(model, input_for(&[valid_item])?, Some(0), "org_demo/dev")?;
     Ok(())
 }
@@ -154,8 +151,6 @@ fn install_definitions_refuses_cross_scope_supertype_inside_cell_set() -> TestRe
     let model = Model::from_definitions(&[super_def, sub_def], &[])?;
     let mut store = CellStore::open_in_memory(model.clone())?;
 
-    // Both artifacts individually pass org_demo/dev cell visibility, but global defs.Child
-    // extending org_demo/dev defs.Base is a cross-scope entity reference and must fail closed.
     let base_scoped = entity_envelope(
         "defs.Base.entity",
         "defs.Base",
@@ -299,7 +294,6 @@ fn only_the_exact_kernel_record_types_ride_beside_a_definition_set() -> TestResu
         json!({ "id": "exfiltrated", "type": { "kind": "text" }, "constraints": { "nullable": true } }),
     )?);
     let recording = norn_cell::kernel_record_types_recording_principal_inputs();
-    // Optional exact Function command state record for cells accepting Function receipts.
     let mut with_function_cmd = exact.clone();
     with_function_cmd.push(norn_cell::function_command_record_type());
     let mut tampered_function_cmd = exact.clone();
@@ -308,7 +302,6 @@ fn only_the_exact_kernel_record_types_ride_beside_a_definition_set() -> TestResu
         json!({ "id": "extra", "type": { "kind": "text" }, "constraints": { "nullable": true } }),
     )?);
     tampered_function_cmd.push(bad_fn_cmd);
-    // Optional exact observed-delete tombstone record for cells installing mappings (#1028).
     let mut with_tombstone = exact.clone();
     with_tombstone.push(norn_cell::observed_tombstone_record_type());
     let mut tampered_tombstone = exact.clone();

@@ -146,8 +146,6 @@ fn unknown_subject_has_its_own_code_and_exactly_that_codes_guidance() {
             finding["message"],
             format!("no single {name} is named \"not-present\"; found 0")
         );
-        // The finding carries its own code's guidance, read back from the registry,
-        // and not the law-binding advice this refusal used to borrow.
         let registered = norn_checker::codes::lookup("explain.selector.unknown_subject").unwrap();
         let borrowed =
             norn_checker::codes::lookup(norn_checker::verification::codes::UNKNOWN_BINDING)
@@ -164,8 +162,6 @@ fn unknown_subject_has_its_own_code_and_exactly_that_codes_guidance() {
 
 #[test]
 fn every_v2_finding_carries_the_guidance_registered_for_its_own_code() {
-    // The findings are the checker's own, projected as v2.
-    // Every declaration twice: an inadmissible set.
     let mut broken = pool();
     broken.extend(pool());
     let errors = explain(
@@ -205,8 +201,6 @@ fn every_v2_finding_carries_the_guidance_registered_for_its_own_code() {
 
 #[test]
 fn every_law_carries_its_own_obligations() {
-    // A goal's `law` is the law's position among every law artifact of the
-    // pool, by id; an explained law must hold only the goals with its own index.
     let pool = pool();
     let mut ids: Vec<_> = pool
         .iter()

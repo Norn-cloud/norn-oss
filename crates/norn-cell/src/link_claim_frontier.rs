@@ -282,8 +282,6 @@ pub(crate) fn insert_claim_row<E: SqlEngine>(
     active: bool,
 ) -> Result<(), CellError> {
     let contribution_id = claim.contribution_id()?;
-    // Preserve exact Unicode spelling of immutable claim provenance (no NFC
-    // rewriting) so resealing retained claims matches `_norn_fact_values`.
     let claim_json = serde_json::to_string(claim)?;
     let event_keys_json = serde_json::to_string(&meta.event_keys)?;
     let commit_seq_i64 = to_i64(commit_seq, "claim commit_seq")?;

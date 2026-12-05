@@ -423,10 +423,6 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
         event: &RuntimeValue,
         violated: &mut BTreeSet<(String, String, String)>,
     ) {
-        // Dispatch internally-tagged `ObservationEvent` variants directly from
-        // the `RuntimeValue` object so `DataQualityFinding` (which embeds
-        // `RuntimeValue` / `RawValue` fields) is never buffered through serde's
-        // `#[serde(tag = "op")]` `Content` deserializer.
         if let RuntimeValue::Object(obj) = event
             && let Some(op) = obj.get("op").and_then(RuntimeValue::as_str)
         {
@@ -541,9 +537,6 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
             let item_key = resolve_concrete_key(&reader, item.key.clone());
             direct_keys.insert(item_key.clone());
             self.record_subject_law_holds(&ctx, &item_key, Some(&item.values), None);
-            // A write to an object referenced by a link re-evaluates only laws
-            // on the connected neighbor that actually read that specific edge
-            // and matching endpoint type.
             if let Ok(edges) =
                 reader.links_touching(MAIN_WORLD, item_key.object_type.as_str(), &item_key.key)
             {
@@ -802,8 +795,6 @@ fn linked_law_condition_active<S: SqlEngine>(
         subject: key.clone(),
     };
     let mut remaining = norn_kernel::TurnFuel::new(1_000_000);
-    // The probe law emits `NotSatisfied` on its `false` predicate iff its
-    // activation condition holds and no exception lifts the law.
     norn_kernel::governing_laws::evaluate_linked(
         &catalog,
         key,

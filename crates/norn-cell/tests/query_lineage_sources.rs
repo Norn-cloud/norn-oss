@@ -206,9 +206,6 @@ fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant() 
             )
             .expect("trace")
     };
-    // Population-only caller: Sources granted, Values denied. The payload digest
-    // and bundle digest hash the withheld values, so they are absent on the
-    // wire, while the permitted source identities and mapping stay.
     let population = trace_with(false);
     assert_eq!(population.contributions.len(), 4);
     for contribution in &population.contributions {
@@ -226,7 +223,6 @@ fn value_derived_source_digests_follow_the_values_grant_not_the_sources_grant() 
         wire.contains("ERP-DOC/"),
         "unrelated Sources disclosure stays"
     );
-    // With Values granted both digests are disclosed again.
     let full = trace_with(true);
     for contribution in &full.contributions {
         let ContributionSource::Resolved { provenance } = &contribution.source else {

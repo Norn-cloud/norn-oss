@@ -36,9 +36,6 @@ pub(crate) fn content(bundle: &MappingBundle) -> Result<String, CellError> {
     let source_version = field(bundle, "source_version")?;
     let payload_digest = field(bundle, "payload_digest")?;
     let redaction = bundle.raw.get("redaction").filter(|v| !v.is_null());
-    // Canonicalize omitted and explicit default wire values so repeating the
-    // default (`full_snapshot` / `lexicographical`) never causes a spurious
-    // conflict while differing effective interpretations always conflict.
     let feed_mode = bundle
         .raw
         .get("feed_mode")
@@ -230,9 +227,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         event_bundles: &mut BTreeMap<[String; 5], Vec<MappingBundle>>,
         mut visit: impl FnMut(u64, &MappingConflict, &[MappingBundle]) -> Result<(), CellError>,
     ) -> Result<(), CellError> {
-        // Case-insensitive range bounds (`:` = 0x3A, `;` = 0x3B) match `LIKE 'mapping-conflict:%'`
-        // via `_norn_inbox/id_nocase` while still surfacing malformed mixed-case IDs for refusal.
-        // Bounds are bound as parameters so no literal `;` appears in SQL (`WriteRevision::read_only`).
         let rows = self.conn.query(
             &format!(
                 "SELECT position, observation_id, observed FROM {INBOX} \
@@ -541,8 +535,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             (Some(f), Some((_, ms))) => Some((f, ms, max_consumed_inbox_position(self.conn, f)?)),
             _ => None,
         };
-        // Case-insensitive range bounds (`:` = 0x3A, `;` = 0x3B) via `UNION ALL` use
-        // two exact `_norn_inbox/id_nocase` seeks without literal `;` in SQL.
         let disputes_sql = format!(
             "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
              WHERE \"observation_id\" COLLATE NOCASE >= ?1 \
@@ -581,8 +573,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 datasets.insert(bundle.input.dataset);
             }
         }
-        // Uses `_norn_inbox/bundle_mapping_consumed` via exact index seeks for
-        // both live (`IS NULL`) and pinned (`IS NULL UNION ALL > frontier`).
         let pending_rows = match frontier_i64 {
             Some(f) => self.conn.query(
                 &format!(
@@ -1298,7 +1288,6 @@ mod tests {
     fn late_sibling_attribution_and_commit_refused_pending_survive_empty_replay() {
         let artifacts = pack_artifacts();
         let store = open_installed_store(&artifacts);
-        // Commit-refused bundle has empty diagnostics yet remains pending as a freshness veto.
         let q_obs = derive_holding_obs(
             &store,
             "2026-01-01",
@@ -1524,7 +1513,6 @@ mod tests {
     fn legacy_pending_bundle_conflict_dependency_survives_empty_replay() {
         let artifacts = pack_artifacts();
         let store = open_installed_store(&artifacts);
-        // Legacy pending bundle has no _norn_source_evidence row at all.
         let legacy_obs = derive_holding_obs(
             &store,
             "2026-01-01",
@@ -1536,7 +1524,6 @@ mod tests {
         );
         let legacy_json = serde_json::to_string(&legacy_obs).expect("legacy json");
         insert_inbox_row(&store.conn, 1, &legacy_obs.id.0, &legacy_json, None);
-        // Conflicting event with the same event_id but changed source_version creates mapping-conflict:.
         let incoming_obs = derive_holding_obs(
             &store,
             "2026-01-02",
@@ -1569,7 +1556,6 @@ mod tests {
             crate::export_journal::read_late_source_evidence(&replayed.conn, 2).expect("rt c2"),
             (p2, ev2)
         );
-        // Later named promotion of legacy_obs at clock=2 does not duplicate legacy_obs in pending_observations.
         insert_evidence_row(&store.conn, &legacy_obs.id.0, "", -1);
         insert_evidence_row(&store.conn, &legacy_obs.id.0, "conn.b", 2);
         let (p3, ev3) =
@@ -1581,7 +1567,6 @@ mod tests {
             crate::export_journal::read_late_source_evidence(&replayed.conn, 3).expect("rt c3"),
             (p3, ev3)
         );
-        // An unattributed pending bundle with no referencing conflict is still rejected.
         let unreferenced = open_installed_store(&artifacts);
         let orphan_observed = norn_ir::runtime::encode(&legacy_obs).expect("legacy val");
         let orphan = crate::PendingObservation {
@@ -1750,7 +1735,6 @@ mod tests {
             .source_conflict_findings(&subject_type, &subject_key)
             .expect("conflict findings");
         assert_eq!(findings.len(), 2);
-        // Exercise both branches of `question_source_pins` (`members.len() <= disputed` and `>`).
         let single_pins = reader
             .question_source_pins(&BTreeSet::from([subject_key.clone()]))
             .expect("single pin");
@@ -1832,14 +1816,12 @@ mod tests {
         insert_evidence_row(&store.conn, &q2.id.0, "conn.a", 1);
         insert_evidence_row(&store.conn, &correction.id.0, "conn.a", 1);
         let reader = store.read();
-        // At frontier 2, q1/q2 are captured (1 < 2) while correction (consumed at 3) has not landed yet.
         assert!(
             reader
                 .unresolved_quarantined_datasets_at(MAPPING_ID, Some("conn.a"), Some((2, 100)))
                 .expect("at f2")
                 .contains(DATASET)
         );
-        // At frontier 3 and live, both pending bundles are superseded by the single landed correction.
         assert!(
             reader
                 .unresolved_quarantined_datasets_at(MAPPING_ID, Some("conn.a"), Some((3, 100)))

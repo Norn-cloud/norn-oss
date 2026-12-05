@@ -29,8 +29,6 @@ use norn_testkit::{
 const PAYMENT_WINDOW_MS: u64 = 30_000;
 const PAYMENT_TIMER: &str = "payment-window";
 
-// ---------------------------------------------------------------- decider
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Input {
     Place {
@@ -100,7 +98,6 @@ impl Order {
 struct OrderLifecycle;
 
 fn command(kind: &str, obs: &Observations, payload: Cmd) -> Effect<Cmd, Input> {
-    // Identity derives from recorded entropy, never an ambient source.
     let mut prefix = [0_u8; 8];
     prefix.copy_from_slice(&obs.entropy.as_bytes()[..8]);
     let id = format!("{kind}-{:016x}", u64::from_le_bytes(prefix));
@@ -157,8 +154,6 @@ impl Decider for OrderLifecycle {
             (Order::Placed { .. }, Input::PaymentWindowClosed) => {
                 Ok(Decision::events(vec![Event::Cancelled]))
             }
-            // A window timer that fires after the order moved on is stale: a
-            // no-op acceptance, not a rejection.
             (_, Input::PaymentWindowClosed) => Ok(Decision::none()),
             (Order::Placed { .. }, Input::Cancel) => Ok(Decision::events(vec![Event::Cancelled])
                 .with_effect(Effect::CancelTimer(TimerId(PAYMENT_TIMER.into())))),
@@ -183,13 +178,10 @@ impl Decider for OrderLifecycle {
             (Order::Placed { amount, .. }, Event::Paid) => Order::Paid { amount: *amount },
             (_, Event::Shipped) => Order::Shipped,
             (_, Event::Cancelled) => Order::Cancelled,
-            // Total: events that do not move the lifecycle leave it as is.
             (state, Event::Paid | Event::Refunded { .. }) => state.clone(),
         }
     }
 }
-
-// ------------------------------------------------------------------ model
 
 /// The model deliberately forgets amounts and timestamps: a status table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +216,6 @@ impl DeciderModel for OrderModel {
     }
 
     fn inputs(_: &Status) -> BoxedStrategy<Input> {
-        // Every input from every status: illegal ones must be rejected.
         prop_oneof![
             (0_u32..4).prop_map(|amount| Input::Place { amount }),
             Just(Input::PaymentSucceeded),

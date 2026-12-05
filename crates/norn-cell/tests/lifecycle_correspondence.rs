@@ -44,8 +44,6 @@ fn native_for(
     change: FactChange,
 ) -> (bool, Option<Row>) {
     let mut store = CellStore::open_in_memory(model.clone()).expect("native model");
-    // Trusted fixture seeding covers EVERY pre-state, including unreachable rows.
-    // The candidate operation itself always uses the checked native commit path.
     if let Some(row) = before {
         store
             .commit(&CommitBatch {
@@ -110,9 +108,6 @@ fn assert_invariant_refusal_atomic(
     prior: &BTreeMap<String, Vec<String>>,
     after_dump: &BTreeMap<String, Vec<String>>,
 ) {
-    // Invariant refusals record a ledger-only attempt journal commit
-    // (`FactEvent::InvariantRefused`); business facts, links, effects,
-    // and timers remain identical to `prior`.
     for (table, before_rows) in prior {
         if matches!(
             table.as_str(),
@@ -175,7 +170,6 @@ fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bo
         "../../norn-checker/tests/fixtures/jewelry_demo.json"
     ))
     .expect("actual authored chart");
-    // Separately attributed Entity-root declaration; the actual App pack stays Unknown.
     declarations[1]["payload"]["scope"]["root"] = json!({"kind":"entity","id":"demo.Melt"});
     if disabled {
         declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["guards"] =
@@ -529,7 +523,6 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
         .expect("native model");
     let catalog = TypeCatalog::new(definitions.iter()).with_interfaces(interfaces.iter());
 
-    // Case A: normal exact decimals + nullable unit/currency + inherited & lifecycle-blocking invariants.
     check_exact_order_bounds(
         &authority,
         &source,
@@ -551,8 +544,6 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
         3,
     );
 
-    // Case B: exact-arithmetic scale overflow (scale 10 * scale 10 = 20 > 18)
-    // must be refused identically by graph.rs (evaluate_prepared) and native commit_check.
     check_exact_order_bounds(
         &authority,
         &source,

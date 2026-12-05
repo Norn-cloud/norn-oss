@@ -402,7 +402,6 @@ mod tests {
         plan: &QuestionPlan,
         k1: KnowledgeCutoff,
     ) {
-        // K3 edge replacement: re-pointing I1 to R2 must not alter K1's refusal.
         assert!(ingest(
             cell,
             "demo.linked.mapping",
@@ -423,7 +422,6 @@ mod tests {
         ));
         assert_cutoff_refused_unsupported(cell, plan, k1);
 
-        // K4 link deletion, then K5 subject deletion + K6 recreation.
         let link_ver = cell
             .store()
             .read()
@@ -517,10 +515,8 @@ mod tests {
             .expect("live at K1");
         assert!(live_k1.exclusions.contains_key("I1"), "{live_k1:?}");
         assert_eq!(live_k1.rows.len(), 0);
-        // Before any K2 change: ASOF at K1 fails closed rather than consulting CurrentLinks.
         assert_cutoff_refused_unsupported(&cell, &plan, k1);
 
-        // K2 target-only change: raising R1.received_qty resolves live I1, never K1.
         assert!(ingest(
             &mut cell,
             "demo.linked.mapping",
@@ -674,7 +670,6 @@ mod tests {
             "100"
         );
 
-        // K2 delete INV-BAD, then K3 recreate INV-BAD with a valid amount.
         let bad_ver = cell
             .store()
             .read()
@@ -709,7 +704,6 @@ mod tests {
             "140"
         );
 
-        // K1-after must equal K1-before identically.
         let after = cell
             .store()
             .evaluate_question_known_at(
@@ -764,7 +758,6 @@ mod tests {
             "1",
             &r1
         ));
-        // Violates ONLY `non_negative` (`-5.00 < 0`), while satisfying `within_receipt` (`-5 <= 10`).
         assert!(ingest(
             &mut cell,
             "demo.linked.mapping",
@@ -798,7 +791,6 @@ mod tests {
             before.result.rows.values().next().expect("bucket").totals[0].canonical(),
             "8"
         );
-        // K2 fix I-NEG -> live includes I-NEG (total 11), while K1 still reproduces 8.
         let fixed = json!({"id": "I-NEG", "receipt_id": "R1", "inspected_qty": "3.00", "occurred_at": "2026-07-07T10:00:00Z"});
         assert!(ingest(
             &mut cell,

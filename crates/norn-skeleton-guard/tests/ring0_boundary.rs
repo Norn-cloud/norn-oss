@@ -177,7 +177,6 @@ fn new_ui_or_widget_modules_in_ring0_are_rejected_and_removals_drain_baseline() 
     assert!(!is_ui_widget_segment("entity_model"));
 
     let dir = tempfile::tempdir().expect("tempdir");
-    // Seed canonical IR widget schemas (allowed) and one frozen checker UI module.
     for schema in NORN_IR_SCHEMA_WIDGET_MODULES {
         write_file(dir.path(), schema, "pub struct Schema;\n");
     }
@@ -209,7 +208,6 @@ fn new_ui_or_widget_modules_in_ring0_are_rejected_and_removals_drain_baseline() 
     );
     std::fs::remove_file(dir.path().join(new_checker_ui)).expect("cleanup");
 
-    // Adding an inline `mod widget_hack {}` inside a Ring-0 crate fails closed too.
     write_file(
         dir.path(),
         "crates/norn-kernel/src/lib.rs",
@@ -225,8 +223,6 @@ fn new_ui_or_widget_modules_in_ring0_are_rejected_and_removals_drain_baseline() 
         "pub fn ok() {}\n",
     );
 
-    // Adding an out-of-line `#[path = "presentation.rs"] pub mod ui_dialog;` inside a
-    // Ring-0 crate fails closed too.
     write_file(
         dir.path(),
         "crates/norn-kernel/src/presentation.rs",
@@ -249,7 +245,6 @@ fn new_ui_or_widget_modules_in_ring0_are_rejected_and_removals_drain_baseline() 
         "pub fn ok() {}\n",
     );
 
-    // Removing a frozen module forces draining `baseline.json` `ring0_ui_modules`.
     std::fs::remove_file(dir.path().join(frozen)).expect("remove frozen");
     let v = check_ring0_ui_modules(&ring0_ui_modules(dir.path()).expect("scan"), &baseline)
         .expect("check");

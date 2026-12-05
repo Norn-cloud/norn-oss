@@ -213,13 +213,10 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 continue;
             }
             let Some(evidence) = facts.next() else {
-                // The evidence before it filled the budget: a later statement
-                // reads this record and the rest of the chunk.
                 answered = index;
                 break;
             };
             let Some((snapshot, first, has_findings)) = evidence else {
-                // Its receipt is too large to prefetch: the point read proves it.
                 #[cfg(test)]
                 crate::test_door::note_receipt_point_read();
                 *held = self.observation_is_quarantined(crate::MAIN_WORLD, row)?;
@@ -647,10 +644,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                             || (class == norn_kernel::DataQualityRuleClassification::Builtin
                                 && finding.severity == norn_ir::DataQualitySeverity::Error);
                         if let Some(record) = current {
-                            // Scope governing-law recovery to the finding's own rule so a
-                            // pure-property finding on a mixed-law entity never touches an
-                            // unrelated linked law at a historical frontier, while preserving
-                            // subtype evaluation (`finding_eval_type`).
                             let eval_type = self.finding_eval_type(&model, record, &finding);
                             let scoped_laws = scoped_finding_laws(model.law_artifacts(), &finding);
                             let eval_catalog = TypeCatalog::new(model.object_types())

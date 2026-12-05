@@ -98,8 +98,6 @@ fn apply_commit<H: SimulatedCell>(
     if let Some(fault) = fault {
         host.sim_arm_fault(fault.plan);
     }
-    // A host failure is reported as its message and can never equal the
-    // model's expectation.
     let actual = match host.commit(commit.clone()) {
         Ok(receipt) => Ok(Ok(receipt)),
         Err(error) => without_host(error)
@@ -108,7 +106,6 @@ fn apply_commit<H: SimulatedCell>(
     };
     if fault.is_some_and(|fault| fault_fired(host, fault)) {
         coverage::hit_prefixed("cell", "fault.commit");
-        // Refinement against the unchanged model follows.
         assert!(
             actual.is_err(),
             "law violated: a faulted commit did not fail with a host error\ncommit: {commit:?}\noutcome: {actual:?}"

@@ -222,7 +222,6 @@ impl TypeCatalog<'_> {
                 .map(SubjectLaw::at)
                 .collect::<Arc<[SubjectLaw]>>()
         });
-        // Only declared types are kept, so the plan is bounded by them.
         if self.contains(subject) {
             locked(&plan.subjects).insert(subject.clone(), derived.clone());
         }

@@ -64,8 +64,6 @@ fn bind_links(
                 let mut items = Vec::with_capacity(found.len());
                 let mut rows = Vec::with_capacity(found.len());
                 for item in found {
-                    // Each source is pinned at the exact version read, by
-                    // `role/key`, so a retained finding replays the same set.
                     bound.pinned.insert(
                         format!("{role}/{}", item.key.key),
                         norn_ir::FactRef::new(
@@ -155,9 +153,6 @@ pub(super) fn evaluate_linked_with_audit(
     if laws.is_empty() {
         return Ok(LawEvaluationReport::default());
     }
-    // The subject's expression object is built once and shared by every law
-    // that governs it; a law's link reads are bound into it for that law's
-    // evaluation alone.
     let mut context = Value::object([("self", expr_object(values)?)]);
     let eval = EvalSubject {
         catalog,

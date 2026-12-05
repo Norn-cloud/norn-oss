@@ -150,7 +150,6 @@ fn visit(
     if matches!(node, Node::Null) {
         return Ok(());
     }
-    // A conditional's parser span starts at `?`, so each branch is its own site.
     if matches!(expected, Type::Decimal { .. }) && !matches!(node, Node::Conditional { .. }) {
         return add_site(node, expected, metadata, edits, false);
     }
@@ -366,10 +365,6 @@ pub(super) fn exact_admission<'n>(
                 span: metadata.get(&address(node)).map_or((0, 0), |m| m.span),
             });
         }
-        // Only an explicit `round` call (or transparent expression wrapper) propagates
-        // a rounding destination to its value operands; a conditional's condition and
-        // arguments to non-rounding builtins must supply their own exact site for
-        // division or over-scale literals.
         if let Node::Conditional {
             condition,
             on_true,

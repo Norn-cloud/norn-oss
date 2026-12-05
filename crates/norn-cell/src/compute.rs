@@ -96,7 +96,6 @@ pub enum RowVisibilityRole {
 pub(crate) type VisibilityGate<'a, 'g> =
     &'a mut (dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError> + 'g);
 impl QueryContext {
-    // DATA-QUARANTINE: shared live cell/IVM population selection pins retained evidence.
     fn include_record<E: SqlEngine>(
         &self,
         reader: &crate::StoreReader<'_, E>,
@@ -602,7 +601,6 @@ impl<E: SqlEngine> CellStore<E> {
             self.check_question_scope(&context.scope)?;
             check_question_cutoff(plan, cutoff)?;
             let max = self.check_question_plan(plan)?;
-            // Preserve full ledger-span integrity verification before any live or historical read.
             let live_head = self.verified_head()?;
             let reader = self.read();
             if cutoff.is_some() || plan.as_of() {

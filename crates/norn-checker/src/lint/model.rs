@@ -122,18 +122,12 @@ impl<'a> LintSet<'a> {
             tenant: None,
         };
         let model = self.layer.as_model();
-        // Findings that depend on the layer an artifact is installed in are
-        // ignored, as in the effective catalog: candidates and base are one
-        // layer here, so an extension sits beside its target.
         if check_entity_model(&model, &context)
             .iter()
             .any(|finding| finding.is_error() && !LAYER_DEPENDENT.contains(&finding.code.as_str()))
         {
             return BTreeMap::new();
         }
-        // A budget refusal is already an error finding of the model check
-        // above (so we returned the declared-definition fallback); it is
-        // handled explicitly here too rather than read as an empty view.
         match effective_object_types(&model, &context) {
             Ok(effective) => effective
                 .into_values()
@@ -163,7 +157,6 @@ impl<'a> LintSet<'a> {
                     });
                 }
             }
-            // The per-artifact check reports an undecodable payload.
             Decoded::Invalid => {}
         }
     }

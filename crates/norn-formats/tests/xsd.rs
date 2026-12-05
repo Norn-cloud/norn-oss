@@ -271,7 +271,6 @@ fn xsd_canonical_checker_admission_rejects_mutable_or_unlicensed_sources() {
             _ => c.admission.source_id = "source.Bad".into(),
         }
         let result = XsdReader.import(&files, &c);
-        // Syntax compilation is not authority; checker admission is mandatory.
         let findings =
             norn_checker::source_schema::check_source_schema(&result.source_schema.unwrap());
         assert_ne!(findings, [], "unadmitted source {mutation}");
@@ -379,8 +378,6 @@ fn schema_with(body: &str) -> Vec<u8> {
 
 #[test]
 fn xsd_oversized_file_is_refused_before_parsing() {
-    // Not XML at all: a parse would fail differently, so the refusal shows the
-    // size check comes first.
     let bytes = vec![0xff_u8; norn_formats::xsd::MAX_FILE_BYTES + 1];
     assert!(refusal(&bytes).starts_with("schema exceeds 16 MiB"));
 }
@@ -512,15 +509,12 @@ fn xsd_bindings_in_scope_are_capped() {
             .map(|i| format!(r#" xmlns:{prefix}{i}="urn:{tag}{i}""#))
             .collect()
     };
-    // 1 (xml) + 64 + 64 = 129 bindings in scope, with no element over its own cap.
     let body = format!("<a{}><b{}/></a>", declare("a", "a"), declare("b", "b"));
     assert_eq!(refusal(&schema_with(&body)), "namespace binding limit");
 }
 
 #[test]
 fn xsd_namespace_binding_bytes_are_capped() {
-    // 2,200 declaring elements, each with one 500-byte URI: every count cap
-    // and the URI length cap pass, and the 1 MiB byte cap refuses.
     let uri = "u".repeat(500);
     let children: String = (0..2200)
         .map(|i| format!(r#"<b xmlns:q="urn:{uri}{i}"/>"#))
@@ -541,8 +535,6 @@ fn xsd_namespace_uri_length_is_capped() {
 
 #[test]
 fn xsd_expanded_name_bytes_are_capped() {
-    // 200,000 elements in one 500-byte namespace: ~1.6 MiB of input would
-    // expand to ~100 MiB of names. Refused before the names are built.
     let uri = "u".repeat(500);
     let xml = format!(
         r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="{uri}"><xs:annotation><xs:appinfo>{}</xs:appinfo></xs:annotation></xs:schema>"#,
@@ -553,8 +545,6 @@ fn xsd_expanded_name_bytes_are_capped() {
 
 #[test]
 fn xsd_shadowed_redeclarations_count_against_the_in_scope_cap() {
-    // 255 nested elements each redeclaring p0..p63: no new prefix after the
-    // first, so only counting redeclarations keeps a lookup's walk short.
     let declarations: String = (0..64)
         .map(|i| format!(r#" xmlns:p{i}="urn:p{i}""#))
         .collect();
@@ -568,8 +558,6 @@ fn xsd_shadowed_redeclarations_count_against_the_in_scope_cap() {
 
 #[test]
 fn xsd_output_carries_each_nodes_own_declarations_only() {
-    // 60 root prefixes with 500-byte URIs, then 20,000 elements: writing each
-    // node's in-scope set would emit ~600 MB; own declarations keep it small.
     let uri = "u".repeat(480);
     let root: String = (0..60)
         .map(|i| format!(r#" xmlns:p{i}="urn:{uri}{i}""#))

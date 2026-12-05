@@ -591,8 +591,6 @@ pub fn rebuild(
         .map(|artifact| artifact.artifact_id.as_str())
         .collect();
     let active = kernel_set::retained_artifacts(active_set).map_err(Refusal::host)?;
-    // An id already in the set belongs to whoever installed it; only this
-    // flow's own previous revision may be replaced.
     let conflicts: Vec<RefusalDiagnostic> = active
         .iter()
         .filter(|artifact| owned.contains(&artifact.artifact_id.as_str()))
@@ -613,8 +611,6 @@ pub fn rebuild(
     if !conflicts.is_empty() {
         return Err(crate::definition_routes::refused_with(conflicts));
     }
-    // The trusted base is what the retained receipt recorded, never what a
-    // submitted id claims; admit_over preserves exact retained decimal tokens.
     kernel_set::admit_over(active_set, active_receipt, &flow.artifacts).map_err(|refusal| {
         let diagnostics = match refusal {
             KernelRefusal::Refused(findings) => findings

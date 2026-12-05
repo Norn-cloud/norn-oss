@@ -394,7 +394,6 @@ pub fn structured_requirement_schema() -> schemars::Schema {
     schemars::schema_for!(StructuredRequirement)
 }
 
-// RFC 5646 §§2.1, 2.2.9: syntactic well-formedness, not registry membership.
 pub(crate) fn valid_locale_tag(tag: &str) -> bool {
     const IRREGULAR: &[&str] = &[
         "en-gb-oed",
@@ -497,7 +496,6 @@ mod locale_properties {
             prop_assert!(valid_locale_tag(&tag));
             prop_assert!(valid_locale_tag(&tag.to_ascii_uppercase()));
             prop_assert!(language_tags::LanguageTag::parse(&tag).is_ok());
-            // The oracle's parse checks syntax; Norn additionally rejects duplicates.
             for duplicate in [format!("{base}-{variant}"), format!("{base}-a-{extension}-a-{extension}")] {
                 prop_assert!(language_tags::LanguageTag::parse(&duplicate).is_ok());
                 prop_assert!(!valid_locale_tag(&duplicate));

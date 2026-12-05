@@ -168,10 +168,7 @@ fn per_row(cell: &mut Cell, lines: &[Line]) -> (BTreeSet<Finding>, BTreeSet<u64>
         if let Some(customer) = line.customer {
             payload["customer"] = json!(customer);
         }
-        // The price stays an exact number token, never a float.
         let text = payload.to_string().replace("\"__PRICE__\"", &line.price);
-        // S4: a number the per-row decoder cannot hold exactly is refused
-        // before it is observed; the row is held back.
         let Ok(payload) = Value::from_json_text(&text) else {
             held.insert(row);
             continue;
@@ -193,8 +190,6 @@ fn per_row(cell: &mut Cell, lines: &[Line]) -> (BTreeSet<Finding>, BTreeSet<u64>
         let (bundle, _) = cell
             .inject_mapping_bundle(&observed, &input)
             .expect("captured");
-        // A row the mapping refuses stays in the inbox: it is held back,
-        // as a row the dataset path cannot type is.
         let _processed = cell.process_mapping_bundle(&bundle);
         let model = cell.store().model().clone();
         let catalog = norn_kernel::TypeCatalog::new(model.object_types())
@@ -345,7 +340,6 @@ fn settle_all(
         let findings = store
             .residue_findings(TYPE, &request.load.table, &page)
             .expect("per-row residue");
-        // LAW-04: the evaluator decides only the rules left to each row.
         for finding in &findings {
             let row = page
                 .iter()
@@ -502,8 +496,6 @@ fn set_based_file(cell: &Cell, bytes: &[u8], format: FileFormat, lines: &[Line])
         .into_iter()
         .map(|(row, _, _)| row)
         .collect();
-    // LAW-02: the data file is the typed rows no rule holds back, and the
-    // counts say so.
     let held_by_rules = findings
         .iter()
         .filter(|(_, _, holds)| *holds)
@@ -570,8 +562,6 @@ fn lines() -> impl proptest::strategy::Strategy<Value = Vec<Line>> {
         proptest::sample::select(INSTANTS.to_vec()),
     )
         .prop_map(line);
-    // LAW-05: prices at the edge of the exactly computed range and of the
-    // column's scale, with quantities that keep a product in range.
     let boundary = (
         proptest::sample::select(vec!["A1", "C1"]),
         -1i64..2,
@@ -580,7 +570,6 @@ fn lines() -> impl proptest::strategy::Strategy<Value = Vec<Line>> {
             "-79228162514264337593543950.335".to_owned(),
             "0.001".to_owned(),
             "-0.001".to_owned(),
-            // S4: past the per-row decoder's exact range: never typed.
             "80000000000000000000000000000".to_owned(),
             "-79228162514264337593543950.336".to_owned(),
         ]),
@@ -629,8 +618,6 @@ proptest::proptest! {
         proptest::prop_assert_eq!(&set.findings, &row_findings);
         proptest::prop_assert_eq!(&set.held, &row_held);
         proptest::prop_assert_eq!(&set.data, &row_trusted);
-        // Only rows with an absent read, or text not in NFC, are left to the
-        // per-row evaluator.
         let undecided = u64::try_from(lines.iter().filter(|line| typed(line) && !decided(line)).count()).expect("count");
         proptest::prop_assert_eq!(set.residue, undecided);
     }
@@ -762,7 +749,6 @@ fn a_reader_sees_no_row_of_a_landing_until_it_is_stored() {
         })
     };
     let current = read(&stored).expect("the stored dataset");
-    // A second landing with residue: nothing of it is read while it settles.
     let second: Vec<Line> = (0..9)
         .map(|_| Line {
             invoice: "C9",
@@ -776,10 +762,8 @@ fn a_reader_sees_no_row_of_a_landing_until_it_is_stored() {
     let (again, pending) = land(&engine, &cell, csv(&second).as_bytes(), FileFormat::Csv);
     assert!(pending.residue_total > 0 && pending.data.is_none());
     assert_eq!(read(&stored).expect("unchanged"), current);
-    // A retry is its own attempt; the first attempt's residue is untouched.
     let (retry, retried) = land(&engine, &cell, csv(&second).as_bytes(), FileFormat::Csv);
     assert_eq!(retried.residue_total, pending.residue_total);
-    // A settle whose findings fail their check refuses and drops the attempt.
     let forged = SettleRequest {
         land: again,
         through: pending.residue.last().expect("residue").row,
@@ -805,10 +789,7 @@ fn a_reader_sees_no_row_of_a_landing_until_it_is_stored() {
         super::analytics_backend::ATTEMPT_UNKNOWN
     );
     assert_eq!(read(&stored).expect("unchanged"), current);
-    // The retry settles on its own and lands what a clean run lands.
     let (retried, _, _) = settle_all(&engine, &cell, &retry, retried);
-    // OLAP-02: a settle replayed once the files are written refuses and
-    // removes nothing; the attempt is still the store's to take.
     assert_eq!(
         engine
             .settle(&SettleRequest {
@@ -880,8 +861,6 @@ fn a_settle_of_another_contract_is_refused_before_it_takes_the_attempt() {
         );
         assert!(attempt_dir.is_dir(), "the attempt's directory is intact");
     }
-    // The registry entry and the staged residue survive: the correct
-    // settle takes the attempt and lands what an undisturbed landing lands.
     let (settled, _, _) = settle_all(&engine, &cell, &request, pending);
     let (clean, clean_pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
     let (clean_landed, _, _) = settle_all(&engine, &cell, &clean, clean_pending);
@@ -910,8 +889,6 @@ fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
             "a2",
             "TIMESTAMPTZ '2026-10-01 11:30:00.5+02:00', TIMESTAMPTZ '2026-10-01 04:30:00-05:00'",
         ),
-        // The earliest second TIMESTAMP_NS holds: its start is below BIGINT's
-        // nanoseconds, and the instant is still imported exactly.
         (
             "a3",
             "TIMESTAMP_NS '1677-09-21 00:12:43.9', TIMESTAMP_NS '1677-09-21 00:12:43.5'",
@@ -973,7 +950,6 @@ fn attempts_left(root: &std::path::Path) -> usize {
 #[test]
 fn a_residue_past_the_page_bound_is_refused_and_leaves_nothing_staged() {
     use norn_cell::analytics::{MAX_ENGINE_STEPS, MAX_RESIDUE_PAGES, RESIDUE_EXCEEDED};
-    // A landing is a land call, a settle per page and a store.
     assert_eq!(MAX_RESIDUE_PAGES + 2, MAX_ENGINE_STEPS);
     let (_dir, cell) = cell(&laws(&[FUNCTION]));
     let (engine_dir, engine) = engine();
@@ -1231,8 +1207,6 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
         .expect_err("the per-row path exhausts its fuel");
     drop(sol_engine);
     assert_eq!(lineage_records(sol_dir.path()), Vec::<String>::new());
-    // The bound itself: `a == b` is charged both operands' bytes beside the
-    // checks' static fuel, which carries the typed-property charge.
     let checks = store.dataset_checks(TYPE, &table).expect("checks");
     assert_eq!(checks.len(), 1);
     let budget = norn_cell::analytics::row_fuel();
@@ -1243,7 +1217,6 @@ fn the_fuel_bound_pays_the_typed_property_charge() {
     let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
     let residue: Vec<u64> = landed.residue.iter().map(|row| row.row).collect();
     assert_eq!(residue, vec![2], "only the row past the bound is residue");
-    // The row at the bound fits the per-row budget, so SQL may decide it.
     let mut at_bound = landed.residue[0].clone();
     at_bound.row = 1;
     for column in ["a", "b"] {
@@ -1289,7 +1262,6 @@ fn an_integer_is_typed_in_the_signed_64_bit_range() {
     let mut bytes = "id,count\n".to_owned();
     for (index, value) in values.iter().enumerate() {
         writeln!(bytes, "line-{},{value}", index + 1).expect("a String takes the line");
-        // The per-row property codec is the reference.
         let number = Value::from_json_text(value.to_string()).expect("a JSON number");
         assert_eq!(
             norn_checker::property_codec::encode(norn_ir::PropertyKind::Integer, &number).is_ok(),
@@ -1337,14 +1309,12 @@ fn residue_row_bytes(cell: &Cell, width: usize) -> usize {
 fn a_residue_page_counts_its_brackets() {
     use norn_cell::analytics::{RESIDUE_EXCEEDED, RESIDUE_PAGE_BYTES};
     let (_dir, cell) = cell(&[FUNCTION]);
-    // A customer's bytes are its row's bytes one for one.
     let base = 1 << 10;
     let overhead = residue_row_bytes(&cell, base) - base;
     let fits = RESIDUE_PAGE_BYTES - 2 - overhead;
     assert_eq!(residue_row_bytes(&cell, fits) + 2, RESIDUE_PAGE_BYTES);
     let (_engine_dir, engine) = engine();
     let at: &'static str = Box::leak("w".repeat(fits).into_boxed_str());
-    // A row past CSV's 2 MB line comes as Parquet.
     let (_, landed) = land(
         &engine,
         &cell,
@@ -1392,7 +1362,6 @@ fn a_landing_refused_at_preflight_leaves_no_lineage() {
     ];
     for (lines, page) in refusals {
         let (engine_dir, engine) = engine();
-        // Parquet carries a row past CSV's 2 MB line.
         let bytes = parquet(&lines);
         let mut request = land_request(&cell, &bytes, FileFormat::Parquet);
         request.residue_page = page;
@@ -1519,7 +1488,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
     );
 
     let lines = vec![
-        // 1: `when` false -> cap inactive (passes)
         Line {
             invoice: "IN1",
             quantity: 1,
@@ -1528,7 +1496,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
             country: "XX",
             occurred_at: INSTANTS[0],
         },
-        // 2: `when` true, base holds, `never` warning lifted by `allow_uk` -> passes
         Line {
             invoice: "BLOCK",
             quantity: 1,
@@ -1537,7 +1504,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
             country: "UK",
             occurred_at: INSTANTS[0],
         },
-        // 3: `when` true, base violated, no exception -> held
         Line {
             invoice: "IN3",
             quantity: 1,
@@ -1546,7 +1512,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
             country: "FR",
             occurred_at: INSTANTS[0],
         },
-        // 4: `when` true, base violated, `wholesale` lifts -> passes
         Line {
             invoice: "OK1",
             quantity: 12,
@@ -1555,7 +1520,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
             country: "FR",
             occurred_at: INSTANTS[0],
         },
-        // 5: `when` true, base violated, `audit_block` overrides `wholesale` -> held
         Line {
             invoice: "AUDIT",
             quantity: 12,
@@ -1564,7 +1528,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
             country: "FR",
             occurred_at: INSTANTS[0],
         },
-        // 6: `never` warning fires (`BLOCK` in `FR`) without lifting -> finding
         Line {
             invoice: "BLOCK",
             quantity: 1,
@@ -1573,7 +1536,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
             country: "FR",
             occurred_at: INSTANTS[0],
         },
-        // 7: co-located lowered law (`price_nonnegative`) fails -> held by SQL engine
         Line {
             invoice: "NEG1",
             quantity: 1,
@@ -1590,8 +1552,6 @@ fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
     assert_eq!(bulk.findings, row_findings);
     assert_eq!(bulk.held, row_held);
     assert_eq!(bulk.data, row_trusted);
-    // Governing laws classify as Integrity regardless of display severity, so
-    // row 6 (unexcepted `never`/`warning`) is held while row 2 (`allow_uk`) passes.
     assert_eq!(bulk.held, BTreeSet::from([3, 5, 6, 7]));
     assert_eq!(bulk.data, BTreeSet::from([1, 2, 4]));
 }

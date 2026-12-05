@@ -177,8 +177,6 @@ pub struct NornObjectHistory {
     pub truncated: bool,
 }
 
-// `schema_with` replaces the field's schema, doc comment included, so each
-// helper restates its field's description.
 fn findings_schema() -> utoipa::openapi::schema::Array {
     ArrayBuilder::new()
         .items(Ref::from_schema_name("NornIrDataQualityFinding"))
@@ -335,7 +333,6 @@ pub fn get_object_findings<E: SqlEngine>(
             .flat_map(|((), findings)| findings)
             .collect();
     let mut evidence = Vec::new();
-    // Each evidence row is disclosed on its own Population and Values.
     for (object_type, id) in linked {
         let item = locked(host, access, &mut start, |reader| {
             reader
@@ -559,9 +556,6 @@ fn collect_history_versions<V>(
     let mut version = head_version;
     while version >= 1 {
         if scanned >= scan_limit {
-            // Stopped before version 1 without establishing whether
-            // `current_run` changed anything relative to `version`; fail
-            // closed by suppressing the unverified boundary run.
             current_run = None;
             truncated = true;
             break;
@@ -619,8 +613,6 @@ pub fn get_object_history<E: SqlEngine>(
 ) -> Result<DisclosedObjectHistory, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let mut start = None;
-    // The history is the row's values over time: Population and Values on the
-    // current row to read it at all, then each version's own decision.
     let (row, sources) = raw_row(host, access, (object_type, id), &mut start)?;
     let row = readable(host, access, &actor, row, &sources)?;
     let max_versions = usize::try_from(MAX_HISTORY_VERSIONS).unwrap_or(usize::MAX);
@@ -863,7 +855,6 @@ pub fn get_quarantined_objects<E: SqlEngine>(
             break false;
         }
     };
-    // Authorization runs outside the cell lock, row by row.
     let readable: Vec<_> = candidates
         .into_iter()
         .filter_map(|(row, sources, open)| {
@@ -991,18 +982,12 @@ mod trace_tests {
             };
             (entry, sig)
         };
-        // 5 versions with identical visible state (`v1`..`v5`) and scan_limit = 4:
-        // scanning `v5..=v2` cannot inspect `v1`, so `v2` is suppressed (never
-        // emitted as a false visible change) and `truncated` is true.
         let (versions, truncated) =
             collect_history_versions(5, 64, 4, |version| Ok(Some(make(version, "Ada"))))
                 .map_err(|err| format!("{err:?}"))?;
         assert!(versions.is_empty(), "{versions:?}");
         assert!(truncated);
 
-        // When `v5` visibly changed relative to `v4..=v1` and scan_limit = 4:
-        // `v5` IS proven to differ from `v4`, while the unverified `v4..=v2` run
-        // is suppressed at the scan cap with `truncated = true`.
         let (versions, truncated) = collect_history_versions(5, 64, 4, |version| {
             let name = if version == 5 { "Ada B." } else { "Ada" };
             Ok(Some(make(version, name)))

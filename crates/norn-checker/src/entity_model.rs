@@ -246,7 +246,6 @@ fn check_one_local(model: &EntityModel<'_>, prefix: &str, subtype: bool) -> Vec<
 /// `subtype` when the definition is an object type or interface that `extends`
 /// another.
 fn depends_on_other_definitions(code: &str, subtype: bool) -> bool {
-    // A stopped validation pass must never disappear through local/T3 filtering.
     if code == crate::inheritance::BUDGET_EXHAUSTED {
         return false;
     }
@@ -446,10 +445,6 @@ impl<'a, 'r> Checker<'a, 'r> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        // Every shared property type the effective type reads: the ref
-        // chains of its effective properties, of every declaration along its
-        // lineage and its extensions (overridden ones included), and of the
-        // requirements of every interface it implements.
         let catalog = self.context.catalog;
         let mut referenced: BTreeSet<PropertyTypeName> = table
             .values()
@@ -510,9 +505,6 @@ impl<'a, 'r> Checker<'a, 'r> {
                 })
             })
             .collect();
-        // Naming-series keys are also derived from effective property values:
-        // every declared scope field contributes its classification to the
-        // generated identity component, including keys inherited by subtypes.
         let mut property_dependencies = BTreeMap::<String, (BTreeSet<String>, bool)>::new();
         for (property, reads) in &computed_reads {
             property_dependencies.insert(
@@ -830,8 +822,6 @@ impl<'a> Checker<'a, '_> {
         self.check_member_conflicts();
     }
 
-    // ----- registration -------------------------------------------------
-
     fn register(&mut self) {
         let base_names = self.register_base();
         self.register_object_types(&base_names);
@@ -1095,8 +1085,6 @@ impl<'a> Checker<'a, '_> {
         .unwrap_or_else(|_| vec![def])
     }
 
-    // ----- effective property tables -----------------------------------
-
     /// The effective property table of a registered type (memoized, so
     /// extension findings are reported once).
     fn table(&mut self, name: &'a ObjectTypeName) -> Rc<Table<'a>> {
@@ -1128,10 +1116,7 @@ impl<'a> Checker<'a, '_> {
         for property in &def.properties {
             let mut member = Resolved::new(property, catalog, registry, Origin::Type(&def.name));
             match table.get(&property.id) {
-                // A second declaration in this type: reported as a duplicate.
                 Some(existing) if existing.origin == Origin::Type(&def.name) => continue,
-                // A valid override keeps the overridden constraint sets; an
-                // invalid one is reported and conjoins nothing.
                 Some(inherited)
                     if !inherited.property.is_read_only()
                         && !property.is_read_only()
@@ -1142,8 +1127,6 @@ impl<'a> Checker<'a, '_> {
                         .chain(inherited.inherited.iter().copied())
                         .collect();
                     member.markings.extend(inherited.markings.iter().cloned());
-                    // An override without a default keeps the inherited one,
-                    // checked against the override.
                     if property.default.is_none() {
                         member.default = inherited.default;
                     }
@@ -1161,7 +1144,6 @@ impl<'a> Checker<'a, '_> {
                 let origin = Origin::Extension { index, local };
                 for (position, property) in extension.properties.iter().enumerate() {
                     match table.get(&property.id) {
-                        // Declared twice in one extension: reported there.
                         Some(existing) if existing.origin == origin => {}
                         Some(existing) => {
                             if local {
@@ -1240,8 +1222,6 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    // ----- interfaces ----------------------------------------------------
-
     fn check_interface(&mut self, index: usize, def: &'a InterfaceDef) {
         let position = index.to_string();
         let base = pointer(self.roots.interfaces, &position);
@@ -1273,8 +1253,6 @@ impl<'a> Checker<'a, '_> {
         self.check_interface_invariants(&base, def);
         self.check_interface_lifecycles(&base, def);
     }
-
-    // ----- object types ----------------------------------------------------
 
     fn check_object_type(&mut self, index: usize, def: &'a ObjectTypeDef) {
         let position = index.to_string();
@@ -1337,7 +1315,6 @@ impl<'a> Checker<'a, '_> {
 
         self.check_tenant_type(&base, def);
 
-        // Duplicates of a registered name are checked standalone.
         let parent = if registered {
             self.parent(&def.name)
         } else {
@@ -1436,7 +1413,6 @@ impl<'a> Checker<'a, '_> {
         if inherited_collections.is_empty() && def.owned_collections.is_empty() {
             return;
         }
-        // Resolve inherited link properties too: Add supplies no link values.
         let effective_links = self.effective_links(&def.name);
         for collection in inherited_collections.iter().chain(&def.owned_collections) {
             if effective_links
@@ -1691,7 +1667,6 @@ impl<'a> Checker<'a, '_> {
                 let position = position.to_string();
                 let at = [base, &["properties", position.as_str()]].concat();
                 check_property_default(&at, member, &mut self.out);
-                // One inverted set alone is `inverted_range` where declared.
                 if !member.inherited.is_empty()
                     && !conflicted.contains(&property.id)
                     && member
@@ -1837,7 +1812,7 @@ impl<'a> Checker<'a, '_> {
         namespace: Option<&ExtensionNamespace>,
     ) {
         if !matches_grammar(&MEMBER_ID_GRAMMAR, id) {
-            return; // an invalid id is reported where declared
+            return;
         }
         match namespace {
             Some(namespace) => {
@@ -1910,8 +1885,6 @@ impl<'a> Checker<'a, '_> {
             .collect();
         self.check_object_disjoint(base, def, &direct, &ancestor_interfaces);
         let conflicted = self.report_conflicts(base, &all);
-        // An id some interface requires as a link conflicts with a property
-        // requirement; that is reported with the link requirements.
         let required_links: BTreeSet<&str> = direct
             .iter()
             .map(|(_, interface)| *interface)
@@ -2146,8 +2119,6 @@ impl<'a> Checker<'a, '_> {
         conflicted
     }
 
-    // ----- extensions ------------------------------------------------------
-
     fn check_extension(&mut self, index: usize, extension: &'a ObjectTypeExtension) {
         let position = index.to_string();
         let base = pointer(self.roots.extensions, &position);
@@ -2247,7 +2218,6 @@ impl<'a> Checker<'a, '_> {
             check_property_default(&at, &member, &mut self.out);
         }
         self.check_extension_links(&base, index, extension, valid_namespace);
-        // Shadowing is found while building the target's table.
         if let Some(target) = target {
             self.table(target);
         }
@@ -2300,7 +2270,6 @@ fn requirement_conflict(group: &[(Option<usize>, &Requirement<'_>)]) -> Option<S
             }
         }
     }
-    // Enums: one property's values must be a subset of every requirement's.
     let enums: Option<Vec<_>> = group
         .iter()
         .map(|(_, requirement)| match requirement.resolved.resolution {
@@ -2390,8 +2359,6 @@ fn check_status<N>(
     }
     out
 }
-
-// ----- narrowing ---------------------------------------------------------------
 
 /// A property declaration as the narrowing relation sees it.
 pub(crate) struct Shape<'r, 'a> {
@@ -2485,7 +2452,6 @@ fn type_narrows(sub: &Shape<'_, '_>, sup: &Shape<'_, '_>) -> Option<bool> {
 }
 
 fn base_narrows(narrow: &PropertyType, wide: &PropertyType) -> bool {
-    // A `DecimalBinding` carries no additivity, so the implementor chooses its own.
     if !matches!(wide, PropertyType::DecimalBinding { .. })
         && narrow.additivity() != wide.additivity()
     {

@@ -19,10 +19,6 @@ pub(super) fn lowered_cost(
     if source == runtime_source.text {
         return within_budget(original_cost, options.limits, span);
     }
-    // Meter the actual lowered tree. A nullable quantizer duplicates only its
-    // operand, not every key/string/record in the surrounding transaction.
-    // The lowered tree must type-check on its own; a refusal there is a type
-    // finding on the site, never a saturated (absurd) cost.
     let mut parser = IntelliSense::new();
     let outcome = parser.with_ast(&runtime_source.text, false, |ast, metadata| {
         let mut checker = Checker::new(env, metadata, None, options.tzdb);
@@ -41,7 +37,6 @@ pub(super) fn lowered_cost(
                     span,
                 });
             }
-            // Lowered offsets do not address the authored source.
             for finding in &mut findings {
                 finding.span = span;
             }

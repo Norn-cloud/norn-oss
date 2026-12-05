@@ -112,7 +112,6 @@ fn pointers(document: &Value) -> Vec<(String, String)> {
 fn admit_runs_the_dashboard_validator_without_side_effects() {
     let cell = cell(DefinitionKinds::default());
     let (status, before) = cell.get("/v1/definitions", "", ADMIN);
-    // The analytics cell is provisioned as a governed definitions version.
     assert_eq!(
         (status, before["version"].clone()),
         (200, json!(1)),
@@ -125,7 +124,6 @@ fn admit_runs_the_dashboard_validator_without_side_effects() {
         admitted,
         json!({ "admitted": true, "diagnostics": [], "restatement": null, "restatementSha256": null })
     );
-    // Nothing was installed: the catalog version did not move.
     let (_, after) = cell.get("/v1/definitions", "", ADMIN);
     assert_eq!(before["version"], after["version"]);
 
@@ -164,7 +162,6 @@ fn admit_runs_the_dashboard_validator_without_side_effects() {
             "{expected:?} in {found:?}"
         );
     }
-    // The tile question is admitted by F2b's checker, its pointers nested.
     assert!(
         found
             .iter()
@@ -240,7 +237,6 @@ fn writes_need_a_writer_grant_and_every_denial_is_the_same_document() {
             Some("Bearer fixture:nobody@demo"),
             SCOPE,
         ),
-        // An out-of-scope request is the same denial, even for an admin.
         (
             "/v1/definitions:install",
             ADMIN,
@@ -256,10 +252,8 @@ fn writes_need_a_writer_grant_and_every_denial_is_the_same_document() {
         assert_eq!(response.status, 403, "{}", response.body);
         assert_eq!(response.body, denied[0].body);
     }
-    // Denied before the body is read: malformed bodies are denied the same.
     let response = call(&cell, "POST", "/v1/definitions:install", SCOPE, VIEWER, "{");
     assert_eq!((response.status, &response.body), (403, &denied[0].body));
-    // Reads are denied the same to anonymous callers.
     let anonymous = call(
         &cell,
         "GET",
@@ -269,7 +263,6 @@ fn writes_need_a_writer_grant_and_every_denial_is_the_same_document() {
         "",
     );
     assert_eq!((anonymous.status, &anonymous.body), (403, &denied[0].body));
-    // A viewer holds Population, so reads are open to it.
     let (status, page) = cell.get("/v1/definitions:list", "&kind=dashboard", VIEWER);
     assert_eq!(status, 200, "{page}");
     assert_eq!(page, json!({ "items": [], "cursor": null }));
@@ -504,7 +497,6 @@ fn ids_kinds_and_methods_are_checked() {
     }
     let body = json!({ "kind": "dashboard", "id": &"a".repeat(128), "payload": dashboard("A") });
     assert_eq!(cell.post("/v1/definitions:admit", ADMIN, &body).0, 200);
-    // Unknown kinds, and agents before a checker is registered, are typed refusals.
     for kind in ["widget", "agent"] {
         let body = json!({ "kind": kind, "id": "studio.x", "payload": {} });
         let (status, refused) = cell.post("/v1/definitions:admit", ADMIN, &body);
@@ -635,7 +627,6 @@ fn agents_are_admitted_by_the_registered_checker_against_host_context() {
     assert_eq!(status, 200, "{installed}");
     let (_, page) = cell.get("/v1/definitions:list", "&kind=agent", VIEWER);
     assert_eq!(page["items"][0]["title"], json!("Triage"));
-    // The id is the agent's; a dashboard cannot take it over.
     let (status, taken) = install(&cell, "studio.agent.triage", &dashboard("A"), Some(1));
     assert_eq!(status, 422, "{taken}");
     assert_eq!(pointers(&taken)[0].0, "definition.id_in_use");
@@ -680,7 +671,6 @@ fn tool_bindings_follow_the_connector_naming_contract() {
 /// admitted payload.
 fn stub_restate(kind: &str, payload: &str, metrics: &[MetricDefinition]) -> Result<String, String> {
     let payload: Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
-    // The host passes the cell's admitted declarations.
     assert!(metrics.iter().any(|metric| metric.name == "demo.yield"));
     Ok(format!("A {kind} titled {}", payload["title"]))
 }
@@ -703,7 +693,6 @@ fn a_signoff_is_verified_against_the_recomputed_restatement_and_recorded_by_the_
     };
     let right = sha256(r#"A dashboard titled "Signed""#);
 
-    // Without a generator the cell cannot verify a sign-off, so it refuses.
     let unverifiable = cell(DefinitionKinds::default());
     let (status, unverifiable_refusal) = signed(&unverifiable, &right, None);
     assert_eq!(status, 422, "{unverifiable_refusal}");
@@ -716,13 +705,11 @@ fn a_signoff_is_verified_against_the_recomputed_restatement_and_recorded_by_the_
     let (status, refused) = signed(&cell, &sha256("something else"), None);
     assert_eq!(status, 422, "{refused}");
     assert_eq!(refused["code"], json!("definition.signoff_mismatch"));
-    // The server's words for the caller's own payload come back to be signed.
     assert_eq!(
         refused["restatement"],
         json!(r#"A dashboard titled "Signed""#)
     );
     assert_eq!(refused["restatementSha256"], json!(right));
-    // Other refusals carry no restatement.
     assert!(unverifiable_refusal.get("restatement").is_none());
     assert_eq!(
         cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER)
@@ -733,7 +720,6 @@ fn a_signoff_is_verified_against_the_recomputed_restatement_and_recorded_by_the_
     let (status, installed) = signed(&cell, &right, None);
     assert_eq!(status, 200, "{installed}");
     let (_, document) = cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER);
-    // Signer and time are the host's: the installing principal and the commit.
     assert_eq!(
         document["signoff"],
         json!({
@@ -742,13 +728,11 @@ fn a_signoff_is_verified_against_the_recomputed_restatement_and_recorded_by_the_
             "restatementSha256": right,
         })
     );
-    // A client cannot name a signer or a time.
     let forged = json!({
         "kind": "dashboard", "id": "studio.dashboard.signed", "payload": dashboard("Signed"),
         "expectedVersion": 1, "signoff": { "restatementSha256": right, "signer": "ceo@demo" },
     });
     assert_eq!(cell.post("/v1/definitions:install", ADMIN, &forged).0, 400);
-    // An unsigned next version and a retirement carry no sign-off; history keeps it.
     assert_eq!(
         install(
             &cell,
@@ -819,7 +803,6 @@ fn studio_definition_refusals_match_the_client_contract() {
 
 #[test]
 fn the_checker_restatement_signs_off_saved_questions_and_dashboards() {
-    // The worker's generator: the checker's words, which Studio also shows.
     let cell = cell(
         DefinitionKinds::default().with_restater(norn_api::definition_routes::checker_restatement),
     );
@@ -868,7 +851,6 @@ fn a_saved_question_is_a_bare_question_ir_admitted_as_a_tile_is() {
     let (status, refused) = saved(&bad);
     assert_eq!(status, 422, "{refused}");
     assert_eq!(refused["code"], json!("definition.refused"));
-    // The same checker as a tile, its pointers straight into the question.
     let tile = json!({ "kind": "dashboard", "id": "studio.dashboard.q", "payload": {
         "title": "Q", "tiles": [{ "id": "t", "title": "T", "question": bad,
         "view": { "kind": "table" }, "layout": { "x": 0, "y": 0, "w": 1, "h": 1 } }] } });
@@ -1039,7 +1021,6 @@ fn bindings_are_admitted_against_their_recomputed_digest_and_declared_roles() {
         "definition.binding_connector_invalid".to_owned(),
         "/connector/app".to_owned()
     )));
-    // A cell that declares no roles admits no binding.
     let bare = crate::definitions::cell(DefinitionKinds::default());
     let (status, refused) = install_binding(&bare, "studio.binding.issues", &good, None);
     assert_eq!(status, 422, "{refused}");
@@ -1055,13 +1036,11 @@ fn a_binding_retained_before_the_exact_reader_is_revisable_with_its_stored_paylo
         RetainedDefinition, RetainedDefinitionChange, RetainedLifecycle, payload_sha256,
     };
     const ID: &str = "studio.binding.legacy";
-    // A schema number serde_json's default parser reads one ULP off.
     let input = r#"{"type":"object","properties":{"limit":{"type":"number","minimum":333333333.33333329}}}"#;
     let output = json!({ "type": "object" });
     let digest_of = |schema: &Value| {
         manifest_digest("executor", "github", "list_issues", schema, &output).unwrap()
     };
-    // The old code path's digest: the payload text read by serde_json::from_str.
     let legacy = digest_of(&serde_json::from_str(input).unwrap());
     assert_ne!(
         legacy,
@@ -1072,7 +1051,6 @@ fn a_binding_retained_before_the_exact_reader_is_revisable_with_its_stored_paylo
         r#"{{"connector":{{"gateway":"executor","origin":"https://executor.example","app":"github","tool":"list_issues","version":"{}"}},"inputSchema":{input},"outputSchema":{{"type":"object"}},"manifestDigest":"{legacy}","label":"Legacy","inputMapping":{{}},"runRole":"member"}}"#,
         derived_version(&legacy)
     );
-    // What the old install stored: the Norn1 canonical text, exact decimal kept.
     let stored = String::from_utf8(
         norn_ir::RuntimeValue::from_json_text(&raw)
             .unwrap()
@@ -1117,21 +1095,16 @@ fn a_binding_retained_before_the_exact_reader_is_revisable_with_its_stored_paylo
                 .unwrap();
         },
     );
-    // Re-admitting the retained payload keeps the digest its install admitted.
     let (status, revised) = install_raw(&cell, ID, Some(1), &stored);
     assert_eq!(status, 200, "{revised}");
     assert_eq!(revised["version"], json!(2), "{revised}");
-    // The same manifest with its number spelled otherwise is the same revision.
     let respelled = stored.replace("333333333.33333329", "3.3333333333333329e8");
     assert_ne!(respelled, stored);
     let (status, revised) = install_raw(&cell, ID, Some(2), &respelled);
     assert_eq!(status, 200, "{revised}");
     assert_eq!(revised["version"], json!(3), "{revised}");
-    // A new install is read exactly: the old derivation is refused.
     let (status, refused) = install_raw(&cell, "studio.binding.fresh", None, &stored);
     assert_digest_mismatch(status, &refused);
-    // A digest change retires the legacy anchor: the old payload no longer
-    // revises the binding it replaced.
     let changed = stored.replace("333333333.33333329", "5");
     let changed: Value = serde_json::from_str(&changed).unwrap();
     let exact = digest_of(&changed["inputSchema"]);
@@ -1179,9 +1152,7 @@ fn a_fresh_binding_cannot_seed_the_legacy_digest_fallback() {
     let digest_of = |schema: &Value| {
         manifest_digest("executor", "github", "list_issues", schema, &output).unwrap()
     };
-    // serde_json's default parser reads this number one ULP off.
     let attack_schema = r#"{"type":"object","properties":{"limit":{"type":"number","minimum":333333333.33333329}}}"#;
-    // The first manifest spells exactly the double the legacy reader lands on.
     let legacy_value: Value = serde_json::from_str(attack_schema).unwrap();
     let first_schema = serde_json::to_string(&legacy_value).unwrap();
     let seeded = digest_of(&norn_api::jcs::read(&first_schema).unwrap());
@@ -1197,10 +1168,8 @@ fn a_fresh_binding_cannot_seed_the_legacy_digest_fallback() {
     let cell = cell(DefinitionKinds::default().with_roles(ROLES));
     let (status, installed) = install_raw(&cell, ID, None, &payload(&first_schema, &seeded));
     assert_eq!(status, 200, "{installed}");
-    // The other manifest under the same digest and digest-named version.
     let (status, refused) = install_raw(&cell, ID, Some(1), &payload(attack_schema, &seeded));
     assert_digest_mismatch(status, &refused);
-    // Under its own exact digest it is an ordinary revision.
     let (status, revised) = install_raw(&cell, ID, Some(1), &payload(attack_schema, &attack_exact));
     assert_eq!(status, 200, "{revised}");
     assert_eq!(revised["version"], json!(2), "{revised}");
@@ -1349,7 +1318,6 @@ fn admit_and_get_return_the_recomputed_restatement() {
     assert_eq!(status, 200, "{admitted}");
     assert_eq!(admitted["restatement"], json!(words));
     assert_eq!(admitted["restatementSha256"], json!(sha256(words)));
-    // Nothing to sign when the payload is not admitted.
     let bad =
         json!({ "kind": "dashboard", "id": "studio.dashboard.signed", "payload": dashboard("") });
     let (_, refused) = cell.post("/v1/definitions:admit", ADMIN, &bad);
@@ -1375,8 +1343,6 @@ fn admit_and_get_return_the_recomputed_restatement() {
         document["signoff"]["restatementSha256"]
     );
 
-    // The same stored payload now restates differently: the recorded
-    // sign-off stays as it was, and the read shows the drift.
     cell.kinds = DefinitionKinds::default().with_restater(reworded);
     let drifted = read(&cell);
     assert_eq!(
@@ -1388,7 +1354,6 @@ fn admit_and_get_return_the_recomputed_restatement() {
         drifted["restatementSha256"],
         drifted["signoff"]["restatementSha256"]
     );
-    // A cell without a restater has none to give.
     cell.kinds = DefinitionKinds::default();
     let bare = read(&cell);
     assert_eq!(
@@ -1430,7 +1395,6 @@ fn flow_body(id: &str, artifacts: &[Value], expected: Option<u64>) -> Value {
 fn install_flow(cell: &Cell, body: &Value) -> (u16, Value) {
     let mut body = body.clone();
     if body["kind"] == json!("flow") && body.get("signoff").is_none() {
-        // Admit takes no expectedVersion.
         let mut admit = body.clone();
         admit.as_object_mut().unwrap().remove("expectedVersion");
         let (_, admitted) = cell.post("/v1/definitions:admit", ADMIN, &admit);
@@ -1465,7 +1429,6 @@ fn codes_of(refused: &Value) -> Vec<String> {
 #[test]
 fn a_flow_installs_into_the_kernel_set_once_its_tool_is_bound() {
     let cell = cell(flow_kinds());
-    // Its one perform names a tool nothing binds yet.
     let (status, refused) = install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None));
     assert_eq!(status, 422, "{refused}");
     let unknown = pointers(&refused);
@@ -1485,7 +1448,6 @@ fn a_flow_installs_into_the_kernel_set_once_its_tool_is_bound() {
         installed["flow"],
         json!({ "flowId": FLOW_ID, "version": "1.0.0", "ruleArtifactId": "crm.route_message.flow.rule", "runType": "crm.RouteMessageRun" })
     );
-    // The artifacts are in the active kernel set, verbatim, for the driver.
     let (_, catalog) = cell.get("/v1/definitions", "", VIEWER);
     let ids: Vec<&str> = catalog["artifacts"]
         .as_array()
@@ -1506,7 +1468,6 @@ fn a_flow_installs_into_the_kernel_set_once_its_tool_is_bound() {
         )
     );
 
-    // `uses` reports the pinned version, from the same extraction the install checked.
     let (_, page) = cell.get(
         "/v1/definitions:list",
         &format!("&kind=flow&uses={TOOL}"),
@@ -1546,7 +1507,6 @@ fn a_flow_installs_into_the_kernel_set_once_its_tool_is_bound() {
         400
     );
 
-    // Editing the tool moves its version; the pinned flow no longer installs until re-pinned.
     assert_eq!(
         install_binding(
             &cell,
@@ -1566,7 +1526,6 @@ fn a_flow_installs_into_the_kernel_set_once_its_tool_is_bound() {
         "{stale}"
     );
 
-    // Retiring keeps the artifacts and is refused while runs cannot be ruled out.
     let retire = json!({ "expectedVersion": 1 });
     let (status, live) = cell.post(&format!("/v1/definitions/{FLOW_ID}:retire"), ADMIN, &retire);
     assert_eq!(
@@ -1595,12 +1554,10 @@ fn a_flow_owns_exactly_its_two_lowered_artifacts() {
     let cell = cell(flow_kinds());
     assert_tool_bound(&cell);
     let admit = |body: &Value| cell.post("/v1/definitions:admit", ADMIN, body).1;
-    // The definition id is flow.id.
     assert_eq!(
         codes_of(&admit(&flow_body("crm.other_flow", &lowered(), None))),
         ["definition.flow_id_mismatch"]
     );
-    // An artifact it does not own, or an action, is refused.
     let mut foreign = lowered();
     let mut extra = foreign[0].clone();
     extra["artifactId"] = json!("crm.Other.entity");
@@ -1622,14 +1579,12 @@ fn a_flow_owns_exactly_its_two_lowered_artifacts() {
         codes_of(&found).contains(&"definition.flow_action_declared".to_owned()),
         "{found}"
     );
-    // An artifact scoped outside the cell is refused.
     let foreign_scope: Vec<Value> = serde_json::from_str(LOWERED).unwrap();
     let found = admit(&flow_body(FLOW_ID, &foreign_scope, None));
     assert!(
         codes_of(&found).contains(&"definition.flow_scope_conflict".to_owned()),
         "{found}"
     );
-    // A computed function name cannot be resolved before it runs.
     let computed: Vec<Value> = serde_json::from_str(
         &serde_json::to_string(&lowered())
             .unwrap()
@@ -1650,7 +1605,6 @@ fn a_flow_owns_exactly_its_two_lowered_artifacts() {
             .unwrap()
             .contains("not a literal")
     );
-    // Only the rule and the Run entity: dropping either is a shape refusal.
     let found = admit(&flow_body(FLOW_ID, &lowered()[..1], None));
     assert_eq!(
         codes_of(&found),
@@ -1774,7 +1728,6 @@ fn performs_are_re_resolved_under_the_write_lock() {
             .with_builtins(vanishing)
             .with_restater(norn_api::definition_routes::checker_restatement),
     );
-    // Sign while every function resolves, then count only the install.
     VALIDATION_CALLS.store(usize::MAX, Ordering::SeqCst);
     let mut body = flow_body(FLOW_ID, &lowered(), None);
     let (status, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
@@ -1797,7 +1750,6 @@ fn performs_are_re_resolved_under_the_write_lock() {
             .contains("no longer installed"),
         "{refused}"
     );
-    // Nothing was installed.
     assert_eq!(
         cell.get(&format!("/v1/definitions/{FLOW_ID}"), "", VIEWER)
             .0,
@@ -1896,7 +1848,6 @@ fn an_existing_reserved_definition_is_read_revised_and_retired() {
     assert_eq!(document["version"], json!(1), "{document}");
     assert_eq!(document["payload"], dashboard("Core"), "{document}");
 
-    // A new revision of the existing id installs over it.
     let (status, revised) = install(&cell, ID, &dashboard("Core, revised"), Some(1));
     assert_eq!(status, 200, "{revised}");
     assert_eq!(revised["version"], json!(2), "{revised}");
@@ -1917,7 +1868,6 @@ fn an_existing_reserved_definition_is_read_revised_and_retired() {
     let (_, document) = cell.get(&path, "", VIEWER);
     assert_eq!(document["lifecycle"], json!("retired"), "{document}");
 
-    // A different reserved id is still a new id, so still refused.
     let (status, refused) = install(&cell, "core.other", &dashboard("Other"), None);
     assert_eq!(
         (status, refused["code"].clone()),
@@ -1936,7 +1886,6 @@ fn colliding_flow_artifacts_are_refused() {
         install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None)).0,
         200
     );
-    // `crm.route__message` derives the same `crm.RouteMessageRun.entity`.
     let twin = "crm.route__message";
     let mut artifacts = lowered();
     for artifact in &mut artifacts {
@@ -1953,7 +1902,6 @@ fn colliding_flow_artifacts_are_refused() {
         ["definition.flow_artifact_conflict"],
         "{refused}"
     );
-    // The first flow's own reinstall still replaces its artifacts.
     assert_eq!(
         install_flow(&cell, &flow_body(FLOW_ID, &lowered(), Some(1))).0,
         200
@@ -2026,7 +1974,6 @@ fn flow_labels_and_signoff_agree_with_the_served_restatement() {
         (422, json!("definition.signoff_required")),
         "{unsigned}"
     );
-    // A sign-off of other words is refused with the server's own words.
     let mut wrong = body.clone();
     wrong["signoff"] = json!({ "restatementSha256": sha256("something else") });
     let (status, refused) = install_flow(&cell, &wrong);
@@ -2036,7 +1983,6 @@ fn flow_labels_and_signoff_agree_with_the_served_restatement() {
         "{refused}"
     );
     assert_eq!(refused["restatement"], json!(words));
-    // Signing those words installs; GET recomputes the same and records the signer.
     let mut signed = body;
     signed["signoff"] = json!({ "restatementSha256": sha256(&words) });
     let (status, installed) = install_flow(&cell, &signed);
@@ -2087,7 +2033,6 @@ fn flow_labels_and_signoff_agree_with_the_served_restatement() {
         );
     }
 
-    // A cell that cannot restate a flow cannot install one: fail closed.
     let bare = crate::definitions::cell(DefinitionKinds::default().with_roles(ROLES));
     assert_tool_bound(&bare);
     let (status, refused) = install_flow(&bare, &flow_body(FLOW_ID, &lowered(), None));
@@ -2116,7 +2061,6 @@ fn a_decision_step_restates_as_asking_a_person() {
         words.starts_with("Automation \"crm.route_message\" (version 1.0.0)."),
         "{words}"
     );
-    // Deterministic: the same payload restates the same.
     assert_eq!(
         norn_api::flow_definitions::restate(&payload.to_string()).unwrap(),
         words
@@ -2183,7 +2127,6 @@ fn a_population_reader_never_sees_a_definition_receipt_hash() {
         assert!(!listed.body.contains(raw.as_str()), "{}", listed.body);
     }
 
-    // A cell without a question runtime holds no handle key: no receipt hash.
     let bare = crate::definitions::cell(DefinitionKinds::default().with_roles(ROLES));
     let good = binding("Open issues", "member", &json!({}));
     let body = json!({ "kind": "binding", "id": "studio.binding.bare", "payload": good });
@@ -2232,7 +2175,6 @@ fn binding_strings_and_member_names_are_nfc_so_the_stored_manifest_keeps_its_dig
         (decomposed_name, "/inputSchema/properties/e\u{301}tat"),
     ] {
         let payload = binding_over(&input, "Accents", "member", &json!({}));
-        // The submitted digest is the correct JCS one over the decomposed text.
         assert!(
             payload["manifestDigest"]
                 .as_str()
@@ -2472,8 +2414,6 @@ fn the_read_policy_admits_only_models_its_rules_compile_for() {
     let types: Vec<norn_ir::ObjectTypeDef> = opened.store.model().object_types().cloned().collect();
     let policy = ReadPolicy::compile(types.iter(), &scope, &DEMO_GRANTS).unwrap();
     assert!(policy.admits_model(&types).is_ok());
-    // The same type twice does not compile, so the candidate is refused;
-    // the test pins the refusal, not which compile step rejects it.
     let mut doubled = types.clone();
     doubled.push(types[0].clone());
     let refused = policy.admits_model(&doubled).unwrap_err();

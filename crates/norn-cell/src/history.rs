@@ -92,7 +92,6 @@ pub enum HistoricalEvidence {
     Exhausted,
 }
 
-// A cache is bound to one immutable reader, never action JSON or another cell.
 pub(crate) struct HistoryRead<'r, 'c, S: SqlEngine> {
     reader: &'r StoreReader<'c, S>,
     receipts: BTreeMap<u64, Receipt>,
@@ -202,8 +201,6 @@ impl FactVersionEvidence {
     }
 }
 
-// A projection may omit unproven fields, but each retained member must stay
-// at its authenticated path; arrays cannot invent, duplicate or reorder items.
 fn history_projection_is_subset(proposed: &Value, authenticated: &Value) -> bool {
     match (proposed, authenticated) {
         (Value::Object(proposed), Value::Object(authenticated)) => {
@@ -378,7 +375,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
                 Err(unproven_snapshot())
             };
         }
-        // Authenticated after the snapshot is read, in this read revision.
         let receipt = self
             .authenticated_receipt_at(commit, source.carried_for(commit))?
             .ok_or_else(unproven_snapshot)?;
@@ -894,7 +890,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             ));
         }
         let root = self.root_type_or_self(object_type)?;
-        // At a knowledge cutoff only versions committed by its frontier exist.
         let through = through.map_or(Ok(crate::engine::MAX_SAFE_INTEGER), |commit| {
             to_i64(commit, "commit frontier")
         })?;
@@ -1035,18 +1030,11 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         if snapshot.object_type != after.object_type {
             return Err(unproven_event());
         }
-        // Replay each admitted schema projection: a newly added default is
-        // materialized once, and changing that default later preserves the
-        // already stored value. Neither caller values nor today's schema can
-        // substitute for the immutable values and intervening pinned models.
         let version_at = |version| {
             self.receipt_for_fact_version(world, key.object_type.as_str(), &key.key, version)
                 .map(|receipt| receipt.body.definitions_version)
         };
         let first = version_at(before_version)?;
-        // At append time this commit has materialized values but no receipt
-        // yet. The preceding hashed receipt pins its active definitions; the
-        // exact emission-to-commit check below still binds the after snapshot.
         let last = if let Some(seq) = commit_seq {
             self.definitions_version_at(seq)?.unwrap_or(0)
         } else {
@@ -1244,8 +1232,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         Ok(())
     }
 
-    // Each event kind consumes one matching immutable mutation emission. A
-    // granular Set and its aggregate Modified event are separate contracts.
     pub(crate) fn verify_fact_event_multiset(
         &self,
         world: &str,
@@ -1287,8 +1273,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
                     ));
                 }
             }
-            // Unproven granular records remain opaque; valid native events
-            // cannot repeat a claim on an already used mutation emission.
             if !candidates.is_empty() && !candidates.into_iter().any(|claim| claimed.insert(claim))
             {
                 return Err(unproven_event());
@@ -1396,9 +1380,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         let catalog = norn_kernel::TypeCatalog::new(&definitions)
             .with_interfaces(model.interfaces())
             .with_property_types(model.property_types());
-        // Use the writer's effective-value contract, including defaults, nullable
-        // fields and scalar normalization. Event bytes still prove nothing until
-        // the complete normalized value matches an independent snapshot.
         let Ok(effective) = catalog.effective_object_values(
             &norn_ir::ObjectTypeName(snapshot.object_type.clone()),
             supplied,
@@ -1408,8 +1389,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         if stored.len() != effective.len() {
             return Ok(false);
         }
-        // Creation during observation reconciliation uses declared initial
-        // lifecycle states before the final source state is materialized.
         Ok(effective.iter().all(|(property, value)| {
             stored.get(property).is_some_and(|actual| {
                 actual == value
@@ -1439,7 +1418,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         if rows.len() > 4096 {
             return Err(unproven_event());
         }
-        // Checked once per pass, not once per emitted version.
         let receipt = self.verified_receipt_at(commit_seq)?;
         rows.into_iter()
             .map(|row| {
@@ -1448,14 +1426,10 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
                     key.object_type.as_str(),
                     &key.key,
                     to_u64(SqlRow(row).get(0)?, "fact version")?,
-                    // A receipt checked before this snapshot read is only
-                    // carried: re-authenticated in the snapshot's revision.
                     receipt
                         .as_ref()
                         .map_or(ProofReceipt::Stored, ProofReceipt::Carried),
                 )?;
-                // During append, the new receipt is not written yet. On every
-                // read, its hashed write span also binds the emission identity.
                 if receipt
                     .as_ref()
                     .is_some_and(|receipt| !receipt.matches_emission(world, &snapshot))
@@ -1543,8 +1517,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         if entry.event == stored.event {
             return Ok(authenticated);
         }
-        // A caller may remove unproven wrapper metadata, but cannot introduce
-        // a different business occurrence under an authentic sequence/hash.
         let proposed = self.project_stored_history_event(entry)?;
         let (Some(authenticated), Some(proposed)) = (authenticated, proposed) else {
             return Ok(None);
@@ -1590,8 +1562,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
                 return Ok(None);
             };
             self.proven_snapshot(&entry.world, object_type, key, version)?;
-            // The typed writer authenticates this audit event at admission. Free
-            // text (actor/reason) still has no independent value lineage.
             return Ok(Some(
                 norn_ir::runtime_object! { "type" => "marking.declassified", "objectType" => object_type, "key" => key, "expectedVersion" => version },
             ));
@@ -1605,9 +1575,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             if installed.commit_seq != entry.commit_seq {
                 return Ok(None);
             }
-            // Typed installs start at 1 and advance by exactly one. Derive the
-            // predecessor from the receipt-bound retained version, never from
-            // user-emittable event metadata (including its diff).
             let previous_version = installed
                 .version
                 .checked_sub(1)
@@ -1642,15 +1609,9 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             return self.verified_finding_event(entry, &sources);
         }
 
-        // Opaque payloads require classified committed emissions. Consumed input
-        // byte equality alone is not disclosure authority.
-        // Every non-contract value must be independently present in a verified
-        // receipt emission. A same-key public row alone never authenticates text.
         if payload_from_sources(&entry.event, &sources, true) {
             return Ok(Some(entry.event.clone()));
         }
-        // Preserve individually authenticated members while omitting unrelated
-        // text. A bare protocol discriminator carries no evidence by itself.
         let Some(object) = entry.event.as_object() else {
             return Ok(None);
         };
@@ -1840,8 +1801,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         if proven != 1 {
             return Ok(None);
         }
-        // State/transition strings come from the verified immutable emission
-        // and its pinned declaration; source metadata requires its own proof.
         let mut projected = if entry.event.get("op").and_then(Value::as_str)
             == Some("observed_transition")
         {
@@ -1922,8 +1881,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         entry: &LedgerEntry,
         include_inputs: bool,
     ) -> Result<Option<Vec<Value>>, CellError> {
-        // Evidence reads are bounded independently of the size of the tiny
-        // event being projected. Lengths are admitted before any preimage decode.
         let bytes: Option<i64> = self.conn.query_optional(&format!("SELECT COALESCE(SUM(octet_length(\"snapshot\") + octet_length(\"hash\")), 0) FROM \"{FACT_VALUES}\" WHERE \"world\" = ?1 AND \"commit_seq\" = ?2"), params![&entry.world, to_i64(entry.commit_seq, "commit seq")?], |row| row.get(0))?;
         if bytes.is_none_or(|bytes| bytes > 1024 * 1024) {
             return Ok(None);
@@ -1980,13 +1937,8 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         {
             return Err(unproven_event());
         }
-        // Delivery identity is the typed receipt contract, not input payload.
-        // Preserve these headers even when all opaque input values are omitted.
         sources
             .push(norn_ir::runtime::encode(&receipt.body.consumed).map_err(CellError::Encoding)?);
-        // Consumed preimages may prove typed producer metadata, never opaque
-        // public payloads. Actual queued effects are independent authored data.
-        // Never use batch.events, entries, or event-derived fields as evidence.
         if include_inputs && let Some(input) = record.consumed_input {
             if let Some(observed) = input.get("observed")
                 && let Some(payload) = observed.get("input")
@@ -2004,8 +1956,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             sources.push(input);
         }
         sources.push(norn_ir::runtime::encode(&record.batch.effects).map_err(CellError::Encoding)?);
-        // An accepted Function classification is derived from its independently
-        // committed reconciliation state, with the receipt identity preserved.
         for row in &receipt.body.written {
             if row.object_type != crate::function_receipt::FUNCTION_COMMAND_TYPE {
                 continue;
@@ -2035,9 +1985,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             return Ok(None);
         }
         let mut objects = Vec::with_capacity(written.len());
-        // history_sources has admitted this receipt's existing row/byte budgets.
-        // Resolve each snapshot by receipt identity: its mixed source list also
-        // contains decoded observation payloads, which are not snapshot proofs.
         for row in written {
             let snapshot =
                 self.proven_snapshot(&entry.world, &row.object_type, &row.key, row.version)?;
@@ -2068,8 +2015,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         let Some(raw) = entry.event.get("fact") else {
             return Ok(None);
         };
-        // A complete finding can itself be a typed, committed factual value.
-        // Match the entire object, never its dedupe id or a readable subject.
         if sources.iter().any(|source| contains_value(source, raw)) {
             return Ok(Some(
                 norn_ir::runtime_object! { "op" => "data_quality_finding", "fact" => raw },
@@ -2088,8 +2033,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         let Some(digest) = &finding.evidence_digest else {
             return Ok(None);
         };
-        // Provenance is data too: source, mapping, transform, fields and observation
-        // ids must occur in an independently committed producer preimage.
         if finding.provenance.iter().any(|lineage| {
             norn_ir::runtime::encode(&lineage.provenance).map_or(true, |value| {
                 !sources.iter().any(|source| contains_value(source, &value))
@@ -2141,7 +2084,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         finding: &norn_ir::DataQualityFinding,
         sources: &[Value],
     ) -> Result<Option<Value>, CellError> {
-        // Excluded identity metadata cannot be used to smuggle arbitrary text.
         if finding.provenance.iter().any(|lineage| {
             lineage.observation_ids.iter().any(|id| {
                 !sources
@@ -2177,8 +2119,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             return Ok(None);
         }
         let mut projection = canonical;
-        // Timestamps/status are identity-excluded and not evidence; retain them
-        // only if their exact values are present in the proven producer preimage.
         if !sources
             .iter()
             .any(|source| contains_value(source, &Value::from(projection.first_seen.0.clone())))
@@ -2304,8 +2244,6 @@ impl<E: SqlEngine> CellStore<E> {
                 Span::finish_if_closed(&mut pending_atomic, &store, seq, None)?;
             }
             let rebuilt = store.export_record(seq)?.ok_or_else(refused)?;
-            // Format and previous export hash change in a big-bang rebuild. Every
-            // replay-relevant field must otherwise remain exactly the same.
             let mut expected = record.clone();
             STORE_FORMAT.clone_into(&mut expected.store_format);
             expected.previous.clone_from(&rebuilt.previous);
@@ -2443,8 +2381,6 @@ pub(crate) fn restore_run_history<E: SqlEngine>(
     Ok(())
 }
 
-// Decode the discriminator separately: internally tagged serde enums buffer
-// numeric values, which would round exact runtime decimals in these preimages.
 fn decode_input(input: &norn_ir::RuntimeValue) -> Result<ConsumedInput, String> {
     match input.get("kind").and_then(norn_ir::RuntimeValue::as_str) {
         Some("observation") => crate::export_journal::decode_observation_input(input),

@@ -184,7 +184,6 @@ mod sink {
 
     pub(super) fn log(line: &str) {
         use std::io::Write as _;
-        // A failed write to stderr has nowhere better to go.
         let _ignored = writeln!(std::io::stderr(), "{line}");
         RECENT.with(|recent| {
             if let Some(recent) = recent.borrow_mut().as_mut() {
@@ -250,7 +249,6 @@ mod tests {
     fn formats_unix_seconds_as_rfc3339_utc() {
         assert_eq!(format_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_utc(1_800_000_000), "2027-01-15T08:00:00Z");
-        // Leap day: 2024-02-29T23:59:59Z
         assert_eq!(format_utc(1_709_251_199), "2024-02-29T23:59:59Z");
     }
 

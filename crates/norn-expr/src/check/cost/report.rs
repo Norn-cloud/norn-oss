@@ -22,7 +22,6 @@ impl<'n> Estimator<'_, 'n> {
         cost.add(&self.deep(&out.val, 1));
         let units = self.total(&cost);
         let mut hotspot = None;
-        // Replay only refusals so admitted expressions never score intermediate values.
         if units > budget {
             self.next_marker = 0;
             self.measured = Some(Vec::new());
@@ -67,8 +66,6 @@ impl<'n> Estimator<'_, 'n> {
         let mut roots: BTreeMap<&str, BTreeMap<&Path, u64>> = BTreeMap::new();
         for (path, term) in &cost.atoms {
             if varies(path) {
-                // Not reachable: every closure sums its own level. Bound it by
-                // its single-position cap all the same.
                 constant = constant.saturating_add(term.coef.saturating_mul(term.cap));
                 continue;
             }

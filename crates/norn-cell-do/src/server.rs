@@ -564,7 +564,6 @@ pub fn handle_all<E: SqlEngine>(
     kinds: &DefinitionKinds,
     request: &Request<'_>,
 ) -> Response {
-    // MCP resolves its caller per tool call, through these same routes.
     if request.path == crate::mcp::MCP_PATH {
         return crate::mcp::serve(host, principals, questions, kinds, request);
     }
@@ -583,8 +582,6 @@ pub fn handle_all<E: SqlEngine>(
     ) {
         return response;
     }
-    // APPROVAL-1: a call an approval holds answers 202, so an action call
-    // keeps its status.
     if let Some(action) = action_path(request.path) {
         return respond_with_at(
             governed_call(
@@ -674,9 +671,6 @@ fn route<E: SqlEngine>(
     );
     let object = path.strip_prefix("/v1/objects/").and_then(object_path);
     let action = action_path(path);
-    // `Route` is the one list of what this host serves; a path it does not
-    // name is not found. `/v1/access` is dispatched by the published host's
-    // entry point, never here.
     let route_of = Route::of(path);
     let served = route_of.is_some_and(|route| !route.entry_point());
     if !served {
@@ -917,7 +911,6 @@ fn ad_hoc_question<E: SqlEngine>(
         org_id: fields.get("orgId").cloned(),
         environment_id: fields.get("environmentId").cloned(),
     };
-    // No runtime, no actor: one denial, before the body is read.
     let (Some(runtime), Some(_)) = (questions, actor) else {
         return Err(norn_api::authz::read_denied());
     };
@@ -1082,7 +1075,6 @@ fn governed_call<E: SqlEngine>(
         environment_id: fields.remove("environmentId"),
         version,
     };
-    // No actor or no cell: one denial, before the body is read.
     let (Some(actor), Some(host)) = (actor, host) else {
         return Err(action_denied());
     };
@@ -1378,9 +1370,6 @@ fn objects<E: SqlEngine>(
     (object_type, id, leaf): (&str, Option<&str>, Option<&str>),
     query: &str,
 ) -> Result<String, Refusal> {
-    // Path segments decode percent escapes only: `&`, `=` and `+` are literal
-    // in a path, never query syntax. A segment that is not UTF-8 once decoded
-    // names nothing: it refuses rather than alias another id.
     let decoded = |text: &str| {
         percent_encoding::percent_decode_str(text)
             .decode_utf8()
@@ -1447,8 +1436,6 @@ fn objects<E: SqlEngine>(
         )?;
         return serialize_disclosed(&record);
     }
-    // The cursor has its own bound, so any query the host accepts on a first
-    // page stays acceptable with every cursor the host issues for it.
     let mut fields = parse_within(
         query,
         &["orgId", "environmentId", "limit", "sort", "filter", "after"],
@@ -1724,8 +1711,6 @@ pub fn analytics<E: SqlEngine>(
             request.now,
         ));
     }
-    // One dataset row by identity; a row's links, history and findings stay
-    // the cell's, which has none for it.
     let row = request
         .path
         .strip_prefix("/v1/objects/")
@@ -1849,7 +1834,6 @@ fn engine_records<E: SqlEngine>(
     kind: &str,
     query: &str,
 ) -> Result<String, Refusal> {
-    // The native grid's bounds: the cursor has its own.
     let mut fields = parse_within(
         query,
         &["orgId", "environmentId", "limit", "sort", "filter", "after"],
@@ -2237,8 +2221,6 @@ fn access_document<E: SqlEngine>(
         environment_id: fields.get("environmentId").cloned(),
     };
     let host = cell(host)?;
-    // With `objectType`, the decisions are over that one collection, and the
-    // document adds what each declared role may do with it.
     let asked = fields.get("objectType").cloned();
     let object_types = match &asked {
         Some(object_type) if !object_types.contains(object_type) => {
@@ -2247,7 +2229,6 @@ fn access_document<E: SqlEngine>(
         Some(object_type) => std::slice::from_ref(object_type),
         None => object_types,
     };
-    // The verified principal lives exactly as long as this request.
     let _request = RequestScope::new(principals);
     let subject = principals.resolve(request.authorization, request.now);
     let decide = |capability| {
@@ -2285,8 +2266,6 @@ fn access_document<E: SqlEngine>(
     let capabilities = caller_decisions(table, &caller.roles, &decisions);
     let roles = match asked.as_deref() {
         None => None,
-        // The caller must read the collection's population to be told who
-        // else may: a caller denied it is denied the whole document.
         Some(object_type) => {
             let Some(explainer) = explainer.filter(|_| {
                 decisions.iter().all(|(capability, decided)| {

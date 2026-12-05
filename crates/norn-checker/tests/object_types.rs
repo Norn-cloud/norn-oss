@@ -300,14 +300,10 @@ fn object_type_diagnostic_matrix() {
         codes::COMPUTED_WITH_DEFAULT, "/0/properties/0/default" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "1 + 1", "default": "2" }));
         codes::EMPTY_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "  " }));
         codes::INVALID_COMPUTED, "/0/properties/0/computed" => with_property(&json!({ "kind": "integer" }), &json!({ "computed": "self.quantity *" }));
-        // Inline types and property constraints reuse the property-type codes.
         property_codes::UNKNOWN_REF, "/0/properties/0/type/name" => with_property(&json!({ "kind": "ref", "name": "commerce.missing" }), &json!({}));
         property_codes::SCALE_OUT_OF_RANGE, "/0/properties/0/type/scale" => with_property(&json!({ "kind": "decimal", "scale": 29 }), &json!({}));
         property_codes::CONSTRAINT_NOT_APPLICABLE, "/0/properties/0/constraints/pattern" => with_property(&json!({ "kind": "ref", "name": "inventory.net_weight" }), &json!({ "constraints": { "pattern": "^x$" } }));
     };
-    // Exercise the real model validator before including its observed code in
-    // coverage. This catalog exceeds the 4,096 registered-type profile and
-    // contains a self-cycle with descendants; no ancestry pass may follow it.
     let budget_defs: Vec<ObjectTypeDef> = (0..4_097)
         .map(|index| {
             serde_json::from_value(serde_json::json!({
@@ -395,8 +391,6 @@ fn defaults_follow_the_type_and_constraints_of_the_resolved_property() {
     let offset = json!({ "kind": "timestamp", "timezone": "offset" });
     let status = json!({ "kind": "ref", "name": "commerce.order_status" });
     for (property_type, default, expected) in [
-        // Exact decimals: strings only, at most `scale` fraction digits,
-        // trailing zeros count, exponents and JSON numbers rejected.
         (&decimal, json!("12.50"), ok),
         (&decimal, json!("-0.01"), ok),
         (&decimal, json!("12.500"), mismatch),
@@ -408,14 +402,11 @@ fn defaults_follow_the_type_and_constraints_of_the_resolved_property() {
             json!("79228162514264337593543950336"),
             out_of_range,
         ),
-        // Integers: no fraction, i64 range.
         (&integer, json!("-9223372036854775808"), ok),
         (&integer, json!("1.0"), mismatch),
-        // Bounds of the property and of every definition on its ref chain.
         (&weight, json!("25000.000"), ok),
         (&weight, json!("25000.001"), violates),
         (&weight, json!("-1"), violates),
-        // Text: length, pattern (via the ref chain), formats.
         (&sku, json!("AB-12"), ok),
         (&sku, json!("ab-12"), violates),
         (&sku, json!("AB"), violates),
@@ -427,10 +418,7 @@ fn defaults_follow_the_type_and_constraints_of_the_resolved_property() {
             unchecked,
         ),
         (&json!({ "kind": "text" }), json!(5), mismatch),
-        // Booleans.
         (&json!({ "kind": "boolean" }), json!("true"), mismatch),
-        // Both timestamp policies accept explicit `Z` or numeric offsets;
-        // the runtime stores their canonical UTC instant.
         (&utc, json!("2026-03-01T12:00:00Z"), ok),
         (&utc, json!("2026-03-01T14:00:00+02:00"), ok),
         (&utc, json!("2026-03-01T12:00:00"), mismatch),
@@ -438,15 +426,11 @@ fn defaults_follow_the_type_and_constraints_of_the_resolved_property() {
         (&offset, json!("2026-03-01T12:00:00Z"), ok),
         (&offset, json!("2026-03-01T14:00:00-00:00"), mismatch),
         (&offset, json!("2026-02-30T00:00:00Z"), mismatch),
-        // Dates.
         (&json!({ "kind": "date" }), json!("2028-02-29"), ok),
         (&json!({ "kind": "date" }), json!("2026-02-29"), mismatch),
-        // Enums (through a ref).
         (&status, json!("placed"), ok),
         (&status, json!("shipped"), mismatch),
-        // Opaque JSON.
         (&json!({ "kind": "json-ext" }), json!({ "a": [1, "b"] }), ok),
-        // Not checkable here: fail closed.
         (&json!({ "kind": "duration" }), json!("PT1H"), unchecked),
     ] {
         let codes: Vec<_> = expected.into_iter().collect();
@@ -474,7 +458,6 @@ fn keys_admit_registry_and_utc_components_but_not_offset_timestamps() {
     let invalid = thing(
         &serde_json::json!([
             { "id": "at", "type": { "kind": "timestamp", "timezone": "offset" } },
-            // Nullability through the ref chain.
             { "id": "expires", "type": { "kind": "ref", "name": "commerce.expiry_date" } }
         ]),
         &serde_json::json!([{ "name": "primary", "properties": ["at", "expires"] }]),
@@ -705,7 +688,6 @@ fn keys_with_the_same_components_but_different_rules_are_distinct() {
               "rule": { "normalize": [{ "property": "email", "steps": ["lowercase"] }] } },
             { "name": "trimmed_folded", "properties": ["email", "region"],
               "rule": { "normalize": [{ "property": "email", "steps": ["trim", "lowercase"] }] } },
-            // Step order is significant.
             { "name": "folded_trimmed", "properties": ["email", "region"],
               "rule": { "normalize": [{ "property": "email", "steps": ["lowercase", "trim"] }] } },
             { "name": "matched", "properties": ["email", "region"],
@@ -714,7 +696,6 @@ fn keys_with_the_same_components_but_different_rules_are_distinct() {
     );
     assert_eq!(findings(&value), Vec::new());
 
-    // Identical effective rules, permuted components: redundant.
     let redundant = thing(
         &serde_json::json!([{ "id": "email", "type": text }, { "id": "region", "type": text }]),
         &serde_json::json!([
@@ -737,7 +718,6 @@ fn keys_with_the_same_components_but_different_rules_are_distinct() {
 
 #[test]
 fn key_order_is_significant_but_not_for_redundancy() {
-    // Distinct component sets are distinct keys, overlapping is fine.
     let value = thing(
         &serde_json::json!([
             { "id": "a", "type": { "kind": "text" } },

@@ -150,7 +150,6 @@ fn append_binding_indexes(
             return Err(CellError::OutOfRange("binding sort property index"));
         }
 
-        // Ascending order is shared by filter lookup and ascending sort.
         let owner_is_root = owner_name == root;
         let asc_key = (table_name.clone(), index.property_id.clone(), false);
         if (index.filter || index.sort) && created.insert(asc_key) {
@@ -298,7 +297,6 @@ impl Model {
             .collect();
         let mut types = BTreeMap::new();
         for (name, def) in &defs {
-            // The projection already validated every chain.
             let mut chain = vec![name.clone()];
             let mut current = *def;
             while let Some(parent) = &current.extends {
@@ -319,8 +317,6 @@ impl Model {
         }
         let binding_indexes = canonical_binding_indexes(binding_indexes);
         append_binding_indexes(&mut schema, &types, &binding_indexes)?;
-        // Identity is the logical rendering, so physical column naming never
-        // changes a recorded DDL hash, export record, or definition version.
         let mut logical = project_logical_sqlite_ddl(input)?;
         append_binding_indexes(&mut logical, &types, &binding_indexes)?;
         let ddl_sql = logical.to_sql();
@@ -1159,8 +1155,6 @@ impl Model {
         object_type: &str,
         link: &str,
     ) -> Result<(&Link, &LinkTable), CellError> {
-        // The declaring type is the furthest ancestor that declares the id
-        // (redeclarations only narrow and get no table).
         for name in self.chain(object_type)? {
             let def = self.def(name)?;
             if let Some(found) = def

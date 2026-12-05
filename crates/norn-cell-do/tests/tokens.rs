@@ -176,7 +176,6 @@ fn an_unknown_key_id_asks_for_one_refetch_and_new_keys_take_effect() {
         "an unknown kid is reported"
     );
     assert!(!demo.tokens.take_unknown_kid(NOW), "and reported once");
-    // A known kid with a bad signature is not a reason to refetch.
     let forged = sign(9, "k1", &claims("user", "org_demo", "admin", "password"));
     assert_eq!(defs(&demo, Some(&forged)).status, 403);
     assert!(!demo.tokens.take_unknown_kid(NOW));
@@ -196,7 +195,6 @@ fn a_verified_caller_does_not_outlive_its_request() {
     let demo = demo();
     let token = sign(1, "k1", &claims("user", "org_demo", "admin", "password"));
     assert_eq!(defs(&demo, Some(&token)).status, 200);
-    // The next, anonymous request records nobody: the previous caller is gone.
     assert_eq!(defs(&demo, None).status, 403);
 }
 
@@ -340,29 +338,23 @@ fn admin_at(seed: u8, kid: &str, now: u64) -> String {
 #[test]
 fn a_removed_key_stops_verifying_at_the_max_age_refetch() {
     let demo = demo_with(&[(1, "k1"), (2, "k2")]);
-    // Just before the maximum age the cached key is still honoured, and no
-    // refetch is due.
     let early = NOW + JWKS_MAX_AGE_SECS - 1;
     assert_eq!(
         defs_at(&demo, Some(&admin_at(2, "k2", early)), early).status,
         200
     );
     assert!(!demo.tokens.refresh_due(early));
-    // At the maximum age a refetch is due on its own, once per retry interval.
     let due = NOW + JWKS_MAX_AGE_SECS;
     assert!(demo.tokens.refresh_due(due));
     assert!(!demo.tokens.refresh_due(due), "one attempt per interval");
-    // The cached keys still verify while the refetch is in flight.
     let revoked = admin_at(2, "k2", due);
     assert_eq!(defs_at(&demo, Some(&revoked), due).status, 200);
-    // The issuer dropped k2 and published nothing new.
     demo.tokens.replace_jwks(&jwks(&[(1, "k1")]), due).unwrap();
     assert_eq!(defs_at(&demo, Some(&revoked), due).status, 403);
     assert_eq!(
         defs_at(&demo, Some(&admin_at(1, "k1", due)), due).status,
         200
     );
-    // The keys are fresh again: nothing is due until the next maximum age.
     assert!(!demo.tokens.refresh_due(due + JWKS_MAX_AGE_SECS - 1));
     assert!(demo.tokens.refresh_due(due + JWKS_MAX_AGE_SECS));
 }
@@ -383,13 +375,11 @@ fn keys_past_the_stale_bound_are_refused_until_a_refetch_succeeds() {
     let anonymous = defs_at(&demo, None, stale);
     let refused = defs_at(&demo, Some(&token), stale);
     assert_eq!((refused.status, &refused.body), (403, &anonymous.body));
-    // Failed refetches keep the old keys aging, and retry on an interval.
     assert!(demo.tokens.refresh_due(stale));
     assert!(demo.tokens.replace_jwks("{\"keys\":[]}", stale).is_err());
     assert!(!demo.tokens.refresh_due(stale + JWKS_RETRY_SECS - 1));
     assert!(demo.tokens.refresh_due(stale + JWKS_RETRY_SECS));
     assert_eq!(defs_at(&demo, Some(&token), stale).status, 403);
-    // A successful refetch restores service.
     demo.tokens
         .replace_jwks(&jwks(&[(1, "k1")]), stale)
         .unwrap();
@@ -423,16 +413,11 @@ fn a_clock_rollback_after_stale_denial_stays_denied_without_a_refetch() {
         defs_at(&demo, Some(&admin_at(1, "k1", stale)), stale).status,
         403
     );
-    // The clock moves back to where the keys look fresh by wall-clock age.
     let back = NOW + 100;
     let token = admin_at(1, "k1", back);
     assert_eq!(defs_at(&demo, Some(&token), back).status, 403);
-    // Neither further rolled-back requests nor the passage of time restore
-    // service: only a successful refetch does.
     assert_eq!(defs_at(&demo, Some(&token), back + 1).status, 403);
     assert_eq!(defs_at(&demo, Some(&token), NOW).status, 403);
-    // A refetch is due so the host can recover, once per retry interval,
-    // and a failed one keeps the keys refused.
     assert!(demo.tokens.refresh_due(back));
     assert!(!demo.tokens.refresh_due(back + JWKS_RETRY_SECS - 1));
     assert!(demo.tokens.replace_jwks("{\"keys\":[]}", back).is_err());
@@ -444,15 +429,11 @@ fn a_clock_rollback_after_stale_denial_stays_denied_without_a_refetch() {
 #[test]
 fn a_clock_rollback_above_fetched_does_not_extend_the_stale_bound() {
     let demo = demo();
-    // Just inside the bound, the keys verify.
     let edge = NOW + JWKS_MAX_STALE_SECS;
     assert_eq!(
         defs_at(&demo, Some(&admin_at(1, "k1", edge)), edge).status,
         200
     );
-    // The clock steps back a little, and then forward past the original
-    // bound. The keys were never refetched, so they must not verify, even
-    // though by the rolled-back clock they would still be within 15 minutes.
     let back = edge - 120;
     assert_eq!(
         defs_at(&demo, Some(&admin_at(1, "k1", back)), back).status,
@@ -463,7 +444,6 @@ fn a_clock_rollback_above_fetched_does_not_extend_the_stale_bound() {
         defs_at(&demo, Some(&admin_at(1, "k1", past)), past).status,
         403
     );
-    // A refresh probe observing the regression alone has the same effect.
     let probe = self::demo();
     assert!(!probe.tokens.refresh_due(NOW + 200));
     assert!(
@@ -492,7 +472,6 @@ fn a_successful_refetch_recovers_verification_after_a_clock_regression() {
         defs_at(&demo, Some(&admin_at(2, "k2", back)), back).status,
         403
     );
-    // The issuer meanwhile dropped k2; the refetch carries that.
     assert!(demo.tokens.refresh_due(back));
     demo.tokens.replace_jwks(&jwks(&[(1, "k1")]), back).unwrap();
     assert_eq!(
@@ -504,8 +483,6 @@ fn a_successful_refetch_recovers_verification_after_a_clock_regression() {
         403,
         "the removed key stays removed"
     );
-    // The refetch is the new origin for ageing, and the normal schedule
-    // resumes on forward time.
     let later = back + JWKS_MAX_AGE_SECS;
     assert!(!demo.tokens.refresh_due(later - 1));
     assert!(demo.tokens.refresh_due(later));

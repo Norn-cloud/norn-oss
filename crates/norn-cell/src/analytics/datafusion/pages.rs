@@ -91,7 +91,6 @@ impl<R: Read> Thrift<R> {
     fn zigzag(&mut self) -> Outcome<i64> {
         let raw = self.varint()?;
         let magnitude = i64::try_from(raw.wrapping_shr(1)).map_err(|_wide| malformed())?;
-        // Zigzag: an odd raw value is the negative `-magnitude - 1`.
         Ok(if raw & 1 == 0 { magnitude } else { !magnitude })
     }
 
@@ -215,7 +214,6 @@ impl<R: Read> Thrift<R> {
                 header.compressed = thrift.i32_field(kind)?;
                 Ok(())
             }
-            // DataPageHeader.num_values (field 5), DataPageHeaderV2.num_rows (field 8).
             5 | 8 if kind == 12 => {
                 let wanted = if id == 5 { 1 } else { 3 };
                 let target = if id == 5 { &mut v1_rows } else { &mut v2_rows };
@@ -273,8 +271,6 @@ fn chunk_pages(
         left: length,
     };
     let mut chunk = Chunk::default();
-    // A data page of no rows is decoded on the way to the next one: its
-    // bytes are counted with that page (or the last, at the chunk's end).
     let mut carried = 0_u64;
     while thrift.left > 0 {
         *budget = budget.checked_sub(1).ok_or_else(|| {
@@ -420,7 +416,6 @@ mod tests {
     fn a_run_pays_for_every_page_it_touches() {
         let tiny_and_giant = [(10, 100), (1, 5_000), (10, 100)];
         assert_eq!(widest_window(&tiny_and_giant, 21), 5_200);
-        // Ten rows from the first page's last row reach past the giant one.
         assert_eq!(widest_window(&tiny_and_giant, 10), 5_200);
         assert_eq!(widest_window(&tiny_and_giant, 2), 5_100);
         assert_eq!(widest_window(&tiny_and_giant, 1), 5_000);
@@ -434,20 +429,9 @@ mod tests {
     /// with statistics and other fields skipped.
     #[test]
     fn a_page_header_is_read_for_its_sizes_and_rows() {
-        // type=0 (i32 0), uncompressed=300 (zigzag 600), compressed=150 (300),
-        // data_page_header { num_values=7, encoding=0, stats { max = "ab" } }.
         let bytes: Vec<u8> = vec![
-            0x15, 0x00, // field 1, i32: 0
-            0x15, 0xd8, 0x04, // field 2, i32: 300
-            0x15, 0xac, 0x02, // field 3, i32: 150
-            0x2c, // field 5 (delta 2), struct
-            0x15, 0x0e, // num_values: 7
-            0x15, 0x00, // encoding
-            0x3c, // field 5 (delta 3), struct: statistics
-            0x18, 0x02, b'a', b'b', // max: binary "ab"
-            0x00, // end statistics
-            0x00, // end data page header
-            0x00, // end page header
+            0x15, 0x00, 0x15, 0xd8, 0x04, 0x15, 0xac, 0x02, 0x2c, 0x15, 0x0e, 0x15, 0x00, 0x3c,
+            0x18, 0x02, b'a', b'b', 0x00, 0x00, 0x00,
         ];
         let length = u64::try_from(bytes.len()).unwrap_or(0);
         let mut thrift = Thrift {
@@ -464,7 +448,6 @@ mod tests {
             })
         );
         assert_eq!(thrift.left, 0);
-        // Cut short, or nested past the depth bound: malformed, never a panic.
         for cut in 0..bytes.len() {
             let mut short = Thrift {
                 inner: bytes.get(..cut).unwrap_or_default(),
@@ -472,20 +455,14 @@ mod tests {
             };
             assert!(short.page_header().is_err(), "{cut}");
         }
-        // Field 4 (`crc`) as a struct, nested past the depth bound.
         let deep: Vec<u8> = std::iter::repeat_n(0x4c_u8, 20).collect();
         let mut nested = Thrift {
             inner: deep.as_slice(),
             left: 20,
         };
         assert!(nested.page_header().is_err());
-        // Malformed MAP field with count = u64::MAX and bool->bool kinds (0x11)
-        // must fail immediately without spinning.
         let huge_map: Vec<u8> = vec![
-            0x4b, // field 4, MAP (type 11)
-            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, // varint u64::MAX
-            0x11, // bool -> bool
-            0x00,
+            0x4b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x11, 0x00,
         ];
         let mut bounded = Thrift {
             inner: huge_map.as_slice(),

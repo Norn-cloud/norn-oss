@@ -327,7 +327,6 @@ impl Schema {
             (Self::Decimal(_), _) => {
                 Err(Violation::new(path, "decimal input requires a JSON string"))
             }
-            // An absent value stays null; a present one decodes as the inner leaf.
             (Self::Nullable(_), RuntimeValue::Null) => Ok(RuntimeValue::Null),
             (Self::Nullable(inner), value) => inner.decode_action_input(value, path),
             (Self::Object { properties, .. }, RuntimeValue::Object(members)) => members
@@ -412,7 +411,6 @@ impl Schema {
                     ))
                 }
             }
-            // Numbers are canonical: an integer has no fractional part.
             (Self::Integer, Value::Number(number)) if !number.as_str().contains('.') => Ok(()),
             (expected, actual) => Err(Violation::new(
                 path,
@@ -637,8 +635,6 @@ fn parse_action_type_union(
         return Ok(Schema::Json);
     }
     if names.len() == 2 && unique.len() == 2 && unique.contains("null") {
-        // A nullable scalar is its non-null leaf, with what that leaf may carry
-        // (a string enum, a decimal nornType, display labels), or null.
         let scalar = unique
             .iter()
             .copied()
@@ -980,8 +976,6 @@ fn action_environment_with(
             .map_err(|e| e.to_string())?;
     }
     for (name, ty) in fields {
-        // A declared `aggregates` operand keeps its name; the input field
-        // stays reachable as `input.aggregates`.
         if name != "input" && name != "slice" && !(declares_aggregates && name == "aggregates") {
             env = env.bind_operand(&name, ty).map_err(|e| e.to_string())?;
         }
@@ -1119,7 +1113,6 @@ mod tests {
         )
         .unwrap();
         let schema = Schema::parse_action(&action_record(decimal.clone(), decimal), "$input");
-        // A type array is a leaf: the record holds it.
         let schema = schema.unwrap();
         let input = |p: RuntimeValue| {
             RuntimeValue::Object(
@@ -1179,7 +1172,6 @@ mod tests {
             );
         }
 
-        // The JSON value domain leaf still carries nothing else.
         let mut json = type_array(&["null", "boolean", "number", "string", "array", "object"]);
         if let JsonValue::Object(members) = &mut json {
             members.insert("title".into(), JsonValue::String("x".into()));

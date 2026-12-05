@@ -268,8 +268,6 @@ fn identifier_limit_counts_utf8_bytes_in_otherwise_valid_packs() {
 fn a_reservation_never_outgrows_its_own_reader() {
     use norn_ir::quantity_ledger::{LedgerAccountIr, LedgerLayerIr, LedgerUnitIr};
     use norn_kernel::quantity::{MAX_QUANTITY_RECORD_BYTES, quantity_record_fits};
-    // Q1 witness: 121-byte identifiers that each escape to 721 canonical
-    // bytes. One 64-leg vector fits; Reserve stores it twice and does not.
     let long = |first: char| format!("{first}{}", "\u{1}".repeat(120));
     let (issuance, lot, unit, layer) = (long('a'), long('b'), long('u'), long('l'));
     let mut wide = pack();

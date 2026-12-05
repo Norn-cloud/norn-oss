@@ -261,7 +261,6 @@ fn export_journal_reports_a_missing_legacy_batch_instead_of_faking_it() {
         .dispute_resolution("mapping-conflict:pre-journal")
         .expect("legacy lookup");
     assert_eq!(dispute, None);
-    // The old receipt remains visible, but there is no batch payload to export.
     assert_eq!(store.export_record(1).expect("record reads"), None);
     let event = rv(json!({"type": "after-upgrade"}));
     store

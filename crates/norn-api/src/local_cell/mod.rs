@@ -438,10 +438,6 @@ impl LocalCell {
         let applied = with_actor(actor, || {
             apply_definitions(&self.host, scope, actor_id, &self.kinds, body, now_ms)
         })?;
-        // The apply already committed. A racing foreign commit may invalidate
-        // this refresh, but must not turn a successful apply into a retry.
-        // prepare_read invalidates the cache on failure; the next operation
-        // must refresh it before using authority.
         let _refreshed = self.refresh_policies();
         Ok(applied)
     }
@@ -473,8 +469,6 @@ impl LocalCell {
             return Err(crate::actions::action_denied());
         }
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
-        // Bind the call to the captured policy identity. The caller's pin
-        // remains the only version in the call's idempotency identity.
         let (_data_version, snapshot) = self.prepare_read()?;
         if snapshot.identity().is_none() {
             #[cfg(feature = "scenario-harness")]

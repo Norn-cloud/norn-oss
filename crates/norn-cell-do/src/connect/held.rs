@@ -138,7 +138,6 @@ mod tests {
         let held = held(MAX_HELD.saturating_add(10), |_| false);
         assert_eq!(held.uploads.len(), MAX_HELD);
         assert_eq!(held.order.len(), MAX_HELD);
-        // The oldest begun uploads went first.
         assert!(held.get("id0").is_none());
         assert!(held.get("id9").is_none());
         assert!(held.get("id10").is_some());
@@ -146,7 +145,6 @@ mod tests {
 
     #[test]
     fn completed_uploads_are_forgotten_before_begun_ones() {
-        // Every other upload completed; the newest begun ones stay longest.
         let held = held(MAX_HELD.saturating_add(4), |n| n & 1 == 1);
         assert!(held.get("id0").is_some(), "the oldest begun upload stays");
         for gone in ["id1", "id3", "id5", "id7"] {
@@ -170,7 +168,6 @@ mod tests {
         }
         assert_eq!(held.uploads.len(), 3);
         assert!(held.get("id7").is_some());
-        // Too heavy to hold at all: not remembered, nothing else forgotten.
         held.insert(
             "huge".to_owned(),
             Upload {

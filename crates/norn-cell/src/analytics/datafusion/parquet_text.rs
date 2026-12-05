@@ -173,7 +173,6 @@ fn plain_text(array: &dyn Array, row: usize, kind: ColumnKind) -> Outcome<Option
             .downcast_ref::<Date32Array>()
             .map(|a| format_day(i64::from(a.value(row)))),
         DataType::Timestamp(_, zone) if kind != ColumnKind::Timestamp => {
-            // N6.2: a zoned value keeps the UTC offset `DuckDB` prints.
             let offset = if zone.is_some() { "+00" } else { "" };
             instant_of(array, row).map(|(secs, nanos)| {
                 let micros = nanos.div_euclid(1000);

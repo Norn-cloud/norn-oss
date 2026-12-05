@@ -777,7 +777,6 @@ fn law_link_reads_admit_one_to_one_hop_only() {
         !refused(&admitted, codes::UNKNOWN_BINDING) && !refused(&admitted, codes::PREDICATE_TYPE),
         "{admitted:?}"
     );
-    // Unguarded, the target may be absent.
     let unguarded = check(Some("self.status == 'approved'"), "self.order.paid == true");
     assert!(refused(&unguarded, codes::PREDICATE_TYPE), "{unguarded:?}");
     for expression in [
@@ -802,7 +801,6 @@ fn law_link_reads_admit_one_to_one_hop_only() {
         says(&second, &["`self.order.ticket` is a second hop"]),
         "{second:?}"
     );
-    // Exception conditions enforce the same guarded non-null narrowing and 1-hop link bound.
     let check_exception = |condition: Option<&str>, ex_condition: &str| {
         let mut law = laws()[1].clone();
         let id = law["payload"]["id"].as_str().expect("id").to_owned();
@@ -894,8 +892,6 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
     let admitted = diagnostics(set.clone(), &base);
     assert_eq!(admitted, [], "{admitted:?}");
 
-    // A second implementer, an order and its lines, is bound by the same law
-    // with no law of its own: implementing the concept is the whole contract.
     let entity = |name: &str, object: Value| {
         ir::Envelope::draft(&format!("{name}.entity"), "entity", "acme", name, "0.1.0")
             .active()
@@ -914,8 +910,6 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
     let admitted = diagnostics(orders, &base);
     assert_eq!(admitted, [], "{admitted:?}");
 
-    // The scanned document must meet the concept's `lines`: without the
-    // inverse role on its line type's link it does not implement the concept.
     let mut no_lines = set.clone();
     let line = no_lines
         .iter_mut()
@@ -931,9 +925,6 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
         "{refused:?}"
     );
 
-    // A specialization cannot weaken the inherited law: the same law
-    // identity redeclared for the scanned document alone, with a narrower
-    // condition, is refused against the installed concept law.
     let mut installed = base.clone();
     installed.extend(
         set.iter()
@@ -951,7 +942,6 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
     weaker["payload"]["condition"] = json!("len(self.lines) > 3");
     assert!(run(vec![weaker], &installed).contains(&codes::WEAKENS_INHERITED.to_owned()));
 
-    // A second hop past a line is refused; a line's own property is read.
     let mut hop = set.clone();
     let law = hop.last_mut().expect("law");
     law["payload"]["response"]["expression"] =
@@ -1366,7 +1356,6 @@ fn excepted(exceptions: Vec<Value>) -> Value {
 fn law_exception_tree_admits_nested_and_overlapping_siblings() {
     use norn_checker::law_exceptions::{check_tree, fold};
     const LAW: &str = "erpnext.no_unpaid_ship";
-    // R3: two siblings may both match; a nested exception lifts only its parent.
     let tree = vec![
         exception("open_order", LAW, "self.status == 'open'"),
         exception("unpaid", LAW, "self.paid == false"),
@@ -1379,8 +1368,6 @@ fn law_exception_tree_admits_nested_and_overlapping_siblings() {
     let declared: Vec<norn_ir::LawException> =
         serde_json::from_value(Value::Array(tree)).expect("typed tree");
     assert_eq!(check_tree(LAW, &declared), Ok(()));
-    // Exhaustive over every valuation: the applied set is the sorted set of
-    // matching nodes with no matching child, and siblings never short-circuit.
     for bits in 0_u8..8 {
         let matched: Vec<bool> = (0..3).map(|i| bits & (1 << i) != 0).collect();
         let (lifted, applied) = fold(LAW, &declared, &matched);
@@ -1397,7 +1384,6 @@ fn law_exception_tree_admits_nested_and_overlapping_siblings() {
         }
         assert_eq!(applied, expected, "{matched:?}");
         assert_eq!(lifted, open || matched[1], "{matched:?}");
-        // Declaration order does not matter.
         let mut reversed = declared.clone();
         reversed.reverse();
         let mut flipped = matched.clone();
@@ -1505,7 +1491,6 @@ fn law_exception_conditions_type_check_and_invariant_laws_refuse_them() {
             vec![excepted(vec![exception("e", LAW, condition)])],
             &entities(),
         );
-        // `self.paid` is Boolean and admits; the other two do not type as Boolean.
         assert_eq!(
             findings.contains(&codes::PREDICATE_TYPE.to_owned()),
             condition != "self.paid",
@@ -1523,8 +1508,6 @@ fn law_exception_conditions_type_check_and_invariant_laws_refuse_them() {
 
 #[test]
 fn installed_law_is_closed_to_exceptions_from_another_artifact() {
-    // R4: exceptions live in the owner's artifact, so redeclaring an installed
-    // law with an added exception is `law.model.weakens_inherited`.
     let parent: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("parent");
     let mut base = entities();
     base.push(parent);
@@ -1548,7 +1531,6 @@ fn installed_law_is_closed_to_exceptions_from_another_artifact() {
 #[test]
 fn zero_implementor_interface_law_enforces_one_hop_link_bound_in_exceptions() {
     let (law_artifact, mut base) = interface_case(false, "self.total_amount >= 0");
-    // Give `core.Party` a to-one link so `self.counterparty.parent` is a second hop.
     let party = base
         .iter_mut()
         .find(|a| a.artifact_id == "core.Party.interface")

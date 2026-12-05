@@ -174,7 +174,6 @@ where
     .unwrap();
     assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
     let input = InstalledDefinitionInput {
-        // Canonical, as an export verifies it.
         canonical_set: String::from_utf8(
             RuntimeValue::from_json(Value::Array(documents.to_vec()))
                 .unwrap()

@@ -121,21 +121,18 @@ fn over_limit_slices_are_refused_while_reading_and_oversized_decisions_by_step()
             ingress(IngressLimit::SliceRelationDepth, 3, 4),
             0,
         ),
-        // Refused at the first excess record.
         (
             "records",
             vec![record(1, 0); 1_001],
             ingress(IngressLimit::SliceRecords, 1_000, 1_001),
             0,
         ),
-        // Refused before the slice is assembled.
         (
             "bytes",
             vec![record(200 * 1024, 0), record(56 * 1024, 1), record(1, 0)],
             ingress(IngressLimit::SliceBytes, 256 * 1024, 256 * 1024 + 1),
             0,
         ),
-        // 33 tiny records: the slice is fine, the decision emits 33 events.
         (
             "envelope",
             vec![record(1, 0); 33],
@@ -155,7 +152,6 @@ fn over_limit_slices_are_refused_while_reading_and_oversized_decisions_by_step()
             "{label}: a refused slice never reaches decide; a refused decision decides once"
         );
     }
-    // Exactly at the record cap is admitted.
     let at_cap = vec![record(1, 0); 1_000];
     assert!(
         turn(&PerRecord::default(), &profile, &at_cap).is_err_and(|error| matches!(
@@ -179,10 +175,8 @@ fn slice_meter_charges_nothing_on_refusal_and_stays_refused() {
     assert_eq!(refused.kind, IngressLimit::SliceBytes);
     assert_eq!((meter.bytes(), meter.records()), (6, 1));
     assert_eq!(meter.refused(), Some(refused));
-    // Sticky: a record that would fit is still refused.
     assert_eq!(meter.admit_record(1, 0), Err(refused));
     assert_eq!((meter.bytes(), meter.records()), (6, 1));
-    // Saturating: a huge record cannot wrap the counter.
     let mut meter = SliceMeter::new(limits);
     let huge = meter.admit_record(u64::MAX, 0).unwrap_err();
     assert_eq!(

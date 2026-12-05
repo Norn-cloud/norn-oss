@@ -360,7 +360,6 @@ impl ResourceLimitProfile {
                 ]),
             ),
         ]);
-        // Absent question limits add no key, so `norn.limits/1` hashes as before.
         if let (Some(question), JsonValue::Object(fields)) = (question, &mut value) {
             fields.insert(
                 "question".to_owned(),

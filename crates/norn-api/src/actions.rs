@@ -282,18 +282,12 @@ pub fn call_action<E: SqlEngine>(
     disclosure: &dyn QuestionRuntime<E>,
     now: LogicalTime,
 ) -> Result<ActionAnswer, Refusal> {
-    // S5a: a flow step's call key is the host's own identity for that step
-    // attempt's call. A direct call never takes it, so it can neither park,
-    // consume an approval nor commit a record a step would take as its
-    // outcome.
     if crate::flow_driver::is_step_call_key(&request.idempotency_key) {
         return Err(step_key_reserved());
     }
     if crate::automation_definitions::is_automation_call_key(&request.idempotency_key) {
         return Err(automation_key_reserved());
     }
-    // The transport's own verified principal for this request: the only one
-    // that may consume an approval of its call (S2).
     let principal = actor.and_then(|actor| host.authorizer.verified_principal(actor));
     call_action_bound(
         host,
@@ -592,7 +586,6 @@ fn stale_pin<E: SqlEngine>(
     let approval = approved
         .map(|command| crate::decisions::decision_id(command, 1))
         .transpose()?;
-    // S2: only the requester's own request decides its approved call.
     if let Some(decision) = &approval {
         crate::approvals::require_requester(cell, decision, principal, attempt)?;
     }
@@ -633,8 +626,6 @@ fn kernel_refusal<E: SqlEngine>(
         },
         refusal,
     );
-    // INCIDENT-1: the kernel keeps only its fixed internal message; the
-    // operator's log gets the host error's whole source chain.
     if internal {
         projected.with_cause(crate::refusal::error_chain(error))
     } else {
@@ -843,8 +834,6 @@ fn parked_call<E: SqlEngine>(
         .verified_principal(&kernel_call.actor)
         .filter(|requester| requester.verified_accountable_person().is_some())
         .ok_or_else(action_denied)?;
-    // S5a: a call parks for a step attempt only while that attempt
-    // still waits on exactly this call, judged under this hold.
     require_making(cell.store(), admitted.attempt, &kernel_call.idempotency_key)?;
     Ok(crate::approvals::ParkedCall {
         action: kernel_call.action.action_id.clone(),
@@ -853,7 +842,6 @@ fn parked_call<E: SqlEngine>(
         requester,
         action_digest: admitted.action_digest.clone(),
         definitions_version: admitted.definitions_version,
-        // S6b: the step attempt making this call, recorded now.
         attempt: admitted.attempt.cloned(),
         trace: kernel_call.trace.clone(),
         intent_digest: Some(intent_digest),

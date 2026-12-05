@@ -26,8 +26,6 @@ pub fn project(
     plan: &QuestionPlan,
     row: &RuntimeObject,
 ) -> Result<Option<Contribution>, &'static str> {
-    // A snapshot sum reads each subject's versions, and a linked time its
-    // linked object; neither projects one row in isolation.
     if plan.as_of() || plan.time_link().is_some() {
         return Err(UNSUPPORTED_ENGINE);
     }
@@ -121,16 +119,12 @@ fn project_row(
     if at < start || at >= end {
         return Ok(None);
     }
-    // No group-by buckets everything together; one buckets by its value; more
-    // than one by the tuple of their values, in the question's order. A null
-    // member is its own group, never dropped and never equal to "".
     let members = plan
         .question()
         .dimensions
         .iter()
         .map(|dimension| match (dimension.grain, linked_at) {
             (None, _) => Ok(value(plan, row, dimension.path.property.as_str())?.clone()),
-            // Admission keeps a linked path for the linked time alone.
             (Some(grain), Some(at)) if !dimension.path.links.is_empty() => {
                 Ok(RuntimeValue::from(period_start(at.0, grain)?))
             }
@@ -152,7 +146,6 @@ fn project_row(
             if !matches_filters(plan, row, &sum.filters)? {
                 return Ok((None, false));
             }
-            // A null on a nullable property (admission refuses null elsewhere) is absent, not 0.
             let measured = value(plan, row, sum.property.id.as_str())?;
             if measured.is_null() {
                 return Ok((None, true));
@@ -179,14 +172,12 @@ fn project_row(
 /// restricted to four-digit years `0000..=9999` (Howard Hinnant's
 /// civil-from-days algorithm, zero IANA tzdb dependency).
 fn utc_civil_date(seconds: i64) -> Result<(u16, u8, u8), &'static str> {
-    // 0000-01-01T00:00:00Z through 9999-12-31T23:59:59Z.
     const MIN_UTC_SECONDS: i64 = -62_167_219_200;
     const MAX_UTC_SECONDS: i64 = 253_402_300_799;
     if !(MIN_UTC_SECONDS..=MAX_UTC_SECONDS).contains(&seconds) {
         return Err(UNSUPPORTED_ENGINE);
     }
     let days = seconds.div_euclid(86_400);
-    // Shift epoch from 1970-01-01 to 0000-03-01 (719,468 days earlier).
     let shifted = days.checked_add(719_468).ok_or(UNSUPPORTED_ENGINE)?;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);
@@ -252,7 +243,6 @@ fn utc_civil_date(seconds: i64) -> Result<(u16, u8, u8), &'static str> {
 pub fn period_start(seconds: i64, grain: TimeGrain) -> Result<String, &'static str> {
     let (year, month, day) = match grain {
         TimeGrain::Week => {
-            // 1970-01-05 (345,600 s after the epoch) is a Monday.
             let monday = seconds
                 .checked_sub(345_600)
                 .ok_or(UNSUPPORTED_ENGINE)?
@@ -392,7 +382,6 @@ pub fn periods(
     end: Instant,
     grain: TimeGrain,
 ) -> Result<Vec<Period>, &'static str> {
-    // Every period boundary is a UTC midnight: walk midnights until the label changes.
     let mut day = start
         .0
         .div_euclid(86_400)
@@ -554,7 +543,6 @@ mod tests {
 
     #[test]
     fn periods_are_half_open() {
-        // 2024-04-01T00:00:00Z opens Q2; the second before it is still Q1.
         let q2 = 1_711_929_600;
         assert_eq!(
             period_start(q2, TimeGrain::Quarter).expect("q2"),
@@ -564,9 +552,7 @@ mod tests {
             period_start(q2 - 1, TimeGrain::Quarter).expect("q1"),
             "2024-01-01"
         );
-        // Before the epoch a day still starts at its own midnight.
         assert_eq!(period_start(-1, TimeGrain::Day).expect("eve"), "1969-12-31");
-        // 2024-12-30 is a Monday whose ISO week ends in 2025.
         assert_eq!(
             period_start(1_735_603_200, TimeGrain::Week).expect("week"),
             "2024-12-30"
@@ -582,28 +568,27 @@ mod tests {
             TimeGrain::Quarter,
             TimeGrain::Year,
         ];
-        // Boundary instants, leap days, non-leap centuries, negative timestamps, and 2026c Edmonton anchor.
         let samples = [
             i64::MIN,
-            -62_167_219_201, // -0001-12-31T23:59:59Z (out of range)
-            -62_167_219_200, // 0000-01-01T00:00:00Z (Saturday: week falls in year -1 -> Err)
-            -62_167_046_400, // 0000-01-03T00:00:00Z (Monday of first full week in year 0000)
-            -62_162_121_600, // 0000-02-29T00:00:00Z (year 0000 leap day)
-            -62_135_596_800, // 0001-01-01T00:00:00Z
-            -2_208_988_800,  // 1900-01-01T00:00:00Z (non-leap century)
-            -2_203_977_600,  // 1900-02-28T00:00:00Z
-            -2_203_891_200,  // 1900-03-01T00:00:00Z
-            -86_401,         // 1969-12-30T23:59:59Z
-            -86_400,         // 1969-12-31T00:00:00Z
-            -1,              // 1969-12-31T23:59:59Z
-            0,               // 1970-01-01T00:00:00Z (Thursday -> week 1969-12-29)
-            345_599,         // 1970-01-04T23:59:59Z (Sunday -> week 1969-12-29)
-            345_600,         // 1970-01-05T00:00:00Z (Monday -> week 1970-01-05)
-            951_782_400,     // 2000-02-29T00:00:00Z (quadricentennial leap day)
-            1_798_785_000,   // 2027-01-01T06:30:00Z (UTC is tzdb-independent)
-            4_107_542_400,   // 2100-03-01T00:00:00Z (non-leap century)
-            253_402_300_799, // 9999-12-31T23:59:59Z (upper bound)
-            253_402_300_800, // 10000-01-01T00:00:00Z (out of range)
+            -62_167_219_201,
+            -62_167_219_200,
+            -62_167_046_400,
+            -62_162_121_600,
+            -62_135_596_800,
+            -2_208_988_800,
+            -2_203_977_600,
+            -2_203_891_200,
+            -86_401,
+            -86_400,
+            -1,
+            0,
+            345_599,
+            345_600,
+            951_782_400,
+            1_798_785_000,
+            4_107_542_400,
+            253_402_300_799,
+            253_402_300_800,
             i64::MAX,
         ];
         for seconds in samples {

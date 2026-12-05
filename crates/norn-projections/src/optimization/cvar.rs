@@ -265,7 +265,6 @@ pub fn evaluate_cvar_certificate(
         }
         losses.push((loss, scenario.probability, scenario.scenario_id.as_str()));
     }
-    // Sort descending by realized loss, tie-breaking deterministically by scenario_id.
     losses.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.cmp(b.2)));
 
     let worst_scenario_loss = losses.first().map_or(0.0, |entry| entry.0);
@@ -342,7 +341,6 @@ fn lower_cvar_parts(
             f64::INFINITY,
         ));
 
-        // sum_j(coeff_j * x_j) - eta - z_s <= rhs_s
         let mut terms = scenario.coefficients.clone();
         *terms.entry(eta_name.clone()).or_insert(0.0) -= 1.0;
         *terms.entry(z_name.clone()).or_insert(0.0) -= 1.0;
@@ -357,7 +355,6 @@ fn lower_cvar_parts(
         scenario_excess.insert(scenario.scenario_id.clone(), z_name);
     }
 
-    // eta + (1 / (1 - alpha)) * sum_s(p_s * z_s) <= max_tail_loss
     new_constraints.push(LinearConstraint {
         name: format!("__cvar_{}_tail_bound", cvar.name),
         terms: tail_terms,

@@ -671,8 +671,6 @@ fn create_reference_property_reads_supports_predicate_slices_and_excludes_overla
     .expect("point slice alongside predicate slice should prove exact property reads");
     assert_eq!(reads, vec![(emp_ref.clone(), vec!["status".to_owned()])]);
 
-    // If a predicate read matched the same canonical fact, it is excluded from
-    // `references`/`property_reads` so it retains full whole-object lineage.
     let overlap = std::collections::BTreeSet::from([FactKey::new("hr.Person", "E1")]);
     let excluded = super::receipt::create_reference_property_reads(
         &catalog,
@@ -685,7 +683,6 @@ fn create_reference_property_reads_supports_predicate_slices_and_excludes_overla
     .expect("overlapped point slice excluded cleanly");
     assert_eq!(excluded, Vec::new());
 
-    // Tampering with `commit.predicate_reads` invalidates `ActionReferenceReads`.
     let commit = CellCommit::<crate::FactEvent, JsonObject, JsonObject> {
         reads: vec![emp_ref.clone()],
         ..CellCommit::empty()

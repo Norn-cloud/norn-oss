@@ -233,8 +233,6 @@ impl<'a> Cursor<'a> {
         self.expect(':')?;
         let mut label = String::new();
         while let Some(c) = self.peek() {
-            // '.' is left out of labels (the grammar allows it inside one) so a
-            // label can never swallow the statement terminator.
             if c.is_alphanumeric() || matches!(c, '_' | '-') {
                 label.push(c);
                 self.chars.next();

@@ -11,7 +11,6 @@ mod tree;
 fn main() -> Result<(), String> {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
     let pin = root.join("../../registry/builtins/norn-builtins.json");
-    // The whole crate directory and the pin outside it.
     println!("cargo:rerun-if-changed={}", root.display());
     println!("cargo:rerun-if-changed={}", pin.display());
     let text = std::fs::read_to_string(&pin).map_err(|e| format!("{}: {e}", pin.display()))?;

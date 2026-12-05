@@ -312,9 +312,6 @@ pub(super) fn type_filters(scope: &Scope, filters: &[Filter]) -> Outcome<Vec<Typ
 /// reaching one refuses (a later filter is reached only when every earlier
 /// one held).
 pub(super) fn filters_hold(filters: &[TypedFilter], cells: &[Cell]) -> (bool, bool) {
-    // SQL's three-valued logic: `None` is unknown. An instant filter over a
-    // value without its ordering key is unknown, negated or not (N6.5), as
-    // the `DuckDB` engine's `c IS NOT NULL AND t = ? AND n = ?` is.
     let and = |a: Option<bool>, b: Option<bool>| match (a, b) {
         (Some(false), _) | (_, Some(false)) => Some(false),
         (Some(true), Some(true)) => Some(true),

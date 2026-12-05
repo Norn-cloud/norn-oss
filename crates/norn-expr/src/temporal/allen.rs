@@ -360,7 +360,6 @@ mod tests {
             (log, start, end, other_start, other_end)
         };
 
-        // Improper first interval short-circuits after exactly 1 comparison.
         for (first_start, first_end) in [(2, 2), (3, 1)] {
             let (log, start, end, other_start, other_end) = make(first_start, first_end, 0, 1);
             assert_eq!(allen_relation(&start, &end, &other_start, &other_end), None);
@@ -371,7 +370,6 @@ mod tests {
             assert_eq!(*log.borrow(), vec![("start", "end")]);
         }
 
-        // Improper second interval short-circuits after exactly 2 comparisons.
         for (second_start, second_end) in [(2, 2), (4, 1)] {
             let (log, start, end, other_start, other_end) = make(0, 1, second_start, second_end);
             assert_eq!(allen_relation(&start, &end, &other_start, &other_end), None);
@@ -388,7 +386,6 @@ mod tests {
             );
         }
 
-        // Proper intervals compare the exact 6 endpoint pairs in the pinned order.
         let expected_order = vec![
             ("start", "end"),
             ("other_start", "other_end"),

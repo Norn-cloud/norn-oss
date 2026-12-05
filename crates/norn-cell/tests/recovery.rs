@@ -194,7 +194,6 @@ fn a_performed_result_is_recorded_once_and_consumed_atomically() {
             .record_performed("notify-1", 0, &rv(json!({ "ok": true })))
             .expect("records")
     );
-    // A second recording (a redelivery) executes and records nothing.
     assert!(
         !store
             .record_performed("notify-1", 0, &rv(json!({ "ok": false })))
@@ -230,7 +229,6 @@ fn a_performed_result_is_recorded_once_and_consumed_atomically() {
     assert_eq!(runs.len(), 1);
     assert_eq!((runs[0].attempt, runs[0].consumed_commit_seq), (1, Some(2)));
 
-    // Consuming it again is refused, atomically.
     let before = store.read().dump().expect("dumps");
     assert!(matches!(
         store.commit(&consume(Consumption::Result {
@@ -396,7 +394,6 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
     );
     assert_eq!(store.verified_head().expect("verifies"), full);
 
-    // A checkpoint the file does not contain is refused.
     for forged in [
         LedgerHead {
             hash: "0".repeat(64),
@@ -423,8 +420,6 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
         );
     }
 
-    // A head after commits that appended no events (genesis hash, commits
-    // counted) is a checkpoint too.
     let mut quiet = CellStore::open_in_memory(model()).expect("opens");
     quiet.commit(&batch(1, 0)).expect("commits");
     let empty = quiet.read().verify_ledger().expect("verifies");
@@ -435,9 +430,6 @@ fn the_ledger_verifies_incrementally_from_a_checkpoint() {
         quiet.read().verify_ledger().expect("verifies")
     );
 
-    // Tampering after the checkpoint is caught by the suffix check; a
-    // remembered head that no longer anchors the file falls back to a full
-    // verification, which refuses it too.
     let raw = rusqlite::Connection::open(&path).expect("raw open");
     raw.execute(
         "UPDATE \"_norn_ledger\" SET \"event\" = '{\"type\":\"forged\"}' WHERE \"seq\" = 5",
@@ -472,7 +464,6 @@ fn orphan_ledger_events_are_refused_on_reopen() {
         ),
         "{reopened:?}"
     );
-    // Moving an event to another commit breaks its receipt's span.
     let reopened = reopen_after("UPDATE \"_norn_ledger\" SET \"commit_seq\" = 2 WHERE \"seq\" = 3");
     assert!(
         matches!(reopened, Err(CellError::LedgerCorrupt { .. })),
@@ -536,8 +527,6 @@ fn versions_never_repeat_across_a_type_hierarchy() {
     for row in [
         put("crm.KeyAccount"),
         delete("crm.KeyAccount"),
-        // Repeat legitimate absent deletes before recreating a live parent.
-        // A subtype-addressed delete cannot advance an incompatible live row.
         delete("crm.KeyAccount"),
         delete("crm.KeyAccount"),
         put("crm.Customer"),
@@ -550,7 +539,6 @@ fn versions_never_repeat_across_a_type_hierarchy() {
         store.commit(&write(row)).expect("commits");
         observe(&store);
     }
-    // Each key's version only ever increases.
     for pair in seen.windows(2) {
         assert!(pair[1].0 > pair[0].0 && pair[1].1 > pair[0].1, "{seen:?}");
     }
@@ -559,7 +547,6 @@ fn versions_never_repeat_across_a_type_hierarchy() {
 
 /// A store with two committed rounds, in `dir`.
 fn seeded(dir: &Path, options: StoreOptions) -> CellStore {
-    // Each image simulates the same logical cell, including its durable identity.
     let identity =
         norn_cell::cell_identity::CellId::try_from("00000000000000000000000000000001".to_owned())
             .expect("fixture identity");
@@ -583,7 +570,6 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
             cache_pages: Some(10),
             checkpoint_key: None,
         };
-        // The reference post-commit state.
         let reference_dir = tempfile::tempdir().expect("tempdir");
         let mut reference = seeded(reference_dir.path(), options);
         let pre = reference.read().dump().expect("dumps");
@@ -614,7 +600,6 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
                 matches!(outcome, Err(CellError::InjectedCrash(at)) if at == point),
                 "{journal_mode:?} {point:?}: {outcome:?}"
             );
-            // The live store rolled back (or, at `Committed`, committed).
             let expected = if point == CommitPoint::Committed {
                 &post
             } else {
@@ -627,7 +612,6 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
             );
             drop(store);
 
-            // The crash image recovers to the same state.
             let mut recovered =
                 CellStore::open(&crash_path, model(), options).expect("crash image reopens");
             let head = recovered
@@ -639,7 +623,6 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
                 expected,
                 "{journal_mode:?} {point:?} recovered"
             );
-            // Retrying the turn converges on the reference commit either way.
             let retried = recovered.commit(&crashing).expect("retry commits");
             assert_eq!(
                 retried.receipt(),

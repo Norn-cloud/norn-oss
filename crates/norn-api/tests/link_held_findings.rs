@@ -265,7 +265,6 @@ fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
             change: std::sync::Mutex::new(Some(raw(&owner, event))),
         }
     };
-    // Each read's refusal code, or `served` when it answered.
     let mut outcomes = Vec::new();
     let mut record = |read: &str, answer: Result<(), Refusal>, access: &Racing<'_>| {
         assert!(
@@ -307,7 +306,6 @@ fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
         ["findings", "quarantined", "inbox"].map(|read| (read.to_owned(), moved.clone())),
         "every read that serves the held link confirms its snapshot"
     );
-    // Without a race, the held link is served.
     let findings = get_object_findings(&host, &scope(), Some("full"), HOLDING, SOUTH, &Mapping)
         .expect("findings");
     assert_eq!(findings.findings.iter().filter(|f| is_held(f)).count(), 1);

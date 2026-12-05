@@ -254,7 +254,6 @@ fn bind_principal_and_evaluate_reject_mismatched_decision_or_principal_schema() 
         "{foreign_bind}"
     );
 
-    // Same ruleId and event schema, different principal schema.
     let mut v2 = rule_json();
     *v2.pointer_mut("/principalInputs/0/name").ok_or("name")? = json!("isOwner");
     v2.pointer_mut("/inputSchema/properties/principal")

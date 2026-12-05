@@ -14,7 +14,6 @@ struct ActionDefinitionsGuard {
 
 impl Drop for ActionDefinitionsGuard {
     fn drop(&mut self) {
-        // Poisoning still fails closed at the commit boundary.
         if let Ok(mut slot) = self.slot.lock() {
             *slot = self.previous;
         }

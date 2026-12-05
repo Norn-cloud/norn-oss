@@ -31,8 +31,6 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
                 let mut closed = false;
                 for (index, next) in chars.by_ref() {
                     token_end = index.saturating_add(next.len_utf8());
-                    // ZEN's string lexer closes at the next matching quote;
-                    // backslashes are ordinary string characters.
                     if next == quote {
                         closed = true;
                         break;

@@ -1090,7 +1090,6 @@ mod tests {
 
     #[test]
     fn foreign_failed_only_requires_rewind_for_carried_dataset() {
-        // B failed (X, Q) -> A (X, P) -> A (Y, P) -> A (X, P): X rewound, P was never carried.
         let (mut store, binding) = open_conn_store();
         put_conn(&mut store, "other.mapping", "failed", &pair_wm("X", "Q"), 2);
         put_conn(&mut store, "m.mapping", "ok", &pair_wm("X", "P"), 3);
@@ -1099,7 +1098,6 @@ mod tests {
         put_conn(&mut store, "m.mapping", "ok", &pair_wm("X", "P"), 5);
         assert!(proves_both(&store, &binding, "X", "P"));
 
-        // B ok (Z, P) -> B failed (X, Q) -> A (X, P) -> A (Y, P) -> A (X, P): P carried from B ok!
         let (mut stale, stale_binding) = open_conn_store();
         put_conn(&mut stale, "other.mapping", "ok", &pair_wm("Z", "P"), 2);
         put_conn(&mut stale, "other.mapping", "failed", &pair_wm("X", "Q"), 3);
@@ -1173,9 +1171,6 @@ mod tests {
 
     #[test]
     fn duplicate_non_initial_watermarks_after_rewind_are_pin_invariant() {
-        // Initial (X, c) right after foreign (X, a) forces prove_rewind_in_range;
-        // decisive rewind (Y, d) followed by 4,096 duplicate non-initial watermarks
-        // (X, b) must stay provable after >64 earlier post-pin watermarks trigger fallback.
         let (mut store, binding) = open_conn_store();
         put_conn(&mut store, "other.mapping", "ok", &pair_wm("X", "a"), 2);
         let target = pair_wm("X", "c");

@@ -217,7 +217,6 @@ fn cfg_attr_boolean_predicates_do_not_bypass_ratchets() {
     ";
     assert_eq!(count(ignored, true, IGNORE_WITHOUT_ISSUE), 2);
 
-    // Malformed cfg_attr (missing comma) must fail closed rather than silently returning 0.
     assert!(count_source("#[cfg_attr(true)]\nfn a() {}\n", false).is_err());
 }
 
@@ -252,8 +251,6 @@ fn aliased_clock_modules_and_item_level_blanket_allows_are_caught() {
     "#;
     assert_eq!(count(item_blankets, false, TOO_MANY_LINES_ALLOW), 6);
 
-    // Crate/module-level `#![allow(clippy::pedantic)]` and `#![allow(warnings)]`
-    // are ratcheted under INNER_ALLOW, not double-counted under TOO_MANY_LINES_ALLOW.
     let inner_pedantic =
         "#![allow(clippy::pedantic, reason = \"x\")]\n#![allow(warnings, reason = \"x\")]\n";
     assert_eq!(count(inner_pedantic, false, INNER_ALLOW), 2);

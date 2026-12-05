@@ -180,7 +180,6 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"), false);
 
-    // An admin: the law's group, the finding in words and the derived fix.
     let (status, inbox, _) = cell.inbox("admin");
     assert_eq!(status, 200, "{inbox}");
     let lines = group(&inbox, LINES_LAW).expect("the lines law's group");
@@ -213,19 +212,15 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     assert_eq!(fix["needs"], json!(["correction_reason"]), "{record}");
     let ledger = group(&inbox, LEDGER_LAW).expect("the ledger law's group");
     let disputed = listed(ledger, "SCAN-INV-1043").expect("INV-1043 is held by the ledger law");
-    // "Use 72.00" under the ledger law would break the lines law (its line still reads
-    // 720): the server tries the fix against the record's other laws and offers none.
     assert!(disputed.get("suggestedFix").is_none(), "{disputed}");
     let others = disputed["otherFindings"]
         .as_array()
         .expect("the laws that disagree");
     assert_ne!(others.len(), 0, "{disputed}");
-    // INV-1042's fix keeps every other law it takes, so it is still offered (above).
     let held = section(&inbox, "held_back");
     assert!(held["count"].as_u64().unwrap() >= 2, "{held}");
     assert_eq!(held["approximate"], false, "{held}");
 
-    // A member lists the held records, and nothing value-derived.
     let (status, member, _) = cell.inbox("member");
     assert_eq!(status, 200, "{member}");
     let record = listed(group(&member, LINES_LAW).unwrap(), "SCAN-INV-1042").unwrap();
@@ -240,7 +235,6 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
         "{record}"
     );
 
-    // A viewer reads no values: quarantine is value-level, so no group.
     let (status, viewer, body) = cell.inbox("viewer");
     assert_eq!(status, 200, "{viewer}");
     assert!(group(&viewer, LINES_LAW).is_none(), "{viewer}");
@@ -248,7 +242,6 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     assert!(!body.contains("SCAN-INV"), "{body}");
     assert!(!body.contains("suggestedFix"), "{body}");
 
-    // A role the cell grants nothing reads no type: nothing of them, not even a count.
     let (status, guest, body) = cell.inbox("guest");
     if status == 200 {
         assert_eq!(section(&guest, "held_back")["count"], 0, "{guest}");
@@ -257,7 +250,6 @@ fn held_back_records_are_grouped_by_law_with_the_fix_only_for_who_may_make_it() 
     }
     assert!(!body.contains("SCAN-INV"), "{body}");
 
-    // "Use 72.00": the fix as the server computed it, with the caller's reason.
     let mut input = fix["arguments"].clone();
     input["correction_reason"] = json!("The scan prints 72.00.");
     let correction = json!({ "idempotencyKey": "inbox-inv-0042", "input": input }).to_string();
@@ -300,7 +292,6 @@ fn a_marked_name_is_a_pseudonym_for_every_caller_and_the_fix_stays() {
         "{record}"
     );
     assert_eq!(record["masked"]["vendor"]["mode"], "pseudonym", "{record}");
-    // The total and its lines are unmarked, so the fix is still derived.
     assert_eq!(
         record["finding"]["words"], "total 720.00 ≠ lines 72.00",
         "{record}"
@@ -332,7 +323,6 @@ fn drive_failed_sync_route(cell: &Cell, connect: &mut Connect, admin: &str, id: 
         (NOW * 1000, None),
     ))
     .unwrap();
-    // The installed connector asks the extractor, which refuses the read.
     if answer.get("request").is_some() {
         answer = serde_json::from_str(&connect.step(
             cell.tenant.serving_host(),
@@ -392,8 +382,6 @@ fn a_connection_whose_connector_is_not_installed_is_not_a_failed_source() {
     let first_docs_run = drive_failed_sync_route(&cell, &mut connect, &admin, "docs.scans");
     let _erp_run = drive_failed_sync_route(&cell, &mut connect, &admin, "erpnext.rest");
 
-    // A second manual sync of `docs.scans` in the same millisecond must return
-    // a distinct 202 run ID and keep both durable `source.SyncRun` records.
     let second_run = drive_failed_sync_route(&cell, &mut connect, &admin, "docs.scans");
     assert_ne!(second_run, first_docs_run);
     let host = cell.tenant.serving_host().expect("host");

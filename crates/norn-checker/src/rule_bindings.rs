@@ -81,8 +81,6 @@ pub(crate) fn validate_rule_bindings(
         );
         return;
     }
-    // A member that is present but does not decode is itself a finding: a
-    // malformed binding never silently drops (or un-hosts) a rule.
     let triggers: Vec<RuleTrigger> = match payload
         .get("triggers")
         .map(|value| decode_triggers(Some(value)))
@@ -128,8 +126,6 @@ pub(crate) fn validate_rule_bindings(
                 &format!("{path}.key"),
             ),
             SliceKey::TriggerObject => {
-                // Every trigger must name an object of exactly this type, so
-                // the key is never applied to an unrelated type.
                 let same_type = !triggers.is_empty()
                     && triggers
                         .iter()
@@ -162,8 +158,6 @@ pub(crate) fn validate_rule_bindings(
                 }
             }
             SliceKey::Property { from, .. } | SliceKey::Link { from, .. } => {
-                // The key comes from one earlier, single-object entry: a list
-                // entry has no single value to read a key from.
                 match slice.iter().take(index).find(|other| other.name == *from) {
                     None => invalid(
                         format!("slice key names {from:?}, which is not an earlier slice entry"),
@@ -245,8 +239,6 @@ pub(crate) fn validate_rule_bindings(
         .and_then(JsonValue::as_object);
     let members: Option<BTreeSet<&str>> =
         slice_properties.map(|properties| properties.keys().map(String::as_str).collect());
-    // A list entry fills a list member; a single-object entry a record
-    // member. An optional entry may be absent, so its member is not required.
     let required: BTreeSet<&str> = slice_record
         .and_then(|slice| slice.get("required"))
         .and_then(JsonValue::as_array)
@@ -270,7 +262,6 @@ pub(crate) fn validate_rule_bindings(
             | SliceKey::Property { .. }
             | SliceKey::Parameter { .. } => "object",
         };
-        // A link or predicate list holds object records; triggerChanges holds strings.
         let items = member
             .as_object()
             .and_then(|member| member.get("items"))
@@ -317,8 +308,6 @@ pub(crate) fn validate_rule_bindings(
             );
         }
     }
-    // A hosted rule (one with triggers) reads exactly what it declares: the
-    // declared names, omitted meaning none, are the slice input record.
     let hosted = !triggers.is_empty() || !slice.is_empty();
     if let Some(members) = members
         && hosted

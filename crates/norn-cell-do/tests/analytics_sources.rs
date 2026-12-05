@@ -46,8 +46,6 @@ fn host() -> (DevHost<NativeEngine>, FixturePrincipals) {
         .expect("retained catalog"),
     )
     .expect("artifacts");
-    // The admitted set the sync tests install: the REST fixture packs' sources,
-    // mappings and connectors, then the sources pack.
     for system in ["erpnext", "odoo"] {
         for kind in ["source", "mapping", "connector"] {
             artifacts.push(artifact(&format!(
@@ -55,7 +53,6 @@ fn host() -> (DevHost<NativeEngine>, FixturePrincipals) {
             )));
         }
     }
-    // The whole sources pack, whatever it holds.
     let mut pack: Vec<_> = std::fs::read_dir(root().join("registry/packs/sources/artifacts"))
         .expect("the sources pack")
         .map(|entry| entry.expect("entry").path())
@@ -204,8 +201,6 @@ fn reported_connections_and_runs_profile_on_the_engine_as_in_the_cell() {
             .expect("an engine route");
         assert_eq!(profile_of(&engine), profile_of(&exact), "{name}");
     }
-    // A property named as a row's own column, or one named twice, is refused
-    // before the engine is asked.
     for columns in ["id", "version", "label,label", "nope"] {
         let path = "/v1/objects/source.Connection:export";
         let query = format!("{SCOPE}&columns={columns}&format=jsonl");

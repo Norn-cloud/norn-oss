@@ -65,7 +65,6 @@ fn inline_editor_layout_is_admitted_by_json_and_typed_single_artifact_entries() 
     assert!(validate_artifact(&typed).is_ok());
     assert_eq!(check_artifact(&typed), []);
 
-    // Retain the inline description rather than letting admission extract it.
     let retained: ArtifactEnvelope =
         serde_json::from_value(raw.clone()).expect("retained envelope");
     assert_eq!(
@@ -101,7 +100,6 @@ fn inline_editor_layout_is_admitted_by_json_and_typed_single_artifact_entries() 
         .receipt
     );
 
-    // Both proof source layers accept the verbatim decomposed editor description.
     let source = serde_json::to_string(&[raw]).expect("source documents");
     DefinitionSource::parse(&source, "[]").expect("candidate source retains editor spelling");
     DefinitionSource::parse("[]", &source).expect("base source retains editor spelling");

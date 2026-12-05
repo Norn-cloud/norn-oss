@@ -55,7 +55,6 @@ impl Authorizer for Policy {
             && request.capability == ReadCapability::Values
             && request.access.resource().id == HIDDEN;
         let resource = request.access.resource().id.as_str();
-        // Values without row Population, and Population without the quarantined row's Values.
         let withheld = match actor {
             "nopop" => request.capability == ReadCapability::Population && resource == HIDDEN,
             "noq" => request.capability == ReadCapability::Values && resource == QUARANTINED,

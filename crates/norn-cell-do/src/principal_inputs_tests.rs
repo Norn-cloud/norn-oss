@@ -191,12 +191,9 @@ fn the_verified_caller_resolves_its_own_values_under_a_named_policy_version() {
             ),
         ])
     );
-    // The policy version names the role table, the grant table and the
-    // catalog, and is the same for the same definitions.
     let prefix = "roles=studio-roles/1;grants=norn-cell-do-grants/3;catalog=";
     let catalog = resolved.policy_version.strip_prefix(prefix).expect("shape");
     assert!(catalog.len() >= 32, "{catalog}");
-    // A member holds neither the role nor any of the profile's.
     let member = caller("user:mo", "member", "user");
     let resolved_member = host
         .resolve(&member, DEMO_GRANTS.version, &fixture.request("user:mo"))
@@ -214,10 +211,8 @@ fn another_actor_another_scope_or_an_unissued_actor_kind_resolves_nothing() {
     let fixture = Fixture::new();
     let host = fixture.policy.principal_resolver();
     let admin = caller("user:ada", "admin", "user");
-    // The request names another actor than the verified caller.
     let other = host.resolve(&admin, DEMO_GRANTS.version, &fixture.request("user:eve"));
     assert_eq!(other.expect_err("another actor").input, "isAdmin");
-    // The request is for another scope than the cell's.
     let mut foreign = fixture.request("user:ada");
     let elsewhere = BTreeMap::from([
         ("orgId".to_owned(), "org_a".to_owned()),
@@ -228,7 +223,6 @@ fn another_actor_another_scope_or_an_unissued_actor_kind_resolves_nothing() {
     let no_scope = BTreeMap::new();
     foreign.scope = &no_scope;
     assert!(host.resolve(&admin, DEMO_GRANTS.version, &foreign).is_err());
-    // This host issues users and services; an agent kind is not acted for.
     let agent = caller("user:ada", "admin", "agent");
     assert!(
         host.resolve(&agent, DEMO_GRANTS.version, &fixture.request("user:ada"))
@@ -251,21 +245,15 @@ fn the_cells_policy_resolves_for_the_requests_caller_and_never_for_an_acting_one
     let fixture = Fixture::new();
     let slot = fixture.read.caller();
     let request = fixture.request("user:ada");
-    // Nobody verified: nothing resolves.
     assert!(fixture.read.principal_inputs(&request).is_err());
-    // The request's own verified caller resolves.
     slot.record(Some(caller("user:ada", "admin", "user")));
     let resolved = fixture.read.principal_inputs(&request).expect("resolved");
     assert_eq!(resolved.values["isAdmin"], RuntimeValue::Bool(true));
-    // The same principal recorded earlier and acting for a run or an
-    // approved call carries roles of another request: it fails closed.
     let previous = slot.replace(Some(caller("user:ada", "admin", "user")), true);
     let refused = fixture.read.principal_inputs(&request).expect_err("acting");
     assert_eq!(refused.input, "isAdmin");
-    // Once the request's own caller is restored, it resolves again.
     slot.replace(previous.0, previous.1);
     assert!(fixture.read.principal_inputs(&request).is_ok());
-    // A role the grant table does not declare is not a member of the cell.
     slot.record(Some(caller("user:ada", "auditor", "user")));
     assert!(fixture.read.principal_inputs(&request).is_err());
 }

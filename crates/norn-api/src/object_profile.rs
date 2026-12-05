@@ -287,7 +287,6 @@ fn profile_property(
     kind: &'static str,
     values: &[Option<&RuntimeValue>],
 ) -> NornPropertyProfile {
-    // A stored null is absent like a missing value: counted in `nulls`, in no statistic.
     let present: Vec<&RuntimeValue> = values
         .iter()
         .filter_map(|value| *value)
@@ -339,8 +338,6 @@ fn profile_property(
                     | RuntimeValue::Object(_) => None,
                 })
                 .collect();
-            // Stored instants are normalized UTC RFC 3339 and dates are
-            // ISO 8601, so text order is time order.
             texts.sort();
             let sorted: Vec<RuntimeValue> =
                 texts.iter().cloned().map(RuntimeValue::String).collect();
@@ -363,8 +360,6 @@ fn outliers(rows: &[(&str, Decimal)]) -> Option<NornOutliers> {
     let iqr = q3.checked_sub(q1)?;
     let span = (1..OUTLIER_K).try_fold(iqr, |total, _| total.checked_add(iqr))?;
     let (lower, upper) = (q1.checked_sub(span)?, q3.checked_add(span)?);
-    // Every value past a fence counts; only an example whose distance from
-    // its fence cannot be held exactly is left unranked, and so unlisted.
     let crossed: Vec<(Option<Decimal>, &str, Decimal)> = rows
         .iter()
         .filter_map(|(id, value)| {
@@ -536,7 +531,6 @@ mod tests {
         rows.push((ids[11].as_str(), decimal("720")));
         rows.push((ids[12].as_str(), decimal("-200")));
         let found = outliers(&rows).unwrap();
-        // q1 = 12 and q3 = 16 by nearest rank (ranks 4 and 10 of 13); IQR 4; fences 0 and 28.
         assert_eq!(
             (&found.q1, &found.q3, &found.lower_fence, &found.upper_fence),
             (
@@ -619,7 +613,6 @@ mod tests {
                 .iter()
                 .all(|bin| bin.lower != null && bin.upper != null)
         );
-        // All null: counted, and no statistic at all.
         let empty = profile_property("reading", "numeric", &[None, Some(&null)]);
         assert_eq!((empty.count, empty.nulls, empty.distinct), (0, 2, 0));
         assert!(

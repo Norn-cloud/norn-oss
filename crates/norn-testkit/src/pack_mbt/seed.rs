@@ -789,7 +789,6 @@ fn bind_input_to_preconditions<H: PackHost>(
     {
         let lhs = super::seed_precond::unwrap_operand(&raw_lhs);
         let rhs = super::seed_precond::unwrap_operand(&raw_rhs);
-        // A precondition rooted at the input names its fields bare (`line_id == null`).
         let bare = |side: &str| {
             !side.is_empty()
                 && side

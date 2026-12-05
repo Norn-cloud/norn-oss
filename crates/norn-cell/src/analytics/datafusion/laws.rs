@@ -370,8 +370,6 @@ pub(super) fn check_rules(
     let lowered = typed.iter().all(|check| check.predicate.is_some());
     let budget = u128::from(row_fuel());
     for row in rows {
-        // S2: a row whose rules may cost more fuel than a row is given is
-        // left to the per-row evaluator for every rule.
         let over = lowered
             && typed.iter().fold(0_u128, |total, check| {
                 let mut fuel = u128::from(check.rule.fuel);

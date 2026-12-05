@@ -349,32 +349,25 @@ fn bound_codes_are_registered() {
 
 #[test]
 fn over_bound_expressions_are_rejected_with_stable_codes() {
-    // Source length and bracket nesting, before zen parses: compile errors
-    // carrying the bound's code.
     let long = format!("'{}' == 'x'", "a".repeat(20_000));
     compile_rejects(&long, codes::BOUND_SOURCE);
     let nested = format!("{}1{}", "(".repeat(200), ")".repeat(200));
     compile_rejects(&nested, codes::BOUND_DEPTH);
-    // AST depth without brackets: a chain of 200 `not`s.
     let chain = format!("{}true", "not ".repeat(200));
     rejects(SKU, &chain, codes::BOUND_DEPTH);
-    // Node count: five 1,000-element lists are 5,006 nodes, 3 deep.
     let row = format!("[{}]", vec!["1"; 1_000].join(","));
     let wide = format!("[{}]", [row.as_str(); 5].join(","));
     rejects(SKU, &wide, codes::BOUND_NODES);
-    // Literal sizes.
     let string = format!("'{}'", "s".repeat(5_000));
     rejects(SKU, &string, codes::BOUND_LITERAL);
     let list = format!("[{}]", vec!["1"; 1_100].join(","));
     rejects(SKU, &list, codes::BOUND_LITERAL);
-    // Closure nesting beyond the slice relation depth (3).
     rejects(
         SKU,
         "some([1], some([1], some([1], some([1], # > 0))))",
         codes::BOUND_CLOSURE_DEPTH,
     );
     assert!(estimate(SKU, "some([1], some([1], some([1], # > 0)))").is_ok());
-    // Just within the bounds.
     let at_limit = format!("[{}]", vec!["1"; 1_024].join(","));
     assert!(estimate(SKU, &at_limit).is_ok());
     let at_depth = format!("{}1{}", "(".repeat(100), ")".repeat(100));
@@ -404,7 +397,6 @@ fn deep_sources_are_rejected_before_anything_recurses() {
     compile_rejects(&nested, codes::BOUND_DEPTH);
     assert!(UnaryTest::compile(&nested).is_err());
     assert!(norn_expr::check_unary_syntax(&nested).is_err());
-    // `a, b, c, ...`: zen joins the parts left-deep.
     let parts = vec!["1"; 300].join(", ");
     let test = UnaryTest::compile(&parts).expect("compile");
     let found = check_unary_with(&test, &env, &Type::Number, &limits()).expect_err("reject");
@@ -433,8 +425,6 @@ fn nested_iteration_over_budget_is_rejected_with_the_estimate() {
             "map(self.lines as l, count(actor.roles, # == l.item.name))",
         ),
         (SKU, "all(actor.roles, # != 'guest')"),
-        // Cheap to run (each element is a handle to one list) but its result
-        // is |roles|^2 values to copy out.
         (SKU, "map(actor.roles, actor.roles)"),
         (
             SKU,
@@ -442,7 +432,6 @@ fn nested_iteration_over_budget_is_rejected_with_the_estimate() {
         ),
     ] {
         rejects(self_type, source, codes::COST_EXCEEDS_BUDGET);
-        // Well-typed all the same.
         let expr = Expression::compile(source).expect("compile");
         let checked =
             check_expression_with(&expr, &env_for(self_type), &Type::Json, &roomy_limits())
@@ -478,7 +467,6 @@ fn single_closures_over_links_are_admitted() {
             .unwrap_or_else(|codes| panic!("`{source}` should be admitted, got {codes:?}"));
         assert!(cost.units() <= limits().decide.fuel_units);
     }
-    // The estimate follows the profile: a smaller slice admits more.
     let mut small = limits();
     small.slice.max_records = 10;
     let expr = Expression::compile("some(self.customer.orders, all(#.lines, #.quantity > 0))")
@@ -693,9 +681,6 @@ fn evaluation_is_always_metered_with_the_decide_budget() {
         }
         other => panic!("expected BudgetExhausted, got {other:?}"),
     }
-    // Structure sharing: 4,000 iterations cost ~16,000 units, but the result
-    // holds 16,000,000 values. Copying it out is metered, so it fails before
-    // allocating.
     let expr = Expression::compile("map(xs, xs)").expect("compile");
     let xs: Vec<Value> = (0..4_000_i64).map(Value::from).collect();
     let context = Value::object([("xs", Value::Array(xs))]);
@@ -725,12 +710,11 @@ fn unary_tests_report_their_estimate() {
             .units(),
         0
     );
-    // A closure over a list subject as large as the slice allows.
     let test = UnaryTest::compile("some($, # > 1)").expect("compile");
     let found = check_unary_with(&test, &env, &Type::Number.list(), &limits())
         .expect_err("131,071 numbers fit in 256 KiB");
     assert_eq!(found[0].code, codes::COST_EXCEEDS_BUDGET);
-    assert_eq!(found[0].span, (8, 13)); // `# > 1`
+    assert_eq!(found[0].span, (8, 13));
 }
 
 fn canonical_bytes(value: &Value) -> usize {
@@ -804,7 +788,6 @@ fn evaluator_inputs_are_nfc_normalized_so_canonical_bytes_bound_them() {
         used > 400_000,
         "reads the 200,000-byte NFC string twice: {used}"
     );
-    // The evaluator sees the NFC form.
     let expr = Expression::compile("actor.authMethod").expect("compile");
     let value = expr
         .evaluate(&context, EvaluationBudget::default())
@@ -819,7 +802,6 @@ fn result_copies_charge_every_value() {
     let expr = Expression::compile("map(xs, xs)").expect("compile");
     let xs: Vec<Value> = vec![Value::from(""); 1_000];
     let context = Value::object([("xs", Value::Array(xs))]);
-    // ~4,000 VM units, but 1,000 lists of 1,000 values to copy out.
     assert!(matches!(
         expr.evaluate(&context, EvaluationBudget::default()),
         Err(ExprError::BudgetExhausted { .. })
@@ -868,8 +850,6 @@ fn recursive_syntax_is_bounded_before_parsing_on_a_small_stack() {
             let parts = vec!["1"; 2_000].join(", ");
             assert!(UnaryTest::compile(&parts).is_err());
             assert!(norn_expr::check_unary_syntax(&parts).is_err());
-            // Just within the source bound: zen parses and compiles them, the
-            // AST bound rejects them.
             let env = env_for(SKU);
             for source in [
                 format!("self{}", ".a".repeat(500)),
@@ -1108,7 +1088,6 @@ fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
         assert!(eval.units_used() <= bound);
     }
 
-    // Record-valued lookup tables must retain `fields` so copy-out bounds cover nested strings.
     let rec_env = ZenTypeEnv::input_only(
         BTreeMap::from([
             ("k".to_owned(), Type::text()),

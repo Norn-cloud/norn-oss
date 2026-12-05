@@ -82,13 +82,10 @@ fn owl_classes_become_interfaces_with_extends_links_and_properties() {
         .find(|l| l["id"] == "has_borrower")
         .unwrap();
     assert_eq!(borrower["target"], "ex.pty.Party");
-    // someValuesFrom over the range: open-world, so optional; FunctionalProperty → to one.
     assert_eq!(
         borrower["cardinality"],
         serde_json::json!({"to": "one", "from": "many"})
     );
-    // `exactly 1 xsd:decimal` on a property with no range counts only its
-    // decimal values: filler-scoped, so no member.
     assert!(
         loan["properties"]
             .as_array()
@@ -97,7 +94,6 @@ fn owl_classes_become_interfaces_with_extends_links_and_properties() {
             .all(|p| p["id"] != "has_principal"),
         "{loan}"
     );
-    // Domain → an optional member on the domain, targeting the range.
     let agreement = &interfaces["ex.agr.Agreement"];
     let party = agreement["links"]
         .as_array()
@@ -109,7 +105,6 @@ fn owl_classes_become_interfaces_with_extends_links_and_properties() {
         party["cardinality"],
         serde_json::json!({"to": "many", "from": "many"})
     );
-    // min 2 over the range is an open-world claim: the member stays optional.
     let contract = &interfaces["ex.agr.Contract"];
     let party = contract["links"]
         .as_array()
@@ -126,13 +121,10 @@ fn owl_classes_become_interfaces_with_extends_links_and_properties() {
         .find(|p| p["id"] == "is_registered_on")
         .unwrap();
     assert_eq!(date["constraints"]["nullable"], true, "max 1 → nullable");
-    // `secures some Collateral` and `secures some Guarantee` are separate
-    // witnesses, not one link: neither narrows a member, so both edges stay.
     assert_eq!(
         interfaces["ex.ln.PledgedSurety"]["extends"],
         serde_json::json!(["ex.ln.Pledge", "ex.ln.Surety"])
     );
-    // A subclass cycle: the edge that closes it is not lowered.
     assert_eq!(
         interfaces["ex.ln.Facility"]["extends"],
         serde_json::json!(["ex.ln.CreditLine"])
@@ -302,7 +294,6 @@ const RATIOS: &str = concat!(
     "<https://example.org/onto/Ratios/Gadget> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
     "<https://example.org/onto/Ratios/Widget> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
     "<https://example.org/onto/Ratios/Widget> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Gadget> .\n",
-    // hasArgument: Ratio → Quantity; the LTV ratio has a principal and an appraised value.
     "<https://example.org/onto/Ratios/hasArgument> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
     "<https://example.org/onto/Ratios/hasArgument> <http://www.w3.org/2000/01/rdf-schema#domain> <https://example.org/onto/Ratios/Ratio> .\n",
     "<https://example.org/onto/Ratios/hasArgument> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Quantity> .\n",
@@ -314,7 +305,6 @@ const RATIOS: &str = concat!(
     "_:r2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
     "_:r2 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/hasArgument> .\n",
     "_:r2 <http://www.w3.org/2002/07/owl#someValuesFrom> <https://example.org/onto/Ratios/AppraisedValue> .\n",
-    // holds: Holder → Gadget, and a qualified min 0 over widgets.
     "<https://example.org/onto/Ratios/holds> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
     "<https://example.org/onto/Ratios/holds> <http://www.w3.org/2000/01/rdf-schema#domain> <https://example.org/onto/Ratios/Holder> .\n",
     "<https://example.org/onto/Ratios/holds> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Gadget> .\n",
@@ -323,7 +313,6 @@ const RATIOS: &str = concat!(
     "_:r3 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/holds> .\n",
     "_:r3 <http://www.w3.org/2002/07/owl#minQualifiedCardinality> \"0\"^^<http://www.w3.org/2001/XMLSchema#nonNegativeInteger> .\n",
     "_:r3 <http://www.w3.org/2002/07/owl#onClass> <https://example.org/onto/Ratios/Widget> .\n",
-    // owns: Holder → Gadget, and at most one widget (other gadgets are free).
     "<https://example.org/onto/Ratios/owns> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
     "<https://example.org/onto/Ratios/owns> <http://www.w3.org/2000/01/rdf-schema#domain> <https://example.org/onto/Ratios/Holder> .\n",
     "<https://example.org/onto/Ratios/owns> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Gadget> .\n",
@@ -332,7 +321,6 @@ const RATIOS: &str = concat!(
     "_:r4 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/owns> .\n",
     "_:r4 <http://www.w3.org/2002/07/owl#maxQualifiedCardinality> \"1\"^^<http://www.w3.org/2001/XMLSchema#nonNegativeInteger> .\n",
     "_:r4 <http://www.w3.org/2002/07/owl#onClass> <https://example.org/onto/Ratios/Widget> .\n",
-    // cites: a union domain, placed on Holder only by an `only` restriction.
     "<https://example.org/onto/Ratios/cites> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
     "<https://example.org/onto/Ratios/cites> <http://www.w3.org/2000/01/rdf-schema#range> <https://example.org/onto/Ratios/Gadget> .\n",
     "<https://example.org/onto/Ratios/cites> <http://www.w3.org/2000/01/rdf-schema#domain> _:u .\n",
@@ -346,7 +334,6 @@ const RATIOS: &str = concat!(
     "_:r5 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
     "_:r5 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/cites> .\n",
     "_:r5 <http://www.w3.org/2002/07/owl#allValuesFrom> <https://example.org/onto/Ratios/Widget> .\n",
-    // keeps: two parents say every value is an unrelated type — a real conflict.
     "<https://example.org/onto/Ratios/keeps> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#ObjectProperty> .\n",
     "<https://example.org/onto/Ratios/Keeper> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
     "<https://example.org/onto/Ratios/Minder> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
@@ -414,7 +401,6 @@ const LTV_APPRAISED: &str = "SubClassOf(ex-rt:LoanToValueRatio ObjectSomeValuesF
 fn owl_separate_witnesses_are_not_one_link() {
     let import = ratios(WitnessPolicy::Open);
     let interfaces = interfaces(&import);
-    // Neither filler narrows the link, and neither is an inheritance conflict.
     for axiom in [LTV_PRINCIPAL, LTV_APPRAISED] {
         assert_eq!(
             code_of(&import, axiom),
@@ -490,8 +476,6 @@ fn owl_qualified_max_one_does_not_cap_the_link() {
 #[test]
 fn owl_each_axiom_is_mapped_only_for_its_own_contribution() {
     let import = ratios(WitnessPolicy::Open);
-    // `cites` lands on Holder (from `only Widget`), but its union domain
-    // contributes nothing, and nor does its range.
     assert_eq!(
         code_of(
             &import,
@@ -510,7 +494,6 @@ fn owl_each_axiom_is_mapped_only_for_its_own_contribution() {
         ),
         "mapped"
     );
-    // A range that types a member is mapped.
     assert_eq!(
         code_of(&import, "PropertyRange(ex-rt:holds ex-rt:Gadget)"),
         "mapped"
@@ -521,7 +504,6 @@ fn owl_each_axiom_is_mapped_only_for_its_own_contribution() {
 fn owl_closed_witness_policy_requires_existence_only() {
     let import = ratios(WitnessPolicy::Closed);
     let interfaces = interfaces(&import);
-    // Both witnesses lower to one required link to the range, degraded.
     let argument = link(&interfaces, "ex.rt.LoanToValueRatio", "has_argument").unwrap();
     assert_eq!(argument["target"], "ex.rt.Quantity");
     assert_eq!(argument["cardinality"]["required"], true);
@@ -536,7 +518,6 @@ fn owl_closed_witness_policy_requires_existence_only() {
             entry.disposition
         );
     }
-    // The qualified cap is still not the link's.
     let owns = link(&interfaces, "ex.rt.Holder", "owns").unwrap();
     assert_eq!(owns["cardinality"]["to"], "many");
 }
@@ -567,7 +548,6 @@ const NOTES: &str = concat!(
     "<https://example.org/onto/Ratios/Keeper> <http://www.w3.org/2000/01/rdf-schema#label> \"keeper\"@en .\n",
     "<https://example.org/onto/Ratios/SubHolder> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Class> .\n",
     "<https://example.org/onto/Ratios/SubHolder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <https://example.org/onto/Ratios/Holder> .\n",
-    // notes: many strings; a holder has some token among them.
     "<https://example.org/onto/Ratios/notes> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .\n",
     "<https://example.org/onto/Ratios/notes> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/2001/XMLSchema#string> .\n",
     "<https://example.org/onto/Ratios/notes> <http://www.w3.org/2000/01/rdf-schema#label> \"notes\"@en .\n",
@@ -576,7 +556,6 @@ const NOTES: &str = concat!(
     "_:n1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
     "_:n1 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/notes> .\n",
     "_:n1 <http://www.w3.org/2002/07/owl#someValuesFrom> <http://www.w3.org/2001/XMLSchema#token> .\n",
-    // code: functional, so one value at most.
     "<https://example.org/onto/Ratios/code> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .\n",
     "<https://example.org/onto/Ratios/code> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#FunctionalProperty> .\n",
     "<https://example.org/onto/Ratios/code> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/2001/XMLSchema#string> .\n",
@@ -586,7 +565,6 @@ const NOTES: &str = concat!(
     "_:n2 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
     "_:n2 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/code> .\n",
     "_:n2 <http://www.w3.org/2002/07/owl#someValuesFrom> <http://www.w3.org/2001/XMLSchema#token> .\n",
-    // tag: at most one on a holder (so on a sub-holder), and some token.
     "<https://example.org/onto/Ratios/tag> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .\n",
     "<https://example.org/onto/Ratios/tag> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/2001/XMLSchema#string> .\n",
     "<https://example.org/onto/Ratios/Holder> <http://www.w3.org/2000/01/rdf-schema#subClassOf> _:n3 .\n",
@@ -597,7 +575,6 @@ const NOTES: &str = concat!(
     "_:n4 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#Restriction> .\n",
     "_:n4 <http://www.w3.org/2002/07/owl#onProperty> <https://example.org/onto/Ratios/tag> .\n",
     "_:n4 <http://www.w3.org/2002/07/owl#someValuesFrom> <http://www.w3.org/2001/XMLSchema#token> .\n",
-    // keeps: Keeper's only documentation is its label, as is the member's.
     "<https://example.org/onto/Ratios/keeps> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/2002/07/owl#DatatypeProperty> .\n",
     "<https://example.org/onto/Ratios/keeps> <http://www.w3.org/2000/01/rdf-schema#domain> <https://example.org/onto/Ratios/Keeper> .\n",
     "<https://example.org/onto/Ratios/keeps> <http://www.w3.org/2000/01/rdf-schema#range> <http://www.w3.org/2001/XMLSchema#string> .\n",
@@ -637,7 +614,6 @@ fn owl_closed_filler_scoped_data_existence_needs_a_bound_of_one() {
         "no scalar caps the many notes: {}",
         interfaces["ex.rt.Holder"]
     );
-    // Functional: the scalar bound holds, so existence is lowered.
     let code = property(&interfaces, "ex.rt.Holder", "code").unwrap();
     assert!(code.get("constraints").is_none(), "required: {code}");
     assert_eq!(
@@ -647,7 +623,6 @@ fn owl_closed_filler_scoped_data_existence_needs_a_bound_of_one() {
         ),
         "mapped"
     );
-    // Capped at one on the whole property by an ancestor's `max 1`.
     let tag = property(&interfaces, "ex.rt.SubHolder", "tag").unwrap();
     assert!(tag.get("constraints").is_none(), "required: {tag}");
     assert_eq!(
@@ -705,13 +680,10 @@ fn owl_only_the_selected_annotation_is_mapped() {
         | Disposition::Dropped { .. }
         | Disposition::Unexplained => false,
     };
-    // The class: definition carried, label displaced.
     assert!(mapped(annotation(&import, class("Holder", SKOS))));
     let label = annotation(&import, class("Holder", "rdfs:label"));
     assert!(displaced(label), "{:?}", label.disposition);
-    // A class with only a label carries it.
     assert!(mapped(annotation(&import, class("Keeper", "rdfs:label"))));
-    // A placed member: the definition wins over the label.
     let code = property(&interfaces, "ex.rt.Holder", "code").unwrap();
     assert_eq!(
         code["description"],
@@ -720,11 +692,9 @@ fn owl_only_the_selected_annotation_is_mapped() {
     assert!(mapped(annotation(&import, member("code", SKOS))));
     let label = annotation(&import, member("code", "rdfs:label"));
     assert!(displaced(label), "{:?}", label.disposition);
-    // A member with only a label carries it.
     let keeps = property(&interfaces, "ex.rt.Keeper", "keeps").unwrap();
     assert_eq!(keeps["description"], format!("keeps <{rt}keeps>"));
     assert!(mapped(annotation(&import, member("keeps", "rdfs:label"))));
-    // `notes` lowers no member (S1): neither annotation is emitted.
     let notes_label = annotation(&import, member("notes", "rdfs:label"));
     assert!(!mapped(notes_label), "{:?}", notes_label.disposition);
     let notes_definition = annotation(&import, member("notes", SKOS));

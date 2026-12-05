@@ -129,8 +129,6 @@ fn lower(tree: &RowExpr) -> Option<RowPredicate> {
             let (a, b) = pair(a, b)?;
             P::Or(a, b)
         }
-        // `x ?? y` reads `y` only where `x` is null, and a row with a null
-        // read is residue, so over every row the engine decides it is `x`.
         RowExpr::Coalesce(a, b) => {
             if matches!(a.as_ref(), RowExpr::Null) {
                 lower(b)?
@@ -184,9 +182,6 @@ fn lower_law_response(
                     let (_, ex_nodes) = lower_and_count(exception.condition.as_str(), table);
                     nodes = nodes.saturating_add(ex_nodes);
                 }
-                // `governing_laws::exception_lifts` evaluates each exception's
-                // condition eagerly under `TurnFuel`, adding one rule entry
-                // overhead (`RULE_FUEL`) per exception on top of its AST nodes.
                 let extra = u64::try_from(law.exceptions.len())
                     .unwrap_or(u64::MAX)
                     .saturating_mul(RULE_FUEL);
@@ -284,9 +279,6 @@ impl<E: SqlEngine> CellStore<E> {
                 fuel,
             });
         }
-        // S2: the per-row evaluator charges a row one unit per typed
-        // property before its first rule. The engine sums every check's
-        // fuel for a row, so the first check carries that charge once.
         if let Some(first) = checks.first_mut() {
             first.fuel =
                 first

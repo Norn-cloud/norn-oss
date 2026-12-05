@@ -406,8 +406,6 @@ fn cross_wired_outbox_or_idempotency_evidence_is_rejected() {
 
 #[test]
 fn pack_identity_binds_every_field_including_funding() {
-    // P6: a hand-listed digest (v2) omitted `funding`, so a Gross and a Net
-    // pack shared one identity and one certificate.
     let gross = pack();
     let mut net = gross.clone();
     net.accounts[0].funding = norn_ir::quantity_ledger::LedgerFundingPolicy::Net;
@@ -423,7 +421,6 @@ fn pack_identity_binds_every_field_including_funding() {
             .iter()
             .any(|error| error.code == diagnostic_codes::CERTIFICATE_PACK_MISMATCH)
     );
-    // Vector order stays significant.
     let mut reordered = gross.clone();
     reordered.accounts.reverse();
     assert_ne!(ledger_pack_sha256(&gross), ledger_pack_sha256(&reordered));

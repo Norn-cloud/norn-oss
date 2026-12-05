@@ -90,7 +90,6 @@ pub(crate) fn explain_induction(
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     preflight_goal_bytes(&laws, writers, boundaries)?;
-    // A goal's `law` is an index into this order: every law artifact of the pool, by id.
     let order = laws.keys().cloned().collect();
     Ok((
         order,
@@ -175,17 +174,12 @@ impl DefinitionSource {
             };
             Ok((typed, sources))
         };
-        // Commit the original UTF-8 documents, including escapes, whitespace and
-        // exact number spellings. Never pass executable text through Norn1 first.
         let exact_digest = exact_commitment(
             b"definition-source",
             &[artifacts.as_bytes(), base.as_bytes()],
         )?;
         let (artifacts, receipt_sources) = decode(artifacts)?;
         let (base, base_sources) = decode(base)?;
-        // Qualify inputs before ordinary admission can construct diagnostics or
-        // dependency closures. This is a proof-ingress resource profile, not an
-        // expansion of the ordinary definition admission surface.
         let mut identity_work = 0_usize;
         for artifact in artifacts.iter().chain(&base) {
             if artifact.artifact_id.len() > 1_024 {
@@ -354,22 +348,13 @@ fn exact_set(
     Ok(out)
 }
 
-// Protected identities are deliberately separate from ordinary ArtifactRef/Norn1.
-// Full typed envelopes conservatively bind every expression's literal/identifier
-// bytes, including fields ordinary receipts omit. Source ingress separately binds
-// the original documents and refuses lossy projection before any approval.
 pub(crate) fn exact_artifact_digest(artifact: &ArtifactEnvelope) -> Result<String, ChallengeError> {
     let bytes = norn_canonical::serialize_json_verbatim(artifact)
         .map_err(|_error| ChallengeError::Closure)?;
-    // Retain the previous canonical profile's depth/number safety checks while
-    // hashing the original serialization, never the parser's output.
     norn_canonical::parse_json_verbatim(&bytes).map_err(|_error| ChallengeError::Closure)?;
     exact_commitment(b"artifact-envelope", &[&bytes])
 }
 
-// SHA-256 over a fixed versioned prefix followed by u64 big-endian length-framed
-// domain and members. Framing is portable across native/WASM hosts and distinguishes
-// member splits, empty members, and domains without normalizing any input bytes.
 pub(crate) fn exact_commitment(domain: &[u8], members: &[&[u8]]) -> Result<String, ChallengeError> {
     let mut hash = Sha256::new();
     hash.update(b"norn.obligation-exact/1\0");
@@ -381,10 +366,6 @@ pub(crate) fn exact_commitment(domain: &[u8], members: &[&[u8]]) -> Result<Strin
     Ok(format!("{:x}", hash.finalize()))
 }
 
-// A conservative allocation preflight, not a JSON parser. Quoted text is
-// skipped with JSON escape handling; the ordinary parsers still validate syntax.
-// f64-backed payloads cannot represent nonzero magnitudes beyond this exponent
-// range; refusing even zero with such spelling is intentional in this profile.
 fn numeric_budget(text: &str) -> Result<(), ChallengeError> {
     let mut quoted = false;
     let mut escaped = false;
@@ -556,8 +537,6 @@ impl ApprovedContract {
             if bytes.len() > 65_536 {
                 return Err(ChallengeError::Limit);
             }
-            // Check the retained bytes, including depth and exact-number safety,
-            // without NFC canonicalization of text or keys before commitment.
             norn_canonical::parse_json_verbatim(&bytes)
                 .map_err(|_error| ChallengeError::LossyInput)?;
         }
@@ -826,9 +805,6 @@ fn admit(
     context: &EntityArtifactSetContext<'_>,
 ) -> Result<String, ChallengeError> {
     if !context.base.is_empty() {
-        // This profile accepts only independently admissible single-layer bases.
-        // Candidate definitions cannot repair them. A flat installed set cannot
-        // supply retained-layer authority; do not infer its previous layers.
         let full_context = EntityArtifactSetContext {
             base: &[],
             ..*context
@@ -925,9 +901,6 @@ fn admit_candidate(
         .map_err(|_error| ChallengeError::Closure)
 }
 
-// Conservative approved reference model: entity contracts carry property domains,
-// inherited invariants, defaults and null/unit semantics. Until a qualified semantic
-// dependency analysis exists, edits to any of them require separate law approval.
 fn reference_contracts(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
@@ -1053,7 +1026,6 @@ mod exact_identity_tests {
         };
         let left = make(composed);
         let right = make(decomposed);
-        // Call the exact selectors used by approve/challenge, not just a hash helper.
         assert_eq!(
             crate::ArtifactRef::of(&left[3]).expect("ordinary"),
             crate::ArtifactRef::of(&right[3]).expect("ordinary")
@@ -1094,8 +1066,6 @@ mod exact_identity_tests {
             left_closure[&left[1].artifact_id],
             right_closure[&right[1].artifact_id]
         );
-        // Exercise ordinary admission and the public approval/challenge path as
-        // well as the selectors: spelling differences are admitted and bound.
         let challenge = |artifacts: &[ArtifactEnvelope]| {
             let source =
                 DefinitionSource::parse(&serde_json::to_string(artifacts).expect("source"), "[]")

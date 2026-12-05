@@ -139,8 +139,6 @@ fn seed(path: &Path, slot: i64, s: &Slot) {
 }
 
 fn pending_counts(engine: &NativeEngine) -> BTreeMap<String, usize> {
-    // Read the table itself: the store's typed reader refuses the corrupt
-    // rows a failing slot is made of.
     engine
         .query(
             r#"SELECT "timer_id", COUNT(*) FROM "_norn_timer" GROUP BY "timer_id""#,
@@ -286,7 +284,6 @@ fn hosted_timers_quint_traces() {
         for (step, pair) in states.windows(2).enumerate() {
             let (before, after) = (&pair[0], &pair[1]);
             let now = int(before, "now");
-            // The alarm the cell asks for, as wake.mjs sets it (never before now).
             let asked = next_due(&cell).unwrap().map(|at| at.max(ms(now)));
             assert_eq!(
                 asked,
@@ -295,7 +292,6 @@ fn hosted_timers_quint_traces() {
             );
             let (old, new) = (slots(before), slots(after));
             if old == new {
-                // Time passes with nothing due.
                 continue;
             }
             let at = int(after, "now");
@@ -360,7 +356,6 @@ fn hosted_timers_quint_traces() {
             }
         }
     }
-    // The committed traces exercise passes and retries, not only idle time.
     assert!(passes >= 20, "only {passes} passes replayed");
     assert!(failures >= 5, "only {failures} failed slots replayed");
 }

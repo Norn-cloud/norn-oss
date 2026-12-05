@@ -25,7 +25,6 @@ fn read_line_bounded<R: BufRead>(
     head_missing_message: &str,
 ) -> Result<(), String> {
     line.clear();
-    // One byte past the bound, so an over-long head is told apart.
     let left = MAX_HEAD_BYTES.saturating_sub(*head_bytes).saturating_add(1);
     let read = reader
         .by_ref()
@@ -132,8 +131,6 @@ pub(crate) fn read_head<R: BufRead, E>(
         }
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
-            // A repeated or signed length makes the body boundary
-            // ambiguous between this reader and any proxy before it.
             if length.is_some() {
                 return Err(map_invalid("content-length is repeated".to_owned()));
             }
@@ -167,8 +164,6 @@ pub(crate) fn read_head<R: BufRead, E>(
             }
         }
     }
-    // `close` wins wherever it appears, in one header or across several;
-    // unframed `transfer-encoding` also closes the connection.
     let keep_alive = !asked_close && (http_1_1 || asked_keep_alive) && !transfer_encoding;
     #[cfg(not(feature = "native"))]
     let _ = keep_alive;

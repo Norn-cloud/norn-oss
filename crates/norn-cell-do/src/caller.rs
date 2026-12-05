@@ -120,7 +120,6 @@ mod tests {
         assert_eq!(previous, (Some(caller("user:rana")), false));
         assert_eq!(slot.current(), Some(caller("user:omar")));
         assert!(slot.is_acting());
-        // Restoring puts back exactly what was held, with its own marking.
         let acted = slot.replace(previous.0, previous.1);
         assert_eq!(acted, (Some(caller("user:omar")), true));
         assert_eq!(slot.current(), Some(caller("user:rana")));

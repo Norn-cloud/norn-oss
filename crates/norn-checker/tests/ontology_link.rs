@@ -75,8 +75,6 @@ fn a_link_with_subsumed_derived_and_residual_terms_validates() {
 
 #[test]
 fn reserved_extension_slots_pass_envelope_validation() {
-    // The envelope strips `extensions` before the link validator runs and
-    // checks the slots generically, as for every payload root.
     let mut candidate = link();
     candidate["payload"]["extensions"] = json!({"example.links/0.1.0": {"note": "x"}});
     validate(candidate).expect("a link with reserved extension slots validates");
@@ -326,7 +324,6 @@ fn links_resolve_pinned_packs_and_active_terms_of_one_kind() {
 
 #[test]
 fn a_link_without_a_pinned_endpoint_is_refused_not_dropped() {
-    // Built past envelope validation, as a direct caller of the public API can.
     let mut artifacts = registry(link());
     let mut payload = artifacts[2].payload.to_json_value();
     if let norn_ir::JsonValue::Object(object) = &mut payload

@@ -457,7 +457,6 @@ fn composition_substitutes_each_step_and_refuses_unmapped_intermediates() {
     assert!(findings[0].message.contains("s.OrderLine is not mapped"));
 }
 
-// Exercise the runtime's admission entry point with an otherwise valid import.
 fn runtime_set(paths: &[PathMapping]) -> Vec<ArtifactEnvelope> {
     let envelope = |id: &str, kind: &str, payload: Value| -> ArtifactEnvelope {
         serde_json::from_value(
@@ -629,7 +628,6 @@ fn runtime_requires_bindings_for_actual_mapped_targets() {
         "{findings:?}"
     );
 
-    // Cover Customer successfully but omit a second constrained mapped target.
     edit_artifact(&mut set, "erpnext.mapping", |v| {
         v["payload"]["pathMappings"] = json!([{
             "sourceEntities":["s.Party.entity"],

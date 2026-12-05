@@ -187,9 +187,6 @@ fn build_coordinates(
                 code: unit_id.clone(),
             },
             weight: ONE,
-            // Ledger accounts are statically fixed per template leg, never
-            // dynamically keyed by runtime entity input fields, and multiple
-            // legs on one (account, unit, layer) accumulate directly below.
             cell: None,
         });
         index.insert((account_id.clone(), unit_id.clone(), layer.clone()), pos);
@@ -400,9 +397,6 @@ pub fn certify_ledger_pack_ir(pack: &LedgerPackIr) -> Result<LedgerPackCertifica
                 diagnostic_codes::UNBALANCED_CONSTANT | diagnostic_codes::UNBALANCED_COEFFICIENT
             )
         };
-        // Prioritize structural/malformed findings over limit findings on mixed
-        // diagnostic sets; return Unknown only when every non-balance refusal
-        // is an overflow or diagnostic-budget limit.
         let has_structural_error = validation
             .diagnostics
             .iter()
@@ -803,7 +797,6 @@ mod tests {
 
     #[test]
     fn cons_ledger_refuses_unbalanced_constant_and_coefficient() {
-        // Constant residual of +1_000 (1 * 10^3 at precision 3) on fine_g/posted.
         let bad_constant = melt_pack("-1", "1");
         let err = certify_ledger_pack_ir(&bad_constant).unwrap_err();
         assert!(
@@ -819,7 +812,6 @@ mod tests {
             "expected unbalanced constant counterexample, got {err:?}"
         );
 
-        // Coefficient residual for output_g (sorted index 2: cost_usd=0, input_g=1, output_g=2).
         let bad_coeff = melt_pack("0", "0");
         let err = certify_ledger_pack_ir(&bad_coeff).unwrap_err();
         assert!(
@@ -838,7 +830,6 @@ mod tests {
 
     #[test]
     fn cons_ledger_keeps_unit_and_layer_partitions_disjoint() {
-        // Cross-layer mismatch: cr_wip on pending, dr_inventory on posted -> must not cancel.
         let mut cross_layer = melt_pack("-1", "0");
         cross_layer.templates[0].legs[4].layer = "posted".to_owned();
         assert!(matches!(
@@ -846,7 +837,6 @@ mod tests {
             Err(Failure::Unbalanced { .. })
         ));
 
-        // Cross-unit mismatch: two accounts admitting different units with opposite deltas.
         let mut cross_unit = melt_pack("-1", "0");
         cross_unit.accounts[3]
             .allowed_unit_ids
@@ -893,7 +883,6 @@ mod tests {
                 ],
             }],
         };
-        // Fits i128 cleanly so compile_ledger_pack succeeds, but must fail closed as Unknown on i64 Rational.
         let compiled = compile_ledger_pack(&pack).expect("i128 pack compiles");
         assert!(matches!(
             certify_ledger_pack(&compiled),
@@ -965,7 +954,6 @@ mod tests {
         assert_eq!(cert.templates_checked, 2);
         assert_eq!(cert.installed_pins_matched, 2);
 
-        // Scale mismatch on Reserve parameter fails closed as Malformed.
         let mut bad_scale = reserve.clone();
         if let Some(ActionQuantityEffect {
             operation: ActionQuantityOperation::Reserve { parameters, .. },
@@ -979,13 +967,11 @@ mod tests {
             Err(Failure::Malformed)
         );
 
-        // Unknown ledger fails closed as Unknown.
         assert!(matches!(
             certify_quantity_actions(&[reserve], &BTreeMap::new(), &InstalledActions::none()),
             Err(Failure::Unknown(ref reason)) if reason.contains("unknown ledger")
         ));
 
-        // PostReservation against an unbalanced pack fails closed as Unbalanced.
         let unbalanced_compiled =
             normalize_ledger_pack_for_conservation(&melt_pack("0", "0")).unwrap();
         let bad_ledgers = BTreeMap::from([("metal-ledger".to_owned(), unbalanced_compiled)]);

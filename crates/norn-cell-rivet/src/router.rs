@@ -293,8 +293,6 @@ impl Router {
             return StatusCode::NO_CONTENT.into_response();
         }
         let path = request.uri().path().to_owned();
-        // The edge's health check (Traefik takes a runner out of rotation when it fails): this
-        // process answers, with no token, no actor and no engine call.
         if path == HEALTH_PATH && request.method() == Method::GET {
             return (StatusCode::OK, "ok").into_response();
         }
@@ -391,7 +389,6 @@ impl Router {
     /// client's socket to one with the cell actor.
     async fn subscribe(self: &Arc<Self>, request: Request, target: Target) -> Response {
         let (mut parts, _body) = request.into_parts();
-        // As the Durable Object: the upgrade header, then the token, then the handshake.
         let upgrade_required = || {
             refuse(
                 StatusCode::UPGRADE_REQUIRED,

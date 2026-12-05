@@ -72,9 +72,6 @@ pub(super) fn check_endpoints<E, C, T, V: CommitView + ?Sized>(
             };
             concrete.push(found);
         }
-        // The effective declaration is the source's concrete type's: a
-        // subtype's override narrows the link even when the source is named
-        // through a supertype.
         if let [source, target] = concrete.as_slice() {
             let admitted = model
                 .link(source, &write.key.link)
@@ -197,7 +194,6 @@ pub(super) fn check_acyclic_links<E, C, T, V: CommitView + ?Sized>(
                     super::overlay_core::EdgeDelta::Keep => {}
                 }
             }
-            // Bound the frontier as well as node visits before allocating it.
             if outgoing.len() > remaining.saturating_sub(pending.len()) {
                 return Err(CommitError::TraversalLimitExceeded {
                     key: key.source.clone(),
@@ -234,8 +230,6 @@ pub(super) fn check_required_links<E, C, T, V: CommitView + ?Sized>(
     authorization: Option<&ObservationAuthorization>,
 ) -> Result<(), CommitError<V::Error>> {
     let model = post.model();
-    // Index final types and link changes once. Repeatedly searching all
-    // writes for each affected source would make bulk creates quadratic.
     let mut sources: BTreeSet<_> = commit
         .writes
         .iter()
@@ -282,8 +276,6 @@ pub(super) fn check_required_links<E, C, T, V: CommitView + ?Sized>(
                 .changes(&source)
                 .iter()
                 .filter(|(key, _)| key.source == source && key.link == role);
-            // Added endpoints already passed admission and are live in the
-            // final graph. A replacement therefore needs no snapshot scan.
             if role_changes.clone().any(|(_, add)| *add) {
                 continue;
             }
@@ -318,8 +310,6 @@ pub(super) fn check_cardinality<E, C, T, V: CommitView + ?Sized>(
             continue;
         }
         let key = model.canonical_link(&write.key);
-        // The source's concrete type's declaration (endpoints passed, so the
-        // source exists once the commit applies).
         let Some(source_concrete) = post.concrete(&key.source)? else {
             continue;
         };

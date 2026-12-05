@@ -34,8 +34,6 @@ pub(super) fn join(a: &Val, b: &Val) -> Val {
                     .collect(),
             )
         }
-        // A missing/null branch does not erase the other branch's record
-        // shape: later projections still need its recursive copy bound.
         (Some(fields), None) if !b.record && b.origin.is_none() => Some(fields.clone()),
         (None, Some(fields)) if !a.record && a.origin.is_none() => Some(fields.clone()),
         _ => None,

@@ -41,7 +41,6 @@ pub(super) fn page(
         .range(after.saturating_add(1)..)
         .take(take)
         .collect();
-    // S7: one bracket, then each row and the separator after it.
     let mut lower = 1_usize;
     let mut fits = 0_usize;
     for (_, residue) in &candidates {

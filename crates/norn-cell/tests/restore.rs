@@ -84,7 +84,6 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
             ..batch(2)
         });
     }
-    // Identical DDL and input still commit to distinct semantic snapshots.
     {
         let mut altered = CellStore::open_in_memory(changed.clone()).expect("changed store");
         for input in &inputs {
@@ -328,7 +327,6 @@ async fn wipe_restore_preserves_all_tables_receipts_links_and_export_continuatio
                 ..batch(3)
             })
             .expect("consume result");
-        // Consume observations out of ingestion order; their positions must survive.
         store.inject("first", &exact).expect("inject first");
         store.inject("second", &exact).expect("inject second");
         for (seq, id) in [(4, "second"), (5, "first")] {
@@ -407,8 +405,6 @@ async fn restore_replays_original_link_creation_across_property_replacement() {
             .expect("qualified source"),
     );
     let mut first = initial_batch();
-    // This fixture exercises link replay; pending commands intentionally gain
-    // host-local perform fences during restore and belong to separate tests.
     first.effects.clear();
     store.commit(&first).expect("first add");
     store
@@ -515,7 +511,6 @@ async fn tampered_object_missing_object_broken_previous_receipt_and_sequence_are
         Err(RestoreError::Export(ExportError::Storage(_)))
     ));
     assert!(!target.exists());
-    // Each altered record has a valid content address: verify must inspect the chain.
     for (variant, change) in [
         (0, "previous"),
         (1, "receipt"),
@@ -683,8 +678,6 @@ async fn unknown_external_outcomes_are_fenced_across_reopen_and_generation_repla
         assert_eq!(restored.read().pending_observations().expect("inbox"), []);
         assert_eq!(restored.read().runs("command").expect("runs"), []);
         if replace {
-            // D1: reissuing over a restore fence without durable reconciliation
-            // fails closed.
             let refused = restored.commit(&CommitBatch {
                 effects: vec![EffectRow::Enqueue {
                     command: command(1),
@@ -768,8 +761,6 @@ async fn exported_perform_claim_is_replayed_but_restore_fence_stays_first() {
     let report = restore(&export, &target, &cell_id).await.expect("restore");
     assert_eq!(report.fenced_commands, 1);
 
-    // Reopening retains both the replayed claim and the host-local restore
-    // fence. The fence is checked before decoding or exposing claim state.
     for _ in 0..2 {
         let restored = CellStore::open(&target, model(), StoreOptions::default()).expect("reopen");
         assert!(
@@ -963,7 +954,6 @@ async fn r3_blocker3_restore_replays_verified_historical_classified_link_batch()
         values: BTreeMap::new(),
         target_type: Some("restore.Public".to_owned()),
     };
-    // Live commit of a classified read + link mutation must still refuse.
     let classified_batch = CommitBatch {
         marking_reads: vec![norn_kernel::FactExpectation {
             key: norn_kernel::FactKey::new("restore.Secret", "S1"),
@@ -977,8 +967,6 @@ async fn r3_blocker3_restore_replays_verified_historical_classified_link_batch()
         Err(norn_cell::CellError::MarkingDeclassificationInvalid(_))
     ));
 
-    // Construct a verified pre-guard historical export record containing the
-    // classified read lineage + link mutation and verify restore replays it.
     store
         .commit(&CommitBatch {
             links: vec![link_change],

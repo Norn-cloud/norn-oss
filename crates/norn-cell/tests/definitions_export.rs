@@ -375,7 +375,6 @@ async fn version_zero_then_two_installs_restore_through_typed_models_and_preserv
     let mut store = CellStore::open_in_memory(v1.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
     let mut legacy = batch(10, json!({ "code": "one" }));
-    // A business event cannot assert a definitions version.
     legacy.events.push(
         RuntimeValue::from_json(json!({ "type": "definitions.installed", "version": 99 }))
             .expect("event"),
@@ -571,8 +570,6 @@ async fn readmission_export_restores_the_receipt_and_original_prefix_exactly() {
     let mut store = CellStore::open_in_memory(model.clone()).expect("store");
     store.bind("scope", SCOPE).expect("bind");
 
-    // Simulate an existing hash-only cell from before admission receipt bodies
-    // were retained. Its committed definition record remains part of history.
     let old_hash = "a".repeat(64);
     let mut first_input = input(canonical.clone(), 10);
     first_input.receipt_sha256 = old_hash.clone();

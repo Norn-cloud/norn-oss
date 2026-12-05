@@ -146,7 +146,6 @@ fn a_retained_widget_that_breaks_a_ui_law_is_refused_by_the_recheck() {
         "{:#?}",
         both.diagnostics
     );
-    // Ring-0 alone cannot judge the widget and refuses it; both rings judge it.
     assert!(!ring0.receipt.admitted);
     assert!(
         codes(&ring0)
@@ -164,7 +163,6 @@ fn a_retained_widget_that_breaks_a_ui_law_is_refused_by_the_recheck() {
 
 #[test]
 fn a_retained_widget_keeps_every_ring0_refusal() {
-    // A widget that names an artifact the set does not hold: Ring-0's dependency refusal.
     let mut widget = machine_widget(approve_machine());
     widget["dependencies"] = json!([{
         "artifactId": "commerce.missing.entity", "kind": "entity", "version": "0.1.0", "required": true

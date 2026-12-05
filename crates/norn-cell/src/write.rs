@@ -330,7 +330,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 &changed,
             );
             if changed.is_empty() && matches!(write, FactWriteRow::Put { .. }) {
-                // No-op write: preserve value labels; refresh occurrence and derived lineage.
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,
@@ -347,8 +346,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     )?;
                 }
             } else if lineage_properties.is_empty() && !from_source.is_empty() {
-                // Every changed property came from the source record: the
-                // commit's reads still classify this version's occurrence.
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,
@@ -444,7 +441,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             row.snapshot_sha256 = Some(self.capture_value_commitment(&row)?);
             written.push(row);
         }
-        // All snapshots were captured before later mutations.
         self.finish_write_markings(&written, &records, &changed_properties)?;
         let pending_records = self
             .batch
@@ -611,8 +607,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     fn close_emitted_markings(&self, written: &[WrittenRow]) -> Result<(), CellError> {
         for row in written {
-            // Late receipt/system attribution must also flow through later
-            // versions emitted in this batch, before declassification.
             if row.version > 1
                 && let Some(previous) = self.previous_markings(
                     &row.object_type,
@@ -637,8 +631,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(())
     }
 
-    // This derived index shares the record's transaction, including raw fact
-    // changes, replay, deletion and rollback. No history/backfill path exists.
     fn index_pending_links(&self, key: &str) -> Result<(), CellError> {
         self.conn.execute(
             &format!("DELETE FROM \"{PENDING_LINK_INDEX}\" WHERE world = ?1 AND record_key = ?2"),
@@ -838,16 +830,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                         .root_row(self.world, object_type, key)?
                         .is_some()
                     {
-                        // A sibling shares the high-water identity but is not
-                        // an absent target. Match canonical Delete's refusal.
                         return Err(CellError::ObjectMissing {
                             object_type: object_type.to_owned(),
                             id: key.to_owned(),
                             world: self.world.to_owned(),
                         });
                     }
-                    // An idempotent delete still emits a new high-water
-                    // version. Retain its lineage even without a live row.
                     concrete_type = self
                         .retained_snapshot_type(object_type, key, current)?
                         .unwrap_or_else(|| object_type.to_owned());
@@ -976,8 +964,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         else {
             return Ok(None);
         };
-        // A changed concrete schema cannot prove which new fields carry the
-        // prior incarnation's classified values. Carry its complete union.
         let labels = snapshot
             .into_values()
             .flatten()
@@ -1060,7 +1046,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     SqlValue::Integer(to_i64(version, "version")?),
                 ]);
             } else {
-                // Subtype tables repeat the scope for their scoped key indexes.
                 row.0.push(SCOPE_COLUMN);
                 row.1.push(SqlValue::Text(self.batch.scope.clone()));
             }
@@ -1150,10 +1135,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let root = tables
             .first()
             .ok_or_else(|| CellError::UnknownObjectType(concrete.to_owned()))?;
-        // Preserve the immutable classification of the deleted version before
-        // clearing current state. Recreated keys inherit this exact tombstone.
         self.persist_marking_snapshot(concrete, key, version)?;
-        // Subtype rows and links go with the root row (ON DELETE CASCADE).
         self.conn.execute(
             &format!(
                 "DELETE FROM {} WHERE {} = ?1 AND {} = ?2",
@@ -1214,9 +1196,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.current_markings(object_type, existing_subject)?;
         let declared_markings = self.model.effective_property_markings(object_type)?;
 
-        // Declassification changes only current visibility. A later fact
-        // write begins a new version and inherits the immutable labels of the
-        // version it replaces, even if the old current snapshot was cleared.
         if let Some(previous_version) = version.checked_sub(1).filter(|previous| *previous != 0) {
             match self.previous_markings(object_type, key, previous_version)? {
                 Some(previous) => {
@@ -1227,9 +1206,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     }
                 }
                 None => {
-                    // A missing historical snapshot cannot prove that the
-                    // previous fact was unclassified. Keep uncertainty on all
-                    // effective properties rather than laundering it away.
                     for property in declared_markings.keys() {
                         markings
                             .entry(property.clone())
@@ -1273,7 +1249,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             &existing_current,
             &markings,
         )?;
-        // Classify each exact live version before later mutations replace its provenance.
         if self
             .reader()
             .root_row(self.world, object_type, key)?
@@ -1468,9 +1443,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         else {
             return Ok(());
         };
-        // A Set of the envelope can classify values that were not themselves
-        // changed. Instance provenance protects the complete record; the
-        // per-property envelope additionally identifies its own targets.
         let mut targets = record.values.keys().cloned().collect::<BTreeSet<_>>();
         targets.extend(provenance.per_property.keys().cloned());
         for property in targets {
@@ -1671,11 +1643,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             }
         }
         for upstream in provenance.upstream {
-            // A same-batch output may still gain mapping/read/system labels
-            // after this snapshot is persisted. Keep that uncertainty only
-            // when the exact hierarchy identity and version are emitted in
-            // this batch; an unrelated root with the same key or a preexisting
-            // historical version is independently resolvable.
             if pending_batch_lineage {
                 let root_type = self.reader().root_type(upstream.object_type.as_str())?;
                 let identity = (
@@ -1756,9 +1723,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(destinations)
     }
 
-    // A destination CAS preserves that destination's old values. It is not
-    // a value read by sibling outputs (for example an atomic protocol cursor).
-    // Explicit decision reads remain in `inherited` for every emitted output.
     fn destination_value_lineage(
         &self,
         inherited: &BTreeSet<String>,
@@ -1791,8 +1755,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let mut labels = reader
             .fact_occurrence_markings(self.world, object_type, &read.key.key, version)?
             .unwrap_or_else(unknown_lineage);
-        // Identity components can themselves be classified. A reference uses
-        // that identity even when it never reads contact or business values.
         let Some(snapshot) =
             reader.effective_markings(self.world, object_type, &read.key.key, version)?
         else {
@@ -1801,8 +1763,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         };
         let mut properties = self.model.identity_properties(object_type)?;
         if properties.is_empty() {
-            // Without declared identity components, every field can contribute
-            // to the opaque key. Match the read-side identity visibility rule.
             properties.extend(snapshot.keys().cloned());
         }
         for property in properties {
@@ -2201,9 +2161,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 markings.extend(unknown_lineage());
                 continue;
             };
-            // A FactRef names immutable lineage, so preserve the exact
-            // historical snapshot even when a later declassification changed
-            // the source object's current projection.
             markings.extend(self.labels_for_reference(object_type, key, version, false)?);
         }
         Ok(markings)
@@ -2317,8 +2274,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         reason = "the explicit system-record classification rules are reviewed together at the durable trust boundary"
     )]
     fn apply_system_lineage_markings(&self, records: &[ObjectRecord]) -> Result<(), CellError> {
-        // Caller write order does not impose dependency order. Classify
-        // source metadata first, then calls, then their attributed tasks.
         let sources = records.iter().filter(|record| {
             record.object_type != norn_kernel::ACTION_CALL_TYPE
                 && record.object_type != "norn.CommandTask"
@@ -2363,14 +2318,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     .transpose()?
                     .unwrap_or_else(unknown_lineage),
                 "norn.CommandTask" => self.command_task_markings(record)?,
-                // A trigger/read set authenticates its own inputs, not arbitrary
-                // caller-supplied siblings in the complete RuleRun detail.
                 "norn.RuleRun" => unknown_lineage(),
                 crate::function_receipt::FUNCTION_COMMAND_TYPE => {
-                    // Reconciliation state contains only typed generation,
-                    // count and receipt metadata. Dispatch and result inputs
-                    // have already classified it in this transaction.
-                    // Unattributed or malformed state remains concealed.
                     let state = record.values.get("state").and_then(|state| {
                         norn_ir::runtime::decode::<
                             norn_kernel::result_reconciliation::CommandState,
@@ -2409,11 +2358,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     self.naming_counter_markings(key, record)?
                 }
                 norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE => {
-                    // New mapping deletions carry typed source-field and
-                    // marking provenance. Their attached summary also has a
-                    // full-catalog reveal guard; generic tombstone object
-                    // reads are hidden by the shared API projection because
-                    // the synthetic key itself embeds the subject identity.
                     let provenance = record.values.get("provenance").and_then(Value::as_object);
                     match provenance {
                         Some(provenance)
@@ -2437,14 +2381,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                             }
                         }
                         Some(_) => unknown_lineage(),
-                        // A legacy untyped provenance has no marker evidence;
-                        // the attached summary still requires reveal of every
-                        // catalogued marking before it is returned.
                         None => BTreeSet::new(),
                     }
                 }
-                // Retained observation and staging payloads contain source
-                // JSON or identifiers without complete field attribution.
                 "norn.ObservationHead"
                 | "norn.ConnectorPollState"
                 | "norn.ConnectorPollApplyCursor"
@@ -2666,9 +2605,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         {
             return Ok(unknown_lineage());
         }
-        // The command task may be written after the target's current labels
-        // change. Pin the ActionCall fact version and read its immutable
-        // snapshot rather than looking through to the target again.
         self.labels_for_reference(
             norn_kernel::ACTION_CALL_TYPE,
             action_call_id,
@@ -2930,7 +2866,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let (target, written) = if let Some(name) = &column.column.column {
             (name.as_str(), encoded)
         } else {
-            // Read-modify-write the overflow object.
             let mut overflow: BTreeMap<String, Value> = self
                 .reader()
                 .read_row(
@@ -3057,9 +2992,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     |row| Ok((row.get::<Option<i64>>(0)?, row.get::<Option<String>>(1)?)),
                 )?;
             let replaces_same_edge = live_identity.as_ref().is_some_and(|(_, previous_target)| {
-                // Interface targets can share a raw key across unrelated type
-                // roots. A changed typed endpoint starts a new incarnation;
-                // hierarchy aliases still address the same object identity.
                 previous_target.as_ref().is_some_and(|previous_target| {
                     self.reader().canonical_type(previous_target)
                         == self.reader().canonical_type(&target_type)
@@ -3071,13 +3003,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .as_ref()
                 .is_some_and(|(version, target)| version.is_none() || target.is_none())
             {
-                // Older files may contain live rows without typed version
-                // evidence. Their original creation cannot be established.
                 Some((None, None))
             } else if replaces_same_edge {
-                // A legacy version-one live row has an unambiguous first-add
-                // receipt. Later versions do not distinguish replacements
-                // from remove/re-add, so preserve unknown evidence explicitly.
                 self.conn
                     .query_optional(
                         &format!(
@@ -3362,8 +3289,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     params![],
                     |row| row.get::<i64>(0),
                 )?;
-                // Increment only after crossing the SQL/JS seam: SQLite's
-                // 2^53 + 1 would otherwise round back to 2^53 on the DO host.
                 Some(to_i64(
                     next(to_u64(maximum, "outbox position")?, "outbox position")?,
                     "outbox position",

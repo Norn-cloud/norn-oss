@@ -28,8 +28,6 @@ fn inverse_subjects<V: CommitView + ?Sized>(
     if readers.is_empty() {
         return Ok(0);
     }
-    // `source` is canonical; a snapshot link it is not an end of names no
-    // subject of its own, so its incident links are every one that counts.
     let before = post.incident_before(source)?;
     let after = post.incident(source)?;
     let mut count = 0_usize;
@@ -216,9 +214,6 @@ fn check_linked_governing_laws<V: CommitView + ?Sized>(
         }
         record_audit(audit, subject, report.applied_exceptions);
     }
-    // A target write refuses when it breaks a law a linked subject satisfied;
-    // a subject already in violation (a quarantined observation) does not
-    // freeze its target.
     let before = post.snapshot();
     for subject in subjects.dependent.difference(&subjects.relinked) {
         let PostRow::Live { values, .. } = post.row(subject)? else {
@@ -258,7 +253,6 @@ fn law_subjects<E, C, T, V: CommitView + ?Sized>(
     subjects: &mut LawSubjects,
 ) -> Result<(), CommitError<V::Error>> {
     let model = post.model();
-    // A subject whose link changed is a changed subject.
     for write in &commit.links {
         let key = model.canonical_link(&write.key);
         if subjects.direct.contains(&key.source) {

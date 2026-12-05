@@ -133,7 +133,6 @@ fn mf2(shape: &str) -> String {
             escaped(&mut out, c);
             continue;
         }
-        // A brace closed before another opens is a placeholder or braced text.
         let mut body = String::new();
         let mut closed = false;
         while let Some(&next) = chars.peek() {

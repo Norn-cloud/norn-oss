@@ -41,7 +41,6 @@ pub(super) fn check_path_equations<E, C, T, V: CommitView + ?Sized>(
         let mut roots = changed.clone();
         for equation in equations {
             for path in [&equation.left, &equation.right] {
-                // A write at any prefix may change the endpoint of the whole path.
                 for depth in 1..path.len() {
                     let mut frontier = changed.clone();
                     for role in path.iter().take(depth).rev() {

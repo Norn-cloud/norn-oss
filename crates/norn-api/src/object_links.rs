@@ -387,7 +387,6 @@ fn visible_batch<E: SqlEngine>(
                         )
                     },
                 )?;
-                // A self-link counts once, as outgoing.
                 let direction =
                     if source.id == id && reader.model().is_a(&source.object_type, object_type) {
                         NornLinkDirection::Out
@@ -662,8 +661,6 @@ pub fn get_object_lineage<E: SqlEngine>(
         read_row_with_sources(reader, object_type, id).map_err(Refusal::host)
     })?
     .ok_or_else(not_found)?;
-    // Authorization runs outside the cell lock; the provenance is read under
-    // the same snapshot as the row.
     let disclosed = [Population, Values, Sources]
         .into_iter()
         .all(|capability| permitted(host, access, &actor, &row, capability))

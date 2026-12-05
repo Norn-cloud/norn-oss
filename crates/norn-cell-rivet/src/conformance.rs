@@ -134,8 +134,6 @@ impl Seams {
         if let Some(marker) = self.marker.borrow().as_deref() {
             mark(marker);
         }
-        // Spin, as the Workers entry spins its runtime thread: the runner
-        // finds the process that holds the cell by its CPU time.
         let started = std::time::Instant::now();
         while ms.is_none_or(|ms| started.elapsed() < Duration::from_millis(ms)) {
             std::hint::spin_loop();
@@ -180,8 +178,6 @@ impl StatementHook for Seams {
 /// Print the runner's marker line for `token` to stderr (the host log).
 fn mark(token: &str) {
     let mut stderr = std::io::stderr().lock();
-    // The marker is the runner's only evidence; a failed write leaves the
-    // boundary untested, never killed.
     let _written = writeln!(stderr, "{MARKER_LINE} {token}").and_then(|()| stderr.flush());
 }
 
@@ -356,14 +352,11 @@ async fn wake_seam(actor: &Arc<CellActor>, ctx: &Ctx<CellActor>, call: &Call) ->
                 actor
                     .cell()
                     .call(move |slot| {
-                        // The cell closes; the stamp is written below it, as a
-                        // newer release (or an unreadable one) would have.
                         slot.core = None;
                         upgrade::set_stamp(&slot.engine()(), &stamp)
                     })
                     .await?
                     .map_err(|error| anyhow!(error.to_string()))?;
-                // The alarm row is due: a start that went ahead would fire it.
                 ctx.sql()
                     .run("UPDATE _norn_host_alarm SET at = 0 WHERE id = 1", None)
                     .await?;
@@ -563,8 +556,6 @@ pub async fn serve_cell(
     with_headers(&response, &extra)
 }
 
-// ------------------------------------------------------------------ probes
-
 /// The probe actor: the platform properties the cell relies on.
 pub struct ProbeActor {
     instance: String,
@@ -618,8 +609,6 @@ impl Actor for ProbeActor {
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
                 .collect()
         });
-        // The upgrade probe loads a fixture cell into a fresh actor database,
-        // so it runs before the probe's own tables exist.
         if route == "engine-upgrade" {
             return Ok(engine_upgrade(&ctx, &params).await);
         }
@@ -875,7 +864,6 @@ impl ProbeActor {
                 json!({"result": result})
             }
             "tx-throw" => {
-                // A typed error from the body rolls back and comes back unchanged.
                 let before = count(ctx, "tx-throw").await?;
                 let thrown = on_engine(ctx, |engine| {
                     engine.transaction(|| {
@@ -895,8 +883,6 @@ impl ProbeActor {
                 json!({"rolledBack": after == before, "rethrown": matches!(thrown, Err(CellError::Engine(ref e)) if e == "norn:rollback"), "thrownType": "CellError"})
             }
             "tx-nested" => {
-                // Norn refuses nesting (the adapter probe); this measures what
-                // the platform does with a second manual transaction.
                 let before = count(ctx, "outer").await?;
                 let tx = ctx
                     .sql()
@@ -978,7 +964,6 @@ impl ProbeActor {
                 json!({"at": at})
             }
             "alarm-rollback" => {
-                // An alarm set inside a transaction that then fails must not survive.
                 self.alarm.prepare(ctx.sql()).await?;
                 let tx = ctx
                     .sql()

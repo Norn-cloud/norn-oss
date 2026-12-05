@@ -36,8 +36,6 @@ use norn_testkit::{
     check_property, run_property, strategy,
 };
 
-// ----------------------------------------------------------- toy: counter
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CounterInput {
     Inc,
@@ -269,8 +267,6 @@ impl DeciderModel for CounterModel {
     }
 }
 
-// ---------------------------------------------------------- toy: register
-
 const EXPIRY: &str = "expiry";
 const EXPIRY_MS: u64 = 1_000;
 
@@ -421,8 +417,6 @@ impl DeciderModel for RegisterModel {
     }
 }
 
-// -------------------------------------------------------------- strategies
-
 fn turn<I: fmt::Debug + 'static>(input: BoxedStrategy<I>) -> BoxedStrategy<Turn<I>> {
     (input, strategy::observations(), strategy::limits())
         .prop_map(|(input, observations, limits)| Turn {
@@ -494,8 +488,6 @@ fn all_laws<D: Checkable>(
     decide_is_pure(make, initial, turns)?;
     rejection_is_transparent(step::<D>, make, initial, turns)
 }
-
-// -------------------------------------------------------- the laws, green
 
 #[test]
 fn psm_product_of_toys_obeys_harness_laws() {
@@ -572,7 +564,6 @@ fn psm_neutral_is_product_identity() {
         &(counter_state(), turns(counter_input())),
         |(initial, turns)| {
             let counter = || Counter::new(Mutant::None);
-            // Left identity: Neutral × D behaves as D.
             let right: Vec<_> = turns
                 .iter()
                 .map(|turn| retag(turn, Either::<std::convert::Infallible, _>::Right))
@@ -584,7 +575,6 @@ fn psm_neutral_is_product_identity() {
                 &((), initial.clone()),
                 &right,
             )?;
-            // Right identity: D × Neutral behaves as D.
             let left: Vec<_> = turns
                 .iter()
                 .map(|turn| retag(turn, Either::<_, std::convert::Infallible>::Left))
@@ -739,8 +729,6 @@ fn psm_product_is_associative() {
         },
     );
 }
-
-// ---------------------------------------------------- mutants, each caught
 
 /// Step-law mutant: over the event cap, truncate instead of refusing.
 fn truncating_step<D: Decider>(
@@ -972,8 +960,6 @@ fn ping_pairs() -> BoxedStrategy<Vec<Turn<Either<CounterInput, RegisterInput>>>>
 
 #[test]
 fn psm_mutant_transient_cross_talk_product_is_caught() {
-    // Sanity: the corruption really is restored by the end of every
-    // generated sequence, so a final-state-only comparison would pass.
     check_property(
         &settings(),
         &((counter_state(), register_state()), ping_pairs()),

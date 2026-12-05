@@ -31,7 +31,6 @@ fn collect_governed_properties(set: &ExtractedSet) -> BTreeMap<String, BTreeSet<
         }
     }
     for (artifact_id, law) in &set.laws {
-        // Only credit laws actually enforced on commit, never declared-only laws.
         if classify_law(artifact_id, law).enforcement != LawEnforcementStatus::Enforced {
             continue;
         }

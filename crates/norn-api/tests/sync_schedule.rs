@@ -30,10 +30,8 @@ fn configured(config: &str) -> Result<Sources, String> {
 fn an_idle_cell_knows_when_its_next_sync_is_due() -> Result<(), String> {
     let config = json!([connection("erpnext.rest", 15)]).to_string();
     let mut sources = configured(&config)?;
-    // Never synced: due now, and the schedule claims it.
     assert_eq!(sources.next_due(NOW), Some(NOW));
     assert_eq!(sources.due(NOW).as_deref(), Some("erpnext.rest"));
-    // Claimed and running: due again only when its lease lapses.
     assert_eq!(sources.next_due(NOW + 1), Some(NOW + RUN_LEASE_MS));
     assert_eq!(sources.due(NOW + 1), None);
 
@@ -52,7 +50,6 @@ fn the_next_sync_waits_for_the_global_lease() -> Result<(), String> {
     let config = json!([connection("a.rest", 15), connection("b.rest", 15)]).to_string();
     let mut sources = configured(&config)?;
     assert_eq!(sources.due(NOW).as_deref(), Some("a.rest"));
-    // b.rest was never synced, but a.rest holds the cell.
     assert_eq!(sources.due(NOW + 1), None);
     assert_eq!(sources.next_due(NOW + 1), Some(NOW + RUN_LEASE_MS));
     Ok(())

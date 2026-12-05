@@ -595,10 +595,6 @@ impl UxChecker<'_, '_, '_, '_> {
             return Err(BindingColumnError::NotDeclared);
         };
 
-        // The projection reserves five system columns on a hierarchy root
-        // and three on a subtype table. When properties exceed that budget,
-        // one property slot becomes `_overflow`; only the earlier properties
-        // remain independently indexable columns.
         let system_columns = if definition.extends.is_none() { 5 } else { 3 };
         let property_budget = norn_ir::MAX_SQLITE_COLUMNS_PER_TABLE.saturating_sub(system_columns);
         let physical_columns = if stored.len() > property_budget {

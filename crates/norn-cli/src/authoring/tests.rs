@@ -141,7 +141,6 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     let checked = check_source(&crm, Some("org_demo"), Some("dev"), false, Some(&ts_root));
     assert_admitted(&checked, "crm check --source")?;
 
-    // --forbid-unsafe-zen must refuse crm.source.ts because ArchiveContact uses Norn.unsafeZen.
     let strict = execute_compile(&CompileArgs {
         forbid_unsafe_zen: true,
         ..compile_args(&crm)
@@ -153,7 +152,6 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
         strict.stdout
     );
 
-    // Profile check on crm.source.ts must pass cleanly.
     let profiled = execute_profile(&ProfileArgs {
         path: crm,
         tool_root: Some(ts_root),
@@ -256,7 +254,6 @@ fn ts_question_dashboard_and_profile_refusal() -> TestResult {
         dashboard_stdout.stdout
     );
 
-    // Invalid TypeScript construct must fail profile check with exit code 1.
     let bad_ts = scratch.write("bad.ts", "while (true) {}\n")?;
     let bad_profile = execute_profile(&ProfileArgs {
         path: bad_ts,
@@ -280,7 +277,6 @@ fn fmt_check_and_write_for_ts() -> TestResult {
     let unformatted_typescript = "export const item={a:1,b:2};\n";
     let typescript_file = scratch.write("src/model.ts", unformatted_typescript)?;
 
-    // --check must exit 1, list the file, and leave it unmodified.
     let check_dirty = execute_fmt(&FmtArgs {
         check: true,
         path: scratch.path().to_path_buf(),
@@ -292,7 +288,6 @@ fn fmt_check_and_write_for_ts() -> TestResult {
         unformatted_typescript
     );
 
-    // Format in place.
     let formatted = execute_fmt(&FmtArgs {
         check: false,
         path: scratch.path().to_path_buf(),
@@ -303,7 +298,6 @@ fn fmt_check_and_write_for_ts() -> TestResult {
         "export const item = { a: 1, b: 2 }\n"
     );
 
-    // Re-running --check must now exit 0 with empty output.
     let check_clean = execute_fmt(&FmtArgs {
         check: true,
         path: scratch.path().to_path_buf(),
@@ -311,7 +305,6 @@ fn fmt_check_and_write_for_ts() -> TestResult {
     assert_eq!(check_clean.exit_code, 0);
     assert_eq!(check_clean.stdout, "");
 
-    // Explicit single-file formatting of `.d.ts` succeeds while directory walks skip it.
     let dts_file = scratch.write(
         "src/types.d.ts",
         "export type Foo = { readonly a: string };\n",
@@ -359,8 +352,6 @@ export const Note = Norn.type({
     )?;
     scratch.write(".github/workflows/ci.yml", "name: ci\non: push\n")?;
 
-    // Both the app directory and a source file inside it must be refused, even if a spoofed
-    // `crates/norn-checker` directory exists inside the app.
     std::fs::create_dir_all(scratch.path().join("crates/norn-checker"))?;
     let ts_root = tools_norn_ts_root();
     for target in [scratch.path(), app_ts.as_path()] {
@@ -393,7 +384,6 @@ export const Note = Norn.type({
         assert!(has_zero_ci, "expected {ZERO_CI_DIAGNOSTIC_CODE}: {parsed}");
     }
 
-    // Removing .github/workflows allows the app to admit cleanly using norn.json scope.
     std::fs::remove_dir_all(scratch.path().join(".github"))?;
     let admitted = check_source(scratch.path(), None, None, false, Some(&ts_root));
     assert_admitted(&admitted, "admission after removing .github/workflows")?;
@@ -423,7 +413,6 @@ fn check_args_validation_preserves_backward_compat_and_usage_exit_codes() {
 
     crate::Cli::command().debug_assert();
 
-    // `--artifacts` no longer needs `--context`; see `check_render` for the scope and format flags.
     for (cmdline, expected_ok) in [
         ("norn check", false),
         ("norn check --artifacts a.json", true),
@@ -654,7 +643,6 @@ export const Item = Norn.type({
 "#,
     )?;
 
-    // Single nested file and subdirectory inherit scope from ancestor norn.json; explicit --org/--env override it.
     let subdir = scratch.path().join("src/sub");
     for (target, org, env, label) in [
         (

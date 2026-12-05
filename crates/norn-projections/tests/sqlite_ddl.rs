@@ -210,7 +210,6 @@ fn supertypes_precede_subtypes_and_subtypes_reference_them() {
         .object_table("commerce.RushPurchaseOrder")
         .expect("table");
     assert!(!rush.is_root());
-    // The narrowing override of `status` stays in the supertype's column.
     assert!(
         rush.columns
             .iter()
@@ -243,7 +242,6 @@ fn computed_properties_are_excluded_and_refs_resolve() {
         .iter()
         .find(|column| column.property.as_str() == "currency")
         .expect("currency");
-    // commerce.price_currency → iso4217.currency_code → text.
     assert_eq!(currency.encoding, ValueEncoding::Text);
     let sku = schema.object_table("retail.Sku").expect("table");
     let weight = sku
@@ -268,7 +266,6 @@ fn link_tables_index_both_ends_and_enforce_single_ends() {
         property_types: &property_types,
     })
     .expect("projects");
-    // N:1 — one customer per order.
     let customer = schema
         .link_table("commerce.SalesOrder", "customer")
         .expect("link");
@@ -276,7 +273,6 @@ fn link_tables_index_both_ends_and_enforce_single_ends() {
         == "CREATE UNIQUE INDEX IF NOT EXISTS \"l:commerce.SalesOrder.customer/source\" ON \"l:commerce.SalesOrder.customer\" (\"_world\", \"_source\")"));
     assert!(customer.statements.iter().any(|statement| statement
         == "CREATE INDEX IF NOT EXISTS \"l:commerce.SalesOrder.customer/target\" ON \"l:commerce.SalesOrder.customer\" (\"_world\", \"_target\")"));
-    // N:M with link properties.
     let members = schema
         .link_table("projects.Project", "members")
         .expect("link");
@@ -287,7 +283,6 @@ fn link_tables_index_both_ends_and_enforce_single_ends() {
             .iter()
             .all(|statement| !statement.contains("/source\""))
     );
-    // 1:1 — both ends unique.
     let account = schema
         .link_table("crm.BillingProfile", "account")
         .expect("link");
@@ -394,11 +389,9 @@ fn ascii_case_equivalent_physical_names_fail_closed() {
         assert_eq!(project_sqlite_ddl(&input), expected);
         assert_eq!(project_logical_sqlite_ddl(&input), expected);
     };
-    // Two legal object type names, one SQLite table.
     let sku = decode_object_type(serde_json::json!({ "name": "inventory.Sku" }));
     let upper = decode_object_type(serde_json::json!({ "name": "inventory.SKU" }));
     refused(&[sku.clone(), upper], "o:inventory.SKU", "o:inventory.Sku");
-    // Two key indexes of one table.
     let keys = decode_object_type(serde_json::json!({
         "name": "acme.Thing",
         "properties": [{ "id": "code", "type": { "kind": "text" } }],
@@ -412,7 +405,6 @@ fn ascii_case_equivalent_physical_names_fail_closed() {
         "o:acme.Thing/key:by_code",
         "o:acme.Thing/key:BY_CODE",
     );
-    // Two link tables of one source.
     let links = decode_object_type(serde_json::json!({
         "name": "acme.Owner",
         "links": [
@@ -474,7 +466,6 @@ fn a_wide_type_overflows_into_one_json_column() {
         .iter()
         .filter(|column| column.column.is_some())
         .count();
-    // 5 system columns + the overflow column + the property columns.
     assert_eq!(as_columns + 6, MAX_COLUMNS_PER_TABLE);
     assert_eq!(table.columns.len(), 120);
     assert!(
@@ -529,8 +520,6 @@ fn duplicate_property_types_and_case_colliding_columns_fail_closed() {
         })
     );
 
-    // Reserved system-column property ids (`_world`, `_id`, `_overflow`) are valid:
-    // physical columns are `p:`-prefixed and logical rendering must not reject them.
     let reserved = decode_object_type(serde_json::json!({
         "name": "acme.Reserved",
         "properties": [

@@ -1196,7 +1196,6 @@ fn validate_connector_lookup(
         artifact_id,
         CODE,
     );
-    // Request N+1 results so either idempotency lookup can expose a duplicate.
     match lookup.get("maxResults") {
         Some(JsonValue::Number(max))
             if max.fract() == 0.0 && *max >= 2.0 && *max <= f64::from(u16::MAX) => {}

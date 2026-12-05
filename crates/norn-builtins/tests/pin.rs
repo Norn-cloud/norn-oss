@@ -38,7 +38,6 @@ fn an_edit_without_a_new_pin_is_refused() {
     assert!(refused.starts_with("builtin.pin_mismatch"), "{refused}");
     let repinned = pin_tree::check(&copy, "{}").unwrap_err();
     assert!(repinned.contains("names no sourceTree"), "{repinned}");
-    // The message names the digest to pin after review.
     let files = pin_tree::files(&copy).unwrap();
     let digest = norn_ir::source_tree::source_tree_digest(
         files

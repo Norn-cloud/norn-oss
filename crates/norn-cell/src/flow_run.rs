@@ -382,8 +382,6 @@ pub(crate) fn check_starts<E: SqlEngine>(
         if reader.flow_run(&batch.world, &start.run_id)?.is_some() {
             return Err(refused("run.exists"));
         }
-        // The state property must be a declared lifecycle of the Run type, or
-        // the run could never reach a terminal state and would count as live.
         let lifecycle = reader
             .model()
             .object_types()
@@ -432,9 +430,6 @@ pub(crate) fn apply<E: SqlEngine>(
     let seq = to_i64(commit_seq, "commit sequence")?;
     let starts = starts(batch)?;
     for start in &starts {
-        // The starting commit creates the run object, of the Run type it names.
-        // Several writes to the run object in one batch: the last one holds
-        // the final version (the state read below is the final state too).
         let created = written
             .iter()
             .rfind(|row| row.object_type == start.object_type && row.key == start.run_id)

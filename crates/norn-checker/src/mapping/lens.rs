@@ -96,10 +96,6 @@ fn check_declaration(
     let Some(raw) = mapping.extensions.as_ref().and_then(|e| e.get(LENS_SLOT)) else {
         return Ok(None);
     };
-    // The enclosing artifact admission bounds serialized input memory. Bound
-    // this extension before decoding a second owned representation.
-    // Reject declarations Norn1 cannot canonicalize, but decode the verbatim
-    // bytes: canonicalization NFC-normalizes strings and would rewrite keys.
     norn_canonical::canonical_json_of(raw)
         .map_err(|_error| "unknown: lens declaration is not canonical JSON")?;
     let bytes = norn_canonical::serialize_json_verbatim(raw)
@@ -207,7 +203,6 @@ fn check_source_schema(
 ) -> Result<(), String> {
     let fields = super::input_fields(schema, dataset)
         .ok_or("unknown: lens source dataset is not declared")?;
-    // Every record already has identical keys and required Boolean values.
     for (field, ty) in &fields {
         if !declared.contains_key(field) {
             return Err(format!("unknown: lens source field {field:?} is missing"));

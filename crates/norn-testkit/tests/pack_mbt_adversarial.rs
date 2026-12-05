@@ -497,9 +497,6 @@ impl CellHost for BareHost {
                 .iter()
                 .any(|ev| matches!(ev, FactEvent::Set { .. }))
         {
-            // Fault injection: silently drop the FactWrite (and its aggregate
-            // Modified commitment) while still appending the ledger event and
-            // returning Ok(receipt), proving the DST oracle catches lost writes.
             commit.writes.clear();
             commit
                 .events
@@ -615,7 +612,6 @@ fn law_example_parity_catches_real_sqlite_runtime_disagreement() -> Result<(), S
                 expected: Verdict::Violated,
             },
         ]);
-    // Open SQLite WITHOUT attaching governing laws so checker returns Violated while runtime commits Ok!
     let err = run_pack_mbt(&pack, |_| BareHost::open(&pack, false, false));
     let msg = err
         .err()
@@ -777,13 +773,11 @@ fn static_gap_detector_catches_dangling_comp_heuristic_reversal_and_dual_rule_so
     let pack = AdmittedPack::from_envelopes("fin_edge", &envelopes)?;
     let report = analyze_static_gaps(&pack);
 
-    // Dangling compensation does NOT verify; name-only match becomes an explicit Question!
     assert!(report.gaps.iter().any(|g| matches!(
         g,
         StructuralGap::ImmutableFinancialUnverifiedReversal { object_type, .. }
             if object_type == "fin.Payout" && g.severity() == GapSeverity::Question
     )));
-    // Second permit rule lacks requester != subject_id SoD -> still flagged as SoD Question!
     assert!(report.gaps.iter().any(|g| matches!(
         g,
         StructuralGap::HighImpactActionMissingSod { action_id, .. }
@@ -951,8 +945,6 @@ fn law_example_parity_positive_case_fails_on_stale_law_revision() -> Result<(), 
             expected: Verdict::Holds,
         },
     ]);
-    // Same artifactId and law.id, but stale condition (`status == 'closed'`) that makes
-    // the `Holds` example `NotApplicable` on the host.
     let stale_law: ArtifactEnvelope = serde_json::from_value(json!({
         "irVersion": "0.1", "artifactId": "obs.Ticket.positive_amount.law", "version": "1.0.0",
         "kind": "law", "namespace": "obs", "name": "Positive amount (stale)", "lifecycle": "active",
@@ -1538,7 +1530,6 @@ fn observed_sqlite_cell_records_hold_on_link_only_commit() -> Result<(), String>
         ..CellCommit::empty()
     })
     .map_err(|e| format!("seed commit: {e}"))?;
-    // Before linking, `self.account != null` is NotApplicable, so active_account has 0 holds.
     assert_eq!(
         recorder
             .snapshot()
@@ -1554,7 +1545,6 @@ fn observed_sqlite_cell_records_hold_on_link_only_commit() -> Result<(), String>
         Some(&1)
     );
 
-    // Link-only commit (`account`, zero fact writes): activates & satisfies lo.Charge.active_account.
     cell.commit(CellCommit {
         links: vec![LinkWrite {
             key: LinkKey::new(charge_key.clone(), "account", account_key.clone()),
@@ -1578,7 +1568,6 @@ fn observed_sqlite_cell_records_hold_on_link_only_commit() -> Result<(), String>
         "link-only commit must not double-credit unrelated non-linked laws"
     );
 
-    // Unrelated link-only commit (`memo_ref`) while `active_account` IS active must leave hold count at 1.
     cell.commit(CellCommit {
         links: vec![LinkWrite {
             key: LinkKey::new(charge_key, "memo_ref", account_key),
@@ -1643,7 +1632,6 @@ fn observed_sqlite_cell_records_subtype_hold_on_ancestor_addressed_link() -> Res
         None
     );
 
-    // Address the subtype via its parent type (`lo.Charge`) on the link write.
     let ancestor_key = FactKey::new("lo.Charge", "prem-1");
     cell.commit(CellCommit {
         links: vec![LinkWrite {

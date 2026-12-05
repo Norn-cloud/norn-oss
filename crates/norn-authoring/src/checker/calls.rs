@@ -71,8 +71,6 @@ impl FileWalk<'_> {
             return;
         }
         if callee.kind() == Kind::CallExpression {
-            // Curried constructors (`Context.Service<...>()("id")`) report through their inner call;
-            // the admitted curried forms appear only in class heritage.
             let before = self.diagnostics.len();
             self.call(callee, ctx);
             if self.diagnostics.len() == before {

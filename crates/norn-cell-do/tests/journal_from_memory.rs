@@ -50,7 +50,6 @@ fn journal_records_of_an_import_equal_the_ledger_read_back() {
     let host = DevHost::from_store(store, scope, |command| command.payload.clone()).unwrap();
     let recorded = norn_cell_do::recorded::Recorded::parse(&export(40)).unwrap();
     let rows = recorded.observations().unwrap();
-    // The load, then the same load again (every row already landed).
     let first = host.ingest_within(&rows, None).unwrap();
     assert!(
         first
@@ -67,10 +66,7 @@ fn journal_records_of_an_import_equal_the_ledger_read_back() {
     assert!(commits > 2, "the load journals its commits ({commits})");
     let mut events = 0;
     for commit_seq in 1..=commits {
-        // The exporter's read: hash-verified against the stored row.
         let journaled = store.export_record(commit_seq).unwrap().unwrap();
-        // The former path: the commit's ledger span read back, every event
-        // proven.
         let read_back: Vec<_> = store
             .read()
             .ledger(journaled.receipt.body.first_event_seq)

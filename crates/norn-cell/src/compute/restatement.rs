@@ -459,7 +459,6 @@ impl<E: SqlEngine> CellStore<E> {
             &old.result.definition_pin,
             Some(prior),
         )?;
-        // A changed interpretation is an explicit complete rebuild, never reused deltas.
         if pin != old.result.query_pin
             || old.result.context.mapping_pin != slice.context.mapping_pin
         {
@@ -488,8 +487,6 @@ impl<E: SqlEngine> CellStore<E> {
             )?;
             clock_ms = step_clock.max(clock_ms);
             let mut context = slice.context.clone();
-            // Retain the already selected clock; the authenticated frontier still
-            // limits knowledge to this receipt, even when later receipts share it.
             context.now_ms = clock_ms;
             let cutoff = KnowledgeCutoff {
                 recorded_at: LogicalTime::from_millis(clock_ms),

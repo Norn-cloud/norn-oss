@@ -753,8 +753,6 @@ fn lifecycle_conditions_and_authoritative_runtime_targets_are_admitted() {
 
 #[test]
 fn lifecycle_target_rejects_context_parameter_even_when_its_runtime_key_marker_matches() {
-    // The page parameter may be arbitrary URL text B while the invocation's
-    // detail record is A; the marker does not pair those values.
     let widget = transition_context_widget();
     assert_exact(
         &findings_with(widget, vec![transition_action(), transition_entity()], &[]),
@@ -833,7 +831,6 @@ fn lifecycle_form_submit_rejects_a_runtime_key_context_parameter() {
     ux["actionBindings"][0]["inputs"]["contextPageId"] = json!("main");
     ux["actionBindings"][0]["inputMapping"]["id"] = json!("input.context.runtimeId");
 
-    // The row opener captures record A, while a URL context value could be B.
     assert_exact(
         &findings_with(widget, vec![transition_action(), transition_entity()], &[]),
         "/payload/ux/pages/0/root/children/1",
@@ -872,7 +869,6 @@ fn lifecycle_transition_fails_closed_without_an_explicit_record_binding() {
 fn lifecycle_target_identity_maps_only_from_the_runtime_key() {
     const NOT_RUNTIME_KEY: &str =
         "UI law: lifecycle transition objectIdField must map directly from input.recordKey";
-    // `(detail query key property and value, inputMapping.id, expected message)`.
     for (key, mapping, expected) in [
         (Some(("id", "business-B")), "input.recordKey", None),
         (

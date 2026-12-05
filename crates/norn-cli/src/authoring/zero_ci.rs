@@ -225,7 +225,6 @@ fn resolve_boundary_stat(
 ) -> Result<rustix::fs::Stat, String> {
     use rustix::fs::fstat;
 
-    // The boundary is the session root, already resolved; never re-resolve it.
     let canonical_bound = boundary_root.to_path_buf();
     let canonical_start = std::fs::canonicalize(start_dir.display_path())
         .map_err(|err| format!("{}: {err}", start_dir.display_path().display()))?;
@@ -311,7 +310,6 @@ pub(crate) fn find_norn_app_root_from_dir_with_limit(
             std::env::current_dir().map_err(|err| format!("{}: {err}", start_path.display()))?;
         cwd.join(start_path)
     };
-    // The boundary is the session root, already resolved; never re-resolve it.
     let canonical_bound = boundary_root.map(Path::to_path_buf);
     let search_start = if let Some(bound) = canonical_bound.as_deref() {
         let canonical_start = std::fs::canonicalize(&resolved)

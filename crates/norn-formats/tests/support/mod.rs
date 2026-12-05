@@ -105,7 +105,6 @@ pub(crate) fn output_without_loss(import: &SchemaImport) -> String {
     if let Some(map) = value.as_object_mut() {
         map.remove("lossReport");
     }
-    // Removing a key may swap the last entry into its slot with preserve_order.
     let mut text = serde_json::to_string_pretty(&sorted_keys(value)).expect("JSON");
     text.push('\n');
     text
@@ -132,14 +131,11 @@ fn check_determinism_and_canonical(
     first: &SchemaImport,
     second: &SchemaImport,
 ) -> BTreeSet<String> {
-    // 1. Determinism: byte-identical canonical output.
     let first_json = first.canonical_json().expect("canonical JSON");
     let second_json = second.canonical_json().expect("canonical JSON");
     assert!(first_json == second_json, "two runs differ");
     assert_eq!(first, second, "two runs differ structurally");
 
-    // 2. Canonical form: re-canonicalizing is a fixed point; artifact ids
-    //    are unique; loss entries strictly ordered (also in validate()).
     let reparsed: serde_json::Value = serde_json::from_str(&first_json).expect("JSON");
     let mut again = serde_json::to_string_pretty(&sorted_keys(reparsed)).expect("JSON");
     again.push('\n');
@@ -153,7 +149,6 @@ fn check_determinism_and_canonical(
         );
     }
 
-    // 3. No error diagnostics.
     let errors: Vec<_> = first
         .diagnostics
         .iter()
@@ -170,8 +165,6 @@ fn check_loss_report<I: SchemaImporter>(
     first: &SchemaImport,
     ids: &BTreeSet<String>,
 ) {
-    // 4. Loss report: zero findings, zero unexplained, closed drop reasons,
-    //    and it round-trips through its typed form.
     let inventory = importer.inventory(source, config);
     let mut findings = first.loss_report.validate_inventory(&inventory);
     findings.extend(
@@ -219,7 +212,6 @@ fn check_loss_report<I: SchemaImporter>(
 }
 
 fn check_pins(first: &SchemaImport) {
-    // 5. Pins: every input pinned; tables pinned when evaluated.
     assert_ne!(first.provenance.inputs, []);
     if first.provenance.evaluator.is_some() {
         assert_ne!(first.provenance.tables, [], "evaluator without table pins");
@@ -227,7 +219,6 @@ fn check_pins(first: &SchemaImport) {
 }
 
 fn check_artifact_layers(first: &SchemaImport, schema_prefix: &str) {
-    // 6. Artifact-set checker: zero findings per layer.
     let schema = first
         .source_schema_envelope(schema_prefix)
         .expect("source schema envelope")

@@ -124,7 +124,6 @@ fn an_approved_call_commits_on_its_requesters_retry() {
     let id = parked["decision"]["id"].as_str().unwrap().to_owned();
     assert_eq!(melt_status(&cell), 404, "a parked call commits nothing");
 
-    // The same call parks once.
     let (status, again) = convert(&cell, OPERATOR, &body);
     assert_eq!((status, &again), (202, &parked));
 
@@ -164,7 +163,6 @@ fn an_approved_call_commits_on_its_requesters_retry() {
     let (status, replayed) = convert(&cell, OPERATOR, &body);
     assert_eq!(status, 200, "{replayed}");
     assert_eq!(replayed["outcome"], json!("replayed"));
-    // Every request ends with no caller recorded.
     assert_eq!(cell.caller.current(), None);
 }
 
@@ -209,7 +207,6 @@ fn the_requester_reads_and_runs_their_approved_call() {
     );
     assert_eq!(waiting["call"].get("state"), None);
 
-    // Never the approver's, nor anyone else's, even by id.
     for other in [APPROVER, MEMBER] {
         assert_eq!(requested(&cell, other, None)["items"], json!([]));
         assert_eq!(requested(&cell, other, Some(&id))["items"], json!([]));
@@ -227,7 +224,6 @@ fn the_requester_reads_and_runs_their_approved_call() {
     assert_eq!(approved["call"]["state"], not_executed());
     assert!(approved["resolvedAtMs"].is_u64(), "{approved}");
 
-    // The served call, sent back exactly, is the requester's retry.
     let retry = format!(
         r#"{{"input":{},"idempotencyKey":{}}}"#,
         approved["call"]["encodedInput"].as_str().unwrap(),
@@ -238,7 +234,6 @@ fn the_requester_reads_and_runs_their_approved_call() {
     assert_eq!(committed["outcome"], json!("committed"));
     assert_eq!(melt_status(&cell), 200);
 
-    // It no longer waits; by id it reads committed, with nothing to run.
     assert_eq!(requested(&cell, OPERATOR, None)["items"], json!([]));
     let done = requested(&cell, OPERATOR, Some(&id));
     assert_eq!(done["items"][0]["status"], json!("approved"), "{done}");
@@ -248,7 +243,6 @@ fn the_requester_reads_and_runs_their_approved_call() {
         json!({ "committed": true, "state": "committed" })
     );
 
-    // A rejected call reads rejected and is never offered.
     let (_, parked) = convert(
         &cell,
         OPERATOR,
@@ -305,8 +299,6 @@ fn an_approval_keeps_the_callers_definitions_pin() {
     assert_eq!(stale["code"], json!("defs.stale"), "{stale}");
     assert_eq!(melt_status(&cell), 404, "nothing committed");
 
-    // The requester's retry under the current catalog is another call: it
-    // never finds the earlier approval, and parks for a fresh decision.
     let current = definitions_version(&cell);
     let (status, retried) = convert_pinned(&cell, current, &melt7("operator-pin"));
     assert_eq!(status, 202, "{retried}");
@@ -320,12 +312,10 @@ fn an_approval_keeps_the_callers_definitions_pin() {
         404,
         "no commit without a fresh decision"
     );
-    // The original pin stays stale.
     let (status, stale) = convert_pinned(&cell, pinned, &melt7("operator-pin"));
     assert_ne!(status, 200, "{stale}");
     assert_eq!(stale["code"], json!("defs.stale"), "{stale}");
     assert_eq!(melt_status(&cell), 404);
-    // The fresh decision approved, the retry commits.
     let (status, decided) = decide(&cell, APPROVER, &fresh, "approve");
     assert_eq!(status, 200, "{decided}");
     assert_eq!(decided["call"], not_executed(), "{decided}");
@@ -333,7 +323,6 @@ fn an_approval_keeps_the_callers_definitions_pin() {
     assert_eq!(status, 200, "{committed}");
     assert_eq!(melt_status(&cell), 200);
 
-    // Unchanged between parking and approval, the pinned call commits.
     let cell = step_cell::cell();
     gate(&cell, None);
     let pinned = definitions_version(&cell);
@@ -496,7 +485,6 @@ fn an_mcp_tool_call_parks_like_http() {
 
 /// Install the fixture's `set` as the cell's next definitions revision.
 fn revise(cell: &Cell, set: &str) {
-    // After every commit so far: the cell's clock never runs backwards.
     revise_at(cell, set, NOW * 1000 + 1);
 }
 
@@ -671,7 +659,6 @@ fn a_replayed_approval_never_drives_a_step_past_a_retired_gate() {
     let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
     assert_eq!(status, 200, "{decided}");
     assert_eq!(decided["call"], stale, "{decided}");
-    // The same key and body: a replay.
     let (status, replayed) = decide(&cell, APPROVER, &approval, "approve");
     assert_eq!(status, 200, "{replayed}");
     assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
@@ -756,8 +743,6 @@ fn a_revision_racing_the_approved_dispatch_is_fenced() {
     let as_requester =
         |requester: &norn_cell::flow_run::RunStarter,
          dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
-            // The concurrent revision lands here: after the approval is
-            // recorded, before its call is dispatched.
             revise_at(&cell, step_cell::action_cell::OMITS_LOSS, NOW * 1000 + 10);
             raced.set(true);
             cell.caller.record(Some(as_caller(
@@ -845,8 +830,6 @@ fn a_refusal_racing_an_exact_commit_never_masks_it() {
     let as_requester =
         |requester: &norn_cell::flow_run::RunStarter,
          dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
-            // Between the dispatch's read and its own hold: the requester's
-            // retry commits the exact call, and a revision changes the action.
             let (status, committed) = convert(&cell, OPERATOR, &body);
             assert_eq!(status, 200, "{committed}");
             revise_at(&cell, step_cell::action_cell::OMITS_LOSS, NOW * 1000 + 10);
@@ -931,7 +914,6 @@ fn the_requesters_subject_under_another_kind_or_role_table_reads_nothing() {
         role_table: table,
         accountable_person: Some("operator@steps".to_owned()),
     };
-    // The requester itself, as the dispatch admits it, is offered the run.
     let own = requested_as(
         &cell,
         as_operator("user", norn_cell_do::principal::FIXTURE_ROLES),
@@ -1034,7 +1016,6 @@ fn another_requesters_id_loads_no_payload() {
     let id = parked["decision"]["id"].as_str().unwrap().to_owned();
     let nowhere = format!("dec_{}", "0".repeat(32));
     let cost = |auth: Option<&str>, wanted: &str| {
-        // Warm: a first read may compile what any later read reuses.
         requested(&cell, auth, Some(wanted));
         counts.set((0, 0));
         let page = requested(&cell, auth, Some(wanted));
@@ -1132,13 +1113,11 @@ fn a_decision_list_charges_every_parked_command_it_reads() {
     gate(&cell, Some(60_000));
     let scan = norn_api::decisions::MAX_DECISION_SCAN;
     let half = scan / 2;
-    // The approver's own calls: parked, but never theirs to decide.
     for n in 0..half {
         let body = melt_body(&format!("melt-i{n}"), "12", "10", &format!("approver-i{n}"));
         let (status, parked) = convert(&cell, APPROVER, &body);
         assert_eq!(status, 202, "{parked}");
     }
-    // The operator's calls: the approver's to decide until their deadline.
     for n in half..scan {
         let body = melt_body(&format!("melt-e{n}"), "12", "10", &format!("operator-e{n}"));
         let (status, parked) = convert(&cell, OPERATOR, &body);
@@ -1150,11 +1129,9 @@ fn a_decision_list_charges_every_parked_command_it_reads() {
         assert_eq!(status, 200, "{page}");
         page
     };
-    // Exactly the budget read, nothing left: the total is exact.
     let page = list(NOW);
     assert_eq!(page["total"], json!(scan.saturating_sub(half)), "{page}");
     assert_eq!(page.get("totalCapped"), None, "{page}");
-    // One more decision, parked later, lies past the budget.
     let path = format!("/v1/actions/{MELT_ACTION}");
     let body = melt_body("melt-last", "12", "10", "operator-last");
     let (status, parked) = call_at(&cell, ("POST", &path, SCOPE), OPERATOR, &body, NOW + 30);
@@ -1164,9 +1141,6 @@ fn a_decision_list_charges_every_parked_command_it_reads() {
     let page = list(NOW + 30);
     assert_eq!(page["total"], json!(scan.saturating_sub(half)), "{page}");
     assert_eq!(page["totalCapped"], json!(true), "{page}");
-    // The operator's first calls have expired and the approver's are not
-    // theirs: none is listed, yet each was read and charged, so the last
-    // decision (open, and the approver's to decide) still lies past the budget.
     let page = list(NOW + 61);
     assert_eq!(page["items"], json!([]), "{page}");
     assert_eq!(page["total"], json!(0), "{page}");
@@ -1201,12 +1175,10 @@ fn an_approved_call_preserves_and_binds_trace_context() {
     let id = parked["decision"]["id"].as_str().unwrap().to_owned();
     assert_eq!(melt_status(&cell), 404);
 
-    // Pending view for approver exposes the parked call's exact trace.
     let page = pending(&cell, APPROVER);
     assert_eq!(page["total"], json!(1), "{page}");
     assert_eq!(page["items"][0]["call"]["trace"], trace, "{page}");
 
-    // Requested view for requester exposes the exact trace.
     let req_page = requested(&cell, OPERATOR, None);
     assert_eq!(req_page["items"].as_array().unwrap().len(), 1, "{req_page}");
     assert_eq!(req_page["items"][0]["call"]["trace"], trace, "{req_page}");
@@ -1216,8 +1188,6 @@ fn an_approved_call_preserves_and_binds_trace_context() {
     assert_eq!(decided["call"], not_executed(), "{decided}");
     assert_eq!(melt_status(&cell), 404);
 
-    // Retrying with an altered trace or omitted trace does not consume the
-    // approval: each parks a distinct decision and leaves the melt uncommitted.
     let other_trace_body = json!({
         "input": { "id": "melt-7", "input_fine_g": "12", "output_fine_g": "10" },
         "idempotencyKey": "operator-traced-1",
@@ -1238,7 +1208,6 @@ fn an_approved_call_preserves_and_binds_trace_context() {
     );
     assert_eq!(melt_status(&cell), 404);
 
-    // Rebuilding the retry directly from GET /v1/decisions:requested commits it.
     let approved_page = requested(&cell, OPERATOR, Some(&id));
     let approved_call = &approved_page["items"][0]["call"];
     assert_eq!(approved_call["trace"], trace, "{approved_page}");
@@ -1254,13 +1223,11 @@ fn an_approved_call_preserves_and_binds_trace_context() {
     assert_eq!(committed["trace"], trace, "{committed}");
     assert_eq!(melt_status(&cell), 200);
 
-    // Exact replay returns the same receipt with the same trace.
     let (status, replayed) = convert(&cell, OPERATOR, &retry);
     assert_eq!(status, 200, "{replayed}");
     assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
     assert_eq!(replayed["trace"], trace, "{replayed}");
 
-    // Object version history discloses the action writer with the recorded trace.
     let (status, history) = call(
         &cell,
         "GET",

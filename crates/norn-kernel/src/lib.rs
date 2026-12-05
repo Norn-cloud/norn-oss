@@ -98,8 +98,6 @@ pub mod result_reconciliation;
 pub mod snapshot_observe;
 pub mod timer_schedule;
 mod version_check;
-// Hosts and the dependency-bounded reference harness share the input codec
-// contract used to bind exact observation continuation payloads.
 pub use commit::check_live_path_equation;
 pub use commit_check::{
     CommitAudit, CommitLawAudit, InvariantEvaluationError, InvariantFailure,

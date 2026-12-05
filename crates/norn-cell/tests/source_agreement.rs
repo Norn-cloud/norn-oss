@@ -78,7 +78,6 @@ fn setup(path: &Path) -> Cell {
 }
 
 fn setup_with(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Cell {
-    // Every plan in these tests is also checked against the wide journal scope.
     norn_cell::check_link_plans_against_wide_scope(true);
     let mut artifacts = fixture_artifacts();
     edit(&mut artifacts);
@@ -123,7 +122,6 @@ fn setup_with(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Cel
         .with_governing_laws(&artifacts)
         .expect("laws");
     let mut store = CellStore::open(path, model.clone(), StoreOptions::default()).expect("store");
-    // Bound before the first commit, so every exported record carries it.
     store.bind("scope", "org_demo/dev").expect("scope");
     store
         .install_definitions(
@@ -134,7 +132,6 @@ fn setup_with(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Cel
                 )
                 .expect("UTF8"),
                 registry: vec![],
-                // A well-formed digest, so the cell's history exports.
                 receipt_sha256: norn_ir::canonical::domain_hash_hex(
                     b"norn.test.receipt\0",
                     &"synthetic-mapped-links",
@@ -304,7 +301,6 @@ fn another_sources_basis_is_a_finding_that_resolves_when_the_holding_returns() {
     );
     assert_ne!(earlier.system, later.system);
     assert!(earlier.fact.version < later.fact.version);
-    // The holding is never excluded for it.
     assert!(
         cell.store()
             .read()
@@ -313,7 +309,6 @@ fn another_sources_basis_is_a_finding_that_resolves_when_the_holding_returns() {
             .iter()
             .all(|f| !matches!(f.outcome, DataQualityOutcome::SourceDisagreement { .. }))
     );
-    // A steward accepts it with a reason: acknowledged; reopened, open again.
     let id = finding.id.clone();
     review(&mut cell, &id, "accepted", 0);
     assert_eq!(
@@ -382,7 +377,6 @@ fn an_answer_counts_disputed_members_at_its_frontier_as_its_reader_may_see_them(
     .expect("count");
     assert!(expected >= 1);
     assert_eq!(after.source_disagreements, Some(counts(expected)));
-    // The engine path counts with the same host function (exact/DuckDB parity).
     assert_eq!(
         cell.store()
             .answer_source_disagreements(
@@ -394,7 +388,6 @@ fn an_answer_counts_disputed_members_at_its_frontier_as_its_reader_may_see_them(
             .expect("engine-path counts"),
         after.source_disagreements
     );
-    // SOURCE-AGREE-FRONTIER: the earlier answer's frontier still has none.
     assert_eq!(
         cell.store()
             .answer_source_disagreements(
@@ -406,7 +399,6 @@ fn an_answer_counts_disputed_members_at_its_frontier_as_its_reader_may_see_them(
             .expect("earlier frontier"),
         None
     );
-    // SOURCE-AGREE-HIDDEN: without the later version, no count implies it.
     let shopify_versions: BTreeSet<u64> = cell
         .store()
         .read()
@@ -427,7 +419,6 @@ fn an_answer_counts_disputed_members_at_its_frontier_as_its_reader_may_see_them(
         (others > 0).then(|| counts(others)),
         "the hidden holding is neither counted nor implied"
     );
-    // An accepted disagreement is acknowledged and no longer counted.
     let north = cell
         .store()
         .read()
@@ -497,7 +488,6 @@ fn the_analytics_engine_answers_and_counts_disagreements_as_the_exact_engine_doe
     let mut answered = store
         .analytics_answer(prepared, response)
         .expect("the engine's answer");
-    // What EngineQuestions does after the engine (norn-api analytics_routes).
     answered.source_disagreements = store
         .answer_source_disagreements(
             &plan,

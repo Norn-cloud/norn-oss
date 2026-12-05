@@ -191,8 +191,6 @@ fn quality_case_planted_trap_triggers_soundness_refusal() -> TestResult {
     let base = core_base_artifacts()?;
     let data = data_pack_artifacts()?;
 
-    // Planted LIFE-SOUND trap: break resolution paths out of acknowledged/quarantined
-    // into a non-terminating loop and confirm the checker flags `lifecycle.soundness.trap`.
     let mut trapped: Vec<Value> = data
         .iter()
         .map(serde_json::to_value)
@@ -255,7 +253,6 @@ fn snapshot_record_supersedes_is_acyclic_and_rejects_subtype_weakening() -> Test
         "data.SnapshotRecord.supersedes must declare acyclic: true"
     );
 
-    // Attempting to weaken `acyclic: true` to `acyclic: false` in a subtype must refuse.
     let mut with_weaker_sub = data;
     let weaker_subtype: ArtifactEnvelope = serde_json::from_value(json!({
         "irVersion": "0.1",
@@ -323,7 +320,6 @@ fn data_causal_1_laws_evaluate_valuations() -> TestResult {
     assert_eq!(evaluate(&monotonic_known, &valid), Ok(Verdict::Holds));
     assert_eq!(evaluate(&distinct, &valid), Ok(Verdict::Holds));
 
-    // Future-knowledge leakage (input known after activity ends) is violated.
     let lookahead = json!({
         "derivation_id": "drv-leak",
         "input_snapshot": { "snapshot_id": "snap-future", "known_at": "2026-11-01T11:00:00Z" },
@@ -339,7 +335,6 @@ fn data_causal_1_laws_evaluate_valuations() -> TestResult {
         Ok(Verdict::Violated)
     );
 
-    // Output known before activity starts is violated.
     let premature = json!({
         "derivation_id": "drv-premature",
         "input_snapshot": { "snapshot_id": "snap-1", "known_at": "2026-11-01T09:00:00Z" },
@@ -351,7 +346,6 @@ fn data_causal_1_laws_evaluate_valuations() -> TestResult {
         Ok(Verdict::Violated)
     );
 
-    // Reflexive derivation (input_snapshot == output_snapshot) is violated.
     let reflexive = json!({
         "derivation_id": "drv-self",
         "input_snapshot": { "snapshot_id": "snap-same", "known_at": "2026-11-01T10:00:00Z" },

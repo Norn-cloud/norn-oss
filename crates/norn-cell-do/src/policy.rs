@@ -329,9 +329,6 @@ impl ReadRules {
             .write()
             .map_err(|_poisoned| SeedError("read rules: poisoned".to_owned()))?;
         *rules = compiled;
-        // Emptied while the write lock is held: a reader holds the read lock
-        // from reading the rules until it keeps their PDP, so no PDP of the
-        // replaced rules is kept past this point.
         self.granted
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -765,9 +762,6 @@ impl Authorizer for ReadPolicy {
             Operation::ProvisionCell => request
                 .actor
                 .is_some_and(|actor| provisioner(self.table, &self.caller, actor)),
-            // The gate: a verified member of the cell's organization, and an
-            // action the scope's policy governs. The kernel callback below
-            // decides the call itself, per target.
             Operation::CallAction(ref action_id) => request.actor.is_some_and(|actor| {
                 self.member(actor).is_some()
                     && self
@@ -780,8 +774,6 @@ impl Authorizer for ReadPolicy {
                     .filter(|caller| caller.subject_id == actor)
                     .is_some_and(|caller| RUN_STARTERS.starts(self.table, &caller.roles))
             }),
-            // A decider holds one of the decision's declared roles, verified
-            // for this request, and some grant of the table.
             Operation::Decide { ref roles, .. } => request.actor.is_some_and(|actor| {
                 self.caller
                     .current()
@@ -800,7 +792,6 @@ impl Authorizer for ReadPolicy {
     }
 
     fn model_changed(&self, object_types: &[ObjectTypeDef]) {
-        // A failed recompile keeps the previous rules: the new types stay denied.
         let _kept = self.base.recompile(object_types);
     }
 
@@ -848,10 +839,6 @@ impl Authorizer for ReadPolicy {
         &self,
         request: &norn_kernel::PrincipalInputsRequest<'_>,
     ) -> Result<norn_kernel::ActionPrincipalInputs, norn_kernel::UnresolvedPrincipalInput> {
-        // A run's recorded starter acting at a flow step (`as_principal`)
-        // carries the roles of an earlier request: nothing resolves for it.
-        // An approved call is released only on its requester's own live
-        // request (`as_present`), so it resolves from that request's caller.
         let caller = self
             .member(request.actor)
             .filter(|_| !self.caller.is_acting());
@@ -894,8 +881,6 @@ impl Authorizer for ReadPolicy {
     }
 
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
-        // The host's scope is the request's: a refusal of another cell is
-        // never this policy's to disclose.
         scope_key(request.scope) == self.key
             && self
                 .disclosure_request(request)
@@ -1110,7 +1095,6 @@ mod caller_slot_tests {
                 scope.spawn(move || {
                     slot.record(Some(caller(subject)));
                     arrived.wait();
-                    // Both are recorded now; each still reads its own.
                     assert_eq!(
                         slot.current().map(|c| c.subject_id),
                         Some(subject.to_owned())

@@ -56,7 +56,6 @@ impl RequirementView {
     pub fn slots(&self) -> Result<Vec<RequirementSlot>, &'static str> {
         let r = &self.requirement;
         let law = &r.norm.law;
-        // Render preconditions only: the temporal wrapper must have a template.
         let window = match (&r.timing, &law.modality, &law.timing) {
             (
                 RequirementTiming::Within(w),
@@ -184,7 +183,6 @@ impl RequirementView {
                 preferred,
             ),
         ];
-        // One home for exceptions: the rule's list or the law's, never both.
         let (home, declared) = match (r.norm.exceptions.is_empty(), law.exceptions.is_empty()) {
             (false, false) => return Err("law.validation.invalid_document"),
             (true, false) => ("/norm/law/exceptions", &law.exceptions),
@@ -202,8 +200,6 @@ impl RequirementView {
                     e.id.replace('~', "~0").replace('/', "~1")
                 ),
                 &w.labels.exception,
-                // A nested exception names the exception it lifts; a
-                // top-level one lifts the law and renders as before.
                 isolate(&if e.overrides == law.id {
                     format!(
                         "{}; {}#{}",

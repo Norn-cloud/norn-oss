@@ -453,8 +453,6 @@ pub fn check_transition_firing(
     at: Span,
 ) -> Vec<Diagnostic> {
     let property = lifecycle.property.as_str();
-    // The semantics are `Lifecycle::fire`, shared with the kernel's commit.
-    // (`tests/shared_lifecycle_semantics.rs` pins its codes equal to these.)
     if lifecycle.fire(transition, Some(current)).is_ok() {
         return Vec::new();
     }
@@ -540,8 +538,6 @@ pub fn declared_lifecycles(artifacts: &[ArtifactEnvelope]) -> Vec<DeclaredLifecy
             let property = declared.property.as_str();
             let (states, lifecycle) =
                 match effective.and_then(|object_type| object_type.lifecycle(property)) {
-                    // The machine the checker enforces (inherited guards,
-                    // narrowed states): what the diagram renders.
                     Some(EffectiveLifecycle { states, lifecycle }) => {
                         (states.clone(), lifecycle.clone())
                     }

@@ -200,8 +200,6 @@ fn commit_counters_by_size() {
             json!(0),
             "effective models: {line}"
         );
-        // A total decode budget: opening and the first commit together decode
-        // no more laws than are declared.
         assert!(
             first["law_decodes"]
                 .as_u64()
@@ -468,7 +466,6 @@ fn observed_sqlite_cell_folds_law_exceptions_and_records_holds_honestly() {
         ..CellCommit::empty()
     };
 
-    // 1. Lifted by `vip` exception: commits, and MUST NOT be counted as a law hold.
     observed
         .commit(write_row("lifted", 500, "vip"))
         .expect("vip exception lifts law");
@@ -483,7 +480,6 @@ fn observed_sqlite_cell_folds_law_exceptions_and_records_holds_honestly() {
         "an excepted write must not be tallied as a law hold"
     );
 
-    // 2. Active non-excepted write satisfying the law: commits and increments law_holds to 1.
     observed
         .commit(write_row("held", 50, "regular"))
         .expect("regular row satisfies law");
@@ -498,7 +494,6 @@ fn observed_sqlite_cell_folds_law_exceptions_and_records_holds_honestly() {
         "an active unexcepted passing write must tally one law hold"
     );
 
-    // 3. Nested `hard_cap` overrides `vip`: refuses and tallies a law violation.
     let err = observed
         .commit(write_row("overridden", 1500, "vip"))
         .expect_err("hard_cap must override vip and refuse");

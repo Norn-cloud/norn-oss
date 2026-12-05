@@ -399,15 +399,6 @@ pub fn get_object_page<E: SqlEngine>(
     }
     let mut records = Vec::new();
     let mut quarantine_count: u64 = 0;
-    // The cell lock is held per batch, never for the whole scan, and row
-    // authorization runs without it. Each locked section reads the cell's
-    // version before and after its reads, and both must equal the version the
-    // page started at. The version is the receipt head together with the
-    // engine's database revision, which changes on every write by any
-    // connection, receipt-less evidence (mapping conflicts, identity) included.
-    // Only an engine that declares `ExclusiveSynchronous` (the Durable Object's,
-    // the only connection to its storage, serving each page in one synchronous
-    // call) may go without a revision; any other engine without one refuses.
     let mut snapshot = None;
     let mut cursor = after.map(str::to_owned);
     loop {
@@ -469,7 +460,6 @@ pub fn get_object_page<E: SqlEngine>(
             }
         }
         if exhausted {
-            // Nothing visible remains: no cursor, so none names an unseen row.
             return Ok(project_object_page(
                 object_type.to_owned(),
                 records,
@@ -698,8 +688,6 @@ pub(crate) fn scan_listed<E: SqlEngine>(
                     row,
                 ));
             }
-            // Stop at the same visible coordinate irrespective of where a raw
-            // SQL batch ended. Denied rows cannot change totals or summaries.
             let visible = scan
                 .listed
                 .len()
@@ -796,8 +784,6 @@ pub fn get_object_query_within<E: SqlEngine>(
         ],
     )?;
     let full = query.needs_full_scan();
-    // A sort or filter reads the whole collection; a plain page streams from
-    // the cursor's id and, past the first page, stops one row past the page.
     let (from, want) = match (&cursor, full) {
         (Some(cursor), false) => (Some(cursor.p.as_str()), query.limit.saturating_add(1)),
         _ => (None, usize::MAX),
@@ -917,9 +903,6 @@ pub fn get_queried_object<E: SqlEngine>(
     }
     let readable = permitted(host, access, &actor, &row, Values)
         && question_sources_permitted(host, access, &actor, &sources, Values);
-    // The closing section always runs, so a commit during authorization is
-    // detected for a withheld record too; only the quarantine lookup needs
-    // Values.
     let (quarantined, catalog, markings) = locked(host, access, &mut start, |reader| {
         if readable {
             let catalog = host.marking_catalog(reader)?;

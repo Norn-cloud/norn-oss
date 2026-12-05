@@ -183,10 +183,6 @@ fn a_page_synced_with_a_transition_its_decision_emits_composes_cleanly() {
 
 #[test]
 fn a_page_that_shows_done_while_the_object_can_only_come_back_to_draft_is_stuck() {
-    // When a draft cannot be cancelled, a rejected order revised back to `draft` waits for the
-    // page's own submit; the page already shows `done`, so neither pair can ever end. The planted
-    // case is (`done`, `draft`); (`done`, `rejected`) is stuck with it. Exactly these two, each
-    // with its witness.
     let found = lifecycle_json(&submit_sync(), |entity| {
         let lifecycles = entity["payload"]["objectType"]["lifecycles"]
             .as_array_mut()
@@ -250,9 +246,6 @@ fn a_page_state_shown_where_its_assumption_does_not_hold_is_reported_with_its_ru
         { "stateId": "done", "lifecycleStates": ["submitted", "approved", "received"] }
     ]);
     let found = lifecycle_json(&lifecycle, |_| {});
-    // The page opens only on a draft order, yet another actor can cancel it under the open page;
-    // after a submit the order can be rejected, cancelled or revised back to a draft under `done`.
-    // Every violating pair is reported, each with its own witness.
     let mut messages: Vec<String> = found
         .iter()
         .map(|finding| {

@@ -703,8 +703,6 @@ struct BindingInput {
 /// connector, a malformed `manifestDigest`, or an id bound twice). An invalid
 /// agent is a finding, never an error.
 pub fn check_agent_json(agent_json: &str, context_json: &str) -> Result<String, AbiError> {
-    // Not `serde_json::Value`: its depth limit would refuse valid, deeply
-    // nested payloads that are findings.
     agent_payload_syntax(agent_json).map_err(|detail| invalid("agent", detail))?;
     let context: AgentContextInput = serde_json::from_value(parse_json("context", context_json)?)
         .map_err(|error| invalid("context", error.to_string()))?;
@@ -1000,8 +998,6 @@ pub fn admit_question_json(
         .map_err(|error| invalid("metrics", error.to_string()))?;
     let question: norn_ir::QuestionIR = serde_json::from_str(question_json)
         .map_err(|error| invalid("question", error.to_string()))?;
-    // The world is one installed layer: no base, no tenant, no registry refs.
-    // A malformed catalog is refused before any question is admitted over it.
     let registry = BTreeSet::new();
     let set_findings = check_artifact_set(
         &envelopes,
@@ -1015,7 +1011,6 @@ pub fn admit_question_json(
         return Ok(refused(&set_findings));
     }
     let view = ScopedView::declaring(question.object_set.as_str(), &envelopes, &registry);
-    // The cell's bound for one question's population (norn-cell-do analytics).
     match norn_checker::metric::compute::admit(&metrics, &question, view.catalog(), 100) {
         Err(findings) => Ok(refused(&findings)),
         Ok(plan) => {

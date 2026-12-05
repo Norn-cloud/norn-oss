@@ -103,9 +103,6 @@ pub(super) fn check_accounting_postings<E, C, T, V: CommitView + ?Sized>(
                     key: write.key.clone(),
                     reason,
                 })?;
-        // A write may name an ancestor of an already-live object. In
-        // particular, deletes are not type-checked by `check_versions`, so
-        // resolve its declaration from the live concrete type as well.
         let live_declaration = view
             .concrete(&model.canonical(&write.key))
             .map_err(CommitError::Host)?
@@ -116,8 +113,6 @@ pub(super) fn check_accounting_postings<E, C, T, V: CommitView + ?Sized>(
                 reason,
             })?
             .flatten();
-        // Keep the requested declaration for creates and for a mismatched
-        // alias, while preferring the live concrete declaration when present.
         let declaration = live_declaration.or(requested_declaration);
         let Some(declaration) = declaration else {
             continue;
@@ -240,8 +235,6 @@ pub(super) fn check_shape<E, C, T, V: CommitView + ?Sized>(
             }
         }
         for write in &commit.links {
-            // Ancestor keys share the concrete object's identity. Check both
-            // live and proposed endpoints, including removes and deletes.
             let mut protected = false;
             for endpoint in [&write.key.source, &write.key.target] {
                 let canonical = model.canonical(endpoint);
@@ -640,8 +633,6 @@ pub(crate) fn check_source_markers<E, C, T, V: CommitView + ?Sized>(
                     && source_write.expected == scope.expected
                     && matches!(source_write.mutation, FactMutation::Put { .. })
             });
-            // Ownership is authority: a guarded unchanged read of an authored
-            // object (or an observed edit of it) cannot grant outgoing rights.
             let new_source = view
                 .concrete(&scope.key)
                 .map_err(CommitError::Host)?

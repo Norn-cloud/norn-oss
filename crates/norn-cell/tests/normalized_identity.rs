@@ -566,7 +566,6 @@ fn id_collision_between_sibling_types_rolls_back_the_complete_commit() {
         key: "first".into(),
         values: BTreeMap::from([("code".into(), RuntimeValue::from("other"))]),
     });
-    // A live sibling is not a deletion; preserve the existing duplicate-row refusal.
     let collision = store.commit(&same_identity).expect_err("live sibling");
     assert!(matches!(collision, CellError::Sqlite(_)));
     assert_eq!(store.read().dump().expect("live sibling refusal"), before);

@@ -433,8 +433,6 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
             );
         }));
     });
-    // The superseded action is absent from the replacement catalog. Looking
-    // it up before checking authority would incorrectly return authz.denied.
     let stale = invoke(&member, original, "raced")
         .err()
         .ok_or("stale call committed")?;
@@ -502,8 +500,6 @@ fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing() -> TestResu
     Ok(())
 }
 
-// Core 05: a declared read rule governs Population and Values independently of
-// standard roles. Unsupported predicates and failed policy refreshes deny.
 #[test]
 fn declared_read_policy_checks_rows_and_fails_closed() -> TestResult {
     let mut rule = base_rule(vec![
@@ -581,7 +577,6 @@ fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles() -> T
     })]);
     read.actions = vec!["norn.read".to_owned()];
     let policy = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![read]))?;
-    // Synthetic fixture, installed through the normal admitted-definition API.
     let app: Vec<_> = [sample_entity_json(), sample_action_json(None), policy]
         .into_iter()
         .map(|value| {
@@ -751,8 +746,6 @@ fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestRes
             "allowed",
         );
         if aggregate {
-            // A row-conditional grant never reads an aggregate: whether a
-            // hidden row matches must not change its outcome or refusal.
             let refusal = allowed
                 .err()
                 .ok_or("a row-conditional grant cannot aggregate")?;
@@ -881,8 +874,6 @@ fn install_under_fenced_commit(
         Ok(())
     })?;
     fenced?;
-    // The fence restores after the scoped action. The newly admitted
-    // version can commit, including after a prior stale refusal.
     advance_to_floor(&mut prepared)?;
     prepared.with_definitions_version(expected.saturating_add(1), |prepared| {
         norn_kernel::CellHost::commit(prepared, norn_kernel::CellCommit::empty())
@@ -1155,9 +1146,6 @@ fn open_cell(documents: &[serde_json::Value]) -> Result<LocalCell, Box<dyn Error
     .map_err(|error| refusal_err(&error).into())
 }
 
-// A subtype row is governed by every declared read policy in its lineage:
-// querying the base type (or the subtype itself) never borrows the subtype's
-// standard-role default past the base type's row predicate.
 #[test]
 fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult {
     let (item, upsert) = flagged_item_documents()?;
@@ -1252,9 +1240,6 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
     Ok(())
 }
 
-// An action's aggregate never reads past a row-conditional grant: the
-// outcome and refusal are decided from policy alone, so adding a hidden row
-// that matches the aggregate changes nothing the caller can observe.
 #[test]
 fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResult {
     let (item, upsert) = flagged_item_documents()?;
@@ -1330,7 +1315,6 @@ fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResul
         documents.windows(2).all(|pair| pair.first() == pair.last()),
         "{documents:?}"
     );
-    // A principal with full read on the scope sees every row.
     let auditor = LocalActor::new("a", vec!["member".to_owned(), "auditor".to_owned()]);
     invoke(
         &auditor,
@@ -1355,10 +1339,6 @@ fn role_read_documents(role: &str) -> Result<Vec<serde_json::Value>, Box<dyn Err
     ])
 }
 
-// A call's authority, run and commit share the one definitions version its
-// policy snapshot came from. Another handle installing a new version after
-// the snapshot was taken (and this handle's cache refreshing mid-call) never
-// lets the call commit, whether unpinned or pinned to the new version.
 #[test]
 fn action_authority_and_commit_fence_share_one_definitions_version() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -1429,7 +1409,6 @@ fn action_authority_and_commit_fence_share_one_definitions_version() -> TestResu
                 .map_err(|error| refusal_err(&error))?,
             Some(next)
         );
-        // Nothing committed: the same call under current authority is fresh.
         let answer = first
             .call_action(
                 &action_query(pinned.then_some(next)),
@@ -1490,9 +1469,6 @@ fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
     Ok(())
 }
 
-// The authority fence is not part of the call: an unpinned call parked at
-// one version and retried after an unrelated install waits on the same
-// approval instead of parking a new one.
 #[test]
 fn unrelated_install_keeps_an_unpinned_parked_call_identity() -> TestResult {
     let mut other = sample_action_json(None);
@@ -1881,7 +1857,6 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
     for (name, artifacts) in &rows {
         let now = current.get(name).ok_or("current row")?;
         if changed_inputs.contains(&name.as_str()) {
-            // Compare the new pack inputs to the model that serves only actions.
             let artifacts = artifacts.as_ref().map_err(String::clone)?;
             assert!(!crate::action_admission::accepts_function_receipts(
                 artifacts

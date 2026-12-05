@@ -14,7 +14,6 @@ use norn_ir::ArtifactEnvelope;
 use norn_ir::provenance::UtcTimestamp;
 use serde_json::Value;
 
-// Independent synthetic schema and mapping: no vendor pack or registry release.
 fn envelope(id: &str, kind: &str, payload: Value) -> ArtifactEnvelope {
     let mut document = serde_json::json!({
         "irVersion":"0.1", "artifactId":id, "kind":kind, "namespace":"toy",
@@ -163,8 +162,6 @@ fn high_fanout_permission_snapshot_is_refused_without_partial_output() {
         "mapping.runtime.evaluation_failed"
     );
     assert!(diagnostics[0].message.contains("intermediate-row budget"));
-    // The pure API returns only Err here, so callers receive no partial object
-    // upserts and no reconciliation deletes from the attempted snapshot.
 }
 
 #[test]

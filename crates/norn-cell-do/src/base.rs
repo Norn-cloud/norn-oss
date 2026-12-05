@@ -98,7 +98,6 @@ pub const CELL_OWNED: [&str; 3] = [
 /// # Errors
 /// A compiled-in source is not a reserved-namespace artifact envelope.
 pub fn trusted_base() -> Result<TrustedBase, SeedError> {
-    // Parsed and hashed once per process: every cell open needs it.
     static BASE: std::sync::OnceLock<Result<TrustedBase, String>> = std::sync::OnceLock::new();
     BASE.get_or_init(|| TrustedBase::from_sources(&SOURCES))
         .clone()

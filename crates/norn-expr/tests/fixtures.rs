@@ -109,16 +109,11 @@ fn failed_evaluation_attempts_report_their_meter_usage() {
     assert!(matches!(&attempt.result, Err(ExprError::Evaluation { .. })));
     assert!(attempt.units_used > 0);
 
-    // An ordinary evaluate remains the same error-returning convenience API.
     assert_eq!(
         expression.evaluate(&context, EvaluationBudget::new(100)),
         attempt.result
     );
 
-    // If the caller carries the failed attempt's fuel forward, its next
-    // evaluation gets only the remainder and exhausts its smaller budget
-    // before it can repeat the late runtime error. A rejected metered
-    // operation need not consume every unit left in that budget.
     let next_budget = attempt.units_used - 1;
     let next = expression.evaluate_metered(&context, EvaluationBudget::new(next_budget));
     assert!(matches!(
@@ -154,9 +149,6 @@ fn budget_is_deterministic_and_enforced() -> Result<(), ExprError> {
             .units_used(),
         3870
     );
-    // The VM fits in 3,469 units; the result copy does not. Measuring the
-    // copy stops at the remaining budget (0 here), so it reports one unit
-    // over, however large the result.
     assert_eq!(
         expr.evaluate(&Value::Null, EvaluationBudget::new(3469)),
         Err(ExprError::BudgetExhausted {
@@ -193,7 +185,6 @@ fn empty_template_literal_is_an_empty_string() {
     assert_eq!(eval("``", &Value::Null, BUDGET), Ok(Value::from("")));
     assert_eq!(eval("`a${1}`", &Value::Null, BUDGET), Ok(Value::from("a1")));
 
-    // The raw fuzz input: either outcome is acceptable, a panic is not.
     let first = eval("pui-`", &context(), BUDGET);
     assert_eq!(first, eval("pui-`", &context(), BUDGET));
 }
@@ -204,7 +195,6 @@ fn nested_brackets_beside_a_range_compile_promptly() {
     let first = Expression::compile(fuzzed).err();
     assert_eq!(first, Expression::compile(fuzzed).err());
 
-    // 3^40 parser steps before the fix; still inside the 128-bracket bound.
     let depth = 40;
     let nested = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
     let source = format!("1 in [0..2] and len({nested}) == 1");

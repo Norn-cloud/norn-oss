@@ -456,9 +456,7 @@ fn bucket_delta(
             ),
             _ => None,
         },
-        // Absent baseline bucket on a single-operand sum metric has exact baseline 0.
         (None, Some(cand)) if cand.totals.len() == 1 => cand.value,
-        // Absent candidate bucket on a single-operand sum metric has exact candidate 0.
         (Some(base), None) if base.totals.len() == 1 => match base.value {
             Some(b) => Some(
                 Decimal::ZERO

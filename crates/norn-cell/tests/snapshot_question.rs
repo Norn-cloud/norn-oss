@@ -185,9 +185,7 @@ const HISTORY: [(&str, Option<i64>, &str, &str); 9] = [
     ("s1", Some(7), "2026-07-16T09:00:00Z", "north"),
     ("s2", Some(100), "2026-07-22T00:00:00Z", "north"),
     ("s1", Some(3), "2026-07-28T00:00:00Z", "south"),
-    // Committed later but observed earlier: valid time orders the series.
     ("s2", Some(50), "2026-07-21T00:00:00Z", "north"),
-    // Before the window, then a tie on the same instant: the later version wins.
     ("s3", Some(1), "2026-06-01T00:00:00Z", "north"),
     ("s3", Some(2), "2026-06-01T00:00:00Z", "north"),
     ("s4", None, "2026-07-08T00:00:00Z", "north"),
@@ -233,7 +231,6 @@ fn a_stock_known_at_an_earlier_commit_answers_as_it_did_then() {
         given.push((tick, frontier, answer(&store, &plan)));
     }
     for (tick, frontier, then) in given {
-        // A knowledge cutoff is read at its own recorded clock.
         let at = CLOCK.checked_add(tick).expect("clock");
         let mut context = context();
         context.now_ms = at;
@@ -349,7 +346,6 @@ proptest! {
         for (week, end) in WEEKS.iter().zip(WEEK_ENDS) {
             let (mut total, mut nulls, mut present) = (0i64, 0u64, false);
             for subject in 0..3 {
-                // ISO-8601 Z instants of one shape order as text; the later commit breaks ties.
                 let last = history
                     .iter()
                     .enumerate()

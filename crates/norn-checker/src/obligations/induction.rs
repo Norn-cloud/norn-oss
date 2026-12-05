@@ -20,8 +20,6 @@ pub(super) struct Induction {
     pub(super) goals: Vec<Value>,
 }
 
-// These templates are part of the immutable challenge. Indexed records bind
-// their parameters to approved law envelopes and effective transition digests.
 pub(super) fn rules() -> Value {
     json!({
         "profile":"norn.induction-statements/2",
@@ -87,8 +85,6 @@ pub(super) fn build(
                 .map_err(|_error| ChallengeError::Closure)?,
         )
         .map_err(|_error| ChallengeError::Closure)?;
-        // Full LawIR (scope/condition/modality/response/timing) is bound once,
-        // including all referenced contracts in the whole-set closure.
         result.laws.push(json!({"artifactId":id,"sha256":identity}));
         for kind in ["initialization", "non_vacuity", "law_semantics"] {
             result
@@ -96,7 +92,6 @@ pub(super) fn build(
                 .push(json!({"law":law_index,"goal":{"kind":kind},
                 "statement":{"rule":kind,"law":law_index},"assessment":"unknown"}));
         }
-        // The statement travels with the goal, so challenges without one keep their bytes.
         if let LawResponse::TranslationPreserves { observation, .. } = &law.response {
             result.goals.push(json!({"law":law_index,
                 "goal":{"kind":"translation_preserves","observation":observation.id},
@@ -163,8 +158,6 @@ fn writer_statement(
     let Some(transition) = effective_transition(writer, catalog)? else {
         return Ok(json!({"identity":writer.to_json(),"relation":{"rule":"unknown"}}));
     };
-    // Charge inherited guard/state text before serializing or hashing it. Do
-    // not clone large transition payloads once per law or per goal.
     let text_bytes = transition
         .from
         .iter()
@@ -193,9 +186,6 @@ fn writer_statement(
     )
 }
 
-// Only direct stored-field reads of a pointwise predicate law qualify. This
-// deliberately excludes computed transitive dependencies, temporal semantics,
-// lifecycle scope selectors and behavior/invariant response slots.
 fn frame_reads(law: &LawIR, catalog: &EffectiveCatalog) -> Option<BTreeSet<String>> {
     if !matches!(law.modality, LawModality::Always {} | LawModality::Never {})
         || law.timing.is_some()
@@ -223,8 +213,6 @@ fn frame_reads(law: &LawIR, catalog: &EffectiveCatalog) -> Option<BTreeSet<Strin
 
 fn independent_reads(expression: &str, object: &EffectiveObjectType) -> Option<BTreeSet<String>> {
     let reads = expression_reads(expression, "self").ok()?;
-    // `actor` is the only other operand in the admitted law environment.
-    // Object frame equality places no constraint on per-request principals.
     let actor = expression_reads(expression, "actor").ok()?;
     if reads.whole_root
         || actor.whole_root

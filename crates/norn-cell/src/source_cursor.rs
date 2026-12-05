@@ -501,7 +501,6 @@ pub(crate) fn record_source_evidence_in_tx<E: SqlEngine>(
             |_| Ok(()),
         )?;
         if has_any.is_none() {
-            // Preserve legacy pre-upgrade attribution (`-1` selects causal inbox position).
             conn.execute(
                 &format!(
                     "INSERT OR IGNORE INTO \"{SOURCE_EVIDENCE}\" \
@@ -604,8 +603,6 @@ pub(crate) fn commit_cursor_in_tx<E: SqlEngine>(
                     to_i64(advance.now_ms, "source cursor updated_at_ms")?,
                 ],
             )?;
-            // Reap processed nonterminal cursor-page replay records once the
-            // dataset's durable cursor advances past them.
             conn.execute(
                 &format!(
                     "DELETE FROM \"{SOURCE_PENDING}\" \
@@ -813,10 +810,6 @@ impl<E: SqlEngine> CellStore<E> {
                 record_pending: false,
             };
             commit_cursor_in_tx(&self.conn, advance, &precondition, &payload)?;
-            // For a nonterminal cursor page (`next_cursor = None`), retain a
-            // processed (`processed = 1`) full-page replay record so exact
-            // redelivery hits `IdempotentReplay` without regrouping or creating
-            // a fresh `mapping-page:` row; the terminal cursor commit reaps it.
             if matches!(precondition, Precondition::Advance)
                 && advance.next_cursor.is_none()
                 && (!pages.is_empty() || !records.is_empty())

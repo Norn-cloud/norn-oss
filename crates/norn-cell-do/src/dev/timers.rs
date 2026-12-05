@@ -135,8 +135,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cell.sqlite");
         let store = CellStore::open(&path, model(), StoreOptions::default()).unwrap();
-        // A timer no host can deliver (its record does not decode), added
-        // by another connection to the file.
         NativeEngine::open(&path, StoreOptions::default())
             .unwrap()
             .execute(
@@ -168,7 +166,6 @@ mod tests {
         };
         assert_eq!(tick(&serving, 2_000), POLL);
         assert_eq!(attempts(), Some((1, 62_000)));
-        // The loop's next wakes, a second apart, try nothing until 62 s.
         for now in [3_000, 4_000, 61_999] {
             tick(&serving, now);
             assert_eq!(attempts(), Some((1, 62_000)), "at {now}");

@@ -681,8 +681,6 @@ mod tests {
             #[serde(borrow)]
             obligations: Vec<&'a RawValue>,
         }
-        // Match JSON.stringify's whitespace removal for this integer/string corpus,
-        // keeping the declared field order and literal spelling intact.
         fn compact(text: &str) -> String {
             let mut out = String::new();
             let (mut quoted, mut escaped) = (false, false);
@@ -790,7 +788,6 @@ mod tests {
                     .evidence
                     .clone()
                     .expect("actual evidence");
-                // Retained verdicts must bind a freshly generated Challenge in every build.
                 assert_eq!(
                     record.challenge_json.as_bytes(),
                     norn_canonical::canonical_json_exact_of(batch.challenge.body())

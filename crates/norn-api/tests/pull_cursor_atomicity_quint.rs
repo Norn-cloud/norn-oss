@@ -145,7 +145,6 @@ mod tests {
         }
 
         fn check_invariants(&self, host: &DevHost<FaultEngine>, inspector: &NativeEngine) {
-            // 1. leaseGenerationMonotonic
             let lease = host.source_lease(CONNECTION_ID).expect("lease read");
             if let Some(lease) = &lease {
                 assert_eq!(
@@ -162,7 +161,6 @@ mod tests {
                 );
             }
 
-            // 2. cursorInboxAtomic & 3. noDoubleCapture against real _norn_inbox row count
             let actual_inbox = inbox_row_count(inspector);
             assert_eq!(
                 actual_inbox, self.expected_inbox_rows,
@@ -185,8 +183,6 @@ mod tests {
                 );
             }
 
-            // 4. pendingRecoversAll: every captured page <= cursor is either
-            // canonically landed in `canon.Party` or still present in `_norn_source_pending`.
             let pending = host
                 .pending_source_captures(CONNECTION_ID)
                 .expect("pending read");
@@ -417,8 +413,6 @@ mod tests {
     #[test]
     fn sqlite_state_machine_preserves_all_pull_cursor_atomicity_invariants() {
         let mut artifacts = rest::source_catalog(&["erpnext"]).expect("ERPNext catalog");
-        // Keep the installed model and ERPNext REST artifacts on every reopen.
-        // The studio, locale and other connector packs are unrelated to this trace.
         artifacts.retain(|artifact| {
             matches!(
                 artifact.kind(),
@@ -461,8 +455,6 @@ mod tests {
             }
         }
 
-        // Non-vacuity: verify the state-machine run actually exercised every fault
-        // and multi-page path rather than staying stuck on page 1.
         assert!(
             stats.max_page_captured >= 2,
             "FSM must advance across multiple pages (max={})",
@@ -484,7 +476,6 @@ mod tests {
         let (host, fail_cursor, fail_ledger) =
             faultable_host(&model, Some(db.path()), Some(input)).expect("initial host");
 
-        // M1 (unfencedCapture) + M5 (staleRelease) + M6 (resetGenOnRelease):
         let lease1 = host
             .acquire_source_lease(CONNECTION_ID, "worker-1", T0, TTL_MS)
             .expect("lease 1");
@@ -510,7 +501,6 @@ mod tests {
         ));
         assert_eq!(sqlite_inbox_row_count(db.path()), 0);
 
-        // M2 (splitCursorCommit): cursor fault rolls back _norn_inbox, pending, and cursor atomically.
         let valid_spec = advance_spec(&lease2, 1, T0.saturating_add(2_000));
         fail_cursor.store(true, Ordering::Release);
         assert!(
@@ -530,7 +520,6 @@ mod tests {
             Vec::new()
         );
 
-        // M3 (noIdempotentReplay): exact duplicate writes zero new _norn_inbox rows; tampered conflicts.
         let captured = host
             .capture_source_page_atomic(std::slice::from_ref(&row1), &valid_spec, 64)
             .expect("page 1 commits");
@@ -548,8 +537,6 @@ mod tests {
         ));
         assert_eq!(sqlite_inbox_row_count(db.path()), inbox_after_capture);
 
-        // M4 (dropPendingBeforeLand): ledger fault leaves pending open across reopen,
-        // and clean recovery lands canon.Party and clears _norn_source_pending.
         fail_ledger.store(true, Ordering::Release);
         assert!(host.recover_pending_source_pages(CONNECTION_ID).is_err());
         fail_ledger.store(false, Ordering::Release);

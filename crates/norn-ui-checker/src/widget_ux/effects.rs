@@ -194,7 +194,6 @@ impl UxChecker<'_, '_, '_, '_> {
         }
     }
 
-    // Expansion retains the real host path; only its shell is applied at the root.
     fn effect_tree(
         &self,
         scope: &EffectScope<'_>,

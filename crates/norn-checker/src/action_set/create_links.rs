@@ -57,7 +57,6 @@ pub(super) fn create_link_findings(
             binding.source.as_ref().map(|s| s.id_field.as_str()),
             binding.link.as_str(),
         );
-        // Each unmet requirement is named, so the fix is the message.
         let link = binding.link.as_str();
         let target = binding.target_type.as_str();
         let field = binding.target_id_field.as_str();

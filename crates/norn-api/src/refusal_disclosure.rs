@@ -58,8 +58,6 @@ where
     ) -> Result<norn_kernel::ActionPrincipalInputs, norn_kernel::UnresolvedPrincipalInput> {
         self.inner.principal_inputs(request)
     }
-    // Every other callback is the inner policy's: wrapping it adds the
-    // diagnostic decision and nothing else.
     fn model_changed(&self, object_types: &[norn_ir::ObjectTypeDef]) {
         self.inner.model_changed(object_types);
     }

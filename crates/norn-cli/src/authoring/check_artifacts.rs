@@ -56,7 +56,6 @@ fn check_artifacts(req: &CheckArtifactsRequest<'_>) -> Result<CheckRun, Authorin
             ));
         }
     };
-    // Legacy `--artifacts FILE --context FILE` (no --base, no scope flags) exits 1 on input I/O failure.
     let legacy_input = req.context.is_some() && req.base.is_empty() && explicit.is_none();
     let input_failure = |err: String| -> Result<CheckRun, AuthoringFailure> {
         if legacy_input {

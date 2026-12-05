@@ -232,7 +232,6 @@ mod tests {
             envelopes.push(env);
         }
 
-        // Ring-0 admission produces the exact receipt installed into the cell store.
         let registry = BTreeSet::new();
         let ctx = EntityArtifactSetContext {
             registry: &registry,
@@ -592,7 +591,6 @@ mod tests {
         idem: &str,
         input: Json,
     ) -> Result<norn_kernel::ActionOutcome, Box<ActionRefusal<CellError>>> {
-        // Bind pack-wide transition guards (matching production `action_admission.rs`).
         let catalog = env
             .model
             .type_catalog()
@@ -738,7 +736,6 @@ mod tests {
         );
         assert!(checked.receipt.admitted, "pack must be admitted");
 
-        // LIFE-SOUND honesty: guarded `intel.Dispatch` transition reports Unknown cleanly.
         assert!(
             checked.diagnostics.iter().any(|d| {
                 d.code == "lifecycle.soundness.completion_unknown"
@@ -950,7 +947,6 @@ mod tests {
             assert_host_scope_and_indistinguishability(&host);
         }
 
-        // Verify exact `marking.revealed` ledger entries: 5 allowed reveals, 0 denied reveals.
         let reveals = read_reveal_ledger_events(&path, &model);
         assert_eq!(
             reveals,
@@ -1008,7 +1004,6 @@ mod tests {
             );
         }
 
-        // Confirm ledger recorded only `principal_ab`'s conjunction reveal.
         let reveals = read_reveal_ledger_events(path, model);
         assert_eq!(
             reveals,
@@ -1051,7 +1046,6 @@ mod tests {
             dispatch_input_for("DISP-WRONG-ORG", "D1", "wrong scope"),
         )
         .expect_err("scope mismatch on action call must refuse");
-        // Out-of-scope action call fails Cedar's slice-read gate and conceals existence.
         assert!(
             matches!(*scope_err, ActionRefusal::TargetNotFound),
             "expected fail-closed TargetNotFound on wrong org scope, got {scope_err:?}"
@@ -1109,13 +1103,9 @@ mod tests {
                 fixture: &fixture,
                 policy: &policy,
             };
-            // Narrow positive witness uses newly registered (draft v1) dossiers so `code`
-            // and occurrence lineage remain unmarked while brief properties stay compartmented;
-            // `fire_transition` currently reads whole-row lineage on types with marked columns.
             register_dossier(&mut cell, &env, "D1", "C-1");
             register_dossier(&mut cell, &env, "D-HIDDEN", RESTRICTED_CODE);
 
-            // 1. Positive allow witness across all 4 principals + persisted link verification.
             for (actor, _, _) in ROLE_GRANTS {
                 let disp_id = format!("DISP-OK-{actor}");
                 run_action(
@@ -1136,11 +1126,8 @@ mod tests {
                 assert_eq!(links[0].target, "D1");
             }
 
-            // 2 & 3. Absent-vs-unreadable, scope mismatch, Cedar denial, and IFC predicate refusal.
             assert_action_ref_refusals(&mut cell, &env);
 
-            // 4. Conjunction taint propagation (A ∪ B): non-link create reading both alpha & beta
-            //    taints `summary` with BOTH compartments.
             run_action(
                 &mut cell,
                 &env,

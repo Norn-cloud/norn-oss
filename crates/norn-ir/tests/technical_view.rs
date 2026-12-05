@@ -109,8 +109,6 @@ fn technical_view_business_types_use_both_relation_families() {
         [ObjectTypeName(TechnicalType::Table.type_name().to_owned())]
     );
 
-    // derivedFrom also chains inside the technical view: a mapping version is
-    // derived from the source columns it reads.
     let mapping = find(&technical, TechnicalType::Mapping.type_name());
     let derived: Vec<&str> = mapping
         .links
@@ -123,7 +121,6 @@ fn technical_view_business_types_use_both_relation_families() {
 
 #[test]
 fn technical_view_chain_reaches_source() {
-    // Column → Table → Dataset → Source, each a required single link.
     let technical = decode(TECHNICAL);
     for (from, link, to) in [
         (TechnicalType::Column, "table", TechnicalType::Table),

@@ -536,7 +536,6 @@ fn run_bland_simplex(
     iterations: &mut usize,
 ) -> PivotStep {
     loop {
-        // Bland's rule: smallest column index with strictly negative reduced cost.
         let enter_col = tableau
             .rc
             .iter()
@@ -549,7 +548,6 @@ fn run_bland_simplex(
             return PivotStep::BudgetExhausted;
         }
 
-        // Minimum ratio test with Bland's anti-cycling tie-breaker (smallest basic var index).
         let mut best_row: Option<(usize, f64, usize)> = None;
         for row_idx in 0..tableau.rows.len() {
             let entry = tableau

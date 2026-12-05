@@ -133,8 +133,6 @@ fn request(host: &DevHost<NativeEngine>, method: &str, path: &str, body: &str) -
             path,
             query: SCOPE,
             authorization: Some(&format!("Bearer {TOKEN}")),
-            // The session's own clock: a save after this request installs
-            // at a later time than anything the request commits.
             now: crate::dev::now_ms() / 1_000,
             body,
         },
@@ -185,16 +183,12 @@ fn a_dev_cell_keeps_principal_inputs_through_a_rollback_and_a_restart() {
         ungoverned: RefCell::new(None),
     };
 
-    // The first save provisions the cell; nothing declares a principal input.
     let base = saved(&session, &serving, &path, &pack(false));
     assert!(!keeps(&serving).principal_inputs);
 
-    // A save that declares principal inputs: the column joins the cell.
     assert_eq!(saved(&session, &serving, &path, &pack(true)), base + 1);
     assert!(keeps(&serving).principal_inputs);
 
-    // A call stores a value in it: a document is recorded, then approved by
-    // the decision that reads `principal.isAdmin`.
     {
         let mut guard = serving.write().expect("serving");
         let host = guard.take().expect("host");
@@ -224,8 +218,6 @@ fn a_dev_cell_keeps_principal_inputs_through_a_rollback_and_a_restart() {
         stored
     };
 
-    // The rollback: the set declares none again. The live cell keeps the
-    // column, so the save installs and the stored value stays where it was.
     assert_eq!(saved(&session, &serving, &path, &pack(false)), base + 2);
     assert!(keeps(&serving).principal_inputs);
     assert_eq!(
@@ -236,8 +228,6 @@ fn a_dev_cell_keeps_principal_inputs_through_a_rollback_and_a_restart() {
         stored
     );
 
-    // A restarted session reopens the cell under the model the installed
-    // revision recorded, with the kept column and its value.
     drop(session);
     drop(serving);
     let (reopened, _loaded) = crate::dev::reopen(

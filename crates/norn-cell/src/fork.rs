@@ -307,8 +307,6 @@ pub(crate) fn load_pin<E: SqlEngine>(conn: &E) -> Result<Option<ForkPin>, CellEr
 pub(crate) fn write_pin<E: SqlEngine>(conn: &E, pin: &ForkPin) -> Result<(), CellError> {
     let base = serde_json::to_string(&pin.base)
         .map_err(|error| CellError::Encoding(format!("fork base: {error}")))?;
-    // A fork of a fork replaces the copied pin and any parent fork-local
-    // metadata: its parent is that fork and its own command scope bindings start empty.
     conn.execute(
         &format!("DELETE FROM \"{META}\" WHERE \"key\" GLOB 'fork:*'"),
         params![],
@@ -916,8 +914,6 @@ mod tests {
             records.push(record);
         }
 
-        // A fork-minted commit carries the same binding but is never
-        // evidence: the fence refuses it before the binding is read.
         fork.commit(&empty())?;
         let minted = base.commits + 1;
         assert!(fork.local_export_record(minted)?.is_some());
@@ -926,7 +922,6 @@ mod tests {
             Err(CellError::ForkEvidenceForbidden)
         ));
 
-        // Its exportable prefix rebuilds a main store under the same identity.
         let rebuilt = CellStore::rebuild_export_history(
             NativeEngine::open_in_memory()?,
             &records,
@@ -934,7 +929,6 @@ mod tests {
         )?;
         assert_eq!(rebuilt.fork_pin(), None);
         assert_eq!(rebuilt.cell_id()?, Some(id));
-        // The binding check still applies inside the fork.
         fork.conn.execute(
             &format!(
                 "UPDATE \"{}\" SET \"value\" = ?1 WHERE \"key\" = 'binding:cell_id'",
@@ -1129,8 +1123,6 @@ mod tests {
         );
         drop(reopened);
 
-        // Removing the fork pin metadata turns the file into a `main` candidate
-        // holding fork-bound receipts; opening it must refuse Lemma L6.
         let tampered_path = dir.path().join("tampered_main.sqlite");
         std::fs::copy(&s1_path, &tampered_path)
             .map_err(|error| CellError::Engine(error.to_string()))?;
@@ -1185,8 +1177,6 @@ mod tests {
         fork.conn.backup_to_file(&fork_path)?;
         drop(fork);
 
-        // Reopen keyed fork and explicitly record a fork-MAC'd `_norn_open_checkpoint`
-        // (under `norn.open-checkpoint.fork.mac/1` + `ForkPin`).
         let reopened_fork = CellStore::open_bound(&fork_path, model.clone(), opts(), &id)?;
         let fork_head = reopened_fork.verified_head()?;
         reopened_fork.record_open_checkpoint(
@@ -1201,8 +1191,6 @@ mod tests {
         ));
         drop(reopened_fork);
 
-        // Strip `fork:*` metadata and attempt keyed `main` open: MAC fails,
-        // genesis verification runs, and Lemma L6 refuses ForkEvidenceForbidden.
         let tampered_path = dir.path().join("tampered_keyed_main.sqlite");
         std::fs::copy(&fork_path, &tampered_path)
             .map_err(|error| CellError::Engine(error.to_string()))?;

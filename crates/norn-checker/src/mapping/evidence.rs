@@ -357,11 +357,8 @@ fn exact_reference_predicate(
             && set.field == field
             && set.origin == norn_ir::source_schema::Origin::Declared
     }) {
-        // Reviewed keys are nonempty. The empty text fallback makes absence
-        // false with one bounded comparison, including nullable discriminators.
         Ok(format!("({input} ?? \"\") == {expected}"))
     } else {
-        // Preserve absence without inventing a value outside a closed enum.
         Ok(format!(
             "{input} == null ? false : (({input} ?? {expected}) == {expected})"
         ))

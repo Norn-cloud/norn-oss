@@ -178,7 +178,6 @@ impl Engine {
         }
         let dir = self.private(tenant)?;
         let catalog = Catalog::open(&dir.join("catalog.sqlite3"))?;
-        // Spill is the tenant's own, capped at the memory bound.
         let disk = DiskManagerBuilder::default()
             .with_mode(DiskManagerMode::Directories(vec![dir.join("spill")]))
             .with_max_temp_directory_size(u64::try_from(self.memory).unwrap_or(u64::MAX));

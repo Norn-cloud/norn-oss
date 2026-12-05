@@ -473,7 +473,6 @@ fn ui_sdk_nodes_are_checked_against_the_pinned_catalog() {
         |_| {},
     ));
     assert_admits(&found, "widget.catalog.invalid_prop");
-    // A tenant cannot declare its own entry in the UI SDK namespace.
     let mut widget = layered("ui-sdk:dialog", &json!({}), &json!([]), |_| {});
     widget.at_mut("payload").at_mut("ux").set(
         "catalog",
@@ -502,7 +501,6 @@ fn behaviours_are_the_generated_foundation_behaviours_of_the_component() {
         "widget.view.behavior_unfit",
         "built from",
     );
-    // The old hand-written names are gone.
     assert_refuses(
         &with_behaviors(json!(["focus_scope"])),
         "widget.view.behavior_unfit",
@@ -541,7 +539,6 @@ fn l3_notifications_never_hold_the_page() {
         NOTIFICATION,
     );
     assert_admits(&toast(&json!({}), &json!([])), NOTIFICATION);
-    // How a toast is announced is UI SDK's call: assertive is its own default for an error.
     assert_admits(
         &toast(&json!({ "priority": "\"assertive\"" }), &json!([])),
         NOTIFICATION,
@@ -563,7 +560,6 @@ fn l3_notifications_never_hold_the_page() {
         NOTIFICATION,
         "held open",
     );
-    // A native live region never traps focus.
     let mut widget = machine_widget(approve_machine());
     widget["payload"]["ux"]["pages"][0]["root"]["behaviors"] =
         json!(["platform/announce", "popups/modal"]);
@@ -640,7 +636,6 @@ fn l2_a_subscribed_read_handles_a_lapsed_feed_and_a_refused_subscription() {
     let found = machine_codes(subscribed_read(true));
     assert_admits(&found, "widget.machine.pending_outcome_uncovered");
     assert_admits(&found, "widget.machine.outcome_impossible");
-    // An action never sees a feed lapse.
     let found = machine_codes(edit(approve_machine(), |m| {
         m["events"][5]["source"]["outcome"] = json!("stale");
     }));
@@ -685,7 +680,6 @@ fn l2_a_code_handler_names_a_code_the_action_declares_and_never_covers_its_categ
         "widget.machine.outcome_code_undeclared",
         "order.locked",
     );
-    // Coverage stays at the category: a code handler alone leaves `refused:conflict` uncovered.
     let widget = edit(approve_machine(), |m| {
         m["events"][4]["source"]["category"] = json!("permission");
         m.at_mut("events").as_array_mut().req("events").push(json!({
@@ -700,7 +694,6 @@ fn l2_a_code_handler_names_a_code_the_action_declares_and_never_covers_its_categ
         "widget.machine.pending_outcome_uncovered",
         "refused:conflict",
     );
-    // Only a refused outcome names a code.
     let found = machine_codes(edit(approve_machine(), |m| {
         m["events"][3]["source"]["code"] = json!("order.locked");
     }));
@@ -713,7 +706,6 @@ fn l4_a_failure_offers_retry_or_close_a_person_drives() {
         &machine_codes(machine_widget(approve_machine())),
         "widget.machine.error_without_recovery",
     );
-    // A timer alone is no recovery.
     let found =
         machine_codes(edit(approve_machine(), |m| {
             m.at_mut("events")
@@ -731,7 +723,6 @@ fn l4_a_failure_offers_retry_or_close_a_person_drives() {
         "widget.machine.error_without_recovery",
         "Retry or Close",
     );
-    // An idle state a failure enters needs a person's way out too.
     let gave_up = |exit: Value| {
         machine_codes(edit(approve_machine(), |m| {
             m.at_mut("events")
@@ -762,7 +753,6 @@ fn l4_a_failure_offers_retry_or_close_a_person_drives() {
         ),
         "widget.machine.failure_without_retry_or_close",
     );
-    // A terminal state is the page's declared end: the host closes it.
     let found = machine_codes(edit(approve_machine(), |m| {
         m.at_mut("states")
             .as_array_mut()
@@ -820,7 +810,6 @@ fn l6_a_renderer_without_agent_redaction_and_confirm_must_refuse() {
         ["agent:confirm", "agent:redaction"]
     );
     assert!(norn_ui_checker::ui_sdk::missing_renderer_capabilities(&ux, &required).is_empty());
-    // The catalog's agent descriptor says which page-level steps an agent can take on the layer.
     let steps = norn_ui_checker::ui_sdk::agent_steps(&ux);
     assert!(
         steps["confirm-layer"].iter().any(|step| step == "setOpen"),
@@ -880,7 +869,6 @@ fn a_marked_or_exact_value_needs_a_renderer_that_handles_it() {
     assert_refuses(&found, "widget.binding.marked_value_unhandled", "email");
     let found = handled(json!(["exact"]), json!(["masked"]));
     assert_eq!(found, [], "{found:#?}");
-    // The native renderer draws both faithfully by its own contract.
     let found = handled(Value::Null, Value::Null);
     assert_eq!(found, [], "{found:#?}");
 }

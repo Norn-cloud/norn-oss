@@ -419,9 +419,6 @@ fn studio_refusals_match_the_client_contract() {
     let fixture = load_or_bless_fixture();
     let cell = cell();
     let body = melt_body("melt-4", "12", "10", "refusals");
-    // An unknown action, an ungranted caller and a foreign scope: one opaque
-    // denial. An absent or hidden target is the same document
-    // (`norn_api::actions::action_denied`).
     let unknown = "/v1/actions/constitution.melt.unknown";
     served(
         &fixture,
@@ -435,14 +432,12 @@ fn studio_refusals_match_the_client_contract() {
         "denied",
         &send(&cell, "POST", ROUTE, foreign, Some(OPERATOR), &body),
     );
-    // An exact decimal travels as its text; `12,5` is no number.
     let invalid = melt_body("melt-4", "12,5", "10", "invalid-input");
     served(
         &fixture,
         "invalidInput",
         &post(&cell, Some(OPERATOR), &invalid),
     );
-    // More fine metal out than in breaks the action's declared precondition.
     let above = melt_body("melt-4", "4", "9", "precondition");
     served(
         &fixture,
@@ -455,7 +450,6 @@ fn studio_refusals_match_the_client_contract() {
         "stale",
         &send(&cell, "POST", ROUTE, pinned, Some(OPERATOR), &body),
     );
-    // A path under the action route that names no route is not served.
     served(
         &fixture,
         "routeNotFound",
@@ -468,7 +462,6 @@ fn studio_refusals_match_the_client_contract() {
             "",
         ),
     );
-    // Nothing above committed.
     let (status, first) = post(&cell, Some(OPERATOR), &body);
     assert_eq!(
         (status, first["outcome"].as_str()),
@@ -512,13 +505,9 @@ fn the_route_refuses_before_any_effect() {
         Some(OPERATOR),
         &body,
     ));
-    // A verified principal the host admits but the PDP grants nothing: the
-    // kernel's refusal of a known action is byte for byte the unknown-action
-    // document, for the viewer and for an operator alike.
     let forbidden = send_raw(&cell, "POST", ROUTE, SCOPE, Some(VIEWER), &body);
     assert_eq!(forbidden, unknown(VIEWER));
     assert_eq!(forbidden, unknown(OPERATOR));
-    // A writer that records no loss breaks the fine-mass law: 10 != 8 + 0.
     let law = melt_body("melt-3", "10", "8", "law");
     let (status, violated) = post(&cell_with(OMITS_LOSS), Some(OPERATOR), &law);
     assert_eq!(
@@ -560,7 +549,6 @@ fn the_route_refuses_before_any_effect() {
         (status, unknown["code"].as_str()),
         (404, Some("route.not_found"))
     );
-    // Nothing above committed: the first real call is the cell's first melt.
     let (status, first) = post(&cell, Some(OPERATOR), &body);
     assert_eq!(status, 200, "{first}");
     assert_eq!(first["outcome"], "committed");
@@ -638,8 +626,6 @@ fn the_catalog_lists_each_action_as_a_form_reads_it() {
 
 #[test]
 fn the_catalog_is_the_call_gate_and_never_a_grant() {
-    // The cell policy's gate admits any verified principal, so the viewer is
-    // listed the action; the kernel's PDP still refuses its call.
     let open = cell();
     let (_, viewer) = catalog(&open, Some(VIEWER), SCOPE);
     assert_eq!(listed(&viewer), [MELT_ACTION]);
@@ -653,8 +639,6 @@ fn the_catalog_is_the_call_gate_and_never_a_grant() {
         (403, Some("authz.denied"))
     );
 
-    // A gate that refuses the viewer lists nothing to it, and a direct call it
-    // was never offered is refused as well.
     let store = melt_store(
         DERIVES_LOSS,
         norn_api::action_admission::prepare_action_model,
@@ -764,13 +748,11 @@ fn an_mcp_action_tool_calls_the_same_governed_service() {
     assert_eq!(called["result"]["isError"], false, "{called}");
     let receipt = called["result"]["structuredContent"].clone();
     assert_eq!(receipt["outcome"], "committed");
-    // The same call over HTTP is the same call: the original receipt, no second commit.
     let (status, replayed) = post(&cell, Some(OPERATOR), &melt_body("melt-9", "12", "10", key));
     assert_eq!(status, 200);
     assert_eq!(replayed["outcome"], "replayed");
     assert_eq!(replayed["receipt"], receipt["receipt"]);
 
-    // A viewer is refused exactly as a direct call is, or is never offered the tool.
     let (_, direct) = post(
         &cell,
         Some(VIEWER),
@@ -827,7 +809,6 @@ fn mcp_action_tools_propagate_trace_context() {
         "sessionDigest": digest,
     });
 
-    // Per-action MCP tool carries trace through `_meta["norn/trace"]`.
     let called = mcp_rpc(
         &cell,
         OPERATOR,
@@ -848,7 +829,6 @@ fn mcp_action_tools_propagate_trace_context() {
     assert_eq!(called["result"]["isError"], false, "{called}");
     assert_eq!(called["result"]["structuredContent"]["trace"], trace);
 
-    // Generic `norn_call_action` carries trace through `arguments.trace`.
     let trace2 = json!({
         "traceId": "mcp-trace-2",
         "intentRef": "goal:mcp-melt-2",
@@ -881,7 +861,6 @@ fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
     let name = melt_mcp_tool_name(&cell);
     let commits_before = cell.host.verified_head().unwrap().commits;
 
-    // Conflicting trace between arguments and `_meta` refuses fail-closed.
     let conflict = mcp_rpc(
         &cell,
         OPERATOR,
@@ -906,7 +885,6 @@ fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
     assert_eq!(conflict["result"]["isError"], true, "{conflict}");
     assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
 
-    // Malformed trace (raw transcript text in sessionDigest) refuses fail-closed.
     let malformed = mcp_rpc(
         &cell,
         OPERATOR,
@@ -927,7 +905,6 @@ fn mcp_action_tools_refuse_malformed_or_conflicting_trace() {
     assert_eq!(malformed["result"]["isError"], true, "{malformed}");
     assert_eq!(cell.host.verified_head().unwrap().commits, commits_before);
 
-    // Unexpected top-level argument (such as `traceId` instead of `trace`) refuses fail-closed.
     let unexpected_key = mcp_rpc(
         &cell,
         OPERATOR,

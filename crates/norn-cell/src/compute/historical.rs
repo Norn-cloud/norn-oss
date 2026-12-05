@@ -285,10 +285,6 @@ pub(crate) fn frame<E: SqlEngine>(
         .receipt
         .as_ref()
         .map_or(0, |r| r.body.definitions_version);
-    // The kernel identity in force, not the version number: a retained
-    // (dashboard, agent, …) revision commits a new definitions version over
-    // the same kernel set and receipt, which does not change what a
-    // historical cutoff evaluates.
     let identity = |version: u64| -> Result<Option<String>, CellError> {
         if version == 0 {
             return Ok(None);

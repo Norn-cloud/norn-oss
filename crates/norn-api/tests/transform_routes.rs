@@ -708,8 +708,6 @@ fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters() {
 }
 
 fn remove_north_customer(writer: &mut CellStore<NativeEngine>) {
-    // Unlink first in a writes-free commit so live link IFC does not see the
-    // marked customer's write lineage, then delete the unreferenced customer.
     writer
         .commit(&CommitBatch {
             links: vec![LinkChange::Remove {
@@ -755,8 +753,6 @@ fn stale_materialization_fixture(
         norn_cell::StoreOptions::default(),
     )
     .unwrap();
-    // Add a second unmarked region so the materialized transform paginates and
-    // mints a real route cursor.
     writer
         .commit(&CommitBatch {
             writes: vec![
@@ -782,8 +778,6 @@ fn stale_materialization_fixture(
         let head = writer.verified_head().unwrap();
         assert!(head.seq > head.commits);
     }
-    // Delete c-north so live `property_marking_summary` is empty while the
-    // cached `STORED` materialization is stale and still holds the old value.
     remove_north_customer(&mut writer);
     (host, writer, directory)
 }

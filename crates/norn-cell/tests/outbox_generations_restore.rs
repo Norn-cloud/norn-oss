@@ -102,7 +102,6 @@ async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_h
             fenced_at: Generation(0),
         }
     );
-    // Even `OperationKeyIdempotent` cannot auto-reissue while restore-fenced.
     let blocked = enqueue_cmd(
         &mut cell,
         make_command("fence-1", 1, 100, Some("operationKeyIdempotent"))?,
@@ -116,7 +115,6 @@ async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_h
     ));
     let confirmed_val = rv(json!({ "ok": true, "reconciled": "provider-lookup" }))?;
     let wrong_digest = outcome_digest(&rv(json!({ "ok": true, "reconciled": "other" }))?)?;
-    // Mismatched confirmed_outcome payload vs digest fails closed.
     let err = cell.reconcile_outbox(
         &c1.id,
         Generation(0),
@@ -196,7 +194,6 @@ async fn restore_fence_require_compensation_completes_terminal_and_unblocks_fifo
     assert_eq!(done.head_projection().state, OutboxState::Compensated);
     assert!(done.is_terminal());
 
-    // Compensated operation refuses any subsequent reissue even at gen 1.
     let err = enqueue_cmd(&mut comp_cell, make_command("fence-1", 1, 100, None)?);
     assert!(matches!(
         err,
@@ -205,7 +202,6 @@ async fn restore_fence_require_compensation_completes_terminal_and_unblocks_fifo
             ..
         }))
     ));
-    // FIFO head advances to `after-1` (still restore-fenced at gen 0).
     assert_eq!(
         comp_cell.claim_perform()?,
         ClaimOutcome::HeadFenced {
@@ -231,7 +227,6 @@ async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResu
     )
     .await?;
     let mut cell = open_cell(&first_path)?;
-    // ConfirmedOutcome with `None` payload fails closed when SQL result is NULL.
     let confirmed_val = rv(json!({ "ok": true, "via": "lookup" }))?;
     let digest = outcome_digest(&confirmed_val)?;
     assert!(matches!(
@@ -249,7 +244,6 @@ async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResu
             ..
         })
     ));
-    // Reconcile c1 with ConfirmedOutcome + consume; reconcile c2 with RequireCompensation + complete.
     cell.reconcile_outbox(
         &c1.id,
         Generation(0),
@@ -309,8 +303,6 @@ async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResu
 async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("late-src.sqlite"))?;
-    // 1. Single 3-generation operation mixing both attachment paths in one epoch:
-    // gen 0 via `complete_perform`, gen 1 via `record_late_outcome`, gen 2 consumed.
     let m0 = make_command("mixed-3", 0, 10, None)?;
     let m1 = make_command("mixed-3", 1, 10, None)?;
     let m2 = make_command("mixed-3", 2, 10, None)?;
@@ -351,8 +343,6 @@ async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestRe
         generation: Generation(2),
     }))?;
 
-    // 2. Local `complete_perform` late outcome exported while replacement gen 1 is
-    // still pending (never consumed) must still survive export and restore.
     let p0 = make_command("pending-late", 0, 20, None)?;
     let p1 = make_command("pending-late", 1, 20, None)?;
     enqueue_cmd(&mut cell, p0.clone())?;
@@ -411,14 +401,11 @@ async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue
     let g2 = make_command("unclaimed-1", 2, 20, None)?;
     let stale_g1 = make_command("unclaimed-1", 1, 15, None)?;
     enqueue_cmd(&mut src, g0.clone())?;
-    // Replace gen 0 -> gen 2 BEFORE any claim/dispatch, then journal a skipped
-    // stale gen 1 that v10 outbox admission ignores as a no-op.
     enqueue_cmd(&mut src, g2)?;
     enqueue_cmd(&mut src, stale_g1)?;
     let (mut exp, bindings) = export_cell(&src, &dir.path().join("unclaimed-exp")).await?;
     drop(src);
 
-    // Path A: export -> restore into a fresh v11 store.
     let restored_path = dir.path().join("unclaimed-restored.sqlite");
     CellStore::restore_from(
         &mut exp,
@@ -431,7 +418,6 @@ async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue
     .await?;
     let mut restored = open_cell(&restored_path)?;
 
-    // Path B: downgrade source store to v10 and upgrade in place to v11.
     let raw = NativeEngine::open(&src_path, StoreOptions::default())?;
     raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
     raw.execute(
@@ -464,8 +450,6 @@ async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue
     assert!(upgraded_ledger.generation(1).is_none());
     assert!(restored_ledger.generation(1).is_none());
 
-    // Both upgraded and restored stores reject a divergent gen-0 replay,
-    // and treat a later divergent skipped gen-1 replay identically as a no-op.
     let diverged = make_command("unclaimed-1", 0, 999, None)?;
     assert!(matches!(
         enqueue_cmd(&mut upgraded, diverged.clone()),
@@ -484,7 +468,6 @@ async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue
     let skipped_replay = make_command("unclaimed-1", 1, 888, None)?;
     enqueue_cmd(&mut upgraded, skipped_replay.clone())?;
     enqueue_cmd(&mut restored, skipped_replay)?;
-    // Identical gen-0 replay remains an idempotent no-op on both.
     enqueue_cmd(&mut upgraded, g0.clone())?;
     enqueue_cmd(&mut restored, g0)?;
     Ok(())
@@ -507,7 +490,6 @@ fn v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue() -> Tes
         generation: Generation(0),
     }))?;
 
-    // Live v11 write refuses changing queue from Fifo to Parked on the same command_id.
     let parked_payload = serde_json::from_value(json!({
         "kind": "perform",
         "function": "norn.decision",
@@ -531,8 +513,6 @@ fn v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue() -> Tes
     ));
     drop(cell);
 
-    // Simulate a legacy v10 store where Fifo gen 0 was consumed and Parked gen 1
-    // replaced the row in `_norn_outbox`, then upgrade to v11.
     let raw = NativeEngine::open(&path, StoreOptions::default())?;
     raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
     let parked_cmd_json = serde_json::to_string(&parked_g1)?;
@@ -553,7 +533,6 @@ fn v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue() -> Tes
 
     let upgraded = open_cell(&path)?;
     let records = upgraded.store().read().outbox_records("qflip-1")?;
-    // Epoch 0 preserved Fifo from the export journal; Epoch 1 has Parked.
     assert!(records.iter().any(|r| r.generation == 0
         && matches!(
             r.kind,

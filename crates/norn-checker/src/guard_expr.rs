@@ -236,10 +236,8 @@ mod tests {
         .unwrap();
         let types = [owner, item];
 
-        // Stored property passes.
         assert!(check_record_guard(&types, &[], &[], "demo.RichItem", "self.score > 10").is_ok());
 
-        // Computed property refuses with a clear finding.
         let computed_err =
             check_record_guard(&types, &[], &[], "demo.RichItem", "self.doubled > 20").unwrap_err();
         assert!(
@@ -249,7 +247,6 @@ mod tests {
             "{computed_err:?}"
         );
 
-        // Forward link refuses with a clear finding.
         let link_err = check_record_guard(
             &types,
             &[],
@@ -265,7 +262,6 @@ mod tests {
             "{link_err:?}"
         );
 
-        // Inverse link refuses with a clear finding.
         let inverse_err =
             check_record_guard(&types, &[], &[], "demo.Owner", "len(self.richItems) > 0")
                 .unwrap_err();
@@ -276,7 +272,6 @@ mod tests {
             "{inverse_err:?}"
         );
 
-        // Ambient `actor` variable refuses with a clear finding.
         let actor_err = check_record_guard(
             &types,
             &[],

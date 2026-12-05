@@ -113,7 +113,6 @@ impl ApprovedContract {
             reused: Vec::new(),
             challenge,
         };
-        // Bound input work and never use a failed reconstruction to skip work.
         if prior.iter().fold(0_usize, |total, evidence| {
             total
                 .saturating_add(evidence.record.challenge_json.len())
@@ -278,9 +277,6 @@ fn collect_raw_extended_targets(artifacts: &[ArtifactEnvelope]) -> Option<BTreeS
                     EntityRoot::V2Extension(ext) => {
                         raw_extended_targets
                             .insert(ext.object_type_extension.target.as_str().to_owned());
-                        // Narrower-scoped extensions can add links targeting a
-                        // base type without appearing in the declaring-scope
-                        // catalog of the extended type; track their targets too.
                         for link in &ext.object_type_extension.links {
                             raw_extended_targets.insert(link.target.as_str().to_owned());
                         }
@@ -299,8 +295,6 @@ fn collect_raw_extended_targets(artifacts: &[ArtifactEnvelope]) -> Option<BTreeS
             | ArtifactKind::Mapping
             | ArtifactKind::Law
             | ArtifactKind::Labels => {}
-            // Artifact kinds without a qualified projected-safety footprint
-            // fail closed until each is analyzed independently.
             ArtifactKind::Connector
             | ArtifactKind::Relation
             | ArtifactKind::Customization

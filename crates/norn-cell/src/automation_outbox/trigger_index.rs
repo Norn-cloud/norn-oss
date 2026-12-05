@@ -140,7 +140,6 @@ fn parse_watched_rule<'a>(
             property: field("property")?.to_owned(),
             state: field("state")?.to_owned(),
         },
-        // Stale rules are timer-driven (U4), never enqueued on write commits.
         "stale" => {
             field("property")?;
             when.get("durationMs")

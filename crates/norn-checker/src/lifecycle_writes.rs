@@ -287,7 +287,6 @@ fn member_findings(schema: &FactSchema<'_>) -> Vec<(String, String)> {
         let Some(declared) = schema.get(name) else {
             continue;
         };
-        // A malformed `enum` is the closed-schema check's finding.
         let has_enum =
             type_of(Some(declared)) == Some("string") && member(Some(declared), "enum").is_some();
         if !has_enum {
@@ -561,9 +560,6 @@ fn transition_findings(
                     .map(|effective| (resolved.kind, effective))
             })
             .collect();
-        // A type whose lifecycles could not be resolved already failed closed
-        // (`unresolved_lifecycles`); it may be the one that declares this
-        // lifecycle, so no lifecycle is reported missing on its account.
         let every_type_resolved =
             resolved.len() == schema.values("objectType").unwrap_or_default().len();
         if declaring.is_empty() && every_type_resolved {

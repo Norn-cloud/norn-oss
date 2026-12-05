@@ -129,8 +129,6 @@ fn check_direct_lifecycle_write_proposes_a_distinct_target_state() -> Result<(),
         .first()
         .ok_or_else(|| "missing status lifecycle".to_owned())?;
 
-    // Mutant catalog with lifecycles stripped so `commit_decision` applies the
-    // proposed `FactChange::Set`, letting us observe the exact state written.
     let mut stripped_type = object_type.clone();
     stripped_type.lifecycles.clear();
     let stripped_types = [stripped_type];
@@ -179,7 +177,6 @@ fn check_direct_lifecycle_write_proposes_a_distinct_target_state() -> Result<(),
         "direct lifecycle probe must propose a distinct state rather than no-op `draft`"
     );
 
-    // Single-state fallback still picks a distinct synthetic state name.
     let mut single_state = lifecycle.clone();
     single_state.terminal.clear();
     single_state.transitions.clear();

@@ -106,7 +106,6 @@ fn generated_lifecycle_reachability() {
         assert_eq!(goal["statement"]["maxObjects"], 1);
         assert_eq!(goal["statement"]["property"], "status");
     }
-    // A structurally legal but disabled guard must not disappear from the denominator.
     let mutant = challenge(&json!([chart("false")]), &json!([]));
     assert_eq!(
         mutant.body()["obligations"]
@@ -140,7 +139,7 @@ fn jewelry_app_law_keeps_all_lifecycle_goals_unknown() {
         .iter()
         .filter(|goal| goal["statement"]["rule"] == "norn.lifecycle.transition-only/1")
         .collect();
-    assert_eq!(lifecycle.len(), 7); // two terminals + no stuck + four transitions
+    assert_eq!(lifecycle.len(), 7);
     assert!(lifecycle.iter().all(|g| g["assessment"] == "unknown"));
     for goal in &lifecycle {
         let reason = goal["reason"].as_str().expect("specific blocker");

@@ -401,8 +401,6 @@ pub fn image(engine: &NativeEngine) -> Value {
         .query("SELECT value FROM \"_norn_meta\" WHERE key = 'engine'", &[])
         .ok()
         .and_then(|rows| rows.into_iter().next())
-        // The stamp's storage version as written, or null for a stamp that
-        // is not JSON text; an unstamped store is storage version 1.
         .map_or_else(
             || Value::from(1),
             |row| match &row[0] {
@@ -424,9 +422,6 @@ pub fn load(image: &Value, path: &Path) {
     let schema = image["schema"].as_array().expect("schema");
     engine
         .transaction(|| {
-            // Tables and indexes in catalog order, so the loaded catalog
-            // lists them as the original does; views and triggers after the
-            // rows, so no trigger fires on the load.
             let deferred =
                 |entry: &Value| matches!(entry["type"].as_str(), Some("view" | "trigger"));
             for entry in schema.iter().filter(|entry| !deferred(entry)) {

@@ -568,8 +568,6 @@ impl ObservationAuthorization {
                 "link intent has no prepared observed source".to_owned(),
             ));
         }
-        // Retain unchanged declared intents too: a later source update may
-        // reuse an existing relation without emitting a new LinkWrite.
         if let Some(target) = target
             && model
                 .link(&source.object_type, link)
@@ -584,8 +582,6 @@ impl ObservationAuthorization {
                 model.canonical(&write.key.source) == canonical && write.key.link == link
             })
             .peekable();
-        // A mapped clear or still-unresolved logical extension role may have
-        // no physical mutation. It cannot confer link authority in this turn.
         if mutations.peek().is_none() {
             return Ok(());
         }
@@ -695,7 +691,6 @@ impl ObservationAuthorization {
                     .as_ref()
                     .is_some_and(|t| model.canonical(t) == model.canonical(&w.key.target))
         }) {
-            // Claims carry no link properties: a convergent edge holds defaults only.
             if let LinkMutation::Add { values } = &write.mutation {
                 let defaults = catalog
                     .effective_link_values(
@@ -710,7 +705,6 @@ impl ObservationAuthorization {
             }
             intents.push((claim_key.clone(), write.clone()));
         }
-        // Every fallible check has passed: a refused seal records nothing.
         if !self.source_scopes.iter().any(|(scope, _)| scope == &source) {
             self.source_scopes.push((
                 source.clone(),
@@ -738,7 +732,6 @@ impl ObservationAuthorization {
     /// claims, and retained evidence never supersedes a fresh claim. Rivals left
     /// unordered are contested and authorize no edge change.
     fn claim_standings(&self) -> BTreeMap<&FactKey, ClaimStanding> {
-        // A fresh claim is one this turn's final authorized writes create.
         let fresh: BTreeSet<&FactKey> = self.writes.iter().map(|w| &w.write.key).collect();
         standings_of(&self.claims, &fresh)
     }
@@ -753,7 +746,6 @@ impl ObservationAuthorization {
         }
         let standings = self.claim_standings();
         let stands = |key: &FactKey| standings.get(key) != Some(&ClaimStanding::Superseded);
-        // Standing claims per edge, so a withdrawal asks its own edge only.
         let mut standing_edges: BTreeMap<(&norn_ir::LinkId, &FactKey, Option<&FactKey>), usize> =
             BTreeMap::new();
         for (key, claim) in &self.claims {
@@ -772,8 +764,6 @@ impl ObservationAuthorization {
                 };
                 match write.mutation {
                     LinkMutation::Add { .. } => standings.get(key) == Some(&ClaimStanding::Current),
-                    // This claim does not stand, so every standing claim on
-                    // its edge is another one.
                     LinkMutation::Remove => {
                         !stands(key)
                             && standing_edges
@@ -983,7 +973,6 @@ impl ObservationAuthorization {
             writes_by_key.entry(&write.key).or_default().push(write);
         }
         let writes_of = |key: &FactKey| writes_by_key.get(key).map_or(&[][..], Vec::as_slice);
-        // Reads by key and expected version (`FactExpectation` has no order).
         let mut reads: BTreeMap<(&FactKey, u64), usize> = BTreeMap::new();
         for read in &commit.reads {
             let count = reads.entry((&read.key, read.expected.0)).or_default();
@@ -1035,8 +1024,6 @@ impl ObservationAuthorization {
         {
             return false;
         }
-        // Each authorized write is unique among the authorized writes and
-        // appears exactly once in the commit.
         let mut authorized_by_key: BTreeMap<&FactKey, Vec<&FactWrite>> = BTreeMap::new();
         for authorized in &self.writes {
             let earlier = authorized_by_key.entry(&authorized.write.key).or_default();
@@ -1329,7 +1316,6 @@ impl ObservationAuthorization {
             if findings.is_empty() {
                 continue;
             }
-            // One canonical object, one read: bind to a pin already there.
             let pinned = commit
                 .reads
                 .iter()
@@ -1920,9 +1906,6 @@ pub fn prepare_observed_snapshot(
     let mut events: Vec<_> = ordinary
         .events
         .into_iter()
-        // `prepare_observed_properties` also emits the ordinary aggregate
-        // modification event. This snapshot may add lifecycle changes below,
-        // so retain only the final aggregate constructed after reconciliation.
         .filter(|event| !matches!(event, FactEvent::Modified { .. }))
         .map(|event| ObservationEvent::ObservedFact {
             event,
@@ -2248,10 +2231,6 @@ pub fn prepare_observed_delete(
                 provenance,
             )?;
         }
-        // The source delete is recorded even when the object already sits
-        // in every onDelete state (cancelled by a command, say): its
-        // provenance is kept and `deleted` rules fire. The host's inbox
-        // ingests each delete event once.
         events.push(observed_deleted(key, false, provenance));
         if moved {
             vec![FactWrite {
@@ -2550,8 +2529,6 @@ fn reconcile(
             .map_err(|error| ObservationRefusal::Encoding(error.to_string()))?,
         }),
     }
-    // Projection of the observed transition and any deviation finding, never
-    // a direct lifecycle Set. The write and evidence commit together.
     values.insert(
         property.as_str().to_owned(),
         JsonValue::String(snapshot.state.clone()),
@@ -2577,9 +2554,6 @@ struct Route<'a> {
     path: Vec<&'a Transition>,
 }
 
-// Breadth-first distance with path counts capped at two. Queue order ensures
-// every predecessor layer contributes before the next layer is visited;
-// distinct transition IDs count as distinct paths, including parallel edges.
 fn shortest_path<'a>(
     lifecycle: &'a Lifecycle,
     from: &str,
@@ -2649,8 +2623,6 @@ fn invalid(property: &PropertyId, reason: &str) -> ObservationRefusal {
 /// Returns [`ObservationRefusal::EventLimit`] when the full observation
 /// exceeds the V1 event cap.
 pub fn check_observation_event_limit(events: usize) -> Result<(), ObservationRefusal> {
-    // The host wraps every mapped source event with its `observation.recorded`
-    // receipt before committing the prepared events.
     let actual = events.saturating_add(1);
     check_decision_envelope(&EnvelopeLimits::V1, EnvelopeCounts::new(actual, 0, 0)).map_err(
         |exceeded| ObservationRefusal::EventLimit {
@@ -2740,7 +2712,6 @@ fn standings_of<'a>(
                 }
             }
         }
-        // The targets the group's standing (not superseded) claims name.
         let mut targets: BTreeSet<Option<&FactKey>> = BTreeSet::new();
         for (key, claim) in group {
             if !superseded.contains(key) {

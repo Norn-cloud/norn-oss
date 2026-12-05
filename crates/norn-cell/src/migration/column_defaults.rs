@@ -208,8 +208,6 @@ fn add_column<E: SqlEngine>(
                     )));
                 }
             }
-            // SQLite requires a non-NULL literal to add a NOT NULL column.
-            // Every live row whose effective default differs is updated below.
             by_type.iter().find_map(|(_, value)| value.as_ref())
         }
         ColumnDefaults::ByType(..) => None,

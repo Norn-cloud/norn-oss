@@ -305,7 +305,6 @@ fn resolve(
             .cloned()
     };
     match &reference.widget {
-        // `ui-sdk:<component>` names the pinned UI SDK primitive, never a declared entry.
         None if crate::ui_sdk::component(&reference.entry_id).is_some() => {
             crate::ui_sdk::entry(&reference.entry_id)
         }

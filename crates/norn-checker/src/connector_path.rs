@@ -225,7 +225,6 @@ mod tests {
             Some(&json!("first"))
         );
 
-        // Admission must use the same index width on native and wasm hosts.
         let large_index = ConnectorValuePath::parse("[4294967296]")
             .expect("index syntax is independent of pointer width");
         assert_eq!(large_index.get(&value), None);

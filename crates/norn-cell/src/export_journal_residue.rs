@@ -140,8 +140,6 @@ pub(crate) fn eligible(record: &ExportRecordRef<'_>) -> bool {
         && record.automation_inline.is_none()
         && record.source_evidence.is_empty()
         && record.pending_observations.is_empty()
-        // A result body is shared with the ledger's payload copy only by
-        // the packed encoding; such a batch keeps it.
         && !record
             .batch
             .events
@@ -159,8 +157,6 @@ pub(crate) fn encode(
     canonical: &str,
 ) -> Result<String, CellError> {
     let commit_seq = record.receipt.body.commit_seq;
-    // The packed encoding checks the batch against the bound scope whenever
-    // it stores a body (always its DDL); the residue keeps that refusal.
     crate::payload_storage::check_batch_scope(engine, &record.batch.scope)?;
     let preimage = canonical_json(&ContextRef::of(record))?;
     let hash = HashProfile::Norn1.hash_canonical_bytes(preimage.as_bytes());
@@ -172,8 +168,6 @@ pub(crate) fn encode(
             ));
         }
     } else {
-        // Stored as the preimage spells it (Norn1-normalized), so a read
-        // recomputes the same address from the columns.
         let normal: Context = serde_json::from_str(&preimage)?;
         engine.execute(
                 r#"INSERT INTO "_norn_export_context" ("hash","store_format","ddl_hash","model_hash","ddl_sql","bindings") VALUES (?1,?2,?3,?4,?5,?6)"#,
@@ -483,8 +477,6 @@ pub(crate) fn verify_zero_write_delete_inbox<E: SqlEngine>(
                     reason: "missing receipt for zero-write observation".to_owned(),
                 });
             };
-            // An empty journal can coexist with old ordinary observations,
-            // but cannot establish a trusted delete index for mapping deliveries.
             let ordinary_observation = matches!(
                 receipt.body.consumed,
                 Some(crate::Consumption::Observation { observation_id })
@@ -612,9 +604,6 @@ mod tests {
 
     #[test]
     fn the_byte_bound_names_the_residue_prefix_and_its_length() {
-        // `payload_storage::EXPORT_BYTES` is a SQL literal: it must test the
-        // exact prefix at its exact length and read the context address
-        // right after it.
         let bytes = crate::payload_storage::EXPORT_BYTES;
         let test = format!(
             r#"substr("_norn_export_journal"."record",1,{})='{PREFIX}'"#,

@@ -293,9 +293,6 @@ fn duplicate_is_reported_against_the_first_definition() {
 
 #[test]
 fn mapping_requiredness_uses_the_effective_model() {
-    // crm.Customer extends crm.Party (whose `tier` has a default), declares
-    // `memo` through a nullable shared property type, and gains the required
-    // `acme__shelf_label` from an extension.
     let required: Vec<String> = lint_fixture("NORN-MAP-002", "effective.positive")
         .into_iter()
         .filter(|finding| finding.code == "ontology.lint.unmapped_required_member")
@@ -332,7 +329,6 @@ fn default_thresholds_are_the_documented_profile() {
 fn smells_follow_their_thresholds() {
     let has =
         |findings: &[Diagnostic], code: &str| findings.iter().any(|finding| finding.code == code);
-    // 41 members: a mega-object at the default 40, not at 41.
     let loose = LintThresholds {
         mega_object_max_members: 41,
         ..LintThresholds::default()
@@ -345,7 +341,6 @@ fn smells_follow_their_thresholds() {
         &lint_fixture_with("NORN-OBJ-002", "positive", &loose),
         "ontology.lint.mega_object"
     ));
-    // Three supertypes pass at the default and fail at depth 2.
     let strict = LintThresholds {
         deep_hierarchy_max_depth: 2,
         ..LintThresholds::default()
@@ -354,7 +349,6 @@ fn smells_follow_their_thresholds() {
         &lint_fixture_with("NORN-OBJ-003", "negative", &strict),
         "ontology.lint.deep_hierarchy"
     ));
-    // Four shared names mirror once the minimum drops to four.
     let four = LintThresholds {
         source_mirror_min_shared: 4,
         source_mirror_min_percent: 60,
@@ -403,9 +397,7 @@ fn source_mirroring_requires_the_percentage_on_both_sides() {
             .iter()
             .any(|finding| finding.code == "ontology.lint.source_mirroring")
     };
-    // Five of six source fields: above 80%, and five of five members.
     assert!(mirrors(load_fixture("NORN-SRC-003", "positive")));
-    // Five of seven source fields fails even with a perfect member match.
     let mut fixture = load_fixture("NORN-SRC-003", "positive");
     fixture
         .coverage
@@ -416,7 +408,6 @@ fn source_mirroring_requires_the_percentage_on_both_sides() {
         .push("bookkeeping".to_owned());
     assert!(!mirrors(fixture));
 
-    // Five of seven members fails even when all source fields are copied.
     let mut fixture = load_fixture("NORN-SRC-003", "positive");
     let artifact = fixture.artifacts.first_mut().expect("object artifact");
     edit_object_type(artifact, |def| {
@@ -431,7 +422,6 @@ fn source_mirroring_requires_the_percentage_on_both_sides() {
     });
     assert!(!mirrors(fixture));
 
-    // Integer ratios have no rounding: 5/6 is below 84% and above 83%.
     for (percent, expected) in [(83, true), (84, false)] {
         let thresholds = LintThresholds {
             source_mirror_min_percent: percent,

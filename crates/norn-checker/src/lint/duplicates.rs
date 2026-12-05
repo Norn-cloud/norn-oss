@@ -67,8 +67,6 @@ fn duplicates_of<T>(
     serialize: impl Fn(&T) -> Option<serde_json::Value>,
     out: &mut Vec<Diagnostic>,
 ) {
-    // Base definitions first, so a candidate that copies a base definition
-    // is reported against it; then candidates in set order.
     let ordered = defs
         .iter()
         .filter(|owned| !owned.is_candidate())

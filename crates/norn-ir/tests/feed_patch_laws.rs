@@ -156,7 +156,6 @@ fn source_version_parsing_and_typed_ordering() {
     assert_eq!(neg2.try_cmp(&pos2), Ok(Ordering::Less));
     assert!(SourceVersion::parse(VersionKind::Int64, "+2").is_err());
 
-    // 10:00+02:00 == 08:00Z < 08:00:00.5Z < 03:01-05:00 (= 08:01Z)
     let plus2 =
         SourceVersion::parse(VersionKind::Rfc3339, "2026-11-12T10:00:00+02:00").expect("t1");
     let utc = SourceVersion::parse(VersionKind::Rfc3339, "2026-11-12T08:00:00Z").expect("t2");
@@ -171,12 +170,10 @@ fn source_version_parsing_and_typed_ordering() {
     assert_eq!(utc_half.try_cmp(&utc_frac), Ok(Ordering::Equal));
     assert_eq!(utc_half.try_cmp(&minus5), Ok(Ordering::Less));
 
-    // Leap year validation and missing offset refusal.
     assert!(SourceVersion::parse(VersionKind::Rfc3339, "2024-02-29T00:00:00Z").is_ok());
     assert!(SourceVersion::parse(VersionKind::Rfc3339, "2025-02-29T00:00:00Z").is_err());
     assert!(SourceVersion::parse(VersionKind::Rfc3339, "2026-11-12 08:00:00").is_err());
 
-    // Opaque refuses ordering; mismatched kinds refuse comparison.
     let op_a = SourceVersion::parse(VersionKind::Opaque, "tok-a").expect("opaque");
     let op_b = SourceVersion::parse(VersionKind::Opaque, "tok-b").expect("opaque");
     assert_eq!(

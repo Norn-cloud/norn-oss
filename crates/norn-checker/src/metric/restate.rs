@@ -451,8 +451,6 @@ pub fn restate_question(
     question: &QuestionIR,
     metrics: &[MetricDefinition],
 ) -> Result<String, RestateError> {
-    // The one calendar policy, which the window's words assume; a new
-    // policy fails to compile here until it has words.
     let CalendarPolicy::IsoUtc = question.calendar;
     let measures = question
         .metrics

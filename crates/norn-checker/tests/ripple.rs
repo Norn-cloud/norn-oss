@@ -230,7 +230,6 @@ fn multi_hop_transitive_ripple_across_core_subtype_action_law_widget() {
         ]
     );
 
-    // Changing only the action still ripples into its governing law and bound widget.
     let action_report =
         compute_ripple_effects(&before, &after, &["jewelry.melt.action".to_owned()]);
     assert_eq!(action_report.status, RippleStatus::Exact);
@@ -379,7 +378,6 @@ fn tight_budget_during_projection_returns_unknown_with_budget_exceeded_and_empty
         bound_widget,
     ];
 
-    // 5 artifacts in before + 5 in after requires at least 10 projection steps before reachability.
     let report = compute_ripple_effects_with_budget(
         &set,
         &set,

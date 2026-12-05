@@ -106,7 +106,6 @@ impl AdmissionWork {
     }
 }
 
-// Stream input metering so oversized catalogs refuse without an encoded copy.
 impl std::io::Write for &AdmissionWork {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.charge_units(bytes.len())
@@ -211,11 +210,8 @@ pub(crate) fn chase_with_work(
         Err(Halt::Refused(error)) => return Err(error),
         Err(Halt::Conflict(failure)) => *failure,
     };
-    // Provenance gives a sufficient support; deletion then makes it minimal.
     let mut rules: Vec<usize> = failure.rules.iter().copied().collect();
     let mut inputs: Vec<usize> = failure.inputs.iter().copied().collect();
-    // Every sub-chase is a real chase; a refused one refuses the whole
-    // explanation, so minimality is never claimed on an unchecked subset.
     if !fails(theory, &rules, facts, &inputs, budget, work)? {
         rules.clone_from(&all_rules);
         inputs.clone_from(&all_facts);
@@ -589,7 +585,6 @@ impl State {
                 limit: self.budget.max_nulls,
             }));
         }
-        // A label is never reused, so exhausting them is a refusal.
         let Some(id) = self.next_null else {
             return Err(Halt::Refused(ChaseError::BudgetExceeded {
                 resource: "null labels",
@@ -640,8 +635,6 @@ impl State {
                     }
                     let (mut rules, inputs) = self.support(&used);
                     rules.insert(index);
-                    // The replaced value is never a constant; between nulls
-                    // the newer one is replaced.
                     let replace_left = match (&left, &right) {
                         (Value::Const(_), Value::Const(_)) => {
                             let matched = used

@@ -365,7 +365,6 @@ fn collect_rust_tzdb_pins(parsed: &syn::File) -> RustTzdbPins {
                     } else {
                         extract_sole_loader_binding(&method.block)
                     };
-                    // Any cfg-gating or duplicate method definition invalidates the binding.
                     pins.loader_bindings
                         .entry(fn_name)
                         .and_modify(|slot| *slot = None)

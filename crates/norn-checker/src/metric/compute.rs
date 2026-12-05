@@ -185,8 +185,6 @@ pub fn admit(
     }) {
         findings.extend(refusal(AMBIGUOUS_GRAIN));
     }
-    // A path across a link is evaluated only as a linked time grouping: any
-    // other is refused by name, where it is, rather than as an unsupported profile.
     for (index, dimension) in question.dimensions.iter().enumerate() {
         if !dimension.path.links.is_empty() && dimension.grain.is_none() {
             findings.push(linked_path(&format!("/questions/0/groupBy/{index}")));
@@ -215,7 +213,6 @@ pub fn admit(
         || selection.reaggregate.is_some()
         || question.dimensions.len() > MAX_GROUP_BY
         || question.dimensions.iter().any(|dimension| {
-            // A linked path is only a time grouping, checked against the sum's linked time below.
             (!dimension.path.links.is_empty() && dimension.grain.is_none())
                 || !dimension.grain.is_none_or(|grain| GRAINS.contains(&grain))
         })
@@ -332,7 +329,6 @@ fn lower_sum(
         .and_then(Result::ok)
         .ok_or_else(refuse)?;
     let property = object.property(property.as_str()).ok_or_else(refuse)?;
-    // A nullable property is summed over its present values; nulls are counted, never read as 0.
     if property.is_computed()
         || !matches!(
             property.kind,

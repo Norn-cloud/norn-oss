@@ -882,9 +882,6 @@ fn validate_action_derivations(
     };
     let (optional_targets, mut required_targets) =
         validate_action_derivation_declarations(&derive, properties, diagnostics, artifact_id);
-    // Conflicting repeated declarations already have a finding. Type-check
-    // them conservatively as possibly absent so a malformed payload cannot
-    // gain admission by whichever declaration happened to be last.
     required_targets.retain(|field| !optional_targets.contains(field));
     let local_limit = crate::typed_roots_post_slice::local_derivation_limit(payload, &derive);
     validate_action_derivation_steps(
@@ -1613,8 +1610,6 @@ pub(crate) fn bind_flat_input_aliases(mut environment: ZenTypeEnv) -> Option<Zen
         .fields
         .iter()
         .filter(|(name, _)| name.as_str() != "input" && name.as_str() != "slice")
-        // A declared operand (`aggregates` when the action declares any)
-        // keeps its name; the input field stays reachable as `input.<name>`.
         .filter(|(name, _)| !environment.variables().contains_key(name.as_str()))
         .map(|(name, field)| (name.clone(), field.ty.clone()))
         .collect();
@@ -1777,8 +1772,6 @@ pub(crate) fn action_schema_type(schema: &JsonValue) -> Option<Type> {
             if !matches!(name, "string" | "integer" | "number" | "boolean") {
                 return None;
             }
-            // Validate the non-null scalar while retaining enum/decimal metadata.
-            // parse_action admits type arrays only nested in an input record.
             let mut inner = schema.clone();
             inner.insert("type".to_owned(), JsonValue::String(name.to_owned()));
             let inner = JsonValue::Object(inner);
@@ -3066,8 +3059,6 @@ mod tests {
             "id": "fn", "name": "fn", "type": "functionNode",
             "content": { "source": "export const handler = () => ({})" }
         });
-        // A custom node with malformed content is still reported as rejected,
-        // not as a decode error.
         rule["payload"]["graph"]["nodes"][2] = json!({
             "id": "custom", "name": "custom", "type": "customNode", "content": 7
         });
@@ -3707,8 +3698,6 @@ mod tests {
             json!({ "type": "array", "items": { "type": "string" } }),
         ] {
             let mut action = fixture(ACTION_FIXTURE);
-            // This test replaces the input contract, so the retail fixture's
-            // quantity/skuId preconditions no longer belong to this action.
             action["payload"]["preconditions"] = json!([]);
             action["payload"]
                 .as_object_mut()
@@ -3716,8 +3705,6 @@ mod tests {
                 .remove("effectProgram");
             action["payload"]["inputSchema"] = schema;
             action["payload"]["commands"] = json!([]);
-            // A scalar schema remains admitted when no command needs a typed
-            // input environment; ActionCall still supplies object values.
             assert_eq!(findings(action.clone()), []);
             action["payload"]["commands"] = json!([
                 {
@@ -3742,8 +3729,6 @@ mod tests {
     #[test]
     fn action_input_admits_only_bounded_json_and_nullable_scalar_leaves() {
         let mut action = fixture(ACTION_FIXTURE);
-        // This test replaces the input contract, so the retail fixture's
-        // quantity/skuId preconditions no longer belong to this action.
         action["payload"]["preconditions"] = json!([]);
         action["payload"]["inputSchema"] = json!({
             "type": "object",
@@ -3810,8 +3795,6 @@ mod tests {
     #[test]
     fn action_commands_type_check_bounded_json_and_nullable_scalars() {
         let mut action = fixture(ACTION_FIXTURE);
-        // This test replaces the input contract, so the retail fixture's
-        // quantity/skuId preconditions no longer belong to this action.
         action["payload"]["preconditions"] = json!([]);
         action["payload"]["inputSchema"] = json!({
             "type": "object",
@@ -3831,8 +3814,6 @@ mod tests {
         }]);
         assert_eq!(findings(action.clone()), []);
 
-        // JSON fields can be carried into an upsert, but remain opaque to
-        // command expressions under the existing expression profile.
         action["payload"]["commands"][0]["fields"] = json!({ "profile": "input.profile" });
         assert_has(
             &findings(action),
@@ -4238,7 +4219,6 @@ mod tests {
     #[test]
     fn jdm_distinguishes_omission_from_null_in_the_pinned_profile() {
         let rule = rule_with_sub_decision();
-        // Non-Option members with defaults admit omission. A null locates the node.
         for (node, parent, member) in [
             (0, "", "content"),
             (5, "", "content"),
@@ -4270,7 +4250,6 @@ mod tests {
             );
         }
 
-        // Optional and editor-only members admit null, including handles on non-switch edges.
         for at in [
             "/nodes/0/position",
             "/nodes/3/content/inputs/0/field",
@@ -4313,8 +4292,6 @@ mod tests {
         ] {
             assert_eq!(findings(fixture(source)), []);
         }
-        // Widget typed-root decoding itself stays valid, while Ring-0 envelope
-        // validation fails closed unless Ring-1 `norn-ui-checker` validates it.
         let widget_envelope: ArtifactEnvelope =
             serde_json::from_value(fixture(WIDGET_FIXTURE)).expect("widget fixture decodes");
         let mut typed_root_diagnostics = Vec::new();
@@ -4331,7 +4308,6 @@ mod tests {
                 "payload".to_string()
             )]
         );
-        // The pre-versioned approval form of the Access root.
         let mut policy = fixture(POLICY_FIXTURE);
         policy["payload"] = json!({
             "policyId": "retail.procurement.policy",
@@ -4458,13 +4434,11 @@ mod tests {
         for source in [SETTING_FIXTURE, COMPOSITION_FIXTURE, ONTOLOGY_FIXTURE] {
             assert_eq!(findings(fixture(source)), []);
         }
-        // IR 0.1 composition packs predate `packKind`.
         let mut legacy = fixture(COMPOSITION_FIXTURE);
         let payload = legacy["payload"].as_object_mut().expect("payload object");
         payload.remove("packKind");
         payload.remove("provides");
         assert_eq!(findings(legacy), []);
-        // A `json` setting may hold `null`.
         let mut setting = fixture(SETTING_FIXTURE);
         setting["payload"]["valueType"] = json!("json");
         setting["payload"]["value"] = Value::Null;

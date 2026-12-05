@@ -352,10 +352,6 @@ impl<E: SqlEngine> CellStore<E> {
             scrub: &self.scrub,
             run: Some(run),
         };
-        // S11: phase state only advances after the SQL transaction commits
-        // cleanly; `History`/`QuantityTail` use staged wakes that roll back
-        // on drop. If the engine unwinds, `StepGuard::drop` restores `run`
-        // so the handle never gets stuck in `Stepping`.
         let outcome = match guard.run.as_deref_mut() {
             Some(run) => self.scrub_run_step(run),
             None => return self.scrub.borrow().status(),
@@ -395,9 +391,6 @@ impl<E: SqlEngine> CellStore<E> {
         let finding = error.to_string();
         tracing::error!(%finding, "history scrub: the cell is fenced");
         self.scrub.borrow_mut().fence_pending(finding);
-        // S12: drop the checkpoint row and persist the durable fence marker in
-        // one transaction so subsequent calls, sibling handles and reopens fail
-        // closed; retried on subsequent calls if persistence fails transiently.
         self.persist_pending_fence();
     }
 
@@ -1038,7 +1031,6 @@ mod tests {
 #[path = "../tests/quantity_support/mod.rs"]
 mod quantity_support;
 
-// A bare `cfg(test)` lets clippy apply its in-test allowances to helpers.
 #[cfg(test)]
 #[cfg(all(feature = "native", feature = "fault-injection"))]
 mod wake_fault_tests {
@@ -1088,7 +1080,6 @@ mod wake_fault_tests {
                     world: MAIN_WORLD.to_owned(),
                     scope: "tenant/dev".to_owned(),
                     logical_time,
-                    // Quantity commits require a caller idempotency key.
                     idempotency_key: Some(format!("quantity-{logical_time}")),
                     quantity: Some(request.into()),
                     ..CommitBatch::default()
@@ -1118,8 +1109,6 @@ mod wake_fault_tests {
         ));
     }
 
-    // Debug renders every field of both cursors, including the ordered replay
-    // maps. Compare the rendered bytes rather than allocator addresses.
     fn wake_state(store: &CellStore<impl SqlEngine>) -> String {
         let scrub = store.scrub.borrow();
         let run = scrub.active_run().expect("active scrub");
@@ -1160,8 +1149,6 @@ mod wake_fault_tests {
         let clean = CellStore::open(&clean_path, model(), options()).expect("open clean cell");
         start_full_scrub(&clean);
 
-        // Start the retrying scrub at the checkpoint, so the aborted wake
-        // updates an already-populated ledger and its balance projections.
         let anchor = retry
             .scrub
             .borrow()
@@ -1196,8 +1183,6 @@ mod wake_fault_tests {
         }
 
         let before = wake_state(&retry);
-        // An I/O fault beyond the last statement fires after the closure has
-        // advanced the ledger cursor and replayed the quantity receipts.
         switch.arm(EngineFault {
             kind: EngineFaultKind::Io,
             transaction: 0,

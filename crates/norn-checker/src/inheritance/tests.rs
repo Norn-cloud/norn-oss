@@ -64,7 +64,7 @@ fn evaluate(
 #[test]
 fn every_small_single_parent_graph_matches_the_old_oracle() {
     for size in 0_usize..=4 {
-        let radix = size + 2; // no parent, each registered node, unknown parent
+        let radix = size + 2;
         for mut encoding in 0..radix.pow(u32::try_from(size).expect("small graph")) {
             let parents: Vec<_> = (0..size)
                 .map(|_| {
@@ -96,7 +96,6 @@ fn executor_cycles(parents: &[Option<usize>]) -> BTreeSet<usize> {
             .iter()
             .enumerate()
             .filter_map(|(child, parent)| {
-                // An unknown parent yields no edge, as in `classify`.
                 let parent = parent.filter(|parent| *parent < parents.len())?;
                 Some(vec![scope.clone(), name(child), name(parent)])
             })
@@ -109,9 +108,6 @@ fn executor_cycles(parents: &[Option<usize>]) -> BTreeSet<usize> {
         ExecBudget::default(),
     )
     .expect("the admitted overlap pack evaluates");
-    // The whole model, not only the cycle relation: `ancestor` must be
-    // exactly the transitive closure of the known parent edges, and the
-    // member rules have no facts to fire on.
     let mut ancestors = Vec::new();
     for child in 0..parents.len() {
         let mut current = child;
@@ -209,19 +205,16 @@ fn generated_program_is_fixed_and_contains_no_clock_or_timeout_tokens() {
     for forbidden in ["Instant", "web_time", "run_timeout"] {
         assert!(!source.contains(forbidden));
     }
-    // These invocations exercise the actual generated program, not an oracle.
     let mut program = generated::RegisteredInheritanceStep::default();
     program.query_root.push((7, 3));
     program.frontier.push((7, 2));
     program.extends.push((7, 2, 3));
-    program.extends.push((8, 2, 2)); // distinct catalog scopes never join
+    program.extends.push((8, 2, 2));
     program.run();
     assert_eq!(program.next, [(7, 3)]);
     assert_eq!(program.inheritance_cycle, [(7, 3)]);
 }
 
-// Strictly decode definitions, not arbitrary JSON objects containing a name.
-// Shape validity here is not semantic admission of the negative fixtures.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FixtureLayer {
@@ -286,9 +279,6 @@ fn extract(
         || value.pointer("/payload/interface").is_some()
     {
         let payload = if let Some(payload) = value.get("payload") {
-            // An object payload in a relation/other-kind envelope is malformed,
-            // not a selected EntityIR catalog. Strict typed decoding below also
-            // rejects wrong versions, multiple definition roots and bad fields.
             if value.get("kind").and_then(serde_json::Value::as_str) != Some("entity") {
                 return Err(serde_json::Error::io(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -339,7 +329,6 @@ fn extract(
             },
         )
     } else {
-        // Property types, links, extensions and manifests are not object catalogs.
         return Ok(None);
     };
     Ok(Some((form, layer)))
@@ -373,8 +362,6 @@ fn registered<'a>(
     local: &'a FixtureLayer,
 ) -> BTreeMap<&'a ObjectTypeName, Option<&'a ObjectTypeName>> {
     let mut registered = BTreeMap::new();
-    // Match Checker::register_base/register_object_types: base wins, the first
-    // object name in each layer wins, and base interface names block local types.
     let base_names: BTreeSet<_> = base
         .object_types
         .iter()
@@ -449,7 +436,6 @@ fn compare_fixture_files(root: &Path, layers: &BTreeMap<PathBuf, (Form, FixtureL
             .1
             .clone()
     };
-    // Exactly the declared lifecycle base, not a flattened union of all files.
     let manifest: serde_json::Value = serde_json::from_slice(
         &std::fs::read(root.join("lifecycles/invalid/manifest.json")).expect("lifecycle manifest"),
     )
@@ -483,7 +469,7 @@ fn compare_fixture_files(root: &Path, layers: &BTreeMap<PathBuf, (Form, FixtureL
     for (path, (_, local)) in layers {
         if local.object_types.is_empty() {
             continue;
-        } // interface-only files feed explicit base snapshots below
+        }
         let selected_base = if cases.contains(path) {
             base_snapshots += 1;
             &base
@@ -509,7 +495,6 @@ fn compare_catalog_combinations(
             .1
             .clone()
     };
-    // The same catalog combinations as technical_view.rs and entity_artifact_set.rs.
     let technical = join_layers([
         layer("technical-view/technical-view.object-types.json"),
         layer("technical-view/business.object-types.json"),
@@ -520,7 +505,6 @@ fn compare_catalog_combinations(
         layer("artifact-set/retail-sku.entity.json"),
     ]);
     let registry = join_layers([registry_base.clone(), registry_local.clone()]);
-    // The fixture base and tenant subtype used in entity_model.rs.
     let model_base = join_layers(
         [
             "interfaces/party.interface.json",
@@ -576,7 +560,6 @@ fn compare_catalog_combinations(
 
 fn assert_extractor_contract() {
     let empty = FixtureLayer::default();
-    // Keep the extractor honest about both the wrapper form and refusals.
     let probe = Path::new("probe.json");
     let complete = extract(
         probe,

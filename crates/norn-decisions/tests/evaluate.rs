@@ -239,8 +239,6 @@ fn reorder_replays_with_exact_fuel() {
 
 #[test]
 fn map_order_does_not_depend_on_hash_seeds_above_the_small_map_threshold() {
-    // 40 keys: above zen's 32-key small-map threshold, where only the fork's
-    // `deterministic-maps` keeps iteration in insertion (here: key) order.
     let keys: Vec<String> = (0..40).rev().map(|index| format!("k{index:02}")).collect();
     let properties: serde_json::Map<String, Json> = keys
         .iter()
@@ -280,11 +278,9 @@ fn numeric_goldens_are_exact() {
         "[{actionId: 'sum', value: slice.a + slice.b}, {actionId: 'product', value: slice.a * slice.b}, {actionId: 'quotient', value: slice.a / slice.b}]",
     ));
     let cases = [
-        // (a, b, sum, product, quotient)
         ("0.1", "0.2", "0.3", "0.02", "0.5"),
         ("12.50", "4", "16.5", "50", "3.125"),
         ("7", "2", "9", "14", "3.5"),
-        // 2^53 is the largest integer every neighbour of which f64 keeps.
         (
             "9007199254740991",
             "1",
@@ -658,7 +654,6 @@ fn the_sub_decision_closure_is_exact_and_bounded() {
         Err(AdmissionError::UnusedSubDecision { key }) if key == "demo.unused"
     ));
 
-    // The root must be a decide graph and every sub-decision a sub_decision.
     assert!(matches!(
         AdmittedDecision::admit(&priority, &BTreeMap::new(), binding()),
         Err(AdmissionError::WrongContract {
@@ -676,7 +671,6 @@ fn the_sub_decision_closure_is_exact_and_bounded() {
         })
     ));
 
-    // A self-recursive sub-decision exceeds the depth bound at load time.
     let mut looped = root.clone();
     let graph = looped.graph.as_mut().unwrap();
     for node in &mut graph.nodes {
@@ -792,7 +786,6 @@ fn inputs_validated_under_another_version_of_the_rule_are_refused() {
         evaluate(&v2, &slice, &event, EvaluationBudget::default()),
         Err(DecisionError::InputBinding { .. })
     ));
-    // An independent admission of the identical rule accepts it.
     let same = admit_inline(&commands_rule(
         "demo.rule.versioned",
         &closed(&json!({ "a": { "type": "number" } })),
@@ -2206,7 +2199,6 @@ fn ordered_fold_two_arg_round_preserves_fold_policy_in_conditions_and_call_args(
         assert_eq!(actual, Variable::Number(expected.parse()?), "{source}");
     }
 
-    // Over-scale literals outside `round` or inside conditions/call args still refuse.
     for overscale_refusal in [
         "1.005",
         "-1.005",
@@ -2219,9 +2211,6 @@ fn ordered_fold_two_arg_round_preserves_fold_policy_in_conditions_and_call_args(
         );
     }
 
-    // Explicit 3-argument `round(..., scale, mode)` enters an isolated exact
-    // site, so bare division and undeclared 2-arg `round` inside its condition
-    // or non-`round` call arguments still fail closed.
     for isolated_refusal in [
         "round((1 / 2 > 0) ? 1 : 2, 2, 'half_even')",
         "round((1 / 3 > 0) ? 1 : 2, 2, 'half_even')",

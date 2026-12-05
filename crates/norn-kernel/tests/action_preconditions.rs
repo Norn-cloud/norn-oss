@@ -180,7 +180,6 @@ fn derived_inputs_and_related_guards_commit_once_with_original_evidence() {
             continue;
         }
 
-        // Both the business object and the raw-input binding are committed.
         let committed = outcome.expect("matching active season");
         first_outcome = Some(committed.clone());
         let ActionOutcome::Committed {
@@ -416,8 +415,6 @@ impl CellHost for RacingCell {
                     "fashion.Season",
                     "SS26",
                 ));
-                // The API adapter binds this visibility dependency; a source
-                // deletion changes only the marker, not the retained season.
                 commit.reads.push(FactExpectation {
                     key: marker.clone(),
                     expected: FactVersion::ABSENT,
@@ -1216,8 +1213,6 @@ fn time_window_materialize_interval_refuses_weekday_mismatch_without_writes_or_l
     let catalog = fixture.catalog();
     let mut host = fixture.seeded_host();
 
-    // Attempting to materialize a Monday WorkingWindow for Tuesday 2026-06-16 must refuse
-    // and leave zero MaterializedWindow facts or outgoing links committed.
     let before = host.ledger().len();
     let tuesday_call = fixture.edt_workday_call("mw-tue", "2026-06-16");
     let refusal = commit_action(&mut host, &catalog, &tuesday_call, &Allow)
@@ -1230,7 +1225,6 @@ fn time_window_materialize_interval_refuses_weekday_mismatch_without_writes_or_l
     assert_eq!(host.ledger().len(), before);
     assert_window_links_exist(&host, "mw-tue", false);
 
-    // Materializing the same Monday WorkingWindow for Monday 2026-06-15 commits cleanly with both links.
     let monday_call = fixture.edt_workday_call("mw-mon", "2026-06-15");
     let committed = commit_action(&mut host, &catalog, &monday_call, &Allow)
         .expect("monday date must commit cleanly");
@@ -1285,7 +1279,6 @@ type MaterializeRow = (
 /// Overnight windows and their `end_day_offset` civil-date binding.
 fn overnight_materialize_rows() -> Vec<MaterializeRow> {
     vec![
-        // Friday 2026-06-12 22:00 EDT -> Saturday 06:00 EDT is an 8 h interval on the next UTC day.
         (
             "mw-fri-night",
             "ww-fri-night",
@@ -1294,8 +1287,6 @@ fn overnight_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-06-13T02:00:00Z", "2026-06-13T10:00:00Z"],
             None,
         ),
-        // The end wall time must sit on calendar_date + end_day_offset: binding it to the
-        // start date (as offset 0 would) or two days later refuses with no writes.
         (
             "mw-fri-night-same-date",
             "ww-fri-night",
@@ -1312,7 +1303,6 @@ fn overnight_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-06-13T02:00:00Z", "2026-06-14T10:00:00Z"],
             REFUSED,
         ),
-        // A same-day window (default offset 0) cannot be stretched into the next civil day.
         (
             "mw-mon-stretched",
             "ww-mon",
@@ -1321,7 +1311,6 @@ fn overnight_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-06-15T13:00:00Z", "2026-06-16T21:00:00Z"],
             REFUSED,
         ),
-        // Sunday 2026-06-14 22:00 EDT -> Monday 2026-06-15 06:00 EDT.
         (
             "mw-sun-night",
             "ww-sun-night",
@@ -1330,7 +1319,6 @@ fn overnight_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-06-15T02:00:00Z", "2026-06-15T10:00:00Z"],
             None,
         ),
-        // calendar_date is the start date: anchoring the Sunday window on its Monday end date refuses.
         (
             "mw-sun-night-monday",
             "ww-sun-night",
@@ -1345,8 +1333,6 @@ fn overnight_materialize_rows() -> Vec<MaterializeRow> {
 /// DST gaps and folds, year ends and leap days.
 fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
     vec![
-        // 08:00 -> 08:00 next day is one civil day. Across the 2026-03-08 spring-forward
-        // gap it is 23 elapsed hours (EST -> EDT) ...
         (
             "mw-sat-spring",
             "ww-sat-day",
@@ -1355,7 +1341,6 @@ fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-03-07T13:00:00Z", "2026-03-08T12:00:00Z"],
             None,
         ),
-        // ... and a claimed 24 h end does not match the checked tzdb resolution.
         (
             "mw-sat-spring-24h",
             "ww-sat-day",
@@ -1364,7 +1349,6 @@ fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-03-07T13:00:00Z", "2026-03-08T13:00:00Z"],
             REFUSED,
         ),
-        // Across the 2026-11-01 fall-back fold it is 25 elapsed hours (EDT -> EST).
         (
             "mw-sat-fall",
             "ww-sat-day",
@@ -1381,7 +1365,6 @@ fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-10-31T12:00:00Z", "2026-11-01T12:00:00Z"],
             REFUSED,
         ),
-        // Thursday 2026-12-31 22:00 EST -> Friday 2027-01-01 06:00 EST crosses the year.
         (
             "mw-new-year",
             "ww-thu-night",
@@ -1390,7 +1373,6 @@ fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
             ["2027-01-01T03:00:00Z", "2027-01-01T11:00:00Z"],
             None,
         ),
-        // Wednesday 2024-02-28 -> leap day 2024-02-29; skipping the leap day to 03-01 is two days.
         (
             "mw-leap-day",
             "ww-wed-night",
@@ -1407,7 +1389,6 @@ fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
             ["2024-02-29T03:00:00Z", "2024-03-01T11:00:00Z"],
             REFUSED,
         ),
-        // Saturday 2026-02-28 -> Sunday 2026-03-01 in a common year; 2026-02-29 is no date.
         (
             "mw-common-year",
             "ww-sat-day",
@@ -1424,8 +1405,6 @@ fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
             ["2026-02-28T13:00:00Z", "2026-03-01T13:00:00Z"],
             REFUSED,
         ),
-        // 2026-11-01T01:30 occurs twice in America/New_York; the calendar's `reject`
-        // policy refuses the ambiguous overnight end, whichever instant is claimed.
         (
             "mw-fold-edt",
             "ww-sat-fold",
@@ -1451,9 +1430,6 @@ fn time_window_materialize_interval_resolves_civil_dates_offsets_and_dst() {
     let catalog = fixture.catalog();
     let mut host = fixture.seeded_host();
 
-    // Each row materializes `window` on `calendar_date` with local `[start, end]` wall
-    // timestamps and the claimed UTC `[starts_at, ends_at]`; `None` commits with both
-    // links, a refusal writes nothing and leaves no links.
     for (id, window, calendar_date, local, utc, expected) in overnight_materialize_rows()
         .into_iter()
         .chain(civil_calendar_materialize_rows())
@@ -1479,12 +1455,9 @@ fn time_working_window_law_refuses_empty_or_out_of_range_end_day_offset() {
             .expect_err("window must be refused by its law");
         assert_eq!(error.code(), "core.laws.violated", "{id}: {error}");
     };
-    // Equal endpoints on the same civil day are empty.
     refused(&mut host, "ww-empty", "08:00", "08:00", json!(0));
-    // Only the start day (0) or the next civil day (1) may hold the end.
     refused(&mut host, "ww-prev-day", "09:00", "17:00", json!(-1));
     refused(&mut host, "ww-two-days", "22:00", "06:00", json!(2));
-    // A submitted null is kept, not replaced by the default, and the law refuses it.
     refused(
         &mut host,
         "ww-null",

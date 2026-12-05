@@ -145,7 +145,6 @@ struct Path<'a> {
     partial: bool,
 }
 
-// Ontology-bound calculation plan. This is checker-local, never a wire contract.
 #[derive(Debug, Clone)]
 struct BoundMetric {
     source_index: usize,
@@ -510,8 +509,6 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                // The effective catalog exposes forward declarations. Inverse
-                // roles are derived from those declarations, never guessed.
                 if !found {
                     for candidate in self.catalog.object_type_names() {
                         for link in self
@@ -528,7 +525,6 @@ impl<'a> Checker<'a> {
                             {
                                 found = true;
                                 fan_out |= link.cardinality.from == Multiplicity::Many;
-                                // Forward requiredness proves nothing about inverse existence.
                                 partial = true;
                                 next.insert(candidate.to_owned());
                             }
@@ -839,7 +835,6 @@ impl<'a> Checker<'a> {
                 );
                 drop(self.currency(root, binding, &format!("{at}/currency")));
             }
-            // Validate the authoritative source even when a metric tries to rebind it.
             let verified = MetricCurrency {
                 property: source.clone(),
                 conversion: binding.conversion.clone(),
@@ -918,7 +913,6 @@ impl<'a> Checker<'a> {
             nullable |= property.nullable;
         }
         if let Some(conversion) = &binding.conversion {
-            // A conversion needs every amount's currency.
             if nullable {
                 self.reject(codes::INVALID_CURRENCY, at);
             }
@@ -1046,7 +1040,7 @@ impl<'a> Checker<'a> {
                     .get(metric.name.as_str())
                     .is_none_or(Option::is_none)
                 {
-                    continue; // The metric's own diagnostics already refuse the set.
+                    continue;
                 }
                 self.measure_paths(question, metric, &at);
                 if let Some(rollup) = &selection.reaggregate {
@@ -1167,7 +1161,6 @@ impl<'a> Checker<'a> {
             if matches!(source.additivity, MetricAdditivity::SemiAdditive { .. })
                 && !(source.snapshot
                     && source.snapshot_groupings.is_empty()
-                    // A snapshot keeps its own valid time.
                     && source.time_dimension.links.is_empty()
                     && source.additivity
                         == (MetricAdditivity::SemiAdditive {
@@ -1416,8 +1409,6 @@ pub fn field_name(path: &DimensionPath) -> String {
     {
         return path.property.0.clone();
     }
-    // Length-prefixed components avoid collisions between underscored role names.
-    // Escaping underscores keeps the generated name within MetricFlow's grammar.
     let components = path
         .links
         .iter()
@@ -1601,7 +1592,6 @@ fn bind_metric(definition: &MetricDefinition) -> Result<BoundMetric, (&'static s
                     .ok_or((codes::INVALID_TIME, "x-norn/timeDimension"))?,
             )
         }
-        // Full wire vocabulary is present; unsafe unspecified calculation semantics are refused.
         MetricType::Cumulative => {
             return Err((
                 codes::UNSUPPORTED_SEMANTICS,
@@ -1644,7 +1634,6 @@ fn bind_metric(definition: &MetricDefinition) -> Result<BoundMetric, (&'static s
     })
 }
 
-// Interchange uses the same effective path resolver as metric/query admission.
 pub(crate) fn projection_path(
     root: &str,
     path: &DimensionPath,

@@ -57,8 +57,6 @@ fn retained_versions_and_ambiguous_identities_never_select_a_cycle_target() {
     assert_eq!(cycles(&[a, b.clone(), b], &[]).len(), 0);
 }
 proptest::proptest! {
-    // Sparse edges and no self-loops: with uniform bits nearly every non-DAG
-    // case held a self-loop, so "back edges but still acyclic" never ran.
     #[test]
     fn classification_cycle_matches_transitive_closure(bits in proptest::collection::vec(proptest::bool::weighted(0.1), 144), dag in proptest::bool::ANY) {
         let names: Vec<_> = (0..12).map(|i| format!("test.c{i}")).collect();
@@ -286,7 +284,6 @@ fn graph_classify_refuses_partial_missing_duplicate_and_exhausted_inputs() {
                 .is_err()
         );
     }
-    // Admission estimates per evaluation; one runtime budget covers every row.
     let mut bounded = wire;
     bounded["payload"]["bounds"]["decide"]["fuel_units"] = json!(1000);
     let class = classifier(bounded);

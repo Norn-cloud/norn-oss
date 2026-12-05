@@ -344,7 +344,6 @@ fn confined_reads_refuse_out_of_root_paths_lexically_and_links_at_any_component(
         "ws/real/s.json",
         &json!({"name":"s","org":"o","env":"e","steps":[]}).to_string(),
     )?;
-    // Absent and outside: refused by the boundary rule, never probed into "unreadable".
     let absent = confined(&workspace, vec![parent.0.join("absent.json")]);
     assert_eq!(absent.exit_code, 2, "{absent:?}");
     assert!(
@@ -353,8 +352,6 @@ fn confined_reads_refuse_out_of_root_paths_lexically_and_links_at_any_component(
     );
     #[cfg(unix)]
     {
-        // A parent directory swapped for a link after validation: the confined read refuses,
-        // while the CLI read (final component only) follows it.
         std::os::unix::fs::symlink(workspace.join("real"), workspace.join("swapped"))?;
         let through_link = workspace.join("swapped/s.json");
         let refused = super::pack::read_confined_text(&through_link, 1 << 20, "limit")
@@ -481,7 +478,6 @@ fn confined_discovery_charges_every_visited_entry_against_the_call_budget() -> T
         "noisy/a.json",
         &json!({ "name": "a", "org": "o", "env": "e", "steps": [] }).to_string(),
     )?;
-    // Non-matching entries are charged too: one scenario among 4096 other files is refused.
     for n in 0..4096 {
         workspace.write(&format!("noisy/n{n}.txt"), "")?;
     }
@@ -571,7 +567,6 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
             "input":{"id":"valid", "quantity":4}, "expect":{"ok":true, "assertReceipt":true, "version":2}},
         {"op":"get_object", "type":"capture.Row", "id":"valid", "actor":actor,
             "expect":{"ok":true, "version":2, "fields":{"quantity":4}}},
-        // An observed subject an action later edited is still a source subject.
         quarantine_step("valid", Some(&reviewer), false, 0),
         {"op":"get_object", "type":"capture.Row", "id":"valid", "expect":{"ok":false}},
         {"op":"list_objects", "type":"capture.Row", "actor":actor, "org":"foreign", "expect":{"ok":false}}
@@ -579,8 +574,6 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
     let file = scratch.write("scenario.json", &scenario.to_string())?;
     let output = execute_test(&args_for(vec![file.clone()]));
     assert_eq!(output.exit_code, 0, "{output:?}");
-    // A wrong inspection assertion fails at that step, after a successful
-    // capture, rather than passing on absence or treating the source as clean.
     let mut wrong = scenario;
     wrong["steps"] = json!([
         observation_step("invalid", -1, false)?,
@@ -606,8 +599,6 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
     Ok(())
 }
 
-// The inspection is the findings review read for the step's actor: Sources on
-// the row is required, and a caller without it is refused like the route.
 #[test]
 fn quarantine_assertion_applies_the_review_read_policy() -> TestResult {
     let scratch = Scratch::new("observation-policy")?;
@@ -642,8 +633,6 @@ fn quarantine_assertion_applies_the_review_read_policy() -> TestResult {
     Ok(())
 }
 
-// The observed write is version 1 and 64 action updates follow it: the source
-// subject is still found, whatever the history length within the bound.
 #[test]
 fn quarantine_assertion_finds_the_observed_version_under_a_long_history() -> TestResult {
     let scratch = Scratch::new("observation-history")?;
@@ -669,8 +658,6 @@ fn quarantine_assertion_finds_the_observed_version_under_a_long_history() -> Tes
     Ok(())
 }
 
-// An action-created row has no findings, but it was never captured: the
-// assertion is refused instead of passing vacuously.
 #[test]
 fn quarantine_assertion_refuses_a_subject_no_observation_wrote() -> TestResult {
     let scratch = Scratch::new("observation-vacuous")?;

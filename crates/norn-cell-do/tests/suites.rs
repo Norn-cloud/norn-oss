@@ -14,7 +14,6 @@
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
 
-// Shared test support, compiled once for every suite in this binary.
 #[cfg(feature = "datafusion")]
 #[path = "backends/datafusion.rs"]
 mod datafusion_backend;

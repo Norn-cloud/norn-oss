@@ -103,8 +103,6 @@ fn clean_theory_has_a_witness_for_every_relation() {
 
 #[test]
 fn one_customer_and_many_customers_overlap() {
-    // "exactly one" against "one or more" is not a contradiction (norn#62):
-    // data with one customer per invoice maps cleanly.
     let facts = [
         fact("AInvoice", &["inv1", "acme"]),
         fact("AInvoice", &["inv2", "acme"]),
@@ -227,8 +225,6 @@ fn vacuous_relation_names_the_minimal_rules_and_points_at_the_egd() {
         ]
     );
     let findings = check_non_vacuity(&theory, ChaseBudget::default());
-    // Invoice and Posted (whose tuples imply an invoice only through Invoice)
-    // are checked separately; only Invoice is forced into the contradiction.
     assert_eq!(codes_of(&findings), [codes::VACUOUS]);
     let finding = &findings[0];
     assert!(
@@ -365,8 +361,6 @@ fn malformed_theories_are_refused() {
 
 #[test]
 fn a_later_refusal_keeps_earlier_contradictions() {
-    // `Invoice` is vacuous within the budget; the frozen `Zeta` tuple, checked
-    // later, drives a 40-step existential chain that exhausts it.
     let mut theory = contradictory_lifecycle();
     theory.dependencies.push(tgd(
         "zeta.0",

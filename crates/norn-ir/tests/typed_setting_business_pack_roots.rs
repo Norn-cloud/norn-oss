@@ -146,7 +146,6 @@ fn setting_fixture_decodes_into_the_typed_root() {
     let setting: SettingRoot = assert_typed_roundtrip("json setting", &json_setting());
     assert_eq!(setting.value.value_type(), SettingValueType::Json);
 
-    // A `json` setting may hold `null`; a missing `value` does not decode.
     let mut null_value = json_setting();
     null_value["value"] = Value::Null;
     let _: SettingRoot = assert_typed_roundtrip("json setting with null value", &null_value);
@@ -179,7 +178,6 @@ fn setting_fixture_decodes_into_the_typed_root() {
         }
     }
 
-    // Nested objects keep the members the validator does not check.
     let mut open = payload_json(SETTING_FIXTURE);
     open["review"]["ticket"] = json!("OPS-12");
     open["supersedes"]["note"] = json!(null);
@@ -198,7 +196,6 @@ fn composition_pack_fixture_and_legacy_form_decode_into_the_typed_root() {
     };
     assert_eq!(pack.artifacts[3].kind, PackArtifactKind::Setting);
 
-    // IR 0.1 composition packs predate `packKind`.
     let mut legacy = payload_json(COMPOSITION_FIXTURE);
     let object = legacy.as_object_mut().expect("payload object");
     object.remove("packKind");
@@ -206,12 +203,10 @@ fn composition_pack_fixture_and_legacy_form_decode_into_the_typed_root() {
     let legacy: BusinessPackRoot = assert_typed_roundtrip("legacy composition pack", &legacy);
     assert!(matches!(legacy, BusinessPackRoot::Composition(_)));
 
-    // `derived` is not a composition-pack member kind.
     let mut derived = payload_json(COMPOSITION_FIXTURE);
     derived["artifacts"][0]["kind"] = json!("derived");
     assert!(!decodes::<CompositionPackRoot>(derived));
 
-    // Artifact references keep the members the validator does not check.
     let mut open = payload_json(COMPOSITION_FIXTURE);
     open["artifacts"][0]["role"] = json!("root");
     let open: CompositionPackRoot = assert_typed_roundtrip("open artifact ref", &open);
@@ -241,7 +236,6 @@ fn ontology_pack_fixtures_decode_into_the_typed_root() {
             .any(|source| source.redistribution == SourceRedistribution::ReferenceOnly)
     );
 
-    // An ontology pack is not a composition pack, and vice versa.
     assert!(!decodes::<CompositionPackRoot>(payload_json(
         COMMERCE_ONTOLOGY_FIXTURE
     )));
@@ -371,7 +365,6 @@ fn typed_roots_are_closed_at_the_root() {
         payload["processId"] = json!("order_fulfillment");
         assert!(!decode(payload), "unknown root member must be rejected");
     }
-    // Each form rejects the other form's members.
     let mut composition = payload_json(COMPOSITION_FIXTURE);
     composition["terms"] = json!([]);
     assert!(!decodes::<BusinessPackRoot>(composition));

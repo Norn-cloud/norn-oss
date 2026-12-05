@@ -100,9 +100,7 @@ fn script() -> Vec<Step> {
         install(a, "Board A", None),
         install(b, "Board B", None),
         install(a, "Board A, revised", Some(1)),
-        // A stale expected version is refused: nothing commits.
         install(b, "Board B, stale", Some(7)),
-        // An empty title is refused by the dashboard checker.
         install("studio.dashboard.conformance-c", "", None),
         post(
             "/v1/definitions:admit",
@@ -277,16 +275,12 @@ fn the_reference_record_is_reproducible_and_survives_restarts() {
         "a restart between steps changed the record"
     );
 
-    // The script exercises what it claims: commits, refusals that commit
-    // nothing, and reads.
     let steps = first["steps"].as_array().unwrap();
     assert_eq!(
         steps.len(),
         12,
         "the hosted runner expects exactly 12 steps"
     );
-    // The stale expected version is a conflict and the empty title a checker
-    // refusal: exactly these statuses, neither of which commits.
     assert_eq!(steps[4]["status"], 409, "{:#}", steps[4]);
     assert_eq!(steps[5]["status"], 422, "{:#}", steps[5]);
     let commits = |index: usize| {
@@ -315,7 +309,6 @@ fn the_reference_record_is_reproducible_and_survives_restarts() {
             .any(|step| step["status"].as_u64().unwrap() >= 400)
     );
 
-    // Every kill-phase install commits exactly once.
     let kills = kill_steps();
     let kill = in_memory_run(&kills);
     let mut previous = kill["opened"]["commits"].as_u64().unwrap();
@@ -326,8 +319,6 @@ fn the_reference_record_is_reproducible_and_survives_restarts() {
         previous = now;
     }
 
-    // The stalled-runner outcomes: serialized (x then y), fenced (y alone)
-    // and split brain (y then x).
     let (x, y) = zombie_steps();
     let [xy, alone, yx] = [
         vec![x.clone(), y.clone()],

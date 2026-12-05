@@ -86,8 +86,6 @@ fn request(command: &RemoteCommand, input: &str) -> Result<String, String> {
             if input_value.as_object().is_none() {
                 return Err("tool arguments must be a JSON object".into());
             }
-            // Keep the validated original tokens; serde_json::Value can round
-            // business decimals when compiled without arbitrary_precision.
             let name = serde_json::to_string(name).map_err(|e| e.to_string())?;
             let key = serde_json::to_string(idempotency_key).map_err(|e| e.to_string())?;
             let meta = match trace {
@@ -105,9 +103,6 @@ fn request(command: &RemoteCommand, input: &str) -> Result<String, String> {
 }
 
 pub(super) fn execute(args: &RemoteArgs) -> Result<(String, bool), String> {
-    // Every URL is parsed and checked, with or without a token: the HTTP
-    // client would otherwise turn userinfo into a Basic `Authorization`
-    // header, over plain HTTP too.
     let endpoint = Endpoint::parse(&args.url).map_err(|e| format!("MCP {e}"))?;
     if args.token_env.is_some() && !endpoint.is_https() {
         return Err("bearer authentication requires an HTTPS endpoint".into());
@@ -246,7 +241,6 @@ fn response_text(reader: impl std::io::Read, is_sse: bool) -> Result<String, Str
             .map_err(|_error| "MCP stream is not valid UTF-8".to_owned())?;
         let trimmed = raw_line.strip_suffix('\n').unwrap_or(raw_line);
         let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
-        // Handle bare CR line separators inside a chunk as well as CRLF/LF.
         for segment in trimmed.split('\r') {
             if let Some(payload) = feed_sse_line(segment, &mut event_data, &mut has_data) {
                 return Ok(payload);
@@ -307,7 +301,6 @@ mod tests {
                 "sessionDigest": digest,
             }))
         );
-        // Raw transcript text in session_digest must refuse before sending.
         assert!(
             request(
                 &RemoteCommand::Call {
@@ -321,7 +314,6 @@ mod tests {
             )
             .is_err()
         );
-        // Blank trace_id must refuse.
         assert!(
             request(
                 &RemoteCommand::Call {

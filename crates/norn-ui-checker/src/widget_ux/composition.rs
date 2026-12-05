@@ -197,9 +197,6 @@ impl UxChecker<'_, '_, '_, '_> {
         }
         let selected_ids = composed_page_semantic_ids(self.all, artifact, &ux, page_id);
         let composed = self.composed;
-        // A leaf whose scope hides part of the set copies its visible pool;
-        // that copy lives for this composition only, as a shared view of it
-        // would hold one per scope for the whole pass.
         let Some(view) = composed.of_borrowing(artifact) else {
             self.error(
                 path,

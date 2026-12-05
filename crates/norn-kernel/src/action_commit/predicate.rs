@@ -69,8 +69,6 @@ pub(super) fn load_action_slice_predicate<H: CellHost + ?Sized>(
         .find(|(existing, _)| *existing == predicate)
     {
         let objects = existing.clone();
-        // Fail closed on any unauthorized member before revealing match-count
-        // or byte bounds, matching `load_action_fact`.
         authorize_predicate_matches(context, &entry.object_type, &objects)?;
         if objects.len() > effective_limit {
             return Err(unavailable(format!(
@@ -83,9 +81,6 @@ pub(super) fn load_action_slice_predicate<H: CellHost + ?Sized>(
             .limits
             .max_canonical_bytes
             .saturating_sub(state.meter.bytes());
-        // Authorize every matched row BEFORE surfacing host-side disputes,
-        // match-count caps, or byte bounds so hidden rows are indistinguishable
-        // from `TargetNotFound`.
         let objects = match host
             .read_predicate_for_action(
                 &predicate,

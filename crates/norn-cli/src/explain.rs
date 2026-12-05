@@ -125,8 +125,6 @@ fn diagnostic_text(value: &serde_json::Value) -> String {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("")
             };
-            // A finding has a location only when it has a span, and exactly
-            // one of a fix or the reason there is none.
             let location = diagnostic
                 .pointer("/span/pointer")
                 .and_then(serde_json::Value::as_str)

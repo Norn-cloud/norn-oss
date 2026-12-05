@@ -26,7 +26,6 @@ impl Modify for ContractSchemas {
             .components
             .get_or_insert_with(utoipa::openapi::Components::new);
         let artifact_schemas = artifact_envelope_schemas();
-        // Projections that reuse artifact definitions keep the artifact components.
         let unshadowed = |schemas: Vec<(String, Schema)>| {
             schemas
                 .into_iter()
@@ -657,9 +656,6 @@ pub(crate) fn project_schemars_components(
     schemas
 }
 
-// Reuse canonical inline object schemas as components. The Python generator
-// retries forward union references, and reparsing inline children on each retry
-// otherwise creates duplicate model names and silently drops those branches.
 fn hoist_inline_objects(
     schema: &mut Value,
     name: &str,
@@ -737,9 +733,6 @@ fn hoist_inline_objects(
     }
 }
 
-// These are equivalent normalizations of the canonical JSON-value domain.
-// The pinned Python generator cannot resolve recursive unions of primitives
-// or an allOf intersection between those unions. No IR fields are restated.
 fn normalize_json_definitions(definitions: &mut serde_json::Map<String, Value>) {
     let Some(mut json_value) = definitions.get("JsonValue").cloned() else {
         return;
@@ -862,9 +855,6 @@ fn parse_composite_schema(value: &Value, composition: &str) -> Schema {
         .and_then(|members| members.as_array().cloned())
         .expect("a JSON Schema composition contains an array of schemas");
 
-    // Keep the fields supported directly by Utoipa's composition structs in
-    // place. Move every other sibling constraint into an allOf member instead
-    // of silently discarding it (for example, `required` beside `oneOf`).
     let mut metadata = serde_json::Map::new();
     let mut siblings = serde_json::Map::new();
     for (key, value) in object {
@@ -969,8 +959,6 @@ fn parse_array_schema(value: &Value) -> Schema {
         .as_object()
         .cloned()
         .expect("a JSON Schema array is an object");
-    // JSON Schema permits omitted `items`, which means any item is valid.
-    // Utoipa requires the field, so `{}` is the equivalent unconstrained item.
     let items = object.remove("items").unwrap_or_else(|| json!({}));
     let prefix_items = object
         .remove("prefixItems")
@@ -1016,7 +1004,6 @@ fn parse_object_schema(mut object: serde_json::Map<String, Value>) -> Object {
         schema.schema_type = SchemaType::AnyValue;
     }
     if let Some(constant) = constant {
-        // Utoipa has no const field; its flattened map preserves this OAS 3.1 keyword.
         schema
             .extensions
             .get_or_insert_with(Default::default)
@@ -1079,7 +1066,6 @@ fn adapt_schemars_schema(
             }
             if let Some(constant) = object.remove("const") {
                 if constant.is_boolean() {
-                    // The Python generator supports boolean const, but not boolean enums.
                     object.insert("type".to_owned(), json!("boolean"));
                     object.insert("const".to_owned(), constant);
                 } else {
@@ -1115,9 +1101,6 @@ fn adapt_schemars_schema(
     }
 }
 
-// Utoipa has no patternProperties field. A closed map with one key pattern
-// has the equivalent additionalProperties + propertyNames representation,
-// which also lets both SDK generators retain the typed map values.
 fn adapt_closed_pattern_map(object: &mut serde_json::Map<String, Value>) {
     if object.get("additionalProperties") != Some(&Value::Bool(false))
         || object.contains_key("propertyNames")
@@ -1144,10 +1127,6 @@ fn adapt_closed_pattern_map(object: &mut serde_json::Map<String, Value>) {
     object.insert("propertyNames".to_owned(), property_names);
 }
 
-// OpenAPI clients commonly interpret `allOf` as object inheritance. A
-// Schemars `$ref` to a scalar/enum with a field default or constraint sibling
-// must therefore be projected as that scalar schema with the sibling merged
-// in, rather than as an `allOf` between non-object schemas.
 fn inline_non_object_ref_siblings(
     reference_schema: &serde_json::Map<String, Value>,
     reference: &str,
@@ -1181,8 +1160,6 @@ fn inline_non_object_ref_siblings(
                     ),
                 );
             } else {
-                // Keep the reference composition intact when flattening would
-                // otherwise lose or weaken a conflicting schema constraint.
                 return None;
             }
         } else {
@@ -1244,11 +1221,6 @@ fn normalize_scalar_literal_unions(value: &mut Value) {
     }
 }
 
-// A oneOf of distinct, unconstrained string literals has the same accepted
-// values as a string enum. Projecting it this way keeps scalar ref siblings
-// (for example, a default) out of non-object allOf schemas that SDK generators
-// commonly interpret as model inheritance. Keep constrained branches and
-// duplicate literals as oneOf: flattening either case could change its meaning.
 fn normalize_scalar_literal_union(object: &mut serde_json::Map<String, Value>) {
     if object
         .get("type")

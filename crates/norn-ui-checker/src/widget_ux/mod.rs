@@ -111,8 +111,6 @@ pub fn check_widget_ux_set(
         return Vec::new();
     }
     let combined: Vec<ArtifactEnvelope> = context.base.iter().chain(artifacts).cloned().collect();
-    // The views widgets and the widgets they compose are read under: one
-    // per scope, each catalog built once for the whole pass.
     let views = SetViews::new(&combined, artifacts, context.base, context.registry);
     let composed = SetViews::new(&combined, &[], &combined, context.registry);
     let mut diagnostics = Vec::new();

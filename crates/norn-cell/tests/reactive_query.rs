@@ -159,9 +159,7 @@ fn a_change_entering_or_leaving_a_slice_invalidates_it_and_others_do_not() {
         .subscribe(&model, on_hold())
         .expect("key")
         .expect("admitted");
-    // The host records the first evaluation at subscribe time.
     registry.record(&key, result_with(&[], true));
-    // Entering: a sales order put on hold.
     assert_eq!(
         registry.invalidated(
             &model,
@@ -169,7 +167,6 @@ fn a_change_entering_or_leaving_a_slice_invalidates_it_and_others_do_not() {
         ),
         std::slice::from_ref(&key)
     );
-    // Unaffected: another status, another type.
     assert_eq!(
         registry.invalidated(
             &model,
@@ -182,7 +179,6 @@ fn a_change_entering_or_leaving_a_slice_invalidates_it_and_others_do_not() {
         []
     );
 
-    // Leaving: an order in the last result changes status or is deleted.
     let mut store = CellStore::open_in_memory(model.clone()).expect("opens");
     store
         .commit(&writes_batch(vec![put_row(
@@ -380,7 +376,6 @@ fn a_subtype_deleted_through_its_supertype_invalidates_the_subtype_slice() {
         registry.invalidated(&model, &[change("crm.Customer", "KA-1", None)]),
         std::slice::from_ref(&key)
     );
-    // An unrelated key of the supertype does not touch it.
     assert_eq!(
         registry.invalidated(&model, &[change("crm.Customer", "C-9", Some("draft"))]),
         []
@@ -417,7 +412,6 @@ fn stale_and_incomplete_slices_are_invalidated_by_any_related_change() {
         registry.invalidated(&model, &unrelated_status),
         std::slice::from_ref(&key)
     );
-    // Other types stay unaffected.
     assert_eq!(
         registry.invalidated(&model, &[change("crm.Customer", "C-1", Some("on_hold"))]),
         []
@@ -470,20 +464,17 @@ fn an_incomplete_slice_is_invalidated_by_sibling_changes_sharing_its_scan() {
         .subscribe(&model, query)
         .expect("key")
         .expect("admitted");
-    // Sibling rows filled the scan bound: the result is incomplete.
     registry.record(&key, result_with(&[], false));
     assert_eq!(
         registry.invalidated(&model, &[change("crm.Prospect", "P-1", None)]),
         std::slice::from_ref(&key),
         "deleting a sibling row may bring a match into the scan"
     );
-    // A complete result ignores siblings.
     registry.record(&key, result_with(&[], true));
     assert_eq!(
         registry.invalidated(&model, &[change("crm.Prospect", "P-1", None)]),
         []
     );
-    // Other hierarchies never touch it.
     registry.record(&key, result_with(&[], false));
     assert_eq!(
         registry.invalidated(&model, &[change("commerce.SalesOrder", "SO-1", None)]),
@@ -599,7 +590,6 @@ fn oversized_candidate_is_refused_before_decoding() {
         .object_with_budget(MAIN_WORLD, "commerce.SalesOrder", "SO-0000", &mut budget)
         .expect("bounded read");
     assert!(matches!(read, norn_cell::reactive::BudgetedRead::Exhausted));
-    // The large text value was never charged/decoded, only its small metadata.
     assert!(budget.remaining_bytes() > 0);
 }
 
@@ -1288,7 +1278,6 @@ fn query_fanout_exact_cell_question_returns_80_with_stable_identities_for_author
     assert_ne!(second.revision, first.revision);
     assert_eq!(second.query_pin, first.query_pin);
     assert_eq!(second.rows, first.rows);
-    // The lineage ref is bound to the revision, so it moves; the contribution identity does not.
     assert_ne!(second.lineage_ref, first.lineage_ref);
     let retrace = store
         .trace_question(

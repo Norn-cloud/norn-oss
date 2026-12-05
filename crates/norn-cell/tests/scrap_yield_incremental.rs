@@ -371,7 +371,6 @@ fn assert_delivery_equivalence(left: &Run, right: &Run) {
             right.live[i].result().context.source_cursors
         );
     }
-    // Physical receipt hashes differ across delivery orders; each was checked against its own exact snapshot.
 }
 
 fn reordered_sequence(changes: Vec<(u8, u8, i64, i64, bool, bool)>) {

@@ -272,7 +272,6 @@ pub struct Sources {
 
 impl std::fmt::Debug for Sources {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Secrets are never formatted.
         f.debug_struct("Sources")
             .field("connections", &self.connections)
             .finish_non_exhaustive()
@@ -528,8 +527,6 @@ impl Sources {
         {
             return Ok(());
         }
-        // A cell from before connection records has no such type: no
-        // recorded schedule, not a restore error.
         let recorded = host
             .object_type_names()
             .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message))?
@@ -537,7 +534,6 @@ impl Sources {
             .any(|name| name == CONNECTION_TYPE);
         for connection in &self.connections {
             let state = self.state.entry(connection.id.clone()).or_default();
-            // Only a scheduled connection has a schedule to restore.
             if state.restored || connection.every_minutes == 0 || !recorded {
                 state.restored = true;
                 continue;
@@ -870,7 +866,6 @@ fn advance<E: SqlEngine>(
         .as_mut()
         .ok_or_else(|| fail("source.not_running", "the sync has not begun"))?;
     if run.auth.is_empty() && pull.profile().token.is_some() {
-        // The answer to the token request: send the held first request with it.
         let placement =
             pull.profile()
                 .token
@@ -937,7 +932,6 @@ fn advance<E: SqlEngine>(
     if let Some(active) = captured {
         run.pending_captures.push_back(active);
     } else if let Some(pull) = run.pull.as_mut() {
-        // Empty terminal page committed its cursor atomically with zero rows to drain.
         pull.confirm(&advance);
         run.committed_watermarks = pull.watermarks().clone();
     }
@@ -1275,9 +1269,6 @@ fn report<E: SqlEngine>(
             })
         })
         .collect();
-    // A cell without the report definitions refuses these; the run still ends.
-    // When a durable lease is held, check ownership inside the capture tx so a
-    // concurrent takeover cannot be overwritten by a stale report.
     let lease_check = run.lease.as_ref().map(|lease| {
         (
             config.id.as_str(),
@@ -1383,7 +1374,6 @@ mod tests {
         let unscoped = r#"[{"id": "a", "system": "erpnext", "label": "a", "connector": "c",
             "mapping": "m", "instance": "i", "baseUrl": "https://erp.example.test"}]"#;
         assert!(Sources::new(&scope("org_a", "prod"), unscoped, &secrets).is_err());
-        // A connection that omits `secretRefs` is refused: `[]` says it has none.
         let silent = r#"[{"id": "a", "system": "erpnext", "label": "a", "connector": "c",
             "mapping": "m", "instance": "i", "baseUrl": "https://erp.example.test",
             "orgId": "org_a", "environmentId": "prod"}]"#;
@@ -1488,21 +1478,18 @@ mod tests {
     #[test]
     fn base_urls_refuse_internal_hosts_in_every_spelling() {
         for base in [
-            // Loopback and the local name.
             "https://127.0.0.1",
             "https://127.8.9.10:8443",
             "https://localhost",
             "https://LOCALHOST.",
             "https://api.localhost",
             "https://[::1]",
-            // Integer, octal, hex and short IPv4 forms of loopback.
             "https://2130706433",
             "https://017700000001",
             "https://0x7f000001",
             "https://0x7f.0.0.1",
             "https://0177.0.0.01",
             "https://127.1",
-            // Private, shared, link-local and this-network IPv4.
             "https://10.0.0.1",
             "https://172.16.0.1",
             "https://172.31.255.255",
@@ -1513,26 +1500,22 @@ mod tests {
             "https://0",
             "https://255.255.255.255",
             "https://224.0.0.1",
-            // Protocol-assignment, benchmarking and reserved IPv4.
             "https://192.0.0.1",
             "https://192.0.0.255",
             "https://198.18.0.1",
             "https://198.19.255.255",
             "https://240.0.0.1",
             "https://254.1.2.3",
-            // Unspecified, link-local, unique-local and multicast IPv6.
             "https://[::]",
             "https://[fe80::1]",
             "https://[febf::1]",
             "https://[fc00::1]",
             "https://[fd12:3456::1]",
             "https://[ff02::1]",
-            // IPv4-mapped and IPv4-compatible IPv6.
             "https://[::ffff:127.0.0.1]",
             "https://[::ffff:a9fe:a9fe]",
             "https://[::ffff:8.8.8.8]",
             "https://[::127.0.0.1]",
-            // NAT64, local-use NAT64, 6to4 and Teredo carry an IPv4 destination.
             "https://[64:ff9b::7f00:1]",
             "https://[64:ff9b::8.8.8.8]",
             "https://[64:ff9b:1::a00:1]",
@@ -1540,10 +1523,8 @@ mod tests {
             "https://[2002:7f00:1::1]",
             "https://[2002:808:808::1]",
             "https://[2001:0:4136:e378::1]",
-            // Site-local IPv6.
             "https://[fec0::1]",
             "https://[feff::1]",
-            // Single-label (private network) names.
             "https://erp-sandbox:8000",
             "http://erp-sandbox:8000",
             "http://127.0.0.1:8069",

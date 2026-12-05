@@ -507,9 +507,6 @@ fn diff_effective_naming_series(
     candidate: &[EffectiveKey],
     out: &mut Vec<Narrowing>,
 ) {
-    // There is at most one effective naming series per type. Compare that
-    // effective key, including its declaration owner, so reparenting a child
-    // between series-bearing parents cannot bypass the migration gate.
     let old = previous.iter().find(|key| key.naming_series.is_some());
     let new = candidate.iter().find(|key| key.naming_series.is_some());
     let old_contract = old.map(|key| {
@@ -699,9 +696,6 @@ fn link_target_narrows(
         (Some(previous_types), Some(candidate_types)) => {
             Some(!previous_types.is_subset(&candidate_types))
         }
-        // Registry-owned target types are outside the tenant artifact set.
-        // An unchanged external target remains stable; a changed target we
-        // cannot resolve is conservatively treated as unknown by the caller.
         _ if candidate == previous => Some(false),
         _ => None,
     }
@@ -1183,9 +1177,6 @@ fn invariant_array(value: Option<&Value>) -> BTreeMap<String, InvariantSnapshot>
     named_array(value, "id")
         .into_iter()
         .map(|(id, invariant)| {
-            // Omitted classifications are the historical integrity default.
-            // Treat malformed values conservatively: the caller admits the
-            // candidate separately, and the diff must not hide a narrowing.
             let classification = match invariant.get("classification").and_then(Value::as_str) {
                 Some("quality") => ConstraintClass::Quality,
                 _ => ConstraintClass::Integrity,

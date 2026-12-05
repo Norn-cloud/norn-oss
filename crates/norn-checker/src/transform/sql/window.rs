@@ -46,8 +46,6 @@ impl Lowering<'_> {
                 return Err(refusal("windows in one SELECT share one OVER (…)", *at));
             }
             over = Some(this);
-            // The window operator has no field for either: lowering past one
-            // would run `SUM(DISTINCT x)` as `SUM(x)`.
             if call.distinct || call.star {
                 let modifier = if call.distinct { "DISTINCT …" } else { "*" };
                 return Err(refusal(

@@ -548,7 +548,6 @@ fn step_approval<E: SqlEngine>(
         CallState,
     )> = None;
     let expected_defs_version = action.pin.as_ref().and_then(|pin| pin.definitions_version);
-    // In the ledger order of the approving commits: the last exact one binds.
     for row in rows {
         let (held, state) = crate::approvals::approved_state(cell, &row)?;
         let exact = crate::approvals::binding(cell, &row, &held)?
@@ -574,8 +573,6 @@ fn step_approval<E: SqlEngine>(
             StepApproval::Superseded
         }
         CallState::Refused(code) => StepApproval::Outcome(failure("Refused", Some(&code))),
-        // S5a: a record the step attempt's own dispatch did not commit is
-        // never its outcome, as the drive's replay of it is refused.
         CallState::Committed(_record)
             if !owns(
                 cell.store(),
@@ -758,8 +755,6 @@ fn dispatch_step<E: SqlEngine>(
     disclosure: &dyn QuestionRuntime<E>,
     now: LogicalTime,
 ) -> Result<Option<(StepOutcome, bool)>, Refusal> {
-    // S5a: the step attempt this dispatch runs the call for, carried to
-    // the gate by this trusted invocation.
     let attempt = crate::approvals::StepAttempt {
         run_id: step.run_id.clone(),
         command: step.command.0.clone(),
@@ -784,11 +779,6 @@ fn dispatch_step<E: SqlEngine>(
                 idempotency_key: step.call_key.clone(),
                 trace: action.trace.map(Into::into),
             };
-            // S2: the request's own authenticated principal, read before
-            // any recorded authority stands in for it. Only a try run as
-            // the requester carries it; a try under the starter's
-            // recorded authority never consumes an approval, even one
-            // recorded after this drive read the step.
             let principal = waiting
                 .then(|| host.authorizer.verified_principal(&starter.subject))
                 .flatten();
@@ -814,12 +804,9 @@ fn dispatch_step<E: SqlEngine>(
             };
             let acting = if waiting { as_requester } else { as_starter };
             match acting(starter, &mut call) {
-                // The requester is not here to run its approved call.
                 None if waiting => Ok(None),
                 None => Ok(Some((failure("Denied", None), true))),
                 Some(Ok(())) => match answer {
-                    // An approval gates the action: the step waits on its
-                    // decision, and the run moves once someone decides.
                     Some(ActionAnswer::Pending(_)) => Ok(None),
                     Some(ActionAnswer::Receipt(receipt)) => Ok(Some((
                         output(receipt.object_type, receipt.object_id, receipt.version)?,
@@ -978,7 +965,6 @@ fn deliver_in<E: SqlEngine>(
     let Err(error) = committed else {
         return Ok(());
     };
-    // Settled already, by another drive.
     if crate::decisions::settled_elsewhere(&error) {
         return Ok(());
     }

@@ -162,10 +162,8 @@ fn closed_shapes_reject_unknown_members_and_kinds() {
         serde_json::json!({ "name": "a.b", "type": { "kind": "integer", "scale": 0 } }),
         serde_json::json!({ "name": "a.b", "type": { "kind": "float" } }),
         serde_json::json!({ "name": "a.b", "type": { "kind": "text" }, "constraints": { "regex": "x" } }),
-        // A timestamp must name its timezone policy: no ambient timezone.
         serde_json::json!({ "name": "a.b", "type": { "kind": "timestamp" } }),
         serde_json::json!({ "name": "a.b", "type": { "kind": "timestamp", "timezone": "local" } }),
-        // Bounds are exact decimal strings, never JSON numbers.
         serde_json::json!({ "name": "a.b", "type": { "kind": "integer" }, "constraints": { "min": 1 } }),
         serde_json::json!({ "name": "a.b", "type": { "kind": "decimal", "scale": 2, "unit": { "system": "si", "code": "kg" } } }),
         serde_json::json!({ "name": "a.b", "type": { "kind": "decimal", "scale": -1 } }),

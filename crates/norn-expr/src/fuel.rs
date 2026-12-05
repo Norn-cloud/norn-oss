@@ -125,7 +125,6 @@ pub fn sort_cost(len: u64) -> u64 {
     let log = if len <= 1 {
         1
     } else {
-        // ⌈log₂ len⌉ for len ≥ 2: the bit width of len − 1.
         u64::BITS.saturating_sub(len.saturating_sub(1).leading_zeros())
     };
     len.saturating_mul(u64::from(log))

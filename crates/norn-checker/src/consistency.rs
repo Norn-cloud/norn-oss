@@ -103,7 +103,6 @@ pub fn check_non_vacuity(theory: &Theory, budget: ChaseBudget) -> Vec<Diagnostic
             Ok(ChaseOutcome::Conflict(conflict)) => {
                 findings.push(vacuous(theory, relation, &conflict));
             }
-            // A refusal stops the run but keeps the contradictions already found.
             Err(error) => {
                 let mut refused = refusal(theory, &error);
                 refused.message = format!(

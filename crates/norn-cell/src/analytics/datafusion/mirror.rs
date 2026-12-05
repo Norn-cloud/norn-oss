@@ -331,7 +331,6 @@ pub(super) fn sync(
     }
     let key = format!("frontier:{}", request.world);
     let published = tenant.catalog.write(|tx| {
-        // Nothing may have moved the mirror since the batch was checked.
         check_batch(tx, request)?;
         for (table, segment) in &installed {
             if catalog::next_segment(tx, table, &request.world)? != segment.seq {
@@ -357,8 +356,6 @@ pub(super) fn sync(
         return Err(refused);
     }
     for name in by_table.keys() {
-        // Best effort: a compaction that cannot run leaves the mirror exact,
-        // and the next sync tries again.
         if let Err(error) = super::compact::compact(engine, tenant, name, &request.world) {
             tracing::warn!(code = %error.code, detail = %error.detail, "mirror compaction failed");
         }

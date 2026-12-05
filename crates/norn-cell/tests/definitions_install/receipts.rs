@@ -224,7 +224,6 @@ fn install_quantity_retry_definition(
     expected: u64,
 ) {
     let mut input = install_input("quantity", at, &model);
-    // Export validation requires digest-shaped identities for these fixtures.
     input.receipt_sha256 = digit.to_string().repeat(64);
     cell.install_definitions(model, input, Some(expected))
         .expect("quantity fixture definitions");

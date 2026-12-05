@@ -15,7 +15,6 @@ fn declarations(entity_root: bool) -> Value {
         serde_json::from_str(include_str!("../../tests/fixtures/jewelry_demo.json"))
             .expect("actual authored source");
     if entity_root {
-        // A separate supported test declaration; the actual App-root pack stays Unknown.
         declarations[1]["payload"]["scope"]["root"] = json!({"kind":"entity","id":"demo.Melt"});
         for artifact in declarations.as_array_mut().expect("artifacts") {
             artifact["provenance"]["sourcePath"] = json!("tests/lifecycle_finite");
@@ -150,7 +149,6 @@ fn lifecycle_input_refusals_never_clip_the_domain() {
         ChallengeError::Limit
     );
 }
-// Separately attributed chart-only declarations isolate the finite input boundary.
 fn cap_source(empty_enum: bool) -> DefinitionSource {
     let mut declarations: Value =
         serde_json::from_str(include_str!("../../tests/fixtures/jewelry_demo.json"))
@@ -403,7 +401,6 @@ fn a_law_blocked_exit_names_its_smallest_blocking_law_set() {
         graph.inputs.nodes[finding.row]["loss_fine_g"],
         norn_ir::RuntimeValue::from_json_text("0").expect("exact")
     );
-    // Recording the loss makes every approved row postable: no dead end remains.
     let mut profile = bounds();
     profile
         .frozen
@@ -561,7 +558,6 @@ fn core_commitment_with_invariants_and_nullable_measures_runs_life_sound_4() {
         ]),
     };
 
-    // 1. Valid measure (unit = "each", currency = null, quantity = 5): sound with zero dead ends.
     let sound_source = make_source(&json!([]));
     let graph = super::lifecycle_tests::authority(&sound_source)
         .lifecycle_graph(
@@ -576,7 +572,6 @@ fn core_commitment_with_invariants_and_nullable_measures_runs_life_sound_4() {
     assert_eq!(graph.initial.len(), 1);
     assert_eq!(graph.soundness().expect("states"), Vec::new());
 
-    // 2. Violating `core.Commitment`'s inherited `single_measure` invariant (both null) refuses initial rows.
     let bad_measure = super::lifecycle_tests::authority(&sound_source)
         .lifecycle_graph(
             &sound_source,
@@ -591,7 +586,6 @@ fn core_commitment_with_invariants_and_nullable_measures_runs_life_sound_4() {
         "inherited single_measure invariant must exclude unlawful initial rows"
     );
 
-    // 3. An integrity invariant that blocks every exit from `promised` is caught as LAW_BLOCKED_EXIT.
     let blocked_source = make_source(&json!([
         {
             "id": "no_terminal_small_qty",

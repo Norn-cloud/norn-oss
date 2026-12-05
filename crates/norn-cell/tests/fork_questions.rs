@@ -427,7 +427,6 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
         Err(CellError::ForkInvalidWorld)
     ));
 
-    // Unrelated world in QueryContext fails closed.
     let mut wrong_ctx = ctx.clone();
     wrong_ctx.world = "unrelated-world".to_owned();
     assert!(matches!(
@@ -437,7 +436,6 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
         Err(CellError::ForkInvalidWorld)
     ));
 
-    // Evaluating in the fork binds World::Fork, simulated: true, and isolated pins.
     let mut fork_ctx = ctx.clone();
     fork_ctx.world = "port-strike".to_owned();
     let fork_all = fork_cell
@@ -445,7 +443,6 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
         .evaluate_question_in_fork(&plan, fork_ctx.clone(), |_| Ok(true))?;
     assert_fork_world_pin_isolated(&main_all, &fork_cell, &fork_all)?;
 
-    // Read PDP visibility and privacy withholding across compare.
     assert_fork_pdp_and_withholding(&main_cell, &fork_cell, &plan, ctx, fork_ctx)?;
     Ok(())
 }
@@ -527,7 +524,6 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
     let base = main_cell.store().verified_head()?;
 
-    // Fork A: updates week 1 (+25), leaves week 2 unchanged, adds week 3 (+30).
     let mut fork_a = open_sim_cell(
         main_cell.store().fork("option-a", &base)?,
         Arc::new(AtomicU64::new(0)),
@@ -538,7 +534,6 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
         .store()
         .evaluate_question_in_fork(&plan, ctx.clone(), |_| Ok(true))?;
 
-    // Fork B: lowers week 1 (-10 via overwrite of w1-a from 80 -> 70), leaves week 2 unchanged.
     let mut fork_b = open_sim_cell(
         main_cell.store().fork("option-b", &base)?,
         Arc::new(AtomicU64::new(0)),
@@ -587,7 +582,6 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
         Some(Decimal::parse("30.000000")?)
     );
 
-    // Compare sibling decision forks A vs B: week 1 is 70 - 105 = -35; week 3 removed (-30).
     let a_vs_b = compare_forks(&ans_a, &ans_b)?;
     assert!(a_vs_b.baseline.simulated && a_vs_b.candidate.simulated);
     assert_ne!(a_vs_b.baseline.query_pin, a_vs_b.candidate.query_pin);
@@ -642,7 +636,6 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
     let base = main_cell.store().verified_head()?;
     let fork_store = main_cell.store().fork("option-check", &base)?;
 
-    // Different metric over same grain, scope, and effective window must fail closed.
     let fork_input =
         fork_store.evaluate_question_in_fork(&input_plan, ctx.clone(), |_| Ok(true))?;
     assert!(matches!(
@@ -650,7 +643,6 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
         Err(CellError::ComputeRefused("core.compute.stale_input"))
     ));
 
-    // Different time_window.start with identical grain, scope, and effective_as_of must fail closed.
     let fork_later_window =
         fork_store.evaluate_question_in_fork(&later_window_plan, ctx.clone(), |_| Ok(true))?;
     assert!(matches!(
@@ -658,7 +650,6 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
         Err(CellError::ComputeRefused("core.compute.stale_input"))
     ));
 
-    // Mismatched scope fails closed.
     let fork_recovered =
         fork_store.evaluate_question_in_fork(&recovered_plan, ctx, |_| Ok(true))?;
     let mut bad_scope = fork_recovered.clone();
@@ -668,7 +659,6 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
         Err(CellError::ComputeRefused("core.compute.stale_input"))
     ));
 
-    // Forged base_query_pin (mismatching fork_query_pin) fails closed.
     let mut forged = fork_input;
     main_recovered
         .query_pin
@@ -678,7 +668,6 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
         Err(CellError::ForkInvalidWorld)
     ));
 
-    // Tampered result_pin fails closed.
     let mut tampered_pin = fork_recovered.clone();
     tampered_pin.result_pin = "forged-result-pin".to_owned();
     assert!(matches!(
@@ -775,7 +764,6 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
         Err(CellError::WorldSimulationForbidden)
     ));
 
-    // Fork decision world D_1 at main's verified head (inherits nonempty outbox).
     let fork_dispatches = Arc::new(AtomicU64::new(0));
     let d1_store = main_cell.store().fork("decision-d1", &main_head_before)?;
     let mut d1_cell = open_sim_cell(d1_store, Arc::clone(&fork_dispatches))?;
@@ -794,7 +782,6 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
 
     qualify_nested_scenario_fork(&d1_cell, &d1_answer, main_head_before.commits, &plan, &ctx)?;
 
-    // FORK-NONINTERFERE: main's store image, head, outbox, metrics, and dispatch count are unchanged.
     assert_eq!(main_cell.store().image()?, main_image_before);
     assert_eq!(main_cell.store().verified_head()?, main_head_before);
     assert_eq!(main_cell.pending_commands()?.len(), 1);

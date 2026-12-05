@@ -156,8 +156,6 @@ pub(crate) fn check_lifecycle_writes<E: 'static, C, T, V: CommitView + ?Sized>(
     let mut recorded: Option<BTreeMap<FactKey, Recorded<'_>>> = None;
     let mut fuel = TurnFuel::default();
     for write in &commit.writes {
-        // Only the exact write a sealed observation prepared is exempt; any
-        // other write in the same commit is an ordinary command mutation.
         if authorized
             .as_ref()
             .is_some_and(|index| index.authorizes(write))
@@ -262,9 +260,6 @@ fn recorded_fact_events<'c, E: 'static, C, T>(
     model: CommitModel<'_, '_>,
 ) -> BTreeMap<FactKey, Recorded<'c>> {
     let mut recorded: BTreeMap<FactKey, Recorded<'c>> = BTreeMap::new();
-    // Evidence is identified by type: a host whose ledger events are neither
-    // records none, so it creates a lifecycle-bearing object only in an
-    // admitted initial state.
     for event in &commit.events {
         let event: &dyn std::any::Any = event;
         let fact = if let Some(fact) = event.downcast_ref::<FactEvent>() {
@@ -429,8 +424,6 @@ pub(crate) fn check_update_lifecycles(
         });
     }
     let (replayed, set_properties) = replay.replay(events, fuel)?;
-    // Compared as the host stores both rows, so a stored row that predates a
-    // declared default is not a change.
     let reached = replay.effective(&replayed)?;
     let written = replay.effective(values)?;
     let state = |values: &JsonObject, lifecycle: &PropertyId| match values.get(lifecycle.as_str()) {
@@ -665,8 +658,6 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
             | FactEvent::NamingSeriesCounterSeeded { .. }
             | FactEvent::InvariantRefused { .. } => None,
         };
-        // Evidence binds to the exact concrete type created: a sibling
-        // subtype sharing the hierarchy root and key proves nothing here.
         if subject.is_some_and(|subject| subject != self.key) {
             return Err(unrecorded(
                 "the recorded evidence names another type than the written object",
@@ -690,10 +681,6 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
                 ..
             } => self.transition(current, lifecycle, transition, from, to, fuel)?,
             FactEvent::Deleted { .. } => self.delete(current)?,
-            // An aggregate restates an object that existed before the
-            // commit: it cannot describe one the commit creates, and for one
-            // that exists it restates the granular events beside it, so it
-            // neither moves nor justifies anything.
             FactEvent::Modified { .. } => {
                 if self.stored.is_none() {
                     return Err(unrecorded(
@@ -701,7 +688,6 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
                     ));
                 }
             }
-            // No object state of this subject.
             FactEvent::CommandEnqueued { .. }
             | FactEvent::NamingSeriesAllocated { .. }
             | FactEvent::NamingSeriesCounterSeeded { .. }
@@ -740,8 +726,6 @@ impl<'r, 'a> LifecycleReplay<'r, 'a> {
                 lifecycle.as_str()
             )));
         }
-        // As decision preparation stores it, so a guard never reads
-        // two representations of one instant as different values.
         let value =
             catalog.canonicalize_working_temporal_value(&key.object_type, property.as_str(), value);
         replayed.insert(property.as_str().to_owned(), value);
@@ -924,7 +908,6 @@ mod stamped_replay_tests {
             ),
             Ok(())
         );
-        // The same row with no stamp is a caller writing a rules-only value.
         assert!(rules_only(
             replay(
                 &note("N-1"),
@@ -1145,8 +1128,6 @@ mod update_replay_tests {
     /// value is preserved.
     #[test]
     fn existing_object_with_unresolved_lifecycle_fails_closed() {
-        // Declaring a lifecycle on a non-enum property puts `status` in
-        // `lifecycle_properties` while leaving `lifecycles` empty.
         let definition = decode_type(serde_json::json!({
             "name": "test.Broken",
             "properties": [
@@ -1240,7 +1221,6 @@ mod update_replay_tests {
             },
         ];
 
-        // Forged Set: written keeps `pages = 0` even though `Set` claimed 5.
         let forged = put_commit(
             &key,
             serde_json::json!({ "status": "active", "pages": 0, "note": null }),
@@ -1263,8 +1243,6 @@ mod update_replay_tests {
             "unexpected result {err:?}"
         );
 
-        // Truthful Set (`pages = 5` matches `written`) + unrecorded edit to
-        // `note` in the mutable target state `active`: admitted.
         let truthful = put_commit(
             &key,
             serde_json::json!({ "status": "active", "pages": 5, "note": "updated" }),

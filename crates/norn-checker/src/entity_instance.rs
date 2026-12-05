@@ -219,7 +219,6 @@ impl EffectiveObjectType {
                     | PropertyType::JsonExt { .. } => None,
                 })
                 .collect(),
-            // A standalone view is a lowered v1 root, which declares none.
             lifecycles: Vec::new(),
         })
     }
@@ -452,7 +451,6 @@ impl EffectiveProperty {
         let kind = resolved_kind(&resolved.ty);
         let constraints = resolved.constraints().into_iter().cloned().collect();
         let mut property = Self::new(resolved.property, kind, constraints, resolved.nullable());
-        // An override without its own default keeps the inherited one.
         if let PropertyKind::Stored { default } = &mut property.property_kind {
             *default = resolved.default.cloned();
         }
@@ -1130,7 +1128,6 @@ impl EffectiveProperty {
             return Err(InstanceError::Unsupported(reason));
         }
         let value = match (&self.kind, &default.0) {
-            // An integer default is an exact decimal string in IR.
             (EffectiveKind::Base(PropertyType::Integer { .. }), JsonValue::String(text)) => text
                 .parse::<i64>()
                 .map(Value::from)
@@ -1172,7 +1169,6 @@ impl EffectiveProperty {
             }
         }
         for (pattern, regex) in &self.patterns {
-            // A pattern that does not compile is reported by `unsupported`.
             if !regex.as_ref().is_some_and(|regex| regex.is_match(text)) {
                 return Err(InstanceError::ConstraintViolation(format!(
                     "does not match pattern {pattern:?}"
@@ -1693,13 +1689,10 @@ pub(crate) const LAYER_DEPENDENT: &[&str] = &[
     set_codes::LAYER_SCOPE_MISMATCH,
     object_codes::RESERVED_MEMBER_SEPARATOR,
     object_codes::UNNAMESPACED_MEMBER,
-    // A scope holds a type and the extensions of it side by side.
     object_codes::EXTENSION_OF_LOCAL_TYPE,
 ];
 
 impl EffectiveCatalog {
-    // Admission evidence stays separate from the value/model contract carried
-    // into the existing compute plan and checked again by the native cell.
     pub(crate) fn record_conserved_metric_terms(
         &mut self,
         object_type: &str,
@@ -1737,9 +1730,6 @@ impl EffectiveCatalog {
         .filter(|finding| {
             finding.severity == DiagnosticSeverity::Error
                 && !LAYER_DEPENDENT.contains(&finding.code.as_str())
-                // These are new-admission limits, not read/runtime
-                // compatibility rules. The separate full artifact-set
-                // admission path still reports them.
                 && finding.code.as_str() != crate::codes::IDENTIFIER_TOO_LONG
         })
         .collect();
@@ -1760,8 +1750,6 @@ impl EffectiveCatalog {
             base: EntityModel::EMPTY,
             tenant: None,
         };
-        // A refused effective view is a blocking finding on every artifact; the
-        // catalog never serves an empty view as if no type were registered.
         let mut effective = match effective_object_types(&layer.as_model(), &context) {
             Ok(effective) => effective,
             Err(refusal) => {
@@ -1810,7 +1798,6 @@ impl EffectiveCatalog {
                     Ok(object_type)
                 }
             } else {
-                // A duplicate definition of a registered name.
                 Err(blocking(&BTreeSet::from([own_id]))
                     .cloned()
                     .unwrap_or_else(|| {
@@ -2121,8 +2108,6 @@ mod tests {
             "a b c"
         );
         assert_eq!(normalize_text("abc", &[Uppercase]), "ABC");
-        // "e" + combining acute composes under NFC; the "fi" ligature only
-        // under NFKC.
         assert_eq!(normalize_text("e\u{301}", &[Nfc]), "\u{e9}");
         assert_eq!(normalize_text("\u{fb01}", &[Nfc]), "\u{fb01}");
         assert_eq!(normalize_text("\u{fb01}", &[Nfkc]), "fi");
@@ -2422,8 +2407,6 @@ mod tests {
 mod declared_rounding_tests {
     use super::*;
     proptest::proptest! {
-        // Half the cases sit within 0.015 of the 1.005 max (either sign), where
-        // half-away-from-zero rounding crosses the bound.
         #[test]
         fn val_round_materialization_is_idempotent_and_bounds_use_stored_value(coefficient in proptest::prop_oneof![2 => -10000_i32..10000, 1 => 990_i32..1020, 1 => -1020_i32..-990]) {
             let property: norn_ir::Property = serde_json::from_str(r#"{"id":"amount","type":{"kind":"decimal","scale":2,"rounding":"half_away_from_zero"},"constraints":{"max":"1.005"}}"#).expect("property");

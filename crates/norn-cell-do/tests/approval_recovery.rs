@@ -825,7 +825,6 @@ fn without_attempt(path: &Path) {
 #[test]
 fn a_held_direct_call_under_a_steps_key_never_commits_through_its_approval() {
     let directory = tempfile::tempdir().unwrap();
-    // No step waits on the key: a direct call's approval.
     let path = directory.path().join("ended.sqlite");
     let id = parked_step(&path);
     let (step, _key) = step_and_key(&path);
@@ -838,7 +837,6 @@ fn a_held_direct_call_under_a_steps_key_never_commits_through_its_approval() {
     assert_eq!(melt(&cell).0, 404, "nothing committed");
     assert_eq!(standing(&cell, &id), reserved, "final");
 
-    // A step waits on the key: only its own dispatch runs the call.
     let path = directory.path().join("waiting.sqlite");
     let id = parked_step(&path);
     without_attempt(&path);
@@ -1000,7 +998,6 @@ fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_c
     let cell = cell_on(file(&path), false);
     let raced = std::cell::Cell::new(false);
     let as_starter = |starter: &RunStarter, dispatch: Dispatch<'_>| {
-        // After the drive read the step, before its dispatch holds the cell.
         let (status, decided) = approve(&cell, &id);
         assert_eq!(status, 200, "{decided}");
         raced.set(true);
@@ -1134,7 +1131,6 @@ fn of_two_approvals_of_a_steps_call_the_later_commit_binds() {
     let first = parked_step(&path);
     let cell = cell_on(file(&path), false);
     approve_racing_a_revision(&cell, &first);
-    // Park the step's call anew until its id sorts before the first one's.
     let mut seen = vec![first.clone()];
     let mut later = None;
     for revision in 2..=17 {
@@ -1256,8 +1252,6 @@ fn a_stale_drive_denied_after_the_requesters_commit_delivers_the_commit() {
     let cell = cell_on(file(&path), false);
     let raced = std::cell::Cell::new(false);
     let as_starter = |starter: &RunStarter, dispatch: Dispatch<'_>| {
-        // After the drive read the step, before its dispatch holds the cell:
-        // approved, and committed by the requester's own request.
         let decided = approve_dispatching(&cell, &id, &|| {});
         assert_eq!(decided, committed(), "{decided}");
         assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));

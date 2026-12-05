@@ -465,7 +465,6 @@ fn maintenance_dst_decision_resolves_and_refuses_dst_anomalies() {
         .type_event(Value::object::<&str>([]))
         .expect("event");
 
-    // Fall-back ambiguity refused under "reject".
     let ambiguous_reject = admitted
         .validate_slice(Value::object([
             ("local_start", Value::from("2025-11-02T01:30:00")),
@@ -486,7 +485,6 @@ fn maintenance_dst_decision_resolves_and_refuses_dst_anomalies() {
         .is_err()
     );
 
-    // Fall-back ambiguity resolved under "earlier": [05:30Z, 08:30Z) ∩ [06:00Z, 09:00Z) = 9000s.
     let ambiguous_earlier = admitted
         .validate_slice(Value::object([
             ("local_start", Value::from("2025-11-02T01:30:00")),
@@ -512,7 +510,6 @@ fn maintenance_dst_decision_resolves_and_refuses_dst_anomalies() {
         Some(&RuntimeValue::Number(Decimal::parse("9000").unwrap()))
     );
 
-    // Spring-forward nonexistent wall time refused under ALL policies.
     for policy in ["reject", "earlier", "later"] {
         let gap_slice = admitted
             .validate_slice(Value::object([

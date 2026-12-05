@@ -61,8 +61,6 @@ impl QuestionRuntime<NativeEngine> for Bounded {
         capability: ReadCapability,
         row: Option<&ObjectRecord>,
     ) -> Result<AccessRequest, Refusal> {
-        // The PDP request for an ungranted metric names no grant the caller
-        // holds.
         let actor = if row.is_none() && self.ungranted == Some(question) {
             "nobody"
         } else {
@@ -244,7 +242,6 @@ fn an_ad_hoc_answer_applies_d53_per_bucket() {
             "{bucket}"
         );
     }
-    // The viewer's trace of a suppressed bucket discloses no member value.
     let bucket = viewer["rows"]
         .as_object()
         .unwrap()
@@ -277,13 +274,9 @@ fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
     let baseline = evaluate(&cell, None, &question("gold"));
     assert_eq!(baseline.status, 403);
     let mut inadmissible = question("gold");
-    // Outside the bounded profile: an ordering filter.
     inadmissible["filter"] =
         json!([{"path": {"property": "metal"}, "operator": "gt", "value": "gold"}]);
-    // Anonymous, inadmissible: the denial, not the 422.
     assert_eq!(evaluate(&cell, None, &inadmissible).body, baseline.body);
-    // A declared metric the caller holds no grant on — here the ratio's
-    // numerator, read only transitively: the same denial, for any question.
     cell.runtime.ungranted = Some("demo.recovered");
     assert_eq!(
         evaluate(&cell, ADMIN, &question("gold")).body,
@@ -297,7 +290,6 @@ fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
         &json!({"question": question("gold"), "lineageRef": "0".repeat(64), "bucket": "\"2026-10-19\""}),
     );
     assert_eq!(trace.body, baseline.body);
-    // Granted again, the inadmissible question gets its diagnostics.
     cell.runtime.ungranted = None;
     let refused = evaluate(&cell, ADMIN, &inadmissible);
     assert_eq!(refused.status, 422, "{}", refused.body);
@@ -341,7 +333,6 @@ fn a_ratio_is_refused_unless_the_denominators_type_is_readable_too() {
         .as_mut()
         .unwrap()
         .semantic_model = norn_ir::ObjectTypeName("demo.Unreadable".into());
-    // The numerator still sums the type the caller reads.
     assert!(definitions.iter().any(|definition| {
         definition.name == numerator
             && definition
@@ -420,7 +411,6 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
     let mut cell = cell();
     let mut undeclared = question("gold");
     undeclared["aggregate"] = json!([{"metric": "demo.margin"}]);
-    // Full grant: the 422 says where.
     let refused = evaluate(&cell, ADMIN, &undeclared);
     assert_eq!(refused.status, 422, "{}", refused.body);
     let refused = json_of(&refused);
@@ -436,8 +426,6 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
         unknown[0]["span"]["pointer"],
         "/question/aggregate/0/metric"
     );
-    // Partial grant (no grant on demo.input, which this question does not read):
-    // undeclared and ungranted are one denial, byte for byte.
     cell.runtime.ungranted = Some("demo.input");
     let baseline = evaluate(&cell, None, &question("gold"));
     assert_eq!(baseline.status, 403);
@@ -448,7 +436,6 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
     assert_eq!(hidden_undeclared.status, 403);
     assert_eq!(hidden_undeclared.body, hidden_ungranted.body);
     assert_eq!(hidden_undeclared.body, baseline.body);
-    // A question within the partial grant still answers.
     let mut recovered = question("gold");
     recovered["aggregate"] = json!([{"metric": "demo.recovered"}]);
     assert_eq!(evaluate(&cell, ADMIN, &recovered).status, 200);
@@ -495,7 +482,6 @@ fn the_question_catalog_lists_only_what_the_caller_may_read() {
     assert_eq!(catalog["operators"], json!(["eq", "ne"]));
     assert_eq!(catalog["maxGroupBy"], json!(4));
     assert_eq!(catalog["maxBuckets"], json!(analytics::AD_HOC_MAX_BUCKETS));
-    // An ungranted operand is not listed, nor is any ratio over it.
     cell.runtime.ungranted = Some("demo.recovered");
     let narrowed = call(&cell, "GET", "/v1/questions:catalog", ADMIN, "");
     assert_eq!(names(&json_of(&narrowed)), ["demo.input"]);

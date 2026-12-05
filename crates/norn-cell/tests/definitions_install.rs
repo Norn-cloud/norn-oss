@@ -292,10 +292,6 @@ fn decimal_unit_model(unit: &str) -> Model {
 pub(crate) fn model_set(model: &Model, scope: &serde_json::Value) -> String {
     let mut artifacts: Vec<serde_json::Value> = model
         .object_types()
-        // The projected test model includes the host-owned manifest table,
-        // but installed definition sets contain admitted user artifacts only.
-        // In particular, internal camelCase storage fields must not be
-        // mislabeled as EntityIR property ids.
         .filter(|object_type| object_type.name.as_str() != OWNED_ROWS_TYPE)
         .map(|object_type| {
             let type_name = object_type.name.as_str();
@@ -2129,8 +2125,6 @@ fn subtype_key_model(with_key: bool) -> Model {
     } else {
         json!([])
     };
-    // Keep the fixture's inheritance and properties. Omit the separate
-    // customer-number key so it cannot mask subtype-key conflicts.
     model_from_json(vec![
         json!({"name":"crm.Customer","properties":[{"id":"customer_number","type":{"kind":"text"}}]}),
         json!({"name":"crm.KeyAccount","extends":"crm.Customer","properties":[{"id":"account_manager","type":{"kind":"text"}}]}),

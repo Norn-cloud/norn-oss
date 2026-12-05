@@ -139,18 +139,12 @@ fn verify_visible_pending_candidate<E: SqlEngine>(
             bundle_records_visible(input, allowed_evidence, &bundle)
         }
         PendingCandidate::Conflict(conflict) => {
-            // 1. Verify the incoming bundle itself (ignore invalid/forged candidates).
             if !verify_or_ignore(reader.recheck_mapping_bundle(&conflict.incoming))? {
                 return Ok(false);
             }
-            // 2. Apply row visibility on the rederived incoming bundle BEFORE looking up
-            //    related retained evidence so excluded conflicts never leak refusals.
             if !bundle_records_visible(input, allowed_evidence, &conflict.incoming)? {
                 return Ok(false);
             }
-            // 3. Verify all committed bundles bound to this event and compare against
-            //    related retained source-event evidence; propagate any verification error
-            //    so a corrupted accepted or related bundle fails closed.
             let event_keys =
                 crate::mapping_identity::keys(&conflict.incoming.raw, &conflict.incoming.input)?
                     .map(|k| norn_ir::canonical::nfc(&k));

@@ -116,7 +116,6 @@ fn a_decider_decides_once_and_the_run_moves_on() {
     let run = start(&cell, "refund-1");
     assert_eq!(run["state"], json!("awaiting_perform_ask_review"));
     assert_eq!(run["steps"][0]["waitingOn"], json!("decision"));
-    // The starter is not a decider: the run waits on no decision it may decide.
     assert_eq!(run["decision"], Value::Null);
 
     let (status, page) = cell.get("/v1/decisions", "&state=pending", ADMIN);
@@ -148,7 +147,6 @@ fn a_decider_decides_once_and_the_run_moves_on() {
         json!({ "id": id, "expiresAtMs": decision["expiresAtMs"] })
     );
 
-    // A non-decider sees no decision, and the badge count is 0 for it.
     assert_eq!(
         cell.get("/v1/decisions", "&state=pending&limit=0", MEMBER)
             .1,
@@ -175,7 +173,6 @@ fn a_decider_decides_once_and_the_run_moves_on() {
         json!({ "id": "refund-1", "state": "completed" })
     );
 
-    // The same key and body replays the same commit; another body conflicts.
     let (status, replayed) = decide(&cell, &id, ADMIN, &answer, NOW);
     assert_eq!(status, 200, "{replayed}");
     assert_eq!(replayed["outcome"], json!("replayed"));
@@ -187,7 +184,6 @@ fn a_decider_decides_once_and_the_run_moves_on() {
         (409, &json!("decision.idempotency_conflict"))
     );
 
-    // A second decider learns who was first, and what, since it reads the run.
     let (status, resolved) = decide(&cell, &id, OWNER, &other, NOW);
     assert_eq!(status, 409, "{resolved}");
     assert_eq!(resolved["code"], json!("decision.resolved"));
@@ -271,8 +267,6 @@ fn an_expired_decision_is_gone() {
         (status, &expired["code"]),
         (410, &json!("decision.expired"))
     );
-    // The run received the step's typed `Expired` failure, in the same commit
-    // that recorded the resolution; a later call learns it expired.
     let (_, run) = call(&cell, "GET", "/v1/runs/refund-3", SCOPE, MEMBER, "", later);
     assert_eq!(run["state"], json!("failed_expired"), "{run}");
     assert_eq!(run["terminal"], json!(true));
@@ -316,8 +310,6 @@ fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
     let id = page["items"][0]["id"].as_str().unwrap().to_owned();
 
     let answer = json!({ "choice": "approve", "idempotencyKey": "k-law-1" });
-    // Admin holds refusal-detail disclosure: gets structured `reason` (with empty
-    // evaluated values, since the decider law could not be evaluated) and `decidedAt`.
     let (status, admin_refusal) = decide(&cell, &id, ADMIN, &answer, NOW);
     assert_eq!(status, 403, "{admin_refusal}");
     assert_eq!(admin_refusal["code"], json!("decision.law_not_satisfied"));
@@ -332,8 +324,6 @@ fn decision_law_refusal_discloses_reason_by_policy_and_stamps_decided_at() {
     );
     assert_eq!(admin_refusal["reason"]["values"], json!({}));
 
-    // Member lacks refusal-detail disclosure: `reason` is redacted (`null`),
-    // explanation is replaced with the unproven-detail message, `decidedAt` stays.
     let (status, member_refusal) = decide(&cell, &id, MEMBER, &answer, NOW);
     assert_eq!(status, 403, "{member_refusal}");
     assert_eq!(member_refusal["code"], json!("decision.law_not_satisfied"));
@@ -406,7 +396,6 @@ fn flow_decision_refusal_disclosure_binds_solely_to_decision_action() {
     let policy =
         ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     let principals = FixturePrincipals::new(FIXTURES, policy.caller());
-    // Grant disclosure on the option's `effect.action`, NOT on `norn.decision.decide`.
     let host = DevHost::from_store(opened.store, scope.clone(), |command| {
         command.payload.clone()
     })
@@ -523,7 +512,6 @@ fn studio_decision_and_run_documents_match_the_served_routes() {
         NOW + 2 * 86_400,
     );
 
-    // Vary only the decider's optional law in the installed test flow.
     let with_law = LOWERED.replace(
         "decider: {roles: ['admin', 'owner']}",
         "decider: {roles: ['admin', 'owner'], law: 'ops.refund.review'}",

@@ -733,8 +733,6 @@ fn validate_action_effect_program(
             let path = format!("payload.effectProgram.{member}");
             require_non_empty_field(program, member, &path, diagnostics, artifact_id, CODE);
         }
-        // Use the canonical closed enum for nested collection declarations,
-        // including their row guard and derivation shapes.
         if let Err(error) =
             serde_json::to_value(value).and_then(serde_json::from_value::<ActionEffectProgram>)
         {

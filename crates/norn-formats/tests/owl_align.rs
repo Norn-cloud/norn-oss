@@ -122,7 +122,6 @@ fn owl_alignment_classifies_every_class_by_its_lineage() {
             "{loan}"
         );
     }
-    // A reviewed precedence resolves the conflict and names what it sets aside.
     let aligned = align(&interfaces, &admission, &table(true)).unwrap();
     assert!(matches!(
         finding(&aligned.findings, "ex.ln.SecuredLoan"),
@@ -223,7 +222,6 @@ fn owl_alignment_held_lineage_is_a_reported_residual() {
         class: format!("{LN}Loan"),
         note: "only the creditor's right is a claim.".into(),
     });
-    // A held class may not also be an anchor.
     let error = align(&interfaces, &admission, &alignment).unwrap_err();
     assert!(error.contains("also an anchor"), "{error}");
     alignment
@@ -292,7 +290,6 @@ fn owl_alignment_held_descendants_still_report_their_anchors() {
         class: format!("{LN}Loan"),
         note: "only the creditor's right is a claim.".into(),
     });
-    // A direct anchor below a held class is refused, not silently held.
     let mut anchored_below = alignment.clone();
     anchored_below.anchors.push(anchor(
         &format!("{LN}SecuredLoan"),
@@ -305,11 +302,8 @@ fn owl_alignment_held_descendants_still_report_their_anchors() {
         error.contains("SecuredLoan") && error.contains("held"),
         "{error}"
     );
-    // A secured loan is also collateral here: through that second parent it
-    // reaches core.Resource beside the contract's core.Commitment.
     with_parent(&mut interfaces, "ex.ln.SecuredLoan", "ex.ln.Collateral");
     let aligned = align(&interfaces, &admission, &alignment).unwrap();
-    // Read through the wire form, as the import report shows it.
     let wire = |name: &str| serde_json::to_value(finding(&aligned.findings, name)).unwrap();
     let secured = wire("ex.ln.SecuredLoan");
     assert_eq!(secured["outcome"], "held", "{secured}");

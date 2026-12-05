@@ -247,8 +247,6 @@ mod tests {
                 message: String::new(),
             },
         ];
-        // `RuntimeValueError::VARIANT_COUNT` is generated from the enum declaration,
-        // so omitting a newly added variant from `cases` fails even if `position` is updated.
         assert_eq!(cases.len(), RuntimeValueError::VARIANT_COUNT);
         let position = |error: &RuntimeValueError| -> usize {
             match error {

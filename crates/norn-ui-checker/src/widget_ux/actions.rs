@@ -158,10 +158,6 @@ impl UxChecker<'_, '_, '_, '_> {
                 return;
             }
         };
-        // Parent/row mutations intentionally carry their bounded canonical
-        // payloads as opaque JSON leaves. Permit only whole-value forwarding
-        // from the matching declared form draft member; member access or
-        // expression composition remains subject to normal ZEN type checks.
         if self.is_parent_rows_draft_json_mapping(
             source,
             schema,
@@ -172,16 +168,9 @@ impl UxChecker<'_, '_, '_, '_> {
         ) {
             return;
         }
-        // Empty lists are type-correct for any array item schema, but the
-        // expression checker needs an expected `List<T>` to infer their
-        // element type. Their shape is exact and they have no members to
-        // validate, so admit this literal for array and JSON inputs directly.
         if source.as_str().trim() == "[]" && schema_accepts_empty_array(schema) {
             return;
         }
-        // Let the expression checker infer the exact constructed record shape;
-        // ActionIR schemas are then checked recursively below so optional
-        // object members need not be fabricated in every expression.
         match check_expression_with_sources(
             &expression,
             env,
@@ -189,9 +178,6 @@ impl UxChecker<'_, '_, '_, '_> {
             &norn_ir::ResourceLimitProfile::norn_limits_v1(),
         ) {
             Ok((checked, construction)) => {
-                // InferredType intentionally erases Integer versus Decimal.
-                // Check every constructed integer leaf against its own source,
-                // retaining all members when list inference joins their types.
                 let sources = construction.as_ref().map(|source| vec![source]);
                 #[expect(
                     clippy::wildcard_enum_match_arm,

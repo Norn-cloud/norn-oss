@@ -174,8 +174,6 @@ fn a_decide_graph_writes_only_the_declared_members_its_schema_admits() {
         .map(|row| (row.target.member.id(), row.via))
         .collect();
     writes.sort();
-    // `create` writes the object; `transition` writes `submit` and `approve`
-    // of `status`, the only lifecycle the schema names.
     assert_eq!(
         writes,
         [
@@ -223,7 +221,6 @@ fn dependencies_resolve_to_exact_versions_including_the_base() {
         .artifact("commerce.SalesOrder.entity", "0.1.0")
         .expect("the referenced base artifact is pinned");
     assert!(!base.candidate);
-    // Base definitions are projected too, so rules can reach them.
     assert!(catalog.contains(&invoice_transition()));
 }
 
@@ -302,7 +299,6 @@ fn a_mapping_observes_members_and_declares_gaps() {
             ("type:commerce.SalesOrder".to_owned(), MapRule::Object {}),
         ]
     );
-    // Observation is not authorship: a mapping adds no write.
     assert_eq!(catalog.writes, []);
 }
 
@@ -565,8 +561,6 @@ fn row_mutations_project_installed_and_local_child_types_through_inheritance() {
 
 #[test]
 fn installed_dependencies_of_installed_artifacts_are_projected() {
-    // A candidate pack ships an installed action; the action's entity is
-    // installed too and only the action references it.
     let pack = envelope(
         ir::Envelope::draft(
             "commerce.invoicing.pack",
@@ -703,8 +697,6 @@ fn writes_and_mappings_of_inherited_members_bind_the_declaring_supertype() {
         })
     );
     let targets: Vec<&MemberRef> = catalog.mappings.iter().map(|row| &row.target).collect();
-    // The inherited lifecycle property binds the parent's row; the object
-    // row is the map's own type.
     assert_eq!(targets.len(), 2);
     assert!(targets.contains(&&request_member(Member::Property {
         type_name: "shop.Request".to_owned(),
@@ -758,8 +750,6 @@ fn approve_action(id: &str, object_kind: &str, entity: &str, version: &str) -> A
 
 #[test]
 fn an_installed_supertype_reached_only_by_name_is_projected() {
-    // The candidate subtype names its installed supertype through `extends`
-    // and declares no envelope dependency on it.
     let [parent, child] = request_types();
     let action = approve_action(
         "shop.approve.action",
@@ -779,11 +769,6 @@ fn an_installed_supertype_reached_only_by_name_is_projected() {
 
 #[test]
 fn two_installed_versions_of_one_type_bind_only_what_admission_binds() {
-    // The checker does not admit two definitions of one type name: the
-    // entity model reports a duplicate and neither version has an effective
-    // view, so inherited members and owned collections fail closed. The
-    // catalog binds exactly what admission binds: the pinned type's own
-    // row, and nothing it would have to derive.
     let [parent, child] = request_types();
     let mut newer_child = serde_json::to_value(&child).expect("envelope encodes");
     newer_child["version"] = json!("2.0.0");
@@ -800,15 +785,11 @@ fn two_installed_versions_of_one_type_bind_only_what_admission_binds() {
         "1.0.0",
     );
     let catalog = catalog(&[action], &base);
-    // `approve` is inherited from `shop.Request`; with no admitted lineage
-    // it binds nothing.
     assert_eq!(catalog.writes, []);
 }
 
 #[test]
 fn a_decide_graph_writes_an_installed_type_it_names() {
-    // The decision names `commerce.PurchaseOrder`, which only the installed
-    // base defines, and declares no envelope dependency on it.
     let order = envelope(read_json(
         "fixtures/ir/entity-v2/artifact-set/commerce-purchase-order.entity.json",
     ));
@@ -912,7 +893,6 @@ fn over_every_admitted_fixture_set_the_catalog_writes_what_admission_admits() {
         let case: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("case reads"))
                 .expect("case parses");
-        // Admitted registry-layer sets (a tenant layer needs its own context).
         if case["expect"]
             .as_array()
             .is_none_or(|expect| !expect.is_empty())
@@ -1399,8 +1379,6 @@ fn interface_lifecycle_catalog_fixtures() -> Vec<ArtifactEnvelope> {
             "lifecycles": [ir::lifecycle("status", &["open"], &["done"], json!([ir::transition("finish", &["open"], "done")]))]
         })),
     );
-    // Child interface sorts AFTER parent alphabetically and inherits `status`
-    // without redeclaring it in `properties`, while narrowing `finish` with a guard.
     let child_iface = artifact(
         "test.z.ChildContract.interface",
         &ir::interface(json!({
@@ -1444,7 +1422,6 @@ fn interface_lifecycles_project_and_pin_narrowing_child_transitions() {
     let fixtures = interface_lifecycle_catalog_fixtures();
     let catalog = admitted_catalog(&fixtures, &[]);
 
-    // Parent interface projects PropertyRow.lifecycle, states, and transition.
     let parent_status = catalog
         .properties
         .iter()
@@ -1459,7 +1436,6 @@ fn interface_lifecycles_project_and_pin_narrowing_child_transitions() {
         ["open", "done"]
     );
 
-    // Child interface projects Member::State rows even though `status` is inherited.
     let child_open_state = MemberRef {
         artifact_id: "test.z.ChildContract.interface".to_owned(),
         version: "1.0.0".to_owned(),
@@ -1474,7 +1450,6 @@ fn interface_lifecycles_project_and_pin_narrowing_child_transitions() {
         "child interface emits state rows for inherited lifecycle property"
     );
 
-    // FireTransition write pins the narrowing child interface (not parent `test.a.ParentContract`).
     let child_transition = MemberRef {
         artifact_id: "test.z.ChildContract.interface".to_owned(),
         version: "1.0.0".to_owned(),

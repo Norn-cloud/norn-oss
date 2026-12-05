@@ -112,7 +112,6 @@ impl AdmissionCache {
         let mut evidence = Vec::new();
         let mut next = BTreeMap::new();
         let mut local = |artifact: &ArtifactEnvelope| {
-            // This callback receives the same normalized envelope as full admission.
             let key = admission_artifact_digest(artifact).and_then(|hash| {
                 exact_commitment(
                     b"local-admission",
@@ -163,8 +162,6 @@ impl AdmissionCache {
         artifacts: &[ArtifactEnvelope],
         context: &EntityArtifactSetContext<'_>,
     ) -> Result<(String, String), ChallengeError> {
-        // Preserve layer membership and order: diagnostics depend on both. Duplicate
-        // identities cannot collapse, nor can moving an artifact into the base.
         let hashes = |pool: &[ArtifactEnvelope]| {
             pool.iter()
                 .map(admission_artifact_digest)
@@ -204,8 +201,6 @@ fn global_evidence(digest: &str, reused: bool) -> JobEvidence {
     }
 }
 
-// Wire serialization intentionally omits lenient decoder diagnostics. They are
-// checker inputs too, so bind them separately without changing protected hashes.
 fn admission_artifact_digest(artifact: &ArtifactEnvelope) -> Result<String, ChallengeError> {
     let envelope = exact_artifact_digest(artifact)?;
     let shape = json!({

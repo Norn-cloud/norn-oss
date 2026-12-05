@@ -379,7 +379,6 @@ mod tests {
         let product = compose(&page(), &chart(), &sync()).expect("small");
         let done = product.state(2, 1).expect("accepted posts the draft");
         assert!(product.state(2, 0).is_none(), "accepted never fires alone");
-        // pay interleaves, and it is guarded on the backend, so the product edge is may.
         let paid = product.state(2, 2).expect("another actor pays");
         let into_paid = product
             .net()
@@ -393,7 +392,6 @@ mod tests {
         assert_eq!(sides.len(), 3);
         assert_eq!(sides[1].ui.zip(sides[1].backend), Some((1, 0)));
         assert_eq!(product.backend_labels(&chart()), BTreeSet::from([20, 21]));
-        // Done while the draft is only posted is no ending: completing needs the guarded pay.
         let verdict = analyse(product.net());
         assert_eq!(product.net().endings[done], None);
         assert_eq!(verdict.states[done].completion, Completion::Unknown);
@@ -474,12 +472,10 @@ mod tests {
             product.backend_labels(&approval(false)),
             BTreeSet::from([40])
         );
-        // Without a way to open the sheet, the idle page over awaiting approval is stuck.
         let closed = compose(&sheet(false), &approval(false), &sync).expect("small");
         let idle = closed.state(0, 0).expect("initial");
         let verdict = analyse(closed.net());
         assert!(verdict.states[idle].stuck(), "{:?}", verdict.states[idle]);
-        // A backend that can finish alone lets the idle page reach Resting by interleaving.
         let alone = compose(&sheet(false), &approval(true), &sync).expect("small");
         let idle = alone.state(0, 0).expect("initial");
         let approved = alone.state(0, 1).expect("approved alone");
@@ -528,10 +524,8 @@ mod tests {
     #[test]
     fn a_ui_state_that_assumes_a_backend_state_reports_every_reachable_breach() {
         let product = compose(&page(), &chart(), &sync()).expect("small");
-        // The pending page assumes the draft is still a draft.
         let breaches = product.assumption_violations(|ui, backend| ui != 1 || backend == 0);
         assert_eq!(breaches, [], "pending only sees drafts here");
-        // The done page assumes payment, which only another actor may make.
         let breaches = product.assumption_violations(|ui, backend| ui != 2 || backend == 2);
         let states: Vec<(usize, usize)> = breaches.iter().map(|(s, _)| product.pairs[*s]).collect();
         assert_eq!(states, [(2, 1)]);

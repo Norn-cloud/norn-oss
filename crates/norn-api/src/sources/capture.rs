@@ -327,8 +327,6 @@ pub(super) fn report_rows<E: SqlEngine>(
         .as_ref()
         .map_or((None, None), |(c, m)| (Some(c.as_str()), Some(m.as_str())));
     let mut rows = Vec::new();
-    // Emit `sync_run` before `connection` so a fault or quarantine on the run
-    // record never leaves a final `ok` heartbeat published on `source.Connection`.
     if ended.is_some() {
         rows.push((
             "sync_run",

@@ -592,7 +592,6 @@ mod tests {
     #[test]
     fn output_budget_charges_escaped_bytes_for_control_heavy_strings() {
         let raw = "\u{0000}".repeat(40);
-        // Raw length is 40 bytes, but escaped JSON is `"\u0000..."` = 2 + 240 = 242 bytes.
         let mut budget = ExpansionBudget::with_started(
             ExpansionLimits {
                 work: 1_000,

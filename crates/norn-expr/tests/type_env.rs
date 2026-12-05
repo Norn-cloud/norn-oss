@@ -161,7 +161,6 @@ fn properties_map_to_typed_fields() {
         system: UnitSystem::Ucum,
         code: "kg".to_owned(),
     });
-    // Includes `ref` resolution, sorted enum unions, and ref-chain nullability widening.
     for (rec, prop, expected) in [
         (sku, "sku_code", property(Type::text())),
         (sku, "price", property(decimal(2, None))),
@@ -205,7 +204,6 @@ fn properties_map_to_typed_fields() {
 fn links_carry_cardinality_and_inverses() {
     let env = Model::retail().env();
     let inv = |link: &str| FieldSource::Inverse { link: link.into() };
-    // to: one required → record; to: many → list; inverses take `cardinality.from`, never required.
     for (rec, prop, ty, source) in [
         (
             "commerce.SalesOrder",
@@ -240,8 +238,6 @@ fn links_carry_cardinality_and_inverses() {
     ] {
         assert_eq!(field(&env, rec, prop), (ty, source), "{rec}.{prop}");
     }
-    // A link to an interface: the inverse lands on the interface and on every
-    // implementor, including subtypes of implementors.
     let order_lines = (
         record("commerce.OrderLine").list(),
         inv("commerce.OrderLine.item"),
@@ -534,7 +530,6 @@ fn derivation_fails_closed() {
             .any(|e| matches!(e, EnvError::Unresolved { name, .. } if name == "crm.Missing"))
     );
 
-    // An inverse role that collides with a member of the target.
     let mut model = Model::retail();
     model.object_types[3].links[0].inverse = Some(norn_ir::LinkId("email".into()));
     assert!(derive(&model).contains(&EnvError::MemberCollision {
@@ -744,8 +739,6 @@ fn structured_properties_inherited_from_two_parents_keep_both_parents_members() 
 
 #[test]
 fn many_children_share_an_ancestors_structured_property_records() {
-    // More descendants than the record-expansion budget: each must reuse the
-    // parent's declaring-site record instead of expanding it again.
     let mut interfaces = vec![serde_json::json!({"name":"test.Root","properties":[
         {"id":"address","type":{"kind":"record","members":[{"id":"city","type":{"kind":"text"}}]}}]})];
     interfaces.extend((0..4200).map(
@@ -799,7 +792,6 @@ fn an_interface_extends_cycle_is_a_cycle_and_a_missing_parent_is_unresolved() {
 
 #[test]
 fn val_round_defaults_preserve_v1_pins_and_strict_legacy_decoding() {
-    // Frozen /1 decimal decoder: unknown fields fail closed on older verifiers.
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct LegacyDecimal {
@@ -856,7 +848,6 @@ fn val_round_defaults_preserve_v1_pins_and_strict_legacy_decoding() {
         .canonical_json()
         .unwrap();
     let canonical: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    // Locate the canonical decimal shape without depending on record ordering.
     fn find_decimal(value: &serde_json::Value) -> Option<&serde_json::Value> {
         if value.get("kind").and_then(serde_json::Value::as_str) == Some("decimal") {
             return Some(value);

@@ -807,9 +807,6 @@ impl<E: SqlEngine> DevHost<E> {
                 }
                 continue;
             };
-            // Filter to members still queued in `pending.records` and not yet
-            // processed in `outcomes`, so quarantined members (which remain
-            // pending in `_norn_inbox`) are never re-selected across paced steps.
             let remaining: Vec<String> = ids
                 .iter()
                 .filter(|id| {

@@ -177,8 +177,6 @@ impl StepPolicy {
         target: &FactKey,
         denial: ActionDenial,
     ) -> Result<(), ActionDenial> {
-        // A caller verified with no role holds no grant: its roles were
-        // revoked.
         if self
             .caller
             .current()

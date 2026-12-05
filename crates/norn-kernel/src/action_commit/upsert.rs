@@ -170,7 +170,6 @@ where
         && let Some(series) = naming_series.as_ref()
     {
         if rule.is_some() {
-            // A generated key's allocation retries are not qualified with a writer.
             return Err(ActionRefusal::UnsupportedEffect {
                 action_id: action.action_id.clone(),
             });
@@ -271,10 +270,6 @@ where
     };
     let recorded = host.load(&record_key).map_err(host_failure)?;
     if !state.exists() && replay_slot_occupied(&recorded) {
-        // An absent target with an existing idempotency record is not a new
-        // create. Recheck current state so a replay cannot bypass current
-        // authorization, and preserve the not-found response for the absent
-        // target regardless of the policy verdict.
         authorize_current_target(
             call,
             &preparation.effective_input,

@@ -280,7 +280,6 @@ fn try_open(path: &Path, how: OpenPath) -> Option<CellError> {
         }
         OpenPath::FromEngine => CellStore::from_engine(raw(path), engine_fixture::model()).err(),
         OpenPath::DiagnoseHistory => CellStore::diagnose_history(path).err(),
-        // Straight to provisioning's own admission check, past any open.
         OpenPath::Provision => provision(raw(path)).err(),
     }
 }
@@ -323,7 +322,6 @@ fn corrupt(mut image: Value, corruption: &Corruption) -> Value {
             let columns = image["tables"]["_norn_ledger"]["rows"][*row]
                 .as_array_mut()
                 .expect("ledger row");
-            // The chained hash is the one 64-hex text column of an event row.
             let column = columns
                 .iter_mut()
                 .find(|value| {
@@ -355,8 +353,6 @@ fn corrupt(mut image: Value, corruption: &Corruption) -> Value {
             let base =
                 serde_json::json!({"seq": commits, "hash": "0".repeat(64), "commits": commits})
                     .to_string();
-            // The horizon is the base's own, so the pin's one fault is a base
-            // past the head (a horizon past the base refuses for another reason).
             let horizon = commits.to_string();
             for (key, value) in [
                 ("fork:world", "what-if"),
@@ -442,8 +438,6 @@ proptest! {
             }
             other => prop_assert!(false, "unexpected admission {:?}", other),
         }
-        // An unstamped cell is storage version 1 in every window: the same
-        // admission or refusal, reporting the same versions.
         let unstamped = engine_release::admit(&StoredVersion::Unstamped, engine);
         let stamped_v1 = engine_release::admit(
             &StoredVersion::Stamped(stamp_text(STAMP_FORMAT, "1", "x")),
@@ -489,8 +483,6 @@ proptest! {
         set_journal_mode(&path, file_mode);
         set_stamp(&path, Some(&stamp.text()));
         let mode_before = journal_mode(&path);
-        // The file and its WAL, read immediately around the open: no SQLite
-        // probe between the two reads.
         let (before, wal_before) = (bytes(&path), wal_bytes(&path));
         let refusal = try_open(&path, how);
         let (after, wal_after) = (bytes(&path), wal_bytes(&path));
@@ -498,10 +490,6 @@ proptest! {
         let refusal = refusal.expect("refused");
         prop_assert!(stamp.matches(&refusal), "{:?}: unexpected refusal {}", how, refusal);
         prop_assert!(after == before, "{:?} changed the bytes of a refused cell", how);
-        // SQLite may create (or remove) an empty WAL for a reader. Once either
-        // read holds a frame, the WAL must be byte-identical across the open.
-        // Two reads see only the final state: a write the open undoes before
-        // it returns is outside what this property can observe.
         let frames = |wal: &Option<Vec<u8>>| wal.as_deref().map_or(0, wal_frames);
         prop_assert!(
             (frames(&wal_before) == 0 && frames(&wal_after) == 0) || wal_after == wal_before,
@@ -627,7 +615,6 @@ proptest! {
             (Some(stamp), Err(refusal)) => {
                 prop_assert!(stamp.matches(refusal), "unexpected refusal {}", refusal);
             }
-            // An unstamped copy is storage version 1, never migrated.
             (None, Err(refusal)) => prop_assert!(
                 matches!(
                     refusal,

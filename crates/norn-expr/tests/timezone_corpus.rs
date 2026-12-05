@@ -297,7 +297,6 @@ fn timezone_functions_reproduce_the_recorded_chrono_outputs()
             .map(|(at, _, _)| at.as_millisecond())
             .flat_map(|ms| [ms - 1_000, ms - 1, ms, ms + 1, ms + 1_000])
             .collect();
-        // Zones without transitions (UTC) still pin the epoch neighbourhood.
         probes.extend([-1_000, -1, 0, 1, 1_000]);
         for epoch_millis in probes {
             entry.add(&epoch_millis.to_string(), &date(epoch_millis, zone));
@@ -363,7 +362,6 @@ fn canonical_timestamps_are_idempotent_and_keys_preserve_instant_order()
     assert!(admitted.len() > 25_000, "admitted {}", admitted.len());
     assert!(refused > 1_000, "refused {refused}");
 
-    // Sorted by instant, neighbours cover every pair by transitivity.
     admitted.sort();
     for pair in admitted.windows(2) {
         let [
@@ -378,7 +376,6 @@ fn canonical_timestamps_are_idempotent_and_keys_preserve_instant_order()
             instant.cmp(next_instant),
             "{canonical} and {next_canonical}"
         );
-        // One instant has one canonical spelling.
         assert_eq!(
             instant == next_instant,
             canonical == next_canonical,
@@ -386,8 +383,6 @@ fn canonical_timestamps_are_idempotent_and_keys_preserve_instant_order()
         );
     }
 
-    // The canonical strings themselves do not sort as instants, which is why
-    // ordering goes through the key: `.` sorts before `Z`.
     let (whole, half) = ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00.500Z");
     assert_eq!(canonical_timestamp(half).as_deref(), Ok(half));
     assert!(half < whole);
@@ -426,7 +421,6 @@ fn canonical_timestamps_and_keys_are_the_exact_instant_on_a_day_grid()
                                      {sign}{offset_hours:02}:{offset_minutes:02}"
                                 );
                                 let offset = offset_hours * 3_600 + offset_minutes * 60;
-                                // RFC 3339 `-00:00` is an unknown offset: refused.
                                 if sign == '-' && offset == 0 {
                                     assert!(canonical_timestamp(&input).is_err(), "{input}");
                                     assert!(timestamp_ordering_key(&input).is_err(), "{input}");
@@ -467,7 +461,6 @@ fn canonical_timestamps_and_keys_are_the_exact_instant_on_a_day_grid()
     }
     assert_eq!(checked, 114_720);
 
-    // Equal keys are equal canonical spellings, and the reverse.
     keys.sort();
     keys.dedup();
     for pair in keys.windows(2) {

@@ -680,7 +680,6 @@ pub(super) fn transition_guard_findings(
         .iter()
         .filter_map(|artifact| decode_action(artifact).map(|root| (artifact, root)))
         .collect();
-    // Every action with its artifact, and whether it is a candidate.
     let all: Vec<(&ArtifactEnvelope, &ActionRoot, bool)> = actions
         .iter()
         .map(|(artifact, root)| (*artifact, root, true))
@@ -894,7 +893,6 @@ mod tests {
                 lifecycle: PropertyId("status".into()),
                 state: "submitted".into(),
             },
-            // An update never stamps: it would overwrite the recorded principal.
             UpsertWriteMode::UpdateOnly,
         ] {
             let mut overwrite = admitted.clone();

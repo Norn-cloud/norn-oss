@@ -230,7 +230,6 @@ mod free_form_contract_tests {
                         Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "object"),
                         _ => false,
                     };
-                    // `properties: {}` alone names no member either.
                     let named = members
                         .get("properties")
                         .and_then(Value::as_object)

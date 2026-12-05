@@ -795,7 +795,6 @@ impl<S: ExportStorage> StorageExporter<S> {
         if record.receipt.body.commit_seq == effective_head.head_commit_seq
             && hash == effective_head.head_hash
         {
-            // Revalidate the stored bytes on a retried acknowledgement.
             self.load_record(&hash).await?;
             return Ok(published_head);
         }

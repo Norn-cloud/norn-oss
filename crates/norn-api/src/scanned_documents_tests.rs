@@ -93,7 +93,6 @@ fn documents() -> Vec<Value> {
         .map(|entry| entry.expect("entry").path())
         .collect();
     paths.sort();
-    // Interfaces and types before the artifacts that name them.
     paths.sort_by_key(|path| {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if name.ends_with(".interface.json") {
@@ -108,7 +107,6 @@ fn documents() -> Vec<Value> {
         serde_json::from_str::<Value>(&std::fs::read_to_string(path).expect("artifact"))
             .expect("artifact JSON")
     }));
-    // The concept's law, after the types it governs.
     documents.push(artifact(
         "registry/packs/canon/artifacts/canon.ItemizedDocument.total_matches_lines.law.json",
     ));
@@ -376,8 +374,6 @@ fn lineage_at_resolves_the_requested_snapshot() {
         .read()
         .version(MAIN_WORLD, DOCUMENT, "SCAN-RPT-1117")
         .expect("version");
-    // The document goes, with every record that requires a link to it (its
-    // field evidence and lines) and every link at either end of them.
     let reader = store.read();
     let touching = reader
         .links_touching(MAIN_WORLD, DOCUMENT, "SCAN-RPT-1117")
@@ -439,7 +435,6 @@ fn lineage_at_resolves_the_requested_snapshot() {
             access,
         )
     };
-    // Deleted, yet its imported version is readable: its lineage is served.
     at((DOCUMENT, "SCAN-RPT-1117", imported), &Full).expect("deleted but readable");
     let absent = at((DOCUMENT, "SCAN-NONE", 1), &Full).expect_err("absent");
     assert_eq!(absent.status, 404, "{absent:?}");
@@ -618,8 +613,6 @@ fn scan_ingestion_modes_preserve_quarantine_laws_and_source_evidence() {
 
 fn assert_scan_source_evidence(store: &CellStore<NativeEngine>) {
     let reader = store.read();
-    // LAW B alone: INV-1043's one line and its total were both read as 720, so
-    // its lines agree with its total; only its booked entry (72.00) does not.
     let both_misread = reader
         .object(MAIN_WORLD, DOCUMENT, "SCAN-INV-1043")
         .expect("read")
@@ -643,7 +636,6 @@ fn assert_scan_source_evidence(store: &CellStore<NativeEngine>) {
         norn_ir::DataQualityOutcome::NotSatisfied
     );
 
-    // Where the total was read survives the quarantine of the document.
     let evidence = reader
         .object(MAIN_WORLD, EVIDENCE, "SCAN-INV-1042~total")
         .expect("read")
@@ -654,7 +646,6 @@ fn assert_scan_source_evidence(store: &CellStore<NativeEngine>) {
         "null",
         "the total's subject is the document"
     );
-    // A printed line's value is evidence for that line's amount.
     let line_evidence = reader
         .object(MAIN_WORLD, EVIDENCE, "SCAN-INV-1042~lines.1.amount")
         .expect("read")
@@ -665,7 +656,6 @@ fn assert_scan_source_evidence(store: &CellStore<NativeEngine>) {
     assert_eq!(text(&evidence, "extractor"), "legacy-ocr");
     assert!(text(&evidence, "document_uri").starts_with("s3://"));
 
-    // The lines are mapped objects of their own.
     for (line, amount) in [("1", "30"), ("2", "40"), ("3", "2")] {
         let row = reader
             .object(
@@ -713,7 +703,6 @@ fn a_slipped_value_is_admitted_with_field_lineage_and_corrected_by_a_governed_ac
         record.version
     };
 
-    // Who corrects is the verified actor; the caller cannot supply it.
     let forged = correct(
         &host,
         STEWARD,
@@ -727,7 +716,6 @@ fn a_slipped_value_is_admitted_with_field_lineage_and_corrected_by_a_governed_ac
     )
     .expect_err("a caller-supplied corrected_by is refused");
     assert!((400..500).contains(&offered.status), "{offered:?}");
-    // ...and the form the catalog publishes never shows it.
     let catalog = crate::action_catalog::list_actions(
         &host,
         &crate::action_catalog::ActionCatalogQuery {
@@ -749,7 +737,6 @@ fn a_slipped_value_is_admitted_with_field_lineage_and_corrected_by_a_governed_ac
         .expect("properties");
     assert!(!fields.contains_key("corrected_by"), "{fields:?}");
     assert!(fields.contains_key("correction_evidence"));
-    // The cited evidence must exist: it is read in the same commit.
     let uncited = correct(
         &host,
         STEWARD,
@@ -760,7 +747,6 @@ fn a_slipped_value_is_admitted_with_field_lineage_and_corrected_by_a_governed_ac
         "a correction citing no evidence object is refused"
     );
 
-    // A reason is required.
     let unexplained = correct(
         &host,
         STEWARD,
@@ -804,7 +790,6 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
             "a patch keeps the other values"
         );
         assert!(corrected.version > slipped);
-        // The original version is history, not overwritten.
         let original = reader
             .object_at_version(MAIN_WORLD, DOCUMENT, "SCAN-RPT-1117", slipped)
             .expect("read")
@@ -822,10 +807,6 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
     .expect("history");
     assert_eq!(history.versions.len(), 2, "{history:#?}");
     let (newest, oldest) = (&history.versions[0], &history.versions[1]);
-    // The writer is the action and its verified actor, and nothing of the
-    // call's effective input: the kernel stores that as one plain value even
-    // when preparation or a derivation put restricted values in it. The
-    // deprecated `input` stays in the frozen contract, always empty.
     let named =
         serde_json::json!({ "kind": "action", "actionId": CORRECT, "actor": STEWARD, "input": {} });
     assert_eq!(
@@ -833,10 +814,6 @@ fn corrected_with_history(host: &DevHost<NativeEngine>, slipped: u64) {
         named,
         "{history:#?}"
     );
-    // The writer is the call record's to disclose: a caller who may read the
-    // document but not its call records is told no writer: no actor, and none
-    // of the call's input (its free-text reason among it). The row's own
-    // values stay governed by the row's read.
     let undisclosed = crate::object_review::get_object_history(
         host,
         &scope_query(),
@@ -1197,7 +1174,6 @@ fn corrections_under_the_ledger_law(host: &DevHost<NativeEngine>) {
             r#"{{"idempotencyKey":"{key}","input":{{"id":"SCAN-INV-1043~line-1","currency":"USD","amount":"{amount}"{total},"correction_reason":"Line and total both read 720; the scan and journal entry JE-1043 say 72.00.","correction_evidence":"{evidence}"}}}}"#
         )
     };
-    // Fixing the total alone breaks LAW A: the line still reads 720.
     let only_total = correct(
         host,
         STEWARD,
@@ -1218,7 +1194,6 @@ fn corrections_under_the_ledger_law(host: &DevHost<NativeEngine>) {
         "{reason:?}"
     );
     assert!(reason.values.contains_key("total"), "{reason:?}");
-    // Fixing the line alone breaks LAW A the other way: the total still reads 720.
     let only_line = call(
         host,
         STEWARD,
@@ -1227,7 +1202,6 @@ fn corrections_under_the_ledger_law(host: &DevHost<NativeEngine>) {
     )
     .expect_err("refused");
     assert_eq!(only_line.status, 422, "{only_line:?}");
-    // A line correction must cite that line's own evidence.
     assert!(
         call(
             host,
@@ -1243,7 +1217,6 @@ fn corrections_under_the_ledger_law(host: &DevHost<NativeEngine>) {
         .is_err(),
         "the total's evidence is not this line's"
     );
-    // Agreeing with each other but not the booked entry breaks LAW B, through the link.
     let ledger = call(
         host,
         STEWARD,

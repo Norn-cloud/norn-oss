@@ -49,7 +49,6 @@ const GLOSSARY_VIOLATION: &str = "lexicon.lint.glossary_violation";
 /// Decode a labels payload into its strict root, refusing non-canonical forms.
 pub(crate) fn decode(payload: &ArtifactPayload) -> Result<LabelCatalogRoot, String> {
     let mut wire = payload.to_json_value();
-    // Both an omitted case flag and an explicit false are valid.
     if let JsonValue::Object(fields) = &mut wire
         && let Some(JsonValue::Array(locks)) = fields.get_mut("glossary")
     {
@@ -455,7 +454,6 @@ fn enum_values(property_type: &PropertyType) -> Vec<&str> {
 
 /// Object types, interfaces, properties and enum values of entity roots.
 fn entity_targets(entity_roots: &[EntityRoot]) -> BTreeSet<LabelTarget> {
-    // Shared property types resolve `ref` enum properties to their values.
     let shared_enums: BTreeMap<&str, Vec<&str>> = entity_roots
         .iter()
         .filter_map(|root| {
@@ -757,8 +755,6 @@ fn lint_aliases<'a>(
     layers: impl Iterator<Item = &'a LabelCatalogRoot>,
     findings: &mut Vec<Diagnostic>,
 ) {
-    // A replacement label clears earlier aliases in that locale. Alias-only
-    // locales also participate, even when there is no label to render there.
     let mut effective = BTreeMap::new();
     for entry in layers.flat_map(|layer| &layer.entries) {
         let locales = effective.entry(&entry.target).or_insert_with(BTreeMap::new);

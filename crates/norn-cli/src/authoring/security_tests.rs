@@ -84,7 +84,6 @@ fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> Tes
     let outside = SecWorkspace::new("atomic-outside")?;
     let external_secret = outside.write("secret.txt", "original")?;
 
-    // Symlinked parent directory must be refused before any temp file or rename happens.
     let link_dir = scratch.path().join("linked-dir");
     symlink(outside.path(), &link_dir)?;
     let via_parent_link = link_dir.join("secret.txt");
@@ -97,7 +96,6 @@ fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> Tes
     );
     assert_eq!(std::fs::read_to_string(&external_secret)?, "original");
 
-    // Symlinked final component must be refused without overwriting target.
     let link_file = scratch.path().join("linked-file.txt");
     symlink(&external_secret, &link_file)?;
     let file_err = write_file_atomic(&link_file, "pwned");
@@ -107,7 +105,6 @@ fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> Tes
     );
     assert_eq!(std::fs::read_to_string(&external_secret)?, "original");
 
-    // Normal atomic create + overwrite inside real directory succeeds cleanly.
     let real_file = scratch.path().join("sub/real.txt");
     std::fs::create_dir_all(scratch.path().join("sub"))?;
     write_file_atomic(&real_file, "v1")?;
@@ -136,7 +133,6 @@ fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestRes
     );
     assert_eq!(scan_budget.scanned_entries(), 4);
 
-    // Shared byte budget accumulates across multiple files and separate source directories.
     let multi = SecWorkspace::new("budget-bytes")?;
     multi.write("first_batch/a.ts", "export const a = '1234567890';\n")?;
     multi.write("second_batch/b.ts", "export const b = '1234567890';\n")?;
@@ -236,24 +232,20 @@ fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult
         );
     };
 
-    // Case 1: `.github` is a symlink -> must fail closed (exit 2), never treated as absent.
     let decoy = SecWorkspace::new("zero-ci-decoy")?;
     let github_path = scratch.path().join(".github");
     symlink(decoy.path(), &github_path)?;
     assert_fail_closed("symlink");
     std::fs::remove_file(&github_path)?;
 
-    // Case 2: `.github/workflows` is a regular file -> fail-closed inspection error (exit 2), NOT policy refusal.
     scratch.write(".github/workflows", "not a directory\n")?;
     assert_fail_closed("not a directory");
     std::fs::remove_file(scratch.path().join(".github/workflows"))?;
 
-    // Case 3: `.github/workflows` is a symlink -> fail-closed inspection error (exit 2), NOT policy refusal.
     symlink(decoy.path(), scratch.path().join(".github/workflows"))?;
     assert_fail_closed("symlink");
     std::fs::remove_dir_all(scratch.path().join(".github"))?;
 
-    // Case 4: `.github` is a regular file -> must fail closed (exit 2), never treated as clean.
     scratch.write(".github", "regular file masquerading as .github\n")?;
     assert_fail_closed("not a directory");
     Ok(())
@@ -266,7 +258,6 @@ fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest(
     std::fs::create_dir_all(&nested)?;
     let nested_dir = TrustedDir::open(&nested)?;
 
-    // Exhausting ancestor depth without reaching filesystem root must return Err, never Ok(None).
     let depth_err = find_norn_app_root_from_dir_with_limit(&nested_dir, 1, None);
     assert!(
         depth_err
@@ -275,7 +266,6 @@ fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest(
         "expected depth-limit refusal, got: {depth_err:?}"
     );
 
-    // A non-regular `norn.json` (directory) must fail closed, never be ignored as absent.
     let dir_manifest = scratch.path().join("a/b/norn.json");
     std::fs::create_dir_all(&dir_manifest)?;
     let non_regular_err = find_norn_app_root_from_dir_with_limit(&nested_dir, 4, None);
@@ -313,7 +303,6 @@ fn bounded_json_writer_aborts_mid_serialization_before_exceeding_limit() {
         buf.len()
     );
 
-    // Streaming JSON array helper must also abort before exceeding output cap.
     let mut array_budget = InvocationBudget::with_limits(100, 100, 1024, 4096, 24);
     let mut array = BoundedJsonArray::new();
     let array_err = array.push_value("test array", &oversized, &mut array_budget);
@@ -383,7 +372,6 @@ export const Product = Norn.type({
 fn compile_rejects_file_source_and_unsupported_json_in_manifest() -> TestResult {
     let ts_root = tools_norn_ts_root();
 
-    // A regular file listed in `sources` (instead of a directory) must be explicitly rejected.
     let bad_file_source = SecWorkspace::new("bad-file-source")?;
     bad_file_source.write("src/product.ts", "export const x = 1\n")?;
     bad_file_source.write(
@@ -392,7 +380,6 @@ fn compile_rejects_file_source_and_unsupported_json_in_manifest() -> TestResult 
     )?;
     assert_compile_refusal(bad_file_source.path(), Some(&ts_root), "not a directory");
 
-    // An unsupported JSON file inside a source directory must be explicitly rejected.
     let bad_json = SecWorkspace::new("bad-json-source")?;
     bad_json.write("definitions/core/junk.json", r#"{"hello":"world"}"#)?;
     bad_json.write(
@@ -475,7 +462,6 @@ fn retained_definitions_refuse_empty_payload_for_all_kinds() -> TestResult {
 fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> TestResult {
     use std::os::unix::fs::symlink;
 
-    // Hidden symlink inside a manifest source directory must fail closed, never be skipped.
     let sym_ws = SecWorkspace::new("hidden-symlink")?;
     let outside = SecWorkspace::new("hidden-outside")?;
     let target = outside.write("evil.ts", "export const x = 1\n")?;
@@ -487,7 +473,6 @@ fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> T
     )?;
     assert_compile_refusal(sym_ws.path(), None, "symlink");
 
-    // Unsupported hidden regular file inside a manifest source directory must be refused.
     let junk_ws = SecWorkspace::new("hidden-junk")?;
     junk_ws.write("src/.DS_Store", "junk\n")?;
     junk_ws.write(
@@ -527,7 +512,6 @@ export default Norn.flow(
         .saturating_add(charge_src.len())
         .saturating_add(sequence_src.len());
     let expected_bytes = u64::try_from(total_len)?;
-    // Exact entry cap: 3 root entries (`billing.ts`, `sequence.ts`, `support`) + 1 subdir entry (`charge.ts`).
     let mut budget = InvocationBudget::with_limits(4, 3, 65_536, expected_bytes, 65_536);
 
     let compiled = match compile_path_to_json(

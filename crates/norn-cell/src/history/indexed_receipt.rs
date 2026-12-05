@@ -68,7 +68,6 @@ impl IndexedReceipt {
         }
     }
 
-    // Complete the index before a receipt enters the staged scrub frontier.
     pub(crate) fn for_scrub(receipt: Arc<Receipt>) -> Self {
         let indexed = Self::new(receipt);
         let _index = indexed.written();
@@ -174,7 +173,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         commit: u64,
         carried: Option<&Arc<IndexedReceipt>>,
     ) -> Result<Option<Arc<IndexedReceipt>>, CellError> {
-        // Inside a transaction-scoped pass the revision is the pass itself.
         let cache_entry = match self.verified_receipts {
             crate::read::ScopedCache::None => None,
             crate::read::ScopedCache::InTransaction(cache) => Some((cache, (0, 0), true)),

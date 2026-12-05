@@ -342,7 +342,6 @@ fn authorize_action_link_endpoint<X>(
                 "a synchronous rule link cannot target system, owned-child, or owned-collection links",
             ));
         }
-        // Written endpoints are authorized via `authorize_proposed_target`.
         return Ok(());
     }
     let (slice_key, slice_state) = slice
@@ -375,7 +374,6 @@ fn authorize_action_link_endpoint<X>(
         })
         .map_err(|_denied| ActionRefusal::TargetNotFound)?;
     if is_source {
-        // Outgoing links share the source's write authority, not read-only access.
         match authorizer.authorize(&ActionAuthzRequest {
             action: call.action,
             scope: &call.scope,

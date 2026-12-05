@@ -180,7 +180,6 @@ mod tests {
             assert_eq!(refusal.status, 400);
             assert_eq!(refusal.code, codes::INVALID_REQUEST);
             assert_eq!(pointer(&refusal), Some(expected));
-            // The refusal never repeats what was submitted.
             let document = serde_json::to_string(&refusal).expect("refusal serializes");
             assert!(!document.contains("isApprover") && !document.contains("user:eve"));
         }

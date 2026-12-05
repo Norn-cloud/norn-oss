@@ -322,8 +322,6 @@ impl<'s> Projection<'s> {
         json!({
             "source": source,
             "observedAt": schema.observed_at,
-            // A projection, not raw reader output: `rawMetadata` pins the
-            // reader's whole source bundle.
             "adapter": {"name": PROJECTION_ADAPTER, "version": env!("CARGO_PKG_VERSION")},
             "rawMetadata": {"uri": raw.uri, "sha256": raw.sha256},
             "datasets": self.datasets,
@@ -454,8 +452,6 @@ pub fn check_contract(contract: &Value, projection: &Value) -> Vec<String> {
     if expected_sha.is_none() || text(contract, "/rawMetadata/sha256") != expected_sha {
         problems.push("contract rawMetadata does not pin the originals' bundle".to_owned());
     }
-    // An omitted section is empty; a present one must be an array, so a
-    // malformed contract cannot skip its checks.
     for key in ["datasets", "fields", "constraints"] {
         if contract.get(key).is_some_and(|section| !section.is_array()) {
             problems.push(format!("contract {key} is not an array"));
@@ -504,8 +500,6 @@ pub fn check_contract(contract: &Value, projection: &Value) -> Vec<String> {
             ));
         }
     }
-    // Every constraint the contract declares (of any kind) must exist upstream
-    // with the same datasets, fields, target and collection.
     let upstream_constraints = by_key(projection.get("constraints"), constraint_key);
     for constraint in rows(contract, "constraints") {
         match constraint_key(constraint) {

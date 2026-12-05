@@ -75,10 +75,8 @@ fn distance_is_the_haversine_distance_in_whole_metres() -> Result<(), String> {
         ((30.0444, 31.2357), (31.2001, 29.9187), 179_985),
         ((51.5074, -0.1278), (40.7128, -74.006), 5_570_228),
         ((-33.8688, 151.2093), (35.6762, 139.6503), 7_825_827),
-        // Antipodal: half the sphere's circumference.
         ((90.0, 0.0), (-90.0, 0.0), 20_015_109),
         ((0.0, 0.0), (0.0, 180.0), 20_015_109),
-        // The antimeridian is one meridian, whichever sign names it.
         ((0.0, -180.0), (0.0, 180.0), 0),
     ] {
         let (from, to) = (point(lat1, lon1)?, point(lat2, lon2)?);
@@ -174,22 +172,17 @@ fn valid_shapes_are_accepted_with_their_type_and_size() -> Result<(), String> {
         (DONUT, ShapeKind::Polygon, 10),
         (SEPARATE, ShapeKind::MultiPolygon, 10),
         (TRIANGLE, ShapeKind::Polygon, 4),
-        // A position repeated consecutively is accepted.
         (
             r#"{"type":"Polygon","coordinates":[[[0,0],[0,0],[10,0],[10,0],[10,10],[0,10],[0,0],[0,0]]]}"#,
             ShapeKind::Polygon,
             8,
         ),
-        // A vertex on a straight edge is accepted.
         (
             r#"{"type":"Polygon","coordinates":[[[0,0],[5,0],[10,0],[10,10],[0,10],[0,0]]]}"#,
             ShapeKind::Polygon,
             6,
         ),
-        // A polygon may sit in another polygon's hole.
         (ISLAND, ShapeKind::MultiPolygon, 15),
-        // The whole plane of valid coordinates: no edge spans more than 180
-        // degrees of longitude.
         (
             r#"{"type":"Polygon","coordinates":[[[-180,-90],[0,-90],[180,-90],[180,90],[0,90],[-180,90],[-180,-90]]]}"#,
             ShapeKind::Polygon,
@@ -280,7 +273,6 @@ const REFUSED: &[(&str, GeoRefusal)] = &[
         r#"{"type":"LineString","coordinates":[[0,0],[1,null]]}"#,
         GeoRefusal::ShapeNotAGeometry,
     ),
-    // A position of any other length has one refusal, wherever it sits.
     (
         r#"{"type":"Point","coordinates":[]}"#,
         GeoRefusal::PositionArity,
@@ -321,7 +313,6 @@ const REFUSED: &[(&str, GeoRefusal)] = &[
         r#"{"type":"Point","coordinates":[0,-90.000001]}"#,
         GeoRefusal::LatitudeOutOfRange,
     ),
-    // Latitude first is the classic mistake: 151 is not a latitude.
     (
         r#"{"type":"Point","coordinates":[-33.8688,151.2093]}"#,
         GeoRefusal::LatitudeOutOfRange,
@@ -402,22 +393,18 @@ const REFUSED: &[(&str, GeoRefusal)] = &[
         r#"{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,6],[6,6],[6,2],[2,2]],[[4,4],[4,8],[8,8],[8,4],[4,4]]]}"#,
         GeoRefusal::RingsIntersect,
     ),
-    // One hole inside another.
     (
         r#"{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[2,2],[2,8],[8,8],[8,2],[2,2]],[[4,4],[4,6],[6,6],[6,4],[4,4]]]}"#,
         GeoRefusal::RingsIntersect,
     ),
-    // A hole that touches its exterior ring at one point.
     (
         r#"{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[0,5],[3,8],[6,5],[3,2],[0,5]]]}"#,
         GeoRefusal::RingsIntersect,
     ),
-    // A ring that passes through one position twice.
     (
         r#"{"type":"Polygon","coordinates":[[[0,0],[4,0],[2,2],[4,4],[0,4],[2,2],[0,0]]]}"#,
         GeoRefusal::RingSelfIntersects,
     ),
-    // A ring across the antimeridian that was not split, in either winding.
     (
         r#"{"type":"Polygon","coordinates":[[[170,0],[-170,0],[-170,10],[170,10],[170,0]]]}"#,
         GeoRefusal::AntimeridianEdge,
@@ -430,7 +417,6 @@ const REFUSED: &[(&str, GeoRefusal)] = &[
         r#"{"type":"Polygon","coordinates":[[[-180,-90],[180,-90],[180,90],[-180,90],[-180,-90]]]}"#,
         GeoRefusal::AntimeridianEdge,
     ),
-    // Two polygons that share only the vertex `[10,10]`.
     (
         r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[10,0],[10,10],[0,10],[0,0]]],[[[10,10],[20,10],[20,20],[10,20],[10,10]]]]}"#,
         GeoRefusal::PolygonsOverlap,
@@ -575,8 +561,6 @@ fn point_in_shape_includes_the_boundary() -> Result<(), String> {
         (ISLAND, 5.0, 5.0, true),
         (ISLAND, 3.0, 3.0, false),
         (ISLAND, 1.0, 1.0, true),
-        // Exact, with no tolerance: 0.2 is on the hypotenuse, one part in
-        // 10^16 north of it is outside.
         (TRIANGLE, 0.2, 0.2, true),
         (TRIANGLE, 0.2, 0.25, true),
         (TRIANGLE, 0.200_000_000_000_000_1, 0.2, false),

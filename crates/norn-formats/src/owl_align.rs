@@ -475,8 +475,6 @@ fn validate_supersedes(anchors: &[OwlAnchor]) -> Result<(), String> {
             }
         }
     }
-    // Reject supersedes cycles so two mutually superseding anchors can never
-    // cancel each other out into a spurious canon_gap.
     let mut state: BTreeMap<&str, u8> = BTreeMap::new();
     for start in by_class.keys().copied() {
         if state.get(start).copied().unwrap_or(0) != 0 {
@@ -553,7 +551,6 @@ pub fn align(
         }
     }
     let (reached, held_by) = lineages(&by_name, &anchored, &held);
-    // An anchor at or below a held class would be held without a word.
     for (name, anchor) in &anchored {
         if let Some(via) = held_by.get(name).and_then(|set| set.first()) {
             return Err(format!(
@@ -576,7 +573,6 @@ pub fn align(
                 .iter()
                 .any(|other| other.supersedes.iter().any(|class| class == &row.class))
         });
-        // Rows of one core interface agree: keep one per interface.
         let mut by_interface: BTreeMap<&str, &OwlAnchor> = BTreeMap::new();
         for row in &kept {
             by_interface.entry(row.interface.as_str()).or_insert(row);
@@ -588,7 +584,6 @@ pub fn align(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        // A held lineage stays a residual, but still reports what it reaches.
         if let Some(row) = held_by
             .get(name)
             .and_then(|set| set.first())
@@ -660,7 +655,6 @@ pub fn align(
             "justification": "The term is this class of the pinned release, imported by the OWL reader.",
             "evidenceRefs": [source], "confidenceBasisPoints": 10000,
             "reviewedBy": alignment.reviewed_by, "reviewedAt": alignment.reviewed_at,
-            // The term is generated from this class: identity, not judgement.
             "ratifiedBy": format!("{} (generated term: the class itself)", crate::owl::OWL_READER_ADAPTER),
             "ratifiedAt": alignment.reviewed_at,
         }));

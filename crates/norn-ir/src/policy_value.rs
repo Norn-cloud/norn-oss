@@ -106,7 +106,6 @@ impl PolicyValue {
     }
 }
 
-// This conversion is deliberately lossy and has no policy-admission authority.
 fn integer_projection(text: &str) -> JsonValue {
     JsonValue::Number(JsonNumber::parse_literal(text).map_or(0.0, JsonNumber::as_f64))
 }

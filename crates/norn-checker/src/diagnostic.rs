@@ -700,12 +700,10 @@ mod tests {
             Span::from_legacy_path_in("payload.fields.a/b~c", &document).pointer,
             "/payload/fields/a~1b~0c"
         );
-        // Missing members (e.g. "is required") fall back to one segment per `.`.
         assert_eq!(
             Span::from_legacy_path_in("payload.fields.missing.child", &document).pointer,
             "/payload/fields/missing/child"
         );
-        // Without the document the dotted key splits: the documented limitation.
         assert_eq!(
             Span::from_legacy_path("payload.fields.foo.bar").pointer,
             "/payload/fields/foo/bar"

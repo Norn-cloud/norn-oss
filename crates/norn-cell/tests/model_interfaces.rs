@@ -243,10 +243,6 @@ fn invariant_free_child_ancestry_changes_hash_and_survives_snapshot_reconstructi
     assert!(restored.is_a("model.Item", "model.Parent"));
 }
 
-// A catalog beyond the inheritance classification budget is refused by
-// `Model::new`; no model exists whose queries could report a registered type
-// as unknown.
-
 fn budget_types(count: usize) -> Vec<ObjectTypeDef> {
     (0..count)
         .map(|index| {

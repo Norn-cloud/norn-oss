@@ -119,10 +119,6 @@ where
         let projection = ledger.head_projection();
         let fence = self.store.restore_fence(&row.command.command_id)?;
         let mut state = projection.state;
-        // Keep a restore fence active for ordinary `claim_perform()` calls
-        // even after an authorized newer generation is enqueued, unless
-        // durable reconciliation confirmed an outcome or the caller names the
-        // authorized generation via `claim_reconciled_perform`.
         if let crate::outbox_generations::RestoreFence::FencedAt {
             generation: fenced_at,
         } = fence
@@ -145,8 +141,6 @@ where
         let Err(refusal) = step(state, generation, OutboxEvent::Claim { generation }) else {
             return self.commit_claim(row);
         };
-        // The fence is checked before the command is decoded or its claim
-        // state exposed.
         if let OutboxRefusal::Fenced { fenced_at } = refusal {
             tracing::warn!(command_id = %row.command.command_id, "restored command fenced pending external-effect reconciliation");
             return Ok(ClaimOutcome::HeadFenced {

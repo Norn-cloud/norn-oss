@@ -62,8 +62,6 @@ fn technical_view_with_business_types_checks_clean() {
 
 #[test]
 fn technical_view_lineage_link_needs_a_declared_target() {
-    // Business types without the technical vocabulary: every backed_by and
-    // derived_from link names an unknown target.
     let findings = codes_of(&decode(BUSINESS));
 
     assert_eq!(

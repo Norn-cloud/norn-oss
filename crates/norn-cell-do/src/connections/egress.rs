@@ -336,7 +336,6 @@ impl PinnedResolver {
             .name("norn-egress-dns".to_owned())
             .spawn(move || {
                 let _slot = slot;
-                // The receiver may have given up; nothing to tell it then.
                 let _late = send.send(lookup.lookup(&name, port));
             })
             .map_err(|_spawn| EgressError::Transport(RESOLVER_BUSY))?;
@@ -666,8 +665,6 @@ impl Egress {
             } else {
                 return outcome;
             };
-            // Retry only an idempotent call, and only if the wait still
-            // leaves time before the deadline.
             let left = deadline.saturating_duration_since(Instant::now());
             if !idempotent || attempt >= MAX_ATTEMPTS || wait >= left {
                 return outcome;
@@ -691,7 +688,6 @@ impl Egress {
         let request = request
             .body(body.unwrap_or(&[]))
             .map_err(|_error| EgressError::Transport("malformed_request"))?;
-        // This attempt may use what is left of the call's deadline.
         let request = self
             .agent
             .configure_request(request)
@@ -734,7 +730,6 @@ fn from_ureq(error: &ureq::Error) -> EgressError {
     ) {
         EgressError::Deadline
     } else if matches!(error, ureq::Error::Timeout(_)) {
-        // One step (connect, a read) timed out; the call's deadline has not.
         EgressError::Transport("timeout")
     } else if matches!(error, ureq::Error::BodyExceedsLimit(_)) {
         EgressError::Transport("body_too_large")
@@ -823,7 +818,6 @@ mod tests {
                 })
             );
         }
-        // 303, and 302 after a POST, drop the body: allowed, credentials stripped.
         for status in [302, 303] {
             assert_eq!(
                 redirect_hop(&from, &away, status, &Method::POST, true),
@@ -858,7 +852,6 @@ mod tests {
         );
         let checked = egress.resolver.checked("::1", 8080, Duration::from_secs(1));
         assert_eq!(checked, Ok(vec![IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)]));
-        // Unlisted IPv6 loopback is still refused.
         let strict = Egress::new(Vec::new(), Arc::new(SystemLookup));
         assert!(matches!(
             strict.resolver.checked("::1", 8080, Duration::from_secs(1)),

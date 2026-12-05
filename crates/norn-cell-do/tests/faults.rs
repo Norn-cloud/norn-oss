@@ -67,13 +67,11 @@ const NOW: u64 = 1_800_000_000;
 /// open provisions the analytics cell, so cases are few and long.
 const CASES: u64 = 5;
 /// The fixed seed of the case set.
-const SEED: u64 = 0x6e6f_726e_2d64_6f72; // "norn-dor"
+const SEED: u64 = 0x6e6f_726e_2d64_6f72;
 /// The case whose system run is repeated to check determinism.
 const REPLAY_CASE: u64 = 0;
 /// Definition ids the generator uses: few, so writes conflict and replace.
 const IDS: u64 = 3;
-
-// ------------------------------------------------------------------ cells
 
 /// One opened analytics cell and the services its requests are served with.
 struct Cell<E: SqlEngine> {
@@ -157,8 +155,6 @@ fn oracle() -> Result<Cell<DoEngine>, String> {
         .map_err(|error| format!("harness: the oracle does not open: {error}"))
 }
 
-// ------------------------------------------------------------------ requests
-
 /// One request the DO serves, as the generator draws it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Req {
@@ -225,7 +221,6 @@ fn question() -> Value {
 }
 
 fn dashboard(title: u64) -> Value {
-    // An empty title is refused by the dashboard checker.
     let title = if title == 3 {
         String::new()
     } else {
@@ -343,8 +338,6 @@ fn probe<E: SqlEngine>(cell: &Cell<E>) -> Vec<Response> {
     reads.into_iter().map(|req| call(cell, req)).collect()
 }
 
-// ------------------------------------------------------------------ generator
-
 /// `SplitMix64`: a tiny deterministic generator, so a case is its seed.
 struct Rng(u64);
 
@@ -417,10 +410,7 @@ fn fault(rng: &mut Rng, n: u64) -> EngineFault {
     };
     EngineFault {
         kind,
-        // Mostly the request's first write transaction; sometimes a later
-        // one, which most requests never run.
         transaction: u32::from(!rng.chance(80)),
-        // Mostly an early statement; sometimes past the last (commit point).
         at_statement: if rng.chance(75) {
             u32::try_from(rng.below(16)).unwrap()
         } else {
@@ -440,8 +430,6 @@ fn generate(case: u64) -> Vec<Step> {
             6..=45 => {
                 let fault = fault(&mut rng, faults);
                 faults += 1;
-                // Faults are aimed mostly at writes; a read runs no write
-                // transaction, so its fault does not fire.
                 let req = if rng.chance(80) {
                     write_request(&mut rng)
                 } else {
@@ -453,8 +441,6 @@ fn generate(case: u64) -> Vec<Step> {
         })
         .collect()
 }
-
-// ------------------------------------------------------------------ laws
 
 /// What one run of a case exercised.
 #[derive(Debug, Default)]
@@ -524,7 +510,6 @@ fn simulate<S: Storage>(steps: &[Step], stats: &mut Stats) -> Result<Vec<Respons
                     match fault.kind {
                         EngineFaultKind::Crash => {
                             stats.crash += 1;
-                            // The platform restarts a crashed DO.
                             drop(system);
                             system = open_system::<S>(&path, &faults)?;
                             stats.evictions += 1;
@@ -602,8 +587,6 @@ fn do_requests_fail_closed_and_match_the_oracle_under_faults() {
     );
 }
 
-// ------------------------------------------------------------------ mutant
-
 /// Mutant storage: it ignores the rollback marker, commits what the request
 /// wrote before its fault, and only then rethrows: a write survives a fault.
 #[derive(Debug)]
@@ -623,7 +606,6 @@ impl Transact for CommitsOnRollback {
         callback: &mut F,
     ) -> Result<(), Thrown> {
         let mut swallowed = None;
-        // The bug: a throw does not stop the commit.
         let mut commit_anyway = || {
             callback().or_else(|thrown| {
                 swallowed = Some(thrown);

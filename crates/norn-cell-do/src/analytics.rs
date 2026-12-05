@@ -97,12 +97,8 @@ pub struct Analytics<E: SqlEngine> {
 pub fn provision<E: SqlEngine>(engine: E, scope: &CellScope) -> Result<Analytics<E>, SeedError> {
     let object = object_type()?;
     let units: ArtifactEnvelope = serde_json::from_str(UNITS).map_err(|e| fail("core.units", e))?;
-    // The unit catalog is the trusted base its masses are admitted against.
-    // At the K1 clock, so an upgraded cell's install never precedes its rows.
     let mut store =
         crate::seed::open_governed(engine, scope, &[units, entity(&object, scope)?], CLOCK)?;
-    // A fresh cell's first commit is v1 and its second the K1 load; an
-    // upgraded cell's first was the K1 load. One commit means no K1 yet.
     if store
         .verified_head()
         .map_err(|e| fail("ledger", e))?

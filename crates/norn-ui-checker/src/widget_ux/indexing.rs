@@ -128,7 +128,6 @@ impl UxChecker<'_, '_, '_, '_> {
                 }
                 ActionSurface::Form(form_id.clone())
             }
-            // A control only raises page machine events; `ui_machine` checks its uses.
             WidgetComponent::Dialog { .. }
             | WidgetComponent::Control { .. }
             | WidgetComponent::Catalog { .. } => surface.clone(),

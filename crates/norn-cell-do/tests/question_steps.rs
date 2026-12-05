@@ -1523,8 +1523,6 @@ fn timer_driven_question_to_action_flow_completes_on_wake_without_http_retry() {
     let due = next_due(&cell.host).expect("next_due").expect("timer due");
     assert_eq!(due, start_s.saturating_mul(1_000).saturating_add(10_000));
 
-    // Advance clock to the timer deadline and run ONLY the background alarm
-    // wake path (zero HTTP retry!).
     let work = cell.run_due(due);
     assert_eq!(work.timers, 1, "{work:#?}");
     assert!(
@@ -1535,7 +1533,6 @@ fn timer_driven_question_to_action_flow_completes_on_wake_without_http_retry() {
     assert_eq!(work.next, None, "{work:#?}");
     assert_eq!(cell.caller.current(), None);
 
-    // Downstream action committed and run completed purely from alarm wake.
     assert_eq!(cell.melt_status(), 200);
     let (status, run_doc) = cell.get("/v1/runs/q-timer-1", ADMIN);
     assert_eq!(status, 200, "{run_doc}");
@@ -2235,18 +2232,13 @@ fn point_reads_use_persisted_per_run_settlement_evidence_without_later_run_taint
         "{transitive_run}"
     );
 
-    // Update the question to read a second restricted source (`canon.Delivery`)
-    // and run a later unrelated Run B of the SAME `ops.QuestionGuardRun` type.
     cell.install_delivery_question(1);
     let (status, later_run) =
         cell.start_at(GUARD_FLOW_ID, "q-iso-b", ADMIN, T0_SECS.saturating_add(7));
     assert_eq!(status, 201, "{later_run}");
 
-    // (a) Transitive inheritance still denies BLIND on Run T point reads.
     assert_run_point_read(&cell, "ops.TransitiveGuardRun", "q-iso-trans", BLIND, 404);
 
-    // (b) ORDER_ONLY is denied on Run B (`canon.Delivery`) and on whole-type
-    // reads over `ops.QuestionGuardRun`, yet still reads Run A and Run T by ID.
     assert_run_point_read(&cell, "ops.QuestionGuardRun", "q-iso-b", ADMIN, 200);
     assert_run_point_read(&cell, "ops.QuestionGuardRun", "q-iso-b", ORDER_ONLY, 404);
     assert_run_point_read(&cell, "ops.QuestionGuardRun", "q-iso-a", ORDER_ONLY, 200);
@@ -2489,7 +2481,6 @@ fn second_connection_to_same_connector_drifts_in_flight_question_step() {
         assert_parked_decide(&cell, CASE, MEMBER);
     }
 
-    // Add a second `source.Connection` bound to the EXACT SAME connector + mapping.
     commit_second_erpnext_connection_at(&db);
 
     let cell = QuestionCell::reopen_at(&db);

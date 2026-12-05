@@ -232,7 +232,6 @@ mod tests {
             "the recording carries a label catalog"
         );
         let provisioned = |artifacts: &[ArtifactEnvelope]| {
-            // As `provision` does, for a chosen set.
             let mut store = open_governed(
                 NativeEngine::open_in_memory().unwrap(),
                 &demo_scope(),

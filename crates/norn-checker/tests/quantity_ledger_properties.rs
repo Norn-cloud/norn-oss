@@ -46,8 +46,6 @@ struct BalancedSeed {
     parameter_scales: [u8; 2],
     coefficient_scales: [u8; 2],
     precision_gap: u8,
-    // The first value is generated non-zero so moving the first leg across a
-    // unit or layer boundary is guaranteed to break symbolic conservation.
     values: Vec<i16>,
 }
 
@@ -275,7 +273,6 @@ fn generated_balanced_pack(seed: &BalancedSeed) -> LedgerPackIr {
             template_id: "generated-move".to_string(),
             parameters: vec![
                 parameter("zeta", seed.parameter_scales[1]),
-                // Deliberately declared after zeta; runtime canonicalizes by ID.
                 parameter("alpha", seed.parameter_scales[0]),
             ],
             legs: three_leg_partition
@@ -392,8 +389,6 @@ fn oracle_assert_bounds(
     amount: &OracleAmount,
     parameters: &BTreeMap<String, OracleParameter>,
 ) -> Result<(), OracleError> {
-    // Verify that every endpoint is evaluable. Small generated cases are then
-    // exhaustively enumerated, independently of this interval calculation.
     let mut range_min = amount.constant;
     let mut range_max = amount.constant;
     for (parameter_id, coefficient) in &amount.coefficients {
@@ -455,8 +450,6 @@ fn oracle_symbolically_balanced(pack: &LedgerPackIr) -> Result<bool, OracleError
                     .ok_or(OracleError::Overflow)?,
             );
         }
-        // A zero final expression is not sufficient: the actual runtime adds
-        // legs in order, so every concrete partition prefix must fit i128.
         oracle_assert_bounds(residual, &parameters)?;
     }
 
@@ -646,8 +639,6 @@ fn ontology_dimension_substitution_never_preserves_pack_or_certificate_identity(
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    // INV-QL-CONSERVATION and CASE-JOURNAL-BALANCED-PER-UNIT-LAYER:
-    // generated exact-linear entries conserve independently in each partition.
     #[test]
     fn generated_balanced_packs_match_independent_oracle(seed in balanced_seed_strategy()) {
         let pack = generated_balanced_pack(&seed);
@@ -662,8 +653,6 @@ proptest! {
             .map_err(TestCaseError::fail)?;
     }
 
-    // CASE-JOURNAL-UNBALANCED and partition-isolation cases: a single source
-    // mutation must not be hidden by another leg, unit, or lifecycle layer.
     #[test]
     fn coefficient_constant_unit_and_layer_mutations_fail_closed(seed in balanced_seed_strategy()) {
         let pack = generated_balanced_pack(&seed);
@@ -702,9 +691,6 @@ proptest! {
 
 #[test]
 fn scaled_negative_multi_parameter_case_matches_brute_force_oracle() {
-    // INV-QL-EXACT-SCALED-I128: alpha uses scale 2 and a scale-1 coefficient;
-    // zeta uses scale 1, negative coefficients, and declaration order differs
-    // from runtime's sorted parameter order.
     let seed = BalancedSeed {
         parameter_scales: [2, 1],
         coefficient_scales: [1, 0],
@@ -718,8 +704,6 @@ fn scaled_negative_multi_parameter_case_matches_brute_force_oracle() {
 
 #[test]
 fn balanced_symbolic_expression_with_unsafe_bounds_is_rejected_by_both_checkers() {
-    // INV-QL-NUMERIC-BOUNDS: zero symbolic residual is insufficient when a
-    // legal runtime input can overflow a coefficient multiplication.
     let seed = BalancedSeed {
         parameter_scales: [0, 0],
         coefficient_scales: [0, 0],
@@ -750,8 +734,6 @@ fn balanced_symbolic_expression_with_unsafe_bounds_is_rejected_by_both_checkers(
 
 #[test]
 fn cross_leg_prefix_overflow_is_rejected_by_production_and_independent_oracle() {
-    // INV-QL-NUMERIC-BOUNDS: each leg and the final zero residual fit, while
-    // the concrete prefix after leg two is i128::MAX + 1.
     let seed = BalancedSeed {
         parameter_scales: [0, 0],
         coefficient_scales: [0, 0],

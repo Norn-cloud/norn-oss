@@ -77,8 +77,6 @@ pub fn evaluate<E: SqlEngine>(
         .map_err(|_error| incomplete())?;
     let mut budget = DecodeBudget::new(&limits);
     budget.capture();
-    // A filled requested prefix is ordinarily complete. Request one beyond the
-    // scan cap so only actual exhaustion can establish complete membership.
     let query = SliceQuery {
         object_type: type_name.clone(),
         filter: BTreeMap::new(),
@@ -104,8 +102,6 @@ pub fn evaluate<E: SqlEngine>(
     }
     let mut rows = Vec::new();
     for item in &slice.items {
-        // Ordinary slices omit nulls; classification needs explicit stored NULL
-        // to distinguish a known null from an absent/unknown predicate input.
         let BudgetedRead::Found(record) =
             reader.object_with_budget(world, type_name, &item.key, &mut budget)?
         else {

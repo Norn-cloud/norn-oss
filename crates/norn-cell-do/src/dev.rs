@@ -345,9 +345,6 @@ fn run(args: &DevArgs, out: &mut Events) -> Result<(), Failure> {
         ),
     );
     let principals = Arc::new(DevPrincipals::new(sessions).with_named(Arc::clone(&named)));
-    // One derived-metrics runtime serves the HTTP questions, the timer wake
-    // loop, and the sources' question and dashboard sync, so a revision is
-    // derived once.
     let questions = Arc::new(DevMetrics::new(token.handle_key, scope.clone()));
     #[cfg(feature = "duckdb")]
     let engine =
@@ -497,7 +494,6 @@ fn spawn_worker(command: &[String], root: &Path) -> Result<Receiver<Value>, Fail
         let _lifeline = lifeline;
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            // stdout carries only NDJSON events; anything else is not an event.
             if let Ok(event) = serde_json::from_str::<Value>(&line)
                 && send.send(event).is_err()
             {
@@ -528,7 +524,6 @@ fn worker_command(
         .args(arguments)
         .arg("--project")
         .arg(root)
-        // The worker exits when this pipe closes, so it never outlives the host.
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -776,10 +771,6 @@ impl Session<'_> {
                     );
                 }
                 Self::definitions(out, &events);
-                // The revision reported is the one serving after the reads
-                // synced over it, so `.norn/dev.json` and the events name the
-                // version a client pins. The install committed: a failed
-                // readback after it is a warning, never the session's end.
                 let (moved, readback) = self.served(out, serving, &definitions);
                 Ok(reported(out, *installed, moved, readback))
             }
@@ -1126,7 +1117,6 @@ mod tests {
         ] {
             write_private(&state.join(file), "secret\n").unwrap();
         }
-        // A dropped token file that is a link: the link goes, never what it names.
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("kept");
         std::fs::write(&target, "not a token\n").unwrap();
@@ -1230,10 +1220,8 @@ mod tests {
             let refused = cell_path(&root, cell).err().unwrap();
             assert_eq!(refused.code, "norn.project.cell_outside", "{cell}");
         }
-        // A directory inside the project that links out is outside too.
         let elsewhere = tempfile::tempdir().unwrap();
         symlink(elsewhere.path(), root.join("linked")).unwrap();
-        // Nothing is created outside the project before the refusal.
         assert_eq!(
             cell_path(&root, "linked/sub/cell.sqlite")
                 .err()
@@ -1246,7 +1234,6 @@ mod tests {
             cell_path(&root, "linked/cell.sqlite").err().unwrap().code,
             "norn.project.cell_outside"
         );
-        // So is a cell file that is itself a symlink.
         std::fs::create_dir_all(root.join("cells")).unwrap();
         symlink(
             elsewhere.path().join("x.sqlite"),
@@ -1264,13 +1251,11 @@ mod tests {
         let (_dir, root) = project();
         let state = private_dir(&root).unwrap();
         let token = state.join("dev.token");
-        // A new file is created 0600.
         write_private(&token, "a\n").unwrap();
         assert_eq!(
             std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        // An existing world-readable file (say, from a checkout) is narrowed.
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
         write_private(&token, "b\n").unwrap();
         assert_eq!(
@@ -1278,8 +1263,6 @@ mod tests {
             0o600
         );
         assert_eq!(std::fs::read_to_string(&token).unwrap(), "b\n");
-        // The file is replaced, never reused: a descriptor opened on the old
-        // world-readable file does not see the new token.
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
         let mut earlier_reader = File::open(&token).unwrap();
         write_private(&token, "secret\n").unwrap();
@@ -1287,7 +1270,6 @@ mod tests {
         std::io::Read::read_to_string(&mut earlier_reader, &mut seen).unwrap();
         assert_eq!(seen, "b\n");
         assert_eq!(std::fs::read_to_string(&token).unwrap(), "secret\n");
-        // A symlinked token is refused and its target left alone.
         std::fs::remove_file(&token).unwrap();
         let target = root.join("victim");
         std::fs::write(&target, "keep").unwrap();
@@ -1332,7 +1314,6 @@ mod tests {
         ] {
             send.send(event).unwrap();
         }
-        // Other lines come out first, then only the newest generation.
         assert_eq!(newest(&receive, &mut pending), Some(json!(1)));
         assert_eq!(newest(&receive, &mut pending), Some(json!(null)));
         assert_eq!(

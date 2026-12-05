@@ -685,8 +685,6 @@ fn assert_order_trace(steps: &[OrderStep], with_command: bool) {
         let record_key = FactKey::new(norn_kernel::ACTION_CALL_TYPE, &record_id);
         let record_before = cell.load(&record_key).unwrap();
 
-        // The reference lifecycle has only these edges. A retry is resolved
-        // before any edge or immutable-state check, with current authorization.
         let expected = match (current, step.access, previous, step.action) {
             (None, _, _, Approve | Invoice | Cancel)
             | (None, _, Some(_), Upsert)
@@ -829,8 +827,6 @@ fn assert_order_trace(steps: &[OrderStep], with_command: bool) {
 fn action_history_preserves_atomicity_and_current_replay_authority() {
     use OrderAction::{Approve, Cancel, Invoice, Upsert};
 
-    // Exercise every replay-binding field and authorization result in both
-    // effect configurations, even in a run with a small generation budget.
     let original = OrderStep::new(Approve, 1, 0);
     let invoice = OrderStep::new(Invoice, 1, 0);
     let upsert = OrderStep::new(Upsert, 0, 0);
@@ -1188,7 +1184,6 @@ fn guarded_connector_commands_require_exact_source_versions_and_child_merge_shap
 fn action_command_expressions_share_one_turn_fuel_budget() {
     let types = order_types();
     let catalog = TypeCatalog::new(&types);
-    // Both counts fit the event envelope, but evaluating all 31 commands exhausts turn fuel.
     for count in [1, 31] {
         let action = approve_with_repeated_command_action(count);
         let mut cell = new_cell();
@@ -1276,7 +1271,6 @@ fn turn_envelope_meter_shared_across_decision_action_and_retry() {
     let types = order_types();
     let catalog = TypeCatalog::new(&types);
 
-    // Decision + action commits share one aggregate turn meter; over-limit action commits nothing.
     let mut cell = new_cell();
     seed(&mut cell, ORDER, "SO-1", "draft");
     let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
@@ -1326,7 +1320,6 @@ fn turn_envelope_meter_shared_across_decision_action_and_retry() {
         Some(JsonValue::from("draft"))
     );
 
-    // An exact retry replays without charging the turn meter a second time.
     let mut replay_meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
         max_events: 2,
         max_commands: 1,
@@ -2053,7 +2046,6 @@ impl SeriesCall {
     }
 
     const fn time(self) -> (&'static str, u64) {
-        // Jan 1 at 00:00 UTC is still 2025 in New York. Its midnight is 05:00 UTC.
         if self.new_year {
             ("2026", 1_767_243_600_000)
         } else {
@@ -2164,8 +2156,6 @@ fn series_history_allocates_per_company_and_local_year_and_replays_original_name
 
 #[test]
 fn naming_series_preconditions_and_connector_commands_share_one_fuel_budget() {
-    // Each expression charges two string traversals, about 12.4K units: either
-    // stage fits under 5M alone, but the combined turn exceeds that budget.
     const LARGE_INPUT_BYTES: usize = 6_200;
     const PRECONDITION_COUNT: usize = 240;
     const COMMAND_COUNT: usize = 30;
@@ -2473,8 +2463,6 @@ fn naming_series_denied_calls_cannot_distinguish_private_allocator_failures() {
         }
     }
 
-    // Key-dependent authorization still sees the actual allocated key, even
-    // when that authorizer has not opted into private counter diagnostics.
     let mut cell = new_cell();
     let action = naming_series_action("commerce.named_order.create");
     let call = naming_call(&action, "ACME", "private-series-allowed", 1_767_225_600_000);
@@ -2827,8 +2815,6 @@ fn owned_row_expressions_share_action_fuel_and_refuse_atomically() {
     use norn_expr::{EvaluationBudget, Expression, Value as ExprValue};
     use norn_kernel::{EnvelopeLimits, RefusalCategory, ResourceLimitProfile};
 
-    // Each expression fits the old fresh per-expression budget. Repeating it
-    // over bounded rows exceeds the shared action budget without large input.
     let items = serde_json::to_string(&(0..160).collect::<Vec<_>>()).unwrap();
     let guard = format!("sum(map({items}, sum(map({items}, # * 2)))) > 0");
     let derivation = format!("{guard} ? 'derived' : ''");
@@ -2863,7 +2849,6 @@ fn owned_row_expressions_share_action_fuel_and_refuse_atomically() {
         if guard_rows {
             collections[0].preconditions = serde_json::from_value(json!([guard])).unwrap();
         }
-        // Also prove rows consume the remainder of ordinary action expressions.
         action.preconditions = serde_json::from_value(json!([guard])).unwrap();
         let row_cost =
             u64::from(derive_rows) * derivation_cost + u64::from(guard_rows) * guard_cost;
@@ -2924,8 +2909,6 @@ fn owned_row_expressions_share_action_fuel_and_refuse_atomically() {
 }
 
 fn existing_owned_series_cell(action: &ActionRoot) -> Cell {
-    // Existing imported rows predate series installation; their stable row id
-    // differs from the inherited generated business-name property.
     let previous = owned_series_types(false, false);
     let catalog = TypeCatalog::new(&previous);
     let mut cell = new_cell().with_types(previous.clone());
@@ -3914,7 +3897,6 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
         intent_ref,
         session_digest: digest.map(norn_ir::function::Digest),
     };
-    // Malformed / oversized / raw-transcript trace inputs refuse fail-closed before host IO.
     for (id, intent, digest) in [
         ("   ".into(), None, None),
         ("x".repeat(norn_kernel::MAX_TRACE_ID_BYTES + 1), None, None),
@@ -3946,7 +3928,6 @@ fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed
         );
     }
 
-    // Corrupt stored trace fails closed on record decode.
     let mut corrupt = traced_values.unwrap();
     corrupt.insert(
         "trace".into(),

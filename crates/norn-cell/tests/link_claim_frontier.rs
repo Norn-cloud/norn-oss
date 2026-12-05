@@ -625,7 +625,6 @@ fn link_claim_frontier_scales_past_1000_monotonic_updates_on_one_source() {
     let mut c = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
     norn_cell::check_link_plans_against_wide_scope(false);
     let mut row = seed_snap(&mut c)[6].clone();
-    // The first even count past 1,000 also keeps the final target fixed.
     for step in 1..=1_002_u32 {
         let tgt = if step % 2 == 1 {
             "demo/party/custodian"

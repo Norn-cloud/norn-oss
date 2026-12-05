@@ -263,8 +263,6 @@ impl<'a> PinnedPlans<'a> {
 impl Drop for PinnedPlans<'_> {
     fn drop(&mut self) {
         if self.opened {
-            // No borrow of the cache outlives a call, so this never conflicts;
-            // a scope's plans never survive it.
             self.cache.borrow_mut().pinned = None;
         }
     }
@@ -483,9 +481,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             bytes.extend_from_slice(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
             bytes.extend_from_slice(part);
         };
-        // The large canonical set as its bytes, unescaped; every other field
-        // through the struct's own serialization (a new field either joins
-        // through `..` or fails to compile here until it is listed).
         field(installed.canonical_set.as_bytes());
         let mut rest = serde_json::to_value(crate::InstalledDefinitionSet {
             canonical_set: String::new(),
@@ -765,10 +760,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         let derivations = derivations_of(bundle.derivation)?;
         let plan = self.mapping_plan(&bundle.input, bundle.definitions_version)?;
         if self.derived_under(&plan, bundle) {
-            // A debug-only cross-check, never an admission decision: it
-            // derives afresh without touching the cache and asserts the
-            // remembered bundle is that derivation, so debug and release
-            // admit exactly the same bundles.
             debug_assert!(
                 derivations.iter().any(|derivation| {
                     Self::compute_under(
@@ -858,7 +849,6 @@ impl<E: SqlEngine> CellStore<E> {
         raw: &Observed<RuntimeValue>,
         input: &MappingInput,
     ) -> Result<(String, bool), CellError> {
-        // The active version alone; the plan proves the set it names.
         let version = self
             .read()
             .active_definitions_version()?
@@ -1180,7 +1170,6 @@ mod derive_once_recheck {
     fn a_remembered_bundle_unlike_its_fresh_derivation_is_an_assertion() {
         let (store, raw, input) = installed();
         let mut bundle = remembered_at_capacity(&store, &raw, &input);
-        // Remember a bundle no derivation produces, under the same plan.
         bundle
             .diagnostics
             .push(RuntimeValue::from_json(serde_json::json!("forged")).expect("value"));
@@ -1195,7 +1184,6 @@ mod derive_once_recheck {
                 .derived
                 .insert(bundle.digest.clone(), (plan, bundle.clone()));
         }
-        // Any return, an error included, fails the expected panic.
         store
             .read()
             .recheck_mapping_bundle(&bundle)

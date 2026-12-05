@@ -536,8 +536,6 @@ impl CellActor {
         let response = self.respond(ctx, call).await;
         #[cfg(feature = "conformance")]
         self.seam.after_respond().await;
-        // Persist `_norn_host_scope` BEFORE `after_write` arms the alarm so a newly provisioned
-        // cell's first wake never fires without a stored scope and strands timers/syncs.
         if let Err(error) = self.keep_scope(ctx, &scope).await {
             tracing::error!(error = %format!("{error:#}"), "keeping the scope failed");
         }
@@ -768,8 +766,6 @@ impl CellActor {
             .map_err(|error| anyhow!(error))
     }
 
-    // -- the wake (wake.mjs)
-
     /// Move the alarm to `at` when none is set or the set one is later.
     async fn earliest(&self, ctx: &Ctx<Self>, at: Option<u64>, now: u64) -> Result<()> {
         let Some(at) = at else { return Ok(()) };
@@ -847,8 +843,6 @@ impl CellActor {
             .call(move |slot| slot.core.as_mut().and_then(|core| core.sync_due(now)))
             .await?;
         {
-            // No writer is admitted, and none updates its deadline, until
-            // this decision is stored.
             let _decision = self.deadline_lock().await;
             let writing = self.writing.load(Ordering::Acquire) > 0;
             let next = self.next_due(now).await?;
@@ -878,8 +872,6 @@ impl CellActor {
         }
         Ok(())
     }
-
-    // -- serving
 
     /// The cell's own answer to `call`, as its caller (a live subscription's
     /// re-read): no wake, no continuation, no engine call.

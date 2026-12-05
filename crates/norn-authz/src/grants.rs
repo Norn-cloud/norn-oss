@@ -117,7 +117,6 @@ impl CompiledGrants {
             let id = format!("grant{index}");
             let mut grant_diagnostics = validate_grant(grant);
             if grant_diagnostics.is_empty() {
-                // A grant without a scope never matches; it compiles to nothing.
                 let Some(text) = lower_grant(grant) else {
                     continue;
                 };
@@ -144,8 +143,6 @@ impl CompiledGrants {
         }
         if diagnostics.is_empty() {
             let result = Validator::new(schema.clone()).validate(&policies, ValidationMode::Strict);
-            // Only type errors matter here: grant strings are data, so
-            // confusable-string lints are not a reason to drop a grant.
             for error in result.validation_errors() {
                 diagnostics.push(
                     AuthzDiagnostic::new(AuthzCode::PolicyInvalid, error.to_string())

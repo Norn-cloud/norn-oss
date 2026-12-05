@@ -374,8 +374,6 @@ impl Authorizer for LocalPolicy {
         if declared {
             return Ok(());
         }
-        // A perform grant never implies disclosure. Undeclared types use
-        // the same local Values role table as ordinary object reads.
         if actor.has_any(&["member", "admin", "owner"]) {
             Ok(())
         } else {
@@ -413,9 +411,6 @@ impl Authorizer for LocalPolicy {
             Err(_) => return Err(ActionDenial::Invisible),
         }
         let snapshot = self.snapshot();
-        // Aggregates, link lists and predicate lists read many rows: they need
-        // full read of every type they can return, decided without touching
-        // rows, so a hidden row can never change their outcome or refusal.
         if request.is_multi_row()
             && !snapshot.authorize_full_slice_read(
                 &actor,
@@ -445,8 +440,6 @@ impl Authorizer for LocalPolicy {
         if declared {
             return Ok(());
         }
-        // A perform grant never implies disclosure. Undeclared types use
-        // the same local Values role table as ordinary object reads.
         if actor.has_any(&["member", "admin", "owner"]) {
             Ok(())
         } else {
@@ -469,7 +462,6 @@ impl Authorizer for LocalPolicy {
     }
 
     fn authority_identity(&self) -> Option<(u64, String)> {
-        // Missing or failed authority must mismatch any installed identity.
         Some(self.snapshot().identity().cloned().unwrap_or_default())
     }
 
@@ -569,8 +561,6 @@ impl ObjectAccess for LocalObjectAccess<'_> {
             }
             if let (Some(row), Some(represents)) = (row, active.represents.as_ref()) {
                 for role in self.snapshot.relation_roles(object_type) {
-                    // Reuse the kernel host's typed point lookup: it checks
-                    // canonical target identity, link liveness and disputes.
                     let key = norn_kernel::LinkKey::new(
                         norn_kernel::FactKey::new(&row.object_type, &row.id),
                         &role,

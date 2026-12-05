@@ -999,9 +999,6 @@ impl<'a> Parser<'a> {
                     value.push_str(slice);
                 }
                 Some(byte) => {
-                    // The entry point validates the document once. Rechecking
-                    // its entire remaining suffix for each non-ASCII scalar
-                    // makes multilingual strings quadratic in document size.
                     let width = match byte {
                         0xc2..=0xdf => 2,
                         0xe0..=0xef => 3,
@@ -1252,9 +1249,6 @@ pub fn write_canonical_string(value: &str, output: &mut String) {
 /// strings to, also an `EntityIR` v2 identity-key normalization step.
 #[must_use]
 pub fn nfc(value: &str) -> String {
-    // The quick check's `Yes` is definitive (UAX #15): the text is already in
-    // NFC, so composing it again would return the same characters. Nearly
-    // every string Norn canonicalizes is ASCII or otherwise already NFC.
     if unicode_normalization::is_nfc_quick(value.chars())
         == unicode_normalization::IsNormalized::Yes
     {
@@ -1665,8 +1659,6 @@ fn write_string<S: CanonicalSink>(value: &str, output: &mut S) {
 
 fn write_string_raw<S: CanonicalSink>(value: &str, output: &mut S) {
     output.push_char('"');
-    // Runs that need no escape are copied whole; only `"`, `\\` and the C0
-    // controls (all ASCII) are escaped, exactly as one character at a time.
     let mut rest = value;
     while let Some(at) =
         rest.find(|character: char| matches!(character, '"' | '\\' | '\u{0}'..='\u{1f}'))
@@ -2017,7 +2009,6 @@ mod direct {
 
     impl Map {
         fn insert(&mut self, key: String, value: JsonValue) -> Result<()> {
-            // Serde JSON writes a repeated key twice; only the parse decides.
             if self.entries.insert(key, value).is_some() {
                 return Err(Declined);
             }
@@ -2061,14 +2052,9 @@ mod direct {
             value: &T,
         ) -> Result<()> {
             if !matches!(self.raw, Raw::No) {
-                // The raw text, parsed exactly as the text path parses the
-                // document it is written into; only a scalar, so nesting
-                // stays this serializer's to bound.
                 if key != RAW_VALUE || !matches!(self.raw, Raw::Pending) {
                     return Err(Declined);
                 }
-                // Serde JSON's raw emitter takes only `serialize_str`; any
-                // other shape is its refusal, so the text path decides it.
                 let text = value.serialize(KeySerializer { raw: true })?;
                 let parsed =
                     super::parse_json_tokens(text.as_bytes()).map_err(|_error| Declined)?;
@@ -2492,8 +2478,6 @@ mod tests {
 
     #[test]
     fn multilingual_sweep_buffers_preserve_verbatim_and_normalized_text() {
-        // Sweep cursors retain arrays of source-document JSON strings. Arabic
-        // text near the front must not repeatedly scan every later document.
         let text = "عميل é 中 😀 e\u{301} \"\\\n".repeat(64);
         let normalized = "عميل é 中 😀 é \"\\\n".repeat(64);
         let rows = vec![text.clone(); 128];
@@ -2864,18 +2848,15 @@ mod direct_equivalence {
     fn what_the_text_path_must_decide_is_declined_or_refused_alike() {
         assert!(direct::to_value(&Repeated).is_none());
         assert!(canonical_json_of(&Repeated).is_err());
-        // Keys equal under NFC: both refuse.
         let colliding: BTreeMap<&str, u8> = [("\u{e9}", 1), ("e\u{301}", 2)].into_iter().collect();
         assert!(agrees(&colliding));
         assert!(canonical_json_of(&colliding).is_err());
-        // Non-string keys and bytes are the text path's.
         let numbered: BTreeMap<u8, u8> = [(1, 2)].into_iter().collect();
         assert!(direct::to_value(&numbered).is_none());
         assert!(agrees(&numbered));
         assert!(direct::to_value(&serde_bytes_like()).is_none());
         let raw_object = serde_json::value::RawValue::from_string("{\"a\":1}".to_owned()).unwrap();
         assert!(direct::to_value(&raw_object).is_none());
-        // Deep nesting is the text path's to refuse.
         let mut deep = Value::Null;
         for _ in 0..300 {
             deep = Value::Array(vec![deep]);

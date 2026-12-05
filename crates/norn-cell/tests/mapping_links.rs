@@ -51,7 +51,6 @@ fn setup_with(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Cel
 }
 
 fn setup_store(open: impl FnOnce() -> CellStore) -> Cell {
-    // Every plan in these tests is also checked against the wide journal scope.
     norn_cell::check_link_plans_against_wide_scope(true);
     SqliteCell::new(open(), "org_demo/dev", |_| BTreeMap::new()).expect("cell")
 }
@@ -832,7 +831,6 @@ proptest::proptest! {
         let rows = source["snapshot"].as_array().expect("rows").clone();
         let parties = ["demo/party/owner", "demo/party/custodian", "demo/party/customer", "clear"];
         for (row, party, version) in steps {
-            // The erpnext snapshot has seven rows; `row` is drawn from 0..7.
             let mut row = rows[usize::from(row)].clone();
             let record = row["record"].as_object_mut().expect("record");
             let party = parties[usize::from(party)];
@@ -842,8 +840,6 @@ proptest::proptest! {
             if many && record.contains_key("owner_ref") {
                 record.insert("owner_ref".into(), json!(party));
             }
-            // A refusal of an unsupported profile is a valid outcome; a plan
-            // mismatch surfaces as an encoding error and fails here.
             let event = version.to_string();
             let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 capture(&mut cell, "erpnext", &row, &event)
@@ -953,10 +949,6 @@ fn end_state(cell: &Cell, ledger: &[LedgerEntry]) -> Vec<String> {
     for claim in reader.observed_link_claims().expect("claims") {
         state.push(format!("claim {claim:?}"));
     }
-    // Events as a multiset (OBS-PAGE-EQUIV): a page commit appends its
-    // records' object events in page order and then the page's link-claim
-    // events, where one by one interleaves them per record; the ordering
-    // that matters inside a commit is `claims_follow_their_referents`.
     let mut events: Vec<String> = ledger
         .iter()
         .map(|entry| format!("event {:?}", entry.event))
@@ -1255,31 +1247,19 @@ const OWNER: &str = "demo/party/owner";
 fn obs_link_dispute_freezes_the_disputed_records_links() {
     let (owner, custodian, customer) = (0, 1, 2);
     let (party_owner, party_customer, north, south) = (0, 2, 4, 5);
-    // 1. south v1 points at the absent customer: a pending claim A.
-    // 2. south v4 points at the owner: claim B supersedes A.
     let history = [vec![(south, customer, 1)], vec![(south, owner, 4)]];
-    // 4. south v4 again with other content: FEED-CONFLICT on B's event.
     let conflict = vec![(south, custodian, 4)];
-    // The issue's sequence: 3. both parties land (south -peers-> owner);
-    // 4.; 5. north v1 points at the owner. Before the fix the paths
-    // disagreed on north (one by one refused its plan as differing from the
-    // wide one, which read south's revived claim A).
     let issue = [
         history.to_vec(),
         vec![vec![(party_owner, owner, 1), (party_customer, owner, 1)]],
         vec![conflict.clone(), vec![(north, owner, 1)]],
     ]
     .concat();
-    // The owner lands only after the conflict: the disputed claim B keeps
-    // its standing but adds no edge, on either path.
     let absent = [
         history.to_vec(),
         vec![conflict.clone(), vec![(party_owner, owner, 1)]],
     ]
     .concat();
-    // The customer lands only after the conflict, so its commit reads
-    // south's group on both paths and in production too. Before the fix it
-    // revived A and added south -peers-> customer.
     let late = [
         history.to_vec(),
         vec![
@@ -1456,8 +1436,6 @@ fn obs_link_dispute_inside_a_page_captured_before_the_split_applies_record_by_re
     for row in &batch {
         one_by_one(&mut single, (row, "1", "snapshot"));
     }
-    // The previous version's capture: each record's own row, then one page
-    // row naming both mapped records, with the conflict row between them.
     let mut members = Vec::new();
     let mut provenance = None;
     for row in &batch {
@@ -1670,7 +1648,6 @@ fn obs_link_dispute_a_retry_after_an_action_created_target_keeps_the_edge_held()
     let update = alias_row("referred-desk", "referred", "Referred desk");
     let resend = party_row("referred", "Referred, re-sent");
     let zed = FactKey::new("canon.Party", ZED);
-    // Zed's values as a mapping writes them, for the action to write.
     let values = {
         let mut cell = referring_cell(directory.path(), "values.sqlite");
         one_by_one(&mut cell, (&party_row("zed", "Zed"), "1", "snapshot"));
@@ -1859,8 +1836,6 @@ async fn obs_page_commits_export_and_restore_with_their_members() {
         .as_array()
         .expect("rows")
         .clone();
-    // Rows of one dataset share a page; the orders link to holdings and
-    // parties captured in earlier pages or in their own.
     let mut pages: Vec<(MappingInput, Vec<Observed<RuntimeValue>>)> = Vec::new();
     for row in rows.iter().rev() {
         let (raw, input) = raw_of(row, "1");
@@ -2030,8 +2005,6 @@ fn a_bundle_quarantined_before_decimal_text_rechecks_under_its_own_derivation_an
 
     retain_as_before_decimal_text(&path, &id, current);
 
-    // Verified under its own derivation: disclosed, and a replay of the same
-    // event is the same row, still quarantined (it was bundle_mismatch).
     assert_eq!(bundles(&cell).expect("rechecks").len(), 1);
     assert_eq!(
         retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot"),
@@ -2051,8 +2024,6 @@ fn a_bundle_quarantined_before_decimal_text_rechecks_under_its_own_derivation_an
             .is_some()
     );
 
-    // Only the explicit, governed path re-derives it, and it consumes the
-    // original.
     let landed = cell.reprocess_quarantined_bundle(&id).expect("reprocess");
     assert_eq!(landed, norn_cell::MappingOutcome::Landed);
     assert!(

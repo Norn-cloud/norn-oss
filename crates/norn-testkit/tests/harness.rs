@@ -247,8 +247,6 @@ fn fixed_seed_is_reproducible() {
     let first = check::<CounterModel<0>>(&settings);
     let second = check::<CounterModel<0>>(&settings);
     assert_eq!(first, second);
-    // Under a `PROPTEST_RNG_SEED` override every run uses the env seed, so
-    // the in-code seed cannot change the exploration.
     if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
         let other = check::<CounterModel<0>>(&settings.seed(7));
         assert_ne!(first, other, "a different seed should explore differently");

@@ -609,7 +609,6 @@ impl<'a> Projection<'a> {
             self.add_edge(id, &cmd.connector)?;
             self.add_edge(id, &cmd.mapping)?;
         }
-        // Project decide-graph fact-write targets in O(1) per rule (matching definition_catalog::fact_writes).
         let raw_payload = artifact.payload.to_json_value();
         if let Some(object) = raw_payload.as_object()
             && object

@@ -307,7 +307,6 @@ pub(crate) fn tenant_artifacts(
     let mut malformed = Vec::new();
     let mut tenant = Vec::with_capacity(sources.len());
     for (index, source) in sources.iter().enumerate() {
-        // Read from the exact text: numbers keep their tokens.
         let id = serde_json::from_str::<Named>(source.get())
             .ok()
             .and_then(|named| named.artifact_id);
@@ -352,9 +351,6 @@ pub(crate) fn tenant_artifacts(
         refusal.diagnostics = malformed;
         return Err(refusal);
     }
-    // An artifact scoped outside the cell would be refused by every later
-    // read of the retained set: refuse it now, before anything is written,
-    // as a flow install does.
     let outside: Vec<RefusalDiagnostic> = tenant
         .iter()
         .enumerate()
@@ -375,7 +371,6 @@ pub(crate) fn tenant_artifacts(
     if !outside.is_empty() {
         return Err(refused(outside));
     }
-    // The decoded ids are checked again: the base is exactly the host's.
     if tenant
         .iter()
         .any(|artifact| kernel_set::is_reserved(&artifact.artifact_id))
@@ -450,8 +445,6 @@ pub fn admit_submission(
         return Err(refused(base_outside));
     }
     let admitted = if tenant.is_empty() {
-        // The base and its limits are immutable. Request and scope validation
-        // above still runs for every request.
         base.base_only
             .get_or_init(|| kernel_set::admit_kernel_set_with_base(&base.artifacts, &base.ids))
             .clone()
@@ -559,7 +552,6 @@ pub fn provision_cell<E: SqlEngine>(
     now_ms: u64,
 ) -> Result<(CellStore<E>, ProvisionReceipt), Refusal> {
     let input = install_input(admitted, now_ms);
-    // Build the install model from the same retained bytes a restart reads.
     let model = crate::host::reopen_model(
         &input.canonical_set,
         crate::action_admission::Serving::ACTIONS,
@@ -680,8 +672,6 @@ mod tests {
         for id in ["core.units", "core.forged", "std.forged"] {
             let body = serde_json::json!({
                 "baseSha256": base.sha256(),
-                // Not an artifact envelope at all: admission would refuse it
-                // differently, so this refusal came first.
                 "artifacts": [{ "artifactId": "tenant.ok" }, { "artifactId": id, "forged": true }],
             })
             .to_string();

@@ -48,8 +48,6 @@ pub(crate) fn expiry_timer(
 /// # Errors
 /// Projection loss, mismatch or storage errors.
 pub(crate) fn clock_floor<S: SqlEngine>(engine: &S) -> Result<u64, CellError> {
-    // One statement gives readers outside a commit transaction the same atomic
-    // snapshot as writers. MAX on the receipt primary key is a bounded seek.
     let floor = engine.query_optional(
         r#"SELECT c.logical_time,c.commit_seq,c.receipt_hash,r.world,r.commit_seq,r.receipt_hash,r.receipt
         FROM "_norn_clock" AS c LEFT JOIN "_norn_receipt" AS r
@@ -89,8 +87,6 @@ fn boundary_event(boundary: FormatBoundary) -> Result<norn_ir::RuntimeValue, Cel
     .map_err(CellError::Encoding)
 }
 
-// The first typed receipt establishes the boundary. This indexed seek never
-// walks ordinary events, even if a legacy cell has many marker-shaped events.
 const BOUNDARY_SQL: &str = r#"SELECT * FROM (
     SELECT json_extract("receipt", '$.firstEventSeq') AS first_seq, "commit_seq" FROM "_norn_receipt"
     WHERE json_extract("receipt", '$.quantity.version')='norn.quantity.commit/2'
@@ -99,8 +95,6 @@ const BOUNDARY_SQL: &str = r#"SELECT * FROM (
     WHERE json_type("receipt", '$.quantity')='array'
     ) WHERE first_seq>0 ORDER BY first_seq LIMIT 1"#;
 
-// Called only after the event chain and receipt tiling have verified. Neither
-// the metadata pointer nor surviving quantity projections choose this boundary.
 pub(crate) fn boundary_marker(
     entry: &LedgerEntry,
     receipt: &ReceiptBody,
@@ -126,9 +120,6 @@ pub(crate) fn boundary_marker(
     Ok(Some(boundary))
 }
 
-// A legacy handle may observe another handle's first quantity commit. Discover
-// that immutable marker with a bounded indexed seek, never a metadata fallback.
-// The selected event and its receipt are verified by validate_boundary below.
 pub(crate) fn admission_boundary<S: SqlEngine>(
     engine: &S,
     cached: Option<FormatBoundary>,
@@ -159,8 +150,6 @@ pub(crate) fn format_boundary<S: SqlEngine>(
     admission_boundary(engine, None)
 }
 
-// Mutable metadata must agree with the chain-derived fact. It can only refuse,
-// never select or move the quantity interpretation boundary.
 pub(crate) fn validate_boundary<S: SqlEngine>(
     engine: &S,
     boundary: Option<FormatBoundary>,
@@ -274,7 +263,6 @@ fn check_expiry_timer_effects(batch: &CommitBatch) -> Result<(), CellError> {
     Ok(())
 }
 
-// Host time and the store-generated intent are not caller request inputs.
 pub(crate) fn retry_input(batch: &CommitBatch) -> Result<norn_ir::RuntimeValue, CellError> {
     let mut input = batch.clone();
     input.logical_time = 0;
@@ -289,8 +277,6 @@ pub(crate) fn retry_identity(
     crate::codec::hash_json(&("norn.quantity.retry/2", definitions_version, input))
 }
 
-// Ordinary commits cannot claim either internal discriminator; restore uses
-// the same current typed commit path.
 pub(crate) fn admit_events<S: SqlEngine>(
     engine: &S,
     model: &Model,
@@ -430,8 +416,6 @@ const REVERSAL_EVIDENCE_SQL: &str = r#"SELECT "commit_seq" FROM "_norn_ledger" W
     AND EXISTS (SELECT 1 FROM "_norn_receipt" AS r WHERE r."commit_seq"="_norn_ledger"."commit_seq"
       AND json_type(r."receipt", '$.quantity') IN ('object','array')) LIMIT 2"#;
 
-// SQL identities and immutable Norn1 events must retain the same exact strings.
-// Refuse a request that canonical serialization would reinterpret.
 pub(crate) fn check_request<S: SqlEngine>(
     engine: &S,
     batch: &CommitBatch,
@@ -560,9 +544,6 @@ fn posting_identity(request: &QuantityRequest) -> Option<(&str, Option<&str>)> {
     }
 }
 
-// Called after hash/receipt verification, including on reopen. Walking the
-// immutable events also finds deleted projections; scanning surviving rows
-// alone cannot establish correspondence.
 pub(crate) fn verify_transition_projection<S: SqlEngine>(
     engine: &S,
     world: &str,
@@ -672,9 +653,6 @@ fn ledger_projection<S: SqlEngine>(
     )
 }
 
-// Keep the normalized reversal lookup indexed, but require it to agree with
-// independently indexed immutable evidence. A NULL link or a deleted reversal
-// row must never make an already reversed original eligible again.
 fn verified_reversed<S: SqlEngine>(
     engine: &S,
     world: &str,
@@ -1052,8 +1030,6 @@ fn verify_request_replay<S: SqlEngine>(
     Ok(())
 }
 
-// The current pack is bound to its hash-chained immutable definition event;
-// changing ontology/unit identity must not reinterpret existing exact heads.
 fn verify_pack<S: SqlEngine>(
     engine: &S,
     world: &str,
@@ -1213,8 +1189,6 @@ fn verify_reservation<S: SqlEngine>(
     Ok(())
 }
 
-// A correction is linked to immutable posting evidence, never just a mutable
-// copy of a balanced vector read from an externally damaged file.
 fn verify_original<S: SqlEngine>(
     engine: &S,
     world: &str,

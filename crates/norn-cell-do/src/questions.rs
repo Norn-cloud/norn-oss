@@ -188,8 +188,6 @@ fn derive(
     };
     let artifacts: Vec<ArtifactEnvelope> =
         serde_json::from_str(&active.canonical_set).map_err(Refusal::host)?;
-    // The dev checker admits against an empty registry (`admit.rs`); derive
-    // against the same, at the cell's own law scope.
     let view = ScopedView::bound(&scope.as_scope_ref(), &artifacts, &[], &BTreeSet::new());
     let space = derive_metric_space(&view, &LawRoot::Cell(scope.key())).map_err(|findings| {
         Refusal::host(format!(
@@ -336,11 +334,6 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
         let freshness = store
             .source_freshness_snapshot_with_configured(norn_cell::MAIN_WORLD, plan, &configured)
             .map_err(Refusal::from_compute)?;
-        // Native-only questions have no connector heartbeats to age against, so
-        // keep their `now_ms` anchored to the durable store clock (preserving
-        // unpinned `:trace` stability across wall-clock ticks). Source-backed
-        // questions advance with the trusted request clock so paused connectors
-        // age from `Exact` to `Fresh` and `Stale` even in an idle cell.
         let now_ms = if freshness.source_cursors.is_empty() && freshness.watermarks.is_empty() {
             clock_floor
         } else {
@@ -372,10 +365,6 @@ impl<E: SqlEngine> QuestionRuntime<E> for DerivedRuntime<'_> {
         let Some((frontier, now)) = answered else {
             return self.snapshot(store, plan, actor);
         };
-        // Pinned `:trace` reconstructs strictly against the historical
-        // definitions and `source.Connection` reports in force at `frontier`
-        // (never current live `NORN_SOURCES`), so adding a new connection
-        // later cannot invalidate an earlier exact answer without a ledger change.
         let freshness = store
             .source_freshness_snapshot_at(
                 norn_cell::MAIN_WORLD,
@@ -508,8 +497,6 @@ impl<E: SqlEngine> AdHocQuestions<E> for DerivedRuntime<'_> {
         question: &norn_ir::QuestionIR,
         max_rows: u32,
     ) -> Result<QuestionPlan, Vec<norn_checker::Diagnostic>> {
-        // One admission seam: the derived space's own rules apply to every
-        // question over its metrics.
         match &self.derived.space {
             Some(space) => space.admit(question, max_rows),
             None => norn_checker::metric::compute::admit(

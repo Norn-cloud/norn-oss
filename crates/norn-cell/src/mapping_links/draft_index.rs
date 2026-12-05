@@ -3,9 +3,6 @@ use super::MappingCommit;
 use norn_kernel::{CommitModel, FactExpectation, FactKey};
 use std::collections::HashSet;
 
-// The draft is append-only during preparation. Keep each kind of membership
-// separate: source writes match exact keys, target writes match canonical keys,
-// and two read expectations may name the same key at different versions.
 #[derive(Default)]
 pub(super) struct DraftIndex {
     pub(super) writes: HashSet<FactKey>,

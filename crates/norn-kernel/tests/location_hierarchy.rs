@@ -36,8 +36,6 @@ fn cell() -> Cell {
         let mut ty: ObjectTypeDef =
             serde_json::from_value(envelope["payload"]["objectType"].clone())
                 .expect("registry type");
-        // Isolate topology here. Full scalar/interface admission is exercised
-        // by norn-ontology's registry_tree and location_hierarchy suites.
         ty.properties.clear();
         ty.identity.clear();
         ty.implements.clear();
@@ -170,8 +168,6 @@ fn hierarchy_admits_exactly_the_acyclic_final_parent_graphs() {
                 }
             }
         }
-        // Commit a chain, refuse a cycle, then accept the same back edge
-        // once an old edge is removed in the same commit.
         assert_hierarchy_history(ty, &[[1, 2, 3], [1, 2, 0], [3, 2, 0]]);
     }
     hegel::Hegel::new(|tc| {
@@ -212,8 +208,6 @@ fn hierarchy_remote_cell_target_cannot_be_linked_and_missing_parents_admit() {
 fn hierarchy_traversal_budget_refuses_before_mutation() {
     let ty = "location.Region";
     let mut cell = cell();
-    // Build a long, valid chain in independent commits; the final insertion
-    // traverses more than the cumulative 1,000-record budget.
     cell.commit(writes_commit(
         (0..=1001).map(|i| create(ty, &i.to_string())).collect(),
     ))
@@ -260,7 +254,6 @@ fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
     assert!(refusal.to_string().contains("required link `legal_entity`"));
     assert_eq!(cell.ledger(), []);
     let owner = |id| LinkWrite {
-        // A base-type spelling still uses the concrete subtype's contract.
         key: LinkKey::new(
             FactKey::new("party.Brand", "brand"),
             "legal_entity",
@@ -313,7 +306,6 @@ fn hierarchy_high_fan_in_ancestor_uses_only_outgoing_role() {
             .collect(),
     ))
     .expect("objects");
-    // Separate commits keep the per-turn topology proof within its budget.
     for i in 0..1100 {
         cell.commit(links_commit(vec![edge(
             ty,
@@ -463,11 +455,9 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         assert_eq!(cell.ledger().len(), before);
         assert!(cell.load_link(&remove.key).expect("owner remains").exists());
     }
-    // Ownership cannot be erased first to launder a later authored edge.
     assert!(unauthorized(&cell.commit(writes_commit(vec![
         delete_fact(marker.clone(), cell.load(&marker).expect("marker").version)
     ]))));
-    // Even an atomic authored replacement is forbidden on a source-owned role.
     assert!(unauthorized(
         &cell.commit(links_commit(vec![remove, link(two.clone())]))
     ));
@@ -481,7 +471,6 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
             .expect("sealed replacement");
         (commit, authority)
     };
-    // A different source or mapping cannot borrow the observed owner's scope.
     for foreign_mapping in [false, true] {
         let mut foreign = provenance.clone();
         if foreign_mapping {
@@ -493,7 +482,6 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         assert!(unauthorized(&cell.commit_observed(commit, authority)));
         assert_eq!(cell.ledger().len(), before);
     }
-    // Legitimate mapped replacement retains the exact removal/addition proof.
     let (commit, authority) = replacement(&cell, &provenance);
     let mut altered = commit.clone();
     altered.links[1].mutation = LinkMutation::Remove;
@@ -604,8 +592,6 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
         .expect("authored source");
     let adoption = owner_witness;
     let before = authored.ledger().len();
-    // Marker-only and scalar-changing observation scopes cannot adopt an
-    // independently authored source. Nor can an authored marker write.
     for name in ["Original", "Foreign changed"] {
         let observed_values = JsonObject::from([("name".to_owned(), name.into())]);
         let (mut commit, authority) = prepare(&authored, &observed_values, &provenance);
@@ -617,7 +603,6 @@ fn observed_link_authority_seals_changed_and_unchanged_sources_and_both_ownershi
     assert!(unauthorized(
         &authored.commit(writes_commit(vec![adoption.clone()]))
     ));
-    // A forged marker on a never-materialized object also refuses.
     let mut absent = make_cell();
     let (mut commit, authority) = prepare(&absent, &values, &provenance);
     commit.writes.retain(|write| write.key != source);
@@ -1368,11 +1353,9 @@ fn obs_link_withdrawn_corroboration_releases_an_edge_after_persisted_supersessio
         let (commit, authority) = claimed_commit(&catalog, &cell, claim);
         cell.commit_observed(commit, authority).expect("claim");
     }
-    // Turn 1: the first connector moves on, but the corroborator holds the edge.
     let moved = replacement_of(&first, "bundle:moved", "other");
     let (commit, authority) = claimed_commit(&catalog, &cell, &moved);
     cell.commit_observed(commit, authority).expect("moved");
-    // Turn 2: the corroborator moves on. Both orders were persisted by then.
     let withdrawn = replacement_of(&corroboration, "bundle:withdrawn", "other");
     let stale = claim_edge(&first, "two");
     let read = source_read(&cell, &first);
@@ -1456,7 +1439,6 @@ fn obs_link_retained_claim_cannot_supersede_a_fresh_claim() {
     .expect("edge the fresh claim keeps");
     fresh.observation_id = "bundle:fresh".into();
     fresh.target.as_mut().expect("target").key = "other".into();
-    // Retained first, naming the identity of a claim that does not exist yet.
     let retained = replacement_of(&fresh, "bundle:retained", "two");
     let (commit, authority) = claimed_commit(&catalog, &cell, &retained);
     cell.commit_observed(commit, authority).expect("retained");
@@ -1464,7 +1446,6 @@ fn obs_link_retained_claim_cannot_supersede_a_fresh_claim() {
     let (mut commit, mut authority) = claimed_commit(&catalog, &cell, &fresh);
     commit.links.push(removal(&cell, &held));
     append_retained_claim(&catalog, &cell, &retained, &mut commit, &mut authority);
-    // Honoring the record would make `fresh` superseded and free its edge.
     authority
         .seal_observed_link_claim(&catalog, &fresh, read, &commit)
         .expect("fresh evidence");

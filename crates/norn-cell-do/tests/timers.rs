@@ -40,8 +40,6 @@ fn at(millis: u64) -> LogicalTime {
     LogicalTime::from_millis(millis)
 }
 
-// --- A reservation with a TTL ---
-
 fn marker() -> Model {
     let def = serde_json::from_value(
         json!({"name":"fixture.Marker","properties":[{"id":"label","type":{"kind":"text"}}]}),
@@ -128,12 +126,10 @@ fn a_reservation_is_released_at_its_expiry_without_a_request() {
     assert_eq!(fired.expired_reservations, 1, "{fired:?}");
     assert_eq!(fired.next, None, "nothing else is pending");
     assert!(fired.committed());
-    // The same alarm delivered again does nothing.
     assert_eq!(run_due(&cell, at(1_000)).unwrap(), DueWork::default());
     drop(cell);
     assert_eq!(held(&path), "0", "the hold is released");
 
-    // After a restart, the re-delivered alarm still finds nothing due.
     let reopened = host(&path);
     assert_eq!(next_due(&reopened).unwrap(), None);
     assert_eq!(run_due(&reopened, at(1_001)).unwrap(), DueWork::default());
@@ -158,8 +154,6 @@ fn a_deadline_missed_while_down_runs_once_after_a_restart() {
     drop(reopened);
     assert_eq!(held(&path), "0");
 }
-
-// --- A decision deadline and a flow's sleep timer ---
 
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@runs");
 const MEMBER: Option<&str> = Some("Bearer fixture:member@runs");
@@ -331,7 +325,6 @@ fn failing_items_never_starve_a_healthy_one() {
     let deadline = next_due(&cell.host)
         .unwrap()
         .expect("the decision's deadline");
-    // Another connection to the same file adds the stuck timers.
     let other = NativeEngine::open(&path, StoreOptions::default()).unwrap();
     for index in 0..65 {
         other
@@ -360,11 +353,9 @@ fn failing_items_never_starve_a_healthy_one() {
     assert_eq!(second.decisions, 1, "{second:?}");
     assert_eq!(second.failed.len(), 1, "only the stuck timer not tried yet");
     assert_eq!(state(&cell), json!("failed_expired"));
-    // The stuck timers wait out their backoff; nothing else is pending.
     let retry = deadline + norn_api::timers::STUCK_RETRY_MS;
     assert_eq!(second.next, Some(retry));
     assert_eq!(next_due(&cell.host).unwrap(), Some(retry));
-    // Within the backoff, a wake tries nothing.
     assert_eq!(
         run_due(&cell.host, at(retry - 1)).unwrap(),
         DueWork {
@@ -372,7 +363,6 @@ fn failing_items_never_starve_a_healthy_one() {
             ..DueWork::default()
         }
     );
-    // Past it, each stuck timer is tried again, and its backoff doubles.
     let retried = run_due(&cell.host, at(retry)).unwrap();
     assert_eq!(retried.failed.len(), 64, "{retried:?}");
     let doubled = run_due(&cell.host, at(retry)).unwrap();
@@ -382,8 +372,6 @@ fn failing_items_never_starve_a_healthy_one() {
         Some(retry + 2 * norn_api::timers::STUCK_RETRY_MS)
     );
 }
-
-// --- A decision's expiry whose resolving commit fails ---
 
 /// DECISION-TERMINAL-1: an expiry records the step's `Expired` result in
 /// the resolving commit that consumes it (P3: one transaction). When that
@@ -403,8 +391,6 @@ fn a_failed_expiry_commit_is_resumed_after_a_reopen() {
         .expect("the decision's deadline");
     let waiting = state(&cell);
 
-    // The wake's transactions: retry pruning, then the resolving commit that
-    // records and consumes the expiry, which fails.
     faults.arm(EngineFault {
         kind: EngineFaultKind::Io,
         transaction: 1,
@@ -417,8 +403,6 @@ fn a_failed_expiry_commit_is_resumed_after_a_reopen() {
         (0, 1),
         "{failed:?}"
     );
-    // Nothing was recorded: the run has not moved, and the decision is still
-    // due, on its backoff.
     assert_eq!(state(&cell), waiting);
     let retry = deadline + norn_api::timers::STUCK_RETRY_MS;
     assert_eq!(failed.next, Some(retry));
@@ -437,8 +421,6 @@ fn a_failed_expiry_commit_is_resumed_after_a_reopen() {
         DueWork::default()
     );
 }
-
-// --- A flow timer runs under its run's pinned rule ---
 
 /// The retry-timer flow, performing this cell's tool.
 fn retry_timer() -> String {
@@ -461,7 +443,6 @@ fn a_flow_timer_runs_under_its_runs_pinned_rule() {
     let v1 = retry_timer();
     started(&cell, &v1, "billing.retry_timer");
     assert_eq!(state(&cell), json!("sleeping_settle"));
-    // While the run sleeps, a revision changes what the timer's step charges.
     let v2 = v1.replace("inv-1", "inv-2").replace("1.0.0", "1.1.0");
     assert_ne!(v1, v2);
     install_flow(&cell, &v2, "billing.retry_timer", "1.1.0", Some(1));

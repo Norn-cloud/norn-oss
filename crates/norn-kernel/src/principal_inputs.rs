@@ -110,8 +110,6 @@ pub(crate) fn resolve<X>(
             inputs,
         })
         .map_err(|unresolved| {
-            // Only a declared name is repeated: the host's text is not trusted
-            // to be free of values.
             unavailable(
                 inputs
                     .iter()
