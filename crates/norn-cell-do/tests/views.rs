@@ -179,6 +179,32 @@ fn transition_action(
     })
 }
 
+fn create_action(
+    (id, action_id, title, ns): (&str, &str, &str, &str),
+    (kind, entity_id): (&str, &str),
+    required: &[&str],
+    props: Value,
+    access: &Value,
+) -> Value {
+    json!({
+        "artifactId": id,
+        "dependencies": [{ "artifactId": entity_id, "kind": "entity", "required": true, "version": "1.0.0" }],
+        "irVersion": "0.1", "kind": "action", "lifecycle": "active", "name": title, "namespace": ns,
+        "payload": {
+            "actionId": action_id, "title": title, "access": access, "idempotent": true,
+            "ledgered": true, "scopeRequired": ["orgId", "environmentId"],
+            "inputSchema": { "type": "object", "additionalProperties": false, "required": required, "properties": props },
+            "outputSchema": { "type": "object", "additionalProperties": false, "required": ["id"], "properties": { "id": { "type": "string" } } },
+            "writes": [{ "entityKind": kind, "change": "created" }],
+            "effectProgram": {
+                "kind": "upsert_input_object", "objectKind": kind, "objectIdField": "id",
+                "entityArtifactId": entity_id, "entityArtifactVersion": "1.0.0", "writeMode": { "kind": "create_only" }
+            }
+        },
+        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
+    })
+}
+
 fn funnel_entity_and_law() -> [Value; 2] {
     let entity = json!({
         "artifactId": "funnel.Application.entity", "dependencies": [], "irVersion": "0.1",
@@ -186,21 +212,18 @@ fn funnel_entity_and_law() -> [Value; 2] {
         "payload": {
             "entityVersion": "2.0",
             "objectType": {
-                "name": "funnel.Application",
-                "identity": [{ "name": "primary", "properties": ["id"] }],
+                "name": "funnel.Application", "identity": [{ "name": "primary", "properties": ["id"] }],
                 "properties": [
                     { "id": "id", "type": { "kind": "text" } },
                     { "id": "applicant_name", "type": { "kind": "text" } },
                     { "id": "stage", "default": "started", "type": { "kind": "enum", "values": [
-                        { "value": "started" }, { "value": "in_review" },
-                        { "value": "stalled" }, { "value": "assisted" }, { "value": "completed" }
+                        { "value": "started" }, { "value": "in_review" }, { "value": "stalled" },
+                        { "value": "assisted" }, { "value": "completed" }
                     ] } },
                     { "id": "score", "type": { "kind": "integer" } }
                 ],
                 "lifecycles": [{
-                    "property": "stage",
-                    "initial": ["started"],
-                    "terminal": ["completed"],
+                    "property": "stage", "initial": ["started"], "terminal": ["completed"],
                     "transitions": [
                         { "id": "begin_review", "from": ["started"], "to": "in_review" },
                         { "id": "mark_stalled", "from": ["started", "in_review"], "to": "stalled" },
@@ -216,12 +239,10 @@ fn funnel_entity_and_law() -> [Value; 2] {
         "artifactId": "funnel.assist_score_cap.law",
         "dependencies": [{ "artifactId": "funnel.Application.entity", "kind": "entity", "required": true, "version": "1.0.0" }],
         "irVersion": "0.1", "kind": "law", "lifecycle": "active",
-        "name": "Only applications below score 80 may receive assistance",
-        "namespace": "funnel",
+        "name": "Only applications below score 80 may receive assistance", "namespace": "funnel",
         "payload": {
-            "id": "funnel.assist_score_cap", "lawVersion": "0.1",
-            "modality": { "kind": "always" }, "owner": "funnel",
-            "provenance": provenance(),
+            "id": "funnel.assist_score_cap", "lawVersion": "0.1", "modality": { "kind": "always" },
+            "owner": "funnel", "provenance": provenance(),
             "rationale": "High-scoring applications (>= 80) do not qualify for assisted triage.",
             "response": { "kind": "predicate", "expression": "self.stage != 'assisted' or self.score < 80" },
             "scope": { "objectTypes": ["funnel.Application"], "root": { "id": "funnel.Application", "kind": "entity" } },
@@ -237,73 +258,26 @@ fn funnel_artifacts() -> Vec<Value> {
     let policy_id = "funnel.application.access.policy";
     let access = json!({ "artifactId": policy_id, "version": "1.0.0" });
     let [entity, law] = funnel_entity_and_law();
-    let create = json!({
-        "artifactId": "funnel.application.create.action",
-        "dependencies": [{ "artifactId": "funnel.Application.entity", "kind": "entity", "required": true, "version": "1.0.0" }],
-        "irVersion": "0.1", "kind": "action", "lifecycle": "active",
-        "name": "Create application", "namespace": "funnel",
-        "payload": {
-            "actionId": "funnel.application.create", "title": "Create application",
-            "access": access, "idempotent": true, "ledgered": true,
-            "scopeRequired": ["orgId", "environmentId"],
-            "inputSchema": {
-                "type": "object", "additionalProperties": false,
-                "required": ["id", "applicant_name", "score"],
-                "properties": {
-                    "id": { "type": "string" },
-                    "applicant_name": { "type": "string" },
-                    "score": { "type": "integer" }
-                }
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "required": ["id"], "properties": { "id": { "type": "string" } } },
-            "writes": [{ "entityKind": "funnel.Application", "change": "created" }],
-            "effectProgram": {
-                "kind": "upsert_input_object", "objectKind": "funnel.Application",
-                "objectIdField": "id", "entityArtifactId": "funnel.Application.entity",
-                "entityArtifactVersion": "1.0.0", "writeMode": { "kind": "create_only" }
-            }
-        },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    });
+    let create = create_action(
+        ("funnel.application.create.action", "funnel.application.create", "Create application", "funnel"),
+        ("funnel.Application", "funnel.Application.entity"),
+        &["id", "applicant_name", "score"],
+        json!({ "id": { "type": "string" }, "applicant_name": { "type": "string" }, "score": { "type": "integer" } }),
+        &access,
+    );
     let mark_stalled = transition_action(
-        (
-            "funnel.application.mark_stalled.action",
-            "funnel.application.mark_stalled",
-            "Mark stalled",
-            "funnel",
-        ),
-        (
-            "funnel.Application",
-            "funnel.Application.entity",
-            "stage",
-            "mark_stalled",
-        ),
+        ("funnel.application.mark_stalled.action", "funnel.application.mark_stalled", "Mark stalled", "funnel"),
+        ("funnel.Application", "funnel.Application.entity", "stage", "mark_stalled"),
         &access,
     );
     let offer_assistance = transition_action(
-        (
-            "funnel.application.offer_assistance.action",
-            "funnel.application.offer_assistance",
-            "Offer assistance",
-            "funnel",
-        ),
-        (
-            "funnel.Application",
-            "funnel.Application.entity",
-            "stage",
-            "offer_assistance",
-        ),
+        ("funnel.application.offer_assistance.action", "funnel.application.offer_assistance", "Offer assistance", "funnel"),
+        ("funnel.Application", "funnel.Application.entity", "stage", "offer_assistance"),
         &access,
     );
     let policy = policy_artifact(
-        policy_id,
-        "funnel",
-        "funnel.Application",
-        &[
-            "funnel.application.create",
-            "funnel.application.mark_stalled",
-            "funnel.application.offer_assistance",
-        ],
+        policy_id, "funnel", "funnel.Application",
+        &["funnel.application.create", "funnel.application.mark_stalled", "funnel.application.offer_assistance"],
     );
     vec![entity, law, create, mark_stalled, offer_assistance, policy]
 }
@@ -318,8 +292,7 @@ fn fleet_artifacts() -> Vec<Value> {
         "payload": {
             "entityVersion": "2.0",
             "objectType": {
-                "name": "fleet.Ticket",
-                "identity": [{ "name": "primary", "properties": ["id"] }],
+                "name": "fleet.Ticket", "identity": [{ "name": "primary", "properties": ["id"] }],
                 "properties": [
                     { "id": "id", "type": { "kind": "text" } },
                     { "id": "asset_code", "type": { "kind": "text" } },
@@ -330,9 +303,7 @@ fn fleet_artifacts() -> Vec<Value> {
                     { "id": "downtime_hours", "type": { "kind": "integer" } }
                 ],
                 "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["closed"],
+                    "property": "status", "initial": ["open"], "terminal": ["closed"],
                     "transitions": [
                         { "id": "wait_parts", "from": ["open"], "to": "waiting_parts" },
                         { "id": "escalate", "from": ["open", "waiting_parts"], "to": "escalated" },
@@ -343,68 +314,26 @@ fn fleet_artifacts() -> Vec<Value> {
         },
         "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
     });
-    let create = json!({
-        "artifactId": "fleet.ticket.create.action",
-        "dependencies": [{ "artifactId": "fleet.Ticket.entity", "kind": "entity", "required": true, "version": "1.0.0" }],
-        "irVersion": "0.1", "kind": "action", "lifecycle": "active",
-        "name": "Create ticket", "namespace": "fleet",
-        "payload": {
-            "actionId": "fleet.ticket.create", "title": "Create ticket",
-            "access": access, "idempotent": true, "ledgered": true,
-            "scopeRequired": ["orgId", "environmentId"],
-            "inputSchema": {
-                "type": "object", "additionalProperties": false,
-                "required": ["id", "asset_code", "downtime_hours"],
-                "properties": {
-                    "id": { "type": "string" },
-                    "asset_code": { "type": "string" },
-                    "downtime_hours": { "type": "integer" }
-                }
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "required": ["id"], "properties": { "id": { "type": "string" } } },
-            "writes": [{ "entityKind": "fleet.Ticket", "change": "created" }],
-            "effectProgram": {
-                "kind": "upsert_input_object", "objectKind": "fleet.Ticket",
-                "objectIdField": "id", "entityArtifactId": "fleet.Ticket.entity",
-                "entityArtifactVersion": "1.0.0", "writeMode": { "kind": "create_only" }
-            }
-        },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    });
+    let create = create_action(
+        ("fleet.ticket.create.action", "fleet.ticket.create", "Create ticket", "fleet"),
+        ("fleet.Ticket", "fleet.Ticket.entity"),
+        &["id", "asset_code", "downtime_hours"],
+        json!({ "id": { "type": "string" }, "asset_code": { "type": "string" }, "downtime_hours": { "type": "integer" } }),
+        &access,
+    );
     let wait_parts = transition_action(
-        (
-            "fleet.ticket.wait_parts.action",
-            "fleet.ticket.wait_parts",
-            "Mark waiting parts",
-            "fleet",
-        ),
-        (
-            "fleet.Ticket",
-            "fleet.Ticket.entity",
-            "status",
-            "wait_parts",
-        ),
+        ("fleet.ticket.wait_parts.action", "fleet.ticket.wait_parts", "Mark waiting parts", "fleet"),
+        ("fleet.Ticket", "fleet.Ticket.entity", "status", "wait_parts"),
         &access,
     );
     let escalate = transition_action(
-        (
-            "fleet.ticket.escalate.action",
-            "fleet.ticket.escalate",
-            "Escalate ticket",
-            "fleet",
-        ),
+        ("fleet.ticket.escalate.action", "fleet.ticket.escalate", "Escalate ticket", "fleet"),
         ("fleet.Ticket", "fleet.Ticket.entity", "status", "escalate"),
         &access,
     );
     let policy = policy_artifact(
-        policy_id,
-        "fleet",
-        "fleet.Ticket",
-        &[
-            "fleet.ticket.create",
-            "fleet.ticket.wait_parts",
-            "fleet.ticket.escalate",
-        ],
+        policy_id, "fleet", "fleet.Ticket",
+        &["fleet.ticket.create", "fleet.ticket.wait_parts", "fleet.ticket.escalate"],
     );
     vec![entity, create, wait_parts, escalate, policy]
 }
