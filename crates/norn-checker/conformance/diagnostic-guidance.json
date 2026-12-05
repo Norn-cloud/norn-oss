@@ -500,6 +500,10 @@
     "fix": "Declare or inherit a lifecycle with at least one terminal state on every affine or linear object type."
   },
   {
+    "code": "consumption.affine.non_terminal_consumption",
+    "fix": "Ensure every consuming action on an affine or linear object type fires a lifecycle transition targeting a terminal state."
+  },
+  {
     "code": "consumption.affine.terminal_resurrection",
     "fix": "Remove outgoing transitions from terminal states so consumed affine or linear instances cannot be resurrected."
   },

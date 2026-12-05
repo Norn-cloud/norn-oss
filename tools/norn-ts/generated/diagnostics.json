@@ -1001,6 +1001,14 @@
       "no_fix": null
     },
     {
+      "code": "consumption.affine.non_terminal_consumption",
+      "tier": "T3",
+      "severity": "error",
+      "message": "consuming action {action_id} on {consumption} object type {object_type} does not transition to a terminal state",
+      "fix": "Ensure every consuming action on an affine or linear object type fires a lifecycle transition targeting a terminal state.",
+      "no_fix": null
+    },
+    {
       "code": "consumption.affine.terminal_resurrection",
       "tier": "T3",
       "severity": "error",

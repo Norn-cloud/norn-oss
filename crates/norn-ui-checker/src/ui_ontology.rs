@@ -18,7 +18,7 @@ use norn_checker::consumption::{ConsumptionIndex, reachable_states};
 use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode,
-    EntityRoot, PropertyType, PropertyTypeDef, UiSemanticAnchor, WidgetUx,
+    EntityRoot, Lifecycle, PropertyType, PropertyTypeDef, UiSemanticAnchor, WidgetUx,
 };
 
 /// Stable Ring-1 `widget.ontology.*` (T3) diagnostic codes.
@@ -117,7 +117,14 @@ impl OntologyPool {
 
     fn resolve_action<'a>(&'a self, ux: &WidgetUx, action_id: &str) -> Option<&'a ActionRoot> {
         for binding in &ux.action_bindings {
-            if (binding.binding_id == action_id || binding.action.id == action_id)
+            if binding.binding_id == action_id
+                && let Some(root) = self.actions.get(&binding.action.id)
+            {
+                return Some(root);
+            }
+        }
+        for binding in &ux.action_bindings {
+            if binding.action.id == action_id
                 && let Some(root) = self.actions.get(&binding.action.id)
             {
                 return Some(root);
@@ -128,6 +135,10 @@ impl OntologyPool {
 
     fn action_target_object(&self, ux: &WidgetUx, action_id: &str) -> Option<String> {
         let root = self.resolve_action(ux, action_id)?;
+        self.action_root_target_object(root)
+    }
+
+    fn action_root_target_object(&self, root: &ActionRoot) -> Option<String> {
         let program = root.effect_program.as_ref()?;
         let kind = match program {
             ActionEffectProgram::UpsertInputObject { object_kind, .. }
@@ -135,6 +146,13 @@ impl OntologyPool {
             | ActionEffectProgram::MutateParentWithRows { object_kind, .. } => object_kind,
         };
         Some(self.resolve_object_name(kind))
+    }
+
+    fn is_subtype_of(&self, candidate: &str, ancestor: &str) -> bool {
+        self.consumption
+            .object_lineage_names(candidate)
+            .iter()
+            .any(|name| name == ancestor)
     }
 
     fn implements_or_extends(&self, object_type: &str, targets: &[&str]) -> bool {
@@ -187,6 +205,15 @@ impl OntologyPool {
             }
             if let Some(def) = self.consumption.object(&current) {
                 if let Some(prop) = def.properties.iter().find(|p| p.id.as_str() == property_id) {
+                    return Some(&prop.property_type);
+                }
+                if let Some(prop) = self
+                    .consumption
+                    .extensions()
+                    .iter()
+                    .filter(|ext| ext.target.as_str() == current)
+                    .find_map(|ext| ext.properties.iter().find(|p| p.id.as_str() == property_id))
+                {
                     return Some(&prop.property_type);
                 }
                 for iface in &def.implements {
@@ -270,14 +297,52 @@ impl OntologyPool {
         }
     }
 
+    fn is_temporal_endpoint_type(
+        &self,
+        prop_type: &PropertyType,
+        seen_refs: &mut BTreeSet<String>,
+    ) -> bool {
+        match prop_type {
+            PropertyType::Timestamp { .. } | PropertyType::Date {} => true,
+            PropertyType::Ref { name, .. } => {
+                if matches!(name.as_str(), "iso8601.timestamp" | "iso8601.date") {
+                    return true;
+                }
+                if !seen_refs.insert(name.as_str().to_owned()) {
+                    return false;
+                }
+                self.property_types.get(name.as_str()).is_some_and(|def| {
+                    self.is_temporal_endpoint_type(&def.property_type, seen_refs)
+                })
+            }
+            PropertyType::Text { .. }
+            | PropertyType::Integer { .. }
+            | PropertyType::Decimal { .. }
+            | PropertyType::DecimalBinding { .. }
+            | PropertyType::Boolean {}
+            | PropertyType::Duration {}
+            | PropertyType::Enum { .. }
+            | PropertyType::Record { .. }
+            | PropertyType::JsonExt { .. } => false,
+        }
+    }
+
     fn is_interval_object(&self, object_type: &str) -> bool {
         if self.implements_or_extends(object_type, INTERVAL_ANCESTORS) {
             return true;
         }
-        let has_starts_ends = self.property_type_of(object_type, "starts_at").is_some()
-            && self.property_type_of(object_type, "ends_at").is_some();
-        let has_start_end = self.property_type_of(object_type, "start_at").is_some()
-            && self.property_type_of(object_type, "end_at").is_some();
+        let has_starts_ends = self
+            .property_type_of(object_type, "starts_at")
+            .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()))
+            && self
+                .property_type_of(object_type, "ends_at")
+                .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()));
+        let has_start_end = self
+            .property_type_of(object_type, "start_at")
+            .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()))
+            && self
+                .property_type_of(object_type, "end_at")
+                .is_some_and(|ty| self.is_temporal_endpoint_type(ty, &mut BTreeSet::new()));
         has_starts_ends || has_start_end
     }
 }
@@ -511,32 +576,71 @@ impl CheckCtx<'_> {
         declared_object_type: Option<&str>,
         flags: (bool, bool, bool, bool),
     ) {
-        let target = declared_object_type
-            .map(|raw| self.ontology.resolve_object_name(raw))
-            .or_else(|| self.ontology.action_target_object(self.ux, action_id));
-        let Some(target_name) = target else {
-            return;
+        let action_target = self.ontology.action_target_object(self.ux, action_id);
+        let declared = declared_object_type.map(|raw| self.ontology.resolve_object_name(raw));
+        let (target_name, effective, incompatible_decl) = match (action_target, declared) {
+            (Some(act_target), Some(decl)) => {
+                if self.ontology.is_subtype_of(&decl, &act_target) {
+                    let eff = self
+                        .ontology
+                        .consumption
+                        .effective_object_consumption(&decl)
+                        .max(
+                            self.ontology
+                                .consumption
+                                .effective_object_consumption(&act_target),
+                        );
+                    (decl, eff, None)
+                } else {
+                    let eff = self
+                        .ontology
+                        .consumption
+                        .effective_object_consumption(&act_target)
+                        .max(
+                            self.ontology
+                                .consumption
+                                .effective_object_consumption(&decl),
+                        );
+                    (act_target.clone(), eff, Some((decl, act_target)))
+                }
+            }
+            (Some(act_target), None) => {
+                let eff = self
+                    .ontology
+                    .consumption
+                    .effective_object_consumption(&act_target);
+                (act_target, eff, None)
+            }
+            (None, Some(decl)) => {
+                let eff = self
+                    .ontology
+                    .consumption
+                    .effective_object_consumption(&decl);
+                (decl, eff, None)
+            }
+            (None, None) => return,
         };
-        let effective = self
-            .ontology
-            .consumption
-            .effective_object_consumption(&target_name);
         if effective < ConsumptionMode::Affine {
             return;
         }
         let (binds_idempotency, locks_pending, locks_terminal, resets_to_idle) = flags;
         let mut violations = Vec::new();
+        if let Some((decl, act_target)) = incompatible_decl {
+            violations.push(format!(
+                "declared objectType {decl:?} is incompatible with action target {act_target:?}"
+            ));
+        }
         if !binds_idempotency {
-            violations.push("bindsIdempotencyKey");
+            violations.push("bindsIdempotencyKey".to_owned());
         }
         if !locks_pending {
-            violations.push("locksOnPending");
+            violations.push("locksOnPending".to_owned());
         }
         if !locks_terminal {
-            violations.push("locksOnTerminal");
+            violations.push("locksOnTerminal".to_owned());
         }
         if resets_to_idle {
-            violations.push("resetsToIdleAfterSuccess must be false");
+            violations.push("resetsToIdleAfterSuccess must be false".to_owned());
         }
         if !violations.is_empty() {
             self.push(
@@ -565,6 +669,13 @@ impl CheckCtx<'_> {
             .iter()
             .find(|(prop, _)| prop.as_str() == lifecycle_property)
         else {
+            self.push(
+                codes::LIFECYCLE_INCOMPLETE,
+                pointer,
+                format!(
+                    "widget lifecycle badge slot {slot:?} references unknown lifecycle {lifecycle_property:?} on {resolved:?}",
+                ),
+            );
             return;
         };
         let covered: BTreeSet<&str> = covered_states.iter().map(String::as_str).collect();
@@ -641,64 +752,71 @@ impl CheckCtx<'_> {
                 let terminals: BTreeSet<&str> =
                     lifecycle.terminal.iter().map(String::as_str).collect();
                 let mut discharged_transitions: BTreeSet<String> = BTreeSet::new();
-                let mut has_generic_trigger = false;
-                for (action_id, maybe_root) in &triggers {
-                    if let Some(root) = maybe_root {
-                        if let Some(ActionEffectProgram::FireTransition {
-                            object_kind,
-                            lifecycle: fired_prop,
-                            transition,
-                            ..
-                        }) = &root.effect_program
-                        {
-                            let fired_target = self.ontology.resolve_object_name(object_kind);
-                            if lineage.contains(&fired_target) && fired_prop == prop_id {
-                                discharged_transitions.insert(transition.as_str().to_owned());
-                            }
-                        }
-                    } else if lifecycle
-                        .transitions
-                        .iter()
-                        .any(|tr| tr.id.as_str() == *action_id)
+                for root in &triggers {
+                    if let Some(ActionEffectProgram::FireTransition {
+                        object_kind,
+                        lifecycle: fired_prop,
+                        transition,
+                        ..
+                    }) = &root.effect_program
                     {
-                        discharged_transitions.insert((*action_id).to_owned());
-                    } else {
-                        has_generic_trigger = true;
+                        let fired_target = self.ontology.resolve_object_name(object_kind);
+                        if lineage.contains(&fired_target) && fired_prop == prop_id {
+                            discharged_transitions.insert(transition.as_str().to_owned());
+                        }
                     }
                 }
-                for state in reachable_states(lifecycle) {
-                    if terminals.contains(state) {
-                        continue;
-                    }
-                    let has_exit = !triggers.is_empty()
-                        && (has_generic_trigger
-                            || lifecycle.transitions.iter().any(|tr| {
-                                tr.from.iter().any(|src| src.as_str() == state)
-                                    && (tr.trigger.is_some()
-                                        || discharged_transitions.contains(tr.id.as_str()))
-                            }));
-                    if !has_exit {
-                        self.push(
-                            codes::LINEAR_ORPHAN,
-                            &pointer,
-                            format!(
-                                "widget displays linear object type {object_name:?} lifecycle {:?} state {state:?} without a discharge action trigger",
-                                prop_id.as_str(),
-                            ),
-                        );
-                        break;
-                    }
+                let can_discharge = reverse_reachable_from_terminals(
+                    lifecycle,
+                    &terminals,
+                    &discharged_transitions,
+                );
+                let stranded: Vec<&str> = reachable_states(lifecycle)
+                    .into_iter()
+                    .filter(|state| !terminals.contains(state) && !can_discharge.contains(state))
+                    .collect();
+                if !stranded.is_empty() {
+                    self.push(
+                        codes::LINEAR_ORPHAN,
+                        &pointer,
+                        format!(
+                            "widget displays linear object type {object_name:?} lifecycle {:?} with reachable non-terminal states lacking a widget discharge path to a terminal state: {}",
+                            prop_id.as_str(),
+                            stranded.join(", "),
+                        ),
+                    );
                 }
             }
         }
     }
 }
 
+fn reverse_reachable_from_terminals<'a>(
+    lifecycle: &'a Lifecycle,
+    terminals: &BTreeSet<&'a str>,
+    discharged_transitions: &BTreeSet<String>,
+) -> BTreeSet<&'a str> {
+    let mut visited: BTreeSet<&'a str> = terminals.iter().copied().collect();
+    let mut queue: VecDeque<&'a str> = terminals.iter().copied().collect();
+    while let Some(target) = queue.pop_front() {
+        for tr in &lifecycle.transitions {
+            if tr.to.as_str() == target && discharged_transitions.contains(tr.id.as_str()) {
+                for src in &tr.from {
+                    if visited.insert(src.as_str()) {
+                        queue.push_back(src.as_str());
+                    }
+                }
+            }
+        }
+    }
+    visited
+}
+
 fn triggers_for_lineage<'a>(
     ux: &'a WidgetUx,
     ontology: &'a OntologyPool,
     lineage: &BTreeSet<String>,
-) -> Vec<(&'a str, Option<&'a ActionRoot>)> {
+) -> Vec<&'a ActionRoot> {
     ux.semantic_anchors
         .iter()
         .filter_map(|anchor| match anchor {
@@ -707,15 +825,18 @@ fn triggers_for_lineage<'a>(
                 object_type,
                 ..
             } => {
-                let target = object_type
-                    .as_deref()
-                    .map(|raw| ontology.resolve_object_name(raw))
-                    .or_else(|| ontology.action_target_object(ux, action_id));
-                if target.as_deref().is_some_and(|name| lineage.contains(name)) {
-                    Some((action_id.as_str(), ontology.resolve_action(ux, action_id)))
-                } else {
-                    None
+                let root = ontology.resolve_action(ux, action_id)?;
+                let action_target = ontology.action_root_target_object(root)?;
+                if !lineage.contains(&action_target) {
+                    return None;
                 }
+                if let Some(raw_decl) = object_type.as_deref() {
+                    let decl = ontology.resolve_object_name(raw_decl);
+                    if !ontology.is_subtype_of(&decl, &action_target) || !lineage.contains(&decl) {
+                        return None;
+                    }
+                }
+                Some(root)
             }
             UiSemanticAnchor::MeasureDisplay { .. }
             | UiSemanticAnchor::IntervalView { .. }

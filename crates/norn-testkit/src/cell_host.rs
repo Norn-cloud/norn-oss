@@ -79,8 +79,8 @@ use std::convert::Infallible;
 use std::marker::PhantomData;
 
 use norn_kernel::cell_host::{
-    InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality, LinkId, Multiplicity,
-    ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
+    ConsumptionMode, InterfaceDef, JsonObject, JsonValue, Link, LinkCardinality, LinkId,
+    Multiplicity, ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
 };
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Command, CommandId, CommitError, CommitModel, CommitReceipt,
@@ -898,7 +898,7 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
         lifecycles: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
-        consumption: Default::default(),
+        consumption: ConsumptionMode::Unrestricted,
     };
     vec![
         object_type(
@@ -3439,7 +3439,7 @@ pub fn override_object_types() -> Vec<ObjectTypeDef> {
         lifecycles: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
-        consumption: Default::default(),
+        consumption: ConsumptionMode::Unrestricted,
     };
     vec![
         object_type(

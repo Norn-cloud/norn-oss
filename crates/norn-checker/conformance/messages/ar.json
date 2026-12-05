@@ -502,6 +502,10 @@
       "message": "نوع كائن {$object_type} له استهلاك فعلي {$consumption} لكنه لا يعلن أي دورة حياة ذات حالة نهائية",
       "review": "needs_review"
     },
+    "consumption.affine.non_terminal_consumption": {
+      "message": "الإجراء المستهلك {$action_id} على نوع كائن {$object_type} ذي الاستهلاك {$consumption} لا يجري انتقال إلى حالة نهائية",
+      "review": "needs_review"
+    },
     "consumption.affine.terminal_resurrection": {
       "message": "نوع كائن {$object_type} في دورة حياة {$lifecycle} يغادر الانتقال {$transition} الحالة النهائية {$state}",
       "review": "needs_review"

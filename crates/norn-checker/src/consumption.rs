@@ -10,19 +10,24 @@
 //!    at least one terminal state.
 //! 3. **No terminal resurrection (`consumption.affine.terminal_resurrection`)**: no
 //!    effective `affine` or `linear` Object lifecycle may declare an outgoing transition
-//!    from a terminal state.
-//! 4. **Linear non-stranding (`consumption.linear.stranded_state`)**: every reachable
-//!    non-terminal state of an effective `linear` Object must have a path to a terminal
-//!    state, and when candidate actions or rules are present, a wired transition,
-//!    action, rule, or timer/event exit path to a terminal state.
+//!    from a terminal state, and no action may fire a transition leaving a terminal state.
+//! 4. **Consuming-action termination (`consumption.affine.non_terminal_consumption`)**:
+//!    actions marked consuming (`uiEffects.irreversible`, `uiEffects.destructive`, or
+//!    `writes` with `WriteChange::Deleted` on the target lineage) on an effective
+//!    `affine` or `linear` Object must fire a lifecycle transition ending in a terminal
+//!    state.
+//! 5. **Linear non-stranding (`consumption.linear.stranded_state`)**: every reachable
+//!    non-terminal state of every effective lifecycle on an effective `linear` Object
+//!    must have a path to a terminal state, and when candidate actions or rules are
+//!    present, a wired action, rule, or timer/event exit path to a terminal state.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode,
     DiagnosticRemediation, DiagnosticSeverity, EntityRoot, FactChangeOp, InterfaceDef, Lifecycle,
-    ObjectTypeDef, ObjectTypeExtension, PropertyId, TransitionMode,
-    effective_lifecycles_with_interfaces,
+    ObjectTypeDef, ObjectTypeExtension, Property, PropertyId, PropertyType, PropertyTypeDef,
+    UpsertWriteMode, WriteChange, effective_lifecycles_with_interfaces,
 };
 
 use crate::entity_artifacts::{Decoded, decode_v2};
@@ -35,6 +40,8 @@ pub mod codes {
     pub const INHERITANCE_WEAKENED: &str = "consumption.inheritance.weakened";
     /// An effective `affine` or `linear` object type has no lifecycle with a terminal state.
     pub const MISSING_TERMINAL: &str = "consumption.affine.missing_terminal";
+    /// A consuming action on an effective `affine` or `linear` object type does not transition to a terminal state.
+    pub const NON_TERMINAL_CONSUMPTION: &str = "consumption.affine.non_terminal_consumption";
     /// An effective `affine` or `linear` object type has a transition leaving a terminal state.
     pub const TERMINAL_RESURRECTION: &str = "consumption.affine.terminal_resurrection";
     /// An effective `linear` object type has a reachable non-terminal state with no terminal path or wired exit.
@@ -46,38 +53,80 @@ pub struct ConsumptionIndex {
     objects: BTreeMap<String, ObjectTypeDef>,
     interfaces: BTreeMap<String, InterfaceDef>,
     extensions: Vec<ObjectTypeExtension>,
+    resolved_objects: BTreeMap<String, ObjectTypeDef>,
+    resolved_interfaces: BTreeMap<String, InterfaceDef>,
+    resolved_extensions: Vec<ObjectTypeExtension>,
 }
 
 impl ConsumptionIndex {
     /// Build a deterministic lookup index over installed `base` and candidate `artifacts`.
     #[must_use]
     pub fn build(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Self {
-        let mut index = Self {
-            objects: BTreeMap::new(),
-            interfaces: BTreeMap::new(),
-            extensions: Vec::new(),
-        };
+        let mut objects = BTreeMap::new();
+        let mut interfaces = BTreeMap::new();
+        let mut extensions = Vec::new();
+        let mut property_types = BTreeMap::new();
         for artifact in base.iter().chain(artifacts) {
             if let Decoded::Root(root) = decode_v2(artifact) {
                 match *root {
                     EntityRoot::V2(entity) => {
                         let name = entity.object_type.name.as_str().to_owned();
-                        index.objects.insert(name, entity.object_type);
+                        objects.insert(name, entity.object_type);
                     }
                     EntityRoot::V2Interface(iface) => {
                         let name = iface.interface.name.as_str().to_owned();
-                        index.interfaces.insert(name, iface.interface);
+                        interfaces.insert(name, iface.interface);
                     }
                     EntityRoot::V2Extension(ext) => {
-                        index.extensions.push(ext.object_type_extension);
+                        extensions.push(ext.object_type_extension);
                     }
-                    EntityRoot::V2PropertyTypes(_)
-                    | EntityRoot::V2Markings(_)
-                    | EntityRoot::V1(_) => {}
+                    EntityRoot::V2PropertyTypes(catalog) => {
+                        for def in catalog.property_types {
+                            property_types.insert(def.name.as_str().to_owned(), def);
+                        }
+                    }
+                    EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
                 }
             }
         }
-        index
+        let resolved_objects = objects
+            .iter()
+            .map(|(name, def)| {
+                let mut cloned = def.clone();
+                resolve_enum_refs_in_properties(&mut cloned.properties, &property_types);
+                (name.clone(), cloned)
+            })
+            .collect();
+        let resolved_interfaces = interfaces
+            .iter()
+            .map(|(name, def)| {
+                let mut cloned = def.clone();
+                for prop in &mut cloned.properties {
+                    if let Some(resolved) =
+                        resolve_enum_property_type(&prop.property_type, &property_types)
+                    {
+                        prop.property_type = resolved;
+                    }
+                }
+                (name.clone(), cloned)
+            })
+            .collect();
+        let resolved_extensions = extensions
+            .iter()
+            .map(|ext| {
+                let mut cloned = ext.clone();
+                resolve_enum_refs_in_properties(&mut cloned.properties, &property_types);
+                cloned
+            })
+            .collect();
+        Self {
+            objects,
+            interfaces,
+            extensions,
+            resolved_objects,
+            resolved_interfaces,
+            resolved_extensions,
+        }
     }
 
     /// Look up an object type definition by qualified name.
@@ -90,6 +139,12 @@ impl ConsumptionIndex {
     #[must_use]
     pub fn interface(&self, name: &str) -> Option<&InterfaceDef> {
         self.interfaces.get(name)
+    }
+
+    /// Scoped object type extensions visible in this index.
+    #[must_use]
+    pub fn extensions(&self) -> &[ObjectTypeExtension] {
+        &self.extensions
     }
 
     /// Strongest consumption discipline inherited by an interface from its transitive `extends` chain.
@@ -207,10 +262,10 @@ impl ConsumptionIndex {
     /// Effective lifecycles of `name` including supertype and interface inheritance.
     #[must_use]
     pub fn effective_lifecycles(&self, name: &str) -> BTreeMap<PropertyId, Lifecycle> {
-        let ext_refs: Vec<&ObjectTypeExtension> = self.extensions.iter().collect();
+        let ext_refs: Vec<&ObjectTypeExtension> = self.resolved_extensions.iter().collect();
         let mut lifecycles = effective_lifecycles_with_interfaces(
-            &|key| self.objects.get(key),
-            &|key| self.interfaces.get(key),
+            &|key| self.resolved_objects.get(key),
+            &|key| self.resolved_interfaces.get(key),
             &ext_refs,
             name,
         );
@@ -223,6 +278,37 @@ impl ConsumptionIndex {
         }
         lifecycles
     }
+}
+
+fn resolve_enum_refs_in_properties(
+    properties: &mut [Property],
+    property_types: &BTreeMap<String, PropertyTypeDef>,
+) {
+    for property in properties {
+        if let Some(resolved) = resolve_enum_property_type(&property.property_type, property_types)
+        {
+            property.property_type = resolved;
+        }
+    }
+}
+
+fn resolve_enum_property_type(
+    prop_type: &PropertyType,
+    property_types: &BTreeMap<String, PropertyTypeDef>,
+) -> Option<PropertyType> {
+    if !matches!(prop_type, PropertyType::Ref { .. }) {
+        return None;
+    }
+    let mut current = prop_type;
+    let mut seen = BTreeSet::new();
+    while let PropertyType::Ref { name, .. } = current {
+        if !seen.insert(name.as_str().to_owned()) {
+            return None;
+        }
+        let def = property_types.get(name.as_str())?;
+        current = &def.property_type;
+    }
+    matches!(current, PropertyType::Enum { .. }).then(|| current.clone())
 }
 
 fn update_strongest(
@@ -331,6 +417,14 @@ pub fn check_consumption_set(
     let wired = WiredTransitions::collect(artifacts, base);
     let mut findings = Vec::new();
     for artifact in artifacts {
+        if let ArtifactPayload::Action(payload) = &artifact.payload {
+            if let Ok(root) = serde_json::to_value(payload.to_json_value())
+                .and_then(serde_json::from_value::<ActionRoot>)
+            {
+                check_action(artifact, &root, &index, &mut findings);
+            }
+            continue;
+        }
         let Decoded::Root(root) = decode_v2(artifact) else {
             continue;
         };
@@ -354,6 +448,163 @@ pub fn check_consumption_set(
         }
     }
     findings
+}
+
+fn is_consuming_action(root: &ActionRoot, object_kind: &str, index: &ConsumptionIndex) -> bool {
+    if root
+        .ui_effects
+        .as_ref()
+        .is_some_and(|effects| effects.irreversible || effects.destructive)
+    {
+        return true;
+    }
+    let lineage: BTreeSet<String> = index
+        .object_lineage_names(object_kind)
+        .into_iter()
+        .collect();
+    root.writes.iter().any(|write| {
+        write.change == WriteChange::Deleted && lineage.contains(write.entity_kind.as_str())
+    })
+}
+
+fn check_action(
+    artifact: &ArtifactEnvelope,
+    root: &ActionRoot,
+    index: &ConsumptionIndex,
+    findings: &mut Vec<Diagnostic>,
+) {
+    match &root.effect_program {
+        Some(ActionEffectProgram::FireTransition {
+            object_kind,
+            lifecycle,
+            transition,
+            ..
+        }) => check_fire_transition_action(
+            artifact,
+            root,
+            object_kind,
+            lifecycle,
+            transition,
+            index,
+            findings,
+        ),
+        Some(ActionEffectProgram::UpsertInputObject {
+            object_kind,
+            write_mode,
+            ..
+        }) => {
+            let effective = index.effective_object_consumption(object_kind);
+            if !effective.is_unrestricted()
+                && *write_mode != UpsertWriteMode::CreateOnly
+                && is_consuming_action(root, object_kind, index)
+            {
+                findings.push(finding(
+                    codes::NON_TERMINAL_CONSUMPTION,
+                    format!(
+                        "consuming action {:?} on {:?} object type {:?} mutates or deletes the object without firing a terminal lifecycle transition",
+                        root.action_id,
+                        effective.as_str(),
+                        object_kind,
+                    ),
+                    artifact,
+                    "/payload/effectProgram",
+                ));
+            }
+        }
+        Some(ActionEffectProgram::MutateParentWithRows { object_kind, .. }) => {
+            let effective = index.effective_object_consumption(object_kind);
+            if !effective.is_unrestricted() && is_consuming_action(root, object_kind, index) {
+                findings.push(finding(
+                    codes::NON_TERMINAL_CONSUMPTION,
+                    format!(
+                        "consuming action {:?} on {:?} object type {:?} mutates or deletes the object without firing a terminal lifecycle transition",
+                        root.action_id,
+                        effective.as_str(),
+                        object_kind,
+                    ),
+                    artifact,
+                    "/payload/effectProgram",
+                ));
+            }
+        }
+        None => {
+            for (idx, write) in root.writes.iter().enumerate() {
+                if write.change == WriteChange::Deleted {
+                    let effective = index.effective_object_consumption(&write.entity_kind);
+                    if !effective.is_unrestricted() {
+                        findings.push(finding(
+                            codes::NON_TERMINAL_CONSUMPTION,
+                            format!(
+                                "consuming action {:?} deletes {:?} object type {:?} without firing a terminal lifecycle transition",
+                                root.action_id,
+                                effective.as_str(),
+                                write.entity_kind,
+                            ),
+                            artifact,
+                            &format!("/payload/writes/{idx}"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_fire_transition_action(
+    artifact: &ArtifactEnvelope,
+    root: &ActionRoot,
+    object_kind: &str,
+    lifecycle: &PropertyId,
+    transition: &norn_ir::TransitionId,
+    index: &ConsumptionIndex,
+    findings: &mut Vec<Diagnostic>,
+) {
+    let effective = index.effective_object_consumption(object_kind);
+    if effective.is_unrestricted() {
+        return;
+    }
+    let lifecycles = index.effective_lifecycles(object_kind);
+    let Some(lc) = lifecycles.get(lifecycle) else {
+        return;
+    };
+    let Some(tr) = lc.transitions.iter().find(|cand| cand.id == *transition) else {
+        return;
+    };
+    let terminals: BTreeSet<&str> = lc.terminal.iter().map(String::as_str).collect();
+    for from_state in &tr.from {
+        if terminals.contains(from_state.as_str()) {
+            findings.push(finding(
+                codes::TERMINAL_RESURRECTION,
+                format!(
+                    "action {:?} on {:?} object type {:?} fires transition {:?} from terminal state {:?} in lifecycle {:?}",
+                    root.action_id,
+                    effective.as_str(),
+                    object_kind,
+                    transition.as_str(),
+                    from_state,
+                    lifecycle.as_str(),
+                ),
+                artifact,
+                "/payload/effectProgram/transition",
+            ));
+        }
+    }
+    if is_consuming_action(root, object_kind, index) && !terminals.contains(tr.to.as_str()) {
+        findings.push(finding(
+            codes::NON_TERMINAL_CONSUMPTION,
+            format!(
+                "consuming action {:?} on {:?} object type {:?} fires transition {:?} to non-terminal state {:?} in lifecycle {:?}",
+                root.action_id,
+                effective.as_str(),
+                object_kind,
+                transition.as_str(),
+                tr.to,
+                lifecycle.as_str(),
+            ),
+            artifact,
+            "/payload/effectProgram/transition",
+        ));
+    }
 }
 
 fn check_interface(
@@ -421,7 +672,7 @@ fn check_object(
     }
     for (prop_id, lc) in &lifecycles {
         check_terminal_resurrection(artifact, obj, prop_id, lc, effective, findings);
-        if effective == ConsumptionMode::Linear && !lc.terminal.is_empty() {
+        if effective == ConsumptionMode::Linear {
             check_linear_stranding(artifact, obj, prop_id, lc, index, wired, findings);
         }
     }
@@ -483,7 +734,6 @@ fn check_linear_stranding(
     let can_terminate_wired = if wired.has_candidate_behavior {
         reverse_reachable_states(lc, &terminals, |tr| {
             tr.trigger.is_some()
-                || tr.mode == Some(TransitionMode::Fact)
                 || wired.is_fired(obj.name.as_str(), prop_id.as_str(), tr.id.as_str(), index)
         })
     } else {

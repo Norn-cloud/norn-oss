@@ -124,11 +124,12 @@ pub mod pack_mbt_support {
     pub use norn_ir::mapping::MappingIr;
     pub use norn_ir::{
         ActionEffectProgram, ActionRoot, ActionUiEffect, AggregateFunction, ArtifactEnvelope,
-        ArtifactPayload, DataQualityOutcome, DataQualityRuleRef, Decimal, DecisionOutput,
-        EntityRoot, FactChange, InterfaceDef, JsonValue as IrJsonValue, LawIR, LawModality,
-        LawResponse, Lifecycle, ObjectTypeDef, ObjectTypeName, Property, PropertyConstraints,
-        PropertyId, PropertyType, PropertyTypeDef, RecordMember, ResourceStatus, SliceKey,
-        Transition, TransitionId, WriteChange, ZenExpression, lifecycle_codes,
+        ArtifactPayload, ConsumptionMode, DataQualityOutcome, DataQualityRuleRef, Decimal,
+        DecisionOutput, EntityRoot, FactChange, InterfaceDef, JsonValue as IrJsonValue, LawIR,
+        LawModality, LawResponse, Lifecycle, ObjectTypeDef, ObjectTypeName, Property,
+        PropertyConstraints, PropertyId, PropertyType, PropertyTypeDef, RecordMember,
+        ResourceStatus, SliceKey, Transition, TransitionId, WriteChange, ZenExpression,
+        lifecycle_codes,
     };
 
     /// ACTION-ACTOR-1 / ACTION-CLOCK-1 / ORIGIN-DATAFLOW-1: every input field

@@ -1,0 +1,7 @@
+{
+  "code": "consumption.affine.non_terminal_consumption",
+  "message": "consuming action {action_id} on {consumption} object type {object_type} does not transition to a terminal state",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

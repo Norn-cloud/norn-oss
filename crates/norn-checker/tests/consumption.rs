@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use norn_checker::consumption::codes;
 use norn_checker::{EntityArtifactSetContext, check_artifact_set};
 use norn_ir::{
-    ArtifactEnvelope, ConsumptionMode, InterfaceDef, ObjectTypeDef, UiSemanticAnchor, WidgetUx,
+    ArtifactEnvelope, ConsumptionMode, DiagnosticSeverity, InterfaceDef, ObjectTypeDef,
+    UiSemanticAnchor, WidgetUx,
 };
 use serde_json::{Value, json};
 
@@ -109,34 +110,48 @@ fn fire_action(
     object_kind: &str,
     transition: &str,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
+    fire_action_with_effects(id, object_kind, transition, None)
+}
+
+fn fire_action_with_effects(
+    id: &str,
+    object_kind: &str,
+    transition: &str,
+    ui_effects: Option<Value>,
+) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     let entity_id = format!("{object_kind}.entity");
+    let mut payload = json!({
+        "actionId": id,
+        "scopeRequired": ["orgId", "environmentId"],
+        "idempotent": true,
+        "ledgered": true,
+        "ledgerCategory": "shop",
+        "inputSchema": {
+            "type": "object",
+            "properties": { "targetId": { "type": "string" } },
+            "required": ["targetId"],
+            "additionalProperties": false
+        },
+        "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+        "writes": [{ "entityKind": object_kind, "change": "modified" }],
+        "effectProgram": {
+            "kind": "fire_transition",
+            "objectIdField": "targetId",
+            "objectKind": object_kind,
+            "entityArtifactId": entity_id,
+            "entityArtifactVersion": "0.1.0",
+            "lifecycle": "status",
+            "transition": transition
+        }
+    });
+    if let (Some(map), Some(effects)) = (payload.as_object_mut(), ui_effects) {
+        map.insert("uiEffects".to_owned(), effects);
+    }
     envelope(
         "action",
         id,
         &json!([{ "artifactId": entity_id, "version": "0.1.0", "kind": "entity", "required": true }]),
-        &json!({
-            "actionId": id,
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
-            "ledgerCategory": "shop",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "targetId": { "type": "string" } },
-                "required": ["targetId"],
-                "additionalProperties": false
-            },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectIdField": "targetId",
-                "objectKind": object_kind,
-                "entityArtifactId": entity_id,
-                "entityArtifactVersion": "0.1.0",
-                "lifecycle": "status",
-                "transition": transition
-            }
-        }),
+        &payload,
     )
 }
 
@@ -187,10 +202,20 @@ fn valid_affine_and_linear_objects_admit_cleanly() -> TestResult {
         &json!([]),
     )?;
     let action = fire_action("shop.redeem_hold.action", "shop.Hold", "redeem")?;
-    let codes_out = run(&[voucher, hold, action]);
+    let registry = BTreeSet::new();
+    let ctx = EntityArtifactSetContext {
+        base: &[],
+        registry: &registry,
+        tenant: None,
+    };
+    let errors: Vec<String> = check_artifact_set(&[voucher, hold, action], &ctx)
+        .into_iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .map(|d| format!("{}: {}", d.code.as_str(), d.message))
+        .collect();
     assert!(
-        !codes_out.iter().any(|c| c.starts_with("consumption.")),
-        "unexpected consumption findings: {codes_out:?}"
+        errors.is_empty(),
+        "unexpected error diagnostics: {errors:?}"
     );
     Ok(())
 }
@@ -336,5 +361,149 @@ fn consumption_and_semantic_anchors_wire_contract() -> TestResult {
     }))?;
     assert_eq!(ux.semantic_anchors, Vec::<UiSemanticAnchor>::new());
     assert!(serde_json::to_value(&ux)?.get("semanticAnchors").is_none());
+    Ok(())
+}
+
+#[test]
+fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> TestResult {
+    let pt = envelope(
+        "entity",
+        "shop.types.entity",
+        &json!([]),
+        &json!({
+            "entityVersion": "2.0",
+            "propertyTypes": [{
+                "name": "shop.status_enum",
+                "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }
+            }]
+        }),
+    )?;
+    let parent = envelope(
+        "entity",
+        "shop.RefParent.entity",
+        &dep("shop.types.entity"),
+        &json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "shop.RefParent",
+                "consumption": "affine",
+                "properties": [
+                    { "id": "id", "type": { "kind": "text" } },
+                    { "id": "status", "type": { "kind": "ref", "name": "shop.status_enum" }, "default": "open" }
+                ],
+                "identity": [{ "name": "primary", "properties": ["id"] }],
+                "lifecycles": [{
+                    "property": "status",
+                    "initial": ["open"],
+                    "terminal": ["done"],
+                    "transitions": [{ "id": "close", "from": ["open"], "to": "done" }]
+                }]
+            }
+        }),
+    )?;
+    let child = object(
+        "shop.RefChild",
+        None,
+        Some("shop.RefParent"),
+        &[],
+        &[],
+        &json!([]),
+        &dep("shop.RefParent.entity"),
+    )?;
+    let inherited_codes = run(&[pt, parent, child]);
+    assert!(
+        !inherited_codes
+            .iter()
+            .any(|c| c.starts_with("consumption.")),
+        "named enum inherited lifecycle failed: {inherited_codes:?}"
+    );
+
+    let staged = object(
+        "shop.StagedVoucher",
+        Some("affine"),
+        None,
+        &[],
+        &["open", "pending", "redeemed"],
+        &json!([{
+            "property": "status",
+            "initial": ["open"],
+            "terminal": ["redeemed"],
+            "transitions": [
+                { "id": "stage", "from": ["open"], "to": "pending" },
+                { "id": "redeem", "from": ["open", "pending"], "to": "redeemed" }
+            ]
+        }]),
+        &json!([]),
+    )?;
+    let bad_consume = fire_action_with_effects(
+        "shop.bad_consume.action",
+        "shop.StagedVoucher",
+        "stage",
+        Some(json!({ "effectsVersion": "0.1", "irreversible": true })),
+    )?;
+    let good_consume = fire_action_with_effects(
+        "shop.good_consume.action",
+        "shop.StagedVoucher",
+        "redeem",
+        Some(json!({ "effectsVersion": "0.1", "irreversible": true })),
+    )?;
+    assert!(
+        run(&[staged.clone(), bad_consume])
+            .iter()
+            .any(|c| c == codes::NON_TERMINAL_CONSUMPTION)
+    );
+    assert!(
+        !run(&[staged, good_consume])
+            .iter()
+            .any(|c| c == codes::NON_TERMINAL_CONSUMPTION)
+    );
+
+    let two_lc = envelope(
+        "entity",
+        "shop.TwoLc.entity",
+        &json!([]),
+        &json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "shop.TwoLc",
+                "consumption": "linear",
+                "properties": [
+                    { "id": "id", "type": { "kind": "text" } },
+                    { "id": "status", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }, "default": "open" },
+                    { "id": "review", "type": { "kind": "enum", "values": [{ "value": "pending" }, { "value": "approved" }] }, "default": "pending" }
+                ],
+                "identity": [{ "name": "primary", "properties": ["id"] }],
+                "lifecycles": [
+                    { "property": "status", "initial": ["open"], "terminal": ["done"], "transitions": [{ "id": "close", "from": ["open"], "to": "done" }] },
+                    { "property": "review", "initial": ["pending"], "terminal": [], "transitions": [{ "id": "approve", "from": ["pending"], "to": "approved" }] }
+                ]
+            }
+        }),
+    )?;
+    assert!(run(&[two_lc]).iter().any(|c| c == codes::STRANDED_STATE));
+
+    let fact_unwired = object(
+        "shop.FactUnwired",
+        Some("linear"),
+        None,
+        &[],
+        &["open", "review", "done"],
+        &json!([{
+            "property": "status",
+            "initial": ["open"],
+            "terminal": ["done"],
+            "transitions": [
+                { "id": "start", "from": ["open"], "to": "review" },
+                { "id": "finish", "from": ["review"], "to": "done", "mode": "fact" }
+            ]
+        }]),
+        &json!([]),
+    )?;
+    let start_act = fire_action("shop.start_fact.action", "shop.FactUnwired", "start")?;
+    assert!(
+        run(&[fact_unwired, start_act])
+            .iter()
+            .any(|c| c == codes::STRANDED_STATE)
+    );
     Ok(())
 }

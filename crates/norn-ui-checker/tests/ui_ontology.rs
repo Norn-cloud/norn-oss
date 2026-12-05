@@ -217,3 +217,170 @@ fn all_seven_ui_ontology_laws_fire_on_violations_and_pass_when_anchored() -> Tes
     assert_eq!(good_codes, Vec::<String>::new());
     Ok(())
 }
+
+fn fire_action(
+    id: &str,
+    object_kind: &str,
+    transition: &str,
+) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
+    let entity_id = format!("{object_kind}.entity");
+    env(
+        "action",
+        id,
+        &json!([{ "artifactId": entity_id, "version": "0.1.0", "kind": "entity", "required": true }]),
+        &json!({
+            "actionId": id,
+            "scopeRequired": ["orgId", "environmentId"],
+            "idempotent": true,
+            "ledgered": true,
+            "ledgerCategory": "shop",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "writes": [{ "entityKind": object_kind, "change": "modified" }],
+            "effectProgram": {
+                "kind": "fire_transition",
+                "objectIdField": "id",
+                "objectKind": object_kind,
+                "entityArtifactId": entity_id,
+                "entityArtifactVersion": "0.1.0",
+                "lifecycle": "status",
+                "transition": transition
+            }
+        }),
+    )
+}
+
+#[test]
+fn ui_ontology_soundness_regressions() -> TestResult {
+    let mut base = base_ontology()?;
+    let cycle_obj = env(
+        "entity",
+        "shop.CycleHold.entity",
+        &json!([]),
+        &json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "shop.CycleHold",
+                "consumption": "linear",
+                "properties": [
+                    { "id": "id", "type": { "kind": "text" } },
+                    { "id": "status", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "review" }, { "value": "closed" }] }, "default": "open" }
+                ],
+                "identity": [{ "name": "primary", "properties": ["id"] }],
+                "lifecycles": [{
+                    "property": "status",
+                    "initial": ["open"],
+                    "terminal": ["closed"],
+                    "transitions": [
+                        { "id": "to_review", "from": ["open"], "to": "review" },
+                        { "id": "back_open", "from": ["review"], "to": "open" },
+                        { "id": "close", "from": ["review"], "to": "closed" }
+                    ]
+                }]
+            }
+        }),
+    )?;
+    let event_obj = env(
+        "entity",
+        "shop.EventHold.entity",
+        &json!([]),
+        &json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "shop.EventHold",
+                "consumption": "linear",
+                "properties": [
+                    { "id": "id", "type": { "kind": "text" } },
+                    { "id": "status", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "waiting" }, { "value": "closed" }] }, "default": "open" }
+                ],
+                "identity": [{ "name": "primary", "properties": ["id"] }],
+                "lifecycles": [{
+                    "property": "status",
+                    "initial": ["open"],
+                    "terminal": ["closed"],
+                    "events": [{ "id": "settled_evt" }],
+                    "transitions": [
+                        { "id": "submit", "from": ["open"], "to": "waiting" },
+                        { "id": "finish", "from": ["waiting"], "to": "closed", "trigger": { "kind": "event", "event": "settled_evt" } }
+                    ]
+                }]
+            }
+        }),
+    )?;
+    let text_endpoints = env(
+        "entity",
+        "shop.Route.entity",
+        &json!([]),
+        &json!({
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "shop.Route",
+                "properties": [
+                    { "id": "id", "type": { "kind": "text" } },
+                    { "id": "start_at", "type": { "kind": "text" } },
+                    { "id": "end_at", "type": { "kind": "text" } }
+                ],
+                "identity": [{ "name": "primary", "properties": ["id"] }]
+            }
+        }),
+    )?;
+    base.extend([
+        cycle_obj,
+        event_obj,
+        text_endpoints,
+        fire_action("shop.to_review.action", "shop.CycleHold", "to_review")?,
+        fire_action("shop.back_open.action", "shop.CycleHold", "back_open")?,
+        fire_action("shop.close_cycle.action", "shop.CycleHold", "close")?,
+        fire_action("shop.submit_evt.action", "shop.EventHold", "submit")?,
+    ]);
+
+    let spoofed = widget_with_anchors(&json!([
+        { "kind": "action_trigger", "slot": "act", "actionId": "shop.settle_hold.action", "objectType": "shop.Shift", "bindsIdempotencyKey": false, "locksOnPending": false, "locksOnTerminal": false, "resetsToIdleAfterSuccess": true }
+    ]))?;
+    assert!(ontology_codes(&base, spoofed).contains(&codes::SUBSTRUCTURAL_DOUBLE_FIRE.to_owned()));
+
+    let typo_and_bare = widget_with_anchors(&json!([
+        { "kind": "lifecycle_badge", "slot": "st", "objectType": "shop.Hold", "lifecycleProperty": "status", "coveredStates": ["open", "settled"] },
+        { "kind": "action_trigger", "slot": "typo", "actionId": "shop.setle_hold.action", "objectType": "shop.Hold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false },
+        { "kind": "action_trigger", "slot": "bare", "actionId": "settle", "objectType": "shop.Hold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false }
+    ]))?;
+    assert!(ontology_codes(&base, typo_and_bare).contains(&codes::LINEAR_ORPHAN.to_owned()));
+
+    let evt_widget = widget_with_anchors(&json!([
+        { "kind": "lifecycle_badge", "slot": "st", "objectType": "shop.EventHold", "lifecycleProperty": "status", "coveredStates": ["open", "waiting", "closed"] },
+        { "kind": "action_trigger", "slot": "sub", "actionId": "shop.submit_evt.action", "objectType": "shop.EventHold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false }
+    ]))?;
+    assert!(ontology_codes(&base, evt_widget).contains(&codes::LINEAR_ORPHAN.to_owned()));
+
+    let cycle_orphan = widget_with_anchors(&json!([
+        { "kind": "lifecycle_badge", "slot": "st", "objectType": "shop.CycleHold", "lifecycleProperty": "status", "coveredStates": ["open", "review", "closed"] },
+        { "kind": "action_trigger", "slot": "a", "actionId": "shop.to_review.action", "objectType": "shop.CycleHold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false },
+        { "kind": "action_trigger", "slot": "b", "actionId": "shop.back_open.action", "objectType": "shop.CycleHold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false }
+    ]))?;
+    assert!(ontology_codes(&base, cycle_orphan).contains(&codes::LINEAR_ORPHAN.to_owned()));
+
+    let cycle_ok = widget_with_anchors(&json!([
+        { "kind": "lifecycle_badge", "slot": "st", "objectType": "shop.CycleHold", "lifecycleProperty": "status", "coveredStates": ["open", "review", "closed"] },
+        { "kind": "action_trigger", "slot": "a", "actionId": "shop.to_review.action", "objectType": "shop.CycleHold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false },
+        { "kind": "action_trigger", "slot": "b", "actionId": "shop.back_open.action", "objectType": "shop.CycleHold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false },
+        { "kind": "action_trigger", "slot": "c", "actionId": "shop.close_cycle.action", "objectType": "shop.CycleHold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false }
+    ]))?;
+    assert_eq!(ontology_codes(&base, cycle_ok), Vec::<String>::new());
+
+    let unknown_lc = widget_with_anchors(&json!([
+        { "kind": "lifecycle_badge", "slot": "st", "objectType": "shop.Hold", "lifecycleProperty": "stats", "coveredStates": ["open"] },
+        { "kind": "action_trigger", "slot": "act", "actionId": "shop.settle_hold.action", "objectType": "shop.Hold", "bindsIdempotencyKey": true, "locksOnPending": true, "locksOnTerminal": true, "resetsToIdleAfterSuccess": false }
+    ]))?;
+    assert!(ontology_codes(&base, unknown_lc).contains(&codes::LIFECYCLE_INCOMPLETE.to_owned()));
+
+    let route_view = widget_with_anchors(&json!([
+        { "kind": "interval_view", "slot": "r", "objectType": "shop.Route", "bindsStart": true, "bindsEnd": true, "bindsTimezone": false, "validatesOrder": false }
+    ]))?;
+    assert_eq!(ontology_codes(&base, route_view), Vec::<String>::new());
+    Ok(())
+}

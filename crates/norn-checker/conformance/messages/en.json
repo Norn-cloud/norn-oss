@@ -377,6 +377,9 @@
     "consumption.affine.missing_terminal": {
       "message": "object type {$object_type} has effective consumption {$consumption} but declares no lifecycle with a terminal state"
     },
+    "consumption.affine.non_terminal_consumption": {
+      "message": "consuming action {$action_id} on {$consumption} object type {$object_type} does not transition to a terminal state"
+    },
     "consumption.affine.terminal_resurrection": {
       "message": "object type {$object_type} lifecycle {$lifecycle} transition {$transition} leaves terminal state {$state}"
     },
