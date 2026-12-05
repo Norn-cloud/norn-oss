@@ -11,15 +11,40 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && 'main-push' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read }
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    env:
+      NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
+      NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install checksum-pinned Moon
+        run: |
+          bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
+          echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
+      - name: Plan the task groups
+        id: plan
+        run: |
+          set -euo pipefail
+          groups=$(python3 -I scripts/ci/affected.py groups --summary "$GITHUB_STEP_SUMMARY")
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
+
   core:
     name: core
+    needs: [plan]
     # Fast guards, formatting, and TypeScript checks always stay on free GitHub-hosted runners.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read # Check out this commit with its history.
-    outputs:
-      groups: ${{ steps.plan.outputs.groups }}
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
@@ -46,12 +71,6 @@ jobs:
         run: |
           bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
-      - name: Plan the task groups
-        id: plan
-        run: |
-          set -euo pipefail
-          groups=$(python3 -I scripts/ci/affected.py groups --summary "$GITHUB_STEP_SUMMARY")
-          echo "groups=$groups" >> "$GITHUB_OUTPUT"
       - name: Fingerprint the native toolchain
         run: |
           identity=$(bash scripts/ci/tool-identity.sh)
@@ -104,8 +123,8 @@ jobs:
 
   test:
     name: test (${{ matrix.task }})
-    needs: [core]
-    if: ${{ needs.core.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.core.outputs.groups != '[]' }}
+    needs: [plan]
+    if: ${{ needs.plan.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.plan.outputs.groups != '[]' }}
     environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ci-cache-writer' || '' }}
     runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && vars.NORN_MAIN_RUNNER || vars.NORN_PR_RUNNER != '' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor) && vars.NORN_PR_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
@@ -116,11 +135,12 @@ jobs:
       fail-fast: ${{ github.event_name == 'merge_group' }}
       max-parallel: 3
       matrix:
-        task: ${{ fromJSON(needs.core.outputs.groups) }}
+        task: ${{ fromJSON(needs.plan.outputs.groups) }}
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       # On pull requests, skip full single-threaded wasm LTO and wasm-opt -Oz:
       # parity tests check behavior, while main and release builds keep full LTO + wasm-opt.
       CARGO_PROFILE_WASM_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
@@ -251,7 +271,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [core, test]
+    needs: [plan, core, test]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -261,12 +281,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft || false }}
-          TEST_GROUPS: ${{ needs.core.outputs.groups }}
+          TEST_GROUPS: ${{ needs.plan.outputs.groups }}
+          PLAN: ${{ needs.plan.result }}
           CORE: ${{ needs.core.result }}
           TEST: ${{ needs.test.result }}
         run: |
           set -euo pipefail
-          [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::a draft pull request runs core only; mark it ready for review"; exit 1; }
+          [ "$EVENT" != pull_request ] || [ "$DRAFT" = false ] || { echo "::error::mark this draft pull request ready for review to run the test matrix"; exit 1; }
+          [ "$PLAN" = success ] || { echo "::error::plan ended $PLAN"; exit 1; }
           [ "$CORE" = success ] || { echo "::error::core ended $CORE"; exit 1; }
           [ "$TEST" = success ] || { [ "$EVENT" = pull_request ] && [ "$TEST_GROUPS" = '[]' ] && [ "$TEST" = skipped ]; } || { echo "::error::test ended $TEST"; exit 1; }
           echo "Every task group passed"
