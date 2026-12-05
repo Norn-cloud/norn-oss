@@ -3,100 +3,155 @@
     clippy::indexing_slicing,
     clippy::pedantic,
     missing_docs,
-    reason = "law contract regression tests"
+    reason = "law contract assertions"
 )]
-use crate::checker_fixture::assert_code;
-use crate::checker_fixture::check_set;
-use crate::ir_fixture as ir;
-use norn_checker::{
-    EntityArtifactSetContext,
-    verification::{LawWriter, codes, conservative_closure},
+
+use crate::{
+    checker_fixture::{assert_code, check_set, diagnostic_cases},
+    ir_fixture as ir,
 };
+use norn_checker::verification::{
+    LawWriter, RetainedLawMembership, check_law_local, check_law_set, codes, conservative_closure,
+    effective_law_instances, retained_law_membership,
+};
+use norn_checker::{ArtifactRef, Diagnostic, EntityArtifactSetContext, EntityContext, EntityModel};
 use norn_datalog::graph::Budget;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, CompositionPackRoot, LawIR, PackArtifactKind,
-    PackArtifactRef, PackInstance, PackInstanceRef,
+    ArtifactEnvelope, ArtifactKind, ArtifactPayload, CompositionPackRoot, LawIR, LawResponse,
+    LawRoot, PackInstance, PackInstanceRef, ZenExpression,
 };
+use norn_testkit::hegel::{Hegel, generators};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Re-encodes a typed root as the payload of an artifact of `kind`.
-fn payload(kind: &norn_ir::ArtifactKind, root: &impl serde::Serialize) -> ArtifactPayload {
-    ArtifactPayload::from_kind_json(
-        kind,
-        serde_json::from_value(serde_json::to_value(root).expect("wire")).expect("tree"),
-    )
-    .expect("payload")
+const ORDER: &str = "commerce.SalesOrder.entity";
+const CONTRACT: &str = "core.Order.interface";
+const LAW: &str = "erpnext.no_unpaid_ship";
+const RECORDS: &str = include_str!("../../../fixtures/law-ir/entities.json");
+const LAWS: &str = include_str!("../../../fixtures/law-ir/laws.json");
+const RETAINED_BUDGET: Budget = Budget {
+    max_nodes: 128,
+    max_edges: 1024,
+    max_steps: 4096,
+};
+const CLOSURE_BUDGET: Budget = Budget {
+    max_nodes: 100,
+    max_edges: 100,
+    max_steps: 1000,
+};
+
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).expect("fixture decodes")
 }
 
-fn projected(
-    artifact: &ArtifactEnvelope,
+fn laws() -> Vec<Value> {
+    serde_json::from_str(LAWS).expect("law fixtures")
+}
+
+fn entities() -> Vec<ArtifactEnvelope> {
+    serde_json::from_str(RECORDS).expect("entity fixtures")
+}
+
+fn root<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> T {
+    decode(json!(artifact.payload.to_json_value()))
+}
+
+fn payload(kind: &ArtifactKind, root: &impl serde::Serialize) -> ArtifactPayload {
+    ArtifactPayload::from_kind_json(kind, decode(json!(root))).expect("payload")
+}
+
+fn edit_law(law: &mut ArtifactEnvelope, edit: impl FnOnce(&mut LawIR)) {
+    let mut definition = root(law);
+    edit(&mut definition);
+    law.payload = payload(&ArtifactKind::Law, &definition);
+}
+
+fn find<'a>(base: &'a mut [ArtifactEnvelope], id: &str) -> &'a mut ArtifactEnvelope {
+    base.iter_mut()
+        .find(|artifact| artifact.artifact_id == id)
+        .expect("fixture artifact")
+}
+
+fn mutate<T>(value: &Value, pointer: &str, replacement: T) -> Value
+where
+    T: serde::Serialize,
+{
+    let mut value = value.clone();
+    let (parent, key) = pointer.rsplit_once('/').expect("field pointer");
+    value.pointer_mut(parent).expect("wire parent")[key] =
+        serde_json::to_value(replacement).expect("wire fixture");
+    value
+}
+
+fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    check_set(&values.into_iter().map(decode).collect::<Vec<_>>(), base)
+}
+
+fn assert_law_code(law: Value, base: &[ArtifactEnvelope], code: &str) {
+    assert_code(&diagnostics(vec![law], base), code);
+}
+
+fn has(findings: &[Diagnostic], code: &str) -> bool {
+    findings.iter().any(|d| d.code == code)
+}
+
+fn at(findings: &[Diagnostic], code: &str, pointer: &str, message: &str) -> bool {
+    findings.iter().any(|d| {
+        d.code == code
+            && d.message.contains(message)
+            && d.span.as_ref().is_some_and(|s| s.pointer == pointer)
+    })
+}
+
+fn project(
+    law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
-) -> Vec<norn_ir::verification::EffectiveLawInstance> {
-    norn_checker::verification::effective_law_instances(
-        std::slice::from_ref(artifact),
+    budget: Budget,
+) -> Result<Vec<norn_ir::verification::EffectiveLawInstance>, Vec<Diagnostic>> {
+    effective_law_instances(
+        std::slice::from_ref(law),
         &EntityArtifactSetContext {
             registry: &BTreeSet::new(),
             base,
             tenant: None,
         },
-        Budget {
-            max_nodes: 128,
-            max_edges: 1024,
-            max_steps: 4096,
-        },
+        budget,
     )
-    .expect("complete projection")
+}
+
+fn projected(
+    law: &ArtifactEnvelope,
+    base: &[ArtifactEnvelope],
+) -> Vec<norn_ir::verification::EffectiveLawInstance> {
+    project(law, base, RETAINED_BUDGET).expect("complete projection")
+}
+
+fn subtype(parent: &ArtifactEnvelope, name: &str) -> ArtifactEnvelope {
+    let mut artifact = json!(parent);
+    artifact["artifactId"] = json!(format!("{name}.entity"));
+    artifact["namespace"] = json!(name.split_once('.').expect("namespace").0);
+    artifact["payload"]["objectType"] =
+        json!({"name":name, "extends":artifact["payload"]["objectType"]["name"]});
+    decode(artifact)
 }
 
 fn diamond_model(base: &mut Vec<ArtifactEnvelope>) {
-    let template = base
-        .iter()
-        .find(|a| a.artifact_id == "core.Order.interface")
-        .expect("contract")
-        .clone();
-    for name in ["Left", "Right"] {
+    let template = json!(find(base, CONTRACT));
+    for name in ["toy.Left", "toy.Right"] {
         let mut artifact = template.clone();
-        artifact.artifact_id = format!("toy.{name}.interface");
-        artifact.namespace = "toy".to_owned();
-        artifact.name = name.to_owned();
-        let mut root: norn_ir::EntityInterfaceRootV2 = serde_json::from_value(
-            serde_json::to_value(template.payload.to_json_value()).expect("wire"),
-        )
-        .expect("interface");
-        root.interface.name = norn_ir::InterfaceName(format!("toy.{name}"));
-        root.interface.extends = vec![norn_ir::InterfaceName("core.Order".to_owned())];
-        root.interface.properties.clear();
-        root.interface.links.clear();
-        artifact.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
-        base.push(artifact);
+        artifact["artifactId"] = json!(format!("{name}.interface"));
+        artifact["namespace"] = json!("toy");
+        artifact["name"] = json!(name.strip_prefix("toy.").expect("short name"));
+        artifact["payload"]["interface"] = json!({"name":name,"extends":["core.Order"]});
+        base.push(decode(artifact));
     }
-    let parent = base
-        .iter_mut()
-        .find(|a| a.artifact_id == "commerce.SalesOrder.entity")
-        .expect("implementor");
-    let mut root: norn_ir::EntityRootV2 =
-        serde_json::from_value(serde_json::to_value(parent.payload.to_json_value()).expect("wire"))
-            .expect("root");
-    root.object_type.implements = vec![
-        norn_ir::InterfaceName("toy.Left".to_owned()),
-        norn_ir::InterfaceName("toy.Right".to_owned()),
-    ];
-    parent.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
-    let mut child = parent.clone();
-    child.artifact_id = "toy.Child.entity".to_owned();
-    child.namespace = "toy".to_owned();
-    child.name = "Child".to_owned();
-    root.object_type.extends = Some(root.object_type.name.clone());
-    root.object_type.name = norn_ir::ObjectTypeName("toy.Child".to_owned());
-    root.object_type.implements.clear();
-    root.object_type.properties.clear();
-    root.object_type.links.clear();
-    root.object_type.identity.clear();
-    root.object_type.lifecycles.clear();
-    root.object_type.invariants.clear();
-    root.object_type.owned_collections.clear();
-    child.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
+    let parent = find(base, ORDER);
+    *parent = decode(mutate(
+        &json!(parent),
+        "/payload/objectType/implements",
+        ["toy.Left", "toy.Right"],
+    ));
+    let child = subtype(parent, "toy.Child");
     base.push(child);
 }
 
@@ -106,13 +161,11 @@ fn law_transitive_diamond_is_one_instance_per_subject_with_all_paths() {
     diamond_model(&mut base);
     let instances = projected(&law, &base);
     assert_eq!(instances.len(), 2);
+    let digest = ArtifactRef::of(&law).expect("pin").sha256;
     for instance in &instances {
         assert_eq!(instance.law.artifact_id, law.artifact_id);
-        assert_eq!(
-            instance.law_digest,
-            norn_checker::ArtifactRef::of(&law).expect("digest").sha256
-        );
-        assert_eq!(instance.origin.artifact_id, "core.Order.interface");
+        assert_eq!(instance.law_digest, digest);
+        assert_eq!(instance.origin.artifact_id, CONTRACT);
         assert_eq!(instance.paths.len(), 2);
         assert_ne!(instance.paths[0], instance.paths[1]);
         assert!(
@@ -128,13 +181,9 @@ fn law_transitive_diamond_is_one_instance_per_subject_with_all_paths() {
     let (empty, interfaces) = interface_case(false, "self.total_amount >= 0");
     assert_eq!(projected(&empty, &interfaces), []);
     assert!(
-        norn_checker::verification::effective_law_instances(
-            &[law],
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None
-            },
+        project(
+            &law,
+            &base,
             Budget {
                 max_nodes: 1,
                 max_edges: 1,
@@ -145,180 +194,192 @@ fn law_transitive_diamond_is_one_instance_per_subject_with_all_paths() {
     );
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn law_diamond_generated_orderings_preserve_instances(seed in proptest::collection::vec(proptest::bool::ANY, 0..16)) {
-        let (law, mut base) = interface_case(true, "self.total_amount >= 0"); diamond_model(&mut base);
-        let expected = projected(&law, &base);
-        for reverse in seed { if reverse { base.reverse(); } else { base.rotate_left(1); } }
-        proptest::prop_assert_eq!(projected(&law, &base), expected);
-    }
-}
-fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
-    let (mut law, mut base) = interface_case(true, "self.total_amount >= 0");
-    let pack = |id: &str, member: &str, instances| {
-        let mut artifact = law.clone();
-        artifact.artifact_id = id.to_owned();
-        artifact.namespace = "toy".to_owned();
-        artifact.dependencies.clear();
-        let root = CompositionPackRoot {
-            pack_id: id.to_owned(),
-            pack_version: artifact.version.clone(),
-            pack_kind: None,
-            provides: None,
-            artifacts: vec![PackArtifactRef {
-                artifact_id: member.to_owned(),
-                version: "0.1.0".to_owned(),
-                kind: PackArtifactKind::Entity,
-                additional: BTreeMap::new(),
-            }],
-            instances,
-            extensions: None,
-        };
-        artifact.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
-        artifact
-    };
-    let root = pack("toy.root", "core.Order.interface", None);
-    let leaf = pack("toy.leaf", "commerce.SalesOrder.entity", None);
-    let reference = |id: &str, artifact: &ArtifactEnvelope| PackInstanceRef {
-        instance_id: id.to_owned(),
-        pack: norn_ir::mapping::InterpretationEndpoint {
-            artifact_id: artifact.artifact_id.clone(),
-            version: artifact.version.clone(),
-            sha256: norn_checker::ArtifactRef::of(artifact).expect("pin").sha256,
-        },
-    };
-    let refs = [
-        reference("app-root", &root),
-        reference("left", &root),
-        reference("right", &root),
-        reference("leaf", &leaf),
-    ];
-    let nodes = refs
-        .iter()
-        .enumerate()
-        .map(|(index, at)| PackInstance {
-            instance_id: at.instance_id.clone(),
-            scope: law.scope.clone(),
-            pack: at.pack.clone(),
-            imports: if index == 0 {
-                BTreeMap::from([
-                    ("left".to_owned(), refs[1].clone()),
-                    ("right".to_owned(), refs[2].clone()),
-                ])
-            } else {
-                BTreeMap::new()
-            },
-            instances: if index == 1 || index == 2 {
-                vec![refs[3].clone()]
-            } else {
-                Vec::new()
-            },
-        })
-        .collect();
-    let holder = pack("toy.instances", "core.Order.interface", Some(nodes));
-    base.extend([root, leaf, holder]);
-    assert_eq!(check_set(&base, &[]), [], "retained fixture admission");
-    let mut declaration: LawIR =
-        serde_json::from_value(serde_json::to_value(law.payload.to_json_value()).expect("law"))
-            .expect("typed");
-    declaration.scope.root = norn_ir::LawRoot::App("app-root".to_owned());
-    law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
-    (law, base)
+#[test]
+fn law_diamond_generated_orderings_preserve_instances() {
+    let (law, mut base) = interface_case(true, "self.total_amount >= 0");
+    diamond_model(&mut base);
+    let expected = projected(&law, &base);
+    Hegel::new(|tc| {
+        let reordered = tc.draw(generators::permutations(base.as_slice()));
+        assert_eq!(projected(&law, &reordered), expected);
+    })
+    .run();
 }
 
-#[test]
-fn law_contained_shared_graph_contract_is_closed_and_scoped() {
-    let (law, base) = membership_case();
-    let owner = base.last().expect("holder");
-    let root: CompositionPackRoot =
-        serde_json::from_value(serde_json::to_value(owner.payload.to_json_value()).expect("wire"))
-            .expect("pack");
-    let instances = root.instances.expect("declarations");
-    assert_eq!(instances.len(), 4);
-    assert!(instances.iter().all(|instance| instance.scope == law.scope));
-    assert_eq!(instances[0].imports.len(), 2);
+fn pack_ref(id: &str, pack: &ArtifactEnvelope) -> PackInstanceRef {
+    PackInstanceRef {
+        instance_id: id.into(),
+        pack: norn_ir::mapping::InterpretationEndpoint {
+            artifact_id: pack.artifact_id.clone(),
+            version: pack.version.clone(),
+            sha256: ArtifactRef::of(pack).expect("pin").sha256,
+        },
+    }
+}
+
+fn instance_ref(node: &PackInstance) -> PackInstanceRef {
+    PackInstanceRef {
+        instance_id: node.instance_id.clone(),
+        pack: node.pack.clone(),
+    }
+}
+
+fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
+    let (mut law, mut base) = interface_case(true, "self.total_amount >= 0");
+    let pack = |id: &str, member: &str, nodes: Option<Vec<PackInstance>>| {
+        let mut artifact = law.clone();
+        artifact.artifact_id = id.into();
+        artifact.namespace = "toy".into();
+        artifact.dependencies.clear();
+        let mut wire = json!({"packId":id, "packVersion":artifact.version,
+            "artifacts":[{"artifactId":member,"version":"0.1.0","kind":"entity"}]
+        });
+        if let Some(nodes) = nodes {
+            wire["instances"] = json!(nodes);
+        }
+        artifact.payload = payload(&ArtifactKind::BusinessPack, &wire);
+        artifact
+    };
+    let root = pack("toy.root", CONTRACT, None);
+    let leaf = pack("toy.leaf", ORDER, None);
+    let [app, left, right, leaf_ref] = [
+        pack_ref("app-root", &root),
+        pack_ref("left", &root),
+        pack_ref("right", &root),
+        pack_ref("leaf", &leaf),
+    ];
+    let node = |reference: PackInstanceRef, imports, instances| PackInstance {
+        instance_id: reference.instance_id,
+        scope: law.scope.clone(),
+        pack: reference.pack,
+        imports,
+        instances,
+    };
+    let nodes = vec![
+        node(
+            app,
+            BTreeMap::from([
+                ("left".into(), left.clone()),
+                ("right".into(), right.clone()),
+            ]),
+            vec![],
+        ),
+        node(left, BTreeMap::new(), vec![leaf_ref.clone()]),
+        node(right, BTreeMap::new(), vec![leaf_ref.clone()]),
+        node(leaf_ref, BTreeMap::new(), vec![]),
+    ];
+    base.extend([pack("toy.instances", CONTRACT, Some(nodes)), root, leaf]);
+    assert_eq!(check_set(&base, &[]), [], "retained fixture admission");
+    edit_law(&mut law, |definition| {
+        definition.scope.root = LawRoot::App("app-root".into())
+    });
+    (law, base)
 }
 
 fn membership(
     law: &ArtifactEnvelope,
     base: &[ArtifactEnvelope],
-) -> Result<norn_checker::verification::RetainedLawMembership, Vec<norn_checker::Diagnostic>> {
-    norn_checker::verification::retained_law_membership(
-        law,
-        base,
-        Budget {
-            max_nodes: 128,
-            max_edges: 1024,
-            max_steps: 4096,
-        },
-    )
+) -> Result<RetainedLawMembership, Vec<Diagnostic>> {
+    retained_law_membership(law, base, RETAINED_BUDGET)
+}
+
+fn update_instances(owner: &mut ArtifactEnvelope, edit: impl FnOnce(&mut Vec<PackInstance>)) {
+    let mut definition: CompositionPackRoot = root(owner);
+    edit(definition.instances.as_mut().expect("pack instances"));
+    owner.payload = payload(&ArtifactKind::BusinessPack, &definition);
 }
 
 #[test]
-fn law_contained_retains_both_import_diamond_paths_without_global_membership() {
-    let (law, base) = membership_case();
-    let members = membership(&law, &base).expect("retained root");
-    let order = norn_ir::definition_catalog::ArtifactKey {
-        artifact_id: "commerce.SalesOrder.entity".to_owned(),
-        version: "0.1.0".to_owned(),
-    };
-    let paths = members.get(&order).expect("contained order");
+fn law_contained_retains_graph_scope_origins_and_both_import_paths() {
+    let (mut law, mut base) = membership_case();
+    let owner: CompositionPackRoot = root(find(&mut base, "toy.instances"));
+    let nodes = owner.instances.expect("pack instances");
+    assert_eq!(nodes.len(), 4);
+    assert!(nodes.iter().all(|node| node.scope == law.scope));
+    assert_eq!(nodes[0].imports.len(), 2);
+    let members = membership(&law, &base).expect("retained membership");
+    assert_eq!(members.len(), 2);
+    let paths = members
+        .get(&norn_ir::definition_catalog::ArtifactKey {
+            artifact_id: ORDER.into(),
+            version: "0.1.0".into(),
+        })
+        .expect("contained order");
     assert_eq!(paths.len(), 2);
     assert!(
         paths
             .iter()
-            .all(|path| path.first().expect("root").instance_id == "app-root"
+            .all(|path| path.first().expect("app").instance_id == "app-root"
                 && path.last().expect("leaf").instance_id == "leaf")
     );
-    assert_eq!(members.len(), 2);
+    let outside = subtype(find(&mut base, ORDER), "outside.Order");
+    base.push(outside);
+    let instances = projected(&law, &base);
+    assert_eq!(instances.len(), 1);
+    let instance = &instances[0];
+    assert_eq!(instance.origin.artifact_id, CONTRACT);
+    assert_eq!(instance.subject.artifact_id, ORDER);
+    assert_eq!(instance.instance_paths.len(), 2);
+    assert_ne!(instance.instance_paths[0], instance.instance_paths[1]);
+    assert!(
+        instance
+            .instance_paths
+            .iter()
+            .all(|path| path.last().expect("leaf").instance_id == "leaf")
+    );
+    edit_law(&mut law, |definition| {
+        definition.scope.root = LawRoot::Pack("app-root".into())
+    });
+    assert_eq!(projected(&law, &base)[0].instance_paths.len(), 2);
 }
 
 #[test]
 fn law_contained_unknown_stale_missing_duplicate_cycle_and_budget_refuse() {
     let (law, original) = membership_case();
-    for case in 0..6 {
+    type EditInstances = fn(&mut Vec<PackInstance>);
+    let mutations: [(&str, EditInstances); 6] = [
+        ("unknown", |nodes| nodes[0].instance_id = "unknown".into()),
+        ("stale", |nodes| nodes[3].pack.sha256 = "0".repeat(64)),
+        ("duplicate", |nodes| nodes.push(nodes[0].clone())),
+        ("cycle", |nodes| {
+            nodes[3].instances = vec![instance_ref(&nodes[0])]
+        }),
+        ("scope", |nodes| {
+            nodes[0].scope.org_id = Some("other".into())
+        }),
+        ("missing", |nodes| {
+            let mut reference = instance_ref(&nodes[0]);
+            reference.instance_id = "missing".into();
+            nodes[0].imports.clear();
+            nodes[0].instances = vec![reference];
+        }),
+    ];
+    for (name, mutation) in mutations {
         let mut base = original.clone();
-        let owner = base.last_mut().expect("declarations");
-        let mut root: CompositionPackRoot = serde_json::from_value(
-            serde_json::to_value(owner.payload.to_json_value()).expect("wire"),
-        )
-        .expect("root");
-        let nodes = root.instances.as_mut().expect("nodes");
-        match case {
-            0 => {
-                nodes[0].instance_id = "unknown".to_owned();
-            }
-            1 => {
-                nodes[3].pack.sha256 = "0".repeat(64);
-            }
-            2 => {
-                nodes.push(nodes[0].clone());
-            }
-            3 => {
-                nodes[3].instances = vec![PackInstanceRef {
-                    instance_id: nodes[0].instance_id.clone(),
-                    pack: nodes[0].pack.clone(),
-                }];
-            }
-            4 => {
-                nodes[0].scope.org_id = Some("other".to_owned());
-            }
-            _ => {
-                nodes[0].imports.clear();
-                nodes[0].instances = vec![PackInstanceRef {
-                    instance_id: "missing".to_owned(),
-                    pack: nodes[0].pack.clone(),
-                }];
-            }
-        }
-        owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
-        let errors = membership(&law, &base).expect_err("incomplete membership");
-        assert_eq!(errors[0].code.as_str(), codes::UNRESOLVED_SCOPE);
+        update_instances(find(&mut base, "toy.instances"), mutation);
+        let errors = membership(&law, &base).expect_err(name);
+        assert_eq!(errors[0].code, codes::UNRESOLVED_SCOPE, "{name}");
+    }
+    for budget in [
+        Budget {
+            max_nodes: 1,
+            ..RETAINED_BUDGET
+        },
+        Budget {
+            max_edges: 1,
+            ..RETAINED_BUDGET
+        },
+        Budget {
+            max_steps: 1,
+            ..RETAINED_BUDGET
+        },
+    ] {
+        let errors =
+            retained_law_membership(&law, &original, budget).expect_err("budget exhaustion");
+        assert_code(&errors, codes::UNRESOLVED_SCOPE);
     }
     let mut missing = original;
-    missing.retain(|a| a.artifact_id != "commerce.SalesOrder.entity");
+    missing.retain(|a| a.artifact_id != ORDER);
     assert!(membership(&law, &missing).is_err());
 }
 
@@ -326,205 +387,69 @@ fn law_contained_unknown_stale_missing_duplicate_cycle_and_budget_refuse() {
 fn law_contained_pending_path_bytes_refuse_before_multiplying_large_identities() {
     let (mut law, mut base) = membership_case();
     let large_id = "r".repeat(1_600_000);
-    let mut declaration: LawIR =
-        serde_json::from_value(serde_json::to_value(law.payload.to_json_value()).expect("wire"))
-            .expect("law");
-    declaration.scope.root = norn_ir::LawRoot::App(large_id.clone());
-    law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
-    let owner = base.last_mut().expect("holder");
-    let mut root: CompositionPackRoot =
-        serde_json::from_value(serde_json::to_value(owner.payload.to_json_value()).expect("wire"))
-            .expect("pack");
-    root.instances.as_mut().expect("instances")[0].instance_id = large_id;
-    owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
+    edit_law(&mut law, |definition| {
+        definition.scope.root = LawRoot::App(large_id.clone())
+    });
+    update_instances(find(&mut base, "toy.instances"), |nodes| {
+        nodes[0].instance_id = large_id
+    });
     assert!(membership(&law, &base).is_err());
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    #[test]
-    fn law_contained_generated_declaration_order_preserves_membership(seed in proptest::collection::vec(proptest::bool::ANY, 0..16)) {
-        let (law, mut base) = membership_case(); let expected = membership(&law, &base).expect("membership");
-        for reverse in seed { if reverse { base.reverse(); } else { base.rotate_left(1); } }
-        proptest::prop_assert_eq!(membership(&law, &base).expect("order independent"), expected);
-    }
-}
-
 #[test]
-fn law_contained_node_edge_and_step_budget_exhaustion_refuses() {
+fn law_contained_generated_declaration_order_preserves_membership() {
     let (law, base) = membership_case();
-    for budget in [
-        Budget {
-            max_nodes: 1,
-            max_edges: 1024,
-            max_steps: 4096,
-        },
-        Budget {
-            max_nodes: 128,
-            max_edges: 1,
-            max_steps: 4096,
-        },
-        Budget {
-            max_nodes: 128,
-            max_edges: 1024,
-            max_steps: 1,
-        },
-    ] {
-        let errors = norn_checker::verification::retained_law_membership(&law, &base, budget)
-            .expect_err("budget exhaustion refuses");
-        assert_code(&errors, codes::UNRESOLVED_SCOPE);
-    }
+    let expected = membership(&law, &base).expect("membership");
+    Hegel::new(|tc| {
+        let reordered = tc.draw(generators::permutations(base.as_slice()));
+        assert_eq!(membership(&law, &reordered).expect("membership"), expected);
+    })
+    .run();
 }
 
 #[test]
-fn law_weaken_candidate_containment_cannot_replace_retained_membership() {
-    let (law, base) = membership_case();
-    let mut owner = base.last().expect("holder").clone();
-    let mut root: CompositionPackRoot =
-        serde_json::from_value(serde_json::to_value(owner.payload.to_json_value()).expect("wire"))
-            .expect("pack");
-    root.instances.as_mut().expect("instances")[0]
-        .imports
-        .clear();
-    owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
-    let errors = check_set(&[law, owner], &base);
-    assert_code(&errors, "artifact_set.resolution.shadows_base");
-}
-
-#[test]
-fn law_contained_global_subtype_outside_retained_scope_is_excluded() {
+fn law_contained_tightening_cannot_replace_retained_membership_or_law() {
     let (law, mut base) = membership_case();
-    let mut outside = base
-        .iter()
-        .find(|a| a.artifact_id == "commerce.SalesOrder.entity")
-        .expect("order")
-        .clone();
-    let mut root: norn_ir::EntityRootV2 = serde_json::from_value(
-        serde_json::to_value(outside.payload.to_json_value()).expect("wire"),
-    )
-    .expect("entity");
-    root.object_type.extends = Some(root.object_type.name.clone());
-    root.object_type.name = norn_ir::ObjectTypeName("outside.Order".to_owned());
-    root.object_type.implements.clear();
-    root.object_type.properties.clear();
-    root.object_type.links.clear();
-    root.object_type.identity.clear();
-    root.object_type.lifecycles.clear();
-    root.object_type.invariants.clear();
-    root.object_type.owned_collections.clear();
-    outside.artifact_id = "outside.Order.entity".to_owned();
-    outside.namespace = "outside".to_owned();
-    outside.payload = payload(&norn_ir::ArtifactKind::Entity, &root);
-    base.push(outside);
-    let instances = projected(&law, &base);
-    assert_eq!(instances.len(), 1);
-    assert_eq!(
-        instances[0].subject.artifact_id,
-        "commerce.SalesOrder.entity"
+    let mut owner = find(&mut base, "toy.instances").clone();
+    update_instances(&mut owner, |nodes| nodes[0].imports.clear());
+    assert_code(
+        &check_set(&[law.clone(), owner], &base),
+        "artifact_set.resolution.shadows_base",
     );
-}
-
-#[test]
-fn law_contained_instances_keep_origins_and_import_diamonds() {
-    let (law, base) = membership_case();
-    let instances = projected(&law, &base);
-    assert_eq!(instances.len(), 1);
-    assert_eq!(instances[0].instance_paths.len(), 2);
-    assert_ne!(
-        instances[0].instance_paths[0],
-        instances[0].instance_paths[1]
-    );
-    assert_eq!(instances[0].origin.artifact_id, "core.Order.interface");
-    assert_eq!(
-        instances[0].subject.artifact_id,
-        "commerce.SalesOrder.entity"
-    );
-    assert!(
-        instances[0]
-            .instance_paths
-            .iter()
-            .all(|p| p.last().expect("leaf").instance_id == "leaf")
-    );
-    let mut pack_law = law;
-    let mut declaration: norn_ir::LawIR = serde_json::from_value(
-        serde_json::to_value(pack_law.payload.to_json_value()).expect("wire"),
-    )
-    .expect("law");
-    declaration.scope.root = norn_ir::LawRoot::Pack("app-root".to_owned());
-    pack_law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
-    assert_eq!(projected(&pack_law, &base)[0].instance_paths.len(), 2);
-}
-
-#[test]
-fn law_tighten_is_conjunctive_and_weakening_or_stale_containment_refuses() {
-    let (law, mut base) = membership_case();
     base.push(law.clone());
     let mut tighter = law.clone();
-    tighter.artifact_id = "toy.extra_bound.law".to_owned();
-    let mut declaration: norn_ir::LawIR =
-        serde_json::from_value(serde_json::to_value(law.payload.to_json_value()).expect("wire"))
-            .expect("law");
-    declaration.id = "toy.extra_bound".to_owned();
-    declaration.response = norn_ir::LawResponse::Predicate {
-        expression: norn_ir::ZenExpression("self.total_amount >= 1".to_owned()),
-    };
-    tighter.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
+    tighter.artifact_id = "toy.extra_bound.law".into();
+    edit_law(&mut tighter, |definition| {
+        definition.id = "toy.extra_bound".into();
+        definition.response = LawResponse::Predicate {
+            expression: ZenExpression("self.total_amount >= 1".into()),
+        };
+    });
     let all = projected(&tighter, &base);
     assert_eq!(all.len(), 2);
     assert!(
         all.iter()
             .any(|instance| instance.law.artifact_id == law.artifact_id)
     );
-    declaration.id = serde_json::from_value::<norn_ir::LawIR>(
-        serde_json::to_value(law.payload.to_json_value()).expect("wire"),
-    )
-    .expect("law")
-    .id;
-    declaration.condition = Some(norn_ir::ZenExpression("self.total_amount >= 2".to_owned()));
-    tighter.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
-    let errors = check_set(&[tighter], &base);
-    assert_code(&errors, codes::WEAKENS_INHERITED);
-    base.retain(|a| {
-        a.artifact_id != "commerce.SalesOrder.entity" && a.artifact_id != law.artifact_id
+    edit_law(&mut tighter, |definition| {
+        definition.id = root::<LawIR>(&law).id;
+        definition.condition = Some(ZenExpression("self.total_amount >= 2".into()));
     });
-    let findings = norn_checker::verification::effective_law_instances(
-        &[law],
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-        RETAINED_TEST_BUDGET,
-    )
-    .expect_err("removed retained member refuses");
-    assert_code(&findings, codes::UNRESOLVED_SCOPE);
-}
-
-fn update_instances(
-    base: &mut [ArtifactEnvelope],
-    edit: impl FnOnce(&mut Vec<norn_ir::PackInstance>),
-) {
-    let owner = base
-        .iter_mut()
-        .find(|a| a.artifact_id == "toy.instances")
-        .expect("holder");
-    let mut root: norn_ir::CompositionPackRoot =
-        serde_json::from_value(serde_json::to_value(owner.payload.to_json_value()).expect("wire"))
-            .expect("root");
-    edit(root.instances.as_mut().expect("instances"));
-    owner.payload = payload(&norn_ir::ArtifactKind::BusinessPack, &root);
+    assert_code(&check_set(&[tighter], &base), codes::WEAKENS_INHERITED);
+    base.retain(|a| a.artifact_id != ORDER && a.artifact_id != law.artifact_id);
+    assert_code(
+        &project(&law, &base, RETAINED_BUDGET).expect_err("removed retained member"),
+        codes::UNRESOLVED_SCOPE,
+    );
 }
 
 #[test]
 fn law_contained_same_pack_instances_remain_distinct_applications() {
     let (law, mut base) = membership_case();
-    update_instances(&mut base, |nodes| {
+    update_instances(find(&mut base, "toy.instances"), |nodes| {
         let mut other = nodes[3].clone();
-        other.instance_id = "other-leaf".to_owned();
-        nodes[1].instances = vec![norn_ir::PackInstanceRef {
-            instance_id: other.instance_id.clone(),
-            pack: other.pack.clone(),
-        }];
+        other.instance_id = "other-leaf".into();
+        nodes[1].instances = vec![instance_ref(&other)];
         nodes.push(other);
     });
     let instances = projected(&law, &base);
@@ -534,41 +459,27 @@ fn law_contained_same_pack_instances_remain_distinct_applications() {
 }
 
 #[test]
-fn law_contained_empty_scoped_implementation_is_not_non_vacuity() {
+fn law_contained_empty_scoped_implementation_is_vacuous() {
     let (mut law, mut base) = membership_case();
-    update_instances(&mut base, |nodes| {
+    update_instances(find(&mut base, "toy.instances"), |nodes| {
         let mut empty = nodes[0].clone();
-        empty.instance_id = "empty-app".to_owned();
+        empty.instance_id = "empty-app".into();
         empty.imports.clear();
         empty.instances.clear();
         nodes.push(empty);
     });
-    let mut declaration: norn_ir::LawIR =
-        serde_json::from_value(serde_json::to_value(law.payload.to_json_value()).expect("wire"))
-            .expect("law");
-    declaration.scope.root = norn_ir::LawRoot::App("empty-app".to_owned());
-    declaration.id = "toy.empty_scope".to_owned();
-    law.artifact_id = "toy.empty_scope.law".to_owned();
-    law.payload = payload(&norn_ir::ArtifactKind::Law, &declaration);
+    law.artifact_id = "toy.empty_scope.law".into();
+    edit_law(&mut law, |definition| {
+        definition.scope.root = LawRoot::App("empty-app".into());
+        definition.id = "toy.empty_scope".into();
+    });
     assert_eq!(projected(&law, &base), []);
-    assert!(
-        norn_checker::verification::retained_law_membership(
-            &law,
-            &base,
-            Budget {
-                max_steps: 0,
-                ..RETAINED_TEST_BUDGET
-            }
-        )
-        .is_err()
-    );
+    let budget = Budget {
+        max_steps: 0,
+        ..RETAINED_BUDGET
+    };
+    assert!(retained_law_membership(&law, &base, budget).is_err());
 }
-
-const RETAINED_TEST_BUDGET: Budget = Budget {
-    max_nodes: 128,
-    max_edges: 1024,
-    max_steps: 4096,
-};
 
 #[test]
 fn law_contained_every_ordering_preserves_effective_instances() {
@@ -589,13 +500,6 @@ fn law_contained_every_ordering_preserves_effective_instances() {
             );
         }
     }
-}
-
-fn entities() -> Vec<ArtifactEnvelope> {
-    serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json")).expect("entities")
-}
-fn laws() -> Vec<Value> {
-    serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json")).expect("laws")
 }
 
 fn interface_case(
@@ -621,11 +525,8 @@ fn interface_case(
             .map(|s| serde_json::from_str::<ArtifactEnvelope>(s).expect("object")),
         );
     }
-    let mut artifact: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("law");
-    let mut law: norn_ir::LawIR = serde_json::from_value(
-        serde_json::to_value(artifact.payload.to_json_value()).expect("wire"),
-    )
-    .expect("law");
+    let mut artifact = decode(laws().remove(0));
+    let mut law: LawIR = root(&artifact);
     law.subject = "core.Order".to_owned();
     law.scope.root = norn_ir::LawRoot::Company("org_demo".to_owned());
     law.scope.object_types = vec![law.subject.clone()];
@@ -644,10 +545,15 @@ fn interface_case(
     (artifact, base)
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
-    #[test]
-    fn interface_declaration_bounds_the_law_even_with_no_implementers(name in "[a-z]{1,12}") {
+#[test]
+fn interface_declaration_bounds_the_law_even_with_no_implementers() {
+    Hegel::new(|tc| {
+        let name = tc.draw(
+            generators::text()
+                .alphabet("abcdefghijklmnopqrstuvwxyz")
+                .min_size(1)
+                .max_size(12),
+        );
         let missing = format!("self.{name}_missing >= 0");
         for implemented in [false, true] {
             for (expression, admitted) in [
@@ -656,208 +562,152 @@ proptest::proptest! {
                 (missing.as_str(), false),
             ] {
                 let (law, base) = interface_case(implemented, expression);
-                let wire = serde_json::to_value(&law).expect("wire");
-                let findings = run(vec![wire.clone()], &base);
+                let wire = json!(law);
+                let findings = diagnostics(vec![wire.clone()], &base);
                 if admitted {
-                    proptest::prop_assert_eq!(findings, Vec::<String>::new());
-                    proptest::prop_assert_eq!(serde_json::to_value(&law).expect("original law"), wire);
+                    assert_eq!(findings, []);
+                    assert_eq!(json!(law), wire);
                 } else {
-                    proptest::prop_assert!(findings.contains(&codes::PREDICATE_TYPE.to_owned()));
+                    assert_code(&findings, codes::PREDICATE_TYPE);
                 }
             }
         }
-    }
+    })
+    .run();
 }
 
-#[test]
-fn law_interface_contract_has_to_exist_and_be_pinned() {
-    let (mut law, base) = interface_case(false, "self.total_amount >= 0");
-    law.dependencies.clear();
-    let wire = serde_json::to_value(law).expect("wire");
-    for artifacts in [base.as_slice(), &[]] {
-        assert!(run(vec![wire.clone()], artifacts).contains(&codes::UNKNOWN_BINDING.to_owned()));
-    }
-}
-
-fn run(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<String> {
-    diagnostics(values, base)
-        .into_iter()
-        .map(|d| d.code.as_str().to_owned())
-        .collect()
-}
-fn diagnostics(values: Vec<Value>, base: &[ArtifactEnvelope]) -> Vec<norn_checker::Diagnostic> {
-    let pool: Vec<ArtifactEnvelope> = values
-        .into_iter()
-        .map(|v| serde_json::from_value(v).expect("envelope"))
-        .collect();
-    check_set(&pool, base)
-}
 #[test]
 fn erpnext_laws_admit_through_the_shared_set_checker() {
-    let entity_findings = check_set(&entities(), &[]);
-    assert_eq!(entity_findings, [], "{entity_findings:?}");
-    assert_eq!(run(laws(), &entities()), Vec::<String>::new());
+    let base = entities();
+    assert_eq!(check_set(&base, &[]), []);
+    assert_eq!(diagnostics(laws(), &base), []);
+    let (mut law, interface) = interface_case(false, "self.total_amount >= 0");
+    law.dependencies.clear();
+    for artifacts in [interface.as_slice(), &[]] {
+        assert_law_code(json!(law), artifacts, codes::UNKNOWN_BINDING);
+    }
+    let mut law = decode(laws().remove(0));
+    edit_law(&mut law, |definition| {
+        definition.scope.root = LawRoot::Pack("toy.unknown".into())
+    });
+    assert_code(
+        &check_law_set(&[law], &base, &BTreeSet::new()),
+        codes::UNRESOLVED_SCOPE,
+    );
 }
 
 #[test]
-fn law_contained_pack_root_refuses_unknown_retained_instance() {
-    let mut artifact: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("law");
-    let mut law: norn_ir::LawIR = serde_json::from_value(
-        serde_json::to_value(artifact.payload.to_json_value()).expect("wire"),
-    )
-    .expect("law");
-    law.scope.root = norn_ir::LawRoot::Pack("toy.unknown".to_owned());
-    artifact.payload = payload(&norn_ir::ArtifactKind::Law, &law);
-    assert!(
-        norn_checker::verification::check_law_set(&[artifact], &entities(), &BTreeSet::new())
-            .iter()
-            .any(|f| f.code == codes::UNRESOLVED_SCOPE)
-    );
-}
-#[test]
 fn law_types_and_absent_bindings_fail_closed() {
+    let definitions = laws();
+    let base = entities();
     for expr in [
         "self.missing == 1",
         "self.amount",
         "self.amount == 'wrong'",
         "self.amount == 9007199254740993.00000000000000000000000000001",
     ] {
-        let mut law = laws()[1].clone();
-        law["payload"]["response"]["expression"] = json!(expr);
-        assert!(
-            run(vec![law], &entities()).contains(&codes::PREDICATE_TYPE.to_owned()),
-            "{expr}"
+        assert_law_code(
+            mutate(&definitions[1], "/payload/response/expression", expr),
+            &base,
+            codes::PREDICATE_TYPE,
         );
     }
-    let mut law = laws()[0].clone();
-    law["dependencies"] = json!([]);
-    assert!(run(vec![law], &entities()).contains(&codes::UNKNOWN_BINDING.to_owned()));
-    let mut law = laws()[0].clone();
-    law["payload"]["modality"] = json!({"kind":"next"});
-    assert!(run(vec![law], &entities()).contains(&codes::INVALID_DOCUMENT.to_owned()));
+    for (code, pointer, value) in diagnostic_cases! {
+        codes::UNKNOWN_BINDING, "/dependencies" => json!([]);
+        codes::INVALID_DOCUMENT, "/payload/modality" => json!({"kind":"next"});
+    } {
+        assert_law_code(mutate(&definitions[0], pointer, value), &base, code);
+    }
 }
-/// LAW-LINK-ADMISSION: a law reads one declared to-one forward link of its
-/// subject and that target's properties, typed under its condition.
+
 #[test]
 fn law_link_reads_admit_one_to_one_hop_only() {
-    let mut values: Vec<Value> =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json"))
-            .expect("entities");
-    let link = |id: &str, target: &str, to: &str| json!({"id": id, "target": target, "cardinality": {"from": "many", "to": to}});
-    values[0]["payload"]["objectType"]["links"] = json!([link("ticket", "erpnext.Request", "one")]);
+    let mut values: Vec<Value> = serde_json::from_str(RECORDS).expect("entities");
+    values[0]["payload"]["objectType"]["links"] =
+        json!([ir::link("ticket", "erpnext.Request", "one", "many")]);
     values[1]["payload"]["objectType"]["links"] = json!([
-        link("order", "erpnext.SalesOrder", "one"),
-        link("requests", "erpnext.Request", "many"),
+        ir::link("order", "erpnext.SalesOrder", "one", "many"),
+        ir::link("requests", "erpnext.Request", "many", "many")
     ]);
-    let base: Vec<ArtifactEnvelope> = values
-        .into_iter()
-        .map(|value| serde_json::from_value(value).expect("entity"))
-        .collect();
-    let check = |condition: Option<&str>, expression: &str| {
-        let mut law = laws()[1].clone();
-        let payload = law["payload"].as_object_mut().expect("payload");
-        match condition {
-            Some(condition) => payload.insert("condition".into(), json!(condition)),
-            None => payload.remove("condition"),
-        };
-        law["payload"]["response"]["expression"] = json!(expression);
-        diagnostics(vec![law], &base)
+    let base: Vec<_> = values.into_iter().map(decode).collect();
+    let law = laws()[1].clone();
+    let evaluate = |condition: Option<&str>, expression: &str, exception_case| {
+        let mut candidate = law.clone();
+        if let Some(condition) = condition {
+            candidate["payload"]["condition"] = json!(condition);
+        } else {
+            candidate["payload"]
+                .as_object_mut()
+                .expect("law")
+                .remove("condition");
+        }
+        if exception_case {
+            candidate["payload"]["response"]["expression"] = json!("self.amount <= 100");
+            candidate = with_exception(candidate, expression, "linked exception");
+        } else {
+            candidate["payload"]["response"]["expression"] = json!(expression);
+        }
+        diagnostics(vec![candidate], &base)
     };
-    let refused = |found: &[norn_checker::Diagnostic], code: &str| {
-        found.iter().any(|found| found.code.as_str() == code)
-    };
-    let says = |found: &[norn_checker::Diagnostic], words: &[&str]| {
-        found.iter().any(|found| {
-            found.code.as_str() == codes::UNKNOWN_BINDING
-                && words.iter().all(|word| found.message.contains(word))
-        })
-    };
-    let admitted = check(Some("self.order != null"), "self.order.paid == true");
-    assert!(
-        !refused(&admitted, codes::UNKNOWN_BINDING) && !refused(&admitted, codes::PREDICATE_TYPE),
-        "{admitted:?}"
-    );
-    let unguarded = check(Some("self.status == 'approved'"), "self.order.paid == true");
-    assert!(refused(&unguarded, codes::PREDICATE_TYPE), "{unguarded:?}");
+    let guarded = Some("self.order != null");
+    for exception_case in [false, true] {
+        let admitted = evaluate(guarded, "self.order.paid == true", exception_case);
+        assert!(
+            !has(&admitted, codes::UNKNOWN_BINDING) && !has(&admitted, codes::PREDICATE_TYPE),
+            "{admitted:?}"
+        );
+        let unguarded = evaluate(
+            Some("self.status == 'approved'"),
+            "self.order.paid == true",
+            exception_case,
+        );
+        assert_code(&unguarded, codes::PREDICATE_TYPE);
+        let second = evaluate(
+            guarded,
+            "self.order.ticket.status == 'accepted'",
+            exception_case,
+        );
+        let text = "`self.order.ticket` is a second hop";
+        if exception_case {
+            assert!(
+                at(
+                    &second,
+                    codes::UNKNOWN_BINDING,
+                    "/payload/exceptions/0/condition",
+                    text
+                ),
+                "{second:?}"
+            );
+        } else {
+            assert!(
+                second
+                    .iter()
+                    .any(|d| d.code == codes::UNKNOWN_BINDING && d.message.contains(text)),
+                "{second:?}"
+            );
+        }
+    }
     for expression in [
         "len(self.requests) == 0",
         "all(self.requests as r, r.status == 'accepted')",
         "sum(map(self.requests as r, 1)) > 0",
     ] {
-        let many = check(None, expression);
+        let errors = evaluate(None, expression, false);
         assert!(
-            says(
-                &many,
-                &["`self.requests` is a to-many forward link", "inverse role"]
-            ),
-            "{expression}: {many:?}"
+            errors.iter().any(|d| d.code == codes::UNKNOWN_BINDING
+                && d.message
+                    .contains("`self.requests` is a to-many forward link")
+                && d.message.contains("inverse role")),
+            "{expression}: {errors:?}"
         );
     }
-    let second = check(
-        Some("self.order != null"),
-        "self.order.ticket.status == 'accepted'",
-    );
-    assert!(
-        says(&second, &["`self.order.ticket` is a second hop"]),
-        "{second:?}"
-    );
-    let check_exception = |condition: Option<&str>, ex_condition: &str| {
-        let mut law = laws()[1].clone();
-        let id = law["payload"]["id"].as_str().expect("id").to_owned();
-        let payload = law["payload"].as_object_mut().expect("payload");
-        match condition {
-            Some(condition) => payload.insert("condition".into(), json!(condition)),
-            None => payload.remove("condition"),
-        };
-        law["payload"]["response"]["expression"] = json!("self.amount <= 100");
-        law["payload"]["exceptions"] = json!([{
-            "id": "ex",
-            "overrides": id,
-            "condition": ex_condition,
-            "rationale": "linked exception",
-            "source": {"artifactId": "erpnext.approved_amount.law", "pointer": "/payload"}
-        }]);
-        diagnostics(vec![law], &base)
-    };
-    let ex_admitted = check_exception(Some("self.order != null"), "self.order.paid == true");
-    assert!(
-        !refused(&ex_admitted, codes::UNKNOWN_BINDING)
-            && !refused(&ex_admitted, codes::PREDICATE_TYPE),
-        "{ex_admitted:?}"
-    );
-    let ex_unguarded =
-        check_exception(Some("self.status == 'approved'"), "self.order.paid == true");
-    assert!(
-        refused(&ex_unguarded, codes::PREDICATE_TYPE),
-        "{ex_unguarded:?}"
-    );
-    let ex_second = check_exception(
-        Some("self.order != null"),
-        "self.order.ticket.status == 'accepted'",
-    );
-    assert!(
-        ex_second.iter().any(|found| {
-            found.code.as_str() == codes::UNKNOWN_BINDING
-                && found
-                    .message
-                    .contains("`self.order.ticket` is a second hop")
-                && found
-                    .span
-                    .as_ref()
-                    .is_some_and(|s| s.pointer == "/payload/exceptions/0/condition")
-        }),
-        "{ex_second:?}"
-    );
 }
 
-/// The artifacts of the canon itemized-document concept and of the documents
-/// pack's types that implement it, and the core interfaces they rest on.
 fn itemized() -> (Vec<Value>, Vec<ArtifactEnvelope>) {
     let read = |path: &str| -> Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(path);
-        serde_json::from_str(&std::fs::read_to_string(&path).expect("artifact")).expect("JSON")
+        crate::core_preservation_fixtures::read_json(
+            &crate::core_preservation_fixtures::repo_root().join(path),
+        )
     };
     let base = [
         "registry/core/artifacts/norn.SourceDocument.interface.json",
@@ -919,10 +769,9 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
         .as_object_mut()
         .expect("link")
         .remove("inverse");
-    let refused = run(no_lines, &base);
-    assert!(
-        refused.contains(&"object_type.validation.missing_interface_link".to_owned()),
-        "{refused:?}"
+    assert_code(
+        &diagnostics(no_lines, &base),
+        "object_type.validation.missing_interface_link",
     );
 
     let mut installed = base.clone();
@@ -940,7 +789,7 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
     weaker["payload"]["subject"] = json!("docs.ScannedDocument");
     weaker["payload"]["scope"] = json!({"root": {"kind": "entity", "id": "docs.ScannedDocument"}, "objectTypes": ["docs.ScannedDocument"]});
     weaker["payload"]["condition"] = json!("len(self.lines) > 3");
-    assert!(run(vec![weaker], &installed).contains(&codes::WEAKENS_INHERITED.to_owned()));
+    assert_law_code(weaker, &installed, codes::WEAKENS_INHERITED);
 
     let mut hop = set.clone();
     let law = hop.last_mut().expect("law");
@@ -958,101 +807,94 @@ fn a_concept_law_sums_its_lines_and_cannot_be_weakened() {
 
 #[test]
 fn unsupported_temporal_combinations_are_stable_errors() {
-    let mut law = laws()[0].clone();
-    law["payload"]["timing"] = json!({"kind":"within","millis":"1"});
-    assert!(run(vec![law], &entities()).contains(&codes::UNSUPPORTED_TEMPORAL.to_owned()));
+    let definitions = laws();
+    let base = entities();
+    let law = mutate(
+        &definitions[0],
+        "/payload/timing",
+        json!({"kind":"within","millis":"1"}),
+    );
+    let local = norn_checker::check_artifact_json(&law);
+    assert!(
+        at(&local, codes::UNSUPPORTED_TEMPORAL, "/payload/timing", ""),
+        "{local:?}"
+    );
+    assert_law_code(law, &base, codes::UNSUPPORTED_TEMPORAL);
     for millis in ["0", "01", "-1", "1.0", "18446744073709551616"] {
-        let mut law = laws()[2].clone();
-        law["payload"]["timing"]["millis"] = json!(millis);
-        assert!(run(vec![law], &entities()).contains(&codes::INVALID_DOCUMENT.to_owned()));
+        assert_law_code(
+            mutate(&definitions[2], "/payload/timing/millis", millis),
+            &base,
+            codes::INVALID_DOCUMENT,
+        );
     }
 }
+
 #[test]
 fn existing_laws_survive_tightening_and_cannot_be_replaced() {
-    let parent: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("parent");
+    let law = laws().remove(0);
     let mut base = entities();
-    base.push(parent);
-    let mut child = laws()[0].clone();
-    child["artifactId"] = json!("erpnext.child.law");
+    base.push(decode(law.clone()));
+    let mut child = mutate(&law, "/artifactId", "erpnext.child.law");
     child["payload"]["modality"] = json!({"kind":"always"});
-    assert!(run(vec![child.clone()], &base).contains(&codes::WEAKENS_INHERITED.to_owned()));
+    assert_law_code(child.clone(), &base, codes::WEAKENS_INHERITED);
     child["payload"]["id"] = json!("erpnext.additional_safety");
-    assert_eq!(run(vec![child], &base).len(), 0);
+    assert_eq!(diagnostics(vec![child], &base), []);
 }
+
+fn shipped(object_type: &str) -> LawWriter {
+    LawWriter::Transition {
+        object_type: object_type.into(),
+        property: "status".into(),
+        transition: "shipped".into(),
+    }
+}
+
 #[test]
 fn whole_set_closure_includes_hidden_new_writers_and_refuses_missing_dependencies() {
-    let law: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("law");
+    let law: ArtifactEnvelope = decode(laws().remove(0));
     let mut pool = entities();
     pool.push(law.clone());
-    let budget = Budget {
-        max_nodes: 100,
-        max_edges: 100,
-        max_steps: 1000,
-    };
-    let before = conservative_closure(&law, &pool, &BTreeSet::new(), budget).expect("closure");
-    let mut hidden = serde_json::to_value(&pool[0]).expect("writer envelope");
+    let empty = BTreeSet::new();
+    let close =
+        |pool: &[ArtifactEnvelope]| conservative_closure(&law, pool, &empty, CLOSURE_BUDGET);
+    let before = close(&pool).expect("initial closure");
+    let mut hidden = json!(pool[0]);
     hidden["artifactId"] = json!("erpnext.hidden.rule");
     hidden["kind"] = json!("rule");
-    hidden["payload"] = json!({"ruleId":"hidden", "ruleVersion":"2.0", "graph": {}});
-    pool.push(serde_json::from_value(hidden).expect("lenient envelope"));
-    let after = conservative_closure(&law, &pool, &BTreeSet::new(), budget).expect("closure");
+    hidden["payload"] = json!({"ruleId":"hidden","ruleVersion":"2.0","graph":{}});
+    pool.push(decode(hidden));
+    let after = close(&pool).expect("closure with hidden writer");
     assert!(after.artifacts.is_superset(&before.artifacts));
     assert!(after.writers.contains(&LawWriter::Artifact {
         artifact_id: "erpnext.hidden.rule".into()
     }));
-    assert!(after.writers.contains(&LawWriter::Transition {
-        object_type: "erpnext.SalesOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into()
-    }));
+    assert!(after.writers.contains(&shipped("erpnext.SalesOrder")));
     assert!(after.open_boundaries.contains("restore"));
     let mut edited = pool.clone();
-    let mut value = serde_json::to_value(&edited[0]).expect("envelope");
-    value["payload"]["objectType"]["description"] = json!("same-version changed meaning");
-    edited[0] = serde_json::from_value(value).expect("modified envelope");
-    let changed = conservative_closure(&law, &edited, &BTreeSet::new(), budget).expect("closure");
-    assert_ne!(changed.content_digests, after.content_digests);
-    pool[0].dependencies.push(norn_ir::ArtifactDependency {
-        artifact_id: "absent".to_owned(),
-        kind: norn_ir::ArtifactKind::Entity,
-        version: Some("0.1.0".to_owned()),
-        required: true,
-    });
-    assert!(conservative_closure(&law, &pool, &BTreeSet::new(), budget).is_err());
-    assert!(
-        conservative_closure(
-            &law,
-            &pool,
-            &BTreeSet::new(),
-            Budget {
-                max_nodes: 0,
-                ..budget
-            }
-        )
-        .is_err()
+    edited[0] = decode(mutate(
+        &json!(edited[0]),
+        "/payload/objectType/description",
+        "same-version changed meaning",
+    ));
+    assert_ne!(
+        close(&edited).expect("edited closure").content_digests,
+        after.content_digests
     );
+    let missing = ir::dependency("absent", "entity", "0.1.0");
+    pool[0].dependencies.push(decode(missing));
+    assert!(close(&pool).is_err());
+    let budget = Budget {
+        max_nodes: 0,
+        ..CLOSURE_BUDGET
+    };
+    assert!(conservative_closure(&law, &pool, &empty, budget).is_err());
 }
 
 #[test]
-fn local_law_diagnostics_keep_real_json_pointer_spans() {
-    let mut law = laws()[0].clone();
-    law["payload"]["timing"] = json!({"kind":"within", "millis":"1"});
-    let findings = norn_checker::check_artifact_json(&law);
-    let diagnostic = findings
-        .iter()
-        .find(|d| d.code.as_str() == codes::UNSUPPORTED_TEMPORAL)
-        .expect("timing diagnostic");
-    assert_eq!(
-        diagnostic.span.as_ref().expect("span").pointer,
-        "/payload/timing"
-    );
-}
-
-#[test]
-fn closure_lists_inherited_transitions_on_the_actual_subtype() {
-    let law: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("law");
+fn closure_lists_inherited_and_registry_typed_transition_writers() {
+    let law: ArtifactEnvelope = decode(laws().remove(0));
     let mut pool = entities();
-    let mut child = serde_json::to_value(&pool[0]).expect("parent");
+    let mut child = json!(pool[0]);
     child["artifactId"] = json!("erpnext.SpecialOrder.entity");
     child["dependencies"] = json!([ir::dependency(
         "erpnext.SalesOrder.entity",
@@ -1060,100 +902,86 @@ fn closure_lists_inherited_transitions_on_the_actual_subtype() {
         "0.1.0"
     )]);
     child["payload"]["objectType"] =
-        json!({"name":"erpnext.SpecialOrder", "extends":"erpnext.SalesOrder"});
-    pool.push(serde_json::from_value(child).expect("subtype"));
-    pool.push(law.clone());
-    let closure = conservative_closure(
-        &law,
-        &pool,
-        &BTreeSet::new(),
-        Budget {
-            max_nodes: 100,
-            max_edges: 100,
-            max_steps: 1000,
-        },
-    )
-    .expect("closure");
-    assert!(closure.writers.contains(&LawWriter::Transition {
-        object_type: "erpnext.SpecialOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into()
-    }));
-}
-
-#[test]
-fn registry_typed_entity_keeps_its_transition_writers_and_refuses_without_registry() {
-    let law: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("law");
-    let mut pool = entities();
-    let mut entity = serde_json::to_value(&pool[0]).expect("entity");
+        json!({"name":"erpnext.SpecialOrder","extends":"erpnext.SalesOrder"});
+    pool.extend([law.clone(), decode(child)]);
+    let empty = BTreeSet::new();
+    let close = |pool: &[ArtifactEnvelope], registry| {
+        conservative_closure(&law, pool, registry, CLOSURE_BUDGET)
+    };
+    assert!(
+        close(&pool, &empty)
+            .expect("inherited closure")
+            .writers
+            .contains(&shipped("erpnext.SpecialOrder"))
+    );
+    pool.pop();
+    let mut entity = json!(pool[0]);
     entity["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
-        .push(json!({"id":"currency", "type":{"kind":"ref", "name":"iso4217.currency_code"}}));
-    pool[0] = serde_json::from_value(entity).expect("registry-typed entity");
-    pool.push(law.clone());
+        .push(json!({
+            "id":"currency", "type":{"kind":"ref","name":"iso4217.currency_code"}
+        }));
+    pool[0] = decode(entity);
     let registry = BTreeSet::from([norn_ir::PropertyTypeName("iso4217.currency_code".into())]);
-    let budget = Budget {
-        max_nodes: 100,
-        max_edges: 100,
-        max_steps: 1000,
-    };
-    let closure = conservative_closure(&law, &pool, &registry, budget).expect("registry closure");
-    assert!(closure.writers.contains(&LawWriter::Transition {
-        object_type: "erpnext.SalesOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into(),
-    }));
-    assert_eq!(
-        norn_checker::verification::check_law_set(&pool, &[], &registry),
-        []
-    );
-    assert!(conservative_closure(&law, &pool, &BTreeSet::new(), budget).is_err());
     assert!(
-        norn_checker::verification::check_law_set(&pool, &[], &BTreeSet::new())
-            .iter()
-            .any(|d| d.code.as_str() == codes::CLOSURE_REFUSED)
+        close(&pool, &registry)
+            .expect("registry closure")
+            .writers
+            .contains(&shipped("erpnext.SalesOrder"))
     );
+    assert_eq!(check_law_set(&pool, &[], &registry), []);
+    assert!(close(&pool, &empty).is_err());
+    assert_code(&check_law_set(&pool, &[], &empty), codes::CLOSURE_REFUSED);
 }
 
 #[test]
 fn conditions_until_state_action_transition_and_deadline_slots_are_checked() {
-    let mut law = laws()[0].clone();
-    law["payload"]["condition"] = json!("self.missing == 0");
-    assert!(run(vec![law], &entities()).contains(&codes::PREDICATE_TYPE.to_owned()));
-    let mut law = laws()[3].clone();
-    law["payload"]["modality"]["predicate"] = json!("self.status");
-    assert!(run(vec![law], &entities()).contains(&codes::PREDICATE_TYPE.to_owned()));
-    let mut law = laws()[0].clone();
-    law["payload"]["scope"]["lifecycleStates"] =
-        json!([{"objectType":"erpnext.SalesOrder", "property":"status", "states":["absent"]}]);
-    assert!(run(vec![law], &entities()).contains(&codes::UNKNOWN_BINDING.to_owned()));
-    let mut law = laws()[0].clone();
-    law["payload"]["response"] = json!({"kind":"action", "artifactId":"absent.action"});
-    assert!(run(vec![law], &entities()).contains(&codes::UNKNOWN_BINDING.to_owned()));
-    let mut law = laws()[0].clone();
-    law["payload"]["response"] = json!({"kind":"transition", "objectType":"erpnext.SalesOrder", "property":"status", "transitionId":"shipped"});
-    assert_eq!(run(vec![law.clone()], &entities()).len(), 0);
-    law["payload"]["response"]["transitionId"] = json!("absent");
-    assert!(run(vec![law], &entities()).contains(&codes::UNKNOWN_BINDING.to_owned()));
-    let mut law = laws()[2].clone();
-    law["payload"]["timing"] = json!({"kind":"before_deadline", "property":"deadline"});
-    assert!(run(vec![law.clone()], &entities()).contains(&codes::UNKNOWN_BINDING.to_owned()));
+    let definitions = laws();
     let mut base = entities();
-    let mut request = serde_json::to_value(&base[2]).expect("request");
-    request["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties")
-        .push(json!({"id":"deadline", "type":{"kind":"timestamp", "timezone":"utc"}}));
-    base[2] = serde_json::from_value(request).expect("deadline type");
-    assert_eq!(run(vec![law.clone()], &base).len(), 0);
-    let mut computed = serde_json::to_value(&base[2]).expect("request with deadline");
-    computed["payload"]["objectType"]["properties"].as_array_mut().expect("properties").push(json!({"id":"computed_deadline", "type":{"kind":"timestamp", "timezone":"utc"}, "computed":"self.deadline"}));
-    base[2] = serde_json::from_value(computed).expect("computed timestamp type");
-    let entity_findings = check_set(&base, &[]);
-    assert_eq!(entity_findings, [], "{entity_findings:?}");
-    law["payload"]["timing"]["property"] = json!("computed_deadline");
-    assert!(run(vec![law], &base).contains(&codes::UNKNOWN_BINDING.to_owned()));
+    for (code, pointer, (index, value)) in diagnostic_cases! {
+        codes::PREDICATE_TYPE, "/payload/condition" => (0,json!("self.missing == 0"));
+        codes::PREDICATE_TYPE, "/payload/modality/predicate" => (3,json!("self.status"));
+        codes::UNKNOWN_BINDING, "/payload/scope/lifecycleStates" => (0,json!([{"objectType":"erpnext.SalesOrder","property":"status","states":["absent"]}]));
+        codes::UNKNOWN_BINDING, "/payload/response" => (0,json!({"kind":"action","artifactId":"absent.action"}));
+    } {
+        assert_law_code(mutate(&definitions[index], pointer, value), &base, code);
+    }
+    let transition = mutate(
+        &definitions[0],
+        "/payload/response",
+        json!({
+            "kind":"transition","objectType":"erpnext.SalesOrder","property":"status","transitionId":"shipped"
+        }),
+    );
+    assert_eq!(diagnostics(vec![transition.clone()], &base), []);
+    assert_law_code(
+        mutate(&transition, "/payload/response/transitionId", "absent"),
+        &base,
+        codes::UNKNOWN_BINDING,
+    );
+    let deadline = |field| {
+        mutate(
+            &definitions[2],
+            "/payload/timing",
+            json!({"kind":"before_deadline","property":field}),
+        )
+    };
+    assert_law_code(deadline("deadline"), &base, codes::UNKNOWN_BINDING);
+    let mut request = json!(base[2]);
+    for property in [
+        json!({"id":"deadline","type":{"kind":"timestamp","timezone":"utc"}}),
+        json!({"id":"computed_deadline","type":{"kind":"timestamp","timezone":"utc"},"computed":"self.deadline"}),
+    ] {
+        request["payload"]["objectType"]["properties"]
+            .as_array_mut()
+            .expect("properties")
+            .push(property);
+        base[2] = decode(request.clone());
+        assert_eq!(diagnostics(vec![deadline("deadline")], &base), []);
+    }
+    assert_eq!(check_set(&base, &[]), []);
+    assert_law_code(deadline("computed_deadline"), &base, codes::UNKNOWN_BINDING);
 }
 
 #[test]
@@ -1177,7 +1005,8 @@ fn composition_pack_member_kinds_follow_the_canonical_enum() {
             .collect(),
     );
     values.push(pack);
-    assert_eq!(run(values.clone(), &entities()).len(), 0);
+    let base = entities();
+    assert_eq!(diagnostics(values.clone(), &base), []);
     for kind in [
         json!("derived"),
         json!("unknown"),
@@ -1189,395 +1018,297 @@ fn composition_pack_member_kinds_follow_the_canonical_enum() {
     ] {
         let mut invalid = values.clone();
         invalid.last_mut().expect("pack")["payload"]["artifacts"][0]["kind"] = json!(kind);
-        assert!(
-            run(invalid, &entities())
-                .iter()
-                .any(|code| code == "business_pack.validation.invalid_payload")
+        assert_code(
+            &diagnostics(invalid, &base),
+            "business_pack.validation.invalid_payload",
         );
     }
     values.last_mut().expect("pack")["payload"]["artifacts"][0]
         .as_object_mut()
         .expect("member")
         .remove("kind");
-    assert!(
-        run(values, &entities())
-            .iter()
-            .any(|code| code == "business_pack.validation.invalid_payload")
+    assert_code(
+        &diagnostics(values, &base),
+        "business_pack.validation.invalid_payload",
     );
 }
 
-fn decimal_binding_findings(
-    units: [Option<&str>; 3],
-    scales: [u64; 3],
-) -> Vec<norn_checker::Diagnostic> {
-    decimal_binding_findings_with(units, scales, None)
+const AMOUNTS: [&str; 3] = ["input", "output", "loss"];
+const UNIT_REQUIRED: &str = "core.values.unit_binding_required";
+const UNIT_MISMATCH: &str = "core.values.unit_mismatch";
+
+fn decimal_binding(id: &str) -> Value {
+    json!({"id":id,"type":{"kind":"decimal-binding","group":"conversion"}})
 }
 
-fn decimal_binding_findings_with(
+fn decimal(id: &str, unit: Option<&str>, scale: u64, additivity: Option<&str>) -> Value {
+    let mut kind = json!({"kind":"decimal","scale":scale});
+    if let Some(unit) = unit {
+        kind["unit"] = json!({"system":"ucum","code":unit});
+    }
+    if let Some(additivity) = additivity {
+        kind["additivity"] = json!({"kind":additivity});
+    }
+    ir::property(id, kind)
+}
+
+fn conversion_findings(interface: Value, objects: Vec<Value>) -> Vec<Diagnostic> {
+    norn_checker::check_entity_model(
+        &EntityModel {
+            interfaces: &[decode(interface)],
+            object_types: &objects.into_iter().map(decode).collect::<Vec<_>>(),
+            ..EntityModel::EMPTY
+        },
+        &EntityContext {
+            catalog: &[],
+            registry: &BTreeSet::new(),
+            base: EntityModel::EMPTY,
+            tenant: None,
+        },
+    )
+}
+
+fn decimal_findings(
     units: [Option<&str>; 3],
     scales: [u64; 3],
     additivity: Option<&str>,
-) -> Vec<norn_checker::Diagnostic> {
-    let names = ["input", "output", "loss"];
-    let interface: norn_ir::InterfaceDef = serde_json::from_value(json!({
-        "name":"core.Conversion", "invariants":[{"id":"conserve","expression":"self.input == self.output + self.loss","message":"conserve"}], "properties": names.map(|id| json!({
-            "id":id, "type":{"kind":"decimal-binding","group":"conversion"}
-        }))
-    }))
-    .expect("bound contract");
-    let object: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name":"toy.Melt", "implements":["core.Conversion"],
-        "properties": names.into_iter().zip(scales).zip(units).map(|((id, scale), unit)| {
-            let mut kind = json!({"kind":"decimal", "scale":scale});
-            if let Some(unit) = unit { kind["unit"] = json!({"system":"ucum","code":unit}); }
-            if let Some(additivity) = additivity { kind["additivity"] = json!({"kind":additivity}); }
-            json!({"id":id, "type":kind})
-        }).collect::<Vec<_>>()
-    }))
-    .expect("implementor");
-    norn_checker::check_entity_model(
-        &norn_checker::EntityModel {
-            interfaces: &[interface],
-            object_types: &[object],
-            ..norn_checker::EntityModel::EMPTY
-        },
-        &norn_checker::EntityContext {
-            catalog: &[],
-            registry: &BTreeSet::new(),
-            base: norn_checker::EntityModel::EMPTY,
-            tenant: None,
-        },
+) -> Vec<Diagnostic> {
+    let contract = json!({
+        "name":"core.Conversion","properties":AMOUNTS.map(decimal_binding),
+        "invariants":[ir::invariant("conserve","self.input == self.output + self.loss","conserve")]
+    });
+    let properties: Vec<_> = AMOUNTS
+        .into_iter()
+        .zip(units)
+        .zip(scales)
+        .map(|((id, unit), scale)| decimal(id, unit, scale, additivity))
+        .collect();
+    conversion_findings(
+        contract,
+        vec![json!({"name":"toy.Melt","implements":["core.Conversion"],"properties":properties})],
     )
 }
 
 #[test]
 fn interface_decimal_binding_resolves_concrete_units_and_scales_without_defaults() {
-    for unit in ["g", "kg"] {
-        assert_eq!(decimal_binding_findings([Some(unit); 3], [3; 3]), []);
+    for (units, scales, additivity, expected) in [
+        ([Some("g"); 3], [3; 3], None, None),
+        ([Some("kg"); 3], [3; 3], None, None),
+        ([None; 3], [3; 3], None, Some(UNIT_REQUIRED)),
+        ([Some("g"); 3], [3, 2, 3], None, Some(UNIT_MISMATCH)),
+        (
+            [Some("g"), Some("kg"), Some("g")],
+            [3; 3],
+            None,
+            Some(UNIT_MISMATCH),
+        ),
+        ([Some("g"); 3], [3; 3], Some("additive"), None),
+        ([Some("g"); 3], [3; 3], Some("semi_additive"), None),
+        ([Some("g"); 3], [3; 3], Some("non_additive"), None),
+    ] {
+        let findings = decimal_findings(units, scales, additivity);
+        if let Some(code) = expected {
+            assert_code(&findings, code);
+        } else {
+            assert_eq!(findings, []);
+        }
     }
-    assert!(
-        decimal_binding_findings([None; 3], [3; 3])
-            .iter()
-            .any(|d| d.code.as_str() == "core.values.unit_binding_required")
-    );
-    assert!(
-        decimal_binding_findings([Some("g"); 3], [3, 2, 3])
-            .iter()
-            .any(|d| d.code.as_str() == "core.values.unit_mismatch")
-    );
-}
-
-#[test]
-fn interface_decimal_binding_admits_implementors_with_declared_additivity() {
-    for additivity in ["additive", "semi_additive", "non_additive"] {
-        let findings = decimal_binding_findings_with([Some("g"); 3], [3; 3], Some(additivity));
-        assert_eq!(findings, [], "{additivity}: {findings:?}");
-    }
-}
-
-proptest::proptest! {
-    #[test]
-    fn interface_decimal_binding_generated_scales_are_identical_or_refused(a in 0_u64..9, b in 0_u64..9, c in 0_u64..9, same_unit in proptest::bool::ANY) {
-        let findings = decimal_binding_findings([Some("g"),Some("g"),Some(if same_unit {"g"} else {"kg"})], [a,b,c]);
-        proptest::prop_assert_eq!(findings.is_empty(), a == b && b == c && same_unit);
-    }
-}
-
-#[test]
-fn interface_decimal_binding_cannot_be_a_stored_value_type() {
-    let object: norn_ir::ObjectTypeDef = serde_json::from_value(ir::object_type(
+    let object = decode(ir::object_type(
         "toy.Unbound",
-        json!([{"id":"quantity", "type":{"kind":"decimal-binding","group":"mass"}}]),
-    ))
-    .expect("syntax");
-    assert!(
-        norn_checker::check_object_type_local(&object)
-            .iter()
-            .any(|d| d.code.as_str() == "core.values.unit_binding_required")
+        json!([{"id":"quantity","type":{"kind":"decimal-binding","group":"mass"}}]),
+    ));
+    assert_code(
+        &norn_checker::check_object_type_local(&object),
+        UNIT_REQUIRED,
     );
-    assert!(
-        decimal_binding_findings([Some("g"), Some("kg"), Some("g")], [3; 3])
-            .iter()
-            .any(|d| d.code.as_str() == "core.values.unit_mismatch")
-    );
+}
+
+#[test]
+fn interface_decimal_binding_generated_scales_are_identical_or_refused() {
+    Hegel::new(|tc| {
+        let scales = AMOUNTS.map(|_| tc.draw(generators::integers::<u64>().max_value(8)));
+        let same_unit = tc.draw(generators::booleans());
+        let findings = decimal_findings(
+            [
+                Some("g"),
+                Some("g"),
+                Some(if same_unit { "g" } else { "kg" }),
+            ],
+            scales,
+            None,
+        );
+        assert_eq!(findings.is_empty(), scales == [scales[0]; 3] && same_unit);
+    })
+    .run();
 }
 
 #[test]
 fn interface_decimal_binding_inherited_contract_rechecks_effective_members() {
-    let names = ["input", "output", "loss"];
-    let requirements =
-        names.map(|id| json!({"id":id,"type":{"kind":"decimal-binding","group":"conversion"}}));
-    let concrete = names.map(|id| json!({"id":id,"type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}}));
-    let interface =
-        serde_json::from_value(json!({"name":"core.Conversion","properties":requirements}))
-            .expect("interface");
-    let parent = serde_json::from_value(
-        json!({"name":"toy.Conversion","implements":["core.Conversion"],"properties":concrete}),
-    )
-    .expect("parent");
-    let child = serde_json::from_value(
-        json!({"name":"toy.Melt","extends":"toy.Conversion","properties":[
-            {"id":"output","type":{"kind":"decimal","scale":2,"unit":{"system":"ucum","code":"g"}}}
-        ]}),
-    )
-    .expect("child");
-    let findings = norn_checker::check_entity_model(
-        &norn_checker::EntityModel {
-            interfaces: &[interface],
-            object_types: &[parent, child],
-            ..norn_checker::EntityModel::EMPTY
-        },
-        &norn_checker::EntityContext {
-            catalog: &[],
-            registry: &BTreeSet::new(),
-            base: norn_checker::EntityModel::EMPTY,
-            tenant: None,
-        },
+    let requirements = json!({"name":"core.Conversion","properties":AMOUNTS.map(decimal_binding)});
+    let properties = AMOUNTS.map(|id| decimal(id, Some("g"), 3, None));
+    let findings = conversion_findings(
+        requirements,
+        vec![
+            json!({"name":"toy.Conversion","implements":["core.Conversion"],"properties":properties}),
+            json!({"name":"toy.Melt","extends":"toy.Conversion","properties":[decimal("output",Some("g"),2,None)]}),
+        ],
     );
-    assert_code(&findings, "core.values.unit_mismatch");
+    assert_code(&findings, UNIT_MISMATCH);
 }
 
 fn exception(id: &str, overrides: &str, condition: &str) -> Value {
-    json!({
-        "id": id, "overrides": overrides, "condition": condition,
-        "rationale": format!("{id} is exempt"),
-        "source": {"artifactId": "erpnext.no_unpaid_ship.law", "pointer": "/payload"}
-    })
+    json!({"id":id,"overrides":overrides,"condition":condition,"rationale":format!("{id} is exempt"),
+        "source":{"artifactId":"erpnext.no_unpaid_ship.law","pointer":"/payload"}})
 }
 
-/// `laws()[0]` (`erpnext.no_unpaid_ship`) with the given exception tree.
 fn excepted(exceptions: Vec<Value>) -> Value {
-    let mut law = laws()[0].clone();
-    law["payload"]["exceptions"] = Value::Array(exceptions);
-    law
+    mutate(&laws()[0], "/payload/exceptions", exceptions)
+}
+
+fn with_exception(law: Value, condition: &str, rationale: &str) -> Value {
+    mutate(
+        &law,
+        "/payload/exceptions",
+        json!([{
+            "id":"ex","overrides":law["payload"]["id"],"condition":condition,"rationale":rationale,
+            "source":{"artifactId":law["artifactId"],"pointer":"/payload"}
+        }]),
+    )
 }
 
 #[test]
 fn law_exception_tree_admits_nested_and_overlapping_siblings() {
     use norn_checker::law_exceptions::{check_tree, fold};
-    const LAW: &str = "erpnext.no_unpaid_ship";
     let tree = vec![
         exception("open_order", LAW, "self.status == 'open'"),
         exception("unpaid", LAW, "self.paid == false"),
         exception("open_and_paid", "open_order", "self.paid == true"),
     ];
-    assert_eq!(
-        run(vec![excepted(tree.clone())], &entities()),
-        Vec::<String>::new()
-    );
-    let declared: Vec<norn_ir::LawException> =
-        serde_json::from_value(Value::Array(tree)).expect("typed tree");
+    assert_eq!(diagnostics(vec![excepted(tree.clone())], &entities()), []);
+    let declared: Vec<norn_ir::LawException> = decode(json!(tree));
     assert_eq!(check_tree(LAW, &declared), Ok(()));
     for bits in 0_u8..8 {
-        let matched: Vec<bool> = (0..3).map(|i| bits & (1 << i) != 0).collect();
+        let matched: [bool; 3] = std::array::from_fn(|i| bits & (1 << i) != 0);
         let (lifted, applied) = fold(LAW, &declared, &matched);
         let open = matched[0] && !matched[2];
-        let mut expected = BTreeSet::new();
-        if open {
-            expected.insert("open_order");
-        }
-        if matched[1] {
-            expected.insert("unpaid");
-        }
-        if matched[0] && matched[2] {
-            expected.insert("open_and_paid");
-        }
+        let expected = [
+            (open, "open_order"),
+            (matched[1], "unpaid"),
+            (matched[0] && matched[2], "open_and_paid"),
+        ]
+        .into_iter()
+        .filter_map(|(matched, id)| matched.then_some(id))
+        .collect();
         assert_eq!(applied, expected, "{matched:?}");
         assert_eq!(lifted, open || matched[1], "{matched:?}");
-        let mut reversed = declared.clone();
-        reversed.reverse();
-        let mut flipped = matched.clone();
-        flipped.reverse();
+        let reversed: Vec<_> = declared.iter().rev().cloned().collect();
         assert_eq!(
-            fold(LAW, &reversed, &flipped),
-            (lifted, applied),
-            "{matched:?}"
+            fold(LAW, &reversed, &[matched[2], matched[1], matched[0]]),
+            (lifted, applied)
         );
     }
 }
 
 #[test]
 fn law_exception_tree_shape_refusals_name_the_declaration() {
-    use norn_checker::law_exceptions::codes as exception;
-    const LAW: &str = "erpnext.no_unpaid_ship";
-    let blank_rationale = {
-        let mut e = exception("blank", LAW, "true");
-        e["rationale"] = json!(" ");
-        e
-    };
-    let bad_source = {
-        let mut e = exception("bad_source", LAW, "true");
-        e["source"]["pointer"] = json!("payload");
-        e
-    };
-    for (tree, code, pointer) in [
-        (
-            vec![exception("ghost", "missing", "true")],
-            exception::DANGLING_OVERRIDE,
-            "/payload/exceptions/0/overrides",
-        ),
-        (
-            vec![exception("self_loop", "self_loop", "true")],
-            exception::CYCLE,
-            "/payload/exceptions/0/overrides",
-        ),
-        (
-            vec![
-                exception("root", LAW, "true"),
-                exception("a", "b", "true"),
-                exception("b", "a", "true"),
-            ],
-            exception::CYCLE,
-            "/payload/exceptions/1/overrides",
-        ),
-        (
-            vec![
-                exception("twice", LAW, "true"),
-                exception("twice", LAW, "true"),
-            ],
-            exception::INVALID_DECLARATION,
-            "/payload/exceptions/1",
-        ),
-        (
-            vec![exception(LAW, LAW, "true")],
-            exception::INVALID_DECLARATION,
-            "/payload/exceptions/0",
-        ),
-        (
-            vec![exception(" ", LAW, "true")],
-            exception::INVALID_DECLARATION,
-            "/payload/exceptions/0",
-        ),
-        (
-            vec![blank_rationale],
-            exception::INVALID_DECLARATION,
-            "/payload/exceptions/0",
-        ),
-        (
-            vec![bad_source],
-            exception::INVALID_DECLARATION,
-            "/payload/exceptions/0",
-        ),
-        (
-            (0..=norn_checker::law_exceptions::MAX_LAW_EXCEPTIONS)
-                .map(|i| exception(&format!("e{i}"), LAW, "true"))
-                .collect(),
-            exception::LIMIT,
-            "/payload/exceptions",
-        ),
-    ] {
-        let artifact: ArtifactEnvelope = serde_json::from_value(excepted(tree)).expect("law");
-        let findings = norn_checker::verification::check_law_local(&artifact);
-        assert!(
-            findings.iter().any(|d| d.code.as_str() == code
-                && d.span.as_ref().is_some_and(|s| s.pointer == pointer)),
-            "{code} at {pointer}: {findings:?}"
-        );
-        assert!(
-            run(
-                vec![serde_json::to_value(&artifact).expect("wire")],
-                &entities()
-            )
-            .contains(&code.to_owned())
-        );
+    use norn_checker::law_exceptions::{MAX_LAW_EXCEPTIONS, codes as exception_codes};
+    let ex = |id, overrides| exception(id, overrides, "true");
+    let invalid = exception_codes::INVALID_DECLARATION;
+    for (code, suffix, tree) in diagnostic_cases! {
+        exception_codes::DANGLING_OVERRIDE, "/0/overrides" => vec![ex("ghost","missing")];
+        exception_codes::CYCLE, "/0/overrides" => vec![ex("self_loop","self_loop")];
+        exception_codes::CYCLE, "/1/overrides" => vec![ex("root",LAW),ex("a","b"),ex("b","a")];
+        invalid, "/1" => vec![ex("twice",LAW),ex("twice",LAW)];
+        invalid, "/0" => vec![ex(LAW,LAW)];
+        invalid, "/0" => vec![ex(" ",LAW)];
+        invalid, "/0" => vec![mutate(&ex("blank",LAW),"/rationale"," ")];
+        invalid, "/0" => vec![mutate(&ex("bad_source",LAW),"/source/pointer","payload")];
+        exception_codes::LIMIT, "" => (0..=MAX_LAW_EXCEPTIONS).map(|i| exception(&format!("e{i}"),LAW,"true")).collect();
+    } {
+        let artifact = decode(excepted(tree));
+        let local = check_law_local(&artifact);
+        let pointer = format!("/payload/exceptions{suffix}");
+        assert!(at(&local, code, &pointer, ""), "{local:?}");
+        assert_code(&check_set(&[artifact], &entities()), code);
     }
 }
 
 #[test]
 fn law_exception_conditions_type_check_and_invariant_laws_refuse_them() {
-    const LAW: &str = "erpnext.no_unpaid_ship";
-    for condition in ["self.missing == true", "self.paid", "self.status"] {
-        let findings = run(
-            vec![excepted(vec![exception("e", LAW, condition)])],
-            &entities(),
-        );
+    let base = entities();
+    for (condition, invalid) in [
+        ("self.missing == true", true),
+        ("self.paid", false),
+        ("self.status", true),
+    ] {
+        let findings = diagnostics(vec![excepted(vec![exception("e", LAW, condition)])], &base);
         assert_eq!(
-            findings.contains(&codes::PREDICATE_TYPE.to_owned()),
-            condition != "self.paid",
+            has(&findings, codes::PREDICATE_TYPE),
+            invalid,
             "{condition}: {findings:?}"
         );
     }
-    let mut invariant = laws()[4].clone();
-    let id = invariant["payload"]["id"].clone();
-    invariant["payload"]["exceptions"] = json!([exception("e", id.as_str().expect("id"), "true")]);
-    assert!(
-        run(vec![invariant], &entities())
-            .contains(&norn_checker::law_exceptions::codes::UNSUPPORTED_RESPONSE.to_owned())
+    let invariant = laws()[4].clone();
+    let id = invariant["payload"]["id"].as_str().expect("law id");
+    let invalid = mutate(
+        &invariant,
+        "/payload/exceptions",
+        [exception("e", id, "true")],
+    );
+    assert_law_code(
+        invalid,
+        &base,
+        norn_checker::law_exceptions::codes::UNSUPPORTED_RESPONSE,
     );
 }
 
 #[test]
 fn installed_law_is_closed_to_exceptions_from_another_artifact() {
-    let parent: ArtifactEnvelope = serde_json::from_value(laws()[0].clone()).expect("parent");
     let mut base = entities();
-    base.push(parent);
-    let mut child = excepted(vec![exception(
-        "exempt",
-        "erpnext.no_unpaid_ship",
-        "self.paid == false",
-    )]);
-    child["artifactId"] = json!("downstream.no_unpaid_ship.law");
-    let pool = vec![serde_json::from_value::<ArtifactEnvelope>(child).expect("child")];
-    let findings = check_set(&pool, &base);
+    base.push(decode(laws().remove(0)));
+    let child = mutate(
+        &excepted(vec![exception("exempt", LAW, "self.paid == false")]),
+        "/artifactId",
+        "downstream.no_unpaid_ship.law",
+    );
+    let findings = diagnostics(vec![child], &base);
     assert!(
-        findings
-            .iter()
-            .any(|d| d.code.as_str() == codes::WEAKENS_INHERITED
-                && d.message.contains("cannot add or change its exceptions")),
+        findings.iter().any(|d| d.code == codes::WEAKENS_INHERITED
+            && d.message.contains("cannot add or change its exceptions")),
         "{findings:?}"
     );
 }
 
 #[test]
 fn zero_implementor_interface_law_enforces_one_hop_link_bound_in_exceptions() {
-    let (law_artifact, mut base) = interface_case(false, "self.total_amount >= 0");
-    let party = base
-        .iter_mut()
-        .find(|a| a.artifact_id == "core.Party.interface")
-        .expect("core.Party");
-    let mut party_json = serde_json::to_value(party.payload.to_json_value()).expect("party json");
-    party_json["interface"]["links"] = json!([{
-        "id": "parent",
-        "target": "core.Party",
-        "cardinality": {"to": "one", "from": "many", "required": true}
-    }]);
-    party.payload = ArtifactPayload::from_kind_json(
-        &norn_ir::ArtifactKind::Entity,
-        serde_json::from_value(party_json).expect("party tree"),
-    )
-    .expect("party payload");
-
-    let check_iface_exception = |ex_condition: &str| {
-        let mut law_json = serde_json::to_value(&law_artifact).expect("law json");
-        let id = law_json["payload"]["id"].as_str().expect("id").to_owned();
-        law_json["payload"]["exceptions"] = json!([{
-            "id": "ex",
-            "overrides": id,
-            "condition": ex_condition,
-            "rationale": "interface linked exception",
-            "source": {"artifactId": law_artifact.artifact_id, "pointer": "/payload"}
-        }]);
-        diagnostics(vec![law_json], &base)
+    let (law, mut base) = interface_case(false, "self.total_amount >= 0");
+    let party = find(&mut base, "core.Party.interface");
+    let mut wire = json!(party.payload.to_json_value());
+    wire["interface"]["links"] = json!([{"id":"parent","target":"core.Party","cardinality":{"to":"one","from":"many","required":true}}]);
+    party.payload = payload(&ArtifactKind::Entity, &wire);
+    let evaluate = |expression| {
+        diagnostics(
+            vec![with_exception(
+                json!(law),
+                expression,
+                "interface linked exception",
+            )],
+            &base,
+        )
     };
-
-    let one_hop = check_iface_exception("self.counterparty.display_name == 'VIP'");
+    let single = evaluate("self.counterparty.display_name == 'VIP'");
     assert!(
-        !one_hop
-            .iter()
-            .any(|d| d.code.as_str() == codes::UNKNOWN_BINDING
-                || d.code.as_str() == codes::PREDICATE_TYPE),
-        "{one_hop:?}"
+        !has(&single, codes::UNKNOWN_BINDING) && !has(&single, codes::PREDICATE_TYPE),
+        "{single:?}"
     );
-    let two_hop = check_iface_exception("self.counterparty.parent.display_name == 'VIP'");
+    let second = evaluate("self.counterparty.parent.display_name == 'VIP'");
     assert!(
-        two_hop.iter().any(|d| {
-            d.code.as_str() == codes::UNKNOWN_BINDING
-                && d.message
-                    .contains("`self.counterparty.parent` is a second hop")
-                && d.span
-                    .as_ref()
-                    .is_some_and(|s| s.pointer == "/payload/exceptions/0/condition")
-        }),
-        "{two_hop:?}"
+        at(
+            &second,
+            codes::UNKNOWN_BINDING,
+            "/payload/exceptions/0/condition",
+            "`self.counterparty.parent` is a second hop"
+        ),
+        "{second:?}"
     );
 }

@@ -5,7 +5,16 @@
     reason = "integration-test assertions and fixture mutation"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::checker_fixture::diagnostic_cases;
+use norn_checker::Diagnostic;
+use norn_checker::metric::compute::{
+    AMBIGUOUS_GRAIN, UNSUPPORTED_ENGINE, admit, contribution::project,
+};
+use norn_ir::metric::FreshnessPolicy;
+use norn_ir::{RuntimeValue, WholeNumber};
+use norn_testkit::hegel::{Hegel, generators};
 
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::codes;
@@ -35,37 +44,97 @@ const SALES_QUESTION: &str =
 const CUSTOMER_QUESTION: &str =
     include_str!("../../../fixtures/ir/metrics/customers-by-region-week.question.json");
 
-fn catalog(source: &str) -> EffectiveCatalog {
-    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(source).expect("ontology decodes");
-    let registry = BTreeSet::from([PropertyTypeName("iso4217.currency_code".into())]);
-    ScopedView::uniform(&artifacts, &registry).into_catalog()
+const AGG: &str = "/type_params/metric_aggregation_params/agg";
+const MODEL: &str = "/type_params/metric_aggregation_params/semantic_model";
+const MEASURE: &str = "/type_params/expr";
+const CURRENCY: &str = "/x-norn/currency";
+const TIME: &str = "/x-norn/timeDimension";
+
+fn wire(source: &str) -> Value {
+    serde_json::from_str(source).expect("fixture JSON")
 }
 
-fn check(metric: &Value, question: &Value) -> Vec<norn_checker::Diagnostic> {
-    let metric: MetricDefinition = decode(metric);
-    let question: QuestionIR = decode(question);
-    check_metrics_and_questions(&[metric], &[question], &catalog(ONTOLOGY))
+fn catalog(source: &str) -> EffectiveCatalog {
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(source).expect("ontology");
+    ScopedView::uniform(
+        &artifacts,
+        &BTreeSet::from([PropertyTypeName("iso4217.currency_code".into())]),
+    )
+    .into_catalog()
+}
+
+fn run(metrics: &[&Value], questions: &[&Value], source: &str) -> Vec<Diagnostic> {
+    let metrics: Vec<_> = metrics.iter().map(|value| decode(value)).collect();
+    let questions: Vec<_> = questions.iter().map(|value| decode(value)).collect();
+    check_metrics_and_questions(&metrics, &questions, &catalog(source))
+}
+
+fn check(metric: &Value, question: &Value) -> Vec<Diagnostic> {
+    run(&[metric], &[question], ONTOLOGY)
 }
 
 fn sales() -> (Value, Value) {
-    (
-        serde_json::from_str(SALES).expect("metric"),
-        serde_json::from_str(SALES_QUESTION).expect("question"),
-    )
+    (wire(SALES), wire(SALES_QUESTION))
 }
 
-fn assert_code(findings: &[norn_checker::Diagnostic], code: &str) {
-    assert!(
-        findings.iter().any(|d| d.code == code),
-        "missing {code}: {findings:?}"
-    );
+fn set(value: &mut Value, pointer: &str, replacement: Value) {
+    let (parent, key) = pointer.rsplit_once('/').expect("field pointer");
+    let parent = value.pointer_mut(parent).expect("fixture parent");
+    if parent.is_array() {
+        parent[key.parse::<usize>().expect("array index")] = replacement;
+    } else {
+        parent[key] = replacement;
+    }
+}
+
+fn edited(value: &Value, changes: &[(&str, Value)]) -> Value {
+    let mut result = value.clone();
+    for (pointer, replacement) in changes {
+        set(&mut result, pointer, replacement.clone());
+    }
+    result
+}
+
+fn remove(value: &mut Value, pointer: &str) {
+    let (parent, key) = pointer.rsplit_once('/').expect("field pointer");
+    value
+        .pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("object")
+        .remove(key);
+}
+
+fn property<'a>(ontology: &'a mut Value, object: &str, field: &str) -> &'a mut Value {
+    ontology
+        .as_array_mut()
+        .expect("ontology")
+        .iter_mut()
+        .find(|artifact| artifact["payload"]["objectType"]["name"] == object)
+        .expect("object")["payload"]["objectType"]["properties"]
+        .as_array_mut()
+        .expect("properties")
+        .iter_mut()
+        .find(|property| property["id"] == field)
+        .expect("property")
+}
+
+const ITEM: &str = "erpnext.SalesInvoiceItem";
+const INVOICE: &str = "erpnext.SalesInvoice";
+
+fn at(findings: &[Diagnostic], code: &str, pointer: &str) -> bool {
+    findings
+        .iter()
+        .any(|d| d.code == code && d.span.as_ref().is_some_and(|s| s.pointer == pointer))
+}
+
+#[track_caller]
+fn assert_code(findings: &[Diagnostic], code: &str) {
+    crate::checker_fixture::assert_code(findings, code);
     for finding in findings {
         assert!(
-            finding.registration().is_some(),
-            "{} is registered",
-            finding.code
+            finding.registration().is_some() && finding.is_error(),
+            "{finding:?}"
         );
-        assert!(finding.is_error());
         if [codes::UNDECLARED_ADDITIVITY, codes::RATIO_AGGREGATION].contains(&finding.code.as_str())
         {
             assert_eq!(
@@ -73,7 +142,6 @@ fn assert_code(findings: &[norn_checker::Diagnostic], code: &str) {
                 Some(norn_checker::DiagnosticRemediation::FixDefinition)
             );
         }
-
         assert!(
             finding
                 .span
@@ -83,6 +151,27 @@ fn assert_code(findings: &[norn_checker::Diagnostic], code: &str) {
                 .starts_with('/')
         );
     }
+}
+
+#[track_caller]
+fn verdict(findings: &[Diagnostic], expected: Option<&str>) {
+    if let Some(code) = expected {
+        assert_code(findings, code);
+    } else {
+        assert_eq!(findings, []);
+    }
+}
+
+fn dimension(links: &[&str], property: &str) -> Value {
+    json!({"links":links, "property":property})
+}
+
+fn filter(path: &Value, operator: &str, value: &Value) -> Value {
+    json!([{"path":path, "operator":operator, "value":value}])
+}
+
+fn rollup(aggregate: &str, axes: &[Value], over_time: bool) -> Value {
+    json!({"aggregate":aggregate, "across":axes, "overTime":over_time})
 }
 
 #[test]
@@ -97,8 +186,6 @@ fn erpnext_goldens_resolve_required_parent_time_and_currency_conversion() {
 
 #[test]
 fn metric_and_question_field_edits_report_registered_errors() {
-    use crate::checker_fixture::diagnostic_cases;
-
     let (metric, question) = sales();
     assert_eq!(check(&metric, &question), []);
     for (code, pointer, value) in diagnostic_cases! {
@@ -116,9 +203,10 @@ fn metric_and_question_field_edits_report_registered_errors() {
         codes::INVALID_CONVERSION, "/x-norn/currency/conversion/rate/property" => json!("name");
         codes::INVALID_ADDITIVITY, "/x-norn/additivity" => json!({"kind":"semi_additive","over":"time","aggregate":"sum"});
     } {
-        let mut candidate = metric.clone();
-        *candidate.pointer_mut(pointer).expect("fixture pointer") = value;
-        assert_code(&check(&candidate, &question), code);
+        assert_code(
+            &check(&edited(&metric, &[(pointer, value)]), &question),
+            code,
+        );
     }
     for (code, pointer, value) in diagnostic_cases! {
         codes::QUESTION_NAME, "/name" => json!("Bad");
@@ -133,9 +221,10 @@ fn metric_and_question_field_edits_report_registered_errors() {
         codes::INVALID_FRESHNESS, "/freshness" => json!({"kind":"as_of","at":"2026-02-30T00:00:00Z"});
         codes::UNKNOWN_COMPARISON, "/compare" => json!({"kind":"plan","question":"erpnext.absent"});
     } {
-        let mut candidate = question.clone();
-        *candidate.pointer_mut(pointer).expect("fixture pointer") = value;
-        assert_code(&check(&metric, &candidate), code);
+        assert_code(
+            &check(&metric, &edited(&question, &[(pointer, value)])),
+            code,
+        );
     }
 
     let mut grouped = question.clone();
@@ -148,72 +237,100 @@ fn metric_and_question_field_edits_report_registered_errors() {
         let mut filtered = question.clone();
         filtered["filter"] =
             json!([{"path":{"property":"net_amount"},"operator":"eq","value":value}]);
-        let findings = check(&metric, &filtered);
-        if let Some(code) = code {
-            assert_code(&findings, code);
-        } else {
-            assert_eq!(findings, []);
-        }
+        verdict(&check(&metric, &filtered), code);
     }
 }
 
 #[test]
 fn fan_out_is_checked_at_every_hop_in_both_directions() {
+    let (mut metric, question) = sales();
     for links in [
-        json!(["parent_sales_invoice", "items"]),
-        json!(["parent_sales_invoice", "customer", "stores"]),
+        &["parent_sales_invoice", "items"][..],
+        &["parent_sales_invoice", "customer", "stores"][..],
     ] {
-        let (mut metric, mut question) = sales();
-        question["groupBy"] = json!([{"path":{"links":links,"property":"name"}}]);
+        let axis = dimension(links, "name");
+        let question = edited(&question, &[("/groupBy", json!([{"path":axis}]))]);
+        remove(&mut metric, "/x-norn/safeAggregation");
         assert_code(&check(&metric, &question), codes::FAN_OUT);
         metric["x-norn"]["safeAggregation"] = json!("symmetric");
         assert_eq!(check(&metric, &question), []);
+        let rolled = edited(
+            &question,
+            &[("/aggregate/0/reaggregate", rollup("sum", &[axis], false))],
+        );
+        let findings = check(&metric, &rolled);
+        assert_code(&findings, codes::FAN_OUT_ROLLUP);
+        assert!(
+            at(
+                &findings,
+                codes::FAN_OUT_ROLLUP,
+                "/questions/0/aggregate/0/reaggregate/across/0"
+            ),
+            "{findings:?}"
+        );
     }
-    let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
+    let mut ontology = wire(ONTOLOGY);
     ontology[1]["payload"]["objectType"]["links"][0]["inverse"] = json!("invoices");
-    let mut metric: Value = serde_json::from_str(CUSTOMERS).expect("metric");
-    metric["type_params"]["metric_aggregation_params"]["semantic_model"] =
-        json!("erpnext.Customer");
-    metric["type_params"]["expr"] = json!("name");
-    metric["x-norn"]["timeDimension"] = json!({"links":["invoices"],"property":"posting_date"});
-    metric["x-norn"]["safeAggregation"] = json!("symmetric");
-    let metric: MetricDefinition = decode(&metric);
+    let metric = edited(
+        &wire(CUSTOMERS),
+        &[
+            (MODEL, json!("erpnext.Customer")),
+            (MEASURE, json!("name")),
+            (TIME, dimension(&["invoices"], "posting_date")),
+            ("/x-norn/safeAggregation", json!("symmetric")),
+        ],
+    );
     assert_code(
-        &check_metrics_and_questions(&[metric], &[], &catalog(&ontology.to_string())),
+        &run(&[&metric], &[], &ontology.to_string()),
         codes::INVALID_TIME,
     );
 }
 
-/// METRIC-UNIT-PARTITION-1: without a conversion, an amount aggregates per
-/// currency, so a question groups by its currency source or fixes it.
 #[test]
 fn sums_without_conversion_aggregate_per_currency() {
     let (mut metric, question) = sales();
-    metric["x-norn"]["currency"]
-        .as_object_mut()
-        .expect("currency")
-        .remove("conversion");
-    assert_code(&check(&metric, &question), codes::MIXED_CURRENCY);
-    let currency = json!({"links": ["parent_sales_invoice"], "property": "currency"});
+    remove(&mut metric, "/x-norn/currency/conversion");
+    let currency = dimension(&["parent_sales_invoice"], "currency");
     let mut grouped = question.clone();
     grouped["groupBy"]
         .as_array_mut()
         .expect("groupBy")
-        .push(json!({"path": currency}));
-    let findings = check(&metric, &grouped);
-    assert_eq!(findings, [], "{findings:?}");
-    let mut fixed = question.clone();
-    fixed["filter"] = json!([{"path": currency, "operator": "eq", "value": "SAR"}]);
-    let findings = check(&metric, &fixed);
-    assert_eq!(findings, [], "{findings:?}");
-    fixed["filter"][0]["operator"] = json!("ne");
-    assert_code(&check(&metric, &fixed), codes::MIXED_CURRENCY);
-    fixed["filter"][0] = json!({"path": currency, "operator": "eq", "value": "sar"});
-    assert_code(&check(&metric, &fixed), codes::INVALID_FILTER);
-    let mut rolled = grouped.clone();
-    rolled["aggregate"][0]["reaggregate"] =
-        json!({"aggregate": "sum", "across": [currency], "overTime": false});
-    assert_code(&check(&metric, &rolled), codes::MIXED_CURRENCY);
+        .push(json!({"path":currency}));
+    let rolled = edited(
+        &grouped,
+        &[(
+            "/aggregate/0/reaggregate",
+            rollup("sum", std::slice::from_ref(&currency), false),
+        )],
+    );
+    for (candidate, expected) in [
+        (question.clone(), Some(codes::MIXED_CURRENCY)),
+        (grouped, None),
+        (rolled, Some(codes::MIXED_CURRENCY)),
+        (
+            edited(
+                &question,
+                &[("/filter", filter(&currency, "eq", &json!("SAR")))],
+            ),
+            None,
+        ),
+        (
+            edited(
+                &question,
+                &[("/filter", filter(&currency, "ne", &json!("SAR")))],
+            ),
+            Some(codes::MIXED_CURRENCY),
+        ),
+        (
+            edited(
+                &question,
+                &[("/filter", filter(&currency, "eq", &json!("sar")))],
+            ),
+            Some(codes::INVALID_FILTER),
+        ),
+    ] {
+        verdict(&check(&metric, &candidate), expected);
+    }
     for other in ["fx_currency", "base_currency"] {
         metric["x-norn"]["currency"]["property"]["property"] = json!(other);
         assert_code(&check(&metric, &question), codes::CURRENCY_SOURCE_MISMATCH);
@@ -222,23 +339,43 @@ fn sums_without_conversion_aggregate_per_currency() {
 
 #[test]
 fn rollups_enforce_semi_additive_time_and_non_additive_dimensions() {
-    let (mut metric, mut question) = sales();
+    let (mut metric, question) = sales();
+    let time = metric["x-norn"]["timeDimension"].clone();
+    let axis = question["groupBy"][0]["path"].clone();
     metric["x-norn"]["additivity"] =
         json!({"kind":"semi_additive","over":"time","aggregate":"last"});
-    question["aggregate"][0]["reaggregate"] =
-        json!({"aggregate":"sum","across":[],"overTime":true});
-    assert_code(&check(&metric, &question), codes::SEMI_ADDITIVE_TIME);
-    question["aggregate"][0]["reaggregate"]["aggregate"] = json!("last");
-    assert_code(&check(&metric, &question), codes::SNAPSHOT_AGGREGATION);
-    question["aggregate"][0]["reaggregate"] = json!({"aggregate":"sum","across":[metric["x-norn"]["timeDimension"].clone()],"overTime":false});
-    assert_code(&check(&metric, &question), codes::SEMI_ADDITIVE_TIME);
-    question["aggregate"][0]["reaggregate"] = json!({"aggregate":"sum","across":[question["groupBy"][0]["path"].clone()],"overTime":false});
-    assert_code(&check(&metric, &question), codes::SNAPSHOT_AGGREGATION);
-    metric["x-norn"]["additivity"] = json!({"kind":"non_additive"});
-    assert_code(&check(&metric, &question), codes::NON_ADDITIVE_ROLLUP);
-    metric["x-norn"]["additivity"] = json!({"kind":"additive"});
-    question["aggregate"][0]["reaggregate"]["across"] = json!([{"property":"absent"}]);
-    assert_code(&check(&metric, &question), codes::INVALID_ROLLUP);
+    for (expected, path, value) in diagnostic_cases! {
+        codes::SEMI_ADDITIVE_TIME, "/aggregate/0/reaggregate" => rollup("sum", &[], true);
+        codes::SNAPSHOT_AGGREGATION, "/aggregate/0/reaggregate" => rollup("last", &[], true);
+        codes::SEMI_ADDITIVE_TIME, "/aggregate/0/reaggregate" => rollup("sum", std::slice::from_ref(&time), false);
+        codes::SNAPSHOT_AGGREGATION, "/aggregate/0/reaggregate" => rollup("sum", std::slice::from_ref(&axis), false);
+        codes::MIXED_AXIS_ROLLUP, "/aggregate/0/reaggregate" => rollup("last", std::slice::from_ref(&axis), true);
+        codes::MIXED_AXIS_ROLLUP, "/aggregate/0/reaggregate" => rollup("last", &[axis.clone(), time], false);
+        codes::SNAPSHOT_AGGREGATION, "/groupBy" => json!([]);
+        codes::SNAPSHOT_AGGREGATION, "/groupBy/1/grain" => json!("day");
+        codes::SNAPSHOT_AGGREGATION, "/groupBy/1/grain" => json!("month");
+        codes::SNAPSHOT_AGGREGATION, "/groupBy/1/grain" => json!("year");
+    } {
+        assert_code(
+            &check(&metric, &edited(&question, &[(path, value)])),
+            expected,
+        );
+    }
+    for (kind, axes, expected) in [
+        ("non_additive", vec![axis], codes::NON_ADDITIVE_ROLLUP),
+        (
+            "additive",
+            vec![dimension(&[], "absent")],
+            codes::INVALID_ROLLUP,
+        ),
+    ] {
+        metric["x-norn"]["additivity"] = json!({"kind":kind});
+        let rolled = edited(
+            &question,
+            &[("/aggregate/0/reaggregate", rollup("sum", &axes, false))],
+        );
+        assert_code(&check(&metric, &rolled), expected);
+    }
 }
 
 fn ratio() -> Value {
@@ -251,10 +388,7 @@ fn ratios_check_units_currencies_object_grain_references_cycles_and_additivity()
     let mut other = sales.clone();
     other["name"] = json!("erpnext.other");
     let base_ratio = ratio();
-    let run = |a: &Value, b: &Value, c: &Value| {
-        let metrics: Vec<MetricDefinition> = [a, b, c].iter().map(|v| decode(v)).collect();
-        check_metrics_and_questions(&metrics, &[], &catalog(ONTOLOGY))
-    };
+    let run = |a: &Value, b: &Value, c: &Value| run(&[a, b, c], &[], ONTOLOGY);
     assert_eq!(run(&sales, &other, &base_ratio), []);
     let mut average = other.clone();
     average["type_params"]["metric_aggregation_params"]["agg"] = json!("average");
@@ -267,10 +401,7 @@ fn ratios_check_units_currencies_object_grain_references_cycles_and_additivity()
     other["x-norn"]["currency"] = json!({"property":{"links":["parent_sales_invoice"],"property":"currency"},"conversion":{"target":"USD","rate":{"property":"conversion_rate"}}});
     assert_code(&run(&sales, &other, &base_ratio), codes::UNIT_MISMATCH);
     let mut kg = sales;
-    kg["x-norn"]
-        .as_object_mut()
-        .expect("extension")
-        .remove("currency");
+    remove(&mut kg, "/x-norn/currency");
     kg["type_params"]["expr"] = json!("weight");
     let mut liters = kg.clone();
     liters["name"] = json!("erpnext.other");
@@ -298,23 +429,14 @@ fn aggregate_algebra_rejects_additive_averages_min_max_and_distinct_counts() {
         assert_code(&check(&metric, &question), codes::INVALID_ADDITIVITY);
         metric["x-norn"]["additivity"] = json!({"kind":"non_additive"});
         if aggregate == "count_distinct" {
-            metric["x-norn"]
-                .as_object_mut()
-                .expect("extension")
-                .remove("currency");
+            remove(&mut metric, "/x-norn/currency");
         }
         assert_eq!(check(&metric, &question), []);
     }
     let (mut metric, question) = sales();
-    metric["x-norn"]
-        .as_object_mut()
-        .expect("extension")
-        .remove("currency");
+    remove(&mut metric, "/x-norn/currency");
     metric["type_params"]["metric_aggregation_params"]["agg"] = json!("count");
-    metric["type_params"]
-        .as_object_mut()
-        .expect("params")
-        .remove("expr");
+    remove(&mut metric, "/type_params/expr");
     assert_eq!(check(&metric, &question), []);
     metric["type_params"]["metric_aggregation_params"]["agg"] = json!("sum");
     assert_code(&check(&metric, &question), codes::INVALID_MEASURE);
@@ -323,56 +445,53 @@ fn aggregate_algebra_rejects_additive_averages_min_max_and_distinct_counts() {
 #[test]
 fn duplicates_comparison_cycles_and_depth_limits_are_rejected() {
     let (metric, question) = sales();
-    let metric: MetricDefinition = decode(&metric);
-    let question: QuestionIR = decode(&question);
-    let cat = catalog(ONTOLOGY);
-    assert_code(
-        &check_metrics_and_questions(&[metric.clone(), metric.clone()], &[], &cat),
-        codes::DUPLICATE_METRIC,
+    let mut duplicate_measure = question.clone();
+    duplicate_measure["aggregate"]
+        .as_array_mut()
+        .expect("aggregate")
+        .push(question["aggregate"][0].clone());
+    let mut duplicate_dimension = question.clone();
+    duplicate_dimension["groupBy"]
+        .as_array_mut()
+        .expect("dimensions")
+        .push(question["groupBy"][0].clone());
+    let self_reference = edited(
+        &question,
+        &[(
+            "/compare",
+            json!({"kind":"forecast","question":question["name"]}),
+        )],
     );
-    assert_code(
-        &check_metrics_and_questions(
-            std::slice::from_ref(&metric),
-            &[question.clone(), question.clone()],
-            &cat,
+    let deep = edited(
+        &metric,
+        &[("/x-norn/timeDimension/links", json!(vec!["items"; 65]))],
+    );
+    for (metrics, questions, expected) in [
+        (vec![&metric, &metric], vec![], codes::DUPLICATE_METRIC),
+        (
+            vec![&metric],
+            vec![&question, &question],
+            codes::DUPLICATE_QUESTION,
         ),
-        codes::DUPLICATE_QUESTION,
-    );
-    let mut q = question.clone();
-    q.metrics.push(q.metrics[0].clone());
-    assert_code(
-        &check_metrics_and_questions(std::slice::from_ref(&metric), &[q], &cat),
-        codes::DUPLICATE_SELECTION,
-    );
-    let mut q = question.clone();
-    q.dimensions.push(q.dimensions[0].clone());
-    assert_code(
-        &check_metrics_and_questions(std::slice::from_ref(&metric), &[q], &cat),
-        codes::DUPLICATE_SELECTION,
-    );
-    let mut q = question;
-    q.comparison = Some(norn_ir::metric::QuestionComparison::Forecast {
-        question: q.name.clone(),
-        mapping: vec![],
-    });
-    assert_code(
-        &check_metrics_and_questions(std::slice::from_ref(&metric), &[q], &cat),
-        codes::COMPARISON_CYCLE,
-    );
-    let mut metric = metric;
-    metric.norn.time_dimension.as_mut().expect("time").links =
-        vec![norn_ir::LinkId("items".into()); 65];
-    metric
-        .type_params
-        .metric_aggregation_params
-        .as_mut()
-        .expect("agg")
-        .agg_time_dimension =
-        norn_checker::metric::field_name(metric.norn.time_dimension.as_ref().expect("time"));
-    assert_code(
-        &check_metrics_and_questions(&[metric], &[], &cat),
-        codes::COMPLEXITY_LIMIT,
-    );
+        (
+            vec![&metric],
+            vec![&duplicate_measure],
+            codes::DUPLICATE_SELECTION,
+        ),
+        (
+            vec![&metric],
+            vec![&duplicate_dimension],
+            codes::DUPLICATE_SELECTION,
+        ),
+        (
+            vec![&metric],
+            vec![&self_reference],
+            codes::COMPARISON_CYCLE,
+        ),
+        (vec![&deep], vec![], codes::COMPLEXITY_LIMIT),
+    ] {
+        assert_code(&run(&metrics, &questions, ONTOLOGY), expected);
+    }
 }
 
 #[test]
@@ -386,114 +505,176 @@ fn timestamp_windows_compare_instants_including_fractional_seconds() {
 }
 
 #[test]
-fn effective_shared_units_and_inherited_links_are_used() {
-    let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
-    let mut types = ontology[0].clone();
-    types["artifactId"] = json!("erpnext.property_types.entity.v2");
-    types["payload"] = json!({"entityVersion":"2.0","propertyTypes":[{"name":"erpnext.mass","type":{"kind":"decimal","additivity":{"kind":"additive"},"scale":3,"unit":{"system":"ucum","code":"kg"}}}]});
-    ontology.as_array_mut().expect("array").push(types);
-    for property in ontology[0]["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties")
-    {
-        if property["id"] == "weight" {
-            property["type"] = json!({"kind":"ref","name":"erpnext.mass"});
+fn shared_units_and_authoritative_currency_resolve_through_inheritance() {
+    let (metric, question) = sales();
+    for (id, name, field, kind) in [
+        (
+            "erpnext.property_types.entity.v2",
+            "erpnext.mass",
+            "weight",
+            json!({
+                "kind":"decimal","additivity":{"kind":"additive"},"scale":3,"unit":{"system":"ucum","code":"kg"}
+            }),
+        ),
+        (
+            "erpnext.money_types.entity.v2",
+            "erpnext.money",
+            "net_amount",
+            json!({
+                "kind":"decimal","additivity":{"kind":"additive"},"scale":2,
+                "currencySource":{"links":["parent_sales_invoice"],"property":"currency"}
+            }),
+        ),
+    ] {
+        let mut ontology = wire(ONTOLOGY);
+        let mut shared = ontology[0].clone();
+        shared["artifactId"] = json!(id);
+        shared["payload"] =
+            json!({"entityVersion":"2.0","propertyTypes":[{"name":name,"type":kind}]});
+        property(&mut ontology, ITEM, field)["type"] = json!({"kind":"ref","name":name});
+        let mut subtype = ontology[0].clone();
+        subtype["artifactId"] = json!("erpnext.SpecialInvoiceItem.entity.v2");
+        subtype["payload"] = json!({"entityVersion":"2.0","objectType":{"name":"erpnext.SpecialInvoiceItem","extends":ITEM}});
+        ontology
+            .as_array_mut()
+            .expect("ontology")
+            .extend([shared, subtype]);
+        let mut measure = edited(
+            &metric,
+            &[
+                (MODEL, json!("erpnext.SpecialInvoiceItem")),
+                (MEASURE, json!(field)),
+            ],
+        );
+        let mut query = edited(
+            &question,
+            &[("/objectSet", json!("erpnext.SpecialInvoiceItem"))],
+        );
+        if field == "weight" {
+            remove(&mut measure, CURRENCY);
+            query["groupBy"] =
+                json!([{"path":dimension(&["parent_sales_invoice","store"], "name")}]);
+        }
+        assert_eq!(run(&[&measure], &[&query], &ontology.to_string()), []);
+        if field == "net_amount" {
+            remove(&mut measure, CURRENCY);
+            assert_code(
+                &run(&[&measure], &[&query], &ontology.to_string()),
+                codes::MIXED_CURRENCY,
+            );
         }
     }
-    let mut inherited = ontology[0].clone();
-    inherited["artifactId"] = json!("erpnext.SpecialInvoiceItem.entity.v2");
-    inherited["payload"] = json!({"entityVersion":"2.0","objectType":{"name":"erpnext.SpecialInvoiceItem","extends":"erpnext.SalesInvoiceItem"}});
-    ontology.as_array_mut().expect("array").push(inherited);
-    let (mut metric, mut question) = sales();
-    metric["x-norn"]
-        .as_object_mut()
-        .expect("extension")
-        .remove("currency");
-    metric["type_params"]["metric_aggregation_params"]["semantic_model"] =
-        json!("erpnext.SpecialInvoiceItem");
-    question["objectSet"] = json!("erpnext.SpecialInvoiceItem");
-    metric["type_params"]["expr"] = json!("weight");
-    question["groupBy"] =
-        json!([{"path":{"links":["parent_sales_invoice","store"],"property":"name"}}]);
-    let metric: MetricDefinition = decode(&metric);
-    let question: QuestionIR = decode(&question);
-    let findings =
-        check_metrics_and_questions(&[metric], &[question], &catalog(&ontology.to_string()));
-    assert_eq!(findings, [], "{findings:?}");
 }
 
 #[test]
 fn conversion_and_currency_paths_cannot_fan_out_or_carry_quantity_units() {
-    let (mut metric, question) = sales();
-    metric["x-norn"]["currency"]["conversion"]["rate"]["property"] = json!("weight");
-    assert_code(&check(&metric, &question), codes::INVALID_CONVERSION);
-    metric["x-norn"]["currency"]["conversion"]["rate"] =
-        json!({"links":["parent_sales_invoice","items"],"property":"conversion_rate"});
-    assert_code(&check(&metric, &question), codes::INVALID_CONVERSION);
-    metric["x-norn"]["currency"]["property"]["links"] =
-        json!(["parent_sales_invoice", "items", "parent_sales_invoice"]);
-    assert_code(&check(&metric, &question), codes::INVALID_CURRENCY);
+    let (metric, question) = sales();
+    for (code, pointer, value) in diagnostic_cases! {
+        codes::INVALID_CONVERSION, "/x-norn/currency/conversion/rate/property" => json!("weight");
+        codes::INVALID_CONVERSION, "/x-norn/currency/conversion/rate" => dimension(&["parent_sales_invoice","items"],"conversion_rate");
+    } {
+        assert_code(
+            &check(&edited(&metric, &[(pointer, value)]), &question),
+            code,
+        );
+    }
+    let both = edited(
+        &metric,
+        &[
+            (
+                "/x-norn/currency/conversion/rate",
+                dimension(&["parent_sales_invoice", "items"], "conversion_rate"),
+            ),
+            (
+                "/x-norn/currency/property/links",
+                json!(["parent_sales_invoice", "items", "parent_sales_invoice"]),
+            ),
+        ],
+    );
+    assert_code(&check(&both, &question), codes::INVALID_CURRENCY);
 }
 
 #[test]
-fn comparisons_check_named_questions_and_compatible_selections() {
+fn comparisons_check_named_questions_mappings_windows_and_outputs() {
     let (metric, question) = sales();
-    let metric: MetricDefinition = decode(&metric);
-    let mut actual: QuestionIR = decode(&question);
-    let mut planned = actual.clone();
-    planned.name = "erpnext.plan".into();
-    planned.comparison = None;
-    actual.comparison = Some(norn_ir::metric::QuestionComparison::Plan {
-        question: planned.name.clone(),
-        mapping: vec![],
-    });
-    let cat = catalog(ONTOLOGY);
-    assert_eq!(
-        check_metrics_and_questions(
-            std::slice::from_ref(&metric),
-            &[actual.clone(), planned.clone()],
-            &cat
-        ),
-        []
+    let mut planned = edited(&question, &[("/name", json!("erpnext.plan"))]);
+    remove(&mut planned, "/compare");
+    let mut actual = edited(
+        &question,
+        &[("/compare", json!({"kind":"plan","question":"erpnext.plan"}))],
     );
-    planned.dimensions.clear();
-    assert_code(
-        &check_metrics_and_questions(
-            std::slice::from_ref(&metric),
-            &[actual.clone(), planned.clone()],
-            &cat,
-        ),
-        codes::UNKNOWN_COMPARISON,
+    let compare =
+        |plan: &Value, actual: &Value, metrics: &[&Value]| run(metrics, &[actual, plan], ONTOLOGY);
+    assert_eq!(compare(&planned, &actual, &[&metric]), []);
+    for (expected, path, value) in diagnostic_cases! {
+        codes::UNKNOWN_COMPARISON, "/groupBy" => json!([]);
+        codes::COMPARISON_CYCLE, "/compare" => json!({"kind":"forecast","question":actual["name"]});
+    } {
+        assert_code(
+            &compare(&edited(&planned, &[(path, value)]), &actual, &[&metric]),
+            expected,
+        );
+    }
+    let planned_metric = edited(&metric, &[("/name", json!("erpnext.planned_sales"))]);
+    planned["aggregate"][0]["metric"] = planned_metric["name"].clone();
+    actual["compare"]["mapping"] =
+        json!([{"metric":"erpnext.net_sales","referenceMetric":"erpnext.planned_sales"}]);
+    let mismatched_period = edited(
+        &planned,
+        &[("/window/start", json!("2026-08-01T00:00:00Z"))],
     );
-    planned.dimensions = actual.dimensions.clone();
-    planned.comparison = Some(norn_ir::metric::QuestionComparison::Forecast {
-        question: actual.name.clone(),
-        mapping: vec![],
-    });
-    assert_code(
-        &check_metrics_and_questions(&[metric], &[actual, planned], &cat),
-        codes::COMPARISON_CYCLE,
+    let mismatched_output = edited(
+        &planned_metric,
+        &[("/x-norn/currency/conversion/target", json!("USD"))],
     );
+    let no_mapping = edited(&actual, &[("/compare/mapping", json!([]))]);
+    assert_eq!(compare(&planned, &actual, &[&metric, &planned_metric]), []);
+    for (plan, actual, planned_metric) in [
+        (&mismatched_period, &actual, &planned_metric),
+        (&planned, &actual, &mismatched_output),
+        (&planned, &no_mapping, &planned_metric),
+    ] {
+        assert_code(
+            &compare(plan, actual, &[&metric, planned_metric]),
+            codes::UNKNOWN_COMPARISON,
+        );
+    }
 }
 
 #[test]
 fn filters_validate_literal_types_without_stored_value_bounds() {
-    let (mut metric, mut question) = sales();
-    metric["x-norn"]["defaultFilters"][0]["path"]["property"] = json!("absent");
-    assert_code(&check(&metric, &question), codes::UNKNOWN_PATH);
-    let (metric, _) = sales();
-    question["filter"] = json!([{"path":{"links":["parent_sales_invoice","absent"],"property":"name"},"operator":"eq","value":"x"}]);
-    assert_code(&check(&metric, &question), codes::UNKNOWN_PATH);
-    question["filter"] = json!([{"path":{"property":"idx"},"operator":"gt","value":0}]);
-    assert_eq!(check(&metric, &question), []);
-    question["filter"][0]["value"] = json!(1);
-    assert_eq!(check(&metric, &question), []);
-    question["filter"] = json!([{"path":{"property":"qty"},"operator":"gt","value":null}]);
-    assert_code(&check(&metric, &question), codes::INVALID_FILTER);
-    question["filter"][0]["operator"] = json!("eq");
-    assert_eq!(check(&metric, &question), []);
-    question["filter"] = json!([{"path":{"links":["parent_sales_invoice","items"],"property":"name"},"operator":"eq","value":"item-1"}]);
-    assert_eq!(check(&metric, &question), []);
+    let (metric, question) = sales();
+    let bad_default = edited(
+        &metric,
+        &[("/x-norn/defaultFilters/0/path/property", json!("absent"))],
+    );
+    assert_code(&check(&bad_default, &question), codes::UNKNOWN_PATH);
+    for (path, operator, value, code) in [
+        (
+            dimension(&["parent_sales_invoice", "absent"], "name"),
+            "eq",
+            json!("x"),
+            Some(codes::UNKNOWN_PATH),
+        ),
+        (dimension(&[], "idx"), "gt", json!(0), None),
+        (dimension(&[], "idx"), "gt", json!(1), None),
+        (
+            dimension(&[], "qty"),
+            "gt",
+            Value::Null,
+            Some(codes::INVALID_FILTER),
+        ),
+        (dimension(&[], "qty"), "eq", Value::Null, None),
+        (
+            dimension(&["parent_sales_invoice", "items"], "name"),
+            "eq",
+            json!("item-1"),
+            None,
+        ),
+    ] {
+        let filtered = edited(&question, &[("/filter", filter(&path, operator, &value))]);
+        verdict(&check(&metric, &filtered), code);
+    }
 }
 
 #[test]
@@ -570,182 +751,76 @@ fn ratio_questions_resolve_every_operand_dimension_and_reject_rollups() {
 }
 
 #[test]
-fn symmetric_fan_out_buckets_cannot_be_collapsed_as_scalar_rollups() {
-    for links in [
-        json!(["parent_sales_invoice", "customer", "stores"]),
-        json!(["parent_sales_invoice", "items"]),
-    ] {
-        let (mut metric, mut question) = sales();
-        metric["x-norn"]["safeAggregation"] = json!("symmetric");
-        let axis = json!({"links":links,"property":"name"});
-        question["groupBy"] = json!([{"path":axis}]);
-        assert_eq!(check(&metric, &question), []);
-        question["aggregate"][0]["reaggregate"] =
-            json!({"aggregate":"sum","across":[axis],"overTime":false});
-        let findings = check(&metric, &question);
-        assert_code(&findings, codes::FAN_OUT_ROLLUP);
-        assert!(findings.iter().any(|d| d.code == codes::FAN_OUT_ROLLUP
-            && d.span.as_ref().expect("span").pointer
-                == "/questions/0/aggregate/0/reaggregate/across/0"));
-    }
-}
-
-#[test]
-fn snapshot_questions_refuse_implicit_time_aggregation_and_unordered_mixed_reductions() {
-    let (mut metric, question) = sales();
-    metric["x-norn"]["additivity"] =
-        json!({"kind":"semi_additive","over":"time","aggregate":"last"});
-    for grain in ["day", "month", "year"] {
-        let mut q = question.clone();
-        q["groupBy"][1]["grain"] = json!(grain);
-        assert_code(&check(&metric, &q), codes::SNAPSHOT_AGGREGATION);
-    }
-    let mut q = question;
-    q["groupBy"] = json!([]);
-    assert_code(&check(&metric, &q), codes::SNAPSHOT_AGGREGATION);
-    let (_, mut q) = sales();
-    q["aggregate"][0]["reaggregate"] =
-        json!({"aggregate":"last","across":[q["groupBy"][0]["path"]],"overTime":true});
-    assert_code(&check(&metric, &q), codes::MIXED_AXIS_ROLLUP);
-    q["aggregate"][0]["reaggregate"]["overTime"] = json!(false);
-    q["aggregate"][0]["reaggregate"]["across"] =
-        json!([q["groupBy"][0]["path"], metric["x-norn"]["timeDimension"]]);
-    assert_code(&check(&metric, &q), codes::MIXED_AXIS_ROLLUP);
-}
-
-#[test]
 fn mandatory_paths_reject_optional_forward_and_unproven_inverse_existence() {
     let (metric, question) = sales();
-    for inverse in [false, true] {
-        let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
-        if inverse {
-            ontology[0]["payload"]["objectType"]["links"][0]["id"] = json!("declared_parent");
-            ontology[1]["payload"]["objectType"]["links"][1]["inverse"] =
-                json!("parent_sales_invoice");
-        } else {
-            ontology[0]["payload"]["objectType"]["links"][0]["cardinality"]["required"] =
-                json!(false);
-        }
-        let findings = check_metrics_and_questions(
-            &[decode::<MetricDefinition>(&metric)],
-            &[decode::<QuestionIR>(&question)],
-            &catalog(&ontology.to_string()),
-        );
+    let rate = json!({"links":["parent_sales_invoice"],"property":"fx_rate"});
+    let converted = edited(&metric, &[("/x-norn/currency/conversion/rate", rate)]);
+    let template = wire(ONTOLOGY);
+    for patches in [
+        &[(
+            "/0/payload/objectType/links/0/cardinality/required",
+            json!(false),
+        )][..],
+        &[
+            ("/0/payload/objectType/links/0/id", json!("declared_parent")),
+            (
+                "/1/payload/objectType/links/1/inverse",
+                json!("parent_sales_invoice"),
+            ),
+        ][..],
+    ] {
+        let mut ontology = edited(&template, patches);
+        let findings = run(&[&metric], &[&question], &ontology.to_string());
         assert_code(&findings, codes::PARTIAL_PATH);
-        assert!(findings.iter().any(|d| d.code == codes::PARTIAL_PATH
-            && d.span.as_ref().expect("span").pointer == "/metrics/0/x-norn/currency/property"));
-        assert!(!findings.iter().any(|d| d.code == codes::PARTIAL_PATH
-            && d.span.as_ref().expect("span").pointer == "/metrics/0/x-norn/timeDimension"));
+        let partial = |path| at(&findings, codes::PARTIAL_PATH, path);
+        assert!(partial("/metrics/0/x-norn/currency/property"));
+        assert!(!partial("/metrics/0/x-norn/timeDimension"));
         ontology[1]["payload"]["objectType"]["properties"]
             .as_array_mut()
-            .expect("props")
+            .expect("properties")
             .push(json!({"id":"fx_rate","type":{"kind":"decimal","scale":8}}));
-        let mut metric = metric.clone();
-        metric["x-norn"]["currency"]["conversion"]["rate"] =
-            json!({"links":["parent_sales_invoice"],"property":"fx_rate"});
-        let findings = check_metrics_and_questions(
-            &[decode::<MetricDefinition>(&metric)],
-            &[],
-            &catalog(&ontology.to_string()),
+        let findings = run(&[&converted], &[], &ontology.to_string());
+        assert!(
+            at(
+                &findings,
+                codes::PARTIAL_PATH,
+                "/metrics/0/x-norn/currency/conversion/rate"
+            ),
+            "{findings:?}"
         );
-        assert!(findings.iter().any(|d| d.code == codes::PARTIAL_PATH
-            && d.span.as_ref().expect("span").pointer
-                == "/metrics/0/x-norn/currency/conversion/rate"));
     }
-    let mut q = question;
-    q["filter"] = json!([{"path":{"links":["parent_sales_invoice","store"],"property":"name"},"operator":"eq","value":null}]);
-    assert_eq!(check(&metric, &q), []);
-    q["filter"][0]["path"] = json!({"property":"name"});
-    assert_code(&check(&metric, &q), codes::INVALID_FILTER);
+    let linked = dimension(&["parent_sales_invoice", "store"], "name");
+    let own = dimension(&[], "name");
+    for (path, code) in [(linked, None), (own, Some(codes::INVALID_FILTER))] {
+        let query = edited(&question, &[("/filter", filter(&path, "eq", &Value::Null))]);
+        verdict(&check(&metric, &query), code);
+    }
 }
 
 #[test]
 fn monetary_type_infers_its_currency_and_rejects_rebinding() {
-    let (mut metric, question) = sales();
-    metric["x-norn"]
-        .as_object_mut()
-        .expect("extension")
-        .remove("currency");
-    assert_code(&check(&metric, &question), codes::MIXED_CURRENCY);
-    let (mut metric, _) = sales();
-    metric["x-norn"]["currency"] =
-        json!({"property":{"links":["parent_sales_invoice"],"property":"base_currency"}});
-    assert_code(&check(&metric, &question), codes::CURRENCY_SOURCE_MISMATCH);
-    let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
-    for property in ontology[0]["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("props")
-    {
-        if property["id"] == "net_amount" {
-            property["type"]["currencySource"]["property"] = json!("base_currency");
-        }
-    }
-    metric["x-norn"]
-        .as_object_mut()
-        .expect("extension")
-        .remove("currency");
-    assert_eq!(
-        check_metrics_and_questions(
-            &[decode::<MetricDefinition>(&metric)],
-            &[],
-            &catalog(&ontology.to_string())
-        ),
-        []
-    );
-    metric["type_params"]["expr"] = json!("weight");
-    metric["x-norn"]["currency"] =
-        json!({"property":{"links":["parent_sales_invoice"],"property":"base_currency"}});
-    assert_code(&check(&metric, &question), codes::CURRENCY_SOURCE_MISMATCH);
-}
-
-#[test]
-fn comparison_mapping_aligns_distinct_metrics_and_requires_compatible_periods_and_outputs() {
     let (metric, question) = sales();
-    let mut planned_metric = metric.clone();
-    planned_metric["name"] = json!("erpnext.planned_sales");
-    let mut planned = question.clone();
-    planned["name"] = json!("erpnext.plan");
-    planned.as_object_mut().expect("question").remove("compare");
-    planned["aggregate"][0]["metric"] = planned_metric["name"].clone();
-    let mut actual = question;
-    actual["compare"] = json!({"kind":"plan","question":"erpnext.plan","mapping":[{"metric":"erpnext.net_sales","referenceMetric":"erpnext.planned_sales"}]});
-    let run = |planned_metric: &Value, planned: &Value, actual: &Value| {
-        check_metrics_and_questions(
-            &[
-                decode::<MetricDefinition>(&metric),
-                decode::<MetricDefinition>(planned_metric),
-            ],
-            &[decode::<QuestionIR>(actual), decode::<QuestionIR>(planned)],
-            &catalog(ONTOLOGY),
-        )
-    };
-    assert_eq!(run(&planned_metric, &planned, &actual), []);
-    planned["window"]["start"] = json!("2026-08-01T00:00:00Z");
+    let mut inferred = metric.clone();
+    remove(&mut inferred, CURRENCY);
+    assert_code(&check(&inferred, &question), codes::MIXED_CURRENCY);
+    let base_currency = json!({"property":dimension(&["parent_sales_invoice"],"base_currency")});
+    let rebound = edited(&metric, &[(CURRENCY, base_currency)]);
+    assert_code(&check(&rebound, &question), codes::CURRENCY_SOURCE_MISMATCH);
+    let mut ontology = wire(ONTOLOGY);
+    property(&mut ontology, ITEM, "net_amount")["type"]["currencySource"]["property"] =
+        json!("base_currency");
+    assert_eq!(run(&[&inferred], &[], &ontology.to_string()), []);
+    let quantity = edited(&rebound, &[(MEASURE, json!("weight"))]);
     assert_code(
-        &run(&planned_metric, &planned, &actual),
-        codes::UNKNOWN_COMPARISON,
-    );
-    planned["window"] = actual["window"].clone();
-    planned_metric["x-norn"]["currency"]["conversion"]["target"] = json!("USD");
-    assert_code(
-        &run(&planned_metric, &planned, &actual),
-        codes::UNKNOWN_COMPARISON,
-    );
-    planned_metric["x-norn"]["currency"]["conversion"]["target"] = json!("SAR");
-    actual["compare"]["mapping"] = json!([]);
-    assert_code(
-        &run(&planned_metric, &planned, &actual),
-        codes::UNKNOWN_COMPARISON,
+        &check(&quantity, &question),
+        codes::CURRENCY_SOURCE_MISMATCH,
     );
 }
 
 #[test]
 fn cached_dependency_depth_is_independent_of_input_order() {
     let (mut metric, _) = sales();
-    metric["x-norn"]
-        .as_object_mut()
-        .expect("extension")
-        .remove("currency");
+    remove(&mut metric, "/x-norn/currency");
     metric["type_params"] = json!({"metric_aggregation_params":{"semantic_model":"erpnext.SalesInvoiceItem","agg":"count","agg_time_dimension":"norn_path_20_parent_usales_uinvoice_12_posting_udate_value"}});
     let mut metrics = vec![decode::<MetricDefinition>(&metric)];
     for index in 0_u32..64 {
@@ -774,52 +849,6 @@ fn cached_dependency_depth_is_independent_of_input_order() {
     );
 }
 
-#[test]
-fn shared_and_inherited_monetary_types_keep_the_authoritative_currency_source() {
-    let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
-    let mut types = ontology[0].clone();
-    types["artifactId"] = json!("erpnext.money_types.entity.v2");
-    types["payload"] = json!({"entityVersion":"2.0","propertyTypes":[{"name":"erpnext.money","type":{"kind":"decimal","additivity":{"kind":"additive"},"scale":2,"currencySource":{"links":["parent_sales_invoice"],"property":"currency"}}}]});
-    ontology.as_array_mut().expect("array").push(types);
-    for property in ontology[0]["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties")
-    {
-        if property["id"] == "net_amount" {
-            property["type"] = json!({"kind":"ref","name":"erpnext.money"});
-        }
-    }
-    let mut inherited = ontology[0].clone();
-    inherited["artifactId"] = json!("erpnext.SpecialInvoiceItem.entity.v2");
-    inherited["payload"] = json!({"entityVersion":"2.0","objectType":{"name":"erpnext.SpecialInvoiceItem","extends":"erpnext.SalesInvoiceItem"}});
-    ontology.as_array_mut().expect("array").push(inherited);
-    let (mut metric, mut question) = sales();
-    metric["type_params"]["metric_aggregation_params"]["semantic_model"] =
-        json!("erpnext.SpecialInvoiceItem");
-    question["objectSet"] = json!("erpnext.SpecialInvoiceItem");
-    let cat = catalog(&ontology.to_string());
-    assert_eq!(
-        check_metrics_and_questions(
-            &[decode::<MetricDefinition>(&metric)],
-            &[decode::<QuestionIR>(&question)],
-            &cat
-        ),
-        []
-    );
-    metric["x-norn"]
-        .as_object_mut()
-        .expect("extension")
-        .remove("currency");
-    assert_code(
-        &check_metrics_and_questions(
-            &[decode::<MetricDefinition>(&metric)],
-            &[decode::<QuestionIR>(&question)],
-            &cat,
-        ),
-        codes::MIXED_CURRENCY,
-    );
-}
-
 fn keyed_compute_fixture() -> (Vec<MetricDefinition>, QuestionIR, EffectiveCatalog) {
     let (mut measure, mut question) = sales();
     measure["type_params"]["expr"] = json!("weight");
@@ -827,14 +856,8 @@ fn keyed_compute_fixture() -> (Vec<MetricDefinition>, QuestionIR, EffectiveCatal
         json!("observed_at");
     measure["x-norn"]["timeDimension"] = json!({"property":"observed_at"});
     measure["x-norn"]["defaultFilters"] = json!([]);
-    measure["x-norn"]
-        .as_object_mut()
-        .expect("policy")
-        .remove("currency");
-    question
-        .as_object_mut()
-        .expect("question")
-        .remove("compare");
+    remove(&mut measure, "/x-norn/currency");
+    remove(&mut question, "/compare");
     question["groupBy"] = json!([{"path":{"property":"observed_at"},"grain":"week"}]);
     let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
     ontology[0]["payload"]["objectType"]["properties"]
@@ -850,7 +873,6 @@ fn keyed_compute_fixture() -> (Vec<MetricDefinition>, QuestionIR, EffectiveCatal
 
 #[test]
 fn property_additivity_declared_sum_preserves_typed_identity_and_freshness() {
-    use norn_checker::metric::compute::admit;
     let (definitions, question, catalog) = keyed_compute_fixture();
     let plan = admit(&definitions, &question, &catalog, 100).expect("keyed sum");
     assert_eq!(plan.grain(), &question.object_set);
@@ -870,50 +892,35 @@ fn property_additivity_declared_sum_preserves_typed_identity_and_freshness() {
 
 #[test]
 fn query_grain_refuses_expansion_implicit_keys_and_unsupported_semantics() {
-    use norn_checker::metric::compute::{AMBIGUOUS_GRAIN, UNSUPPORTED_ENGINE, admit};
     let (definitions, question, catalog) = keyed_compute_fixture();
     let mut expanded = question.clone();
-    expanded.dimensions[0].path.links = vec![
-        norn_ir::LinkId("parent_sales_invoice".into()),
-        norn_ir::LinkId("items".into()),
-    ];
-    expanded.dimensions[0].path.property = norn_ir::PropertyId("name".into());
-    expanded.dimensions[0].grain = None;
-    assert_code(
-        &admit(&definitions, &expanded, &catalog, 100).expect_err("fanout"),
-        codes::FAN_OUT,
-    );
-    assert_code(
-        &admit(&definitions, &expanded, &catalog, 100).expect_err("grain"),
-        AMBIGUOUS_GRAIN,
-    );
+    expanded.dimensions = vec![decode(
+        &json!({"path":dimension(&["parent_sales_invoice","items"],"name")}),
+    )];
     let mut symmetric = definitions.clone();
     symmetric[0].norn.safe_aggregation = Some(norn_ir::metric::SafeAggregation::Symmetric);
-    assert_code(
-        &admit(&symmetric, &expanded, &catalog, 100).expect_err("unqualified traversal"),
-        codes::LINKED_PATH,
-    );
     let mut duplicate = question.clone();
     duplicate.metrics.push(duplicate.metrics[0].clone());
-    assert!(admit(&definitions, &duplicate, &catalog, 100).is_err());
-    assert_code(
-        &admit(&definitions, &question, &catalog, 0).expect_err("zero bound"),
-        UNSUPPORTED_ENGINE,
-    );
-    let mut multiple = question;
+    let mut multiple = question.clone();
     let mut other = definitions[0].clone();
     other.name = "erpnext.other".into();
-    multiple.metrics.push(norn_ir::metric::QuestionMetric {
-        metric: other.name.clone(),
-        inline: None,
-        reaggregate: None,
-    });
-    let mut definitions = definitions;
-    definitions.push(other);
-    assert_code(
-        &admit(&definitions, &multiple, &catalog, 100).expect_err("multiple outputs"),
-        UNSUPPORTED_ENGINE,
-    );
+    multiple.metrics.push(decode(&json!({"metric":other.name})));
+    let both = [definitions[0].clone(), other];
+    let findings = admit(&definitions, &expanded, &catalog, 100).expect_err("fanout");
+    for code in [codes::FAN_OUT, AMBIGUOUS_GRAIN] {
+        assert_code(&findings, code);
+    }
+    assert!(admit(&definitions, &duplicate, &catalog, 100).is_err());
+    for (measures, query, cap, code) in [
+        (symmetric.as_slice(), &expanded, 100, codes::LINKED_PATH),
+        (definitions.as_slice(), &question, 0, UNSUPPORTED_ENGINE),
+        (both.as_slice(), &multiple, 100, UNSUPPORTED_ENGINE),
+    ] {
+        assert_code(
+            &admit(measures, query, &catalog, cap).expect_err(code),
+            code,
+        );
+    }
 }
 
 /// QUERY-FANOUT: one Holding whose `tags` link is many-to-many.
@@ -943,14 +950,8 @@ fn holding_fanout_fixture() -> (Vec<MetricDefinition>, QuestionIR, EffectiveCata
         json!("example.Holding");
     measure["x-norn"]["timeDimension"] = json!({"property":"observed_at"});
     measure["x-norn"]["defaultFilters"] = json!([]);
-    measure["x-norn"]
-        .as_object_mut()
-        .expect("policy")
-        .remove("currency");
-    question
-        .as_object_mut()
-        .expect("question")
-        .remove("compare");
+    remove(&mut measure, "/x-norn/currency");
+    remove(&mut question, "/compare");
     question["name"] = json!("example.holding_total");
     question["objectSet"] = json!("example.Holding");
     question["aggregate"] = json!([{"metric":"example.holding_value"}]);
@@ -962,7 +963,6 @@ fn holding_fanout_fixture() -> (Vec<MetricDefinition>, QuestionIR, EffectiveCata
 /// at holding grain, in grams; grouping by the expanded tag grain refuses.
 #[test]
 fn query_grain_fanout_holding_80_with_two_tags_totals_80_and_expanded_grain_refuses() {
-    use norn_checker::metric::compute::{AMBIGUOUS_GRAIN, admit, contribution::project};
     let (definitions, question, catalog) = holding_fanout_fixture();
     let plan = admit(&definitions, &question, &catalog, 100).expect("holding grain");
     assert_eq!(plan.grain().as_str(), "example.Holding");
@@ -975,17 +975,17 @@ fn query_grain_fanout_holding_80_with_two_tags_totals_80_and_expanded_grain_refu
         norn_ir::PropertyType::Decimal { unit: Some(unit), .. }
     ) if unit.code == "g")
     );
-    let holding = std::collections::BTreeMap::from([
-        ("value".into(), norn_ir::RuntimeValue::from(80_i64)),
+    let holding = BTreeMap::from([
+        ("value".into(), RuntimeValue::from(80_i64)),
         (
             "observed_at".into(),
-            norn_ir::RuntimeValue::from("2026-10-23T00:00:00Z"),
+            RuntimeValue::from("2026-10-23T00:00:00Z"),
         ),
     ]);
     let contribution = project(&plan, &holding)
         .expect("project")
         .expect("in window");
-    assert_eq!(contribution.bucket, norn_ir::RuntimeValue::Null);
+    assert_eq!(contribution.bucket, RuntimeValue::Null);
     assert_eq!(contribution.amounts, vec![Some(80_000_000)], "80 at 1e-6");
 
     let mut expanded = question;
@@ -997,15 +997,76 @@ fn query_grain_fanout_holding_80_with_two_tags_totals_80_and_expanded_grain_refu
     assert_code(&findings, AMBIGUOUS_GRAIN);
 }
 
-proptest::proptest! {
-    #[test]
-    fn compute_deterministic_ratio_lowering_ignores_definition_order(reverse in proptest::bool::ANY, rotation in 0usize..3, filter_key in 0u32..32, max_items in 1u32..=1000) {
-        use norn_checker::metric::compute::admit;
+fn question_wording() -> norn_checker::metric::question_display::QuestionWording {
+    use norn_checker::metric::question_display::{QuestionLabels, QuestionWording};
+    use norn_ir::deontic::TextDirection::{Ltr, Rtl};
+    QuestionWording(BTreeMap::from(
+        [
+            (
+                "en",
+                Ltr,
+                [
+                    "Population",
+                    "Measure",
+                    "By",
+                    "Where",
+                    "Effective time",
+                    "Knowledge policy",
+                ],
+            ),
+            (
+                "ar",
+                Rtl,
+                [
+                    "مجتمع البيانات",
+                    "المقياس",
+                    "التجميع حسب",
+                    "الشروط",
+                    "وقت السريان",
+                    "سياسة المعرفة",
+                ],
+            ),
+        ]
+        .map(|(locale, direction, labels)| {
+            let [
+                population,
+                measure,
+                by,
+                filters,
+                effective_time,
+                knowledge_time,
+            ] = labels.map(str::to_owned);
+            (
+                locale.into(),
+                QuestionLabels {
+                    direction,
+                    population,
+                    measure,
+                    by,
+                    filters,
+                    effective_time,
+                    knowledge_time,
+                },
+            )
+        }),
+    ))
+}
+
+#[test]
+fn compute_deterministic_ratio_lowering_ignores_definition_order() {
+    Hegel::new(|tc| {
+        let reverse = tc.draw(generators::booleans());
+        let rotation = tc.draw(generators::integers::<usize>().max_value(2));
+        let filter_key = tc.draw(generators::integers::<u32>().max_value(31));
+        let max_items = tc.draw(generators::integers::<u32>().min_value(1).max_value(1000));
         let (mut definitions, mut question, catalog) = keyed_compute_fixture();
         let filter = norn_ir::metric::MetricFilter {
-            path: norn_ir::metric::DimensionPath { links: vec![], property: norn_ir::PropertyId("name".into()) },
+            path: norn_ir::metric::DimensionPath {
+                links: vec![],
+                property: norn_ir::PropertyId("name".into()),
+            },
             operator: norn_ir::metric::FilterOperator::Eq,
-            value: norn_ir::RuntimeValue::from(format!("row-{filter_key}")),
+            value: RuntimeValue::from(format!("row-{filter_key}")),
         };
         definitions[0].norn.default_filters = vec![filter.clone()];
         let mut denominator = definitions[0].clone();
@@ -1016,56 +1077,95 @@ proptest::proptest! {
         question.metrics[0].metric.clone_from(&ratio.name);
         definitions.extend([denominator, ratio]);
         let expected = admit(&definitions, &question, &catalog, max_items).expect("ratio");
-        if reverse { definitions.reverse(); }
+        if reverse {
+            definitions.reverse();
+        }
         definitions.rotate_left(rotation);
         let actual = admit(&definitions, &question, &catalog, max_items).expect("reordered ratio");
-        proptest::prop_assert_eq!(actual.sums().iter().map(|s| &s.name).collect::<Vec<_>>(), expected.sums().iter().map(|s| &s.name).collect::<Vec<_>>());
-        proptest::prop_assert_eq!(actual.sums()[0].filters.as_slice(), &[filter]);
-        proptest::prop_assert!(actual.sums()[1].filters.is_empty());
-        proptest::prop_assert_eq!(actual.grain(), expected.grain());
-        proptest::prop_assert_eq!(actual.max_items(), max_items);
-    }
-
-    #[test]
-    fn query_freshness_shape_never_admits_a_zero_age(age in proptest::prop_oneof![proptest::strategy::Just(0u64), 1u64..=10000], delayed in proptest::bool::ANY) {
-        let (definitions, mut question, catalog) = keyed_compute_fixture();
-        question.freshness = if delayed {
-            norn_ir::metric::FreshnessPolicy::Delayed { max_age_ms: norn_ir::WholeNumber(age) }
-        } else {
-            norn_ir::metric::FreshnessPolicy::Live { max_age_ms: norn_ir::WholeNumber(age) }
-        };
-        proptest::prop_assert_eq!(norn_checker::metric::compute::admit(&definitions, &question, &catalog, 100).is_ok(), age > 0);
-    }
+        assert_eq!(
+            actual.sums().iter().map(|s| &s.name).collect::<Vec<_>>(),
+            expected.sums().iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        assert_eq!(actual.sums()[0].filters.as_slice(), &[filter]);
+        assert_eq!(actual.sums()[1].filters, []);
+        assert_eq!(actual.grain(), expected.grain());
+        assert_eq!(actual.max_items(), max_items);
+    })
+    .run();
 }
 
-proptest::proptest! {
-    #[test]
-    fn query_projection_uses_iso_weeks_exact_values_and_half_open_windows(day in 19u8..=25, amount in 0u32..=1_000_000) {
-        use norn_checker::metric::compute::{admit, contribution::project};
+#[test]
+fn query_freshness_shape_never_admits_a_zero_age() {
+    Hegel::new(|tc| {
+        let age = if tc.draw(generators::booleans()) {
+            0
+        } else {
+            tc.draw(generators::integers::<u64>().min_value(1).max_value(10_000))
+        };
+        let delayed = tc.draw(generators::booleans());
+        let (definitions, mut question, catalog) = keyed_compute_fixture();
+        question.freshness = if delayed {
+            FreshnessPolicy::Delayed {
+                max_age_ms: WholeNumber(age),
+            }
+        } else {
+            FreshnessPolicy::Live {
+                max_age_ms: WholeNumber(age),
+            }
+        };
+        assert_eq!(
+            norn_checker::metric::compute::admit(&definitions, &question, &catalog, 100).is_ok(),
+            age > 0
+        );
+    })
+    .run();
+}
+
+#[test]
+fn query_projection_uses_iso_weeks_exact_values_and_half_open_windows() {
+    Hegel::new(|tc| {
+        let day = tc.draw(generators::integers::<u8>().min_value(19).max_value(25));
+        let amount = tc.draw(generators::integers::<u32>().max_value(1_000_000));
         let (definitions, mut question, catalog) = keyed_compute_fixture();
         question.time_window.start = norn_ir::UtcTimestamp("2026-10-19T00:00:00Z".into());
         question.time_window.end = norn_ir::UtcTimestamp("2026-10-26T00:00:00Z".into());
         let plan = admit(&definitions, &question, &catalog, 100).expect("plan");
-        let mut row = std::collections::BTreeMap::from([
-            ("weight".into(), norn_ir::RuntimeValue::from(i64::from(amount))),
-            ("observed_at".into(), norn_ir::RuntimeValue::from(format!("2026-10-{day}T12:00:00Z"))),
+        let mut row = BTreeMap::from([
+            ("weight".into(), RuntimeValue::from(i64::from(amount))),
+            (
+                "observed_at".into(),
+                RuntimeValue::from(format!("2026-10-{day}T12:00:00Z")),
+            ),
         ]);
         let actual = project(&plan, &row).expect("project").expect("included");
-        proptest::prop_assert_eq!(actual.bucket, norn_ir::RuntimeValue::from("2026-10-19"));
-        proptest::prop_assert_eq!(actual.amounts, vec![Some(i64::from(amount).checked_mul(1_000_000).expect("coefficient"))]);
+        assert_eq!(actual.bucket, RuntimeValue::from("2026-10-19"));
+        assert_eq!(
+            actual.amounts,
+            vec![Some(
+                i64::from(amount)
+                    .checked_mul(1_000_000)
+                    .expect("coefficient")
+            )]
+        );
         let mut invalid = row.clone();
-        invalid.insert("weight".into(), norn_ir::RuntimeValue::from_json_text("0.0000001").expect("decimal"));
-        proptest::prop_assert!(project(&plan, &invalid).is_err());
+        invalid.insert(
+            "weight".into(),
+            RuntimeValue::from_json_text("0.0000001").expect("decimal"),
+        );
+        assert!(project(&plan, &invalid).is_err());
         invalid.remove("weight");
-        proptest::prop_assert!(project(&plan, &invalid).is_err());
-        row.insert("observed_at".into(), norn_ir::RuntimeValue::from("2026-10-26T00:00:00Z"));
-        proptest::prop_assert!(project(&plan, &row).expect("boundary").is_none());
-    }
+        assert!(project(&plan, &invalid).is_err());
+        row.insert(
+            "observed_at".into(),
+            RuntimeValue::from("2026-10-26T00:00:00Z"),
+        );
+        assert!(project(&plan, &row).expect("boundary").is_none());
+    })
+    .run();
 }
 
 #[test]
 fn query_ordered_predicates_refuse_before_reading_any_population() {
-    use norn_checker::metric::compute::admit;
     let (mut definitions, mut question, catalog) = keyed_compute_fixture();
     let filter = decode(&json!({"path":{"property":"weight"},"operator":"gt","value":0}));
     question.filters = vec![filter];
@@ -1077,34 +1177,33 @@ fn query_ordered_predicates_refuse_before_reading_any_population() {
 /// METRIC-ADDITIVITY-1: declaration, rather than unit or metric metadata, authorizes aggregation.
 #[test]
 fn invoice_totals_aggregate_per_their_authoritative_currency() {
-    let (mut metric, _) = sales();
-    metric["type_params"]["expr"] = json!("grand_total");
-    metric["type_params"]["metric_aggregation_params"]["semantic_model"] =
-        json!("erpnext.SalesInvoice");
-    metric["x-norn"]["timeDimension"] = json!({"property":"posting_date"});
-    metric["x-norn"]["defaultFilters"] = json!([]);
-    metric["x-norn"]
-        .as_object_mut()
-        .expect("policy")
-        .remove("currency");
-    let metric: MetricDefinition = decode(&metric);
-    let (_, mut question) = sales();
-    question["objectSet"] = json!("erpnext.SalesInvoice");
-    question["groupBy"] = json!([{"path": {"property": "posting_date"}, "grain": "day"}]);
-    let run = |question: &Value| {
-        check_metrics_and_questions(
-            std::slice::from_ref(&metric),
-            &[decode::<QuestionIR>(question)],
-            &catalog(ONTOLOGY),
-        )
-    };
-    assert_code(&run(&question), codes::MIXED_CURRENCY);
+    let (metric, question) = sales();
+    let mut metric = edited(
+        &metric,
+        &[
+            (MEASURE, json!("grand_total")),
+            (MODEL, json!(INVOICE)),
+            (TIME, json!({"property":"posting_date"})),
+            ("/x-norn/defaultFilters", json!([])),
+        ],
+    );
+    remove(&mut metric, CURRENCY);
+    let mut question = edited(
+        &question,
+        &[
+            ("/objectSet", json!(INVOICE)),
+            (
+                "/groupBy",
+                json!([{"path":{"property":"posting_date"},"grain":"day"}]),
+            ),
+        ],
+    );
+    assert_code(&check(&metric, &question), codes::MIXED_CURRENCY);
     question["groupBy"]
         .as_array_mut()
         .expect("groupBy")
-        .push(json!({"path": {"property": "currency"}}));
-    let findings = run(&question);
-    assert_eq!(findings, [], "{findings:?}");
+        .push(json!({"path":{"property":"currency"}}));
+    assert_eq!(check(&metric, &question), []);
 }
 
 /// An undeclared amount refuses every numeric aggregate (`assert_code` also
@@ -1133,36 +1232,18 @@ fn property_additivity_refuses_undeclared_and_laundered_aggregates() {
         ),
     ];
     for (class, aggregate, expected) in undeclared.into_iter().chain(classes) {
-        let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
-        let properties = ontology[0]["payload"]["objectType"]["properties"]
-            .as_array_mut()
-            .expect("properties");
-        let amount = properties
-            .iter_mut()
-            .find(|p| p["id"] == "net_amount")
-            .expect("amount");
-        let label = format!("{class:?} {aggregate}");
-        match class {
-            Some(class) => amount["type"]["additivity"] = class,
-            None => {
-                amount["type"]
-                    .as_object_mut()
-                    .expect("type")
-                    .remove("additivity");
-            }
+        let mut ontology = wire(ONTOLOGY);
+        let amount = property(&mut ontology, ITEM, "net_amount");
+        if let Some(class) = class {
+            amount["type"]["additivity"] = class;
+        } else {
+            remove(amount, "/type/additivity");
         }
-        let mut measure = metric.clone();
-        measure["type_params"]["metric_aggregation_params"]["agg"] = json!(aggregate);
-        let findings = check_metrics_and_questions(
-            &[decode(&measure)],
-            &[decode(&question)],
-            &catalog(&ontology.to_string()),
+        let measure = edited(&metric, &[(AGG, json!(aggregate))]);
+        assert_code(
+            &run(&[&measure], &[&question], &ontology.to_string()),
+            expected,
         );
-        assert!(
-            findings.iter().any(|d| d.code == expected),
-            "{label}: missing {expected}: {findings:?}"
-        );
-        assert_code(&findings, expected);
     }
 }
 
@@ -1170,32 +1251,16 @@ fn property_additivity_refuses_undeclared_and_laundered_aggregates() {
 fn numeric_additivity_cannot_be_inferred_from_units_or_scale() {
     for scale in 0u64..=18 {
         for additive in [false, true] {
-            let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
-            let properties = ontology[0]["payload"]["objectType"]["properties"]
-                .as_array_mut()
-                .expect("properties");
-            let amount = properties
-                .iter_mut()
-                .find(|p| p["id"] == "weight")
-                .expect("weight");
+            let mut ontology = wire(ONTOLOGY);
+            let amount = property(&mut ontology, ITEM, "weight");
             amount["type"]["scale"] = json!(scale);
             if !additive {
-                amount["type"]
-                    .as_object_mut()
-                    .expect("type")
-                    .remove("additivity");
+                remove(amount, "/type/additivity");
             }
             let (mut metric, question) = sales();
             metric["type_params"]["expr"] = json!("weight");
-            metric["x-norn"]
-                .as_object_mut()
-                .expect("extension")
-                .remove("currency");
-            let findings = check_metrics_and_questions(
-                &[decode(&metric)],
-                &[decode(&question)],
-                &catalog(&ontology.to_string()),
-            );
+            remove(&mut metric, "/x-norn/currency");
+            let findings = run(&[&metric], &[&question], &ontology.to_string());
             assert_eq!(
                 findings
                     .iter()
@@ -1207,63 +1272,52 @@ fn numeric_additivity_cannot_be_inferred_from_units_or_scale() {
     }
 }
 
-fn question_wording() -> norn_checker::metric::question_display::QuestionWording {
-    use norn_checker::metric::question_display::{QuestionLabels, QuestionWording};
-    use norn_ir::deontic::TextDirection;
-    QuestionWording(std::collections::BTreeMap::from([
-        (
-            "en".into(),
-            QuestionLabels {
-                direction: TextDirection::Ltr,
-                population: "Population".into(),
-                measure: "Measure".into(),
-                by: "By".into(),
-                filters: "Where".into(),
-                effective_time: "Effective time".into(),
-                knowledge_time: "Knowledge policy".into(),
-            },
-        ),
-        (
-            "ar".into(),
-            QuestionLabels {
-                direction: TextDirection::Rtl,
-                population: "مجتمع البيانات".into(),
-                measure: "المقياس".into(),
-                by: "التجميع حسب".into(),
-                filters: "الشروط".into(),
-                effective_time: "وقت السريان".into(),
-                knowledge_time: "سياسة المعرفة".into(),
-            },
-        ),
-    ]))
-}
-
-proptest::proptest! {
-    #[test]
-    fn question_locale_identity(age in 1u64..=10000, pinned in proptest::bool::ANY) {
-        use norn_checker::metric::{compute::admit, question_display::render_question};
-        let (definitions,mut question,catalog) = keyed_compute_fixture();
-        question.freshness = if pinned { norn_ir::metric::FreshnessPolicy::AsOf { at:norn_ir::UtcTimestamp("2026-11-02T00:00:00Z".to_owned()) } } else { norn_ir::metric::FreshnessPolicy::Live { max_age_ms:norn_ir::WholeNumber(age) } };
-        let plan = admit(&definitions,&question,&catalog,100).expect("plan");
+#[test]
+fn question_locale_identity() {
+    use norn_checker::metric::question_display::render_question;
+    Hegel::new(|tc| {
+        let age = tc.draw(generators::integers::<u64>().min_value(1).max_value(10_000));
+        let pinned = tc.draw(generators::booleans());
+        let (definitions, mut question, catalog) = keyed_compute_fixture();
+        question.freshness = if pinned {
+            FreshnessPolicy::AsOf {
+                at: norn_ir::UtcTimestamp("2026-11-02T00:00:00Z".to_owned()),
+            }
+        } else {
+            FreshnessPolicy::Live {
+                max_age_ms: WholeNumber(age),
+            }
+        };
+        let plan = admit(&definitions, &question, &catalog, 100).expect("plan");
         let wording = question_wording();
-        let en = render_question(&plan,&wording,"EN").expect("English");
-        let ar = render_question(&plan,&wording,"ar").expect("Arabic");
-        proptest::prop_assert_eq!(&en.question,&question);
-        proptest::prop_assert_eq!(&ar.question,&question);
-        proptest::prop_assert_eq!(&en.question_digest,&ar.question_digest);
-        proptest::prop_assert_eq!(&en.binding_digest,&ar.binding_digest);
-        proptest::prop_assert_eq!(en.slots.iter().map(|s|(&s.id,&s.text)).collect::<Vec<_>>(),ar.slots.iter().map(|s|(&s.id,&s.text)).collect::<Vec<_>>());
-        proptest::prop_assert_ne!(en.direction,ar.direction);
-        proptest::prop_assert!(en.slots[1].text.contains("kg"));
-        proptest::prop_assert!(en.slots[4].text.contains(&question.time_window.start.0));
+        let en = render_question(&plan, &wording, "EN").expect("English");
+        let ar = render_question(&plan, &wording, "ar").expect("Arabic");
+        assert_eq!(&en.question, &question);
+        assert_eq!(&ar.question, &question);
+        assert_eq!(&en.question_digest, &ar.question_digest);
+        assert_eq!(&en.binding_digest, &ar.binding_digest);
+        assert_eq!(
+            en.slots
+                .iter()
+                .map(|s| (&s.id, &s.text))
+                .collect::<Vec<_>>(),
+            ar.slots
+                .iter()
+                .map(|s| (&s.id, &s.text))
+                .collect::<Vec<_>>()
+        );
+        assert_ne!(en.direction, ar.direction);
+        assert!(en.slots[1].text.contains("kg"));
+        assert!(en.slots[4].text.contains(&question.time_window.start.0));
         let policy = if pinned { "as_of" } else { "live" };
-        proptest::prop_assert!(en.slots[5].text.contains(policy));
-    }
+        assert!(en.slots[5].text.contains(policy));
+    })
+    .run();
 }
 
 #[test]
 fn question_locale_identity_refuses_unknown_or_incomplete_wording_and_retains_denominator() {
-    use norn_checker::metric::{compute::admit, question_display::render_question};
+    use norn_checker::metric::question_display::render_question;
     let (mut definitions, mut question, catalog) = keyed_compute_fixture();
     let mut denominator = definitions[0].clone();
     denominator.name = "erpnext.other".into();
@@ -1288,215 +1342,117 @@ fn question_locale_identity_refuses_unknown_or_incomplete_wording_and_retains_de
     );
 }
 
-/// The metric ontology with `erpnext.Customer.customer_name` marked
-/// `pii.contact` and its catalog declared, as a privacy overlay declares it.
-fn marked_catalog() -> EffectiveCatalog {
-    let mut artifacts: Vec<Value> = serde_json::from_str(ONTOLOGY).expect("ontology");
-    let mut catalog = None;
-    for artifact in &mut artifacts {
-        if artifact["payload"]["objectType"]["name"] == "erpnext.Customer" {
-            let properties = artifact["payload"]["objectType"]["properties"]
-                .as_array_mut()
-                .expect("properties");
-            for property in properties {
-                if property["id"] == "customer_name" {
-                    property["markings"] = json!(["pii.contact"]);
-                }
-            }
-            let mut markings = artifact.clone();
-            markings["artifactId"] = json!("erpnext.markings.entity");
-            markings["name"] = json!("Markings");
-            markings["payload"] = json!({
-                "entityVersion": "2.0",
-                "markings": [{
-                    "id": "pii.contact", "label": "Contact", "severity": "high",
-                    "category": "pii.contact",
-                    "mask": { "kind": "pseudonym", "subject": "Customer" }
-                }]
-            });
-            catalog = Some(markings);
-        }
-    }
-    artifacts.push(catalog.expect("the Customer artifact"));
-    catalog_of(&artifacts)
+fn marked_catalog(object: &str, field: &str, id: &str, label: &str, mask: &Value) -> String {
+    let mut ontology = wire(ONTOLOGY);
+    property(&mut ontology, object, field)["markings"] = json!([id]);
+    let mut marking = ontology[0].clone();
+    marking["artifactId"] = json!("erpnext.markings.entity");
+    marking["name"] = json!("Markings");
+    marking["payload"] = json!({"entityVersion":"2.0","markings":[{
+        "id":id,"label":label,"severity":"high","category":id,"mask":mask
+    }]});
+    ontology.as_array_mut().expect("ontology").push(marking);
+    ontology.to_string()
 }
 
-fn catalog_of(artifacts: &[Value]) -> EffectiveCatalog {
-    let artifacts: Vec<ArtifactEnvelope> =
-        serde_json::from_value(Value::Array(artifacts.to_vec())).expect("ontology decodes");
-    let registry = BTreeSet::from([PropertyTypeName("iso4217.currency_code".into())]);
-    ScopedView::uniform(&artifacts, &registry).into_catalog()
-}
-
-/// PRIVACY-4: a question cannot group or filter by a property that carries a
-/// declared marking (its buckets or counts would show the value unmasked); an
-/// unmarked property on the same path still admits.
 #[test]
 fn a_question_cannot_group_or_filter_by_a_marked_field() {
-    let metric: MetricDefinition = decode(&serde_json::from_str::<Value>(SALES).expect("metric"));
-    let base: Value = serde_json::from_str(SALES_QUESTION).expect("question");
-    let catalog = marked_catalog();
-    let admit = |question: &Value| {
-        check_metrics_and_questions(
-            std::slice::from_ref(&metric),
-            &[decode::<QuestionIR>(question)],
-            &catalog,
-        )
-    };
-    assert_eq!(admit(&base), [], "{:?}", admit(&base));
-
-    let mut grouped = base.clone();
-    grouped["groupBy"][0] = json!({
-        "path": { "links": ["parent_sales_invoice", "customer"], "property": "customer_name" }
-    });
-    let findings = admit(&grouped);
+    let (metric, question) = sales();
+    let ontology = marked_catalog(
+        "erpnext.Customer",
+        "customer_name",
+        "pii.contact",
+        "Contact",
+        &json!({
+            "kind":"pseudonym","subject":"Customer"
+        }),
+    );
+    let check = |question: &Value| run(&[&metric], &[question], &ontology);
+    assert_eq!(check(&question), []);
+    let links = ["parent_sales_invoice", "customer"];
+    let path = dimension(&links, "customer_name");
+    let grouped = edited(&question, &[("/groupBy/0", json!({"path":path}))]);
+    let findings = check(&grouped);
     assert_code(&findings, codes::MARKED_FIELD);
     assert!(
-        findings.iter().any(|d| d.code == codes::MARKED_FIELD
-            && d.span
-                .as_ref()
-                .is_some_and(|s| s.pointer == "/questions/0/groupBy/0")),
+        at(&findings, codes::MARKED_FIELD, "/questions/0/groupBy/0"),
         "{findings:?}"
     );
-
-    let mut filtered = base.clone();
-    filtered["filter"] = json!([{
-        "path": { "links": ["parent_sales_invoice", "customer"], "property": "customer_name" },
-        "operator": "eq",
-        "value": "Ada"
-    }]);
-    let findings = admit(&filtered);
+    let filtered = edited(
+        &question,
+        &[("/filter", filter(&path, "eq", &json!("Ada")))],
+    );
+    let findings = check(&filtered);
     assert_code(&findings, codes::MARKED_FIELD);
     assert_eq!(
         findings
             .iter()
             .filter(|d| d.code == codes::MARKED_FIELD)
             .count(),
-        1,
-        "one finding, and no repeated path error: {findings:?}"
+        1
     );
-
-    let mut unmarked = base;
-    unmarked["groupBy"][0] = json!({
-        "path": { "links": ["parent_sales_invoice", "customer"], "property": "name" }
-    });
+    let unmarked = edited(
+        &question,
+        &[("/groupBy/0", json!({"path":dimension(&links,"name")}))],
+    );
     assert!(
-        admit(&unmarked)
+        check(&unmarked)
             .iter()
-            .all(|d| d.code != codes::MARKED_FIELD),
-        "an unmarked field on the same path is not refused for its marking"
+            .all(|d| d.code != codes::MARKED_FIELD)
     );
 }
 
-/// PRIVACY-4: a question cannot aggregate a marked measure property or window
-/// on a marked time dimension, even when `groupBy` and `filter` are empty.
 #[test]
 fn a_question_cannot_aggregate_or_window_a_marked_field() {
-    let metric: MetricDefinition = decode(&serde_json::from_str::<Value>(SALES).expect("metric"));
-    let mut base: Value = serde_json::from_str(SALES_QUESTION).expect("question");
-    base["groupBy"] = json!([]);
-    base["filter"] = json!([]);
-
-    let mark_prop = |object_name: &str, prop_id: &str| {
-        let mut artifacts: Vec<Value> = serde_json::from_str(ONTOLOGY).expect("ontology");
-        for artifact in &mut artifacts {
-            if artifact["payload"]["objectType"]["name"] == object_name {
-                for property in artifact["payload"]["objectType"]["properties"]
-                    .as_array_mut()
-                    .expect("properties")
-                {
-                    if property["id"] == prop_id {
-                        property["markings"] = json!(["pii.financial"]);
-                    }
-                }
-            }
-        }
-        let mut markings = artifacts[0].clone();
-        markings["artifactId"] = json!("erpnext.markings.entity");
-        markings["name"] = json!("Markings");
-        markings["payload"] = json!({
-            "entityVersion": "2.0",
-            "markings": [{
-                "id": "pii.financial", "label": "Financial", "severity": "high",
-                "category": "pii.financial", "mask": { "kind": "redacted" }
-            }]
-        });
-        artifacts.push(markings);
-        catalog_of(&artifacts)
-    };
-
-    for (object_name, prop_id, pointer) in [
-        (
-            "erpnext.SalesInvoiceItem",
-            "net_amount",
-            "/questions/0/aggregate",
-        ),
-        (
-            "erpnext.SalesInvoice",
-            "posting_date",
-            "/questions/0/window",
-        ),
+    let (metric, question) = sales();
+    let question = edited(
+        &question,
+        &[("/groupBy", json!([])), ("/filter", json!([]))],
+    );
+    for (object, field, pointer) in [
+        (ITEM, "net_amount", "/questions/0/aggregate"),
+        (INVOICE, "posting_date", "/questions/0/window"),
     ] {
-        let findings = check_metrics_and_questions(
-            std::slice::from_ref(&metric),
-            &[decode::<QuestionIR>(&base)],
-            &mark_prop(object_name, prop_id),
+        let ontology = marked_catalog(
+            object,
+            field,
+            "pii.financial",
+            "Financial",
+            &json!({"kind":"redacted"}),
         );
+        let findings = run(&[&metric], &[&question], &ontology);
         assert_code(&findings, codes::MARKED_FIELD);
-        assert!(
-            findings.iter().any(|d| d.code == codes::MARKED_FIELD
-                && d.span.as_ref().is_some_and(|s| s.pointer == pointer)),
-            "{object_name}.{prop_id}: {findings:?}"
-        );
+        assert!(at(&findings, codes::MARKED_FIELD, pointer), "{findings:?}");
     }
 }
 
-/// A path across a link is evaluated only as a linked time grouping. Grouping
-/// by a linked type's field (a sales item's customer name) or filtering across
-/// a link is refused by name, at the path, before any evaluation, so no answer
-/// can read another type's values through a question.
 #[test]
 fn a_question_cannot_group_or_filter_across_a_link_except_by_its_linked_time() {
-    use norn_checker::metric::compute::admit;
-    let metric: MetricDefinition = decode(&serde_json::from_str::<Value>(SALES).expect("metric"));
-    let mut base: Value = serde_json::from_str(SALES_QUESTION).expect("question");
+    let (metric, mut base) = sales();
+    let metric = decode(&metric);
     base["groupBy"] = json!([]);
-    let catalog = catalog_of(&serde_json::from_str::<Vec<Value>>(ONTOLOGY).expect("ontology"));
+    let catalog = catalog(ONTOLOGY);
     let findings = |question: &Value| {
         admit(
             std::slice::from_ref(&metric),
-            &decode::<QuestionIR>(question),
+            &decode(question),
             &catalog,
             10_000,
         )
         .err()
         .unwrap_or_default()
     };
-    let at = |findings: &[norn_checker::Diagnostic], pointer: &str| {
-        findings.iter().any(|d| {
-            d.code == codes::LINKED_PATH && d.span.as_ref().is_some_and(|s| s.pointer == pointer)
-        })
-    };
-    assert!(
-        findings(&base).iter().all(|d| d.code != codes::LINKED_PATH),
-        "an own-field question is not refused for a link: {:?}",
-        findings(&base)
-    );
-
-    let customer = json!({ "links": ["parent_sales_invoice", "customer"], "property": "name" });
-    let mut grouped = base.clone();
-    grouped["groupBy"] = json!([{ "path": customer }]);
-    assert!(
-        at(&findings(&grouped), "/questions/0/groupBy/0"),
-        "{:?}",
-        findings(&grouped)
-    );
-
-    let mut filtered = base;
-    filtered["filter"] = json!([{ "path": customer, "operator": "eq", "value": "CUST-1" }]);
-    assert!(
-        at(&findings(&filtered), "/questions/0/filter/0"),
-        "{:?}",
-        findings(&filtered)
-    );
+    assert!(findings(&base).iter().all(|d| d.code != codes::LINKED_PATH));
+    let path = dimension(&["parent_sales_invoice", "customer"], "name");
+    for (field, value, pointer) in [
+        ("/groupBy", json!([{"path":path}]), "/questions/0/groupBy/0"),
+        (
+            "/filter",
+            filter(&path, "eq", &json!("CUST-1")),
+            "/questions/0/filter/0",
+        ),
+    ] {
+        let errors = findings(&edited(&base, &[(field, value)]));
+        assert!(at(&errors, codes::LINKED_PATH, pointer), "{errors:?}");
+    }
 }
