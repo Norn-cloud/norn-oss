@@ -134,6 +134,10 @@ impl<'a> Env<'a> {
         assert!(!e.to_string().is_empty() && vis(&self.c, &ks) == b);
         e
     }
+    #[track_caller]
+    fn assert_bad_facts(&mut self, slice: &FactSlice, turn: &str, facts: &[Value], code: &str) {
+        self.bad(slice, &tn(turn), &fo(facts), code);
+    }
     fn st(&self, k: &FK) -> Option<JV> {
         fact_value(&self.c, k, "status")
     }
@@ -326,7 +330,7 @@ fn decision_result_envelope_and_refusals() {
             "lifecycle.validation.undeclared_write",
         ),
     ] {
-        h.bad(&sl, &tn("b"), &fo(&fs), code);
+        h.assert_bad_facts(&sl, "b", &fs, code);
     }
     let fg = out(&format!(
         r#"{{"op":"create","objectType":"{ACTION_CALL_TYPE}","key":"fg","values":{{"effectKind":"{ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS}"}}}}"#
@@ -559,7 +563,7 @@ fn decision_history_timestamps_and_race_laws() {
                         (Some("accepted".into()), wt.then_some(&JV::Null))
                     );
                 } else {
-                    h.bad(&sl, &tn("no"), &fo(&fs), "decision.guard_false");
+                    h.assert_bad_facts(&sl, "no", &fs, "decision.guard_false");
                     assert_eq!(h.st(&row), Some("draft".into()));
                 }
             }
@@ -696,22 +700,17 @@ fn decision_history_timestamps_and_race_laws() {
                     res.unwrap();
                     assert_eq!((h.c.outbox().len(), h.c.timers().len()), (1, 1));
                     for ((o, cr), bit) in ords.iter().zip(&crs).zip([1, 2]) {
-                        let (aa, ab) = (wa & bit != 0, wb & bit != 0);
-                        assert_eq!(h.c.load(cr).unwrap().exists(), ab);
+                        let (first_writes, second_writes) = (wa & bit != 0, wb & bit != 0);
+                        assert_eq!(h.c.load(cr).unwrap().exists(), second_writes);
+                        let (status, amount) = match (first_writes, second_writes) {
+                            (_, true) => ("cancelled", 20),
+                            (true, false) => ("submitted", 10),
+                            (false, false) => ("draft", 1),
+                        };
                         let (f, v) = if tm {
-                            let s = match (aa, ab) {
-                                (_, true) => "cancelled",
-                                (true, false) => "submitted",
-                                _ => "draft",
-                            };
-                            ("status", JV::from(s))
+                            ("status", JV::from(status))
                         } else {
-                            let n = match (aa, ab) {
-                                (_, true) => 20,
-                                (true, false) => 10,
-                                _ => 1,
-                            };
-                            ("amount", JV::from(n))
+                            ("amount", JV::from(amount))
                         };
                         assert_eq!(fact_value(&h.c, o, f), Some(v));
                     }
@@ -811,22 +810,18 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
         &[tr(QUICK, "Q-1", "submit")],
     )
     .unwrap();
-    h.bad(
+    h.assert_bad_facts(
         &h.sl(&[q]),
-        &tn("t3"),
-        &fo(&[tr(QUICK, "Q-1", "approve")]),
+        "t3",
+        &[tr(QUICK, "Q-1", "approve")],
         "artifact_set.lifecycle.unknown_transition",
     );
     let x = fk(ORDER, "SO-X");
     h.put(&x, j(r#"{"order_no":"SO-X","amount":5}"#));
     let xsl = h.sl(&[x]);
+    let undeclared = "lifecycle.validation.undeclared_write";
     for n in ["ship", "submit"] {
-        h.bad(
-            &xsl,
-            &tn("m"),
-            &fo(&[tr(ORDER, "SO-X", n)]),
-            "lifecycle.validation.undeclared_write",
-        );
+        h.assert_bad_facts(&xsl, "m", &[tr(ORDER, "SO-X", n)], undeclared);
     }
     for ex in [false, true] {
         let (mut h, row) = (Env::new(&defs), fk(BIG, "row"));
@@ -863,12 +858,8 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
             set(ORDER, "new", "amount", json!(6)),
             tr(ORDER, "new", "submit"),
         ] {
-            h.bad(
-                &sl,
-                &tn("a"),
-                &fo(&[cr(BIG, "new", 5.0), ch]),
-                "decision.not_in_slice",
-            );
+            let facts = [cr(BIG, "new", 5.0), ch];
+            h.assert_bad_facts(&sl, "a", &facts, "decision.not_in_slice");
             assert!(!h.c.load(&row).unwrap().exists() && !h.c.load(&base).unwrap().exists());
         }
     }

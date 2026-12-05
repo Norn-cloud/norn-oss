@@ -146,6 +146,19 @@ fn prep_o(
         .unwrap()
         .into_parts()
 }
+fn assert_observed(
+    cell: &mut ObsCell,
+    catalog: &TypeCatalog<'_>,
+    key: &FK,
+    values: &JsonObject,
+    id: &str,
+) {
+    let slice = load_slice(cell, [key.clone()]).unwrap();
+    let provenance = src_prov();
+    let snapshot = observed_snapshot(key, values, &[], &provenance);
+    commit_observed_snapshot(cell, catalog, &slice, &turn(id), snapshot).unwrap();
+}
+
 fn src_prov() -> InstanceProvenance {
     InstanceProvenance {
         source_fields: Vec::new(),
@@ -326,6 +339,10 @@ fn link_law(id: &str, subj: &str, expr: &str) -> ArtifactEnvelope {
         json!({"artifactId":format!("{id}.law"),"dependencies":[{"artifactId":format!("{subj}.entity"),"kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","kind":"law","lifecycle":"draft","name":id,"namespace":"linklaw","payload":{"id":id,"lawVersion":"0.1","modality":{"kind":"never"},"owner":"linklaw.controls","provenance":p,"rationale":id,"response":{"kind":"predicate","expression":expr},"scope":{"root":{"kind":"entity","id":subj},"objectTypes":[subj]},"severity":"error","subject":subj},"provenance":p,"scope":{"environmentId":"dev","orgId":"org_demo"},"version":"0.1.0"}),
     )
 }
+fn law_cell(types: Vec<ObjectTypeDef>, laws: Vec<ArtifactEnvelope>) -> CommandCell {
+    new_cell().with_types(types).with_governing_laws(laws)
+}
+
 fn doc_types() -> Vec<ObjectTypeDef> {
     j(
         r#"[{"name":"linklaw.Doc","properties":[{"id":"limit","type":{"kind":"integer"}}]},{"name":"linklaw.SpecialDoc","extends":"linklaw.Doc"},{"name":"linklaw.Line","properties":[{"id":"amount","type":{"kind":"integer"}}]},{"name":"linklaw.SpecialLine","extends":"linklaw.Line","links":[{"id":"doc","target":"linklaw.Doc","cardinality":{"to":"one","from":"many"},"inverse":"lines"}]}]"#,
@@ -513,6 +530,8 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
     let row = fk(TEMP_ITEM, "row");
     let good: JsonObject =
         j(r#"{"service_date":"2024-02-29","occurred_at":"2024-02-29T10:00:00Z"}"#);
+    let source: JsonObject =
+        j(r#"{"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"}"#);
     let mut fjson = Vec::new();
     for (fld, bad, id) in [
         ("service_date", "2025-02-29", "$property.service_date"),
@@ -522,18 +541,14 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
             "$property.occurred_at",
         ),
     ] {
-        let mut vals: JsonObject =
-            j(r#"{"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"}"#);
+        let mut vals = source.clone();
         vals.insert(fld.into(), RV::from(bad));
         let mut nat = new_cell().with_types(vec![tdef.clone()]);
         assert!(
             matches!(nat.commit(create_commit(row.clone(), vals.clone())).unwrap_err(), CE::InvariantViolation { id: ref fid, outcome, .. } if fid.as_str() == id && *outcome == DQO::NotSatisfied)
         );
-        nat.commit(create_commit(
-            row.clone(),
-            j(r#"{"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"}"#),
-        ))
-        .unwrap();
+        nat.commit(create_commit(row.clone(), source.clone()))
+            .unwrap();
         let bef = nat.load(&row).unwrap();
         assert_eq!(bef.values.as_ref(), Some(&good));
         let sl = load_slice(&nat, [row.clone()]).unwrap();
@@ -546,15 +561,7 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
         );
         let mut obs: ObsCell =
             MemoryCell::new(|_| JsonObject::new()).with_types(vec![tdef.clone()]);
-        let osl = load_slice(&obs, [row.clone()]).unwrap();
-        commit_observed_snapshot(
-            &mut obs,
-            &tcat,
-            &osl,
-            &turn("observation"),
-            observed_snapshot(&row, &vals, &[], &src_prov()),
-        )
-        .unwrap();
+        assert_observed(&mut obs, &tcat, &row, &vals, "observation");
         let mut exp = good.clone();
         exp.insert(fld.into(), RV::from(bad));
         assert_eq!(obs.load(&row).unwrap().values, Some(exp));
@@ -572,19 +579,21 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
         r#"{"name":"invariant.SeasonWindow","properties":[{"id":"season_start","type":{"kind":"date"}},{"id":"season_end","type":{"kind":"date"}}],"invariants":[{"id":"season_window","expression":"date(self.season_end) >= date(self.season_start)","message":"s"}]}"#,
     );
     let mut sc = new_cell().with_types(vec![sdef]);
-    for (n, s, e) in [
-        ("l", "2024-02-29", "2024-03-01"),
-        ("e", "2024-02-29", "2024-02-29"),
+    for (key, start, end, valid) in [
+        ("l", "2024-02-29", "2024-03-01", true),
+        ("e", "2024-02-29", "2024-02-29", true),
+        ("r", "2024-03-01", "2024-02-29", false),
     ] {
-        sc.commit(create_commit(
-            fk(SEASON, n),
-            obj(json!({"season_start": s, "season_end": e})),
-        ))
-        .unwrap();
+        let values = obj(json!({"season_start": start, "season_end": end}));
+        let result = sc.commit(create_commit(fk(SEASON, key), values));
+        if valid {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result.unwrap_err(), CE::InvariantViolation { id, .. } if id.as_str() == "season_window"
+            ));
+        }
     }
-    assert!(
-        matches!(sc.commit(create_commit(fk(SEASON, "r"), j(r#"{"season_start":"2024-03-01","season_end":"2024-02-29"}"#))).unwrap_err(), CE::InvariantViolation { id, .. } if id.as_str() == "season_window")
-    );
 
     let ndef: ObjectTypeDef = j(
         r#"{"name":"invariant.Item","properties":[{"id":"amount","type":{"kind":"integer"},"constraints":{"nullable":true},"default":"-1"}],"invariants":[{"id":"nonnegative_amount","expression":"(self.amount ?? 0) >= 0","message":"n"}]}"#,
@@ -602,15 +611,13 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
     noc.commit(create_commit(nk.clone(), JsonObject::new()))
         .unwrap();
     noc = noc.with_types(vec![ndef.clone()]);
-    let nsl = load_slice(&noc, [nk.clone()]).unwrap();
-    commit_observed_snapshot(
+    assert_observed(
         &mut noc,
         &TypeCatalog::new([&ndef]),
-        &nsl,
-        &turn("nd"),
-        observed_snapshot(&nk, &JsonObject::new(), &[], &src_prov()),
-    )
-    .unwrap();
+        &nk,
+        &JsonObject::new(),
+        "nd",
+    );
     assert_eq!(
         (noc.load(&nk).unwrap().values, last_f(&noc)[0].severity),
         (Some(j(r#"{"amount":-1}"#)), DQS::Error)
@@ -874,18 +881,11 @@ fn history_observed_fuel_and_property_pins() {
         object_type: Some(OTN(NUM_ITEM.into())),
         ..acall(&act, inp, id, id)
     };
-    for (id, inp, inv) in [
-        (
-            "ni",
-            json!({"item_id":"ni","amount":"-1","rate":"1.25"}),
-            "amount_not_negative_one",
-        ),
-        (
-            "nd",
-            json!({"item_id":"nd","amount":"4","rate":"-1.25"}),
-            "rate_not_negative_one_point_two_five",
-        ),
+    for (id, amount, rate, inv) in [
+        ("ni", "-1", "1.25", "amount_not_negative_one"),
+        ("nd", "4", "-1.25", "rate_not_negative_one_point_two_five"),
     ] {
+        let inp = json!({"item_id":id,"amount":amount,"rate":rate});
         let (k, b) = (fk(NUM_ITEM, id), num_cell.ledger().len());
         assert_eq!(
             commit_action(&mut num_cell, &ncat, &nc(inp, id), &AllowAction)
@@ -1452,15 +1452,7 @@ fn history_observed_fuel_and_property_pins() {
         poc.commit(create_commit(pk.clone(), pv.clone())),
         Err(CE::InvariantViolation { .. })
     ));
-    let psl = load_slice(&poc, [pk.clone()]).unwrap();
-    commit_observed_snapshot(
-        &mut poc,
-        &pc,
-        &psl,
-        &turn("pd"),
-        observed_snapshot(&pk, &pv, &[], &src_prov()),
-    )
-    .unwrap();
+    assert_observed(&mut poc, &pc, &pk, &pv, "pd");
     assert!(
         last_f(&poc).len() == 2
             && last_f(&poc)
@@ -2002,9 +1994,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     let check_e = |ord: [usize; 4], it: &str, amt: i64| {
         let ls = [with_exc(&ord.map(|i| excs[i].clone()))];
         let c = TypeCatalog::new([&qt]).with_governing_laws(&ls);
-        let mut cl = new_cell()
-            .with_types(vec![qt.clone()])
-            .with_governing_laws(ls.to_vec());
+        let mut cl = law_cell(vec![qt.clone()], ls.to_vec());
         let r = cl.commit(create_commit(
             fk(ITEM, "r"),
             obj(json!({"item_id":it,"amount":amt})),
@@ -2050,9 +2040,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     alw["payload"]["modality"] = json!({"kind":"always"});
     alw["payload"]["condition"] = json!("self.amount >= 0");
     alw["payload"]["response"]["expression"] = json!("self.amount <= 100");
-    let mut ac = new_cell()
-        .with_types(vec![qt.clone()])
-        .with_governing_laws(vec![jv(alw)]);
+    let mut ac = law_cell(vec![qt.clone()], vec![jv(alw)]);
     for (id, it, a, ok) in [
         ("i", "regular", -5, true),
         ("l", "vip", 500, true),
@@ -2083,9 +2071,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     ] {
         let ls = std::slice::from_ref(art);
         assert_eq!(
-            new_cell()
-                .with_types(vec![qt.clone()])
-                .with_governing_laws(ls.to_vec())
+            law_cell(vec![qt.clone()], ls.to_vec())
                 .commit(create_commit(
                     rule_key.clone(),
                     j(r#"{"item_id":"r","amount":5}"#)
@@ -2133,9 +2119,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         let CE::Law {
             reason: LEE::Violated(f),
             ..
-        } = new_cell()
-            .with_types(vec![qt.clone()])
-            .with_governing_laws(vec![with_exc(&es)])
+        } = law_cell(vec![qt.clone()], vec![with_exc(&es)])
             .commit(create_commit(
                 rule_key.clone(),
                 j(r#"{"item_id":"r","amount":5}"#),
@@ -2216,9 +2200,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         .code(),
         "core.laws.unsupported_semantics"
     );
-    let mut lcell = new_cell()
-        .with_types(dts.clone())
-        .with_governing_laws(vec![lart]);
+    let mut lcell = law_cell(dts.clone(), vec![lart]);
     let (doc, line) = (fk(DOC, "d"), fk(SLINE, "l"));
     lcell.commit(commit_writes(vec![pnew(SLINE, "u", json!({"amount":500}))]))?;
     lcell.commit(commit_writes_and_links(
@@ -2263,9 +2245,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     let inv_l = link_law("lines_within_limit", DOC, "len(self.lines) > self.limit");
     for (dt, pre) in [(DOC, false), (DOC, true), (SDOC, true)] {
         for (lim, ok) in [(0, false), (1, true)] {
-            let mut c = new_cell()
-                .with_types(doc_types())
-                .with_governing_laws(vec![inv_l.clone()]);
+            let mut c = law_cell(doc_types(), vec![inv_l.clone()]);
             let (d, l) = (fk(dt, "d"), fk(SLINE, "l"));
             let mut ws = vec![pnew(SLINE, "l", json!({"amount":1}))];
             if pre {
@@ -2293,9 +2273,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         link_law("okt", OWNER, "len(self.tasks) < self.minimum"),
     ];
     for (min, ok) in [(0, true), (1, false)] {
-        let mut c = new_cell()
-            .with_types(ots.clone())
-            .with_governing_laws(ols.clone());
+        let mut c = law_cell(ots.clone(), ols.clone());
         let (o, t) = (fk(OWNER, "o"), fk(TASK, "t"));
         c.commit(commit_writes_and_links(
             vec![
@@ -2314,7 +2292,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             ((!ok).then_some("core.laws.violated"), !ok)
         );
     }
-    let mut gc = new_cell().with_types(ots).with_governing_laws(ols);
+    let mut gc = law_cell(ots, ols);
     let (own, ghost) = (fk(OWNER, "o"), fk(TASK, "ghost"));
     gc.commit(commit_writes(vec![pnew(
         OWNER,
@@ -2423,9 +2401,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     let fts: Vec<ObjectTypeDef> = j(
         r#"[{"name":"linklaw.Line","properties":[{"id":"amount","type":{"kind":"integer"}}]},{"name":"linklaw.SpecialLine","extends":"linklaw.Line"},{"name":"linklaw.Doc","links":[{"id":"line","target":"linklaw.Line","cardinality":{"to":"one","from":"many"}}]}]"#,
     );
-    let mut fc = new_cell()
-        .with_types(fts)
-        .with_governing_laws(vec![link_law("pl", DOC, "self.line.amount < 0")]);
+    let mut fc = law_cell(fts, vec![link_law("pl", DOC, "self.line.amount < 0")]);
     let Err(CE::Law {
         reason: LEE::Violated(ff),
         ..
@@ -2486,9 +2462,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         (vec![inv_l, plain("last")], "last"),
     ] {
         for (lim, broken) in [(0, Some("lines_within_limit")), (1, None), (11, Some(over))] {
-            let mut c = new_cell()
-                .with_types(doc_types())
-                .with_governing_laws(ls.clone());
+            let mut c = law_cell(doc_types(), ls.clone());
             let r = c.commit(commit_writes_and_links(
                 vec![
                     pnew(DOC, "d", json!({"limit":lim})),
