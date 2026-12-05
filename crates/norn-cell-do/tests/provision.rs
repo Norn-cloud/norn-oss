@@ -251,6 +251,16 @@ fn the_compiled_in_base_matches_the_reserved_seed() {
     assert!(trusted.ids().iter().all(|id| is_reserved(id)));
     let cell_scope = scope("org_a", "prod");
     assert!(provision::admit_submission(&trusted, &cell_scope, &sub(&[])).is_ok());
+    let mut files: Vec<_> = "governance,stripe,google-sheets,messaging-approvals"
+        .split(',')
+        .flat_map(|n| fs::read_dir(root.join(format!("registry/packs/{n}/artifacts"))).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    let read = |p: &std::path::PathBuf| fs::read_to_string(p).unwrap();
+    let packs: Vec<_> = files.iter().map(read).collect();
+    assert!(provision::admit_submission(&trusted, &cell_scope, &sub(&packs)).is_ok());
 }
 
 #[test]
@@ -907,8 +917,7 @@ fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
     let mut broken = open(&path, &scope);
     let mut vacant = open(&dir.path().join("vacant.sqlite"), &scope);
     assert!(broken.t.open_error().unwrap().contains("schema mismatch"));
-    let outsider = usr("org_b", "owner");
-    let analyst = ua("analyst");
+    let (outsider, analyst) = (usr("org_b", "owner"), ua("analyst"));
     let callers = [
         None,
         Some(outsider.as_str()),
@@ -917,18 +926,13 @@ fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
     ];
     assert_outsider_responses_match(&mut broken, &mut vacant, &scope, &callers);
     for role in ROLES {
-        let response = broken.defs(Some(&ua(role)), NOW);
-        let doc = problem(&response, 503, codes::UNOPENABLE);
-        let detail = doc["explanation"]
-            .as_str()
-            .is_some_and(|text| text.contains("schema mismatch"));
-        assert_eq!(detail, matches!(role, "owner" | "admin"));
+        let doc = problem(&broken.defs(Some(&ua(role)), NOW), 503, codes::UNOPENABLE);
+        let exp = doc["explanation"].as_str().unwrap_or_default();
+        let has = exp.contains("schema mismatch");
+        assert_eq!(has, matches!(role, "owner" | "admin"));
     }
-    problem(
-        &broken.prov(Some(&owner), &sub(&artifacts)),
-        503,
-        codes::UNOPENABLE,
-    );
+    let retry = broken.prov(Some(&owner), &sub(&artifacts));
+    problem(&retry, 503, codes::UNOPENABLE);
     assert!(!broken.t.is_provisioned());
 
     incident::capture();
@@ -936,27 +940,23 @@ fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
     drop(prov_cell(&path, &scope, &artifacts));
     let switch = FaultSwitch::default();
     let mut cell = open_f(&path, &scope, &switch).unwrap();
-    switch.arm(EngineFault {
+    let fault = EngineFault {
         kind: K::Io,
         transaction: 0,
         at_statement: 0,
-    });
-    let dashboard =
+    };
+    switch.arm(fault);
+    let dash =
         r#"{"kind":"dashboard","id":"studio.dashboard.ops","payload":{"title":"Ops","tiles":[]}}"#;
     let install = "/v1/definitions:install";
-    let response = cell.post(install, Some(&ua("admin")), dashboard);
-    assert!(switch.disarm());
-    assert!(!response.body.contains("injected fault"));
+    let response = cell.post(install, Some(&ua("admin")), dash);
+    assert!(switch.disarm() && !response.body.contains("injected fault"));
     let doc = problem(&response, 500, "host.error");
     let id = js(&doc, "incidentId");
     assert!(id.starts_with("inc-"));
     let log = incident::recent();
     let entry = log.iter().find(|line| line.contains(id)).unwrap();
     assert!(entry.contains("host.error") && entry.contains("injected fault"));
-    assert!(
-        json_of(&cell.post(install, None, dashboard))
-            .get("incidentId")
-            .is_none()
-    );
-    assert_eq!(incident::recent().len(), log.len());
+    let unauth = json_of(&cell.post(install, None, dash));
+    assert!(unauth.get("incidentId").is_none() && incident::recent().len() == log.len());
 }

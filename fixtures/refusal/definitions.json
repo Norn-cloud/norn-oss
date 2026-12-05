@@ -156,6 +156,21 @@
             "version": "0.2.0"
           },
           {
+            "artifactId": "core.BalancedConversion.inputs_and_outputs.law",
+            "sha256": "d26291f9bf870f8cd5d39600c25766e5a67b945f6a30f5609f901f776ccf2365",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.BalancedConversion.interface",
+            "sha256": "506068a22729bff6162d949fe8738df368d6c8c2e318c15f7b88c7e8b9b074b5",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Change.interface",
+            "sha256": "b8c2094204d45114c20112ac23ba84edacb69d73f651b3e34da6ba2d0a58ded0",
+            "version": "0.1.0"
+          },
+          {
             "artifactId": "core.Claim.interface",
             "sha256": "142c4c9a7f21738da2485124190ababdf5435da05c9ec44137934bf175e19552",
             "version": "0.2.0"
@@ -171,6 +186,21 @@
             "version": "0.1.0"
           },
           {
+            "artifactId": "core.DualityExchange.duality_transfers.law",
+            "sha256": "3cffd4cfc73b88b71a24f8d62054151c068b2b3f7e25b144f0ea523bc7f9002f",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.DualityExchange.interface",
+            "sha256": "4545887c7e2b116b49d0ff8ff21466f7e95a97a9d0cb6aa8b397752e57354c2c",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.DualityExchange.participation_agents.law",
+            "sha256": "068c46607557d9ab9e4f5194d2f38bbe4aedf2adf3c4c815a90caf3f3bbae085",
+            "version": "0.1.0"
+          },
+          {
             "artifactId": "core.EconomicEvent.interface",
             "sha256": "9d7d566dfdda678b305ed75156849bfabe15ee746b08971c232f406d49bc133a",
             "version": "0.2.0"
@@ -179,6 +209,16 @@
             "artifactId": "core.EconomicEvent.reversal_matches_original.law",
             "sha256": "e52881e931ac7234476a839c1db89b4829c7c014840c0c3831ab22c2b198a396",
             "version": "0.2.0"
+          },
+          {
+            "artifactId": "core.Entitlement.entity",
+            "sha256": "1eb78b90da54711eb0ca0776e56a6cb27805ccacec485a648f93e0688a5b413c",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Evidence.interface",
+            "sha256": "7bdcfdc24d63bbcf89a5269301e5dd2261373ea038d9e07804def9c3bc29ebb2",
+            "version": "0.1.0"
           },
           {
             "artifactId": "core.Exchange.interface",
@@ -209,6 +249,26 @@
             "artifactId": "core.LedgerEffect.interface",
             "sha256": "0185c7a36f1b2c4fff8886812286a491b2629e79bed18fbb80f998cc02582611",
             "version": "0.2.0"
+          },
+          {
+            "artifactId": "core.Measure.interface",
+            "sha256": "b53c00bd89832dcc388efa5a469a78448441f1c660a790ca420b28b346e42bd2",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Observation.interface",
+            "sha256": "987614d07b9962423d14a06e516996377430ae1e6716925394d777fbd52496b4",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Occurrence.interface",
+            "sha256": "ae5abc8aa323880cb1114352123c6aeb3cb3f92cb9c12d8f250f3b49d113079c",
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Principal.interface",
+            "sha256": "7e01a91d821a98b70821766e927ad73405e02b939c57f1b3cef1a8c62178acab",
+            "version": "0.1.0"
           },
           {
             "artifactId": "core.Process.interface",
@@ -321,7 +381,7 @@
             "version": "0.2.0"
           }
         ],
-        "sha256": "28769e595185460c35840c638376b723f79c2e7577ac634260327a3f92af56d0"
+        "sha256": "f7ad9575caeeefbe5e4e255e3af9deaec2d8d3d7080d756ea60e8893c1897ff9"
       },
       "checker": {
         "name": "norn-checker",
@@ -342,27 +402,39 @@
       },
       "typeEnv": {
         "id": "norn.expr.env",
-        "sha256": "cf53b4feab28efe3e836424a19d892e6c1e4d7b830603e0fc60080d82f9a4883",
+        "sha256": "916759126f68b4939a0671bb39d8bd4e1047a5129e798bad2f6b0a9cf2f11fbe",
         "version": 3
       }
     },
-    "receiptSha256": "a2b272c236127367ca0261b455f8474bbd725352e1b2df167a491554e9424aa8",
+    "receiptSha256": "840a5caac4478fd99626276d8a8053514d3b72ec31a011cd2d5678d26bb146f8",
     "diagnostics": null,
     "registry": [],
     "baseArtifactIds": [
       "core.Agent.interface",
       "core.AgentRole.interface",
+      "core.BalancedConversion.inputs_and_outputs.law",
+      "core.BalancedConversion.interface",
+      "core.Change.interface",
       "core.Claim.interface",
       "core.Commitment.interface",
       "core.Conversion.interface",
+      "core.DualityExchange.duality_transfers.law",
+      "core.DualityExchange.interface",
+      "core.DualityExchange.participation_agents.law",
       "core.EconomicEvent.interface",
       "core.EconomicEvent.reversal_matches_original.law",
+      "core.Entitlement.entity",
+      "core.Evidence.interface",
       "core.Exchange.interface",
       "core.Hold.interface",
       "core.Hold.measure_matches_resource.law",
       "core.HoldableResource.interface",
       "core.HoldableResource.open_holds_within_quantity.law",
       "core.LedgerEffect.interface",
+      "core.Measure.interface",
+      "core.Observation.interface",
+      "core.Occurrence.interface",
+      "core.Principal.interface",
       "core.Process.interface",
       "core.Resource.interface",
       "core.ReversibleEvent.interface",
@@ -527,6 +599,169 @@
         },
         "scope": {},
         "version": "0.2.0"
+      },
+      {
+        "artifactId": "core.BalancedConversion.inputs_and_outputs.law",
+        "dependencies": [
+          {
+            "artifactId": "core.BalancedConversion.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.EconomicEvent.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.2.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "law",
+        "lifecycle": "active",
+        "name": "An REA conversion couples consumed inputs with produced outputs",
+        "namespace": "core",
+        "payload": {
+          "id": "core.BalancedConversion.inputs_and_outputs",
+          "lawVersion": "0.1",
+          "modality": {
+            "kind": "always"
+          },
+          "owner": "core",
+          "provenance": {
+            "source": "authoring_sdk",
+            "sourcePath": "registry/packs/rea/rea.ts"
+          },
+          "rationale": "REA conversion coupling (#1237, #90): a conversion must pair at least one consume event with at least one produce event.",
+          "response": {
+            "expression": "self.input_event.action == 'consume' and self.output_event.action == 'produce'",
+            "kind": "predicate"
+          },
+          "scope": {
+            "objectTypes": [
+              "core.BalancedConversion"
+            ],
+            "root": {
+              "id": "core.BalancedConversion",
+              "kind": "entity"
+            }
+          },
+          "severity": "error",
+          "subject": "core.BalancedConversion"
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/packs/rea/artifacts/core.BalancedConversion.inputs_and_outputs.law.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.BalancedConversion.interface",
+        "dependencies": [
+          {
+            "artifactId": "core.Conversion.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.EconomicEvent.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.2.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Input/output coupled economic conversion",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "An REA conversion (#1237, #90) coupling a consumed input economic event with a produced output economic event.",
+            "extends": [
+              "core.Conversion"
+            ],
+            "links": [
+              {
+                "cardinality": {
+                  "from": "many",
+                  "required": true,
+                  "to": "one"
+                },
+                "description": "Consumed economic event entering this conversion.",
+                "id": "input_event",
+                "target": "core.EconomicEvent"
+              },
+              {
+                "cardinality": {
+                  "from": "many",
+                  "required": true,
+                  "to": "one"
+                },
+                "description": "Produced economic event leaving this conversion.",
+                "id": "output_event",
+                "target": "core.EconomicEvent"
+              }
+            ],
+            "name": "core.BalancedConversion",
+            "role": "happening"
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/packs/rea/artifacts/core.BalancedConversion.interface.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.Change.interface",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Change",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "L1 constitution: one committed effect on an object or link: its key, the version it expected and its mutation. Generated from norn_kernel::FactWrite and norn_kernel::LinkWrite; read-only. C1: never also an Observation.",
+            "disjointWith": [
+              "core.Observation"
+            ],
+            "name": "core.Change",
+            "properties": [
+              {
+                "id": "key",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "id": "expected",
+                "type": {
+                  "kind": "integer"
+                }
+              },
+              {
+                "id": "mutation",
+                "type": {
+                  "kind": "json-ext"
+                }
+              }
+            ],
+            "role": "happening"
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/src/constitution.rs"
+        },
+        "scope": {},
+        "version": "0.1.0"
       },
       {
         "artifactId": "core.Claim.interface",
@@ -857,6 +1092,205 @@
         "version": "0.1.0"
       },
       {
+        "artifactId": "core.DualityExchange.duality_transfers.law",
+        "dependencies": [
+          {
+            "artifactId": "core.DualityExchange.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.EconomicEvent.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.2.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "law",
+        "lifecycle": "active",
+        "name": "An REA exchange pairs two transfer events, never consume/produce events",
+        "namespace": "core",
+        "payload": {
+          "id": "core.DualityExchange.duality_transfers",
+          "lawVersion": "0.1",
+          "modality": {
+            "kind": "always"
+          },
+          "owner": "core",
+          "provenance": {
+            "source": "authoring_sdk",
+            "sourcePath": "registry/packs/rea/rea.ts"
+          },
+          "rationale": "REA duality (#1237): an exchange pairs a reciprocal give transfer and take transfer, never consume or produce conversion events.",
+          "response": {
+            "expression": "(self.give_event.action == 'transfer_ownership' or self.give_event.action == 'transfer_custody') and (self.take_event.action == 'transfer_ownership' or self.take_event.action == 'transfer_custody')",
+            "kind": "predicate"
+          },
+          "scope": {
+            "objectTypes": [
+              "core.DualityExchange"
+            ],
+            "root": {
+              "id": "core.DualityExchange",
+              "kind": "entity"
+            }
+          },
+          "severity": "error",
+          "subject": "core.DualityExchange"
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/packs/rea/artifacts/core.DualityExchange.duality_transfers.law.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.DualityExchange.interface",
+        "dependencies": [
+          {
+            "artifactId": "core.Exchange.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.EconomicEvent.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.2.0"
+          },
+          {
+            "artifactId": "core.Agent.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.2.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Duality-governed economic exchange",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "An REA exchange (#1237) pairing reciprocal give and take transfer events between an inside agent and an outside agent (duality + participation).",
+            "extends": [
+              "core.Exchange"
+            ],
+            "links": [
+              {
+                "cardinality": {
+                  "from": "many",
+                  "required": true,
+                  "to": "one"
+                },
+                "description": "The decrement transfer event given in the exchange.",
+                "id": "give_event",
+                "target": "core.EconomicEvent"
+              },
+              {
+                "cardinality": {
+                  "from": "many",
+                  "required": true,
+                  "to": "one"
+                },
+                "description": "The reciprocal increment transfer event received in the exchange.",
+                "id": "take_event",
+                "target": "core.EconomicEvent"
+              },
+              {
+                "cardinality": {
+                  "from": "many",
+                  "required": true,
+                  "to": "one"
+                },
+                "description": "The inside economic agent participating in the exchange.",
+                "id": "inside_agent",
+                "target": "core.Agent"
+              },
+              {
+                "cardinality": {
+                  "from": "many",
+                  "required": true,
+                  "to": "one"
+                },
+                "description": "The outside counterparty economic agent participating in the exchange.",
+                "id": "outside_agent",
+                "target": "core.Agent"
+              }
+            ],
+            "name": "core.DualityExchange",
+            "role": "happening"
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/packs/rea/artifacts/core.DualityExchange.interface.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.DualityExchange.participation_agents.law",
+        "dependencies": [
+          {
+            "artifactId": "core.DualityExchange.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "core.Agent.interface",
+            "kind": "entity",
+            "required": true,
+            "version": "0.2.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "law",
+        "lifecycle": "active",
+        "name": "An REA exchange requires both an inside and outside agent",
+        "namespace": "core",
+        "payload": {
+          "id": "core.DualityExchange.participation_agents",
+          "lawVersion": "0.1",
+          "modality": {
+            "kind": "always"
+          },
+          "owner": "core",
+          "provenance": {
+            "source": "authoring_sdk",
+            "sourcePath": "registry/packs/rea/rea.ts"
+          },
+          "rationale": "REA participation (#1237): every exchange links both an inside agent and an outside counterparty with non-empty identities.",
+          "response": {
+            "expression": "self.inside_agent.display_name != self.outside_agent.display_name",
+            "kind": "predicate"
+          },
+          "scope": {
+            "objectTypes": [
+              "core.DualityExchange"
+            ],
+            "root": {
+              "id": "core.DualityExchange",
+              "kind": "entity"
+            }
+          },
+          "severity": "error",
+          "subject": "core.DualityExchange"
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/packs/rea/artifacts/core.DualityExchange.participation_agents.law.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
         "artifactId": "core.EconomicEvent.interface",
         "dependencies": [
           {
@@ -1060,6 +1494,153 @@
         },
         "scope": {},
         "version": "0.2.0"
+      },
+      {
+        "artifactId": "core.Entitlement.entity",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Entitlement",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "objectType": {
+            "description": "A versioned, provenance-bearing permission grant or shadow candidate evaluated by Core's fixed entitlement rules.",
+            "identity": [
+              {
+                "name": "primary",
+                "properties": [
+                  "id"
+                ]
+              }
+            ],
+            "name": "core.Entitlement",
+            "properties": [
+              {
+                "id": "entitlement_version",
+                "type": {
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": "0.1"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "id",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "grantee",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "id": "target_type",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "actions",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "id": "scope_attributes",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "id": "condition",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "id": "source",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "id": "status",
+                "type": {
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": "shadow"
+                    },
+                    {
+                      "value": "enforced"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/artifacts/core.Entitlement.entity.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.Evidence.interface",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Evidence",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "L1 constitution: foreign evidence bound to its issuer, issuer source version, content digest and local acceptance frontier (C4). Generated from norn_kernel::constitution::EvidenceRef; read-only.",
+            "name": "core.Evidence",
+            "properties": [
+              {
+                "id": "issuer",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "source_version",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "digest",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "accepted_at",
+                "type": {
+                  "kind": "integer"
+                }
+              }
+            ]
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/src/constitution.rs"
+        },
+        "scope": {},
+        "version": "0.1.0"
       },
       {
         "artifactId": "core.Exchange.interface",
@@ -1513,6 +2094,262 @@
         },
         "scope": {},
         "version": "0.2.0"
+      },
+      {
+        "artifactId": "core.Measure.interface",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Measure",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "L1 constitution: an exact amount (unscaled integer text at a unit precision) in a declared unit of a standard vocabulary. Generated from norn_ir::UnitRef and norn_ir::quantity_ledger::EvaluatedLedgerLeg; read-only.",
+            "name": "core.Measure",
+            "properties": [
+              {
+                "id": "unit_system",
+                "type": {
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": "ucum"
+                    },
+                    {
+                      "value": "qudt"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "unit_code",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "unit_precision",
+                "type": {
+                  "kind": "integer"
+                }
+              },
+              {
+                "id": "amount_unscaled",
+                "type": {
+                  "kind": "text"
+                }
+              }
+            ]
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/src/constitution.rs"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.Observation.interface",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Observation",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "L1 constitution: an immutable observed record, the source record it came from and its C2 time roles (phenomenon time, result time, knowledge frontier). Generated from norn_kernel::ObservationId, norn_kernel::snapshot_observe::ObservationEvent, norn_kernel::constitution::ObservationTimeRoles and norn_ir::provenance::SourceRecordRef; read-only. C1: never also a Change.",
+            "disjointWith": [
+              "core.Change"
+            ],
+            "name": "core.Observation",
+            "properties": [
+              {
+                "id": "observation_id",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "source_system",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "source_record",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "constraints": {
+                  "nullable": true
+                },
+                "id": "phenomenon_time",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "constraints": {
+                  "nullable": true
+                },
+                "id": "result_time",
+                "type": {
+                  "kind": "integer"
+                }
+              },
+              {
+                "constraints": {
+                  "nullable": true
+                },
+                "id": "knowledge_frontier",
+                "type": {
+                  "kind": "integer"
+                }
+              }
+            ],
+            "role": "happening"
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/src/constitution.rs"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.Occurrence.interface",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Occurrence",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "L1 constitution: a committed command, as its commit receipt records it (ledger position, written object versions, written link versions, optional verified C3 attribution). Generated from norn_kernel::CommitReceipt; read-only.",
+            "name": "core.Occurrence",
+            "properties": [
+              {
+                "id": "seq",
+                "type": {
+                  "kind": "integer"
+                }
+              },
+              {
+                "id": "written",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "id": "linked",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "constraints": {
+                  "nullable": true
+                },
+                "id": "attribution",
+                "type": {
+                  "kind": "json-ext"
+                }
+              }
+            ],
+            "role": "happening"
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/src/constitution.rs"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "core.Principal.interface",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Principal",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "interface": {
+            "description": "L1 constitution: an authenticated principal, its actor kind, optional acting session, optional accountable delegator and verified delegation chain (C3). Generated from norn_kernel::constitution::CommitAttribution; read-only.",
+            "name": "core.Principal",
+            "properties": [
+              {
+                "id": "principal",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "actor_kind",
+                "type": {
+                  "kind": "enum",
+                  "values": [
+                    {
+                      "value": "user"
+                    },
+                    {
+                      "value": "agent"
+                    },
+                    {
+                      "value": "system"
+                    },
+                    {
+                      "value": "service"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "delegation",
+                "type": {
+                  "kind": "json-ext"
+                }
+              },
+              {
+                "constraints": {
+                  "nullable": true
+                },
+                "id": "acting_session",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "constraints": {
+                  "nullable": true
+                },
+                "id": "accountable_delegator",
+                "type": {
+                  "kind": "text"
+                }
+              }
+            ],
+            "role": "thing"
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/src/constitution.rs"
+        },
+        "scope": {},
+        "version": "0.1.0"
       },
       {
         "artifactId": "core.Process.interface",
@@ -10900,6 +11737,10 @@
       }
     ],
     "objectCounts": {
+      "core.Entitlement": {
+        "count": 0,
+        "approximate": false
+      },
       "core.TaxonomyTerm": {
         "count": 0,
         "approximate": false
