@@ -73,18 +73,4 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
     echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
   fi
 fi
-if [[ $group == checks && ${NORN_CI_SCOPE:-full} == affected ]]; then
-  # Affected runs select individual checks. Keep the order of the full checks task
-  # and reclaim target/ around feature-matrix builds so one runner stays well within disk.
-  for target in "${targets[@]}"; do
-    if [[ $target == rust:features && ${GITHUB_ACTIONS:-} == true ]]; then
-      rm -rf target
-    fi
-    moon run "$target" "$@"
-    if [[ $target == rust:features && ${GITHUB_ACTIONS:-} == true ]]; then
-      rm -rf target
-    fi
-  done
-  exit 0
-fi
 exec moon run "${targets[@]}" "$@"

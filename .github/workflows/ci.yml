@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
@@ -52,10 +52,6 @@ jobs:
           set -euo pipefail
           groups=$(python3 -I scripts/ci/affected.py groups --summary "$GITHUB_STEP_SUMMARY")
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
-      - name: Install checksum-pinned cargo-public-api
-        run: |
-          bash scripts/ci/install-public-api.sh "$RUNNER_TEMP/tools-bin"
-          echo "$RUNNER_TEMP/tools-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain
         run: |
           identity=$(bash scripts/ci/tool-identity.sh)

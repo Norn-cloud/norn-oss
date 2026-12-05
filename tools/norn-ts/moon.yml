@@ -17,11 +17,9 @@ tasks:
     inputs:
       - "group://rust-shared"
       - "group://crates-native"
-      - "group://crates-wasm-pkg"
     deps:
       - "~:install"
       - "rust:native"
-      - "wasm:checker"
     options:
       runFromWorkspaceRoot: true
   test:
@@ -30,6 +28,8 @@ tasks:
       - "group://rust-shared"
       - "group://crates-native"
       - "group://crates-wasm-pkg"
+      - "/docs/authoring/runnable/**/*"
+      - "/scripts/ci/runnable_status.py"
     deps:
       - "~:install"
       - "~:typecheck"

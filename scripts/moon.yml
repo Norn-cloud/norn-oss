@@ -45,6 +45,7 @@ tasks:
     deps:
       - "rust:native"
       - "sdk:install"
+      - "authoring:install"
     options:
       cache: false
       runFromWorkspaceRoot: true
@@ -113,7 +114,6 @@ tasks:
       - "rivet-rust:check"
     options:
       cache: false
-      runDepsInParallel: false
   all:
     command: "noop"
     deps:

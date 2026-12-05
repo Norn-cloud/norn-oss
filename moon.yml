@@ -10,10 +10,7 @@ tasks:
     options:
       cache: false
   format:
-    script: |
-      set -euo pipefail
-      cargo metadata --locked --format-version 1 >/dev/null
-      cargo fmt --all -- --check
+    command: "cargo fmt --all -- --check"
     inputs:
       - "/Cargo.toml"
       - "/Cargo.lock"
@@ -40,14 +37,14 @@ tasks:
   native:
     script: |
       set -euo pipefail
-      cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
+      cargo build --locked -p norn-cell-do --bin norn-dev-host
       mkdir -p target/moon/native
-      install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/{norn,norn-dev-host} target/moon/native/
+      install -m 755 target/moon/cli/norn "${CARGO_TARGET_DIR:-target}"/debug/norn-dev-host target/moon/native/
     inputs:
       - "group://rust-shared"
       - "group://crates-native"
     deps:
-      - "~:refresh"
+      - "~:cli"
     outputs:
       - "target/moon/native/norn"
       - "target/moon/native/norn-dev-host"
