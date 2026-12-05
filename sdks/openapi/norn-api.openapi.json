@@ -16403,6 +16403,20 @@
         },
         "additionalProperties": false
       },
+      "NornIrConsumptionMode": {
+        "type": "string",
+        "description": "Substructural instance consumption discipline (`unrestricted < affine < linear`).",
+        "enum": [
+          "unrestricted",
+          "affine",
+          "linear"
+        ],
+        "x-enumDescriptions": [
+          "Instances may be read, mutated, or left open indefinitely (default).",
+          "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
+          "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states)."
+        ]
+      },
       "NornIrContextCondition": {
         "type": "object",
         "description": "`context.<name> <op> <value>` over a typed context value.",
@@ -20459,6 +20473,20 @@
           "name"
         ],
         "properties": {
+          "consumption": {
+            "type": "string",
+            "description": "Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`.",
+            "enum": [
+              "unrestricted",
+              "affine",
+              "linear"
+            ],
+            "x-enumDescriptions": [
+              "Instances may be read, mutated, or left open indefinitely (default).",
+              "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
+              "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states)."
+            ]
+          },
           "description": {
             "type": "string"
           },
@@ -25498,6 +25526,20 @@
               }
             ],
             "description": "Marks this type's facts as GL legs for runtime balanced-posting checks.\nInherited by subtypes. Omitted for object types that are not GL legs."
+          },
+          "consumption": {
+            "type": "string",
+            "description": "Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).\nOmitted on the wire when `unrestricted`.",
+            "enum": [
+              "unrestricted",
+              "affine",
+              "linear"
+            ],
+            "x-enumDescriptions": [
+              "Instances may be read, mutated, or left open indefinitely (default).",
+              "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
+              "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states)."
+            ]
           },
           "description": {
             "type": "string"
@@ -32304,6 +32346,258 @@
         },
         "additionalProperties": false
       },
+      "NornIrUiSemanticAnchor": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NornIrUiSemanticAnchorOneOf0"
+          },
+          {
+            "$ref": "#/components/schemas/NornIrUiSemanticAnchorOneOf1"
+          },
+          {
+            "$ref": "#/components/schemas/NornIrUiSemanticAnchorOneOf2"
+          },
+          {
+            "$ref": "#/components/schemas/NornIrUiSemanticAnchorOneOf3"
+          },
+          {
+            "$ref": "#/components/schemas/NornIrUiSemanticAnchorOneOf4"
+          },
+          {
+            "$ref": "#/components/schemas/NornIrUiSemanticAnchorOneOf5"
+          }
+        ],
+        "description": "Semantic anchor binding one free-form UI slot to a backend ontology contract."
+      },
+      "NornIrUiSemanticAnchorOneOf0": {
+        "type": "object",
+        "description": "An action trigger surface bound to a backend action and optional object type.",
+        "required": [
+          "kind",
+          "slot",
+          "actionId"
+        ],
+        "properties": {
+          "actionId": {
+            "type": "string",
+            "description": "Action binding or action artifact identifier triggered by this slot."
+          },
+          "bindsIdempotencyKey": {
+            "type": "boolean",
+            "description": "Whether the trigger binds an idempotency key for substructural safety."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "action_trigger"
+            ]
+          },
+          "locksOnPending": {
+            "type": "boolean",
+            "description": "Whether the trigger locks while the backend call is pending."
+          },
+          "locksOnTerminal": {
+            "type": "boolean",
+            "description": "Whether the trigger locks once the target instance reaches a terminal state."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Optional target backend object type name."
+          },
+          "resetsToIdleAfterSuccess": {
+            "type": "boolean",
+            "description": "Whether the trigger resets back to idle after a successful call on the same instance."
+          },
+          "slot": {
+            "type": "string",
+            "description": "Stable UI slot identifier."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrUiSemanticAnchorOneOf1": {
+        "type": "object",
+        "description": "A numeric measure or money display surface bound to a backend property.",
+        "required": [
+          "kind",
+          "slot",
+          "objectType",
+          "property"
+        ],
+        "properties": {
+          "bindsUnitOrCurrency": {
+            "type": "boolean",
+            "description": "Whether the surface renders the authoritative unit or ISO 4217 currency."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "measure_display"
+            ]
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Bound backend object type name."
+          },
+          "property": {
+            "type": "string",
+            "description": "Bound property id on `object_type`."
+          },
+          "slot": {
+            "type": "string",
+            "description": "Stable UI slot identifier."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrUiSemanticAnchorOneOf2": {
+        "type": "object",
+        "description": "A temporal interval view or editor bound to a `core.TimeInterval` object.",
+        "required": [
+          "kind",
+          "slot",
+          "objectType"
+        ],
+        "properties": {
+          "bindsEnd": {
+            "type": "boolean",
+            "description": "Whether the surface binds the interval end endpoint (`ends_at`)."
+          },
+          "bindsStart": {
+            "type": "boolean",
+            "description": "Whether the surface binds the interval start endpoint (`starts_at`)."
+          },
+          "bindsTimezone": {
+            "type": "boolean",
+            "description": "Whether the surface binds an explicit IANA timezone."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "interval_view"
+            ]
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Bound backend object type name."
+          },
+          "slot": {
+            "type": "string",
+            "description": "Stable UI slot identifier."
+          },
+          "validatesOrder": {
+            "type": "boolean",
+            "description": "Whether the surface validates `starts_at < ends_at`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrUiSemanticAnchorOneOf3": {
+        "type": "object",
+        "description": "An approval decision surface bound to a `gov.Approval` object.",
+        "required": [
+          "kind",
+          "slot",
+          "objectType"
+        ],
+        "properties": {
+          "enforcesSodInEnabledWhen": {
+            "type": "boolean",
+            "description": "Whether `enabledWhen` enforces separation of duties (`actor != requester`)."
+          },
+          "exposesApprove": {
+            "type": "boolean",
+            "description": "Whether the surface exposes an approve resolution path."
+          },
+          "exposesRefuseOrReturn": {
+            "type": "boolean",
+            "description": "Whether the surface exposes a refuse or return resolution path."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "approval_gate"
+            ]
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Bound backend object type name."
+          },
+          "slot": {
+            "type": "string",
+            "description": "Stable UI slot identifier."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrUiSemanticAnchorOneOf4": {
+        "type": "object",
+        "description": "A lifecycle status badge or indicator bound to a backend object lifecycle.",
+        "required": [
+          "kind",
+          "slot",
+          "objectType",
+          "lifecycleProperty"
+        ],
+        "properties": {
+          "coveredStates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Exhaustive list of backend lifecycle states handled by this badge."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "lifecycle_badge"
+            ]
+          },
+          "lifecycleProperty": {
+            "type": "string",
+            "description": "Bound lifecycle property id on `object_type`."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Bound backend object type name."
+          },
+          "slot": {
+            "type": "string",
+            "description": "Stable UI slot identifier."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIrUiSemanticAnchorOneOf5": {
+        "type": "object",
+        "description": "A derived/KPI or observed surface wired to provenance drill-down.",
+        "required": [
+          "kind",
+          "slot",
+          "objectType"
+        ],
+        "properties": {
+          "exposesLineageAffordance": {
+            "type": "boolean",
+            "description": "Whether the surface exposes an inspectable lineage/provenance affordance."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "provenance_trigger"
+            ]
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Bound backend object type name."
+          },
+          "slot": {
+            "type": "string",
+            "description": "Stable UI slot identifier."
+          }
+        },
+        "additionalProperties": false
+      },
       "NornIrUnitRef": {
         "type": "object",
         "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
@@ -36246,7 +36540,7 @@
             "items": {
               "$ref": "#/components/schemas/NornIrWidgetContextRead"
             },
-            "description": "Reads of one object whose type and key a page's context supplies: a\npage that presents any object type, such as Studio's record page. A page machine reads\none as it reads a data binding; no property, field, form, filter or list names one, since\nno entity is bound to check them against, so only catalog islands draw it."
+            "description": "Reads of one object whose type and key a page's context supplies."
           },
           "dataBindings": {
             "type": "array",
@@ -36289,6 +36583,13 @@
               "$ref": "#/components/schemas/NornIrWidgetPage"
             },
             "description": "Named pages owned by this widget UX contract."
+          },
+          "semanticAnchors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIrUiSemanticAnchor"
+            },
+            "description": "Optional UI-to-backend ontology semantic anchors."
           },
           "shellHandlers": {
             "$ref": "#/components/schemas/NornIrWidgetShellHandlers",

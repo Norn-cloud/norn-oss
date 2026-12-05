@@ -1,0 +1,7 @@
+{
+  "code": "widget.ontology.provenance_missing",
+  "message": "widget provenance slot {slot} on {object_type} omits an inspectable lineage affordance",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

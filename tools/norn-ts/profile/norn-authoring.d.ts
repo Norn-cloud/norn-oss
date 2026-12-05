@@ -325,6 +325,8 @@ declare module "@norn/authoring" {
       /** Enum value labels: declared enum property → stored value → label. */
       readonly valueLabels?: { readonly [P in keyof S["Type"]]?: { readonly [value: string]: LocaleText } }
       readonly role?: "thing" | "happening"
+      /** Substructural consumption discipline (`unrestricted` omitted on wire). */
+      readonly consumption?: "unrestricted" | "affine" | "linear"
       readonly dependencies?: ReadonlyArray<import("../src/builder/envelope.ts").DependencyPin>
       /** Classification inherited by all properties. */
       readonly markings?: ReadonlyArray<string>

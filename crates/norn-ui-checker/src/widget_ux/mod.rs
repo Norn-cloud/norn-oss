@@ -194,6 +194,7 @@ pub fn check_widget_ux_set(
                 view.model(),
             ));
         }
+        diagnostics.extend(crate::ui_ontology::check(artifact, &ux, view.pool()));
     }
     diagnostics
 }

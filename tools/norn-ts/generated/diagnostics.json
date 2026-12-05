@@ -993,6 +993,38 @@
       "no_fix": null
     },
     {
+      "code": "consumption.affine.missing_terminal",
+      "tier": "T3",
+      "severity": "error",
+      "message": "object type {object_type} has effective consumption {consumption} but declares no lifecycle with a terminal state",
+      "fix": "Declare or inherit a lifecycle with at least one terminal state on every affine or linear object type.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.affine.terminal_resurrection",
+      "tier": "T3",
+      "severity": "error",
+      "message": "object type {object_type} lifecycle {lifecycle} transition {transition} leaves terminal state {state}",
+      "fix": "Remove outgoing transitions from terminal states so consumed affine or linear instances cannot be resurrected.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.inheritance.weakened",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{kind} {name} declares consumption {declared}, which weakens inherited {inherited} from {source}",
+      "fix": "Raise or omit the declared consumption mode so subtypes and implementers never weaken an inherited affine or linear consumption discipline.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.linear.stranded_state",
+      "tier": "T3",
+      "severity": "error",
+      "message": "linear object type {object_type} lifecycle {lifecycle} state {state} has no valid exit path to a terminal state",
+      "fix": "Add a transition and wire an action, rule, or timer/event trigger so every reachable non-terminal state of a linear object type reaches a terminal state.",
+      "no_fix": null
+    },
+    {
       "code": "core.composition.duplicate_instance",
       "tier": "T3",
       "severity": "error",
@@ -5870,6 +5902,62 @@
       "severity": "error",
       "message": "a page machine state cannot be reached from the initial state: {detail}",
       "fix": "Add a transition that leads to the state, or remove it.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.approval_sod_bypass",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget approval slot {slot} on {object_type} omits separation of duties or approve and refuse resolution paths",
+      "fix": "Set enforcesSodInEnabledWhen, exposesApprove, and exposesRefuseOrReturn to true on the ApprovalGate semantic anchor.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.lifecycle_incomplete",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget lifecycle badge slot {slot} on {object_type} omits reachable states {states}",
+      "fix": "List every reachable state of the bound backend lifecycle in coveredStates on the LifecycleBadge semantic anchor.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.linear_orphan",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget displaying linear object type {object_type} omits a discharge action trigger for reachable non-terminal state {state}",
+      "fix": "Expose an ActionTrigger semantic anchor wired to a discharging transition for every reachable non-terminal state of displayed linear object types.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.provenance_missing",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget provenance slot {slot} on {object_type} omits an inspectable lineage affordance",
+      "fix": "Set exposesLineageAffordance to true on the ProvenanceTrigger semantic anchor for core.Observation or core.Evidence surfaces.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.substructural_double_fire",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget action slot {slot} targeting {consumption} object type {object_type} omits double-fire safeguards",
+      "fix": "Set bindsIdempotencyKey, locksOnPending, and locksOnTerminal to true and resetsToIdleAfterSuccess to false on the ActionTrigger semantic anchor.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.unanchored_interval",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget slot {slot} binds interval object type {object_type} without required start, end, timezone, or order validation",
+      "fix": "Set bindsStart, bindsEnd, bindsTimezone, and validatesOrder to true on the IntervalView semantic anchor.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.unanchored_measure",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget slot {slot} renders measure property {property} on {object_type} without binding unit or currency",
+      "fix": "Set bindsUnitOrCurrency to true on the MeasureDisplay semantic anchor and render the authoritative unit or ISO 4217 currency.",
       "no_fix": null
     },
     {

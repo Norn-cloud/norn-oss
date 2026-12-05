@@ -31,6 +31,7 @@ pub mod codes;
 mod concept_roles;
 pub mod connector_path;
 pub mod consistency;
+pub mod consumption;
 pub mod core_preservation;
 pub mod decision_links;
 mod defined_concepts;

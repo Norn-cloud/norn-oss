@@ -498,6 +498,22 @@
       "message": "{$relation} لا يمكن أن يضم أي صف: من {$witness} تفرض القواعد [{$rules}] أن {$left} = {$right}",
       "review": "needs_review"
     },
+    "consumption.affine.missing_terminal": {
+      "message": "نوع كائن {$object_type} له استهلاك فعلي {$consumption} لكنه لا يعلن أي دورة حياة ذات حالة نهائية",
+      "review": "needs_review"
+    },
+    "consumption.affine.terminal_resurrection": {
+      "message": "نوع كائن {$object_type} في دورة حياة {$lifecycle} يغادر الانتقال {$transition} الحالة النهائية {$state}",
+      "review": "needs_review"
+    },
+    "consumption.inheritance.weakened": {
+      "message": "{$kind} {$name} يعلن استهلاك {$declared}، مما يضعف الاستهلاك الموروث {$inherited} من {$source}",
+      "review": "needs_review"
+    },
+    "consumption.linear.stranded_state": {
+      "message": "نوع كائن خطي {$object_type} في دورة حياة {$lifecycle} عند الحالة {$state} لا يملك مسار خروج صالحًا إلى حالة نهائية",
+      "review": "needs_review"
+    },
     "core.composition.duplicate_instance": {
       "message": "معرّف النسخة يجب أن يكون فريدًا في المخطط المحفوظ ذي النطاق",
       "review": "needs_review"
@@ -2936,6 +2952,34 @@
     },
     "widget.machine.unreachable_state": {
       "message": "حالة في ترسيمة الصفحة لا يمكن الوصول إليها من الحالة الابتدائية: {$detail}",
+      "review": "needs_review"
+    },
+    "widget.ontology.approval_sod_bypass": {
+      "message": "خانة موافقة أداة رسومية {$slot} على {$object_type} تغفل فصل المهام أو مسارات الموافقة والرفض",
+      "review": "needs_review"
+    },
+    "widget.ontology.lifecycle_incomplete": {
+      "message": "شارة دورة حياة أداة رسومية {$slot} على {$object_type} تغفل الحالات القابلة للوصول {$states}",
+      "review": "needs_review"
+    },
+    "widget.ontology.linear_orphan": {
+      "message": "أداة رسومية تعرض نوع كائن خطي {$object_type} تغفل مشغّل إجراء إنهاء للحالة غير النهائية {$state}",
+      "review": "needs_review"
+    },
+    "widget.ontology.provenance_missing": {
+      "message": "خانة مصدر أداة رسومية {$slot} على {$object_type} تغفل إتاحة فحص النسب والأصل",
+      "review": "needs_review"
+    },
+    "widget.ontology.substructural_double_fire": {
+      "message": "خانة إجراء أداة رسومية {$slot} التي تستهدف نوع كائن {$object_type} باستهلاك {$consumption} تغفل ضوابط منع التكرار",
+      "review": "needs_review"
+    },
+    "widget.ontology.unanchored_interval": {
+      "message": "خانة أداة رسومية {$slot} تربط نوع كائن فترة {$object_type} دون البداية أو النهاية أو المنطقة الزمنية أو التحقق من الترتيب",
+      "review": "needs_review"
+    },
+    "widget.ontology.unanchored_measure": {
+      "message": "خانة أداة رسومية {$slot} تعرض خاصية قياس {$property} على {$object_type} دون ربط وحدة أو عملة",
       "review": "needs_review"
     },
     "widget.validation.invalid_payload": {

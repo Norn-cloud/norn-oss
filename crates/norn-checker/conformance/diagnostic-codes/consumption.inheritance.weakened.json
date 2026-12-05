@@ -1,0 +1,7 @@
+{
+  "code": "consumption.inheritance.weakened",
+  "message": "{kind} {name} declares consumption {declared}, which weakens inherited {inherited} from {source}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

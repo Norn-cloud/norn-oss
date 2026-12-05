@@ -496,6 +496,22 @@
     "fix": "Revise the reported conflicting rules so they do not force distinct constants or values to be equal on every tuple of the relation."
   },
   {
+    "code": "consumption.affine.missing_terminal",
+    "fix": "Declare or inherit a lifecycle with at least one terminal state on every affine or linear object type."
+  },
+  {
+    "code": "consumption.affine.terminal_resurrection",
+    "fix": "Remove outgoing transitions from terminal states so consumed affine or linear instances cannot be resurrected."
+  },
+  {
+    "code": "consumption.inheritance.weakened",
+    "fix": "Raise or omit the declared consumption mode so subtypes and implementers never weaken an inherited affine or linear consumption discipline."
+  },
+  {
+    "code": "consumption.linear.stranded_state",
+    "fix": "Add a transition and wire an action, rule, or timer/event trigger so every reachable non-terminal state of a linear object type reaches a terminal state."
+  },
+  {
     "code": "core.composition.duplicate_instance",
     "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
   },
@@ -736,12 +752,12 @@
     "fix": "Set the artifact's scope.tenantId to the tenant of the layer it is checked in, or check the artifact in the layer it belongs to."
   },
   {
-    "code": "expr.cost.exceeds_budget",
-    "fix": "Simplify the highlighted sub-expression. Avoid repeated transforms or nested iteration, narrow the input collection with a declared bound, or compute a reusable intermediate value once."
-  },
-  {
     "code": "explain.selector.unknown_subject",
     "fix": "Name exactly one declaration of the definition set: an action by its artifact id or action id, a law by its artifact id or law id, or a concept by its type name. The kinds are action, law and concept."
+  },
+  {
+    "code": "expr.cost.exceeds_budget",
+    "fix": "Simplify the highlighted sub-expression. Avoid repeated transforms or nested iteration, narrow the input collection with a declared bound, or compute a reusable intermediate value once."
   },
   {
     "code": "function.invocation.blank_value",
@@ -2934,6 +2950,34 @@
   {
     "code": "widget.machine.unreachable_state",
     "fix": "Add a transition that leads to the state, or remove it."
+  },
+  {
+    "code": "widget.ontology.approval_sod_bypass",
+    "fix": "Set enforcesSodInEnabledWhen, exposesApprove, and exposesRefuseOrReturn to true on the ApprovalGate semantic anchor."
+  },
+  {
+    "code": "widget.ontology.lifecycle_incomplete",
+    "fix": "List every reachable state of the bound backend lifecycle in coveredStates on the LifecycleBadge semantic anchor."
+  },
+  {
+    "code": "widget.ontology.linear_orphan",
+    "fix": "Expose an ActionTrigger semantic anchor wired to a discharging transition for every reachable non-terminal state of displayed linear object types."
+  },
+  {
+    "code": "widget.ontology.provenance_missing",
+    "fix": "Set exposesLineageAffordance to true on the ProvenanceTrigger semantic anchor for core.Observation or core.Evidence surfaces."
+  },
+  {
+    "code": "widget.ontology.substructural_double_fire",
+    "fix": "Set bindsIdempotencyKey, locksOnPending, and locksOnTerminal to true and resetsToIdleAfterSuccess to false on the ActionTrigger semantic anchor."
+  },
+  {
+    "code": "widget.ontology.unanchored_interval",
+    "fix": "Set bindsStart, bindsEnd, bindsTimezone, and validatesOrder to true on the IntervalView semantic anchor."
+  },
+  {
+    "code": "widget.ontology.unanchored_measure",
+    "fix": "Set bindsUnitOrCurrency to true on the MeasureDisplay semantic anchor and render the authoritative unit or ISO 4217 currency."
   },
   {
     "code": "widget.validation.invalid_payload",

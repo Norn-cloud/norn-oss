@@ -403,6 +403,7 @@ pub fn function_command_object_type() -> ObjectTypeDef {
         markings: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
+        consumption: Default::default(),
     }
 }
 
@@ -465,6 +466,7 @@ pub fn action_call_object_type() -> ObjectTypeDef {
         markings: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
+        consumption: Default::default(),
     }
 }
 

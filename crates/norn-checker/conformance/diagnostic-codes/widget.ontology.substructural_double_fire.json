@@ -1,0 +1,7 @@
+{
+  "code": "widget.ontology.substructural_double_fire",
+  "message": "widget action slot {slot} targeting {consumption} object type {object_type} omits double-fire safeguards",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

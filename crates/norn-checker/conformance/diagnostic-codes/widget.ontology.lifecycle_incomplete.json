@@ -1,0 +1,7 @@
+{
+  "code": "widget.ontology.lifecycle_incomplete",
+  "message": "widget lifecycle badge slot {slot} on {object_type} omits reachable states {states}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

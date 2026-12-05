@@ -1,0 +1,7 @@
+{
+  "code": "consumption.linear.stranded_state",
+  "message": "linear object type {object_type} lifecycle {lifecycle} state {state} has no valid exit path to a terminal state",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

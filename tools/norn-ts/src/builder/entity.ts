@@ -170,9 +170,13 @@ export interface InvariantDecl {
   readonly message: string
 }
 
+/** Substructural consumption discipline (`unrestricted < affine < linear`). */
+export type ConsumptionMode = "unrestricted" | "affine" | "linear"
+
 /** Labels ride on the definition and lower to a separate `labels` artifact (`./labels.ts`). */
 interface TypeMetaBase extends Localized, MemberLabels {
   readonly role?: "thing" | "happening"
+  readonly consumption?: ConsumptionMode
   readonly dependencies?: ReadonlyArray<DependencyPin>
   readonly markings?: ReadonlyArray<string>
   /** Qualified name: dotted lower-case domain namespace and a PascalCase type name (`commerce.SalesOrder`). */
@@ -383,7 +387,11 @@ export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBui
       if (p.default !== undefined) diagnostics.report("NORN-FLOW-LITERAL", `interface property ${p.id} cannot declare a default`, p.at ?? def.at)
     }
   }
+  if (def.consumption !== undefined && def.consumption !== "unrestricted" && def.consumption !== "affine" && def.consumption !== "linear") {
+    diagnostics.report("NORN-FLOW-LITERAL", "consumption must be unrestricted, affine, or linear", def.at)
+  }
   if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
+  const consumption = def.consumption === "affine" || def.consumption === "linear" ? def.consumption : undefined
   const namespace = def.name.slice(0, def.name.lastIndexOf("."))
   const payload =
     def._tag === "Interface"
@@ -392,6 +400,7 @@ export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBui
           interface: {
             name: def.name,
             role: def.role,
+            consumption,
             extends: omitEmpty(def.extends),
             disjointWith: omitEmpty(def.disjointWith ?? []),
             markings: omitEmpty(def.markings ?? []),
@@ -419,6 +428,7 @@ export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBui
             immutable: def.immutable === true ? true : undefined,
             name: def.name,
             role: def.role,
+            consumption,
             markings: omitEmpty(def.markings ?? []),
             description: def.description,
             extends: def.extends,

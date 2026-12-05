@@ -17,7 +17,7 @@ use crate::runtime::{
     guard_definition_numbers_text, guard_definition_numbers_value, is_serde_json_text_deserializer,
     is_serde_json_value_deserializer,
 };
-use crate::{JsonValue, ZenExpression};
+use crate::{JsonValue, UiSemanticAnchor, ZenExpression};
 
 /// Exact version of the first closed Widget UX contract.
 pub const WIDGET_UX_V1_VERSION: &str = "0.1";
@@ -65,12 +65,12 @@ pub struct WidgetUx {
     /// framework, each with a typed props contract, declared events and its machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog: Vec<WidgetCatalogEntry>,
-    /// Reads of one object whose type and key a page's context supplies: a
-    /// page that presents any object type, such as Studio's record page. A page machine reads
-    /// one as it reads a data binding; no property, field, form, filter or list names one, since
-    /// no entity is bound to check them against, so only catalog islands draw it.
+    /// Reads of one object whose type and key a page's context supplies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_reads: Vec<WidgetContextRead>,
+    /// Optional UI-to-backend ontology semantic anchors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub semantic_anchors: Vec<UiSemanticAnchor>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +93,8 @@ struct WidgetUxWire {
     catalog: Vec<WidgetCatalogEntry>,
     #[serde(default)]
     context_reads: Vec<WidgetContextRead>,
+    #[serde(default)]
+    semantic_anchors: Vec<UiSemanticAnchor>,
 }
 
 impl From<WidgetUxWire> for WidgetUx {
@@ -111,6 +113,7 @@ impl From<WidgetUxWire> for WidgetUx {
             overrides: wire.overrides,
             catalog: wire.catalog,
             context_reads: wire.context_reads,
+            semantic_anchors: wire.semantic_anchors,
         }
     }
 }

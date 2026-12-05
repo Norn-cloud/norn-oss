@@ -898,6 +898,7 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
         lifecycles: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
+        consumption: Default::default(),
     };
     vec![
         object_type(
@@ -3438,6 +3439,7 @@ pub fn override_object_types() -> Vec<ObjectTypeDef> {
         lifecycles: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
+        consumption: Default::default(),
     };
     vec![
         object_type(

@@ -31,6 +31,7 @@ const OBJECT_TYPE_ALLOWED: &[&str] = &[
     "version",
     "description",
     "role",
+    "consumption",
     "properties",
     "extends",
     "implements",
@@ -60,6 +61,7 @@ const INTERFACE_ALLOWED: &[&str] = &[
     "version",
     "description",
     "role",
+    "consumption",
     "extends",
     "disjointWith",
     "properties",
@@ -237,6 +239,9 @@ impl DefinitionCompiler<'_> {
         obj_type.insert("name".to_owned(), Value::String(base.name.clone()));
         if let Some(role) = &base.role {
             obj_type.insert("role".to_owned(), Value::String(role.clone()));
+        }
+        if let Some(consumption) = self.consumption_mode(checker, members)? {
+            obj_type.insert("consumption".to_owned(), Value::String(consumption));
         }
         if !base.markings.is_empty() {
             obj_type.insert(
@@ -487,6 +492,9 @@ impl DefinitionCompiler<'_> {
         iface.insert("name".to_owned(), Value::String(base.name.clone()));
         if let Some(role) = &base.role {
             iface.insert("role".to_owned(), Value::String(role.clone()));
+        }
+        if let Some(consumption) = self.consumption_mode(checker, members)? {
+            iface.insert("consumption".to_owned(), Value::String(consumption));
         }
         if let Some(ext_node) = members.get("extends") {
             let mut exts = Vec::new();
@@ -889,5 +897,25 @@ impl DefinitionCompiler<'_> {
             labels: None,
             at: Some(self.at(call)),
         })
+    }
+
+    fn consumption_mode(
+        &mut self,
+        checker: &mut Checker,
+        members: &Members,
+    ) -> Result<Option<String>, CompileError> {
+        let Some(node) = members.get("consumption") else {
+            return Ok(None);
+        };
+        let mode = self.string(checker, node)?;
+        match mode.as_str() {
+            "unrestricted" => Ok(None),
+            "affine" | "linear" => Ok(Some(mode)),
+            _ => Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                "consumption must be unrestricted, affine, or linear",
+                node,
+            )),
+        }
     }
 }
