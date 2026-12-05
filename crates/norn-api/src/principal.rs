@@ -27,6 +27,19 @@ use crate::{
 pub const LEEWAY_SECONDS: u64 = 30;
 /// Longest token lifetime the host admits, whatever the issuer says.
 pub const MAX_LIFETIME_SECONDS: u64 = 300;
+/// Maximum number of verified domain roles admitted in `norn.domainRoles`.
+pub const MAX_DOMAIN_ROLES: usize = 64;
+const MAX_DOMAIN_ROLE_LEN: usize = 128;
+const RESERVED_HOST_ROLES: &[&str] = &[
+    "owner",
+    "admin",
+    "member",
+    "viewer",
+    "cloud.viewer",
+    "cloud.operator",
+    "cloud.reconciler",
+    "cloud.admin",
+];
 
 /// Declared mapping from an organization membership role to Norn roles.
 pub struct RoleTable {
@@ -56,7 +69,7 @@ pub struct Principal {
     pub actor_kind: ActorKind,
     /// The organization the request is scoped to; always the cell's.
     pub org_id: String,
-    /// Norn roles from the declared table.
+    /// Norn roles from the declared table, followed by verified non-escalating domain roles.
     pub roles: Vec<String>,
     /// `password`, `magic_link`, `oauth` or `api_key`.
     pub auth_method: String,
@@ -108,6 +121,8 @@ struct NornClaims {
     amr: String,
     #[serde(default, rename = "accountablePerson")]
     accountable_person: Option<String>,
+    #[serde(default, rename = "domainRoles")]
+    domain_roles: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -216,13 +231,26 @@ impl TokenVerifier {
         if !methods.contains(&norn.amr.as_str()) {
             return None;
         }
-        let (_, roles, service_may_hold) = self
+        let (_, base_roles, service_may_hold) = self
             .roles
             .entries
             .iter()
             .find(|(role, _, _)| *role == norn.role)?;
-        if actor_kind == ActorKind::Service && !service_may_hold {
+        if actor_kind == ActorKind::Service && (!service_may_hold || !norn.domain_roles.is_empty())
+        {
             return None;
+        }
+        if norn.domain_roles.len() > MAX_DOMAIN_ROLES {
+            return None;
+        }
+        let mut roles: Vec<String> = base_roles.iter().map(|role| (*role).to_owned()).collect();
+        for domain_role in norn.domain_roles {
+            if !self.valid_domain_role(&domain_role) {
+                return None;
+            }
+            if !roles.contains(&domain_role) {
+                roles.push(domain_role);
+            }
         }
         let subject_id = format!("{prefix}:{}", claims.sub);
         let accountable_person = match norn.accountable_person {
@@ -236,11 +264,29 @@ impl TokenVerifier {
             subject_id,
             actor_kind,
             org_id: norn.org,
-            roles: roles.iter().map(|role| (*role).to_owned()).collect(),
+            roles,
             auth_method: norn.amr,
             role_table: self.roles.version,
             accountable_person,
         })
+    }
+
+    fn valid_domain_role(&self, role: &str) -> bool {
+        let bytes = role.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        bytes.len() <= MAX_DOMAIN_ROLE_LEN
+            && first.is_ascii_alphanumeric()
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            && !RESERVED_HOST_ROLES.contains(&role)
+            && !self
+                .roles
+                .entries
+                .iter()
+                .any(|(key, mapped, _)| *key == role || mapped.contains(&role))
     }
 }
 
