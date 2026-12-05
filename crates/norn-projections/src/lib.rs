@@ -28,10 +28,19 @@ pub use lineage::{
     explain, explain_latest, project_views,
 };
 pub use optimization::{
-    ConflictEvidence, ContributionEffect, GoalConflictFinding, GoalConflictKind,
+    ConflictEvidence, ConstraintSense, ContributionEffect, CvarAuxVariables, CvarCertificate,
+    CvarConstraint, CvarError, DecisionEconomicsInput, DecisionEconomicsPolicy, DecisionVariable,
+    EconomicsPolicyKind, EconomicsRefusal, GoalConflictFinding, GoalConflictKind,
     GoalConstraintDecl, GoalContributionDecl, GoalObjectiveDecl, GoalProgramInput,
-    LexicographicTier, OptimizationCompileError, OptimizationDirection, OptimizationProblemSpec,
-    PriorityTier, compile_optimization_problem,
+    LexicographicOutcome, LexicographicProblem, LexicographicStage, LexicographicStageOutcome,
+    LexicographicStageReceipt, LexicographicTier, LinearConstraint, LinearObjective, LinearProgram,
+    MilpProblem, ObjectiveSense, OptimizationCompileError, OptimizationDirection,
+    OptimizationProblemSpec, OptimizationReceipt, PriorityTier, SOLVER_VERSION,
+    SafetyFloorOverride, ScenarioDraw, SolveError, SolveOutcome, SolveStatus, SolverConfig,
+    VariableKind, compile_optimization_problem, evaluate_cvar_certificate, expected_saa_objective,
+    lower_cvar_into_lexicographic, lower_cvar_into_lp, lower_cvar_into_milp,
+    lower_spec_to_lexicographic, solve_lexicographic, solve_lp, solve_milp,
+    solve_optimization_spec,
 };
 pub use sqlite_ddl::{
     LinkTable, ObjectTable, PropertyColumn, SqliteDdlError, SqliteDdlInput, SqliteSchema,
