@@ -5255,6 +5255,16 @@ export interface components {
             property: string;
         };
         /**
+         * @description Auditable waiver declaring why an object type is intentionally distinct
+         *     from another structurally similar or isomorphic object type (`STRUCT-FP-1`).
+         */
+        NornIrDistinctFromWaiver: {
+            /** @description Non-empty, human-reviewable rationale explaining the distinction. */
+            reason: string;
+            /** @description Qualified name of the object type this type is declared distinct from. */
+            target: string;
+        };
+        /**
          * EffectiveLawInstance
          * @description LAW-INSTANCE-CONTRACT-1: an application of a law retains its original
          *     identity, concrete subject, attachment and complete origin paths.
@@ -8198,6 +8208,11 @@ export interface components {
              */
             accountingLeg?: components["schemas"]["NornIrAccountingLegDeclaration"] | null;
             description?: string;
+            /**
+             * @description Auditable waivers declaring intentional structural distinction from
+             *     named object types (`STRUCT-FP-1`). Omitted when empty.
+             */
+            distinctFrom?: components["schemas"]["NornIrDistinctFromWaiver"][];
             /**
              * @description The single supertype. The subtype inherits every property, key, and
              *     implemented interface, and may only narrow inherited properties.
