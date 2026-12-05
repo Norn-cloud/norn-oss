@@ -162,8 +162,6 @@ fn widget_findings(widget: Value) -> Vec<Diagnostic> {
         .collect()
 }
 
-// Patches use JSON Pointer. A terminal /- appends, a right-hand "-" removes,
-// and @fixture copies a fixture (optionally followed by a pointer into it).
 fn patches(doc: &mut Value, edits: &str) {
     for spec in edits
         .lines()
@@ -323,7 +321,6 @@ const ROW_EDITS: &str = r#"
 /payload/ux/pages/0/root/children/- = {"children":[{"children":[],"component":{"fieldId":"edit-order-number","kind":"field"},"nodeId":"edit-order-number-node"},{"children":[],"component":{"collectionId":"items","dataBindingId":"edit-order-items","fieldIds":["edit-item-code","edit-item-quantity","edit-item-note"],"formId":"edit-order-form","kind":"child_grid","label":{"en":"Items"},"maxRows":3,"orderingKey":"idx","rowOpsInputName":"rows"},"nodeId":"edit-order-grid"}],"component":{"formId":"edit-order-form","kind":"form"},"nodeId":"edit-order-form-node"}
 "#;
 
-// Named variants keep each refusal focused on the changed contract.
 const FIXTURE_RECIPES: &str = r#"
 catalog | machine | /payload/ux/catalog = [{"behaviors":["platform/announce"],"density":"scan","entryId":"kpi-tile","events":[{"eventId":"drill","payload":[{"fieldId":"period","required":true,"type":"text"}]}],"framework":"foldkit","label":{"ar":"بطاقة مؤشر","en":"KPI tile"},"props":[{"fieldId":"title","required":true,"type":"text"},{"fieldId":"note","required":false,"type":"text"}],"trust":"contract_checked"},{"density":"focus","entryId":"yield-map","events":[{"eventId":"point-selected","payload":[{"fieldId":"siteId","required":true,"type":"text"}]}],"framework":"three","label":{"ar":"خريطة المردود","en":"Yield map"},"props":[{"fieldId":"points","required":true,"type":"json"}],"trust":"opaque_island"},{"entryId":"money","label":{"ar":"مبلغ","en":"Money"},"renders":"number","trust":"native"}] ; /payload/ux/pages/0/machine/events/- = {"eventId":"drill","payload":[{"fieldId":"period","required":true,"type":"text"}],"source":{"emits":"drill","kind":"user","nodeId":"kpi-node"}} ; /payload/ux/pages/0/machine/events/- = {"eventId":"site","payload":[{"fieldId":"siteId","required":true,"type":"text"}],"source":{"emits":"point-selected","kind":"user","nodeId":"map-node"}} ; /payload/ux/pages/0/machine/transitions/- = {"from":"browsing","on":"drill","target":"browsing","transitionId":"drill-browsing"} ; /payload/ux/pages/0/machine/transitions/- = {"from":"browsing","on":"site","target":"browsing","transitionId":"site-browsing"} ; /payload/ux/pages/0/root/children/- = {"children":[],"component":{"entry":{"entryId":"kpi-tile"},"kind":"catalog","props":{"note":"input.fields.lastCode","title":"\"Approvals\""}},"nodeId":"kpi-node"} ; /payload/ux/pages/0/root/children/- = {"children":[],"component":{"entry":{"entryId":"yield-map"},"kind":"catalog","props":{"points":"input.fields.lastCode"}},"nodeId":"map-node"}
 rows-display | rows | /payload/ux/fields/10/control = "display" ; /payload/ux/fields/15/control = "display" ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-parent-display-label","label":{"en":"Parent display label"},"target":{"formId":"edit-order-form","inputName":"parent","kind":"parent_property","propertyId":"display_label"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-parent-lifecycle-state","label":{"en":"Parent lifecycle state"},"target":{"formId":"edit-order-form","inputName":"parent","kind":"parent_property","propertyId":"status"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-item-display-label","label":{"en":"Item display label"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"display_label"}} ; /payload/ux/fields/- = {"control":"display","fieldId":"edit-item-lifecycle-state","label":{"en":"Item lifecycle state"},"target":{"collectionId":"items","formId":"edit-order-form","kind":"child_row_property","propertyId":"row_state"}} ; /payload/ux/pages/0/root/children/5/children/1/component/fieldIds = ["edit-item-code","edit-item-quantity","edit-item-note","edit-item-display-label","edit-item-lifecycle-state"] ; /payload/ux/pages/0/root/children/5/children/- = {"children":[],"component":{"fieldId":"edit-parent-display-label","kind":"field"},"nodeId":"edit-parent-display-label-node"} ; /payload/ux/pages/0/root/children/5/children/- = {"children":[],"component":{"fieldId":"edit-parent-lifecycle-state","kind":"field"},"nodeId":"edit-parent-lifecycle-state-node"}
@@ -365,8 +362,6 @@ tenant-catalog | catalog | /artifactId = "commerce.catalog_provider.widget" ; /p
 "#;
 
 fn input(profile: &str) -> Value {
-    // "*" includes order, customer and approve. ":" assigns an alias.
-    // "+" imports an artifact into the base catalog. "-" leaves support empty.
     let (main, support) = profile.split_once(' ').unwrap_or((profile, "*"));
     let mut doc = json!({"widget": fixture(main), "base": {}});
     let names = support.replace('*', "order customer approve");
@@ -445,8 +440,6 @@ fn assert_case(found: &[Diagnostic], expected: &str, case: &str) {
     }
 }
 
-// A row gives the fixture profile, diagnostic assertions, and edits.
-// A diagnostic assertion names its code, exact pointer, and a message fragment.
 fn matrix(table: &str) {
     for case in table
         .lines()

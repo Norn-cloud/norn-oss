@@ -161,7 +161,6 @@ fn refused(program: &Program, facts: &Facts, budget: ExecBudget) -> norn_datalog
 
 #[test]
 fn a_cycle_closes_and_negation_reads_the_finished_relation() {
-    // 0 -> 1 -> 2 -> 0 is a cycle; 3 -> 4 hangs off nothing; 5 is alone.
     let facts = graph_facts(6, &[(0, 1), (1, 2), (2, 0), (3, 4)], &[1]);
     let result = run(&reachability(), &facts);
     let path = |from: usize, to: usize| vec![text(&name(from)), text(&name(to))];
@@ -212,7 +211,6 @@ fn constants_seeds_and_every_value_kind_take_part_in_joins() {
             predicate("rooted", 1, RelationKind::Derived),
         ],
         rules: vec![
-            // Only rows whose flag is the constant `true`.
             rule(
                 "flagged",
                 over("flagged", &["scope", "id"]),
@@ -225,7 +223,6 @@ fn constants_seeds_and_every_value_kind_take_part_in_joins() {
                     ],
                 ))],
             ),
-            // A ground clause with no body is a seed fact.
             rule(
                 "root.seed",
                 atom("root", vec![Term::Constant(text("b"))]),
@@ -247,7 +244,6 @@ fn constants_seeds_and_every_value_kind_take_part_in_joins() {
             vec![scope.clone(), text("a"), Value::Bool(true)],
             vec![scope.clone(), text("b"), Value::Bool(true)],
             vec![scope.clone(), text("c"), Value::Bool(false)],
-            // A repeated tuple is one fact.
             vec![scope.clone(), text("a"), Value::Bool(true)],
         ],
     )]);
@@ -317,9 +313,7 @@ fn an_exhausted_budget_refuses_and_names_the_rule_that_was_running() {
     let chain: Vec<(usize, usize)> = (0..40).map(|node| (node, node + 1)).collect();
     let facts = graph_facts(41, &chain, &[0]);
     let program = reachability();
-    // 41 nodes in a chain have 820 paths.
     assert_eq!(run(&program, &facts).tuples("path").len(), 820);
-    // The meter is exact: the work a run reports is enough, one unit less is not.
     let needed = run(&program, &facts).usage.work;
     let exact = ExecBudget {
         max_work: needed,
@@ -342,8 +336,6 @@ fn an_exhausted_budget_refuses_and_names_the_rule_that_was_running() {
         &program,
         &facts,
         ExecBudget {
-            // Round one derives 40 paths and 1 reached node; the 20th
-            // two-edge path is the 61st fact.
             max_derived_facts: 60,
             ..ExecBudget::default()
         },
@@ -406,7 +398,6 @@ fn result_size_and_rule_width_are_bounded_before_anything_large_is_held() {
         (refusal.code, refusal.rule_id.as_deref()),
         (Code::BudgetExhausted, Some("d"))
     );
-    // `h(A) :- e(A), e(B), w(C1, ..., C8000)`: too wide to admit at all.
     let wide: Vec<String> = (1..=8_000).map(|n| format!("c{n}")).collect();
     let wide: Vec<&str> = wide.iter().map(String::as_str).collect();
     let program = Program {
@@ -525,7 +516,6 @@ fn facts_that_do_not_fit_the_declared_signatures_are_refused() {
         (Code::DerivedInInput, Some("path"))
     );
     assert_eq!(with("edge", vec![text("x")]).code, Code::ArityMismatch);
-    // U+0065 U+0301 is not NFC; its composed form is U+00E9.
     assert_eq!(
         with("node", vec![text("e\u{301}")]).code,
         Code::NoncanonicalConstant
@@ -535,7 +525,6 @@ fn facts_that_do_not_fit_the_declared_signatures_are_refused() {
 #[test]
 fn a_program_the_contract_refuses_is_never_run() {
     let mut program = reachability();
-    // `reached` now depends negatively on `isolated`, which depends on it.
     program.rules.push(rule(
         "reached.loop",
         over("reached", &["a"]),
@@ -594,7 +583,6 @@ fn recursion_and_negation_agree_with_graph_search() {
             .collect();
         assert_eq!(baseline.tuples("isolated"), isolated);
 
-        // Every pending value was charged before it was held.
         let width: usize = baseline
             .relations
             .iter()
@@ -625,7 +613,6 @@ fn recursion_and_negation_agree_with_graph_search() {
         ] {
             let result = run(program, facts);
             assert_eq!(result.relations, baseline.relations);
-            // Only the raw supplied count sees the repeats.
             let supplied_facts = facts.values().map(Vec::len).sum();
             assert_eq!(
                 result.usage,
@@ -636,7 +623,6 @@ fn recursion_and_negation_agree_with_graph_search() {
             );
         }
 
-        // A join with two recursive premises must try the delta at both premises.
         let mut program = program;
         program
             .predicates

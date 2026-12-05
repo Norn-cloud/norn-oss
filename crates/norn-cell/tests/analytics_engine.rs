@@ -627,7 +627,6 @@ fn loaded_rows_match_the_cell_population_and_timestamp_order() {
     let (_dir, engine) = engine();
     let plan = metal_plan(100);
     let ctx = fixture_model().2;
-    // UTC boundaries, offsets, nanoseconds and values outside the admitted range.
     #[rustfmt::skip]
     let times = [
         "1900-01-01T00:00:00+00:00", "1969-12-31T23:59:59.999999999Z", "0000-01-01T00:00:00Z",

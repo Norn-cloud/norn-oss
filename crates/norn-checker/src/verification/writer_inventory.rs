@@ -31,12 +31,12 @@ pub(super) fn writer_inventory(
     for artifact in pool {
         let object_type = match catalog.object_type(&artifact.artifact_id) {
             None => {
-                if let ArtifactPayload::Entity(payload) = &artifact.payload {
-                    if !matches!(crate::entity_object_type(payload), Ok(None)) {
-                        return Err(norn_datalog::graph::Error::UnknownNode(
-                            artifact.artifact_id.clone(),
-                        ));
-                    }
+                if let ArtifactPayload::Entity(payload) = &artifact.payload
+                    && !matches!(crate::entity_object_type(payload), Ok(None))
+                {
+                    return Err(norn_datalog::graph::Error::UnknownNode(
+                        artifact.artifact_id.clone(),
+                    ));
                 }
                 continue;
             }

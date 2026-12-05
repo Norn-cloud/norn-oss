@@ -266,7 +266,6 @@ fn a_client_supplied_result_is_refused_however_well_formed() {
         5_000,
     )
     .unwrap();
-    // A client copies the issued shape but chooses "publish".
     let mut forged = issued.receipt().clone();
     if let FunctionOutcome::Success(success) = &mut forged.outcome {
         success.summary.insert(
@@ -277,11 +276,7 @@ fn a_client_supplied_result_is_refused_however_well_formed() {
             norn_ir::function::output_manifest_digest(&success.outputs, &success.summary).unwrap();
     }
     let ledger = BTreeSet::from([issued.digest().clone()]);
-    for (receipt, ledger) in [
-        (&forged, ledger),
-        // Even the genuine bytes are refused when the cell has no record of issuing them.
-        (issued.receipt(), BTreeSet::new()),
-    ] {
+    for (receipt, ledger) in [(&forged, ledger), (issued.receipt(), BTreeSet::new())] {
         let Reconciliation::Refused(refused) = deliver(&manifest, &invocation, &ledger, receipt)
         else {
             panic!("a receipt the cell did not issue is refused")
@@ -360,7 +355,6 @@ fn answers_and_requests_are_bounded() {
         answer(&decide("hold"), DEADLINE + 1),
         Err(DecisionRefusal::Expired)
     );
-    // Another request than the dispatched blob does not bind.
     let other = request(&json!({ "question": "Something else?" }));
     assert_eq!(
         issue(
@@ -438,7 +432,6 @@ fn an_oversized_request_is_refused_before_parsing_and_issuance() {
     let too_large = DecisionRefusal::InvalidRequest("decision.request_too_large");
     assert_eq!(parse_request(&body).unwrap_err(), too_large);
     assert_eq!(too_large.code(), "decision.request_too_large");
-    // A dispatch whose blob digest and size match the oversized bytes.
     let invocation = invocation(&manifest, &body);
     let held = roles(&["finance.approver"]);
     let laws = roles(&["law.two_person"]);
@@ -534,7 +527,6 @@ fn a_withdrawal_refuses_at_the_deadline_and_for_an_unknown_withdrawer() {
             now,
         )
     };
-    // At or after the deadline only Expired resolves the decision.
     for now in [DEADLINE, DEADLINE + 1] {
         assert_eq!(
             withdraw_as(&owner, &none, now),
@@ -553,7 +545,6 @@ fn a_withdrawal_refuses_at_the_deadline_and_for_an_unknown_withdrawer() {
             "{actor:?}"
         );
     }
-    // The run's own authority, or a decider, may withdraw before the deadline.
     assert!(withdraw_as(&owner, &none, 5_000).is_ok());
     assert!(withdraw_as(&ada(), &approver, 5_000).is_ok());
 }
@@ -586,7 +577,6 @@ fn any_interleaving_accepts_exactly_one_terminal_receipt() {
     let profile = manifest.manifest().execution_profile_digest().unwrap();
     let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
     let choices = ["publish", "hold", "ship"];
-    // The cell's issuers enforce the deadline.
     let policy = ReconcilePolicy {
         accept_late: true,
         ..ReconcilePolicy::DEFAULT
@@ -600,7 +590,6 @@ fn any_interleaving_accepts_exactly_one_terminal_receipt() {
         let times = gs::integers::<u64>().max_value(2 * DEADLINE - 1);
         let mut attempts = tc.draw(gs::vecs(hegel::tuples!(attempt, times)).min_size(1).max_size(11));
         attempts.sort_by_key(|(_, at)| *at);
-        // The cell's alarm always expires an unresolved decision eventually.
         attempts.push((Attempt::Expire, 2 * DEADLINE));
 
         let mut state = CommandState::dispatched(&dispatched);
@@ -675,7 +664,6 @@ fn only_the_registered_manifest_binds() {
             Err(DecisionRefusal::NotThisCommand)
         );
     }
-    // The registry is the only source of a `Registered` manifest.
     assert_eq!(
         norn_builtins::resolve("norn.decision", 1).unwrap(),
         Some(registered)
@@ -710,8 +698,6 @@ fn every_accepted_choice_fits_the_receipt_summary() {
             "{field}"
         );
     }
-    // The widest accepted answer: the longest id and the longest note of the
-    // widest characters (4-byte UTF-8; U+0958 also changes under NFC).
     let body = request(&json!({ "options": [option(&longest)], "agentPick": null }));
     let registered = manifest();
     let dispatch = invocation(&registered, &body);
