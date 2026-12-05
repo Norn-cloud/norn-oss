@@ -266,12 +266,10 @@ impl OctagonDomain {
         }
         match constraint {
             OctagonConstraint::UpperBound { var, bound } => {
-                // 2 * x <= 2 * bound  <=>  x - (-x) <= 2 * bound  <=>  M[2i+1, 2i] <= 2 * bound
                 let doubled = bound.checked_mul(2).map_or(Bound::PosInf, Bound::Finite);
                 self.tighten_cell(neg_idx(var), pos_idx(var), doubled);
             }
             OctagonConstraint::LowerBound { var, bound } => {
-                // -2 * x <= -2 * bound  <=>  (-x) - x <= -2 * bound  <=>  M[2i, 2i+1] <= -2 * bound
                 let negated = bound
                     .checked_neg()
                     .and_then(|v| v.checked_mul(2))
@@ -279,25 +277,21 @@ impl OctagonDomain {
                 self.tighten_cell(pos_idx(var), neg_idx(var), negated);
             }
             OctagonConstraint::DiffLe { lhs, rhs, bound } => {
-                // lhs - rhs <= bound  <=>  M[2*rhs, 2*lhs] <= bound and M[2*lhs+1, 2*rhs+1] <= bound
                 let b = Bound::Finite(bound);
                 self.tighten_cell(pos_idx(rhs), pos_idx(lhs), b);
                 self.tighten_cell(neg_idx(lhs), neg_idx(rhs), b);
             }
             OctagonConstraint::SumLe { lhs, rhs, bound } => {
-                // lhs + rhs <= bound  <=>  M[2*lhs+1, 2*rhs] <= bound and M[2*rhs+1, 2*lhs] <= bound
                 let b = Bound::Finite(bound);
                 self.tighten_cell(neg_idx(lhs), pos_idx(rhs), b);
                 self.tighten_cell(neg_idx(rhs), pos_idx(lhs), b);
             }
             OctagonConstraint::NegSumLe { lhs, rhs, bound } => {
-                // -lhs - rhs <= bound  <=>  M[2*lhs, 2*rhs+1] <= bound and M[2*rhs, 2*lhs+1] <= bound
                 let b = Bound::Finite(bound);
                 self.tighten_cell(pos_idx(lhs), neg_idx(rhs), b);
                 self.tighten_cell(pos_idx(rhs), neg_idx(lhs), b);
             }
             OctagonConstraint::EqualOffset { lhs, rhs, offset } => {
-                // lhs - rhs <= offset  AND  rhs - lhs <= -offset
                 let fwd = Bound::Finite(offset);
                 let rev = offset.checked_neg().map_or(Bound::PosInf, Bound::Finite);
                 self.tighten_cell(pos_idx(rhs), pos_idx(lhs), fwd);

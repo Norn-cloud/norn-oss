@@ -345,7 +345,6 @@ struct SimulationTables<'a> {
 fn compute_greatest_simulation(
     tables: &SimulationTables<'_>,
 ) -> BTreeMap<String, BTreeSet<String>> {
-    // Seed R_0 with all locally compatible pairs (s1, s2).
     let mut relation: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for s1 in tables.reachable_v1 {
         let mut compatible = BTreeSet::new();
@@ -364,8 +363,6 @@ fn compute_greatest_simulation(
         relation.insert(s1.clone(), compatible);
     }
 
-    // Greatest fixpoint refinement: remove any pair (s1, s2) that cannot match
-    // every outgoing transition of s1.
     loop {
         let mut changed = false;
         let snapshot = relation.clone();

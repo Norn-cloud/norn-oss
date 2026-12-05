@@ -73,7 +73,6 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
         check_guard_satisfiable("start < end && end <= start").unwrap(),
         GuardSatResult::Unsatisfiable
     );
-    // Sound 3-var projection catches unsat when `limit` has an upper bound.
     assert_eq!(
         check_guard_satisfiable(
             "limit <= 100 && reserved + spend <= limit && reserved >= 60 && spend >= 50"
@@ -81,7 +80,6 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
         .unwrap(),
         GuardSatResult::Unsatisfiable
     );
-    // Decision-table guard overlap vs disjointness.
     assert_eq!(
         check_guards_overlap("amount <= 50", "amount >= 51").unwrap(),
         GuardSatResult::Unsatisfiable
@@ -90,7 +88,6 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
         check_guards_overlap("amount <= 50", "amount >= 50").unwrap(),
         GuardSatResult::Satisfiable
     );
-    // Impossible Allen interval conjunction: A before B AND B before A.
     let mut intervals = OctagonDomain::with_vars(&["a_s", "a_e", "b_s", "b_e"]).unwrap();
     let (a_s, a_e, b_s, b_e) = (
         intervals.lookup_var("a_s").unwrap(),
@@ -105,8 +102,6 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
 
 #[test]
 fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
-    // Integer parity tightening: `x + y <= 1 && x - y <= 0 && -x + y <= 0 && -x - y <= -1`
-    // implies `2x <= 1` and `-2x <= -1` (x = 0.5 over R, UNSAT over Z!).
     let mut odd = OctagonDomain::with_vars(&["x", "y"]).unwrap();
     let x = odd.lookup_var("x").unwrap();
     let y = odd.lookup_var("y").unwrap();
@@ -136,7 +131,6 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
     .unwrap();
     assert!(!odd.is_satisfiable());
 
-    // Exact entailment over relational chains.
     assert_eq!(
         check_guard_entailment(
             "reserved >= 0 && spend >= 0 && reserved + spend <= 100 && reserved >= 40",
@@ -150,7 +144,6 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
         GuardEntailment::NotEntailed
     );
 
-    // Join (convex hull) + meet (intersection).
     let mut left = OctagonDomain::with_vars(&["x"]).unwrap();
     let vx = left.lookup_var("x").unwrap();
     left.add_constraint(OctagonConstraint::LowerBound { var: vx, bound: 0 })
@@ -171,7 +164,6 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
     assert_eq!(met.lower_bound(vx), Some(3));
     assert_eq!(met.upper_bound(vx), Some(5));
 
-    // Widening convergence on an unbounded ascending loop `i = 0, 1, 2, ...` with `i >= 0`.
     let mut acc = OctagonDomain::with_vars(&["i"]).unwrap();
     let vi = acc.lookup_var("i").unwrap();
     acc.add_constraint(OctagonConstraint::LowerBound { var: vi, bound: 0 })
@@ -232,14 +224,12 @@ fn myhill_nerode_collapses_redundant_review_states_and_preserves_distinct_ones()
         report.redundant_groups[0].states,
         vec!["review_a".to_owned(), "review_b".to_owned()]
     );
-    // `exec_review` differs observably (has `escalate`, lacks `reject`) and stays distinct.
     assert_ne!(
         report.quotient.state_to_representative.get("exec_review"),
         report.quotient.state_to_representative.get("review_a")
     );
     assert_eq!(report.quotient.states.len(), 5);
 
-    // Minimizing the quotient again is a fixpoint.
     let mut lts = super::minimization::DeterministicLts::from_lifecycle(&lc, &[]);
     lts.states.insert("orphan".to_owned());
     let with_orphan = minimize_lts(&lts);
@@ -257,7 +247,6 @@ fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrad
             transition("approve", &["review"], "approved", None),
         ],
     );
-    // v2 inserts silent internal refinement steps before `submit` and `approve`.
     let v2_safe = lifecycle(
         &["draft"],
         &["approved"],
@@ -286,7 +275,6 @@ fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrad
         }
     }
 
-    // Breaking upgrade: `review` removed and `submit` deleted -> MigrationRequired + trace.
     let v2_breaking = UpgradeLts {
         states: ["draft", "approved"]
             .into_iter()
@@ -324,7 +312,6 @@ fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrad
 
 #[test]
 fn size_change_termination_proves_bounded_retry_and_catches_unbounded_cascade() {
-    // Bounded retry loop strictly decrements retry budget (param 0) -> Terminating.
     let bounded = vec![
         SizeChangeGraph::new(
             "start",
@@ -344,7 +331,6 @@ fn size_change_termination_proves_bounded_retry_and_catches_unbounded_cascade() 
         TerminationVerdict::Terminating { .. }
     ));
 
-    // Un-decremented retry / rule cascade cycle -> NonTerminating with witness cycle.
     let unbounded = vec![
         SizeChangeGraph::new("rule_a", "rule_b", "fire_b", &[(0, SizeChange::DownEq, 0)]),
         SizeChangeGraph::new("rule_b", "rule_a", "fire_a", &[(0, SizeChange::DownEq, 0)]),
@@ -367,7 +353,6 @@ fn size_change_termination_proves_bounded_retry_and_catches_unbounded_cascade() 
 
 #[test]
 fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
-    // Benign retry loop with a fair timer/external exit -> Live under strong fairness.
     let benign_lc = lifecycle(
         &["pending"],
         &["done", "timed_out"],
@@ -403,7 +388,6 @@ fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
         }
     );
 
-    // Inescapable non-terminal livelock SCC (fair exit only on `s2`, while `s1` spins unfairly).
     let livelock_graph = LivenessGraph {
         states: ["init", "s1", "s2", "done"]
             .into_iter()
