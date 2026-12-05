@@ -3,9 +3,11 @@
 Host-neutral services shared by every Norn transport, plus the wire contracts.
 It projects the Rust IR and checker schemas into OpenAPI components for the
 TypeScript SDK; run `norn openapi` to regenerate the contract. This crate
-supplies no HTTP server or listener: transports call its services. The Durable
-Object host and the native dev host (`norn-dev-host`) in `norn-cell-do`, and the
-`norn` CLI, are its transports.
+supplies no HTTP server or listener: transports call its services. Its transports
+are the canonical hosted Rivet runtime (`norn-cell-rivet`), the shared hosted
+HTTP/`Tenant` dispatch library in `norn-cell-do` (which also houses the native
+local dev host `norn-dev-host`, `norn-olapd`, and the legacy Durable Object
+adapter), and the `norn` CLI.
 
 Services in `src/`, each named in `lib.rs`:
 
