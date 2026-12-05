@@ -392,10 +392,10 @@ struct Ids {
 
 impl Ids {
     fn names(&self) -> [&str; 7] {
-        let (row, guard, upload, connection) = if !self.scope.org_id.starts_with('z') {
-            ("row-1", "guard-b-1", "upload-b-1", "acme.main")
-        } else {
+        let (row, guard, upload, connection) = if self.scope.org_id.starts_with('z') {
             ("zzzzz", "zzzzzzzzz", "zzzzzzzzzz", "zzzzzzzzz")
+        } else {
+            ("row-1", "guard-b-1", "upload-b-1", "acme.main")
         };
         [
             &self.object,
@@ -580,7 +580,7 @@ fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
     let (mut host, ids) = tenant_b();
     for route in Route::ALL {
         let cases = probes(*route, &ids);
-        assert!(!cases.is_empty());
+        assert_ne!(cases.as_slice(), []);
         for (method, path, _) in cases {
             assert!(!path.contains('{'), "unfilled route template: {path}");
             assert_eq!(Route::of(&path), Some(*route), "{method} {path}");
@@ -826,7 +826,7 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
     let scope = analytics::analytics_scope();
     let mut nowhere = vacant(&scope);
     let metrics = b.get("owner", "/v1/questions:metrics", 200);
-    assert!(!metrics["metrics"].as_array().unwrap().is_empty());
+    assert_ne!(metrics["metrics"].as_array().unwrap().as_slice(), []);
     let at = query(&scope);
     let owner = user(&scope.org_id, "owner");
     let grid = send(

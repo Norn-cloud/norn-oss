@@ -1096,7 +1096,8 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
                 .commit(&writes(physical(ORG).key(), 3, vec![row]))
                 .unwrap();
         };
-        let hook = concurrent.then_some(Box::new(write) as Box<dyn FnOnce() + Send>);
+        let hook: Option<Box<dyn FnOnce() + Send>> =
+            concurrent.then(|| -> Box<dyn FnOnce() + Send> { Box::new(write) });
         let engine = Hooked {
             inner: raw_store(&dir),
             hook: std::sync::Mutex::new(hook),
