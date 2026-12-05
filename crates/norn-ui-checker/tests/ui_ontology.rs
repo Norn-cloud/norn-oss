@@ -255,33 +255,25 @@ fn fire_action(
     )
 }
 
-#[test]
-fn ui_ontology_soundness_regressions() -> TestResult {
+fn soundness_base() -> Result<Vec<ArtifactEnvelope>, Box<dyn std::error::Error>> {
     let mut base = base_ontology()?;
     let cycle_obj = env(
         "entity",
         "shop.CycleHold.entity",
         &json!([]),
         &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "shop.CycleHold",
-                "consumption": "linear",
+            "entityVersion": "2.0", "objectType": {
+                "name": "shop.CycleHold", "consumption": "linear",
                 "properties": [
                     { "id": "id", "type": { "kind": "text" } },
                     { "id": "status", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "review" }, { "value": "closed" }] }, "default": "open" }
                 ],
                 "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["closed"],
-                    "transitions": [
-                        { "id": "to_review", "from": ["open"], "to": "review" },
-                        { "id": "back_open", "from": ["review"], "to": "open" },
-                        { "id": "close", "from": ["review"], "to": "closed" }
-                    ]
-                }]
+                "lifecycles": [{ "property": "status", "initial": ["open"], "terminal": ["closed"], "transitions": [
+                    { "id": "to_review", "from": ["open"], "to": "review" },
+                    { "id": "back_open", "from": ["review"], "to": "open" },
+                    { "id": "close", "from": ["review"], "to": "closed" }
+                ]}]
             }
         }),
     )?;
@@ -290,25 +282,17 @@ fn ui_ontology_soundness_regressions() -> TestResult {
         "shop.EventHold.entity",
         &json!([]),
         &json!({
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "shop.EventHold",
-                "consumption": "linear",
+            "entityVersion": "2.0", "objectType": {
+                "name": "shop.EventHold", "consumption": "linear",
                 "properties": [
                     { "id": "id", "type": { "kind": "text" } },
                     { "id": "status", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "waiting" }, { "value": "closed" }] }, "default": "open" }
                 ],
                 "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["closed"],
-                    "events": [{ "id": "settled_evt" }],
-                    "transitions": [
-                        { "id": "submit", "from": ["open"], "to": "waiting" },
-                        { "id": "finish", "from": ["waiting"], "to": "closed", "trigger": { "kind": "event", "event": "settled_evt" } }
-                    ]
-                }]
+                "lifecycles": [{ "property": "status", "initial": ["open"], "terminal": ["closed"], "events": [{ "id": "settled_evt" }], "transitions": [
+                    { "id": "submit", "from": ["open"], "to": "waiting" },
+                    { "id": "finish", "from": ["waiting"], "to": "closed", "trigger": { "kind": "event", "event": "settled_evt" } }
+                ]}]
             }
         }),
     )?;
@@ -317,14 +301,9 @@ fn ui_ontology_soundness_regressions() -> TestResult {
         "shop.Route.entity",
         &json!([]),
         &json!({
-            "entityVersion": "2.0",
-            "objectType": {
+            "entityVersion": "2.0", "objectType": {
                 "name": "shop.Route",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "start_at", "type": { "kind": "text" } },
-                    { "id": "end_at", "type": { "kind": "text" } }
-                ],
+                "properties": [{ "id": "id", "type": { "kind": "text" } }, { "id": "start_at", "type": { "kind": "text" } }, { "id": "end_at", "type": { "kind": "text" } }],
                 "identity": [{ "name": "primary", "properties": ["id"] }]
             }
         }),
@@ -338,6 +317,12 @@ fn ui_ontology_soundness_regressions() -> TestResult {
         fire_action("shop.close_cycle.action", "shop.CycleHold", "close")?,
         fire_action("shop.submit_evt.action", "shop.EventHold", "submit")?,
     ]);
+    Ok(base)
+}
+
+#[test]
+fn ui_ontology_soundness_regressions() -> TestResult {
+    let base = soundness_base()?;
 
     let spoofed = widget_with_anchors(&json!([
         { "kind": "action_trigger", "slot": "act", "actionId": "shop.settle_hold.action", "objectType": "shop.Shift", "bindsIdempotencyKey": false, "locksOnPending": false, "locksOnTerminal": false, "resetsToIdleAfterSuccess": true }

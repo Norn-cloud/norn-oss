@@ -1,9 +1,8 @@
 //! Versioned, typed authoring contract carried by `WidgetRoot.ux`.
 //!
-//! The UX contract is an authoring and projection description. It names exact
-//! entity and action artifacts, query bounds, fields, conditions, and action
-//! placements; it never grants permissions or carries executable callbacks.
-//! Consistency and reference checks belong to `norn-checker`.
+//! Describes exact entity/action artifacts, query bounds, fields, conditions, and placements
+//! without granting permissions or carrying executable callbacks; consistency checks belong to
+//! `norn-checker`.
 
 use std::collections::BTreeMap;
 
@@ -119,24 +118,21 @@ impl From<WidgetUxWire> for WidgetUx {
 }
 
 impl<'de> Deserialize<'de> for WidgetUx {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if is_serde_json_value_deserializer::<D>() {
             let value = serde_json::Value::deserialize(deserializer)?;
             guard_definition_numbers_value("Widget UX", &value)
                 .map_err(serde::de::Error::custom)?;
-            let wire: WidgetUxWire =
-                serde_json::from_value(value).map_err(serde::de::Error::custom)?;
-            Ok(Self::from(wire))
+            serde_json::from_value::<WidgetUxWire>(value)
+                .map(Self::from)
+                .map_err(serde::de::Error::custom)
         } else if is_serde_json_text_deserializer::<D>() && deserializer.is_human_readable() {
             let raw = Box::<RawValue>::deserialize(deserializer)?;
             guard_definition_numbers_text("Widget UX", raw.get())
                 .map_err(serde::de::Error::custom)?;
-            let wire: WidgetUxWire =
-                serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
-            Ok(Self::from(wire))
+            serde_json::from_str::<WidgetUxWire>(raw.get())
+                .map(Self::from)
+                .map_err(serde::de::Error::custom)
         } else {
             WidgetUxWire::deserialize(deserializer).map(Self::from)
         }

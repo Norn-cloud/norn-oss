@@ -1,23 +1,19 @@
 //! The in-memory reference [`CellHost`] and the host-agnostic `CellHost` laws
 //!
-//! [`MemoryCell`] is the reference host: plain collections, no IO, the
-//! outside world a deterministic responder function. It is test support and
-//! makes no durability claim.
+//! [`MemoryCell`] is the reference host: plain collections, no IO, the outside world a
+//! deterministic responder function. It is test support and makes no durability claim.
 //!
-//! [`CellHostMachine`] is a `proptest-state-machine` adapter that runs any
-//! [`SimulatedCell`] against an independent reference model and checks, after
-//! every generated operation:
+//! [`CellHostMachine`] is a `proptest-state-machine` adapter that runs any [`SimulatedCell`]
+//! against an independent reference model and checks, after every generated operation:
 //!
-//! 1. **Atomicity.** A refused commit changes nothing observable: no fact, no
-//!    ledger position, no enqueued command or timer, no consumption.
-//! 2. **Commit = check, then apply all.** A commit is accepted exactly when
-//!    the model admits it (shape and link declarations → delivery pending →
-//!    compare-and-swap and concrete types → link endpoints → cardinality, the
-//!    [`norn_kernel::check_commit`] order, by canonical identity), with the same
-//!    refusal; an accepted commit's object and link writes, events, enqueued
-//!    commands, timer changes, and consumption are all visible from the next
-//!    operation on, and its receipt carries the next ledger position and the
-//!    written object and link versions.
+//! 1. **Atomicity.** A refused commit changes nothing observable: no fact, no ledger position,
+//!    no enqueued command or timer, no consumption.
+//! 2. **Commit = check, then apply all.** A commit is accepted exactly when the model admits it
+//!    (shape and link declarations → delivery pending → compare-and-swap and concrete types →
+//!    link endpoints → cardinality, the [`norn_kernel::check_commit`] order, by canonical
+//!    identity), with the same refusal; an accepted commit's object and link writes, events,
+//!    enqueued commands, timer changes, and consumption are all visible from the next operation
+//!    on, and its receipt carries the next ledger position and written object and link versions.
 //! 3. **Exactly-once delivery.** `perform`, `observe`, and `clock` redeliver
 //!    the same pending item until a commit consumes it; a consumed item is
 //!    never delivered again; `perform` executes a command at most once per
