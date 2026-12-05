@@ -1,0 +1,129 @@
+{
+  "artifactId": "stripe.source",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "source_schema",
+  "lifecycle": "active",
+  "name": "Stripe REST API v1 observed schema",
+  "namespace": "stripe",
+  "payload": {
+    "adapter": {
+      "name": "norn-stripe-pull",
+      "version": "1"
+    },
+    "constraints": [
+      {
+        "dataset": "Charge",
+        "fields": [
+          "id"
+        ],
+        "id": "charge_pk",
+        "kind": "primary_key",
+        "origin": "declared"
+      }
+    ],
+    "datasets": [
+      {
+        "id": "Charge",
+        "kind": "document",
+        "nativeName": "charges"
+      }
+    ],
+    "fields": [
+      {
+        "dataset": "Charge",
+        "name": "id",
+        "nativeType": "string",
+        "ordinal": 0,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "Charge",
+        "name": "amount",
+        "nativeType": "integer",
+        "ordinal": 1,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "integer"
+        }
+      },
+      {
+        "dataset": "Charge",
+        "name": "currency",
+        "nativeType": "string",
+        "ordinal": 2,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "Charge",
+        "name": "status",
+        "nativeType": "string",
+        "ordinal": 3,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "Charge",
+        "name": "customer",
+        "nativeType": "string",
+        "ordinal": 4,
+        "required": false,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "Charge",
+        "name": "paid",
+        "nativeType": "boolean",
+        "ordinal": 5,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "boolean"
+        }
+      },
+      {
+        "dataset": "Charge",
+        "name": "created",
+        "nativeType": "integer",
+        "ordinal": 6,
+        "required": false,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "integer"
+        }
+      }
+    ],
+    "format": "norn.source-schema/1",
+    "observedAt": "2026-11-04T00:00:00Z",
+    "rawMetadata": {
+      "sha256": "b6a3c74a4f3885c7e9f8b3752d1d9a279a7f4e93c49746f5c9b09a5c71d6e54b",
+      "uri": "registry/packs/stripe/stripe.pack.ts"
+    },
+    "source": {
+      "instance": "emulate",
+      "system": "stripe",
+      "version": "2026-10"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.source.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

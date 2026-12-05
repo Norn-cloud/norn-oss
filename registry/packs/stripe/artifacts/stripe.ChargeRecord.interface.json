@@ -1,0 +1,94 @@
+{
+  "artifactId": "stripe.ChargeRecord.interface",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Stripe charge observation contract",
+  "namespace": "stripe",
+  "payload": {
+    "entityVersion": "2.0",
+    "interface": {
+      "description": "Mapping target interface for inbound Stripe Charge observations.",
+      "name": "stripe.ChargeRecord",
+      "properties": [
+        {
+          "id": "observation_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_system",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_record",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "charge_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "amount_cents",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "currency",
+          "type": {
+            "kind": "ref",
+            "name": "core.code"
+          }
+        },
+        {
+          "id": "status",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "succeeded"
+              },
+              {
+                "value": "pending"
+              },
+              {
+                "value": "failed"
+              }
+            ]
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "customer_ref",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "paid",
+          "type": {
+            "kind": "boolean"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.ChargeRecord.interface.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

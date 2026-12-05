@@ -1,0 +1,115 @@
+{
+  "artifactId": "sheets.rows.mapping",
+  "dependencies": [
+    {
+      "artifactId": "sheets.source",
+      "kind": "source_schema",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "sheets.RowRecord.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "sheets.RowObservation.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "mapping",
+  "lifecycle": "active",
+  "name": "Google Sheets rows to L1 core.Observation",
+  "namespace": "sheets",
+  "payload": {
+    "extensions": {
+      "norn.mapping.generic/1.0.0": {
+        "parity": "unqualified"
+      }
+    },
+    "format": "norn.mapping/1",
+    "interfaces": [
+      "sheets.RowRecord.interface"
+    ],
+    "maps": [
+      {
+        "gaps": [
+          {
+            "member": "phenomenon_time",
+            "note": "Spreadsheet values ranges carry no per-row event timestamp.",
+            "reason": "not_in_source"
+          },
+          {
+            "member": "result_time",
+            "note": "Captured by the sync run timestamp.",
+            "reason": "derived_elsewhere"
+          },
+          {
+            "member": "knowledge_frontier",
+            "note": "Assigned by the local cell ledger upon commit.",
+            "reason": "derived_elsewhere"
+          }
+        ],
+        "id": "sheet_row",
+        "properties": [
+          {
+            "property": "observation_id",
+            "value": "input.id"
+          },
+          {
+            "property": "source_system",
+            "value": "'google_sheets'"
+          },
+          {
+            "property": "source_record",
+            "value": "input.id"
+          },
+          {
+            "property": "spreadsheet_id",
+            "value": "input.spreadsheet_id"
+          },
+          {
+            "property": "sheet_range",
+            "value": "input.sheet_range"
+          },
+          {
+            "property": "row_index",
+            "value": "input.row_index"
+          },
+          {
+            "property": "row_key",
+            "value": "input.row_key"
+          },
+          {
+            "property": "cells_json",
+            "value": "input.cells_json"
+          }
+        ],
+        "source": {
+          "dataset": "SheetRow"
+        },
+        "sourceRecord": "input.id",
+        "subject": "input.id",
+        "target": {
+          "entity": "sheets.RowObservation.entity",
+          "interface": "sheets.RowRecord.interface"
+        }
+      }
+    ],
+    "source": {
+      "schemaId": "sheets.source",
+      "sha256": "00df407ee2333b06650ce5e407c2e2e5ae3e21dbd067736388fd071ad58a4925",
+      "version": "0.1.0"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.rows.mapping.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

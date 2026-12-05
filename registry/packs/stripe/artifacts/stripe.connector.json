@@ -1,0 +1,92 @@
+{
+  "artifactId": "stripe.connector",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "connector",
+  "lifecycle": "active",
+  "name": "Stripe bi-directional connector",
+  "namespace": "stripe",
+  "payload": {
+    "auth": {
+      "authId": "stripe_secret_key",
+      "kind": "api_key",
+      "name": "Authorization",
+      "placement": "header",
+      "prefix": "Bearer ",
+      "secretRef": "secrets.stripe.api_key"
+    },
+    "connectorVersion": "0.1",
+    "cursor": {
+      "cursorId": "stripe_charges_cursor",
+      "resourceId": "charges",
+      "storageKey": "stripe.charges.cursor"
+    },
+    "deadLetterPolicy": {
+      "maxFailures": 3,
+      "route": "ledger"
+    },
+    "extensions": {
+      "norn.poll/1": {
+        "feeds": [
+          {
+            "recordKeyPath": "/id",
+            "resourceId": "charges"
+          },
+          {
+            "recordKeyPath": "/id",
+            "resourceId": "payouts"
+          }
+        ]
+      }
+    },
+    "mappings": [
+      {
+        "externalSource": "stripe",
+        "kind": "external_id",
+        "resourceId": "charges",
+        "sourcePath": "/id",
+        "targetObjectKind": "stripe.ChargeObservation"
+      },
+      {
+        "kind": "field",
+        "resourceId": "charges",
+        "sourcePath": "/amount",
+        "targetField": "amount_cents",
+        "targetObjectKind": "stripe.ChargeObservation"
+      },
+      {
+        "externalSource": "stripe",
+        "kind": "external_id",
+        "resourceId": "payouts",
+        "sourcePath": "/id",
+        "targetObjectKind": "stripe.PayoutEvent"
+      }
+    ],
+    "resources": [
+      {
+        "cursorParam": "starting_after",
+        "endpoint": "/v1/charges",
+        "itemsPath": "/data",
+        "kind": "cursor",
+        "missingItemsIsEmpty": true,
+        "nextCursorPath": "/data/0/id",
+        "resourceId": "charges"
+      },
+      {
+        "cursorParam": "starting_after",
+        "endpoint": "/v1/payouts",
+        "itemsPath": "/data",
+        "kind": "cursor",
+        "missingItemsIsEmpty": true,
+        "nextCursorPath": "/data/0/id",
+        "resourceId": "payouts"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.connector.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

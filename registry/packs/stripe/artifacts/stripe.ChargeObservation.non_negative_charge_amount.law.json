@@ -1,0 +1,50 @@
+{
+  "artifactId": "stripe.ChargeObservation.non_negative_charge_amount.law",
+  "dependencies": [
+    {
+      "artifactId": "stripe.ChargeObservation.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "Observed Stripe charge amounts must be non-negative minor units.",
+  "namespace": "stripe",
+  "payload": {
+    "id": "stripe.ChargeObservation.non_negative_charge_amount",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "stripe",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/stripe/stripe.pack.ts"
+    },
+    "rationale": "Observed Stripe charge amounts must be non-negative minor units.",
+    "response": {
+      "expression": "self.amount_cents >= 0",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "stripe.ChargeObservation"
+      ],
+      "root": {
+        "id": "stripe.ChargeObservation",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "stripe.ChargeObservation"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.ChargeObservation.non_negative_charge_amount.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

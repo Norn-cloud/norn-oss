@@ -1,0 +1,91 @@
+{
+  "artifactId": "messaging.InboundRecord.interface",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Messaging inbound evidence contract",
+  "namespace": "messaging",
+  "payload": {
+    "entityVersion": "2.0",
+    "interface": {
+      "description": "Mapping target interface for inbound Slack/messaging channel evidence.",
+      "name": "messaging.InboundRecord",
+      "properties": [
+        {
+          "id": "observation_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_system",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_record",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "issuer",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_version",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "digest",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "accepted_at",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "channel_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "message_ts",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "sender_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "body_text",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.InboundRecord.interface.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

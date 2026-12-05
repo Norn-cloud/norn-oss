@@ -1,0 +1,50 @@
+{
+  "artifactId": "sheets.RangeSync.non_negative_rows_appended.law",
+  "dependencies": [
+    {
+      "artifactId": "sheets.RangeSync.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "law",
+  "lifecycle": "active",
+  "name": "A range sync occurrence cannot append a negative number of rows.",
+  "namespace": "sheets",
+  "payload": {
+    "id": "sheets.RangeSync.non_negative_rows_appended",
+    "lawVersion": "0.1",
+    "modality": {
+      "kind": "always"
+    },
+    "owner": "sheets",
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "registry/packs/google-sheets/google-sheets.pack.ts"
+    },
+    "rationale": "A range sync occurrence cannot append a negative number of rows.",
+    "response": {
+      "expression": "self.rows_appended >= 0",
+      "kind": "predicate"
+    },
+    "scope": {
+      "objectTypes": [
+        "sheets.RangeSync"
+      ],
+      "root": {
+        "id": "sheets.RangeSync",
+        "kind": "entity"
+      }
+    },
+    "severity": "error",
+    "subject": "sheets.RangeSync"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.RangeSync.non_negative_rows_appended.law.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

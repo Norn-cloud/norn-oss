@@ -1,0 +1,80 @@
+{
+  "artifactId": "stripe.payout.initiate.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Initiate Stripe payout via POST /v1/payouts",
+  "namespace": "stripe",
+  "payload": {
+    "access": {
+      "artifactId": "stripe.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "stripe.payout.initiate",
+    "commands": [
+      {
+        "connector": "stripe.connector",
+        "doctype": "Payout",
+        "fields": {
+          "amount": "input.amount_cents",
+          "currency": "input.currency",
+          "destination": "input.destination_account"
+        },
+        "operation": "create"
+      }
+    ],
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "amount_cents": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "destination_account": {
+          "type": "string"
+        },
+        "payout_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "payout_id",
+        "amount_cents",
+        "currency",
+        "destination_account"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "payout_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "payout_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(input.amount_cents > 0) and (input.destination_account != '')"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Initiate Stripe payout via POST /v1/payouts"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.payout.initiate.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

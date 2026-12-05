@@ -1,0 +1,76 @@
+{
+  "artifactId": "messaging.approval.prompt.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Post approval prompt via POST /api/chat.postMessage",
+  "namespace": "messaging",
+  "payload": {
+    "access": {
+      "artifactId": "messaging.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "messaging.approval.prompt",
+    "commands": [
+      {
+        "connector": "messaging.connector",
+        "doctype": "ChatPostMessage",
+        "fields": {
+          "channel": "input.channel_id",
+          "subject_ref": "input.subject_ref",
+          "text": "input.prompt_text"
+        },
+        "operation": "create"
+      }
+    ],
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "channel_id": {
+          "type": "string"
+        },
+        "prompt_text": {
+          "type": "string"
+        },
+        "subject_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel_id",
+        "subject_ref",
+        "prompt_text"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "channel_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(input.channel_id != '') and (input.prompt_text != '')"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Post approval prompt via POST /api/chat.postMessage"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.approval.prompt.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

@@ -1,0 +1,69 @@
+{
+  "artifactId": "sheets.connector",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "connector",
+  "lifecycle": "active",
+  "name": "Google Sheets bi-directional connector",
+  "namespace": "sheets",
+  "payload": {
+    "auth": {
+      "authId": "google_sheets_oauth",
+      "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+      "clientSecretRef": "secrets.google_sheets.client_secret",
+      "kind": "oauth2",
+      "scopes": [
+        "https://www.googleapis.com/auth/spreadsheets"
+      ],
+      "tokenUrl": "https://oauth2.googleapis.com/token"
+    },
+    "connectorVersion": "0.1",
+    "deadLetterPolicy": {
+      "maxFailures": 3,
+      "route": "ledger"
+    },
+    "extensions": {
+      "norn.poll/1": {
+        "feeds": [
+          {
+            "recordKeyPath": "/0",
+            "resourceId": "range_values"
+          }
+        ]
+      }
+    },
+    "mappings": [
+      {
+        "externalSource": "google_sheets",
+        "kind": "external_id",
+        "resourceId": "range_values",
+        "sourcePath": "/0",
+        "targetObjectKind": "sheets.RowObservation"
+      },
+      {
+        "kind": "field",
+        "resourceId": "range_values",
+        "sourcePath": "/1",
+        "targetField": "cells_json",
+        "targetObjectKind": "sheets.RowObservation"
+      }
+    ],
+    "resources": [
+      {
+        "endpoint": "/v4/spreadsheets/{spreadsheetId}/values/{range}",
+        "itemsPath": "/values",
+        "kind": "paginated",
+        "method": "GET",
+        "missingItemsIsEmpty": true,
+        "pageParam": "pageToken",
+        "resourceId": "range_values"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.connector.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

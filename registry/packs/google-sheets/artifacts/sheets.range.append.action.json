@@ -1,0 +1,84 @@
+{
+  "artifactId": "sheets.range.append.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Append rows via POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append",
+  "namespace": "sheets",
+  "payload": {
+    "access": {
+      "artifactId": "sheets.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "sheets.range.append",
+    "commands": [
+      {
+        "connector": "sheets.connector",
+        "doctype": "ValuesAppend",
+        "fields": {
+          "sheet_range": "input.sheet_range",
+          "spreadsheet_id": "input.spreadsheet_id",
+          "values_json": "input.values_json"
+        },
+        "operation": "create"
+      }
+    ],
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "rows_appended": {
+          "type": "integer"
+        },
+        "sheet_range": {
+          "type": "string"
+        },
+        "spreadsheet_id": {
+          "type": "string"
+        },
+        "sync_id": {
+          "type": "string"
+        },
+        "values_json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sync_id",
+        "spreadsheet_id",
+        "sheet_range",
+        "rows_appended",
+        "values_json"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "sync_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sync_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "((input.rows_appended > 0) and (input.spreadsheet_id != '')) and (input.sheet_range != '')"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Append rows via POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append"
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.range.append.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

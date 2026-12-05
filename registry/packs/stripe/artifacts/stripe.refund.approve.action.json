@@ -1,0 +1,79 @@
+{
+  "artifactId": "stripe.refund.approve.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Approve Stripe refund request",
+  "namespace": "stripe",
+  "payload": {
+    "access": {
+      "artifactId": "stripe.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "stripe.refund.approve",
+    "effectProgram": {
+      "entityArtifactId": "stripe.RefundRequest.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "refund_status",
+      "objectIdField": "refund_request_id",
+      "objectKind": "stripe.RefundRequest",
+      "transition": "approve"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "approver_id": {
+          "type": "string"
+        },
+        "refund_request_id": {
+          "type": "string"
+        },
+        "requester_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "refund_request_id",
+        "requester_id",
+        "approver_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "refund_request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "refund_request_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "input.approver_id != input.requester_id"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Approve Stripe refund request",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "stripe.RefundRequest"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.refund.approve.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}
