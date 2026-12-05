@@ -15,6 +15,8 @@
 
 #[path = "cedar.rs"]
 mod cedar;
+#[path = "data_science.rs"]
+mod data_science;
 #[path = "interop_exports.rs"]
 mod interop_exports;
 #[path = "lifecycle_diagram.rs"]
