@@ -3,7 +3,7 @@
 //!
 //! Container framing and metadata types are target-independent (including
 //! `wasm32-unknown-unknown`). `DataFusion` `TableProvider` integration lives in
-//! [`table`] under `feature = "datafusion"` on non-WASM targets.
+//! the `table` module under `feature = "datafusion"` on non-WASM targets.
 
 mod codec;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]

@@ -24,7 +24,7 @@
 //!   ledger, so export, restore and replay reproduce it with no side table.
 //! - MANIFEST-CACHE-1: the engine table that answers questions is a cache of
 //!   the data file. Its identity (the manifest's `load`) is made of the
-//!   table and the two files' digests ([`dataset_cache_id`]); the engine
+//!   table and the two files' digests ([`crate::analytics::dataset_cache_id`]); the engine
 //!   rebuilds it from files of exactly those digests on a miss.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,7 +190,7 @@ pub struct DatasetManifest {
     pub version: String,
     /// The admitted object type the rows are typed by.
     pub object_type: String,
-    /// The cache identity: [`dataset_cache_id`] of the table and the two
+    /// The cache identity: [`crate::analytics::dataset_cache_id`] of the table and the two
     /// files' digests (MANIFEST-CACHE-1).
     pub load: String,
     /// The source upload.
