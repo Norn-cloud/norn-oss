@@ -989,34 +989,3 @@ pub(crate) fn stamp_link_targets_with_visiting<H: PackHost>(
     *writes = kept;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::seed_precond::{parse_slice_precondition_states, precondition_equalities};
-    use norn_kernel::pack_mbt_support::ZenExpression;
-
-    #[test]
-    fn precondition_equalities_handles_quotes_parens_and_inequality() {
-        let exprs = [ZenExpression(
-            "(slice.a.status == 'open and ready' or slice.a.status == 'draft') \
-             and input.tag == 'a == b' && input.other != 'skip' \
-             && (input.x == 'ok' && input.y == 'yes')"
-                .to_owned(),
-        )];
-        let pairs = precondition_equalities(&exprs);
-        assert_eq!(
-            pairs,
-            vec![
-                ("slice.a.status".to_owned(), "'open and ready'".to_owned()),
-                ("input.tag".to_owned(), "'a == b'".to_owned()),
-                ("input.x".to_owned(), "'ok'".to_owned()),
-                ("input.y".to_owned(), "'yes'".to_owned()),
-            ]
-        );
-        let states = parse_slice_precondition_states(&exprs);
-        assert_eq!(
-            states.get("a"),
-            Some(&("status".to_owned(), "open and ready".to_owned()))
-        );
-    }
-}

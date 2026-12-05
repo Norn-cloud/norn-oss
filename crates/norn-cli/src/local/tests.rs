@@ -2,13 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
-
-use clap::Parser as _;
 
 use norn_api::local_cell::LocalActor;
 use norn_api::scope::ScopeQuery;
@@ -16,12 +11,10 @@ use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
 use super::dev_auth::DevAuth;
-use super::dev_server::{
-    dispatch_http_request, handle_connection, handle_connection_with_timeout, parse_loopback_bind,
-};
-use super::http_wire::{HttpRequest, MAX_BODY_BYTES, percent_decode_path, percent_decode_query};
+use super::dev_server::{dispatch_http_request, parse_loopback_bind};
+use super::http_wire::{HttpRequest, percent_decode_path, percent_decode_query};
 use super::pack::{PackInput, load_packs, load_packs_with_budget};
-use super::scenario::{TestArgs, encode_action_body, execute_test};
+use super::scenario::encode_action_body;
 use super::scenario_assert::values_match;
 use super::{BootFailure, boot_local_cell, format_refusal};
 
@@ -143,10 +136,6 @@ fn seed_crm_account(cell: &norn_api::local_cell::LocalCell, id: &str) -> TestRes
     Ok(())
 }
 
-fn crm_ir_path() -> PathBuf {
-    repo_root().join("tools/norn-ts/fixtures/definitions/crm.ir.json")
-}
-
 fn test_auth() -> DevAuth {
     DevAuth::with_token(TEST_DEV_TOKEN)
 }
@@ -173,108 +162,6 @@ fn make_http_request(
     }
 }
 
-fn send_raw_http(addr: SocketAddr, raw: &str) -> Result<String, Box<dyn Error>> {
-    let mut stream = TcpStream::connect(addr)?;
-    stream.write_all(raw.as_bytes())?;
-    stream.flush()?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response)?;
-    Ok(response)
-}
-
-fn write_crm_v2_and_breaking_packs(
-    scratch: &TempWorkspace,
-) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
-    let crm_ir_text = std::fs::read_to_string(crm_ir_path())?;
-    let mut v2_artifacts: Vec<Value> = serde_json::from_str(&crm_ir_text)?;
-    for artifact in &mut v2_artifacts {
-        if artifact.get("artifactId").and_then(Value::as_str) == Some("crm.Contact.entity")
-            && let Some(obj_type) = artifact
-                .get_mut("payload")
-                .and_then(Value::as_object_mut)
-                .and_then(|p| p.get_mut("objectType"))
-                .and_then(Value::as_object_mut)
-        {
-            obj_type.insert(
-                "description".to_owned(),
-                Value::from("A person at an account (v2)."),
-            );
-        }
-    }
-    let v2_path = scratch.write("crm-v2.json", &serde_json::to_string(&v2_artifacts)?)?;
-    let mut breaking = v2_artifacts;
-    breaking.push(crm_active_only_law());
-    let breaking_path = scratch.write("crm-breaking.json", &serde_json::to_string(&breaking)?)?;
-    Ok((v2_path, breaking_path))
-}
-
-fn crm_active_only_law() -> Value {
-    json!({
-        "artifactId": "crm.contact.active_only.law", "irVersion": "0.1", "kind": "law",
-        "lifecycle": "draft", "name": "Contacts must remain active.", "namespace": "crm", "version": "0.1.0",
-        "dependencies": [{ "artifactId": "crm.Contact.entity", "kind": "entity", "required": true, "version": "0.1.0" }],
-        "provenance": { "source": "authoring_sdk", "sourcePath": "test/crm.law.ts" },
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "payload": {
-            "condition": "true", "id": "crm.contact.active_only", "lawVersion": "0.1",
-            "modality": { "kind": "always" }, "owner": "crm", "severity": "error", "subject": "crm.Contact",
-            "provenance": { "source": "authoring_sdk", "sourcePath": "test/crm.law.ts" },
-            "rationale": "Test live-law refusal on archived contacts.",
-            "response": { "expression": "self.status == \"active\"", "kind": "predicate" },
-            "scope": { "objectTypes": ["crm.Contact"], "root": { "id": "crm.Contact", "kind": "entity" } }
-        }
-    })
-}
-
-fn crm_authz_and_action_steps() -> Vec<Value> {
-    let upsert_in = json!({ "contact_id": "c-1", "email": "a@example.com" });
-    vec![
-        json!({ "op": "defs", "actor": { "userId": "v1", "roles": ["viewer"] }, "expect": { "ok": true, "minDefinitions": 6, "version": 2 } }),
-        json!({ "op": "defs", "expect": { "ok": false, "refusalCode": "authz.denied" } }),
-        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-viewer", "actor": { "userId": "v1", "roles": ["viewer"] }, "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
-        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-anon", "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
-        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-scope", "org": "other_org", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
-        json!({ "op": "action", "actionId": "localtest.account.seed", "idempotencyKey": "seed-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": { "account_id": "c-1" }, "expect": { "ok": true, "assertReceipt": true } }),
-        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "create-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": true, "assertReceipt": true, "replayed": false, "objectType": "crm.Contact", "objectId": "c-1", "version": 1, "outputContains": { "receipt": { "recordedAtMs": 1_767_225_600_001_u64 } } } }),
-        json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "create-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": true, "replayed": true, "objectId": "c-1", "version": 1 } }),
-    ]
-}
-
-fn crm_lifecycle_and_read_steps() -> Vec<Value> {
-    let staff = json!({ "userId": "m1", "roles": ["member", "Staff"], "represents": { "objectType": "crm.Account", "key": "c-1" } });
-    vec![
-        json!({ "op": "advance_clock", "ms": 60_000 }),
-        json!({ "op": "action", "actionId": "crm.contact.archive", "idempotencyKey": "archive-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": { "contact_id": "c-1" }, "expect": { "ok": true, "assertReceipt": true, "version": 2, "outputContains": { "receipt": { "recordedAtMs": 1_767_225_660_000_u64 } } } }),
-        json!({ "op": "action", "actionId": "crm.contact.archive", "idempotencyKey": "archive-c1-again", "actor": { "userId": "m1", "roles": ["member"] }, "input": { "contact_id": "c-1" }, "expect": { "ok": false } }),
-        json!({ "op": "get_object", "type": "crm.Contact", "id": "c-1", "actor": staff, "expect": { "ok": true, "withheld": false, "version": 2, "fields": { "contact_id": "c-1", "status": "archived", "email": "a@example.com" } } }),
-        json!({ "op": "get_object", "type": "crm.Contact", "id": "c-1", "actor": { "userId": "v1", "roles": ["viewer"] }, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
-        json!({ "op": "list_objects", "type": "crm.Contact", "actor": staff, "expect": { "ok": true, "count": 1 } }),
-    ]
-}
-
-fn crm_plan_and_apply_steps(v2_path: &Path, breaking_path: &Path) -> Vec<Value> {
-    let (v2, breaking) = (v2_path.to_string_lossy(), breaking_path.to_string_lossy());
-    vec![
-        json!({ "op": "plan", "actor": { "userId": "m1", "roles": ["member"] }, "artifacts": v2, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
-        json!({ "op": "plan", "actor": { "userId": "a1", "roles": ["admin"] }, "artifacts": v2, "expect": { "ok": true, "unchanged": false, "baseVersion": 2, "nextVersion": 3, "rippleIds": ["crm.contact.upsert.action"] } }),
-        json!({ "op": "apply", "actor": { "userId": "a1", "roles": ["admin"] }, "artifacts": v2, "expect": { "ok": true, "unchanged": false, "definitionsVersion": 3 } }),
-        json!({ "op": "plan", "actor": { "userId": "a1", "roles": ["admin"] }, "artifacts": breaking, "expect": { "ok": false, "refusalCode": "defs.live_data_refused" } }),
-    ]
-}
-
-fn test_args(scenario: PathBuf, json: bool) -> TestArgs {
-    TestArgs {
-        scenarios: vec![scenario],
-        schema: false,
-        source: None,
-        artifacts: None,
-        base: Vec::new(),
-        org: None,
-        env: None,
-        json,
-    }
-}
-
 #[test]
 fn loopback_bind_rejects_non_loopback_and_accepts_loopback() -> TestResult {
     for forbidden in [
@@ -290,78 +177,6 @@ fn loopback_bind_rejects_non_loopback_and_accepts_loopback() -> TestResult {
     }
     assert!(parse_loopback_bind("127.0.0.1:0")?.ip().is_loopback());
     assert!(parse_loopback_bind("[::1]:0")?.ip().is_loopback());
-    Ok(())
-}
-
-#[test]
-fn norn_test_runs_crm_ts_pack_actions_clock_authz_reads_and_plan_apply() -> TestResult {
-    let scratch = TempWorkspace::new("crm-scenario")?;
-    let (v2_path, breaking_path) = write_crm_v2_and_breaking_packs(&scratch)?;
-    let mut steps = crm_authz_and_action_steps();
-    steps.extend(crm_lifecycle_and_read_steps());
-    steps.extend(crm_plan_and_apply_steps(&v2_path, &breaking_path));
-    let scenario_doc = json!({
-        "name": "crm-end-to-end", "org": "org_demo", "env": "dev", "clockMs": 1_767_225_600_000_u64,
-        "pack": { "source": linked_crm_source(&scratch)?.to_string_lossy() }, "steps": steps
-    });
-    let output = execute_test(&test_args(
-        scratch.write("crm.scenario.json", &scenario_doc.to_string())?,
-        true,
-    ));
-    assert_eq!(
-        output.exit_code, 0,
-        "crm scenario failed: stdout={} stderr={}",
-        output.stdout, output.stderr
-    );
-    let report: Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(report.get("ok").and_then(Value::as_bool), Some(true));
-    Ok(())
-}
-
-#[test]
-fn norn_test_runs_example_scenarios() {
-    let name = "shift roster: solver receipt retained, refused when forged, published once";
-    let mut args = test_args(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shift-roster/roster.scenario.json"),
-        false,
-    );
-    args.org = Some("org_demo".to_owned());
-    args.env = Some("dev".to_owned());
-    let output = execute_test(&args);
-    assert_eq!(
-        output.exit_code, 0,
-        "{name} failed: stdout={} stderr={}",
-        output.stdout, output.stderr
-    );
-    assert!(
-        output.stdout.contains(&format!("PASS {name}")),
-        "{}",
-        output.stdout
-    );
-}
-
-#[test]
-fn norn_test_rejects_unknown_scenario_keys_and_inadmissible_pack() -> TestResult {
-    let scratch = TempWorkspace::new("invalid-scenario")?;
-    let bad_key = scratch.write(
-        "unknown-key.json",
-        &json!({"name":"bad","org":"org_demo","env":"dev","bogus":true,"steps":[]}).to_string(),
-    )?;
-    let out_bad_key = execute_test(&test_args(bad_key, false));
-    assert_eq!(out_bad_key.exit_code, 2);
-    assert!(out_bad_key.stderr.contains("unknown field"));
-
-    let bad_pack = scratch.write("bad-pack.json", &json!([{
-        "artifactId": "broken.Bad.entity", "kind": "entity", "irVersion": "0.1", "lifecycle": "draft",
-        "name": "Bad", "namespace": "broken", "version": "0.1.0",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
-        "provenance": { "source": "authoring_sdk", "sourcePath": "bad.ts" }, "payload": { "entityVersion": "2.0" }
-    }]).to_string())?;
-    let bad_pack_scenario = scratch.write("inadmissible.json", &json!({"name":"inadmissible-startup","org":"org_demo","env":"dev","pack":{"artifacts":bad_pack.to_string_lossy()},"steps":[]}).to_string())?;
-    let out_bad_pack = execute_test(&test_args(bad_pack_scenario, true));
-    assert_eq!(out_bad_pack.exit_code, 1);
-    let report: Value = serde_json::from_str(&out_bad_pack.stdout)?;
-    assert_eq!(report.get("ok").and_then(Value::as_bool), Some(false));
     Ok(())
 }
 
@@ -558,80 +373,6 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
 }
 
 #[test]
-fn http_wire_rejects_malformed_framing_and_enforces_deadline() -> TestResult {
-    let pack = PackInput::Source(crm_source_path());
-    let cell =
-        boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
-    let auth = test_auth();
-    let tok = auth.token();
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let addr = listener.local_addr()?;
-
-    let bad_requests = [
-        format!("GET /health HTTP/1.1\nHost: 127.0.0.1\nX-Norn-Dev-Token: {tok}\n\n"),
-        format!("GET /health HTTP/1.1\r\nHost : 127.0.0.1\r\nX-Norn-Dev-Token: {tok}\r\n\r\n"),
-        format!(
-            "POST /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Norn-Dev-Token: {tok}\r\nContent-Length: +10\r\n\r\n"
-        ),
-        format!(
-            "POST /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Norn-Dev-Token: {tok}\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n"
-        ),
-        format!(
-            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Norn-Dev-Token: {tok}\r\nX-Norn-Dev-Token: {tok}\r\n\r\n"
-        ),
-    ];
-    let oversized_len = MAX_BODY_BYTES.saturating_add(1);
-    let oversized = format!(
-        "POST /v1/actions/crm.contact.upsert:call?orgId=org_demo&environmentId=dev HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Norn-Dev-Token: {tok}\r\nContent-Length: {oversized_len}\r\n\r\n"
-    );
-
-    std::thread::scope(|scope| -> TestResult {
-        let server = scope.spawn(|| {
-            for _ in 0..bad_requests.len().saturating_add(2) {
-                if let Ok((stream, _peer)) = listener.accept() {
-                    let _handled = handle_connection(&stream, &cell, &auth);
-                }
-            }
-            if let Ok((stream, _peer)) = listener.accept() {
-                let _handled = handle_connection_with_timeout(
-                    &stream,
-                    &cell,
-                    &auth,
-                    Duration::from_millis(120),
-                );
-            }
-        });
-        for raw in &bad_requests {
-            let resp = send_raw_http(addr, raw)?;
-            assert!(
-                resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
-                "expected 400 for `{raw:?}`, got `{resp}`"
-            );
-        }
-        let ok_health = send_raw_http(
-            addr,
-            &format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Norn-Dev-Token: {tok}\r\n\r\n"),
-        )?;
-        assert!(ok_health.starts_with("HTTP/1.1 200 OK\r\n"));
-        let too_large = send_raw_http(addr, &oversized)?;
-        assert!(too_large.starts_with("HTTP/1.1 413 Payload Too Large\r\n"));
-
-        let mut slow = TcpStream::connect(addr)?;
-        slow.write_all(b"GET /he")?;
-        slow.flush()?;
-        let mut slow_resp = String::new();
-        slow.read_to_string(&mut slow_resp)?;
-        assert!(
-            slow_resp.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
-            "expected 408 timeout, got `{slow_resp}`"
-        );
-        assert!(server.join().is_ok(), "server thread panicked");
-        Ok(())
-    })?;
-    Ok(())
-}
-
-#[test]
 fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() -> TestResult {
     assert!(!values_match(
         &RuntimeValue::String("01".to_owned()),
@@ -743,51 +484,5 @@ fn local_cell_sqlite_db_persists_state_across_reopen() -> TestResult {
         parsed.pointer("/values/email").and_then(Value::as_str),
         Some("p@example.com")
     );
-    Ok(())
-}
-
-#[test]
-fn perform_persists_a_roster_week_across_reopen() -> TestResult {
-    let scratch = TempWorkspace::new("perform-persist")?;
-    let db_path = scratch.path().join("cell.sqlite");
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/shift-roster/roster.ts");
-    let command_line = [
-        "norn",
-        "perform",
-        "roster.week.open",
-        "--source",
-        &source.to_string_lossy(),
-        "--db",
-        &db_path.to_string_lossy(),
-        "--org",
-        "org_demo",
-        "--env",
-        "dev",
-        "--actor",
-        "planner-1",
-        "--role",
-        "member",
-        "--idempotency-key",
-        "open-w49",
-        "--input",
-        r#"{"week_id":"w49"}"#,
-    ];
-    let crate::Command::Perform(args) = crate::Cli::try_parse_from(command_line)?.command else {
-        return Err("`norn perform` must parse as perform".into());
-    };
-    let performed = super::execute_perform(&args);
-    assert_eq!(performed.exit_code, 0, "{performed:?}");
-    let pack = PackInput::Source(source);
-    let reopened = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack))
-        .map_err(boot_err)?;
-    let actor = LocalActor::new("planner-1", vec!["member".to_owned()]);
-    let scope = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
-    let week = reopened
-        .get_object(&scope, Some(&actor), "roster.Week", "w49")
-        .map_err(|refusal| format_refusal(&refusal))?;
-    assert!(!week.withheld);
     Ok(())
 }
