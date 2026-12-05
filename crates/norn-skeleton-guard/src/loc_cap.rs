@@ -941,6 +941,15 @@ pub fn check_loc_cap(
     found: &BTreeMap<String, usize>,
     baseline_json: &str,
 ) -> Result<Vec<Violation>, BaselineError> {
+    check_loc_cap_with_limit(found, baseline_json, MAX_NON_TEST_LOC)
+}
+
+/// Checks file LOC with a configurable cap and the workspace's frozen ceilings.
+pub fn check_loc_cap_with_limit(
+    found: &BTreeMap<String, usize>,
+    baseline_json: &str,
+    limit: usize,
+) -> Result<Vec<Violation>, BaselineError> {
     let baseline = parse_loc_baseline(baseline_json)?;
     let mut out = Vec::new();
     for (path, &loc) in found {
@@ -950,19 +959,17 @@ pub fn check_loc_cap(
                     "loc-cap-exceeded",
                     format!(
                         "{path} has {loc} non-test LOC, exceeding its frozen ceiling of {ceiling} \
-                         in crates/norn-skeleton-guard/loc-baseline.json (cap: {}). \
-                         Split the file into smaller modules; ceilings are shrink-only.",
-                        baseline.max_non_test_loc
+                         in crates/norn-skeleton-guard/loc-baseline.json (cap: {limit}). \
+                         Split the file into smaller modules; ceilings are shrink-only."
                     ),
                 ));
             }
-        } else if loc > baseline.max_non_test_loc {
+        } else if loc > limit {
             out.push(violation(
                 "loc-cap-exceeded",
                 format!(
-                    "{path} has {loc} non-test LOC, exceeding the {} non-test LOC cap. \
-                     Split the file into smaller modules; new entries in loc-baseline.json are forbidden.",
-                    baseline.max_non_test_loc
+                    "{path} has {loc} non-test LOC, exceeding the {limit} non-test LOC cap. \
+                     Split the file into smaller modules; new entries in loc-baseline.json are forbidden."
                 ),
             ));
         }

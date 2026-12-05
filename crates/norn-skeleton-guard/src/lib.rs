@@ -1,9 +1,7 @@
 //! Skeleton guard: enforces `knowledge/architecture/build-plan-2026-09-09/SKELETON.md`.
 //!
-//! Evaluates [`CRATES`] against `cargo metadata`, checks `boundary.json` layout,
-//! enforces `norn-ir` `validate_*` rules, and pins shrink-only allowlists to
-//! `baseline.json`, `loc-baseline.json`, `test-loc-baseline.json`, and `lint-pin.json`.
-//!
+//! Checks crate boundaries against `cargo metadata`, validates `boundary.json` layout,
+//! and enforces the shrink-only baselines.
 //! # What is checked, per dependency kind
 //!
 //! - **All direct kinds:** `norn-*` edge table, ring-0 host/runtime and evaluator
@@ -27,11 +25,13 @@ pub mod ci {
     pub mod source;
     pub mod yaml;
 }
+pub mod config;
 pub mod lint_pin;
 pub mod loc_cap;
 pub mod markdown;
 pub mod ratchet;
 mod raw_json;
+pub mod report;
 pub mod ring0_boundary;
 pub mod test_loc;
 pub mod tzdb_pin;

@@ -8,9 +8,11 @@ use std::time::Instant;
 use cargo_metadata::{Metadata, MetadataCommand};
 use clap::{Args, Parser, Subcommand};
 use norn_skeleton_guard::ci::cache::{ScanStats, resolve_cache_dir, scan_workspace_metrics};
-use norn_skeleton_guard::loc_cap::check_loc_cap;
+use norn_skeleton_guard::config::Config;
+use norn_skeleton_guard::loc_cap::check_loc_cap_with_limit;
 use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
 use norn_skeleton_guard::ratchet::check_ratchets;
+use norn_skeleton_guard::report::{Options, Report, Sections};
 use norn_skeleton_guard::ring0_boundary::{
     check_ring0_dependencies, check_ring0_ui_modules, check_ring1_ui_feature_seam,
     check_ring1_ui_source_seam, ring0_ui_modules,
@@ -30,6 +32,9 @@ const GUARD_REL: &str = "crates/norn-skeleton-guard";
     about = "Fast workspace architecture and quality guard with worktree-shared caching"
 )]
 struct Cli {
+    /// Override the optional workspace norn-guard.toml file.
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: CliCommand,
 }
@@ -38,25 +43,67 @@ struct Cli {
 enum CliCommand {
     /// Run the core workspace guards.
     Check(CheckArgs),
+    /// Report duplicate functions, complexity, workspace shape, and test paradigms.
+    Report(ReportArgs),
 }
 
 #[derive(Args)]
 struct CheckArgs {
-    /// Workspace root directory (auto-detected from current directory when omitted).
-    #[arg(long)]
-    root: Option<PathBuf>,
+    #[command(flatten)]
+    workspace: WorkspaceArgs,
     /// Base git ref for shrink-only and ratchet checks (defaults to `NORN_CI_BASE` when set).
     #[arg(long)]
     base: Option<String>,
+    /// Override the content-addressed cache directory.
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct WorkspaceArgs {
+    /// Workspace root directory (auto-detected from current directory when omitted).
+    #[arg(long)]
+    root: Option<PathBuf>,
     /// Emit structured JSON report to stdout.
     #[arg(long)]
     json: bool,
     /// Disable the worktree-shared content-addressed cache.
     #[arg(long)]
     no_cache: bool,
-    /// Override the content-addressed cache directory.
+}
+
+#[derive(Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each report selector is an independent CLI flag"
+)]
+#[command(
+    after_help = "All reports run when no section is selected. Exit status is advisory by default."
+)]
+struct ReportArgs {
+    #[command(flatten)]
+    workspace: WorkspaceArgs,
+    /// Find duplicate production functions.
     #[arg(long)]
-    cache_dir: Option<PathBuf>,
+    clones: bool,
+    /// Report function complexity and source limits.
+    #[arg(long)]
+    complexity: bool,
+    /// Show first-party crate and workspace size.
+    #[arg(long)]
+    shape: bool,
+    /// Audit test functions for structured paradigms.
+    #[arg(long)]
+    tests: bool,
+    /// Use LCOV line coverage to calculate CRAP scores.
+    #[arg(long, value_name = "PATH")]
+    lcov: Option<PathBuf>,
+    /// Fail when any selected report finds a violation.
+    #[arg(long)]
+    strict: bool,
+    /// Base Git ref for the test ratchet (defaults to `NORN_CI_BASE` or `HEAD`).
+    #[arg(long, value_name = "REF")]
+    base: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -84,7 +131,7 @@ fn find_workspace_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|err| format!("read current_dir: {err}"))?;
     let mut cursor = cwd.as_path();
     loop {
-        if cursor.join(GUARD_REL).join("baseline.json").is_file() {
+        if cursor.join("Cargo.toml").is_file() && cursor.join("crates").is_dir() {
             return Ok(cursor.to_path_buf());
         }
         let Some(parent) = cursor.parent() else {
@@ -219,25 +266,24 @@ fn run_parallel_scans(
     Ok((metrics, scan, metadata_res?, aux_res?))
 }
 
-fn run_check(args: &CheckArgs) -> Result<GuardReport, String> {
+fn run_check(root: &Path, config: &Config, args: &CheckArgs) -> Result<GuardReport, String> {
     let started = Instant::now();
-    let root = find_workspace_root(args.root.as_deref())?;
     let guard_dir = root.join(GUARD_REL);
     let base_ref = args
         .base
         .clone()
         .or_else(|| std::env::var("NORN_CI_BASE").ok());
-    let cache_dir = resolve_cache_dir(&root, args.cache_dir.as_deref(), args.no_cache);
+    let cache_dir = resolve_cache_dir(root, args.cache_dir.as_deref(), args.workspace.no_cache);
 
     let baseline_json = read_text(&guard_dir.join("baseline.json"))?;
     let loc_baseline_json = read_text(&guard_dir.join("loc-baseline.json"))?;
     let test_loc_baseline_json = read_text(&root.join(TEST_LOC_BASELINE))?;
     let md_baseline_json = read_text(&root.join(MARKDOWN_BASELINE))?;
     let lint_pin_json = read_text(&guard_dir.join("lint-pin.json"))?;
-    let base_baseline = base_test_loc_baseline(&root, base_ref.as_deref())?;
+    let base_baseline = base_test_loc_baseline(root, base_ref.as_deref())?;
 
     let (metrics, scan, metadata, (ts_loc, md_violations, ring0_ui_found)) = run_parallel_scans(
-        &root,
+        root,
         cache_dir.as_deref(),
         &md_baseline_json,
         base_ref.is_some(),
@@ -247,13 +293,21 @@ fn run_check(args: &CheckArgs) -> Result<GuardReport, String> {
     push_check(
         &mut checks,
         "non-doc-comments",
-        metrics.rust_comments.clone(),
+        if config.limits.allow_non_doc_comments {
+            Vec::new()
+        } else {
+            metrics.rust_comments.clone()
+        },
     );
     push_check(
         &mut checks,
         "loc-cap",
-        check_loc_cap(&metrics.non_test, &loc_baseline_json)
-            .map_err(|err| format!("check loc cap: {err}"))?,
+        check_loc_cap_with_limit(
+            &metrics.non_test,
+            &loc_baseline_json,
+            config.limits.max_file_loc,
+        )
+        .map_err(|err| format!("check loc cap: {err}"))?,
     );
     push_check(
         &mut checks,
@@ -290,10 +344,10 @@ fn run_check(args: &CheckArgs) -> Result<GuardReport, String> {
         .collect();
     push_check(&mut checks, "raw-json", raw_json_violations);
     let (lint_violations, _) = metrics
-        .check_lint_pin(&root, &lint_pin_json)
+        .check_lint_pin(root, &lint_pin_json)
         .map_err(|err| format!("check lint pin: {err}"))?;
     push_check(&mut checks, "lint-pin", lint_violations);
-    push_check(&mut checks, "zen-pin", check_zen(&root, &metadata)?);
+    push_check(&mut checks, "zen-pin", check_zen(root, &metadata)?);
 
     let total_violations = checks.iter().fold(0_usize, |acc, check| {
         acc.saturating_add(check.violations.len())
@@ -337,36 +391,69 @@ fn render_human(report: &GuardReport, out: &mut impl Write) -> io::Result<()> {
     )
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let CliCommand::Check(args) = cli.command;
-    let report = match run_check(&args) {
-        Ok(report) => report,
-        Err(err) => {
-            drop(writeln!(io::stderr().lock(), "norn-guard error: {err}"));
-            return ExitCode::from(2);
-        }
-    };
-
+fn write_report<T: Serialize>(
+    report: &T,
+    json: bool,
+    render: impl FnOnce(&T, &mut io::StdoutLock<'_>) -> io::Result<()>,
+) -> Result<(), String> {
     let mut stdout = io::stdout().lock();
-    let write_res = if args.json {
-        serde_json::to_string_pretty(&report)
+    let written = if json {
+        serde_json::to_string_pretty(report)
             .map_err(io::Error::other)
             .and_then(|json| writeln!(stdout, "{json}"))
     } else {
-        render_human(&report, &mut stdout)
+        render(report, &mut stdout)
     };
-    if let Err(err) = write_res {
-        drop(writeln!(
-            io::stderr().lock(),
-            "norn-guard output error: {err}"
-        ));
-        return ExitCode::from(2);
-    }
+    written.map_err(|err| format!("output error: {err}"))
+}
 
-    if report.ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+fn run(cli: Cli) -> Result<bool, String> {
+    let workspace = match &cli.command {
+        CliCommand::Check(args) => &args.workspace,
+        CliCommand::Report(args) => &args.workspace,
+    };
+    let root = find_workspace_root(workspace.root.as_deref())?;
+    let config = Config::load(&root, cli.config.as_deref())?;
+    match cli.command {
+        CliCommand::Check(args) => {
+            let report = run_check(&root, &config, &args)?;
+            write_report(&report, args.workspace.json, |value, out| {
+                render_human(value, out)
+            })?;
+            Ok(report.ok)
+        }
+        CliCommand::Report(args) => {
+            let cache = resolve_cache_dir(&root, None, args.workspace.no_cache);
+            let base = args.base.or_else(|| std::env::var("NORN_CI_BASE").ok());
+            let report = Report::run(
+                &root,
+                &config,
+                &Options {
+                    sections: Sections {
+                        clones: args.clones,
+                        complexity: args.complexity,
+                        shape: args.shape,
+                        tests: args.tests,
+                    },
+                    cache: cache.as_deref(),
+                    lcov: args.lcov.as_deref(),
+                    base: base.as_deref().unwrap_or("HEAD"),
+                    strict: args.strict,
+                },
+            )?;
+            write_report(&report, args.workspace.json, |value, out| value.render(out))?;
+            Ok(report.ok())
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(err) => {
+            drop(writeln!(io::stderr().lock(), "norn-guard error: {err}"));
+            ExitCode::from(2)
+        }
     }
 }

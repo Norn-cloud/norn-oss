@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use syn::visit::Visit;
@@ -197,7 +198,7 @@ impl<'ast> Visit<'ast> for ModTreeCollector {
     }
 }
 
-fn extract_mod_tree(file: &syn::File) -> Result<Vec<ModNode>, syn::Error> {
+pub(crate) fn extract_mod_tree(file: &syn::File) -> Result<Vec<ModNode>, syn::Error> {
     let mut collector = ModTreeCollector {
         nodes: Vec::new(),
         parse_error: None,
@@ -284,7 +285,7 @@ fn resolve_nodes(
     }
 }
 
-fn resolve_mod_tree(path: &Path, tree: &[ModNode]) -> Vec<ModDecl> {
+pub(crate) fn resolve_mod_tree(path: &Path, tree: &[ModNode]) -> Vec<ModDecl> {
     let file_dir = path.parent().unwrap_or_else(|| Path::new(""));
     let mod_rs = path
         .file_name()
@@ -352,14 +353,13 @@ fn cache_entry_path(cache_dir: &Path, hash_hex: &str) -> PathBuf {
     cache_dir.join(prefix).join(format!("{hash_hex}.json"))
 }
 
-fn read_cached_summary(cache_dir: &Path, hash_hex: &str) -> Option<FileScanSummary> {
+fn read_cached_summary<T: DeserializeOwned>(cache_dir: &Path, hash_hex: &str) -> Option<T> {
     let path = cache_entry_path(cache_dir, hash_hex);
     let bytes = std::fs::read(path).ok()?;
-    let summary: FileScanSummary = serde_json::from_slice(&bytes).ok()?;
-    (summary.schema == CACHE_SCHEMA_VERSION).then_some(summary)
+    serde_json::from_slice(&bytes).ok()
 }
 
-fn write_cached_summary(cache_dir: &Path, hash_hex: &str, summary: &FileScanSummary) {
+fn write_cached_summary(cache_dir: &Path, hash_hex: &str, summary: &impl Serialize) {
     let final_path = cache_entry_path(cache_dir, hash_hex);
     let Some(parent) = final_path.parent() else {
         return;
@@ -382,17 +382,19 @@ fn write_cached_summary(cache_dir: &Path, hash_hex: &str, summary: &FileScanSumm
     }
 }
 
-fn scan_or_load_file(
+fn scan_or_load_file<T: DeserializeOwned + Serialize>(
     abs_path: &Path,
     cache_dir: Option<&Path>,
     hits: &AtomicUsize,
     misses: &AtomicUsize,
-) -> Result<FileScanSummary, ScanError> {
+    summarize: &impl Fn(&Path, &str) -> Result<T, ScanError>,
+    valid: &impl Fn(&T) -> bool,
+) -> Result<T, ScanError> {
     let bytes =
         std::fs::read(abs_path).map_err(|err| ScanError::Io(abs_path.to_path_buf(), err))?;
     let hash_hex = cache_dir.map(|_| hex::encode(Sha256::digest(&bytes)));
     if let (Some(dir), Some(hash)) = (cache_dir, hash_hex.as_deref())
-        && let Some(cached) = read_cached_summary(dir, hash)
+        && let Some(cached) = read_cached_summary(dir, hash).filter(valid)
     {
         hits.fetch_add(1, Ordering::Relaxed);
         return Ok(cached);
@@ -403,7 +405,7 @@ fn scan_or_load_file(
             std::io::Error::new(std::io::ErrorKind::InvalidData, err),
         )
     })?;
-    let summary = scan_source_summary(abs_path, &text)?;
+    let summary = summarize(abs_path, &text)?;
     misses.fetch_add(1, Ordering::Relaxed);
     if let (Some(dir), Some(hash)) = (cache_dir, hash_hex.as_deref()) {
         write_cached_summary(dir, hash, &summary);
@@ -411,7 +413,7 @@ fn scan_or_load_file(
     Ok(summary)
 }
 
-fn find_loc_test_files(decls: &BTreeMap<PathBuf, Vec<ModDecl>>) -> BTreeSet<PathBuf> {
+pub(crate) fn find_loc_test_files(decls: &BTreeMap<PathBuf, Vec<ModDecl>>) -> BTreeSet<PathBuf> {
     let mut has_incoming: BTreeSet<PathBuf> = BTreeSet::new();
     for found in decls.values() {
         for decl in found {
@@ -519,7 +521,7 @@ fn find_ratchet_test_files(decls: &BTreeMap<PathBuf, Vec<ModDecl>>) -> BTreeSet<
     test_files
 }
 
-fn cargo_test_target_files(
+pub(crate) fn cargo_test_target_files(
     root: &Path,
     decls: &BTreeMap<PathBuf, Vec<ModDecl>>,
 ) -> Result<BTreeSet<PathBuf>, ScanError> {
@@ -707,6 +709,18 @@ pub fn scan_workspace_metrics(
     root: &Path,
     cache_dir: Option<&Path>,
 ) -> Result<(SourceMetrics, ScanStats), ScanError> {
+    let (summaries, stats) = scan_cached_files(root, cache_dir, scan_source_summary, |summary| {
+        summary.schema == CACHE_SCHEMA_VERSION
+    })?;
+    Ok((aggregate_metrics(root, &summaries)?, stats))
+}
+
+pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    summarize: impl Fn(&Path, &str) -> Result<T, ScanError> + Sync,
+    valid: impl Fn(&T) -> bool + Sync,
+) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
     let walker = walkdir::WalkDir::new(root.join("crates"))
         .sort_by_file_name()
         .into_iter()
@@ -728,39 +742,39 @@ pub fn scan_workspace_metrics(
     let hits = AtomicUsize::new(0);
     let misses = AtomicUsize::new(0);
 
-    let per_worker: Vec<Result<Vec<(PathBuf, FileScanSummary)>, ScanError>> =
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                handles.push(scope.spawn(|| {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                        let Some(abs_path) = files.get(idx) else {
-                            break;
-                        };
-                        let summary = scan_or_load_file(abs_path, cache_dir, &hits, &misses)?;
-                        let rel = abs_path
-                            .strip_prefix(root)
-                            .unwrap_or(abs_path)
-                            .to_path_buf();
-                        local.push((rel, summary));
-                    }
-                    Ok(local)
-                }));
-            }
-            let mut results = Vec::with_capacity(workers);
-            for handle in handles {
-                match handle.join() {
-                    Ok(res) => results.push(res),
-                    Err(_) => results.push(Err(ScanError::Io(
-                        root.join("crates"),
-                        std::io::Error::other("scanner worker panicked"),
-                    ))),
+    let per_worker: Vec<Result<Vec<(PathBuf, T)>, ScanError>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(abs_path) = files.get(idx) else {
+                        break;
+                    };
+                    let summary =
+                        scan_or_load_file(abs_path, cache_dir, &hits, &misses, &summarize, &valid)?;
+                    let rel = abs_path
+                        .strip_prefix(root)
+                        .unwrap_or(abs_path)
+                        .to_path_buf();
+                    local.push((rel, summary));
                 }
+                Ok(local)
+            }));
+        }
+        let mut results = Vec::with_capacity(workers);
+        for handle in handles {
+            match handle.join() {
+                Ok(res) => results.push(res),
+                Err(_) => results.push(Err(ScanError::Io(
+                    root.join("crates"),
+                    std::io::Error::other("scanner worker panicked"),
+                ))),
             }
-            results
-        });
+        }
+        results
+    });
 
     let mut summaries = BTreeMap::new();
     for batch in per_worker {
@@ -769,7 +783,6 @@ pub fn scan_workspace_metrics(
         }
     }
 
-    let metrics = aggregate_metrics(root, &summaries)?;
     let stats = ScanStats {
         files_scanned: total_files,
         cache_hits: hits.load(Ordering::Relaxed),
@@ -777,5 +790,5 @@ pub fn scan_workspace_metrics(
         workers,
         cache_dir: cache_dir.map(|dir| dir.display().to_string()),
     };
-    Ok((metrics, stats))
+    Ok((summaries, stats))
 }
