@@ -34,7 +34,7 @@ releaseTest("the runnable guide executes and native/WASM admission receipts agre
 
 releaseTest("each core status row executes one named release test", () => {
   const run = spawnSync("python3", ["-I", "scripts/ci/runnable_status.py"], {
-    cwd: root, encoding: "utf8", timeout: 12 * 600_000,
+    cwd: root, encoding: "utf8", timeout: 12 * 600_000, maxBuffer: 64 * 1024 * 1024,
   })
   expect(run.error).toBeUndefined()
   if (run.status !== 0) throw new Error(run.stderr + run.stdout)
