@@ -1941,3 +1941,62 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
     assert!(golden.keys().all(|name| current.contains_key(name)));
     Ok(())
 }
+
+#[test]
+fn goals_constraint_register_enforces_bound_order() -> TestResult {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../registry/packs/goals/artifacts");
+    let mut files = Vec::new();
+    json_files(&dir, ".json", &mut files);
+    files.sort();
+    let base: Vec<_> = files
+        .iter()
+        .map(|p| -> Result<Box<RawValue>, Box<dyn Error>> {
+            Ok(RawValue::from_string(std::fs::read_to_string(p)?)?)
+        })
+        .collect::<Result<_, _>>()?;
+    let cell = LocalCell::open_in_memory(
+        demo_scope(),
+        DEFAULT_LOCAL_CLOCK_MS,
+        &LocalCellPacks {
+            base_artifacts: &base,
+            app_artifacts: &[],
+        },
+    )
+    .map_err(|err| refusal_err(&err))?;
+    let (query, member) = (
+        action_query(None),
+        LocalActor::new("u1", vec!["member".to_owned()]),
+    );
+    let goal = json!({"input":{"id":"g1","name":"Safe","priority_tier":"safety_harm_floor","scope_owner":"ops","status":"active"},"idempotencyKey":"g1"}).to_string();
+    cell.call_action(&query, Some(&member), "goals.goal.register", &goal)
+        .map_err(|err| refusal_err(&err))?;
+    for (id, lo, hi, allow) in [
+        ("c-inv", Some(json!(10)), Some(json!(5)), false),
+        ("c-inv-neg", Some(json!(-2)), Some(json!(-5)), false),
+        ("c-ord", Some(json!(5)), Some(json!(10)), true),
+        ("c-eq", Some(json!(5)), Some(json!(5)), true),
+        ("c-lo-null", Some(json!(null)), Some(json!(-5)), true),
+        ("c-hi-null", Some(json!(5)), Some(json!(null)), true),
+        ("c-both-null", Some(json!(null)), Some(json!(null)), true),
+        ("c-omitted", None, Some(json!(-5)), true),
+    ] {
+        let mut input = json!({"id":id,"goal_id":"g1","name":id,"predicate_expr":"m <= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"unit_code":"1","rationale":"r"});
+        let obj = input.as_object_mut().ok_or("object")?;
+        if let Some(v) = lo {
+            obj.insert("lower_bound".to_owned(), v);
+        }
+        if let Some(v) = hi {
+            obj.insert("upper_bound".to_owned(), v);
+        }
+        let body = json!({"input": input, "idempotencyKey": id}).to_string();
+        let res = cell.call_action(&query, Some(&member), "goals.constraint.register", &body);
+        if allow {
+            res.map_err(|err| format!("{id}: {}", refusal_err(&err)))?;
+        } else {
+            let err = refusal_err(&res.err().ok_or_else(|| format!("{id} must refuse"))?);
+            assert!(err.contains("precondition"), "{id}: {err}");
+        }
+    }
+    Ok(())
+}

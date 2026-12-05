@@ -177,7 +177,7 @@
           {
             "artifactId": "goals.constraint.register.action",
             "version": "0.1.0",
-            "digest": "f30c91da082f56c2ff4338bbf978f01f9fcd4d715464711bc16ea045fb6cebb7"
+            "digest": "28b6f9eb99fc7bb77adcb040bef4d20d2b10143648600f6360823cf1f64df7e8"
           },
           {
             "artifactId": "goals.goal.register.action",
@@ -195,7 +195,7 @@
           "goals.Objective.non_negative_weight",
           "goals.Objective.valid_bounds"
         ],
-        "digest": "fd763bbdf0fbc85bf86cb254f3896e83024a53f3b658ac8408c44c1e47e09d37"
+        "digest": "ff53b037f9495fa07a9c373866fa9c6b6427facd7848f618df371daf8f72b837"
       }
     }
   }
