@@ -481,7 +481,7 @@ export function lowerMarkings(def: MarkingsDef, options: EnvelopeOptions): Entit
 export const PROPERTY_TYPE_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
 
 /** Blank-value check matching Rust `c.is_whitespace() || c == '\u{FEFF}'` (Unicode White_Space + BOM). */
-const BLANK_VOCABULARY_VALUE = /^[\s\u0085\uFEFF]*$/
+const BLANK_VOCABULARY_VALUE = /^[\s\u0085]*$/
 
 /** Static/pack-versioned enum vocabulary lowered to `PropertyTypeCatalogRootV2`. */
 export interface VocabularyDef {
