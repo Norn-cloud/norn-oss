@@ -20,6 +20,7 @@
     "core.ReversibleEvent.interface",
     "core.ReversibleEvent.no_reversal_of_reversal.law",
     "core.ReversibleEvent.reversal_flag_requires_link.law",
+    "core.TaxonomyTerm.entity",
     "core.TimeInterval.interface",
     "core.ValuedEvent.effects_balance.law",
     "core.ValuedEvent.interface",

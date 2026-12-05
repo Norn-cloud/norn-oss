@@ -51,6 +51,12 @@
       "required": false
     },
     {
+      "artifactId": "core.TaxonomyTerm.entity",
+      "kind": "entity",
+      "version": "0.1.0",
+      "required": false
+    },
+    {
       "artifactId": "core.TimeInterval.interface",
       "kind": "entity",
       "version": "0.1.0",
@@ -207,6 +213,11 @@
             "digest": "aa672fe03ee7d38439b5233bc441b1273b73552a4bd90ec4a5c53333d81b3f29"
           },
           {
+            "artifactId": "core.TaxonomyTerm.entity",
+            "version": "0.1.0",
+            "digest": "06c6cb9a97fdf62a3dc106c09ae638e7b9a7b07bc3c2af97416dfc9507af6f0f"
+          },
+          {
             "artifactId": "core.TimeInterval.interface",
             "version": "0.1.0",
             "digest": "d846dcf72448a05baaa4e59c3de2786b2136829bcc9becac7843a51098031207"
@@ -300,7 +311,7 @@
         "laws": [
           "core.analytics.restatement_policy"
         ],
-        "digest": "ba22deb9eace186d7b475f5ba4174a81aab532418deba051d4fb6dd380e81e0e"
+        "digest": "d13c8a925a8d7860123d58808193d9b8c12dd5f866ff624ce97ed1f792e6597c"
       }
     }
   }
