@@ -83,67 +83,111 @@ fn dec(text: &str) -> Result<RuntimeValue, String> {
         .map_err(|err| format!("decimal {text}: {err}"))
 }
 
+fn env_val(
+    kind: &str,
+    id: &str,
+    ns: &str,
+    name: &str,
+    payload: &serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "irVersion": "0.1",
+        "artifactId": id,
+        "version": "1.0.0",
+        "kind": kind,
+        "namespace": ns,
+        "name": name,
+        "lifecycle": "active",
+        "scope": {},
+        "dependencies": [],
+        "provenance": {"source": "system"},
+        "payload": payload
+    })
+}
+
+fn ent(raw_obj: &str) -> Result<serde_json::Value, String> {
+    let obj: serde_json::Value = serde_json::from_str(raw_obj).map_err(|e| format!("{e}"))?;
+    let full = obj
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("entity name")?;
+    let (ns, name) = full.split_once('.').ok_or("entity ns.Name")?;
+    Ok(env_val(
+        "entity",
+        &format!("{full}.entity"),
+        ns,
+        name,
+        &json!({"entityVersion": "2.0", "objectType": obj}),
+    ))
+}
+
+fn law(raw_spec: &str) -> Result<serde_json::Value, String> {
+    let mut spec: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw_spec).map_err(|e| format!("{e}"))?;
+    let id = spec
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("law id")?
+        .to_owned();
+    let name = spec
+        .remove("name")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or("law name")?;
+    let subject = spec
+        .get("subject")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("law subject")?
+        .to_owned();
+    let (ns, _) = subject.split_once('.').ok_or("law ns")?;
+    spec.insert("lawVersion".to_owned(), json!("0.1"));
+    spec.insert("owner".to_owned(), json!(ns));
+    spec.insert("severity".to_owned(), json!("error"));
+    spec.insert("provenance".to_owned(), json!({"source": "authoring_sdk"}));
+    spec.insert(
+        "scope".to_owned(),
+        json!({"root": {"kind": "entity", "id": &subject}, "objectTypes": [&subject]}),
+    );
+    spec.insert("modality".to_owned(), json!({"kind": "always"}));
+    Ok(env_val(
+        "law",
+        &format!("{id}.law"),
+        ns,
+        &name,
+        &serde_json::Value::Object(spec),
+    ))
+}
+
+fn parse_pack(name: &str, raw: Vec<serde_json::Value>) -> Result<AdmittedPack, String> {
+    let envelopes: Vec<ArtifactEnvelope> = raw
+        .into_iter()
+        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    AdmittedPack::from_envelopes(name, &envelopes)
+}
+
+fn parse_pack_specs(name: &str, ents: &[&str], laws: &[&str]) -> Result<AdmittedPack, String> {
+    let mut raw = Vec::with_capacity(ents.len().saturating_add(laws.len()));
+    for item in ents {
+        raw.push(ent(item)?);
+    }
+    for item in laws {
+        raw.push(law(item)?);
+    }
+    parse_pack(name, raw)
+}
+
 fn self_loop_entity_envelope() -> Result<ArtifactEnvelope, String> {
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": "obs.Ticket.entity", "version": "1.0.0",
-        "kind": "entity", "namespace": "obs", "name": "Ticket", "lifecycle": "active",
-        "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "obs.Ticket",
-                "identity": [{"name": "primary", "properties": ["ticket_id"]}],
-                "properties": [
-                    {"id": "ticket_id", "type": {"kind": "text"}},
-                    {"id": "amount", "type": {"kind": "decimal", "scale": 2}},
-                    {
-                        "id": "status",
-                        "default": "open",
-                        "type": {
-                            "kind": "enum",
-                            "values": [
-                                {"value": "open"},
-                                {"value": "closed"}
-                            ]
-                        }
-                    }
-                ],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["closed"],
-                    "immutable": ["closed"],
-                    "transitions": [
-                        {"id": "touch", "from": ["open"], "to": "open"},
-                        {"id": "close", "from": ["open"], "to": "closed"}
-                    ]
-                }]
-            }
-        }
-    }))
-    .map_err(|err| format!("ticket entity: {err}"))
+    let val = ent(
+        r#"{"name":"obs.Ticket","identity":[{"name":"primary","properties":["ticket_id"]}],"properties":[{"id":"ticket_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"touch","from":["open"],"to":"open"},{"id":"close","from":["open"],"to":"closed"}]}]}"#,
+    )?;
+    serde_json::from_value(val).map_err(|err| format!("ticket entity: {err}"))
 }
 
 fn positive_amount_law_envelope() -> Result<ArtifactEnvelope, String> {
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": "obs.Ticket.positive_amount.law", "version": "1.0.0",
-        "kind": "law", "namespace": "obs", "name": "Positive amount", "lifecycle": "active",
-        "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-        "payload": {
-            "lawVersion": "0.1",
-            "id": "obs.Ticket.positive_amount",
-            "owner": "obs",
-            "severity": "error",
-            "rationale": "Open tickets carry a positive amount.",
-            "provenance": {"source": "authoring_sdk"},
-            "scope": {"root": {"kind": "entity", "id": "obs.Ticket"}, "objectTypes": ["obs.Ticket"]},
-            "subject": "obs.Ticket",
-            "condition": "self.status == 'open'",
-            "modality": {"kind": "always"},
-            "response": {"kind": "predicate", "expression": "self.amount > 0"}
-        }
-    }))
-    .map_err(|err| format!("ticket law: {err}"))
+    let val = law(
+        r#"{"id":"obs.Ticket.positive_amount","name":"Positive amount","subject":"obs.Ticket","condition":"self.status == 'open'","rationale":"Open tickets carry a positive amount.","response":{"kind":"predicate","expression":"self.amount > 0"}}"#,
+    )?;
+    serde_json::from_value(val).map_err(|err| format!("ticket law: {err}"))
 }
 
 fn seed_two_open_tickets(
@@ -701,76 +745,34 @@ fn virtual_clock_delivers_due_timer_across_clean_reopen() -> Result<(), String> 
 #[test]
 fn static_gap_detector_catches_dangling_comp_heuristic_reversal_and_dual_rule_sod_bypass()
 -> Result<(), String> {
-    let raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "fin.Payout.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "fin", "name": "Payout", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "fin.Payout",
-                    "immutable": true,
-                    "properties": [
-                        {"id": "payout_id", "type": {"kind": "text"}},
-                        {"id": "requester", "type": {"kind": "text"}},
-                        {"id": "region", "type": {"kind": "text"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "fin.payout.reverse.action", "version": "1.0.0",
-            "kind": "action", "namespace": "fin", "name": "Reverse payout", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "actionId": "fin.payout.reverse",
-                "scopeRequired": ["orgId"],
-                "idempotent": true,
-                "ledgered": true,
-                "inputSchema": {"type": "object", "properties": {"payout_id": {"type": "string"}}, "required": ["payout_id"]},
-                "outputSchema": {"type": "object", "properties": {"payout_id": {"type": "string"}}, "required": ["payout_id"]},
-                "writes": [{"entityKind": "fin.Payout", "change": "created"}],
-                "compensation": {"actionId": "fin.payout.nonexistent"}
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "fin.access.policy", "version": "1.0.0",
-            "kind": "policy", "namespace": "fin", "name": "Dual rule bypass", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "accessVersion": "0.1",
-                "policyId": "fin.access",
-                "rules": [
-                    {
-                        "ruleId": "reverse_with_sod",
-                        "actions": ["fin.payout.reverse"],
-                        "resourceType": "fin.Payout",
-                        "scope": {"dimensions": ["org"]},
-                        "allOf": [
-                            {"role": {"anyOf": ["treasury"]}},
-                            {"resource": {"name": "requester", "op": "ne", "value": {"principalAttribute": "subject_id"}}}
-                        ]
-                    },
-                    {
-                        "ruleId": "admin_bypass_without_sod",
-                        "actions": ["fin.payout.reverse"],
-                        "resourceType": "fin.Payout",
-                        "scope": {"dimensions": ["org"]},
-                        "allOf": [
-                            {"role": {"anyOf": ["admin"]}},
-                            {"resource": {"name": "region", "op": "ne", "value": {"principalAttribute": "department"}}}
-                        ]
-                    }
-                ]
-            }
-        }),
-    ];
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let pack = AdmittedPack::from_envelopes("fin_edge", &envelopes)?;
+    let pack = parse_pack(
+        "fin_edge",
+        vec![
+            ent(
+                r#"{"name":"fin.Payout","immutable":true,"properties":[{"id":"payout_id","type":{"kind":"text"}},{"id":"requester","type":{"kind":"text"}},{"id":"region","type":{"kind":"text"}}]}"#,
+            )?,
+            env_val(
+                "action",
+                "fin.payout.reverse.action",
+                "fin",
+                "Reverse payout",
+                &serde_json::from_str(
+                    r#"{"actionId":"fin.payout.reverse","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"outputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"writes":[{"entityKind":"fin.Payout","change":"created"}],"compensation":{"actionId":"fin.payout.nonexistent"}}"#,
+                )
+                .map_err(|e| format!("{e}"))?,
+            ),
+            env_val(
+                "policy",
+                "fin.access.policy",
+                "fin",
+                "Dual rule bypass",
+                &serde_json::from_str(
+                    r#"{"accessVersion":"0.1","policyId":"fin.access","rules":[{"ruleId":"reverse_with_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["treasury"]}},{"resource":{"name":"requester","op":"ne","value":{"principalAttribute":"subject_id"}}}]},{"ruleId":"admin_bypass_without_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["admin"]}},{"resource":{"name":"region","op":"ne","value":{"principalAttribute":"department"}}}]}]}"#,
+                )
+                .map_err(|e| format!("{e}"))?,
+            ),
+        ],
+    )?;
     let report = analyze_static_gaps(&pack);
 
     assert!(report.gaps.iter().any(|g| matches!(
@@ -787,79 +789,24 @@ fn static_gap_detector_catches_dangling_comp_heuristic_reversal_and_dual_rule_so
 }
 
 fn build_gap_pack() -> Result<AdmittedPack, String> {
-    let raw_envelopes = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "gap.JournalEntry.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "gap", "name": "JournalEntry", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "gap.JournalEntry",
-                    "immutable": true,
-                    "properties": [
-                        {"id": "entry_id", "type": {"kind": "text"}},
-                        {"id": "orphan_flag", "type": {"kind": "boolean"}},
-                        {
-                            "id": "status",
-                            "default": "open",
-                            "type": {
-                                "kind": "enum",
-                                "values": [
-                                    {"value": "open"},
-                                    {"value": "stuck"},
-                                    {"value": "ghost"},
-                                    {"value": "closed"}
-                                ]
-                            }
-                        }
-                    ],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["closed"],
-                        "immutable": ["closed"],
-                        "transitions": [
-                            {"id": "stall", "from": ["open"], "to": "stuck", "guards": ["self.orphan_flag"]},
-                            {"id": "close", "from": ["open"], "to": "closed"}
-                        ]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "gap.journal.post.action", "version": "1.0.0",
-            "kind": "action", "namespace": "gap", "name": "Post journal", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "actionId": "gap.journal.post",
-                "scopeRequired": ["orgId"],
-                "idempotent": true,
-                "ledgered": true,
-                "inputSchema": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {"entry_id": {"type": "string"}},
-                    "required": ["entry_id"]
-                },
-                "outputSchema": {"type": "object", "additionalProperties": false, "properties": {"entry_id": {"type": "string"}}, "required": ["entry_id"]},
-                "effectProgram": {
-                    "kind": "upsert_input_object",
-                    "objectIdField": "entry_id",
-                    "objectKind": "gap.JournalEntry",
-                    "entityArtifactId": "gap.JournalEntry.entity",
-                    "entityArtifactVersion": "1.0.0",
-                    "writeMode": {"kind": "create_only"}
-                },
-                "writes": [{"entityKind": "gap.JournalEntry", "change": "created"}]
-            }
-        }),
-    ];
-    let envelopes: Vec<ArtifactEnvelope> = raw_envelopes
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|err| format!("envelope: {err}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    AdmittedPack::from_envelopes("gap_pack", &envelopes)
+    parse_pack(
+        "gap_pack",
+        vec![
+            ent(
+                r#"{"name":"gap.JournalEntry","immutable":true,"properties":[{"id":"entry_id","type":{"kind":"text"}},{"id":"orphan_flag","type":{"kind":"boolean"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"stuck"},{"value":"ghost"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"stall","from":["open"],"to":"stuck","guards":["self.orphan_flag"]},{"id":"close","from":["open"],"to":"closed"}]}]}"#,
+            )?,
+            env_val(
+                "action",
+                "gap.journal.post.action",
+                "gap",
+                "Post journal",
+                &serde_json::from_str(
+                    r#"{"actionId":"gap.journal.post","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"effectProgram":{"kind":"upsert_input_object","objectIdField":"entry_id","objectKind":"gap.JournalEntry","entityArtifactId":"gap.JournalEntry.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"writes":[{"entityKind":"gap.JournalEntry","change":"created"}]}"#,
+                )
+                .map_err(|e| format!("{e}"))?,
+            ),
+        ],
+    )
 }
 
 #[test]
@@ -945,24 +892,9 @@ fn law_example_parity_positive_case_fails_on_stale_law_revision() -> Result<(), 
             expected: Verdict::Holds,
         },
     ]);
-    let stale_law: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": "obs.Ticket.positive_amount.law", "version": "1.0.0",
-        "kind": "law", "namespace": "obs", "name": "Positive amount (stale)", "lifecycle": "active",
-        "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-        "payload": {
-            "lawVersion": "0.1",
-            "id": "obs.Ticket.positive_amount",
-            "owner": "obs",
-            "severity": "error",
-            "rationale": "Stale revision with different activation condition.",
-            "provenance": {"source": "authoring_sdk"},
-            "scope": {"root": {"kind": "entity", "id": "obs.Ticket"}, "objectTypes": ["obs.Ticket"]},
-            "subject": "obs.Ticket",
-            "condition": "self.status == 'closed'",
-            "modality": {"kind": "always"},
-            "response": {"kind": "predicate", "expression": "self.amount > 0"}
-        }
-    }))
+    let stale_law: ArtifactEnvelope = serde_json::from_value(law(
+        r#"{"id":"obs.Ticket.positive_amount","name":"Positive amount (stale)","subject":"obs.Ticket","condition":"self.status == 'closed'","rationale":"Stale revision with different activation condition.","response":{"kind":"predicate","expression":"self.amount > 0"}}"#,
+    )?)
     .map_err(|err| format!("stale law: {err}"))?;
     let host_laws = vec![stale_law];
     let err = run_pack_mbt(&pack, |_| {
@@ -979,49 +911,15 @@ fn law_example_parity_positive_case_fails_on_stale_law_revision() -> Result<(), 
 }
 
 fn invariant_order_pack() -> Result<AdmittedPack, String> {
-    let raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "obs.Order.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "obs", "name": "Order", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "obs.Order",
-                    "properties": [
-                        {"id": "order_id", "type": {"kind": "text"}},
-                        {"id": "total", "type": {"kind": "decimal", "scale": 2}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
-                    ],
-                    "invariants": [
-                        {"id": "positive_total", "expression": "self.total > 0", "message": "total must be positive"}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "obs.Order.positive_total_law.law", "version": "1.0.0",
-            "kind": "law", "namespace": "obs", "name": "Invariant-backed law", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "obs.Order.positive_total_law",
-                "owner": "obs",
-                "severity": "error",
-                "rationale": "All orders satisfy positive_total.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "obs.Order"}, "objectTypes": ["obs.Order"]},
-                "subject": "obs.Order",
-                "modality": {"kind": "always"},
-                "response": {"kind": "invariant", "objectType": "obs.Order", "invariantId": "positive_total"}
-            }
-        }),
-    ];
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    AdmittedPack::from_envelopes("inv_law", &envelopes)
+    parse_pack_specs(
+        "inv_law",
+        &[
+            r#"{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}"#,
+        ],
+        &[
+            r#"{"id":"obs.Order.positive_total_law","name":"Invariant-backed law","subject":"obs.Order","rationale":"All orders satisfy positive_total.","response":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}"#,
+        ],
+    )
 }
 
 #[test]
@@ -1100,59 +998,15 @@ fn observed_sqlite_cell_credits_invariant_backed_law_holds() -> Result<(), Strin
 
 #[test]
 fn guard_fallback_succeeds_after_law_blocked_prefix_walk() -> Result<(), String> {
-    let raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "fb.Job.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "fb", "name": "Job", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "fb.Job",
-                    "properties": [
-                        {"id": "job_id", "type": {"kind": "text"}},
-                        {"id": "ready", "type": {"kind": "boolean"}},
-                        {"id": "status", "default": "draft", "type": {"kind": "enum", "values": [
-                            {"value": "draft"}, {"value": "mid"}, {"value": "staged"}, {"value": "done"}
-                        ]}}
-                    ],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["draft"],
-                        "terminal": ["done"],
-                        "transitions": [
-                            {"id": "to_mid", "from": ["draft"], "to": "mid"},
-                            {"id": "to_staged", "from": ["mid"], "to": "staged"},
-                            {"id": "finish", "from": ["staged"], "to": "done", "guards": ["self.ready"]}
-                        ]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "fb.Job.mid_ready.law", "version": "1.0.0",
-            "kind": "law", "namespace": "fb", "name": "Mid requires ready", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "fb.Job.mid_ready",
-                "owner": "fb",
-                "severity": "error",
-                "rationale": "mid requires ready=true (so direct walk with ready=false fails on to_mid after seeding draft).",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "fb.Job"}, "objectTypes": ["fb.Job"]},
-                "subject": "fb.Job",
-                "condition": "self.status == 'mid'",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.ready"}
-            }
-        }),
-    ];
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let pack = AdmittedPack::from_envelopes("guard_fallback", &envelopes)?;
+    let pack = parse_pack_specs(
+        "guard_fallback",
+        &[
+            r#"{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":["self.ready"]}]}]}"#,
+        ],
+        &[
+            r#"{"id":"fb.Job.mid_ready","name":"Mid requires ready","subject":"fb.Job","condition":"self.status == 'mid'","rationale":"mid requires ready=true (so direct walk with ready=false fails on to_mid after seeding draft).","response":{"kind":"predicate","expression":"self.ready"}}"#,
+        ],
+    )?;
     let report = run_pack_mbt(&pack, |_| BareHost::open(&pack, true, false))?;
     assert_eq!(report.uncovered_guard_refusals, Vec::<String>::new());
     assert!(report.evidence.contains(&(
@@ -1164,52 +1018,14 @@ fn guard_fallback_succeeds_after_law_blocked_prefix_walk() -> Result<(), String>
 
 #[test]
 fn dst_oracle_catches_fault_injected_corrupted_linked_create() -> Result<(), String> {
-    let raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "lnk.Parent.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "lnk", "name": "Parent", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "lnk.Parent",
-                    "properties": [{"id": "parent_id", "type": {"kind": "text"}}]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "lnk.Child.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "lnk", "name": "Child", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "lnk.Child",
-                    "properties": [
-                        {"id": "child_id", "type": {"kind": "text"}},
-                        {"id": "note", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
-                    ],
-                    "links": [{
-                        "id": "parent",
-                        "target": "lnk.Parent",
-                        "cardinality": {"from": "many", "to": "one", "required": true}
-                    }],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["closed"],
-                        "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]
-                    }]
-                }
-            }
-        }),
-    ];
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let pack = AdmittedPack::from_envelopes("linked_fault_dst", &envelopes)?;
+    let pack = parse_pack_specs(
+        "linked_fault_dst",
+        &[
+            r#"{"name":"lnk.Parent","properties":[{"id":"parent_id","type":{"kind":"text"}}]}"#,
+            r#"{"name":"lnk.Child","properties":[{"id":"child_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"links":[{"id":"parent","target":"lnk.Parent","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}"#,
+        ],
+        &[],
+    )?;
     let err = run_pack_dst(
         &pack,
         PackDstConfig {
@@ -1233,85 +1049,17 @@ fn dst_oracle_catches_fault_injected_corrupted_linked_create() -> Result<(), Str
 }
 
 fn linked_and_invariant_pack() -> Result<AdmittedPack, String> {
-    let raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "mix.Account.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "mix", "name": "Account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "mix.Account",
-                    "properties": [
-                        {"id": "account_id", "type": {"kind": "text"}},
-                        {"id": "active", "type": {"kind": "boolean"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "mix.Charge.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "mix", "name": "Charge", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "mix.Charge",
-                    "properties": [
-                        {"id": "charge_id", "type": {"kind": "text"}},
-                        {"id": "total", "type": {"kind": "decimal", "scale": 2}}
-                    ],
-                    "links": [{
-                        "id": "account",
-                        "target": "mix.Account",
-                        "cardinality": {"from": "many", "to": "one", "required": true}
-                    }],
-                    "invariants": [
-                        {"id": "positive_total", "expression": "self.total > 0", "message": "total must be positive"}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "mix.Charge.active_account.law", "version": "1.0.0",
-            "kind": "law", "namespace": "mix", "name": "Linked active account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "mix.Charge.active_account",
-                "owner": "mix",
-                "severity": "error",
-                "rationale": "Charges require an active linked account.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "mix.Charge"}, "objectTypes": ["mix.Charge"]},
-                "subject": "mix.Charge",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.account.active == true"}
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "mix.Charge.positive_total.law", "version": "1.0.0",
-            "kind": "law", "namespace": "mix", "name": "Invariant total positive", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "mix.Charge.positive_total_law",
-                "owner": "mix",
-                "severity": "error",
-                "rationale": "All charges satisfy positive_total.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "mix.Charge"}, "objectTypes": ["mix.Charge"]},
-                "subject": "mix.Charge",
-                "modality": {"kind": "always"},
-                "response": {"kind": "invariant", "objectType": "mix.Charge", "invariantId": "positive_total"}
-            }
-        }),
-    ];
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    AdmittedPack::from_envelopes("linked_and_inv", &envelopes)
+    parse_pack_specs(
+        "linked_and_inv",
+        &[
+            r#"{"name":"mix.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}"#,
+            r#"{"name":"mix.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"mix.Account","cardinality":{"from":"many","to":"one","required":true}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}"#,
+        ],
+        &[
+            r#"{"id":"mix.Charge.active_account","name":"Linked active account","subject":"mix.Charge","rationale":"Charges require an active linked account.","response":{"kind":"predicate","expression":"self.account.active == true"}}"#,
+            r#"{"id":"mix.Charge.positive_total_law","name":"Invariant total positive","subject":"mix.Charge","rationale":"All charges satisfy positive_total.","response":{"kind":"invariant","objectType":"mix.Charge","invariantId":"positive_total"}}"#,
+        ],
+    )
 }
 
 #[test]
@@ -1370,131 +1118,20 @@ fn observed_sqlite_cell_credits_invariant_law_alongside_linked_predicate_law() -
     Ok(())
 }
 
-fn link_only_subtype_envelopes() -> Vec<serde_json::Value> {
-    vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "lo.PremiumCharge.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "lo", "name": "PremiumCharge", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "lo.PremiumCharge",
-                    "extends": "lo.Charge",
-                    "properties": [{"id": "tier", "type": {"kind": "text"}}]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "lo.PremiumCharge.subtype_active.law", "version": "1.0.0",
-            "kind": "law", "namespace": "lo", "name": "Subtype active account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "lo.PremiumCharge.subtype_active",
-                "owner": "lo",
-                "severity": "error",
-                "rationale": "Premium charges linked to an account require it to be active.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "lo.PremiumCharge"}, "objectTypes": ["lo.PremiumCharge"]},
-                "subject": "lo.PremiumCharge",
-                "condition": "self.account != null",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.account.active == true"}
-            }
-        }),
-    ]
-}
-
 fn link_only_recheck_pack() -> Result<AdmittedPack, String> {
-    let mut raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "lo.Account.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "lo", "name": "Account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "lo.Account",
-                    "properties": [
-                        {"id": "account_id", "type": {"kind": "text"}},
-                        {"id": "active", "type": {"kind": "boolean"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "lo.Charge.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "lo", "name": "Charge", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "lo.Charge",
-                    "properties": [
-                        {"id": "charge_id", "type": {"kind": "text"}},
-                        {"id": "total", "type": {"kind": "decimal", "scale": 2}}
-                    ],
-                    "links": [
-                        {
-                            "id": "account",
-                            "target": "lo.Account",
-                            "cardinality": {"from": "many", "to": "one", "required": false}
-                        },
-                        {
-                            "id": "memo_ref",
-                            "target": "lo.Account",
-                            "cardinality": {"from": "many", "to": "one", "required": false}
-                        }
-                    ],
-                    "invariants": [
-                        {"id": "positive_total", "expression": "self.total > 0", "message": "total must be positive"}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "lo.Charge.active_account.law", "version": "1.0.0",
-            "kind": "law", "namespace": "lo", "name": "Linked active account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "lo.Charge.active_account",
-                "owner": "lo",
-                "severity": "error",
-                "rationale": "When linked to an account, that account must be active.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "lo.Charge"}, "objectTypes": ["lo.Charge"]},
-                "subject": "lo.Charge",
-                "condition": "self.account != null",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.account.active == true"}
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "lo.Charge.positive_total.law", "version": "1.0.0",
-            "kind": "law", "namespace": "lo", "name": "Invariant total positive", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "lo.Charge.positive_total_law",
-                "owner": "lo",
-                "severity": "error",
-                "rationale": "All charges satisfy positive_total.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "lo.Charge"}, "objectTypes": ["lo.Charge"]},
-                "subject": "lo.Charge",
-                "modality": {"kind": "always"},
-                "response": {"kind": "invariant", "objectType": "lo.Charge", "invariantId": "positive_total"}
-            }
-        }),
-    ];
-    raw.extend(link_only_subtype_envelopes());
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    AdmittedPack::from_envelopes("link_only_recheck", &envelopes)
+    parse_pack_specs(
+        "link_only_recheck",
+        &[
+            r#"{"name":"lo.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}"#,
+            r#"{"name":"lo.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}},{"id":"memo_ref","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}"#,
+            r#"{"name":"lo.PremiumCharge","extends":"lo.Charge","properties":[{"id":"tier","type":{"kind":"text"}}]}"#,
+        ],
+        &[
+            r#"{"id":"lo.Charge.active_account","name":"Linked active account","subject":"lo.Charge","condition":"self.account != null","rationale":"When linked to an account, that account must be active.","response":{"kind":"predicate","expression":"self.account.active == true"}}"#,
+            r#"{"id":"lo.Charge.positive_total_law","name":"Invariant total positive","subject":"lo.Charge","rationale":"All charges satisfy positive_total.","response":{"kind":"invariant","objectType":"lo.Charge","invariantId":"positive_total"}}"#,
+            r#"{"id":"lo.PremiumCharge.subtype_active","name":"Subtype active account","subject":"lo.PremiumCharge","condition":"self.account != null","rationale":"Premium charges linked to an account require it to be active.","response":{"kind":"predicate","expression":"self.account.active == true"}}"#,
+        ],
+    )
 }
 
 #[test]
@@ -1658,130 +1295,20 @@ fn observed_sqlite_cell_records_subtype_hold_on_ancestor_addressed_link() -> Res
     Ok(())
 }
 
-fn inherited_immutability_raw_envelopes() -> Vec<serde_json::Value> {
-    vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.ImmParent.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "ImmParent", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.ImmParent",
-                    "immutable": true,
-                    "properties": [
-                        {"id": "imm_id", "type": {"kind": "text"}},
-                        {"id": "memo", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
-                    ],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["closed"],
-                        "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.ImmChild.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "ImmChild", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.ImmChild",
-                    "extends": "inh.ImmParent",
-                    "properties": [{"id": "tag", "type": {"kind": "text"}}]
-                }
-            }
-        }),
-    ]
-}
-
 fn inherited_links_and_immutability_pack() -> Result<AdmittedPack, String> {
-    let mut raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.Account.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "Account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.Account",
-                    "properties": [
-                        {"id": "account_id", "type": {"kind": "text"}},
-                        {"id": "active", "type": {"kind": "boolean"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.BaseOrder.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "BaseOrder", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.BaseOrder",
-                    "properties": [
-                        {"id": "order_id", "type": {"kind": "text"}},
-                        {"id": "audit_note", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "done"}]}}
-                    ],
-                    "links": [{
-                        "id": "account",
-                        "target": "inh.Account",
-                        "cardinality": {"from": "many", "to": "one", "required": true}
-                    }],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["done"],
-                        "transitions": [{"id": "complete", "from": ["open"], "to": "done"}]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.SpecialOrder.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "SpecialOrder", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.SpecialOrder",
-                    "extends": "inh.BaseOrder",
-                    "properties": [
-                        {"id": "priority", "type": {"kind": "text"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.BaseOrder.audit_note.law", "version": "1.0.0",
-            "kind": "law", "namespace": "inh", "name": "Base order audit note", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "inh.BaseOrder.audit_note",
-                "owner": "inh",
-                "severity": "error",
-                "rationale": "Base orders and subtypes must carry a non-empty audit note.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "inh.BaseOrder"}, "objectTypes": ["inh.BaseOrder"]},
-                "subject": "inh.BaseOrder",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.audit_note != ''"}
-            }
-        }),
-    ];
-    raw.extend(inherited_immutability_raw_envelopes());
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    AdmittedPack::from_envelopes("inh_pack", &envelopes)
+    parse_pack_specs(
+        "inh_pack",
+        &[
+            r#"{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}"#,
+            r#"{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}"#,
+            r#"{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}"#,
+            r#"{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}"#,
+            r#"{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}"#,
+        ],
+        &[
+            r#"{"id":"inh.BaseOrder.audit_note","name":"Base order audit note","subject":"inh.BaseOrder","rationale":"Base orders and subtypes must carry a non-empty audit note.","response":{"kind":"predicate","expression":"self.audit_note != ''"}}"#,
+        ],
+    )
 }
 
 #[test]
@@ -1813,125 +1340,19 @@ fn inherited_required_links_laws_and_immutability_pass_mbt_dst_and_gaps() -> Res
     Ok(())
 }
 
-fn shadow_link_dst_entities() -> Vec<serde_json::Value> {
-    vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Account.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "shd", "name": "Account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "shd.Account",
-                    "properties": [
-                        {"id": "account_id", "type": {"kind": "text"}},
-                        {"id": "tier", "type": {"kind": "text"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Order.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "shd", "name": "Order", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "shd.Order",
-                    "properties": [
-                        {"id": "order_id", "type": {"kind": "text"}},
-                        {"id": "note", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "done"}]}}
-                    ],
-                    "links": [{
-                        "id": "account",
-                        "target": "shd.Account",
-                        "cardinality": {"from": "many", "to": "one", "required": true}
-                    }],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["done"],
-                        "transitions": [{"id": "complete", "from": ["open"], "to": "done"}]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Locked.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "shd", "name": "Locked", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "shd.Locked",
-                    "immutable": true,
-                    "properties": [
-                        {"id": "locked_id", "type": {"kind": "text"}},
-                        {"id": "ready", "type": {"kind": "boolean"}},
-                        {"id": "memo", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
-                    ],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["closed"],
-                        "immutable": ["open", "closed"],
-                        "transitions": [
-                            {"id": "reopen", "from": ["closed"], "to": "open"}
-                        ]
-                    }]
-                }
-            }
-        }),
-    ]
-}
-
 fn shadow_link_dst_pack() -> Result<AdmittedPack, String> {
-    let mut raw = shadow_link_dst_entities();
-    raw.extend(vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Order.has_account_id.law", "version": "1.0.0",
-            "kind": "law", "namespace": "shd", "name": "Open order has linked account id", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "shd.Order.has_account_id",
-                "owner": "shd",
-                "severity": "error",
-                "rationale": "Open orders must link to an account with a non-empty account_id.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "shd.Order"}, "objectTypes": ["shd.Order"]},
-                "subject": "shd.Order",
-                "condition": "self.status == 'open'",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.account.account_id != ''"}
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Order.enterprise_done.law", "version": "1.0.0",
-            "kind": "law", "namespace": "shd", "name": "Done order requires enterprise tier", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "shd.Order.enterprise_done",
-                "owner": "shd",
-                "severity": "error",
-                "rationale": "Completed orders require an enterprise-tier linked account.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "shd.Order"}, "objectTypes": ["shd.Order"]},
-                "subject": "shd.Order",
-                "condition": "self.status == 'done'",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.account.tier == 'enterprise'"}
-            }
-        }),
-    ]);
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    AdmittedPack::from_envelopes("shadow_link_dst", &envelopes)
+    parse_pack_specs(
+        "shadow_link_dst",
+        &[
+            r#"{"name":"shd.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}}]}"#,
+            r#"{"name":"shd.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"shd.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}"#,
+            r#"{"name":"shd.Locked","immutable":true,"properties":[{"id":"locked_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["open","closed"],"transitions":[{"id":"reopen","from":["closed"],"to":"open"}]}]}"#,
+        ],
+        &[
+            r#"{"id":"shd.Order.has_account_id","name":"Open order has linked account id","subject":"shd.Order","condition":"self.status == 'open'","rationale":"Open orders must link to an account with a non-empty account_id.","response":{"kind":"predicate","expression":"self.account.account_id != ''"}}"#,
+            r#"{"id":"shd.Order.enterprise_done","name":"Done order requires enterprise tier","subject":"shd.Order","condition":"self.status == 'done'","rationale":"Completed orders require an enterprise-tier linked account.","response":{"kind":"predicate","expression":"self.account.tier == 'enterprise'"}}"#,
+        ],
+    )
 }
 
 #[test]
