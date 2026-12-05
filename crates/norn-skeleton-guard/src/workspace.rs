@@ -288,7 +288,7 @@ impl Workspace<'_> {
         name: &'static str,
         guard: &Path,
         baseline: &dyn Fn() -> Result<String, String>,
-        metrics: &WorkspaceMetrics,
+        metrics: &SourceMetrics,
     ) -> Result<Option<Vec<Violation>>, String> {
         let out = match name {
             "non-doc-comments" if !self.config.limits.allow_non_doc_comments => {
@@ -312,7 +312,9 @@ impl Workspace<'_> {
             "lint-pin" => {
                 let pin = LintPinCheck::prepare(self.root, &read(&guard.join("lint-pin.json"))?)
                     .map_err(|err| err.to_string())?;
-                metrics.finish_lint_pin(pin).map_err(|err| err.to_string())?
+                metrics
+                    .finish_lint_pin(pin)
+                    .map_err(|err| err.to_string())?
             }
             _ => return Ok(None),
         };
