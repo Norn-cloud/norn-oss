@@ -826,7 +826,7 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
     let scope = analytics::analytics_scope();
     let mut nowhere = vacant(&scope);
     let metrics = b.get("owner", "/v1/questions:metrics", 200);
-    assert!(metrics["metrics"].as_array().unwrap().first().is_some());
+    assert_ne!(metrics["metrics"].as_array().unwrap(), &Vec::<Value>::new());
     let at = query(&scope);
     let owner = user(&scope.org_id, "owner");
     let grid = send(
