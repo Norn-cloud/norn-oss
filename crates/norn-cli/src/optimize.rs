@@ -59,6 +59,7 @@ impl WireBound {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireVariable {
     name: String,
     #[serde(default)]
@@ -70,6 +71,7 @@ struct WireVariable {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireConstraint {
     name: String,
     sense: String,
@@ -79,6 +81,7 @@ struct WireConstraint {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireObjective {
     sense: String,
     #[serde(default)]
@@ -88,6 +91,7 @@ struct WireObjective {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireStage {
     tier: String,
     label: String,
@@ -104,6 +108,7 @@ struct WireStage {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireScenarioDraw {
     #[serde(alias = "scenarioId")]
     scenario_id: String,
@@ -114,6 +119,7 @@ struct WireScenarioDraw {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireCvarConstraint {
     name: String,
     #[serde(alias = "alphaBps")]
@@ -124,6 +130,7 @@ struct WireCvarConstraint {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireSafetyFloor {
     tier: String,
     #[serde(alias = "enforcedValue")]
@@ -132,6 +139,7 @@ struct WireSafetyFloor {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct WireDecisionEconomics {
     #[serde(default, alias = "decisionId")]
     decision_id: String,
@@ -154,6 +162,7 @@ struct WireDecisionEconomics {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct WireSolverConfig {
     #[serde(default, alias = "maxSimplexIterations")]
     max_simplex_iterations: Option<usize>,
@@ -168,6 +177,7 @@ struct WireSolverConfig {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireProblem {
     #[serde(default)]
     kind: Option<String>,
@@ -185,8 +195,43 @@ struct WireProblem {
     decision_economics: Option<WireDecisionEconomics>,
     #[serde(default)]
     config: Option<WireSolverConfig>,
-    #[serde(flatten)]
-    top_level_economics: WireDecisionEconomics,
+    #[serde(default, alias = "decisionId")]
+    decision_id: String,
+    #[serde(default, alias = "falsePositiveCost")]
+    false_positive_cost: Option<f64>,
+    #[serde(default, alias = "falseNegativeCost")]
+    false_negative_cost: Option<f64>,
+    #[serde(default, alias = "underageCost")]
+    underage_cost: Option<f64>,
+    #[serde(default, alias = "overageCost")]
+    overage_cost: Option<f64>,
+    #[serde(default, alias = "safetyFloor")]
+    safety_floor: Option<WireSafetyFloor>,
+    #[serde(default)]
+    tier: Option<String>,
+    #[serde(default, alias = "enforcedValue")]
+    enforced_value: Option<f64>,
+    #[serde(default)]
+    rationale: Option<String>,
+}
+
+impl WireProblem {
+    fn into_economics(self) -> WireDecisionEconomics {
+        if let Some(econ) = self.decision_economics {
+            return econ;
+        }
+        WireDecisionEconomics {
+            decision_id: self.decision_id,
+            false_positive_cost: self.false_positive_cost,
+            false_negative_cost: self.false_negative_cost,
+            underage_cost: self.underage_cost,
+            overage_cost: self.overage_cost,
+            safety_floor: self.safety_floor,
+            tier: self.tier,
+            enforced_value: self.enforced_value,
+            rationale: self.rationale,
+        }
+    }
 }
 
 /// Execute `norn optimize` confined to the current working directory.
@@ -240,9 +285,7 @@ fn solve_problem_wire(
 ) -> CommandOutput {
     let kind = infer_problem_kind(&wire).to_owned();
     if kind == "economics" {
-        let econ = external_econ
-            .or(wire.decision_economics)
-            .unwrap_or(wire.top_level_economics);
+        let econ = external_econ.unwrap_or_else(|| wire.into_economics());
         return run_standalone_economics(&econ, as_json);
     }
 
@@ -315,7 +358,7 @@ fn infer_problem_kind(wire: &WireProblem) -> &str {
         return kind.as_str();
     }
     if wire.variables.is_empty()
-        && (!wire.top_level_economics.decision_id.is_empty() || wire.decision_economics.is_some())
+        && (!wire.decision_id.is_empty() || wire.decision_economics.is_some())
     {
         return "economics";
     }
@@ -760,5 +803,36 @@ mod tests {
             (1, Some("optimize.economics.undeclared_asymmetric_risk"))
         );
         assert_eq!(run(PathBuf::from("../out.json")).exit_code, 2);
+    }
+
+    #[test]
+    fn rejects_unknown_wire_fields() {
+        let Ok(d) = tempfile::tempdir() else { return };
+        let cases = [
+            (
+                "bad_constraint.json",
+                r#"{"kind":"lp","variables":[{"name":"x"}],"constraints":[{"name":"c","sense":"le","rhs":1.0,"coefficients":{"x":1.0}}],"objective":{"sense":"max","terms":{"x":1.0}}}"#,
+            ),
+            ("bad_top.json", r#"{"kind":"lp","unknownTopLevel":true}"#),
+        ];
+        for (name, body) in cases {
+            let p = d.path().join(name);
+            assert!(std::fs::write(&p, body).is_ok());
+            let out = execute_with_boundary(
+                &OptimizeArgs {
+                    problem: Some(p),
+                    economics: None,
+                    json: true,
+                },
+                d.path(),
+            );
+            assert_eq!(out.exit_code, 2);
+            assert!(
+                out.stderr.contains("invalid optimization problem JSON")
+                    && out.stderr.contains("unknown field"),
+                "unexpected stderr: {}",
+                out.stderr
+            );
+        }
     }
 }
