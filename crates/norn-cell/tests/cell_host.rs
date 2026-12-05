@@ -9,23 +9,25 @@
 //! SQLite host refinement, fork isolation, and commit admission.
 
 use super::common::{self, delegate_sql_engine};
-
-use std::fmt::Debug;
-use std::path::{Path, PathBuf};
-
+use norn_cell::cell_identity::CellId;
 use norn_cell::engine::{
     DefaultEngine, DoEngine, DoStorage, DoStorageEmulator, EngineFault, EngineFaultKind,
     FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue, Thrown, Transact,
     validate_bindings, validate_value,
 };
 use norn_cell::{CellError, CellStore, ClaimOutcome, Model, SqliteCell, StoreOptions};
+use norn_ir::{ActionRoot, ArtifactEnvelope, DataQualityOutcome, DecisionOutput, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
+use norn_kernel::world::outbox_ledger::ReconciliationDecision;
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommandId, CommitError, CommitReceipt, Consumed, DueTimer,
-    Effect, FactKey, FactMutation, FactState, FactVersion, FactWrite, Generation, LinkKey,
-    LinkMutation, LinkReadExpectation, LinkState, LinkWrite, LogicalTime, Observed,
-    OwnedRowsCommitProof, Performed, PredicateObject, PredicateQuery, PredicateReadExpectation,
-    PredicateReadMember, Timer,
+    ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
+    ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit,
+    CellHost, Command, CommandId, CommitError, CommitReceipt, Consumed, DecisionRefusal,
+    DecisionTurn, DueTimer, Effect, FactEvent, FactExpectation, FactKey, FactMutation, FactState,
+    FactVersion, FactWrite, Generation, LinkKey, LinkMutation, LinkReadExpectation, LinkState,
+    LinkWrite, LogicalTime, ObservationId, Observed, OwnedRowsCommitProof, Performed,
+    PredicateObject, PredicateQuery, PredicateReadExpectation, PredicateReadMember, Provenance,
+    Timer, TypeCatalog, World, WorldId, commit_action, commit_decision, load_slice,
 };
 use norn_testkit::Settings;
 use norn_testkit::cell_host::{
@@ -36,10 +38,26 @@ use norn_testkit::cell_host::{
 };
 use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase, generators as gs};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value as JVal, from_str, from_value, json};
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::SeqCst},
+};
 
-/// `LawInput` with serde, so the SQLite driver can store it.
+type LawCell<S> = SqliteCell<LawEvent, LawCommand, WireInput, S>;
+type LawNative = LawCell<NativeEngine>;
+type JsonHost<S = NativeEngine> = SqliteCell<FactEvent, JsonObject, JsonObject, S>;
+
+const MISREAD: u8 = 0;
+const SWALLOW: u8 = 1;
+const HIDE: u8 = 2;
+const DOUBLE_EXECUTION: u8 = 1;
+const STALE_RESULT: u8 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum WireInput {
     Timer(u8),
@@ -47,683 +65,206 @@ enum WireInput {
     Observed(u8),
 }
 
-impl From<&LawInput> for WireInput {
-    fn from(input: &LawInput) -> Self {
-        match input {
-            LawInput::Timer(value) => Self::Timer(*value),
-            LawInput::Result(value) => Self::Result(*value),
-            LawInput::Observed(value) => Self::Observed(*value),
-        }
+#[rustfmt::skip]
+mod harness {
+    use super::*;
+    impl From<&LawInput> for WireInput {
+        fn from(i: &LawInput) -> Self { match *i { LawInput::Timer(v) => Self::Timer(v), LawInput::Result(v) => Self::Result(v), LawInput::Observed(v) => Self::Observed(v) } }
     }
-}
-
-impl From<WireInput> for LawInput {
-    fn from(input: WireInput) -> Self {
-        match input {
-            WireInput::Timer(value) => Self::Timer(value),
-            WireInput::Result(value) => Self::Result(value),
-            WireInput::Observed(value) => Self::Observed(value),
-        }
+    impl From<WireInput> for LawInput {
+        fn from(i: WireInput) -> Self { match i { WireInput::Timer(v) => Self::Timer(v), WireInput::Result(v) => Self::Result(v), WireInput::Observed(v) => Self::Observed(v) } }
     }
-}
-
-fn law_due(due: DueTimer<WireInput>) -> DueTimer<LawInput> {
-    let Timer {
-        id,
-        due: at,
-        payload,
-    } = due.timer;
-    DueTimer {
-        timer: Timer {
-            id,
-            due: at,
-            payload: payload.into(),
-        },
-        incarnation: due.incarnation,
+    pub fn dec<T: DeserializeOwned>(v: JVal) -> T { from_value(v).expect("dec") }
+    pub fn parse<T: DeserializeOwned>(s: &str) -> T { from_str(s).expect("parse") }
+    pub fn model(s: &str) -> Model { common::model_of(&parse::<Vec<_>>(s)) }
+    pub fn law_model() -> Model { model(r#"[{"name":"law.Thing","properties":[{"id":"v","type":{"kind":"integer"}}],"links":[{"id":"rel","target":"law.Thing","cardinality":{"to":"many","from":"many"}},{"id":"owner","target":"law.Thing","cardinality":{"to":"one","from":"many"}}]},{"name":"law.Child","extends":"law.Thing"}]"#) }
+    pub fn fw_put(key: FactKey, expected: FactVersion, values: JsonObject) -> FactWrite { FactWrite { key, expected, mutation: FactMutation::Put { values } } }
+    pub fn law_due(d: DueTimer<WireInput>) -> DueTimer<LawInput> { DueTimer { timer: Timer { id: d.timer.id, due: d.timer.due, payload: d.timer.payload.into() }, incarnation: d.incarnation } }
+    pub fn law_resp(cmd: &Command<LawCommand>) -> WireInput { WireInput::from(&law_responder(cmd)) }
+    pub fn sim_dir() -> tempfile::TempDir { Path::new("/dev/shm").is_dir().then(|| tempfile::tempdir_in("/dev/shm").ok()).flatten().unwrap_or_else(|| tempfile::tempdir().expect("tmp")) }
+    pub fn hegel(test: impl Fn(TestCase) + Send + Sync + 'static) { Hegel::new(test).settings(HegelSettings::new().test_cases(64).derandomize(true).database(None)).run(); }
+    pub fn consume(c: &mut LawNative, p: &Performed<WireInput>) { c.commit(CellCommit::empty().consuming(Consumed::Result { command: p.command.clone(), generation: p.generation })).expect("cons"); }
+    pub fn jcell<S: SqlEngine>(st: CellStore<S>) -> JsonHost<S> { SqliteCell::new(st, "org_demo/dev", |c: &Command<JsonObject>| c.payload.clone()).expect("c") }
+    pub fn mem(m: Model) -> JsonHost { jcell(CellStore::open_in_memory(m).expect("s")) }
+    pub fn fact<S: SqlEngine>(c: &mut JsonHost<S>, ty: &str, id: &str, v: JVal) { let k = FactKey::new(ty, id); let ver = c.load(&k).expect("r").version; c.commit(CellCommit { writes: vec![fw_put(k, ver, dec(v))], ..CellCommit::empty() }).expect("put"); }
+    pub fn edge(s: (&str, &str), n: &str, t: (&str, &str)) -> LinkKey { LinkKey::new(FactKey::new(s.0, s.1), n, FactKey::new(t.0, t.1)) }
+    pub fn lk(key: LinkKey, e: u64, add: bool, v: JVal) -> LinkWrite { LinkWrite { key, expected: FactVersion(e), mutation: if add { LinkMutation::Add { values: dec(v) } } else { LinkMutation::Remove } } }
+    pub fn refuse<S: SqlEngine>(c: &mut JsonHost<S>, cm: CellCommit<FactEvent, JsonObject, JsonObject>) -> CommitError<CellError> { let bef = c.store().image().expect("b"); let err = c.commit(cm).expect_err("refuse"); assert_eq!(c.store().image().expect("a"), bef); err }
+    pub fn pred(ty: &str, mut f: JVal) -> PredicateQuery { f["objectType"] = json!(ty); dec(f) }
+    pub fn mems<S: SqlEngine>(c: &JsonHost<S>, q: &PredicateQuery) -> Vec<PredicateReadMember> { c.read_predicate(q, 16, u64::MAX).expect("r").expect("f").iter().map(PredicateObject::member).collect() }
+    pub fn ppin(q: &PredicateQuery, m: Vec<PredicateReadMember>) -> PredicateReadExpectation { PredicateReadExpectation { predicate: q.clone(), members: m } }
+    pub fn turn(id: &str) -> DecisionTurn { DecisionTurn { id: id.into(), now: LogicalTime::from_millis(1000), world: World::Main, consumes: None } }
+    pub fn em(c: &JsonHost, ty: &str, id: &str) -> BTreeMap<String, Vec<String>> { c.store().read().effective_markings("main", ty, id, None).expect("l").expect("c") }
+    pub fn law_cell<S: LawEngine>(e: S) -> Result<LawCell<S>, CellError> { SqliteCell::new(CellStore::from_engine(e, law_model())?, "law", law_resp) }
+    pub fn wire_commit(c: CellCommit<LawEvent, LawCommand, LawInput>) -> CellCommit<LawEvent, LawCommand, WireInput> {
+        let effects = c.effects.into_iter().map(|e| match e { Effect::Perform(cmd) => Effect::Perform(cmd), Effect::Schedule(t) => Effect::Schedule(Timer { id: t.id, due: t.due, payload: WireInput::from(&t.payload) }), Effect::CancelTimer(id) => Effect::CancelTimer(id) }).collect();
+        CellCommit { consumes: c.consumes, reads: c.reads, writes: c.writes, events: c.events, effects, links: c.links, link_reads: c.link_reads, predicate_reads: c.predicate_reads }
     }
-}
-
-fn law_model() -> Model {
-    common::model_of(&[
-        serde_json::from_value(json!({
-            "name": "law.Thing",
-            "properties": [{ "id": "v", "type": { "kind": "integer" } }],
-            "links": [
-                { "id": "rel", "target": "law.Thing", "cardinality": { "to": "many", "from": "many" } },
-                { "id": "owner", "target": "law.Thing", "cardinality": { "to": "one", "from": "many" } }
-            ]
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({ "name": "law.Child", "extends": "law.Thing" }))
-            .expect("decodes"),
-    ])
-}
-
-fn fw_put(key: FactKey, expected: FactVersion, values: JsonObject) -> FactWrite {
-    FactWrite {
-        key,
-        expected,
-        mutation: FactMutation::Put { values },
+    pub trait LawEngine: SqlEngine + Debug + Sized + 'static {
+        const FAULTS: bool = false;
+        const COMMIT_FAULTS: bool = false;
+        fn open_law_engine(path: Option<&Path>, faults: &FaultSwitch) -> Result<Self, CellError>;
     }
-}
-
-fn w_commit<E, C, I>(writes: Vec<FactWrite>) -> CellCommit<E, C, I> {
-    CellCommit {
-        writes,
-        ..CellCommit::empty()
+    impl LawEngine for NativeEngine {
+        fn open_law_engine(path: Option<&Path>, _: &FaultSwitch) -> Result<Self, CellError> { path.map_or_else(Self::open_in_memory, |p| Self::open_unsynced(p, StoreOptions::default())) }
     }
-}
-
-fn lw_commit<E, C, I>(links: Vec<LinkWrite>) -> CellCommit<E, C, I> {
-    CellCommit {
-        links,
-        ..CellCommit::empty()
+    impl<S: LawEngine> LawEngine for FaultEngine<S> {
+        const FAULTS: bool = true;
+        const COMMIT_FAULTS: bool = S::COMMIT_FAULTS;
+        fn open_law_engine(p: Option<&Path>, f: &FaultSwitch) -> Result<Self, CellError> { S::open_law_engine(p, f).map(|i| Self::new(i, f.clone())) }
     }
-}
-
-type LawCell<S> = SqliteCell<LawEvent, LawCommand, WireInput, S>;
-
-fn law_cell_responder(command: &Command<LawCommand>) -> WireInput {
-    WireInput::from(&law_responder(command))
-}
-
-/// Injected crashes require reopen, so use a RAM-backed file when available.
-fn simulator_dir() -> tempfile::TempDir {
-    let shm = Path::new("/dev/shm");
-    shm.is_dir()
-        .then(|| tempfile::tempdir_in(shm).ok())
-        .flatten()
-        .unwrap_or_else(|| tempfile::tempdir().expect("tempdir"))
-}
-
-trait LawEngine: SqlEngine + Debug + Sized + 'static {
-    const FAULTS: bool = false;
-    const COMMIT_FAULTS: bool = false;
-
-    fn open_law_engine(path: Option<&Path>, faults: &FaultSwitch) -> Result<Self, CellError>;
-}
-
-impl LawEngine for NativeEngine {
-    fn open_law_engine(path: Option<&Path>, _: &FaultSwitch) -> Result<Self, CellError> {
-        path.map_or_else(Self::open_in_memory, |path| {
-            Self::open_unsynced(path, StoreOptions::default())
-        })
+    #[derive(Debug)]
+    pub struct CommitsAfterFault<S> { inner: S, faults: FaultSwitch }
+    impl<S: LawEngine> LawEngine for CommitsAfterFault<S> { fn open_law_engine(p: Option<&Path>, f: &FaultSwitch) -> Result<Self, CellError> { S::open_law_engine(p, f).map(|inner| Self { inner, faults: f.clone() }) } }
+    impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
+        delegate_sql_engine!(inner => read_isolation, read_cache_revision, definition_writes, execute, query, execute_batch);
+        fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> { self.inner.transaction(|| match f() { r @ Err(_) if self.faults.fired() => Ok(r), r => r.map(Ok) }).and_then(|r| r) }
     }
-}
-
-impl<S: LawEngine> LawEngine for FaultEngine<S> {
-    const FAULTS: bool = true;
-    const COMMIT_FAULTS: bool = S::COMMIT_FAULTS;
-
-    fn open_law_engine(path: Option<&Path>, faults: &FaultSwitch) -> Result<Self, CellError> {
-        S::open_law_engine(path, faults).map(|inner| Self::new(inner, faults.clone()))
+    #[derive(Debug)]
+    pub struct Restricted<S>(S);
+    pub type RestrictedEngine = Restricted<NativeEngine>;
+    impl<S: LawEngine> LawEngine for Restricted<S> {
+        const COMMIT_FAULTS: bool = S::COMMIT_FAULTS;
+        fn open_law_engine(p: Option<&Path>, f: &FaultSwitch) -> Result<Self, CellError> { S::open_law_engine(p, f).map(Self) }
     }
-}
-
-/// A mutant that commits the writes of an operation after its fault fires.
-#[derive(Debug)]
-struct CommitsAfterFault<S> {
-    inner: S,
-    faults: FaultSwitch,
-}
-
-impl<S: LawEngine> LawEngine for CommitsAfterFault<S> {
-    fn open_law_engine(path: Option<&Path>, faults: &FaultSwitch) -> Result<Self, CellError> {
-        S::open_law_engine(path, faults).map(|inner| Self {
-            inner,
-            faults: faults.clone(),
-        })
-    }
-}
-
-impl<S: SqlEngine> SqlEngine for CommitsAfterFault<S> {
-    delegate_sql_engine!(inner => read_isolation, read_cache_revision, definition_writes, execute, query, execute_batch);
-
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        self.inner
-            .transaction(|| {
-                let result = f();
-                if result.is_err() && self.faults.fired() {
-                    Ok(result)
-                } else {
-                    result.map(Ok)
-                }
-            })
-            .and_then(|result| result)
-    }
-}
-#[derive(Debug)]
-struct Restricted<S>(S);
-
-impl<S: LawEngine> LawEngine for Restricted<S> {
-    const COMMIT_FAULTS: bool = S::COMMIT_FAULTS;
-
-    fn open_law_engine(path: Option<&Path>, faults: &FaultSwitch) -> Result<Self, CellError> {
-        S::open_law_engine(path, faults).map(Self)
-    }
-}
-
-impl<S: SqlEngine> SqlEngine for Restricted<S> {
-    delegate_sql_engine!(0 => platform_table_globs, read_isolation, read_cache_revision, definition_writes, transaction);
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        validate_do_sql(sql, params)?;
-        self.0.execute(sql, params)
-    }
-
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        validate_do_sql(sql, params)?;
-        validate_do_rows(self.0.query(sql, params)?)
-    }
-
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        validate_do_sql(sql, &[])?;
-        self.0.execute_batch(sql)
-    }
-}
-
-type RestrictedEngine = Restricted<NativeEngine>;
-const MAX_RESULT_ROW_BYTES: usize = 2_097_152;
-
-fn validate_do_rows(rows: Vec<Vec<SqlValue>>) -> Result<Vec<Vec<SqlValue>>, CellError> {
-    for row in &rows {
-        let bytes = row.iter().try_fold(0_usize, |total, value| {
-            validate_value(value)?;
-            let size = match value {
-                SqlValue::Null => 0,
-                SqlValue::Integer(_) | SqlValue::Real(_) => 8,
-                SqlValue::Text(text) => text.len(),
-                SqlValue::Blob(blob) => blob.len(),
-            };
-            total
-                .checked_add(size)
-                .ok_or(CellError::OutOfRange("SQL result row bytes"))
-        })?;
-        if bytes > MAX_RESULT_ROW_BYTES {
-            return Err(CellError::OutOfRange("SQL result row bytes"));
-        }
-    }
-    Ok(rows)
-}
-/// Its commits fail on the driver's armed commit faults.
-trait OpenDo: DoStorage + Debug + Sized + 'static {
-    fn over(native: NativeEngine, faults: &FaultSwitch) -> Self;
-}
-
-impl OpenDo for DoStorageEmulator {
-    fn over(native: NativeEngine, faults: &FaultSwitch) -> Self {
-        Self::new(native).with_faults(faults.clone())
-    }
-}
-
-impl<S: OpenDo> LawEngine for DoEngine<S> {
-    const COMMIT_FAULTS: bool = true;
-
-    fn open_law_engine(path: Option<&Path>, faults: &FaultSwitch) -> Result<Self, CellError> {
-        NativeEngine::open_law_engine(path, faults).map(|native| Self::new(S::over(native, faults)))
-    }
-}
-
-/// The Durable Object engine natively: the Workers transaction glue over the
-/// `transactionSync` emulator, restricted to the DO SQL subset.
-type DoLawEngine<S = DoStorageEmulator> = Restricted<DoEngine<S>>;
-
-const MISREAD: u8 = 0;
-const SWALLOW: u8 = 1;
-const HIDE: u8 = 2;
-
-#[derive(Debug)]
-struct RollbackMutant<const BUG: u8>(DoStorageEmulator);
-
-impl<const BUG: u8> OpenDo for RollbackMutant<BUG> {
-    fn over(native: NativeEngine, faults: &FaultSwitch) -> Self {
-        Self(DoStorageEmulator::over(native, faults))
-    }
-}
-
-impl<const BUG: u8> DoStorage for RollbackMutant<BUG> {
-    fn exec(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        self.0.exec(sql, params)
-    }
-
-    fn exec_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.0.exec_batch(sql)
-    }
-
-    fn definition_writes<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, CellError>,
-    ) -> Result<T, CellError> {
-        self.0.definition_writes(f)
-    }
-}
-
-impl<const BUG: u8> Transact for RollbackMutant<BUG> {
-    type Thrown = Thrown;
-
-    fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(
-        &self,
-        callback: &mut F,
-    ) -> Result<(), Thrown> {
-        let mut swallowed = None;
-        let result = self.0.transaction_sync(&mut || match callback() {
-            Err(thrown) if BUG == SWALLOW => {
-                swallowed = Some(thrown);
-                Ok(())
+    impl<S: SqlEngine> SqlEngine for Restricted<S> {
+        delegate_sql_engine!(0 => platform_table_globs, read_isolation, read_cache_revision, definition_writes, transaction);
+        fn execute(&self, s: &str, p: &[SqlValue]) -> Result<(), CellError> { validate_do_sql(s, p)?; self.0.execute(s, p) }
+        fn query(&self, s: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
+            validate_do_sql(s, p)?;
+            let rows = self.0.query(s, p)?;
+            for row in &rows {
+                let bytes = row.iter().try_fold(0_usize, |a, v| { validate_value(v)?; a.checked_add(match v { SqlValue::Null => 0, SqlValue::Integer(_) | SqlValue::Real(_) => 8, SqlValue::Text(t) => t.len(), SqlValue::Blob(b) => b.len() }).ok_or(CellError::OutOfRange("SQL result row bytes")) })?;
+                if bytes > 2_097_152 { return Err(CellError::OutOfRange("SQL result row bytes")); }
             }
-            result => result,
-        });
-        if BUG == HIDE && matches!(result, Err(Thrown::Storage(_))) {
-            return Ok(());
+            Ok(rows)
         }
-        swallowed.map_or(result, Err)
+        fn execute_batch(&self, s: &str) -> Result<(), CellError> { validate_do_sql(s, &[])?; self.0.execute_batch(s) }
     }
-
-    fn rollback_marker(&self) -> Thrown {
-        self.0.rollback_marker()
+    fn validate_do_sql(sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
+        const BAD: &[&str] = &["begin", "commit", "rollback", "savepoint", "release", "pragma", "attach", "detach", "vacuum"];
+        validate_bindings(sql, params)?;
+        let (mut b, mut toks, iw) = (sql.bytes().peekable(), Vec::new(), |c: u8| c.is_ascii_alphanumeric() || c == b'_');
+        while let Some(c) = b.next() {
+            match c {
+                b'-' if b.next_if_eq(&b'-').is_some() => while b.next().is_some_and(|x| x != b'\n') {},
+                b'/' if b.next_if_eq(&b'*').is_some() => while let Some(x) = b.next() { if x == b'*' && b.next_if_eq(&b'/').is_some() { break; } },
+                q @ (b'\'' | b'"' | b'`' | b'[') => { let (end, mut id) = (if q == b'[' { b']' } else { q }, Vec::new()); while let Some(x) = b.next() { if x == end && b.next_if_eq(&end).is_none() { break; } id.push(x); } if q != b'\'' { toks.push(format!("w:{}", String::from_utf8_lossy(&id).to_ascii_lowercase())); } }
+                x if iw(x) => { let mut t = vec![x]; while let Some(n) = b.next_if(|&n| iw(n)) { t.push(n); } toks.push(format!("w:{}", String::from_utf8_lossy(&t).to_ascii_lowercase())); }
+                x if !x.is_ascii_whitespace() => toks.push(char::from(x).to_string()),
+                _ => {}
+            }
+        }
+        for (i, t) in toks.iter().enumerate() {
+            if let Some(w) = t.strip_prefix("w:") && (BAD.contains(&w) || w.starts_with("_cf_") || (matches!(w, "changes" | "last_insert_rowid") && toks.get(i.saturating_add(1)).is_some_and(|n| n == "("))) { return Err(CellError::Engine(format!("restricted SQL `{w}`"))); }
+        }
+        Ok(())
     }
-
-    fn is_rollback_marker(&self, thrown: &Thrown) -> bool {
-        BUG != MISREAD && self.0.is_rollback_marker(thrown)
+    pub trait OpenDo: DoStorage + Debug + Sized + 'static { fn over(n: NativeEngine, f: &FaultSwitch) -> Self; }
+    impl OpenDo for DoStorageEmulator { fn over(n: NativeEngine, f: &FaultSwitch) -> Self { Self::new(n).with_faults(f.clone()) } }
+    impl<S: OpenDo> LawEngine for DoEngine<S> { const COMMIT_FAULTS: bool = true; fn open_law_engine(p: Option<&Path>, f: &FaultSwitch) -> Result<Self, CellError> { NativeEngine::open_law_engine(p, f).map(|n| Self::new(S::over(n, f))) } }
+    pub type DoLawEngine<S = DoStorageEmulator> = Restricted<DoEngine<S>>;
+    #[derive(Debug)]
+    pub struct RollbackMutant<const BUG: u8>(DoStorageEmulator);
+    impl<const BUG: u8> OpenDo for RollbackMutant<BUG> { fn over(n: NativeEngine, f: &FaultSwitch) -> Self { Self(DoStorageEmulator::over(n, f)) } }
+    impl<const BUG: u8> DoStorage for RollbackMutant<BUG> {
+        fn exec(&self, s: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> { self.0.exec(s, p) }
+        fn exec_batch(&self, s: &str) -> Result<(), CellError> { self.0.exec_batch(s) }
+        fn definition_writes<T>(&self, f: impl FnOnce() -> Result<T, CellError>) -> Result<T, CellError> { self.0.definition_writes(f) }
     }
-
-    fn callback_reused(&self) -> Thrown {
-        self.0.callback_reused()
+    impl<const BUG: u8> Transact for RollbackMutant<BUG> {
+        type Thrown = Thrown;
+        fn transaction_sync<F: FnMut() -> Result<(), Thrown>>(&self, cb: &mut F) -> Result<(), Thrown> {
+            let mut sw = None;
+            let r = self.0.transaction_sync(&mut || match cb() { Err(t) if BUG == SWALLOW => { sw = Some(t); Ok(()) } x => x });
+            if BUG == HIDE && matches!(r, Err(Thrown::Storage(_))) { return Ok(()); }
+            sw.map_or(r, Err)
+        }
+        fn rollback_marker(&self) -> Thrown { self.0.rollback_marker() }
+        fn is_rollback_marker(&self, t: &Thrown) -> bool { BUG != MISREAD && self.0.is_rollback_marker(t) }
+        fn callback_reused(&self) -> Thrown { self.0.callback_reused() }
+        fn engine_error(&self, t: &Thrown) -> CellError { self.0.engine_error(t) }
     }
-
-    fn engine_error(&self, thrown: &Thrown) -> CellError {
-        self.0.engine_error(thrown)
+    pub struct LawSqlite<const R: bool, S: LawEngine = DefaultEngine, const N: bool = false, const M: u8 = 0> { cell: LawCell<S>, file: Option<(tempfile::TempDir, PathBuf)>, faults: FaultSwitch, fired: bool, extra: u64 }
+    impl<const R: bool, S: LawEngine, const N: bool, const M: u8> LawSqlite<R, S, N, M> {
+        fn after(&mut self) {
+            if self.faults.disarm() { self.fired = true; }
+            if let Some((_, p)) = &self.file { let now = self.cell.now(); self.cell = law_cell(S::open_law_engine(Some(p), &self.faults).expect("reopen")).expect("store"); self.cell.advance_to(now); }
+        }
     }
-}
-
-/// Tokens and quoted identifiers are inspected; comments and string literals
-/// are skipped so they cannot accidentally hide a forbidden operation.
-fn validate_do_sql(sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-    const FORBIDDEN: &[&str] = &[
-        "begin",
-        "commit",
-        "rollback",
-        "savepoint",
-        "release",
-        "pragma",
-        "attach",
-        "detach",
-        "vacuum",
-    ];
-    validate_bindings(sql, params)?;
-    let tokens = sql_tokens(sql);
-    for (index, token) in tokens.iter().enumerate() {
-        let Some(word) = token.strip_prefix("word:") else {
-            continue;
+    impl<const R: bool, S: LawEngine, const N: bool, const M: u8> CellHost for LawSqlite<R, S, N, M> {
+        type Event = LawEvent; type Command = LawCommand; type Input = LawInput; type Error = CellError;
+        fn load(&self, k: &FactKey) -> Result<FactState, CellError> { self.cell.load(k) }
+        fn load_link(&self, k: &LinkKey) -> Result<LinkState, CellError> { self.cell.load_link(k) }
+        fn commit(&mut self, c: CellCommit<LawEvent, LawCommand, LawInput>) -> Result<CommitReceipt, CommitError<CellError>> { let r = self.cell.commit(wire_commit(c)); self.after(); r }
+        fn commit_owned_rows(&mut self, c: CellCommit<LawEvent, LawCommand, LawInput>, p: OwnedRowsCommitProof) -> Result<CommitReceipt, CommitError<CellError>> { let r = self.cell.commit_owned_rows(wire_commit(c), p); self.after(); r }
+        fn perform(&mut self) -> Result<Option<Performed<LawInput>>, CellError> { let p = self.cell.perform(); self.after(); Ok(p?.map(|p| Performed { command: p.command, generation: p.generation, input: p.input.into() })) }
+        fn observe(&mut self) -> Result<Option<Observed<LawInput>>, CellError> { Ok(self.cell.observe()?.map(|o| Observed { id: o.id, provenance: o.provenance, input: o.input.into() })) }
+        fn clock(&mut self) -> Result<Option<DueTimer<LawInput>>, CellError> { Ok(self.cell.clock()?.map(law_due)) }
+        fn publish(&mut self, r: &CommitReceipt) -> Result<(), CellError> { self.cell.publish(r) }
+    }
+    impl<const R: bool, S: LawEngine, const N: bool, const M: u8> SimulatedCell for LawSqlite<R, S, N, M> {
+        const COMMITS_PERFORM_CLAIMS: bool = true;
+        const TRACKS_LATE_OUTCOMES: bool = true;
+        const NETWORK: bool = N;
+        const FAULT_KINDS: &'static [FaultKind] = match (S::FAULTS, R, S::COMMIT_FAULTS) {
+            (false, _, _) => &[], (true, false, false) => &[FaultKind::IoError], (true, true, false) => &[FaultKind::IoError, FaultKind::Crash],
+            (true, false, true) => &[FaultKind::IoError, FaultKind::CommitFails], (true, true, true) => &[FaultKind::IoError, FaultKind::Crash, FaultKind::CommitFails],
         };
-        if FORBIDDEN.contains(&word) || word.starts_with("_cf_") {
-            return Err(CellError::Engine(format!("restricted SQL token `{word}`")));
+        fn sim_new() -> Self { let faults = FaultSwitch::default(); let file = R.then(|| { let d = sim_dir(); let p = d.path().join("cell.sqlite"); (d, p) }); let cell = law_cell(S::open_law_engine(file.as_ref().map(|(_, p)| p.as_path()), &faults).expect("e")).expect("s"); Self { cell, file, faults, fired: false, extra: 0 } }
+        fn sim_arm_fault(&mut self, p: FaultPlan) { self.fired = false; let kind = match p.kind { FaultKind::Crash => EngineFaultKind::Crash, FaultKind::IoError => EngineFaultKind::Io, FaultKind::CommitFails => EngineFaultKind::Commit }; self.faults.arm(EngineFault { kind, transaction: u32::from(p.transaction), at_statement: u32::from(p.at_statement) }); }
+        fn sim_disarm_fault(&mut self) -> bool { let f = self.faults.disarm(); std::mem::take(&mut self.fired) || f }
+        #[allow(clippy::wildcard_enum_match_arm, reason = "test harness")]
+        fn sim_dispatch(&mut self) -> Result<Option<Command<LawCommand>>, String> { let c = self.cell.claim_perform(); self.after(); match c.map_err(|e| e.to_string())? { ClaimOutcome::Fresh(cmd) => Ok(Some(cmd)), _ => Ok(None) } }
+        fn sim_deliver(&mut self, cmd: &Command<LawCommand>, i: &LawInput) -> Result<bool, String> {
+            let rec = self.cell.complete_perform(cmd, WireInput::from(i)); self.after();
+            if rec.map_err(|e| e.to_string())?.is_some() { return Ok(true); }
+            if M == DOUBLE_EXECUTION { self.extra = self.extra.saturating_add(1); }
+            if M == STALE_RESULT && let Some(h) = self.sim_outbox().into_iter().next() && h.id == cmd.id && h.generation != cmd.generation { return self.cell.complete_perform(&h, WireInput::from(i)).map(|r| r.is_some()).map_err(|e| e.to_string()); }
+            Ok(false)
         }
-        if matches!(word, "changes" | "last_insert_rowid")
-            && tokens
-                .get(index.saturating_add(1))
-                .is_some_and(|next| next == "(")
-        {
-            return Err(CellError::Engine(format!(
-                "restricted SQL function `{word}`"
-            )));
-        }
+        fn sim_authorize_reissue(&mut self, cmd: &CommandId, from: Generation, next: Generation) -> Result<(), String> { let r = self.cell.reconcile_outbox(cmd, from, ReconciliationDecision::AuthorizeReissue { next_generation: next.0 }, None); self.after(); r.map(|_| ()).map_err(|e| e.to_string()) }
+        fn sim_advance_to(&mut self, now: LogicalTime) { self.cell.advance_to(now); }
+        fn sim_inject(&mut self, o: Observed<LawInput>) { self.cell.inject(&Observed { id: o.id, provenance: o.provenance, input: WireInput::from(&o.input) }).expect("inj"); self.after(); }
+        fn sim_executions(&self) -> u64 { self.cell.executions().expect("cnt").saturating_add(self.extra) }
+        fn sim_prior_outcomes(&self) -> Vec<(CommandId, Vec<u64>)> { self.cell.store().read().outbox_prior_outcomes().expect("po").into_iter().map(|(id, g)| (CommandId(id), g)).collect() }
+        fn sim_outbox(&self) -> Vec<Command<LawCommand>> { self.cell.pending_commands().expect("ob") }
+        fn sim_timers(&self) -> Vec<DueTimer<LawInput>> { self.cell.pending_timers().expect("tm").into_iter().map(law_due).collect() }
+        fn sim_ledger(&self) -> Vec<LedgerEntry<LawEvent>> { self.cell.commits().expect("lg").into_iter().map(|c| LedgerEntry { seq: c.seq, consumed: c.consumed, written: c.written, linked: c.linked, events: c.events }).collect() }
     }
-    Ok(())
-}
-
-fn sql_tokens(sql: &str) -> Vec<String> {
-    let mut bytes = sql.bytes().peekable();
-    let mut tokens = Vec::new();
-    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    while let Some(first) = bytes.next() {
-        match first {
-            b'-' if bytes.next_if_eq(&b'-').is_some() => {
-                for byte in bytes.by_ref() {
-                    if byte == b'\n' {
-                        break;
-                    }
-                }
-            }
-            b'/' if bytes.next_if_eq(&b'*').is_some() => {
-                while let Some(byte) = bytes.next() {
-                    if byte == b'*' && bytes.next_if_eq(&b'/').is_some() {
-                        break;
-                    }
-                }
-            }
-            quote @ (b'\'' | b'"' | b'`' | b'[') => {
-                let close = if quote == b'[' { b']' } else { quote };
-                let mut identifier = Vec::new();
-                while let Some(byte) = bytes.next() {
-                    if byte == close && bytes.next_if_eq(&close).is_none() {
-                        break;
-                    }
-                    identifier.push(byte);
-                }
-                if quote != b'\'' {
-                    tokens.push(format!(
-                        "word:{}",
-                        String::from_utf8_lossy(&identifier).to_ascii_lowercase()
-                    ));
-                }
-            }
-            byte if word(byte) => {
-                let mut token = vec![byte];
-                while let Some(byte) = bytes.next_if(|byte| word(*byte)) {
-                    token.push(byte);
-                }
-                tokens.push(format!(
-                    "word:{}",
-                    String::from_utf8_lossy(&token).to_ascii_lowercase()
-                ));
-            }
-            byte if !byte.is_ascii_whitespace() => tokens.push(char::from(byte).to_string()),
-            _ => {}
-        }
+    pub struct ReadAll(pub bool);
+    impl ActionAuthorizer for ReadAll {
+        fn supports_reference_lineage(&self) -> bool { self.0 }
+        fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
+        fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
+        fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> { Ok(()) }
     }
-    tokens
-}
-
-fn wire_commit(
-    commit: CellCommit<LawEvent, LawCommand, LawInput>,
-) -> CellCommit<LawEvent, LawCommand, WireInput> {
-    let effects = commit
-        .effects
-        .into_iter()
-        .map(|effect| match effect {
-            Effect::Perform(command) => Effect::Perform(command),
-            Effect::Schedule(timer) => Effect::Schedule(Timer {
-                id: timer.id,
-                due: timer.due,
-                payload: WireInput::from(&timer.payload),
-            }),
-            Effect::CancelTimer(id) => Effect::CancelTimer(id),
-        })
-        .collect();
-    CellCommit {
-        consumes: commit.consumes,
-        reads: commit.reads,
-        writes: commit.writes,
-        events: commit.events,
-        effects,
-        links: commit.links,
-        link_reads: commit.link_reads,
-        predicate_reads: commit.predicate_reads,
+    pub fn leave_model(laws: &[ArtifactEnvelope]) -> Model {
+        let mut defs: Vec<ObjectTypeDef> = parse(r#"[{"name":"hr.Employee","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"},"markings":["pii"]},{"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}]},{"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"employee_id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}},{"id":"created_by","type":{"kind":"text"},"constraints":{"nullable":true},"protected":true}],"links":[{"id":"employee","target":"hr.Employee","cardinality":{"to":"one","from":"many"}}]}]"#);
+        let props: Vec<_> = "actionId actionArtifactId actionVersion effectKind object input effectiveInput derivedValues preconditionOutcomes parameterPins ruleBinding trace actor turn transition from to rowOperations".split_ascii_whitespace().map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}})).collect();
+        defs.push(dec(json!({"name":ACTION_CALL_TYPE,"properties":props})));
+        common::model_of(&defs).with_governing_laws(laws).expect("laws")
+    }
+    #[allow(clippy::too_many_arguments, reason = "test matrix helper")]
+    pub fn call_leave(c: &mut JsonHost, cat: &TypeCatalog<'_>, id: &str, emp: &str, slices: &JVal, aggs: &JVal, conds: &[&str], mk_lk: bool, stamped: bool, proj: bool) -> &'static str {
+        let req_f = if stamped { vec!["id", "employee_id", "days", "created_by"] } else { vec!["id", "employee_id", "days"] };
+        let der = if stamped { json!([{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]) } else { json!([]) };
+        let lks = if mk_lk { json!([{"link":"employee","targetType":"hr.Employee","targetIdField":"employee_id"}]) } else { json!([]) };
+        let act: ActionRoot = dec(json!({"actionId":"hr.submit_leave","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"},"created_by":{"type":"string"}},"required":req_f},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"derive":der,"slice":slices,"aggregates":aggs,"preconditions":conds,"createLinks":lks,"writes":[{"entityKind":"hr.LeaveRequest","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest","entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}));
+        let bef = c.store().image().expect("b");
+        let req = ActionCall { action: &act, action_artifact_id: "hr.submit_leave.action", action_version: "1.0.0", scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]), actor: "employee-1".into(), approved_intent: None, input: dec(json!({"id":id,"employee_id":emp,"days":2})), idempotency_key: id.into(), object_type: None, turn: turn(id), trace: None };
+        let out = commit_action(c, cat, &req, &ReadAll(proj));
+        if out.is_err() { assert_eq!(c.store().image().expect("a"), bef); }
+        match out { Ok(ActionOutcome::Committed { .. }) => "committed", Err(ActionRefusal::TargetNotFound) => "concealed", Err(ActionRefusal::Decision(DecisionRefusal::Host(CellError::MarkingDeclassificationInvalid(_)))) => "classified", o => panic!("{o:?}") }
     }
 }
-
-fn law_cell<S: LawEngine>(engine: S) -> Result<LawCell<S>, CellError> {
-    let store = CellStore::from_engine(engine, law_model())?;
-    SqliteCell::new(store, "law", law_cell_responder)
-}
-
-struct LawSqlite<
-    const REOPEN: bool,
-    S: LawEngine = DefaultEngine,
-    const NETWORK: bool = false,
-    const MUTANT: u8 = 0,
-> {
-    cell: LawCell<S>,
-    file: Option<(tempfile::TempDir, PathBuf)>,
-    faults: FaultSwitch,
-    fired: bool,
-    extra_executions: u64,
-}
-
-impl<const REOPEN: bool, S: LawEngine, const NETWORK: bool, const MUTANT: u8>
-    LawSqlite<REOPEN, S, NETWORK, MUTANT>
-{
-    fn after_write(&mut self) {
-        if self.faults.disarm() {
-            self.fired = true;
-        }
-        if let Some((_, path)) = &self.file {
-            let now = self.cell.now();
-            self.cell = law_cell(S::open_law_engine(Some(path), &self.faults).expect("reopens"))
-                .expect("rebuilds store");
-            self.cell.advance_to(now);
-        }
-    }
-}
-
-impl<const REOPEN: bool, S: LawEngine, const NETWORK: bool, const MUTANT: u8> CellHost
-    for LawSqlite<REOPEN, S, NETWORK, MUTANT>
-{
-    type Event = LawEvent;
-    type Command = LawCommand;
-    type Input = LawInput;
-    type Error = CellError;
-
-    fn load(&self, key: &FactKey) -> Result<FactState, CellError> {
-        self.cell.load(key)
-    }
-
-    fn load_link(&self, key: &LinkKey) -> Result<LinkState, CellError> {
-        self.cell.load_link(key)
-    }
-
-    fn commit(
-        &mut self,
-        commit: CellCommit<LawEvent, LawCommand, LawInput>,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let receipt = self.cell.commit(wire_commit(commit));
-        self.after_write();
-        receipt
-    }
-
-    fn commit_owned_rows(
-        &mut self,
-        commit: CellCommit<LawEvent, LawCommand, LawInput>,
-        proof: OwnedRowsCommitProof,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let receipt = self.cell.commit_owned_rows(wire_commit(commit), proof);
-        self.after_write();
-        receipt
-    }
-
-    fn perform(&mut self) -> Result<Option<Performed<LawInput>>, CellError> {
-        let performed = self.cell.perform();
-        self.after_write();
-        Ok(performed?.map(|performed| Performed {
-            command: performed.command,
-            generation: performed.generation,
-            input: performed.input.into(),
-        }))
-    }
-
-    fn observe(&mut self) -> Result<Option<Observed<LawInput>>, CellError> {
-        Ok(self.cell.observe()?.map(|observed| Observed {
-            id: observed.id,
-            provenance: observed.provenance,
-            input: observed.input.into(),
-        }))
-    }
-
-    fn clock(&mut self) -> Result<Option<DueTimer<LawInput>>, CellError> {
-        Ok(self.cell.clock()?.map(law_due))
-    }
-
-    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), CellError> {
-        self.cell.publish(receipt)
-    }
-}
-
-impl<const REOPEN: bool, S: LawEngine, const NETWORK: bool, const MUTANT: u8> SimulatedCell
-    for LawSqlite<REOPEN, S, NETWORK, MUTANT>
-{
-    const COMMITS_PERFORM_CLAIMS: bool = true;
-    const TRACKS_LATE_OUTCOMES: bool = true;
-    const NETWORK: bool = NETWORK;
-    const FAULT_KINDS: &'static [FaultKind] = match (S::FAULTS, REOPEN, S::COMMIT_FAULTS) {
-        (false, _, _) => &[],
-        (true, false, false) => &[FaultKind::IoError],
-        (true, true, false) => &[FaultKind::IoError, FaultKind::Crash],
-        (true, false, true) => &[FaultKind::IoError, FaultKind::CommitFails],
-        (true, true, true) => &[FaultKind::IoError, FaultKind::Crash, FaultKind::CommitFails],
-    };
-
-    fn sim_new() -> Self {
-        let faults = FaultSwitch::default();
-        let file = REOPEN.then(|| {
-            let dir = simulator_dir();
-            let path = dir.path().join("cell.sqlite");
-            (dir, path)
-        });
-        let path = file.as_ref().map(|(_, path)| path.as_path());
-        let cell = law_cell(S::open_law_engine(path, &faults).expect("engine")).expect("store");
-        Self {
-            cell,
-            file,
-            faults,
-            fired: false,
-            extra_executions: 0,
-        }
-    }
-
-    fn sim_arm_fault(&mut self, plan: FaultPlan) {
-        self.fired = false;
-        self.faults.arm(EngineFault {
-            kind: match plan.kind {
-                FaultKind::Crash => EngineFaultKind::Crash,
-                FaultKind::IoError => EngineFaultKind::Io,
-                FaultKind::CommitFails => EngineFaultKind::Commit,
-            },
-            transaction: u32::from(plan.transaction),
-            at_statement: u32::from(plan.at_statement),
-        });
-    }
-
-    fn sim_disarm_fault(&mut self) -> bool {
-        let fired = self.faults.disarm();
-        std::mem::take(&mut self.fired) || fired
-    }
-
-    fn sim_dispatch(&mut self) -> Result<Option<Command<LawCommand>>, String> {
-        let claimed = self.cell.claim_perform();
-        self.after_write();
-        match claimed.map_err(|error| error.to_string())? {
-            ClaimOutcome::Fresh(command) => Ok(Some(command)),
-            ClaimOutcome::Recorded { .. }
-            | ClaimOutcome::OutcomeUnknown(_)
-            | ClaimOutcome::HeadFenced { .. }
-            | ClaimOutcome::Empty => Ok(None),
-        }
-    }
-
-    fn sim_deliver(
-        &mut self,
-        command: &Command<LawCommand>,
-        input: &LawInput,
-    ) -> Result<bool, String> {
-        let recorded = self.cell.complete_perform(command, WireInput::from(input));
-        self.after_write();
-        if recorded.map_err(|error| error.to_string())?.is_some() {
-            return Ok(true);
-        }
-        if MUTANT == DOUBLE_EXECUTION {
-            self.extra_executions = self.extra_executions.saturating_add(1);
-        }
-        if MUTANT == STALE_RESULT
-            && let Some(head) = self.sim_outbox().into_iter().next()
-            && head.id == command.id
-            && head.generation != command.generation
-        {
-            return self
-                .cell
-                .complete_perform(&head, WireInput::from(input))
-                .map(|recorded| recorded.is_some())
-                .map_err(|error| error.to_string());
-        }
-        Ok(false)
-    }
-
-    fn sim_authorize_reissue(
-        &mut self,
-        command: &CommandId,
-        from_generation: Generation,
-        next_generation: Generation,
-    ) -> Result<(), String> {
-        let authorized = self.cell.reconcile_outbox(
-            command,
-            from_generation,
-            norn_kernel::world::outbox_ledger::ReconciliationDecision::AuthorizeReissue {
-                next_generation: next_generation.0,
-            },
-            None,
-        );
-        self.after_write();
-        authorized.map(|_| ()).map_err(|error| error.to_string())
-    }
-
-    fn sim_advance_to(&mut self, now: LogicalTime) {
-        self.cell.advance_to(now);
-    }
-
-    fn sim_inject(&mut self, observed: Observed<LawInput>) {
-        self.cell
-            .inject(&Observed {
-                id: observed.id,
-                provenance: observed.provenance,
-                input: WireInput::from(&observed.input),
-            })
-            .expect("ingests");
-        self.after_write();
-    }
-
-    fn sim_executions(&self) -> u64 {
-        self.cell
-            .executions()
-            .expect("counts")
-            .saturating_add(self.extra_executions)
-    }
-
-    fn sim_prior_outcomes(&self) -> Vec<(CommandId, Vec<u64>)> {
-        self.cell
-            .store()
-            .read()
-            .outbox_prior_outcomes()
-            .expect("prior outcomes")
-            .into_iter()
-            .map(|(id, gens)| (CommandId(id), gens))
-            .collect()
-    }
-
-    fn sim_outbox(&self) -> Vec<Command<LawCommand>> {
-        self.cell.pending_commands().expect("outbox")
-    }
-
-    fn sim_timers(&self) -> Vec<DueTimer<LawInput>> {
-        self.cell
-            .pending_timers()
-            .expect("timers")
-            .into_iter()
-            .map(law_due)
-            .collect()
-    }
-
-    fn sim_ledger(&self) -> Vec<LedgerEntry<LawEvent>> {
-        self.cell
-            .commits()
-            .expect("ledger")
-            .into_iter()
-            .map(|commit| LedgerEntry {
-                seq: commit.seq,
-                consumed: commit.consumed,
-                written: commit.written,
-                linked: commit.linked,
-                events: commit.events,
-            })
-            .collect()
-    }
-}
+use harness::*;
 
 fn assert_laws<H: SimulatedCell>(cases: u32, labels: &[&str], faults: &[&str]) {
-    let coverage = check_cell_host::<H>(&Settings::new(file!()).cases(cases));
-    coverage.assert_covered(labels);
-    coverage.assert_covered(faults);
+    let cov = check_cell_host::<H>(&Settings::new(file!()).cases(cases));
+    cov.assert_covered(labels);
+    cov.assert_covered(faults);
 }
-
 #[test]
 fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
     assert_laws::<LawSqlite<false>>(256, CELL_HOST_LABELS, &[]);
@@ -732,7 +273,6 @@ fn sqlite_and_durable_object_hosts_refine_the_cell_model() {
     assert_laws::<LawSqlite<true, RestrictedEngine>>(256, CELL_HOST_LABELS, &[]);
     assert_laws::<LawSqlite<false, DoLawEngine>>(64, CELL_HOST_LABELS, &[]);
 }
-
 #[test]
 fn faulted_hosts_refine_the_cell_model() {
     const CRASH: &[&str] = &["cell:fault.crash", "cell:fault.io_error"];
@@ -760,16 +300,18 @@ fn faulted_hosts_refine_the_cell_model() {
         &["cell:fault.crash", "cell:fault.commit_failed"],
     );
 }
-
-fn assert_mutant<H: SimulatedCell>(law: &str, evidence: impl Fn(&CellOp) -> bool) {
-    let settings = Settings::new(file!())
-        .without_persistence()
-        .max_shrink_iters(1);
-    let failure = run_cell_host::<H>(&settings).expect_err("mutant must violate the model");
-    assert!(failure.reason.contains(law), "{failure}");
-    assert!(failure.transitions.iter().any(evidence), "{failure}");
+fn assert_mutant<H: SimulatedCell>(law: &str, ev: impl Fn(&CellOp) -> bool) {
+    let f = run_cell_host::<H>(
+        &Settings::new(file!())
+            .without_persistence()
+            .max_shrink_iters(1),
+    )
+    .expect_err("mutant");
+    assert!(
+        f.reason.contains(law) && f.transitions.iter().any(ev),
+        "{f}"
+    );
 }
-
 #[test]
 fn rollback_and_result_mutants_violate_the_model() {
     const LOST: &str =
@@ -781,7 +323,7 @@ fn rollback_and_result_mutants_violate_the_model() {
     );
     assert_mutant::<LawSqlite<true, FaultEngine<DoLawEngine<RollbackMutant<HIDE>>>>>(
         LOST,
-        |op| matches!(op, CellOp::Faulted(fault) if fault.plan.kind == FaultKind::CommitFails),
+        |o| matches!(o, CellOp::Faulted(f) if f.plan.kind == FaultKind::CommitFails),
     );
     assert_mutant::<LawSqlite<false, DoLawEngine<RollbackMutant<MISREAD>>>>(
         "commit outcome differs",
@@ -789,633 +331,154 @@ fn rollback_and_result_mutants_violate_the_model() {
     );
     assert_mutant::<LawSqlite<false, NativeEngine, true, DOUBLE_EXECUTION>>(
         "host state does not refine the cell model",
-        |op| matches!(op, CellOp::Deliver(_) | CellOp::Exchange(_)),
+        |o| matches!(o, CellOp::Deliver(_) | CellOp::Exchange(_)),
     );
-}
-
-const DOUBLE_EXECUTION: u8 = 1;
-const STALE_RESULT: u8 = 2;
-
-#[test]
-fn cell_host_mutant_recording_a_stale_result_is_caught() {
-    let enqueue = |generation, payload| CellCommit {
-        effects: vec![Effect::Perform(law_command(0, generation, payload))],
+    let enq = |g, p| CellCommit {
+        effects: vec![Effect::Perform(law_command(0, g, p))],
         ..CellCommit::empty()
     };
     let stale = law_command(0, 0, 7);
-    let transitions = vec![
-        CellOp::Commit(enqueue(0, 7)),
-        CellOp::Dispatch(Box::new(Dispatching {
-            prepare: None,
-            reissue: Some(enqueue(1, 8)),
-        })),
-        CellOp::Deliver(Box::new(Delivery {
-            input: law_responder(&stale),
-            command: stale,
-            route: Route::InOrder,
-        })),
+    let disp = Dispatching {
+        prepare: None,
+        reissue: Some(enq(1, 8)),
+    };
+    let deliv = Delivery {
+        input: law_responder(&stale),
+        command: stale,
+        route: Route::InOrder,
+    };
+    let seq = vec![
+        CellOp::Commit(enq(0, 7)),
+        CellOp::Dispatch(Box::new(disp)),
+        CellOp::Deliver(Box::new(deliv)),
     ];
-    let healthy =
-        run_cell_host_sequence::<LawSqlite<false, NativeEngine, true>>(transitions.clone());
-    assert_eq!(healthy, Ok(()));
-    let violation =
-        run_cell_host_sequence::<LawSqlite<false, NativeEngine, true, STALE_RESULT>>(transitions)
-            .expect_err("a host that records a stale result must fail the laws");
-    assert!(
-        violation.contains("law violated: a result is recorded only"),
-        "{violation}"
+    assert_eq!(
+        run_cell_host_sequence::<LawSqlite<false, NativeEngine, true>>(seq.clone()),
+        Ok(())
     );
+    let err = run_cell_host_sequence::<LawSqlite<false, NativeEngine, true, STALE_RESULT>>(seq)
+        .expect_err("stale");
+    assert!(err.contains("law violated: a result is recorded only"));
 }
 
-fn hegel(test: impl Fn(TestCase) + Send + Sync + 'static) {
-    Hegel::new(test)
-        .settings(
-            HegelSettings::new()
-                .test_cases(64)
-                .derandomize(true)
-                .database(None),
-        )
-        .run();
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ForkPut {
-    key: u8,
-    value: u8,
-    enqueue: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ForkOp {
-    Main(ForkPut),
-    MainPerform,
-    MainClaim,
-    MainComplete,
-    MainSimulate,
-    Create { slot: u8, from: Option<u8> },
-    CreateStale { from: Option<u8> },
-    CreateInvalid { from: Option<u8>, own: bool },
-    Commit(u8, ForkPut),
-    Perform(u8),
-    Deliver(u8, u8),
-    Evidence(u8),
-    Simulate(u8, u8),
-    Discard(u8),
-}
-
-fn fork_ops(tc: &TestCase) -> Vec<ForkOp> {
-    let slot = || tc.draw(gs::integers::<u8>().max_value(2));
-    let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(39));
-    (0..steps)
-        .map(|_| {
-            let place = slot();
-            let value = tc.draw(gs::integers::<u8>());
-            let write = ForkPut {
-                key: slot(),
-                value,
-                enqueue: tc.draw(gs::booleans()),
-            };
-            let from = tc.draw(gs::booleans()).then(slot);
-            let options = [
-                ForkOp::Main(write),
-                ForkOp::MainPerform,
-                ForkOp::MainClaim,
-                ForkOp::MainComplete,
-                ForkOp::MainSimulate,
-                ForkOp::Create { slot: place, from },
-                ForkOp::CreateStale { from },
-                ForkOp::CreateInvalid {
-                    from,
-                    own: write.enqueue,
-                },
-                ForkOp::Commit(place, write),
-                ForkOp::Perform(place),
-                ForkOp::Deliver(place, value),
-                ForkOp::Evidence(place),
-                ForkOp::Simulate(place, value),
-                ForkOp::Discard(place),
-            ];
-            tc.draw(gs::sampled_from(options.as_slice()))
-        })
-        .collect()
-}
-
-type LawNative = LawCell<NativeEngine>;
-
-fn put(cell: &mut LawNative, write: ForkPut) -> String {
-    let key = law_key(write.key);
-    let expected = cell.load(&key).expect("loads").version;
-    let generation = cell.store().verified_head().expect("head").commits;
-    let effects = if write.enqueue {
-        vec![Effect::Perform(law_command(
-            write.key,
-            generation,
-            write.value,
-        ))]
-    } else {
-        Vec::new()
-    };
-    let outcome = cell.commit(CellCommit {
-        writes: vec![fw_put(key, expected, law_values(write.value))],
-        events: vec![write.value],
-        effects,
-        ..CellCommit::empty()
-    });
-    format!("{outcome:?}")
-}
-
-fn consume(cell: &mut LawNative, performed: &Performed<WireInput>) {
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: performed.command.clone(),
-        generation: performed.generation,
-    }))
-    .expect("consumes the delivered result");
-}
-
-fn perform_main(cell: &mut LawNative) -> String {
-    let performed = match cell.perform() {
-        Ok(performed) => performed,
-        Err(error @ CellError::PerformOutcomeUnknown { .. }) => return format!("{error}"),
-        Err(error) => panic!("main's perform refused: {error:?}"),
-    };
-    if let Some(performed) = &performed {
-        consume(cell, performed);
-    }
-    format!("{performed:?}")
-}
-
-fn claim_main(cell: &mut LawNative) -> String {
-    match cell.claim_perform() {
-        Ok(ClaimOutcome::Fresh(command)) => format!("claimed {}", command.id.0),
-        Ok(other) => format!("{other:?}"),
-        Err(error) => panic!("main's claim refused: {error:?}"),
-    }
-}
-
-fn complete_main(cell: &mut LawNative) -> String {
-    let Some(command) = cell.pending_commands().expect("outbox").into_iter().next() else {
-        return "nothing pending".to_owned();
-    };
-    let input = law_cell_responder(&command);
-    match cell.complete_perform(&command, input) {
-        Ok(Some(performed)) => {
-            consume(cell, &performed);
-            format!("completed {}", command.id.0)
-        }
-        Ok(None) => "not the claimed head".to_owned(),
-        Err(error) => panic!("main's completion refused: {error:?}"),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Touched {
-    Nothing,
-    Main,
-    Fork(u8),
-}
-
-impl Touched {
-    fn reaches(self, instance: Option<u8>) -> bool {
-        match (self, instance) {
-            (Self::Main, None) => true,
-            (Self::Fork(slot), Some(other)) => slot == other,
-            (Self::Nothing | Self::Fork(_), None) | (Self::Nothing | Self::Main, Some(_)) => false,
-        }
-    }
-}
-
-struct ForkTrace {
-    main: LawNative,
-    alone: LawNative,
-    forks: std::collections::BTreeMap<u8, LawNative>,
-    horizons: std::collections::BTreeMap<u8, u64>,
-    executed: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    alone_executed: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    escaped: std::sync::Arc<std::sync::atomic::AtomicU64>,
-}
-
-fn counting_cell(
-    store: CellStore<NativeEngine>,
-    counter: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-) -> LawNative {
-    let counter = std::sync::Arc::clone(counter);
-    SqliteCell::new(store, "law", move |command| {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        law_cell_responder(command)
-    })
-    .expect("serves the cell")
-}
-
-impl ForkTrace {
-    fn new() -> Self {
-        let executed = std::sync::Arc::default();
-        let alone_executed = std::sync::Arc::default();
-        let identity = norn_cell::cell_identity::CellId::try_from(
-            "00112233445566778899aabbccddeeff".to_owned(),
-        )
-        .expect("a cell id");
-        let store = || {
-            CellStore::from_engine_bound(
-                NativeEngine::open_in_memory().expect("opens"),
-                law_model(),
-                &identity,
-            )
-            .expect("opens store")
-        };
-        Self {
-            main: counting_cell(store(), &executed),
-            alone: counting_cell(store(), &alone_executed),
-            forks: std::collections::BTreeMap::new(),
-            horizons: std::collections::BTreeMap::new(),
-            executed,
-            alone_executed,
-            escaped: std::sync::Arc::default(),
-        }
-    }
-
-    fn parent(&self, from: Option<u8>) -> &LawNative {
-        from.and_then(|slot| self.forks.get(&slot))
-            .unwrap_or(&self.main)
-    }
-
-    fn images(&self) -> std::collections::BTreeMap<Option<u8>, norn_cell::StoreImage> {
-        let mut images = std::collections::BTreeMap::from([(
-            None,
-            self.main.store().image().expect("main image"),
-        )]);
-        for (slot, fork) in &self.forks {
-            images.insert(Some(*slot), fork.store().image().expect("fork image"));
-        }
-        images
-    }
-
-    /// Apply `op`; return the instance it may change.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per generated operation, each with its expected refusal"
-    )]
-    fn apply(&mut self, op: ForkOp) -> Touched {
-        match op {
-            ForkOp::Main(write) => {
-                assert_eq!(put(&mut self.main, write), put(&mut self.alone, write));
-                Touched::Main
-            }
-            ForkOp::MainPerform => {
-                assert_eq!(perform_main(&mut self.main), perform_main(&mut self.alone));
-                Touched::Main
-            }
-            ForkOp::MainClaim => {
-                assert_eq!(claim_main(&mut self.main), claim_main(&mut self.alone));
-                Touched::Main
-            }
-            ForkOp::MainComplete => {
-                assert_eq!(
-                    complete_main(&mut self.main),
-                    complete_main(&mut self.alone)
-                );
-                Touched::Main
-            }
-            ForkOp::MainSimulate => {
-                assert!(matches!(
-                    self.main.simulate_perform(|_| WireInput::Result(0)),
-                    Err(CellError::WorldSimulationForbidden)
-                ));
-                Touched::Nothing
-            }
-            ForkOp::Create { slot, from } => {
-                if self.forks.contains_key(&slot) {
-                    return Touched::Nothing;
-                }
-                let parent = self.parent(from);
-                let parent_world = parent
-                    .store()
-                    .fork_pin()
-                    .map_or_else(|| "main".to_owned(), |pin| pin.world.clone());
-                let base = parent.store().verified_head().expect("head");
-                let horizon = from
-                    .and_then(|from| self.horizons.get(&from).copied())
-                    .unwrap_or(base.commits);
-                let world = format!("fork-{slot}");
-                let store = parent.store().fork(&world, &base).expect("forks");
-                assert_eq!(
-                    store.image().expect("image").without_fork_pin(),
-                    parent.store().image().expect("image").without_fork_pin()
-                );
-                assert_eq!(
-                    store
-                        .fork_pin()
-                        .map(|pin| (&pin.world, &pin.parent, &pin.base)),
-                    Some((&world, &parent_world, &base))
-                );
-                let fork = counting_cell(store, &self.escaped);
-                self.forks.insert(slot, fork);
-                self.horizons.insert(slot, horizon);
-                Touched::Fork(slot)
-            }
-            ForkOp::CreateStale { from } => {
-                let parent = self.parent(from);
-                let mut base = parent.store().verified_head().expect("head");
-                base.commits = base.commits.saturating_add(1);
-                assert!(matches!(
-                    parent.store().fork("stale", &base),
-                    Err(CellError::ForkStaleBase { .. })
-                ));
-                Touched::Nothing
-            }
-            ForkOp::CreateInvalid { from, own } => {
-                let parent = self.parent(from);
-                let world = match (own, parent.store().fork_pin()) {
-                    (true, Some(pin)) => pin.world.clone(),
-                    (false, _) => String::new(),
-                    (true, None) => "main".to_owned(),
-                };
-                let base = parent.store().verified_head().expect("head");
-                assert!(matches!(
-                    parent.store().fork(&world, &base),
-                    Err(CellError::ForkInvalidWorld)
-                ));
-                Touched::Nothing
-            }
-            ForkOp::Commit(slot, write) => {
-                let Some(fork) = self.forks.get_mut(&slot) else {
-                    return Touched::Nothing;
-                };
-                put(fork, write);
-                Touched::Fork(slot)
-            }
-            ForkOp::Perform(slot) => {
-                let Some(fork) = self.forks.get_mut(&slot) else {
-                    return Touched::Nothing;
-                };
-                let pending = !fork.pending_commands().expect("outbox").is_empty();
-                let before = fork.store().image().expect("image");
-                match fork.perform() {
-                    Err(CellError::WorldPerformForbidden) => {
-                        assert!(pending, "refused with nothing to perform");
-                        assert_eq!(fork.store().image().expect("image"), before);
-                    }
-                    Ok(Some(performed)) => consume(fork, &performed),
-                    Ok(None) => assert!(
-                        !pending,
-                        "a pending command was neither refused nor delivered"
-                    ),
-                    Err(other) => panic!("fork perform failed: {other}"),
-                }
-                Touched::Fork(slot)
-            }
-            ForkOp::Deliver(slot, value) => {
-                let Some(fork) = self.forks.get_mut(&slot) else {
-                    return Touched::Nothing;
-                };
-                assert!(matches!(
-                    fork.complete_perform(&law_command(0, 0, value), WireInput::Result(value)),
-                    Err(CellError::WorldPerformForbidden)
-                ));
-                Touched::Nothing
-            }
-            ForkOp::Evidence(slot) => {
-                let Some(fork) = self.forks.get(&slot) else {
-                    return Touched::Nothing;
-                };
-                let store = fork.store();
-                let horizon = self.horizons.get(&slot).copied();
-                let head = store.export_commit_count().expect("head");
-                assert_eq!(
-                    store.world(),
-                    norn_kernel::World::Fork {
-                        id: norn_kernel::WorldId(format!("fork-{slot}")),
-                    }
-                );
-                for seq in 1..=head {
-                    let exported = store.export_record(seq);
-                    if horizon.is_some_and(|horizon| seq > horizon) {
-                        assert!(matches!(exported, Err(CellError::ForkEvidenceForbidden)));
-                    } else {
-                        assert!(matches!(exported, Ok(Some(_))), "inherited record {seq}");
-                    }
-                }
-                assert!(matches!(
-                    store.transparency_checkpoint(),
-                    Err(CellError::ForkEvidenceForbidden)
-                ));
-                Touched::Nothing
-            }
-            ForkOp::Simulate(slot, value) => {
-                let Some(fork) = self.forks.get_mut(&slot) else {
-                    return Touched::Nothing;
-                };
-                if let Some(performed) = fork
-                    .simulate_perform(|_| WireInput::Result(value))
-                    .expect("a fork simulates")
-                {
-                    consume(fork, &performed);
-                }
-                Touched::Fork(slot)
-            }
-            ForkOp::Discard(slot) => {
-                self.forks.remove(&slot);
-                self.horizons.remove(&slot);
-                Touched::Nothing
-            }
-        }
-    }
-}
-
+#[rustfmt::skip]
 #[test]
 fn forks_never_interfere_with_main_or_each_other() {
-    use std::sync::atomic::Ordering::SeqCst;
-
-    hegel(|tc| {
-        let mut trace = ForkTrace::new();
-        let write = ForkPut {
-            key: 0,
-            value: 3,
-            enqueue: true,
-        };
-        let prefix = [
-            ForkOp::Main(write),
-            ForkOp::Create {
-                slot: 0,
-                from: None,
-            },
-            ForkOp::Perform(0),
-            ForkOp::Deliver(0, 7),
-            ForkOp::Simulate(0, 7),
-            ForkOp::Evidence(0),
-            ForkOp::Create {
-                slot: 1,
-                from: Some(0),
-            },
-            ForkOp::MainPerform,
-        ];
-        let mut images = trace.images();
-        for op in prefix.into_iter().chain(fork_ops(&tc)) {
-            let target = trace.apply(op);
-            let after = trace.images();
-            for (instance, image) in &after {
-                if !target.reaches(*instance)
-                    && let Some(before) = images.get(instance)
-                {
-                    assert_eq!(image, before, "{op:?} changed {instance:?}");
+    #[derive(Debug, Clone, Copy)]
+    struct FP { k: u8, v: u8, enq: bool }
+    #[derive(Debug, Clone, Copy)]
+    enum Op { Main(FP), MPerf, MClaim, MComp, MSim, Mk(u8, Option<u8>), Stale(Option<u8>), Bad(Option<u8>, bool), Put(u8, FP), Perf(u8), Deliv(u8, u8), Ev(u8), Sim(u8, u8), Drop(u8) }
+    use Op::*;
+    let id = CellId::try_from("00112233445566778899aabbccddeeff".to_owned()).expect("id");
+    let put = |c: &mut LawNative, w: FP| {
+        let (k, g) = (law_key(w.k), c.store().verified_head().expect("h").commits);
+        let exp = c.load(&k).expect("ld").version;
+        let effects = w.enq.then(|| law_command(w.k, g, w.v)).map(Effect::Perform).into_iter().collect();
+        format!("{:?}", c.commit(CellCommit { writes: vec![fw_put(k, exp, law_values(w.v))], events: vec![w.v], effects, ..CellCommit::empty() }))
+    };
+    let counting = |st, ctr: &Arc<AtomicU64>| { let c = Arc::clone(ctr); SqliteCell::new(st, "law", move |cmd| { c.fetch_add(1, SeqCst); law_resp(cmd) }).expect("c") };
+    hegel(move |tc| {
+        let (ex, aex, esc) = (Arc::default(), Arc::default(), Arc::default());
+        let mk = || CellStore::from_engine_bound(NativeEngine::open_in_memory().expect("o"), law_model(), &id).expect("s");
+        let (mut main, mut alone) = (counting(mk(), &ex), counting(mk(), &aex));
+        let (mut forks, mut hors): (BTreeMap<u8, LawNative>, BTreeMap<u8, u64>) = (BTreeMap::new(), BTreeMap::new());
+        let slot = || tc.draw(gs::integers::<u8>().max_value(2));
+        let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(39));
+        let ops: Vec<_> = (0..steps).map(|_| {
+            let (p, v, f) = (slot(), tc.draw(gs::integers::<u8>()), tc.draw(gs::booleans()).then(slot));
+            let w = FP { k: slot(), v, enq: tc.draw(gs::booleans()) };
+            tc.draw(gs::sampled_from(&[Main(w), MPerf, MClaim, MComp, MSim, Mk(p, f), Stale(f), Bad(f, w.enq), Put(p, w), Perf(p), Deliv(p, v), Ev(p), Sim(p, v), Drop(p)][..]))
+        }).collect();
+        let pre = [Main(FP { k: 0, v: 3, enq: true }), Mk(0, None), Perf(0), Deliv(0, 7), Sim(0, 7), Ev(0), Mk(1, Some(0)), MPerf];
+        let snap = |m: &LawNative, fs: &BTreeMap<u8, LawNative>| { let mut mp = BTreeMap::from([(None, m.store().image().expect("i"))]); for (&s, f) in fs { mp.insert(Some(s), f.store().image().expect("i")); } mp };
+        let mut imgs = snap(&main, &forks);
+        for op in pre.into_iter().chain(ops) {
+            let hit: Option<Option<u8>> = match op {
+                Main(w) => { assert_eq!(put(&mut main, w), put(&mut alone, w)); Some(None) }
+                MPerf => { let f = |c: &mut LawNative| match c.perform() { Ok(p) => { if let Some(ref x) = p { consume(c, x); } format!("{p:?}") } Err(e @ CellError::PerformOutcomeUnknown { .. }) => format!("{e}"), Err(e) => panic!("{e:?}") }; assert_eq!(f(&mut main), f(&mut alone)); Some(None) }
+                MClaim => { let f = |c: &mut LawNative| format!("{:?}", c.claim_perform().expect("cl")); assert_eq!(f(&mut main), f(&mut alone)); Some(None) }
+                MComp => { let f = |c: &mut LawNative| c.pending_commands().expect("ob").into_iter().next().map(|k| c.complete_perform(&k, law_resp(&k)).expect("cp").map(|p| { consume(c, &p); k.id.0 })); assert_eq!(f(&mut main), f(&mut alone)); Some(None) }
+                MSim => { assert!(matches!(main.simulate_perform(|_| WireInput::Result(0)), Err(CellError::WorldSimulationForbidden))); None }
+                Mk(s, from) if !forks.contains_key(&s) => {
+                    let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main);
+                    let (pw, base) = (par.store().fork_pin().map_or_else(|| "main".to_owned(), |p| p.world.clone()), par.store().verified_head().expect("h"));
+                    let hor = from.and_then(|f| hors.get(&f).copied()).unwrap_or(base.commits);
+                    let (w, st) = (format!("fork-{s}"), par.store().fork(&format!("fork-{s}"), &base).expect("fk"));
+                    assert_eq!(st.image().expect("i").without_fork_pin(), par.store().image().expect("i").without_fork_pin());
+                    assert_eq!(st.fork_pin().map(|p| (&p.world, &p.parent, &p.base)), Some((&w, &pw, &base)));
+                    forks.insert(s, counting(st, &esc)); hors.insert(s, hor); Some(Some(s))
                 }
-            }
-            assert_eq!(
-                after[&None],
-                trace.alone.store().image().expect("image"),
-                "{op:?}"
-            );
-            assert_eq!(
-                trace.executed.load(SeqCst),
-                trace.alone_executed.load(SeqCst)
-            );
-            assert_eq!(trace.escaped.load(SeqCst), 0);
-            images = after;
+                Stale(from) => { let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main); let mut b = par.store().verified_head().expect("h"); b.commits += 1; assert!(matches!(par.store().fork("stale", &b), Err(CellError::ForkStaleBase { .. }))); None }
+                Bad(from, own) => { let par = from.and_then(|f| forks.get(&f)).unwrap_or(&main); let w = match (own, par.store().fork_pin()) { (true, Some(p)) => p.world.clone(), (true, None) => "main".into(), (false, _) => String::new() }; assert!(matches!(par.store().fork(&w, &par.store().verified_head().expect("h")), Err(CellError::ForkInvalidWorld))); None }
+                Put(s, w) => forks.get_mut(&s).map(|f| { put(f, w); Some(s) }),
+                Perf(s) => forks.get_mut(&s).map(|f| { let (pend, bef) = (!f.pending_commands().expect("o").is_empty(), f.store().image().expect("i")); match f.perform() { Err(CellError::WorldPerformForbidden) => assert!(pend && f.store().image().expect("i") == bef), Ok(Some(p)) => consume(f, &p), Ok(None) => assert!(!pend), Err(e) => panic!("{e}") } Some(s) }),
+                Deliv(s, v) => { if let Some(f) = forks.get_mut(&s) { assert!(matches!(f.complete_perform(&law_command(0, 0, v), WireInput::Result(v)), Err(CellError::WorldPerformForbidden))); } None }
+                Ev(s) => { if let Some(f) = forks.get(&s) { let (st, hor) = (f.store(), hors.get(&s).copied()); assert_eq!(st.world(), World::Fork { id: WorldId(format!("fork-{s}")) }); for seq in 1..=st.export_commit_count().expect("h") { assert!(if hor.is_some_and(|h| seq > h) { matches!(st.export_record(seq), Err(CellError::ForkEvidenceForbidden)) } else { matches!(st.export_record(seq), Ok(Some(_))) }); } assert!(matches!(st.transparency_checkpoint(), Err(CellError::ForkEvidenceForbidden))); } None }
+                Sim(s, v) => forks.get_mut(&s).map(|f| { if let Some(p) = f.simulate_perform(|_| WireInput::Result(v)).expect("s") { consume(f, &p); } Some(s) }),
+                Drop(s) => { forks.remove(&s); hors.remove(&s); None }
+                Mk(..) => None,
+            };
+            let after = snap(&main, &forks);
+            for (i, img) in &after { if hit != Some(*i) && let Some(prev) = imgs.get(i) { assert_eq!(img, prev, "{op:?}"); } }
+            assert!(after[&None] == alone.store().image().expect("i") && ex.load(SeqCst) == aex.load(SeqCst) && esc.load(SeqCst) == 0);
+            imgs = after;
         }
     });
-}
-
-type JsonHost<S = NativeEngine> = SqliteCell<norn_kernel::FactEvent, JsonObject, JsonObject, S>;
-type JsonCommit = CellCommit<norn_kernel::FactEvent, JsonObject, JsonObject>;
-
-fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
-    serde_json::from_value(value).expect("fixture decodes")
-}
-
-fn model(defs: serde_json::Value) -> Model {
-    common::model_of(&decode::<Vec<_>>(defs))
-}
-
-fn json_cell<S: SqlEngine>(store: CellStore<S>) -> JsonHost<S> {
-    SqliteCell::new(store, "org_demo/dev", |cmd: &Command<JsonObject>| {
-        cmd.payload.clone()
-    })
-    .expect("cell")
-}
-
-fn memory(model: Model) -> JsonHost {
-    json_cell(CellStore::open_in_memory(model).expect("store"))
-}
-
-fn fact<S: SqlEngine>(cell: &mut JsonHost<S>, ty: &str, id: &str, values: serde_json::Value) {
-    let key = FactKey::new(ty, id);
-    let version = cell.load(&key).expect("read before put").version;
-    cell.commit(w_commit(vec![fw_put(key, version, decode(values))]))
-        .expect("fixture put");
-}
-
-fn edge(source: (&str, &str), name: &str, target: (&str, &str)) -> LinkKey {
-    LinkKey::new(
-        FactKey::new(source.0, source.1),
-        name,
-        FactKey::new(target.0, target.1),
-    )
-}
-
-fn link(key: LinkKey, expected: u64, add: bool, values: serde_json::Value) -> LinkWrite {
-    LinkWrite {
-        key,
-        expected: FactVersion(expected),
-        mutation: if add {
-            LinkMutation::Add {
-                values: decode(values),
-            }
-        } else {
-            LinkMutation::Remove
-        },
-    }
-}
-
-fn atomic_refusal<S: SqlEngine>(
-    cell: &mut JsonHost<S>,
-    commit: JsonCommit,
-) -> CommitError<CellError> {
-    let before = cell.store().image().expect("before");
-    let refusal = cell.commit(commit).expect_err("commit should refuse");
-    assert_eq!(cell.store().image().expect("after"), before);
-    refusal
 }
 
 #[test]
 fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
-    let amount = decode(json!({"name":"test.Amount","type":{"kind":"integer"}}));
-    let integer = json!({"kind":"integer"});
-    let reference = json!({"kind":"ref","name":"test.Amount"});
-    let decimal = json!({"kind":"decimal","scale":2});
-    let null_check = "(self.amount ?? 0) >= 0";
-    let int_check = "self.amount != -1";
-    let decimal_check = "self.amount != -1.25";
-    let mut actual = Vec::new();
-    for (name, ty, default, invariant, input) in [
-        ("direct", &integer, "-1", "true", json!({})),
-        ("ref-negative", &reference, "-1", int_check, json!({})),
-        ("ref-positive", &reference, "1", int_check, json!({})),
-        ("omitted", &integer, "-1", null_check, json!({})),
-        ("null", &integer, "-1", null_check, json!({"amount":null})),
-        (
-            "integer-string",
-            &integer,
-            "0",
-            int_check,
-            json!({"amount":"-1"}),
-        ),
-        (
-            "decimal-string",
-            &decimal,
-            "0",
-            decimal_check,
-            json!({"amount":"-1.25"}),
-        ),
-        (
-            "decimal-admitted",
-            &decimal,
-            "0",
-            decimal_check,
-            json!({"amount":"12.50"}),
-        ),
-    ] {
-        let def = decode(json!({
-            "name":"test.Row","properties":[
-                {"id":"amount","type":ty,"constraints":{"nullable":matches!(name, "direct" | "omitted" | "null")},"default":default},
-                {"id":"label","type":{"kind":"text"},"default":"initial"}
-            ],
-            "invariants":[{"id":"amount_check","expression":invariant,"message":"invalid amount"}]
-        }));
-        let model = Model::from_definitions(&[def], std::slice::from_ref(&amount)).expect("model");
-        let mut cell = memory(model);
-        let key = FactKey::new("test.Row", "key");
-        let before = cell.store().image().expect("before");
-        let result = cell.commit(w_commit(vec![fw_put(
-            key.clone(),
-            FactVersion::ABSENT,
-            decode(input),
-        )]));
-        let state = cell.load(&key).expect("effective values");
-        let values = serde_json::to_value(state.values).expect("snapshot values");
-        let outcome = match result {
+    let amt = parse(r#"{"name":"test.Amount","type":{"kind":"integer"}}"#);
+    let (int, rf, dcm) = (
+        json!({"kind":"integer"}),
+        json!({"kind":"ref","name":"test.Amount"}),
+        json!({"kind":"decimal","scale":2}),
+    );
+    let (nc, ic, dc) = (
+        "(self.amount ?? 0) >= 0",
+        "self.amount != -1",
+        "self.amount != -1.25",
+    );
+    #[rustfmt::skip]
+    let cases = [("direct",&int,"-1","true","{}"),("ref-negative",&rf,"-1",ic,"{}"),("ref-positive",&rf,"1",ic,"{}"),("omitted",&int,"-1",nc,"{}"),("null",&int,"-1",nc,r#"{"amount":null}"#),("integer-string",&int,"0",ic,r#"{"amount":"-1"}"#),("decimal-string",&dcm,"0",dc,r#"{"amount":"-1.25"}"#),("decimal-admitted",&dcm,"0",dc,r#"{"amount":"12.50"}"#)];
+    let mut out = Vec::new();
+    for (n, ty, dv, inv, inp) in cases {
+        let is_null = matches!(n, "direct" | "omitted" | "null");
+        let def = dec(
+            json!({"name":"test.Row","properties":[{"id":"amount","type":ty,"constraints":{"nullable":is_null},"default":dv},{"id":"label","type":{"kind":"text"},"default":"initial"}],"invariants":[{"id":"amount_check","expression":inv,"message":"bad"}]}),
+        );
+        let mut c = mem(Model::from_definitions(&[def], std::slice::from_ref(&amt)).expect("m"));
+        let k = FactKey::new("test.Row", "key");
+        let bef = c.store().image().expect("b");
+        let r = c.commit(CellCommit {
+            writes: vec![fw_put(k.clone(), FactVersion::ABSENT, parse(inp))],
+            ..CellCommit::empty()
+        });
+        let vals = serde_json::to_value(c.load(&k).expect("v").values).expect("j");
+        let st = match r {
             Ok(_) => "committed",
             Err(CommitError::InvariantViolation { id, outcome, .. }) => {
-                assert_eq!(id.as_str(), "amount_check");
                 assert!(
-                    matches!(*outcome, norn_ir::DataQualityOutcome::NotSatisfied)
-                        || !name.ends_with("-string"),
-                    "{name}: {outcome:?}"
+                    id.as_str() == "amount_check"
+                        && (matches!(*outcome, DataQualityOutcome::NotSatisfied)
+                            || !n.ends_with("-string"))
+                        && c.store().image().expect("a") == bef
                 );
-                assert_eq!(cell.store().image().expect("after"), before);
                 "commit.invariant_violation"
             }
-            Err(other) => panic!("unexpected refusal: {other:?}"),
+            Err(o) => panic!("{o:?}"),
         };
-        actual.push(format!("{name}: {outcome} {values}"));
-        if name == "null" {
+        out.push(format!("{n}: {st} {vals}"));
+        if n == "null" {
             fact(
-                &mut cell,
+                &mut c,
                 "test.Row",
                 "key",
                 json!({"amount":null,"label":"updated"}),
             );
             assert_eq!(
-                cell.load(&key).expect("updated").values,
-                Some(decode(json!({"amount":null,"label":"updated"})))
+                c.load(&k).expect("u").values,
+                Some(parse(r#"{"amount":null,"label":"updated"}"#))
             );
         }
     }
@@ -1428,308 +491,112 @@ fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
         integer-string: commit.invariant_violation null
         decimal-string: commit.invariant_violation null
         decimal-admitted: committed {"amount":12.5,"label":"initial"}"#]]
-    .assert_eq(&actual.join("\n"));
+    .assert_eq(&out.join("\n"));
 }
 
-fn predicate(ty: &str, fields: serde_json::Value) -> PredicateQuery {
-    let mut value = fields;
-    value["objectType"] = json!(ty);
-    decode(value)
-}
-
-fn members<S: SqlEngine>(
-    cell: &JsonHost<S>,
-    predicate: &PredicateQuery,
-) -> Vec<PredicateReadMember> {
-    cell.read_predicate(predicate, 16, u64::MAX)
-        .expect("read")
-        .expect("fits")
-        .iter()
-        .map(PredicateObject::member)
-        .collect()
-}
-
-fn predicate_pin(
-    predicate: &PredicateQuery,
-    members: Vec<PredicateReadMember>,
-) -> PredicateReadExpectation {
-    PredicateReadExpectation {
-        predicate: predicate.clone(),
-        members,
-    }
-}
-
-fn entry_model() -> Model {
-    model(json!([{"name":"books.Entry","properties":[
-        {"id":"account","type":{"kind":"text"}},
-        {"id":"booked_on","type":{"kind":"date"}},
-        {"id":"posted_at","type":{"kind":"timestamp","timezone":"offset"},"constraints":{"nullable":true}},
-        {"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}}
-    ]}]))
-}
-
+#[rustfmt::skip]
 #[test]
-fn predicate_pins_refuse_entering_leaving_and_updated_members() {
-    hegel(|tc| {
-        let inclusive = tc.draw(gs::booleans());
-        let dated =
-            |account, booked_on, note| json!({"account":account,"booked_on":booked_on,"note":note});
-        let query = predicate(
-            "books.Entry",
-            json!({
-                "filter":{"account":"A"},
-                "window":{"property":"booked_on","kind":"date","start":"2026-11-01","end":"2026-11-30","startInclusive":true,"endInclusive":inclusive}
-            }),
-        );
-        let mut cell = memory(entry_model());
-        for (id, account, date, matches) in [
-            ("E1", "A", "2026-11-01", true),
-            ("E2", "A", "2026-11-30", inclusive),
-            ("E3", "B", "2026-11-05", false),
-            ("E4", "A", "2026-12-01", false),
-        ] {
-            fact(&mut cell, "books.Entry", id, dated(account, date, "seed"));
-            assert_eq!(
-                members(&cell, &query).iter().any(|m| m.key.key == id),
-                matches
-            );
+fn predicate_pins_and_instant_bounds_enforce_membership_and_validity() {
+    let em = || model(r#"[{"name":"books.Entry","properties":[{"id":"account","type":{"kind":"text"}},{"id":"booked_on","type":{"kind":"date"}},{"id":"posted_at","type":{"kind":"timestamp","timezone":"offset"},"constraints":{"nullable":true}},{"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}}]}]"#);
+    hegel(move |tc| {
+        let inc = tc.draw(gs::booleans());
+        let q = pred("books.Entry", json!({"filter":{"account":"A"},"window":{"property":"booked_on","kind":"date","start":"2026-11-01","end":"2026-11-30","startInclusive":true,"endInclusive":inc}}));
+        let mut c = mem(em());
+        #[rustfmt::skip]
+        let seeds = [("E1","A","2026-11-01",true),("E2","A","2026-11-30",inc),("E3","B","2026-11-05",false),("E4","A","2026-12-01",false)];
+        for (id, a, d, hit) in seeds {
+            fact(&mut c, "books.Entry", id, json!({"account":a,"booked_on":d,"note":"s"}));
+            assert_eq!(mems(&c, &q).iter().any(|m| m.key.key == id), hit);
         }
         let note = tc.draw(gs::integers::<u8>()).to_string();
-        for (id, account, date, stale) in [
-            ("E4", "A", "2026-12-02", false),
-            ("E3", "B", "2026-11-06", false),
-            ("E5", "A", "2026-11-10", true),
-            ("E3", "A", "2026-11-06", true),
-            ("E1", "A", "2026-10-31", true),
-            ("E5", "A", "2026-11-10", true),
-        ] {
-            let pin = predicate_pin(&query, members(&cell, &query));
-            fact(&mut cell, "books.Entry", id, dated(account, date, &note));
-            let commit = CellCommit {
-                predicate_reads: vec![pin],
-                ..CellCommit::empty()
-            };
-            if stale {
-                assert_eq!(
-                    atomic_refusal(&mut cell, commit).code(),
-                    "commit.predicate_read_conflict"
-                );
-            } else {
-                cell.commit(commit).expect("outside change is irrelevant");
-            }
+        #[rustfmt::skip]
+        let muts = [("E4","A","2026-12-02",false),("E3","B","2026-11-06",false),("E5","A","2026-11-10",true),("E3","A","2026-11-06",true),("E1","A","2026-10-31",true),("E5","A","2026-11-10",true)];
+        for (id, a, d, stale) in muts {
+            let p = ppin(&q, mems(&c, &q));
+            fact(&mut c, "books.Entry", id, json!({"account":a,"booked_on":d,"note":note}));
+            let cm = CellCommit { predicate_reads: vec![p], ..CellCommit::empty() };
+            if stale { assert_eq!(refuse(&mut c, cm).code(), "commit.predicate_read_conflict"); }
+            else { c.commit(cm).expect("ok"); }
         }
-        let pin = predicate_pin(&query, members(&cell, &query));
+        let pin = ppin(&q, mems(&c, &q));
         let key = FactKey::new("books.Entry", "E3");
-        let expected = cell.load(&key).expect("member").version;
-        cell.commit(w_commit(vec![FactWrite {
-            key,
-            expected,
-            mutation: FactMutation::Delete,
-        }]))
-        .expect("remove member");
-        assert_eq!(
-            atomic_refusal(
-                &mut cell,
-                CellCommit {
-                    predicate_reads: vec![pin],
-                    ..CellCommit::empty()
-                }
-            )
-            .code(),
-            "commit.predicate_read_conflict"
-        );
+        let ver = c.load(&key).expect("m").version;
+        c.commit(CellCommit { writes: vec![FactWrite { key, expected: ver, mutation: FactMutation::Delete }], ..CellCommit::empty() }).expect("d");
+        let cm = CellCommit { predicate_reads: vec![pin], ..CellCommit::empty() };
+        assert_eq!(refuse(&mut c, cm).code(), "commit.predicate_read_conflict");
     });
-}
-
-#[test]
-fn predicate_instant_bounds_and_malformed_pins() {
-    let mut cell = memory(entry_model());
-    for (id, time) in [
-        ("A", "2026-11-01T01:30:00+02:00"),
-        ("B", "2026-11-01T00:00:00Z"),
-        ("C", "2026-10-31T23:59:59Z"),
-    ] {
-        fact(
-            &mut cell,
-            "books.Entry",
-            id,
-            json!({"account":"A","booked_on":"2026-11-01","posted_at":time}),
-        );
+    let mut c = mem(em());
+    for (id, t) in [("A", "2026-11-01T01:30:00+02:00"), ("B", "2026-11-01T00:00:00Z"), ("C", "2026-10-31T23:59:59Z")] {
+        fact(&mut c, "books.Entry", id, json!({"account":"A","booked_on":"2026-11-01","posted_at":t}));
     }
-    let query = predicate(
-        "books.Entry",
-        json!({"window": {
-            "property":"posted_at","kind":"timestamp","start":"2026-10-31T23:00:00Z","end":"2026-11-01T00:00:00Z",
-            "startInclusive":false,"endInclusive":false
-        }}),
-    );
-    let rows = members(&cell, &query);
-    assert_eq!(
-        rows.iter()
-            .map(|row| row.key.key.as_str())
-            .collect::<Vec<_>>(),
-        ["A", "C"]
-    );
-    assert_eq!(
-        cell.read_predicate(&query, 1, u64::MAX)
-            .expect("query")
-            .expect("fits")
-            .len(),
-        2
-    );
-    assert!(
-        cell.read_predicate(&query, 16, 16)
-            .expect("query")
-            .is_none()
-    );
-    let mut reversed = rows.clone();
-    reversed.reverse();
-    let mut foreign = rows.clone();
-    foreign[0].key = FactKey::new("books.Other", "A");
-    let mut backwards = query.clone();
-    let window = backwards.window.as_mut().expect("window");
-    std::mem::swap(&mut window.start, &mut window.end);
-    for pins in [
-        vec![predicate_pin(&query, reversed)],
-        vec![predicate_pin(&query, foreign)],
-        vec![predicate_pin(&backwards, Vec::new())],
-        vec![predicate_pin(&query, rows); 2],
-    ] {
-        assert_eq!(
-            atomic_refusal(
-                &mut cell,
-                CellCommit {
-                    predicate_reads: pins,
-                    ..CellCommit::empty()
-                }
-            )
-            .code(),
-            "commit.invalid_predicate_read"
-        );
+    let q = pred("books.Entry", json!({"window":{"property":"posted_at","kind":"timestamp","start":"2026-10-31T23:00:00Z","end":"2026-11-01T00:00:00Z","startInclusive":false,"endInclusive":false}}));
+    let rows = mems(&c, &q);
+    assert_eq!(rows.iter().map(|r| r.key.key.as_str()).collect::<Vec<_>>(), ["A", "C"]);
+    assert_eq!(c.read_predicate(&q, 1, u64::MAX).expect("q").expect("f").len(), 2);
+    assert!(c.read_predicate(&q, 16, 16).expect("q").is_none());
+    let (mut rev, mut frn, mut back) = (rows.clone(), rows.clone(), q.clone());
+    rev.reverse();
+    frn[0].key = FactKey::new("books.Other", "A");
+    let w = back.window.as_mut().expect("w");
+    std::mem::swap(&mut w.start, &mut w.end);
+    for ps in [vec![ppin(&q, rev)], vec![ppin(&q, frn)], vec![ppin(&back, Vec::new())], vec![ppin(&q, rows); 2]] {
+        let cm = CellCommit { predicate_reads: ps, ..CellCommit::empty() };
+        assert_eq!(refuse(&mut c, cm).code(), "commit.invalid_predicate_read");
     }
 }
 
-fn link_def(id: &str, target: &str, incoming: &str) -> serde_json::Value {
-    json!({"id":id,"target":target,"cardinality":{"to":"many","from":incoming}})
-}
-
-fn interface_links() -> Model {
-    let types = decode::<Vec<_>>(json!([
-        {"name":"iface.Node","links":[{
-            "id":"rel","target":"iface.Party","cardinality":{"to":"many","from":"many"},
-            "properties":[{"id":"note","type":{"kind":"text"}}]
-        }]},
-        {"name":"iface.A","implements":["iface.Party"]},
-        {"name":"iface.Child","extends":"iface.A"},
-        {"name":"iface.B","implements":["iface.Party"]}
-    ]));
-    Model::from_definitions_with_interfaces(&types, &[], &[decode(json!({"name":"iface.Party"}))])
-        .expect("interface link model")
-}
-
+#[rustfmt::skip]
 #[test]
-fn interface_links_keep_alias_cas_and_refuse_cross_root_reuse() {
-    hegel(|tc| {
-        let model = interface_links();
-        let dir = simulator_dir();
+fn interface_and_temporal_links_enforce_cas_and_narrowed_contracts() {
+    let im = Model::from_definitions_with_interfaces(&parse::<Vec<_>>(r#"[{"name":"iface.Node","links":[{"id":"rel","target":"iface.Party","cardinality":{"to":"many","from":"many"},"properties":[{"id":"note","type":{"kind":"text"}}]}]},{"name":"iface.A","implements":["iface.Party"]},{"name":"iface.Child","extends":"iface.A"},{"name":"iface.B","implements":["iface.Party"]}]"#), &[], &[parse(r#"{"name":"iface.Party"}"#)]).expect("m");
+    hegel(move |tc| {
+        let dir = sim_dir();
         let path = dir.path().join("cell.sqlite");
-        let open = || {
-            json_cell(
-                CellStore::open(&path, model.clone(), StoreOptions::default()).expect("store"),
-            )
-        };
-        let mut cell = open();
-        for (ty, id) in [
-            ("iface.Node", "s"),
-            ("iface.Child", "k"),
-            ("iface.B", "k"),
-            ("iface.B", "other"),
-        ] {
-            fact(&mut cell, ty, id, json!({}));
+        let open = || jcell(CellStore::open(&path, im.clone(), StoreOptions::default()).expect("s"));
+        let mut c = open();
+        for (ty, id) in [("iface.Node", "s"), ("iface.Child", "k"), ("iface.B", "k"), ("iface.B", "other")] { fact(&mut c, ty, id, json!({})); }
+        let a = edge(("iface.Node", "s"), "rel", ("iface.Child", "k"));
+        let al = edge(("iface.Node", "s"), "rel", ("iface.A", "k"));
+        let b = edge(("iface.Node", "s"), "rel", ("iface.B", "k"));
+        let chg = |k: &LinkKey, v, add| CellCommit { links: vec![lk(k.clone(), v, add, json!({"note":"priv"}))], ..CellCommit::empty() };
+        assert_eq!(c.load_link(&b).expect("b").version, FactVersion::ABSENT);
+        for ver in 0..tc.draw(gs::integers::<u64>().min_value(1).max_value(5)) {
+            let (rm, av) = (ver * 2, ver * 2 + 1);
+            assert_eq!(c.commit(chg(&a, rm, true)).expect("a").linked[0].version, FactVersion(av));
+            if tc.draw(gs::booleans()) { c = open(); }
+            assert_eq!(c.load_link(&a).expect("a"), c.load_link(&al).expect("al"));
+            for add in [true, false] { assert!(matches!(refuse(&mut c, chg(&b, 0, add)), CommitError::EffectiveValues { .. })); }
+            assert_eq!(c.load_link(&b).expect("b"), LinkState { version: FactVersion::ABSENT, values: None });
+            assert!(matches!(refuse(&mut c, chg(&al, rm, false)), CommitError::LinkConflict { current, .. } if current == FactVersion(av)));
+            assert_eq!(c.commit(chg(&al, av, false)).expect("r").linked[0].version, FactVersion(av + 1));
+            for add in [true, false] { assert!(matches!(refuse(&mut c, chg(&b, 0, add)), CommitError::EffectiveValues { .. })); }
+            assert!(matches!(refuse(&mut c, chg(&a, av, true)), CommitError::LinkConflict { .. }));
         }
-        let edge = |ty, id| edge(("iface.Node", "s"), "rel", (ty, id));
-        let a = edge("iface.Child", "k");
-        let alias = edge("iface.A", "k");
-        let b = edge("iface.B", "k");
-        let change = |key: &LinkKey, ver, add| {
-            lw_commit(vec![link(
-                key.clone(),
-                ver,
-                add,
-                json!({"note":"private to this edge"}),
-            )])
-        };
-        let cycles = tc.draw(gs::integers::<u64>().min_value(1).max_value(5));
-        assert_eq!(
-            cell.load_link(&b).expect("isolated before add").version,
-            FactVersion::ABSENT
-        );
-        for ver in 0..cycles {
-            let removed = ver.saturating_mul(2);
-            let added = removed.saturating_add(1);
-            let receipt = cell
-                .commit(change(&a, removed, true))
-                .expect("canonical add");
-            assert_eq!(receipt.linked[0].version, FactVersion(added));
-            if tc.draw(gs::booleans()) {
-                cell = open();
-            }
-            assert_eq!(
-                cell.load_link(&a).expect("concrete"),
-                cell.load_link(&alias).expect("alias")
-            );
-            for add in [true, false] {
-                assert!(matches!(
-                    atomic_refusal(&mut cell, change(&b, 0, add)),
-                    CommitError::EffectiveValues { .. }
-                ));
-            }
-            assert_eq!(
-                cell.load_link(&b).expect("unrelated root"),
-                LinkState {
-                    version: FactVersion::ABSENT,
-                    values: None
-                }
-            );
-            assert!(
-                matches!(atomic_refusal(&mut cell,change(&alias,removed,false)), CommitError::LinkConflict { current, .. } if current == FactVersion(added))
-            );
-            let receipt = cell
-                .commit(change(&alias, added, false))
-                .expect("remove through alias");
-            assert_eq!(
-                receipt.linked[0].version,
-                FactVersion(added.saturating_add(1))
-            );
-            for add in [true, false] {
-                assert!(matches!(
-                    atomic_refusal(&mut cell, change(&b, 0, add)),
-                    CommitError::EffectiveValues { .. }
-                ));
-            }
-            assert!(matches!(
-                atomic_refusal(&mut cell, change(&a, added, true)),
-                CommitError::LinkConflict { .. }
-            ));
-        }
-        let other = edge("iface.B", "other");
-        assert_eq!(
-            cell.commit(change(&other, 0, true))
-                .expect("distinct target")
-                .linked[0]
-                .version,
-            FactVersion(1)
-        );
+        let oth = edge(("iface.Node", "s"), "rel", ("iface.B", "other"));
+        assert_eq!(c.commit(chg(&oth, 0, true)).expect("o").linked[0].version, FactVersion(1));
     });
+
+    let (t, ch) = ("acme.TemporalBase", "acme.TemporalChild");
+    let defs: Vec<ObjectTypeDef> = parse(r#"[{"name":"acme.TemporalBase","links":[{"id":"rel","target":"acme.TemporalBase","cardinality":{"to":"many","from":"many"},"properties":[{"id":"service_date","type":{"kind":"date"},"default":"2024-02-29"},{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"},"default":"2024-02-29T12:30:00+02:30"},{"id":"shared_at","type":{"kind":"ref","name":"acme.Instant"},"default":"2024-02-29T12:30:00+02:30"}]}]},{"name":"acme.TemporalChild","extends":"acme.TemporalBase","links":[{"id":"rel","target":"acme.TemporalChild","cardinality":{"to":"one","from":"one"}}]}]"#);
+    let mut c = mem(Model::from_definitions(&defs, &[parse(r#"{"name":"acme.Instant","type":{"kind":"timestamp","timezone":"offset"}}"#)]).expect("m"));
+    for (ty, id) in [(ch, "s1"), (ch, "t1"), (ch, "s2"), (ch, "t2"), (t, "b")] { fact(&mut c, ty, id, json!({})); }
+    let add = |s, d, v| CellCommit { links: vec![lk(edge((t, s), "rel", (t, d)), 0, true, v)], ..CellCommit::empty() };
+    for v in [json!({"service_date":"2025-02-29"}), json!({"occurred_at":"2025-02-29T10:00:00+00:00"})] {
+        assert!(matches!(refuse(&mut c, add("s1", "t1", v)), CommitError::EffectiveValues { .. }));
+    }
+    assert_eq!(refuse(&mut c, add("s1", "b", json!({}))).code(), "commit.link_target");
+    for (s, d, v) in [("s1", "t1", json!({"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"})), ("s2", "t2", json!({}))] {
+        c.commit(add(s, d, v)).expect("ok");
+        let got = serde_json::to_string(&c.load_link(&edge((t, s), "rel", (t, d))).expect("r").values.expect("l")).expect("s");
+        expect![[r#"{"occurred_at":"2024-02-29T10:00:00Z","service_date":"2024-02-29","shared_at":"2024-02-29T10:00:00Z"}"#]].assert_eq(&got);
+    }
 }
 
 #[test]
 fn link_pins_and_deletes_use_concrete_endpoint_identity() {
-    let mut cell = memory(model(json!([
-        {"name":"acme.Base","links":[link_def("rel","acme.Base","many")]},
-        {"name":"acme.Child","extends":"acme.Base"},
-        {"name":"acme.Other"}
-    ])));
+    let mut cell = mem(model(
+        r#"[{"name":"acme.Base","links":[{"id":"rel","target":"acme.Base","cardinality":{"to":"many","from":"many"}}]},{"name":"acme.Child","extends":"acme.Base"},{"name":"acme.Other"}]"#,
+    ));
     for (ty, key) in [
         ("acme.Child", "s"),
         ("acme.Child", "a"),
@@ -1738,753 +605,204 @@ fn link_pins_and_deletes_use_concrete_endpoint_identity() {
     ] {
         fact(&mut cell, ty, key, json!({}));
     }
-    let source = FactKey::new("acme.Child", "s");
-    let a = edge(("acme.Child", "s"), "rel", ("acme.Child", "a"));
-    let alias = edge(("acme.Base", "s"), "rel", ("acme.Base", "a"));
-    let z = edge(("acme.Child", "s"), "rel", ("acme.Base", "z"));
-    let foreign = edge(("acme.Child", "s"), "rel", ("acme.Other", "o"));
-    let add = |key: &LinkKey, ver| link(key.clone(), ver, true, json!({}));
-    let remove = |key: &LinkKey, ver| link(key.clone(), ver, false, json!({}));
-    let delete = |ty, key| FactWrite {
-        key: FactKey::new(ty, key),
+    let src = FactKey::new("acme.Child", "s");
+    let ea = edge(("acme.Child", "s"), "rel", ("acme.Child", "a"));
+    let al = edge(("acme.Base", "s"), "rel", ("acme.Base", "a"));
+    let ez = edge(("acme.Child", "s"), "rel", ("acme.Base", "z"));
+    let ef = edge(("acme.Child", "s"), "rel", ("acme.Other", "o"));
+    let add = |k: &LinkKey, v| lk(k.clone(), v, true, json!({}));
+    let rem = |k: &LinkKey, v| lk(k.clone(), v, false, json!({}));
+    let del = |ty, k| FactWrite {
+        key: FactKey::new(ty, k),
         expected: FactVersion(1),
         mutation: FactMutation::Delete,
     };
-    let snapshot = |cell: &JsonHost| {
-        cell.read_link_targets(&source, "rel", 8, 1024)
-            .expect("adjacency")
-            .expect("fits")
+    let snap = |host: &JsonHost| {
+        host.read_link_targets(&src, "rel", 8, 1024)
+            .expect("a")
+            .expect("f")
     };
     let pins = |targets| CellCommit {
         link_reads: vec![LinkReadExpectation {
-            source: source.clone(),
+            source: src.clone(),
             link: "rel".into(),
             targets,
         }],
         ..CellCommit::empty()
     };
-    let empty = snapshot(&cell);
+    let empty = snap(&cell);
     assert_eq!(empty, []);
-    for (request, code) in [
-        (
-            lw_commit(vec![add(&a, 0), add(&alias, 0)]),
-            "commit.duplicate_link",
-        ),
-        (
-            w_commit(vec![delete("acme.Child", "s"), delete("acme.Base", "s")]),
-            "commit.duplicate_key",
-        ),
-        (lw_commit(vec![add(&foreign, 0)]), "commit.link_target"),
-        (
-            CellCommit {
-                links: vec![add(&a, 0)],
-                writes: vec![delete("acme.Base", "a")],
-                ..CellCommit::empty()
-            },
-            "commit.dangling_link",
-        ),
-    ] {
-        assert_eq!(atomic_refusal(&mut cell, request).code(), code);
+    #[rustfmt::skip]
+    let bads = [(CellCommit { links: vec![add(&ea, 0), add(&al, 0)], ..CellCommit::empty() }, "commit.duplicate_link"), (CellCommit { writes: vec![del("acme.Child", "s"), del("acme.Base", "s")], ..CellCommit::empty() }, "commit.duplicate_key"), (CellCommit { links: vec![add(&ef, 0)], ..CellCommit::empty() }, "commit.link_target"), (CellCommit { links: vec![add(&ea, 0)], writes: vec![del("acme.Base", "a")], ..CellCommit::empty() }, "commit.dangling_link")];
+    for (req, code) in bads {
+        assert_eq!(refuse(&mut cell, req).code(), code);
     }
-    cell.commit(lw_commit(vec![add(&a, 0), add(&z, 0)]))
-        .expect("add concrete endpoints");
-    assert_eq!(
-        atomic_refusal(&mut cell, pins(empty)).code(),
-        "commit.link_read_conflict"
-    );
-    let read = snapshot(&cell);
-    assert_eq!(read.iter().map(|t| &t.key).collect::<Vec<_>>(), [&a, &z]);
-    cell.commit(pins(read.clone())).expect("fresh adjacency");
-    for mutation in [remove(&alias, 1), add(&a, 2)] {
-        cell.commit(lw_commit(vec![mutation]))
-            .expect("replace link");
-    }
-    assert_eq!(
-        atomic_refusal(&mut cell, pins(read)).code(),
-        "commit.link_read_conflict"
-    );
-    assert_eq!(
-        atomic_refusal(&mut cell, w_commit(vec![delete("acme.Base", "s")])).code(),
-        "commit.dangling_link"
-    );
     cell.commit(CellCommit {
-        links: vec![remove(&a, 3), remove(&z, 1)],
-        writes: vec![delete("acme.Base", "s")],
+        links: vec![add(&ea, 0), add(&ez, 0)],
         ..CellCommit::empty()
     })
-    .expect("remove links and source together");
-    assert!(!cell.load_link(&alias).expect("removed alias").exists());
-}
-
-#[test]
-fn temporal_link_values_use_the_concrete_narrowed_contract() {
-    let target = "acme.TemporalBase";
-    let child = "acme.TemporalChild";
-    let mut base_link = link_def("rel", target, "many");
-    base_link["properties"] = json!([
-        {"id":"service_date","type":{"kind":"date"},"default":"2024-02-29"},
-        {"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"},"default":"2024-02-29T12:30:00+02:30"},
-        {"id":"shared_at","type":{"kind":"ref","name":"acme.Instant"},"default":"2024-02-29T12:30:00+02:30"}
-    ]);
-    let defs = decode::<Vec<_>>(json!([
-        {"name":target,"links":[base_link]},
-        {"name":child,"extends":target,"links":[{"id":"rel","target":child,"cardinality":{"to":"one","from":"one"}}]}
-    ]));
-    let instant =
-        decode(json!({"name":"acme.Instant","type":{"kind":"timestamp","timezone":"offset"}}));
-    let mut cell = memory(Model::from_definitions(&defs, &[instant]).expect("model"));
-    for (ty, id) in [
-        (child, "s1"),
-        (child, "t1"),
-        (child, "s2"),
-        (child, "t2"),
-        (target, "b"),
-    ] {
-        fact(&mut cell, ty, id, json!({}));
-    }
-    let add = |source, dest, values| {
-        lw_commit(vec![link(
-            edge((target, source), "rel", (target, dest)),
-            0,
-            true,
-            values,
-        )])
-    };
-    for values in [
-        json!({"service_date":"2025-02-29"}),
-        json!({"occurred_at":"2025-02-29T10:00:00+00:00"}),
-    ] {
-        assert!(matches!(
-            atomic_refusal(&mut cell, add("s1", "t1", values)),
-            CommitError::EffectiveValues { .. }
-        ));
-    }
+    .expect("add");
     assert_eq!(
-        atomic_refusal(&mut cell, add("s1", "b", json!({}))).code(),
-        "commit.link_target"
+        refuse(&mut cell, pins(empty)).code(),
+        "commit.link_read_conflict"
     );
-    for (source, dest, values) in [
-        (
-            "s1",
-            "t1",
-            json!({"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"}),
-        ),
-        ("s2", "t2", json!({})),
-    ] {
-        cell.commit(add(source, dest, values))
-            .expect("valid temporal values");
-        let stored = cell
-            .load_link(&edge((target, source), "rel", (target, dest)))
-            .expect("read link")
-            .values
-            .expect("live");
-        let serialized = serde_json::to_string(&stored).expect("serialize");
-        expect![[r#"{"occurred_at":"2024-02-29T10:00:00Z","service_date":"2024-02-29","shared_at":"2024-02-29T10:00:00Z"}"#]].assert_eq(&serialized);
-    }
-}
-
-fn assert_marking_refusal(error: &CommitError<CellError>) {
-    assert!(
-        matches!(
-            error,
-            CommitError::Host(CellError::MarkingDeclassificationInvalid(_))
-        ),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn empty_predicate_dependencies_classify_facts_and_refuse_links() {
-    const RECORD: &str = "ifc.Record";
-    const PUBLIC: &str = "ifc.Public";
-    let mut cell = memory(model(json!([
-        {"name":RECORD,"properties":[
-            {"id":"status","type":{"kind":"text"}},{"id":"tag","type":{"kind":"text"}},
-            {"id":"ssn","type":{"kind":"text"},"markings":["pii.ssn"]},
-            {"id":"day","type":{"kind":"date"},"markings":["pii.date"]}
-        ]},
-        {"name":PUBLIC,"properties":[{"id":"note","type":{"kind":"text"}}],"links":[link_def("linked",PUBLIC,"many")]}
-    ])));
-    for id in ["s", "t"] {
-        fact(&mut cell, PUBLIC, id, json!({"note": "initial"}));
-    }
-    let link = edge((PUBLIC, "s"), "linked", (PUBLIC, "t"));
-    let ssn = json!({"filter":{"ssn":"absent"}});
-    let window = json!({"window":{"property":"day","kind":"date","start":"2027-01-01","end":"2027-12-31","startInclusive":true,"endInclusive":true}});
-    let record = |tag| json!({"status":"open","tag":tag,"ssn":"test","day":"2026-01-15"});
-    for (id, fields, label) in [
-        ("empty", ssn.clone(), "pii.ssn"),
-        ("nonmatching", ssn, "pii.ssn"),
-        ("window", window, "pii.date"),
-        ("control", json!({"filter":{"status":"closed"}}), ""),
-        ("dynamic", json!({"filter":{"tag":"absent"}}), "pii.ssn"),
-    ] {
-        if id == "nonmatching" {
-            fact(&mut cell, RECORD, "r1", record("public"));
-            fact(&mut cell, RECORD, "r2", record("public"));
-            cell.commit(CellCommit {
-                reads: vec![norn_kernel::FactExpectation {
-                    key: FactKey::new(RECORD, "r1"),
-                    expected: FactVersion(1),
-                }],
-                writes: vec![fw_put(
-                    FactKey::new(RECORD, "r2"),
-                    FactVersion(1),
-                    decode(record("derived")),
-                )],
-                ..CellCommit::empty()
-            })
-            .expect("only tag inherits classified read");
-            let read = cell.store().read();
-            let labels = read
-                .effective_markings("main", RECORD, "r2", None)
-                .expect("labels")
-                .expect("complete");
-            assert_eq!(labels["status"], Vec::<String>::new());
-            assert!(labels["tag"].contains(&"pii.ssn".to_owned()));
-            assert!(
-                read.fact_occurrence_markings("main", RECORD, "r2", None)
-                    .expect("occurrence")
-                    .expect("complete")
-                    .is_empty()
-            );
-        }
-        let query = predicate(RECORD, fields);
-        assert_eq!(members(&cell, &query), []);
-        let pin = predicate_pin(&query, Vec::new());
-        let remove = id == "dynamic";
-        let edge_change = self::link(link.clone(), u64::from(remove), !remove, json!({}));
-        let mut output = CellCommit {
-            predicate_reads: vec![pin.clone()],
-            writes: vec![fw_put(
-                FactKey::new(PUBLIC, id),
-                FactVersion::ABSENT,
-                decode(json!({"note":"derived"})),
-            )],
+    let read = snap(&cell);
+    assert_eq!(read.iter().map(|t| &t.key).collect::<Vec<_>>(), [&ea, &ez]);
+    cell.commit(pins(read.clone())).expect("fresh");
+    for m in [rem(&al, 1), add(&ea, 2)] {
+        cell.commit(CellCommit {
+            links: vec![m],
             ..CellCommit::empty()
-        };
-        if label.is_empty() {
-            output.links.push(edge_change);
-        } else {
-            assert_marking_refusal(&atomic_refusal(
-                &mut cell,
-                CellCommit {
-                    predicate_reads: vec![pin],
-                    links: vec![edge_change],
-                    ..CellCommit::empty()
-                },
-            ));
-        }
-        cell.commit(output)
-            .expect("facts always admit classification");
-        let labels = cell
-            .store()
-            .read()
-            .effective_markings("main", PUBLIC, id, None)
-            .expect("labels")
-            .expect("complete");
-        assert_eq!(
-            labels["note"].contains(&label.to_owned()),
-            !label.is_empty()
-        );
-        if label.is_empty() {
-            assert_eq!(labels["note"], Vec::<String>::new());
-            assert!(cell.load_link(&link).expect("public edge").exists());
-        }
-    }
-}
-
-fn action_call_type() -> norn_ir::ObjectTypeDef {
-    let properties: Vec<_> = "actionId actionArtifactId actionVersion effectKind object input \
-        effectiveInput derivedValues preconditionOutcomes parameterPins ruleBinding trace \
-        actor turn transition from to rowOperations"
-        .split_ascii_whitespace()
-        .map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}}))
-        .collect();
-    decode(json!({"name":norn_kernel::ACTION_CALL_TYPE,"properties":properties}))
-}
-
-struct ReadAll {
-    projected: bool,
-}
-
-impl norn_kernel::ActionAuthorizer for ReadAll {
-    fn supports_reference_lineage(&self) -> bool {
-        self.projected
-    }
-
-    fn authorize(
-        &self,
-        _: &norn_kernel::ActionAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize_read(
-        &self,
-        _: &norn_kernel::ActionReadAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize_read_type(
-        &self,
-        _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        Ok(())
-    }
-}
-
-fn turn(id: &str) -> norn_kernel::DecisionTurn {
-    norn_kernel::DecisionTurn {
-        id: id.into(),
-        now: LogicalTime::from_millis(1000),
-        world: norn_kernel::World::Main,
-        consumes: None,
-    }
-}
-
-fn action_call<'a>(
-    action: &'a norn_ir::ActionRoot,
-    id: &str,
-    input: serde_json::Value,
-) -> norn_kernel::ActionCall<'a> {
-    norn_kernel::ActionCall {
-        action,
-        action_artifact_id: "hr.submit_leave.action",
-        action_version: "1.0.0",
-        scope: std::collections::BTreeMap::from([
-            ("orgId".into(), "org_demo".into()),
-            ("environmentId".into(), "dev".into()),
-        ]),
-        actor: "employee-1".into(),
-        approved_intent: None,
-        input: decode(input),
-        idempotency_key: id.into(),
-        object_type: None,
-        turn: turn(id),
-        trace: None,
-    }
-}
-
-fn leave_model(laws: &[norn_ir::ArtifactEnvelope]) -> Model {
-    let mut defs = decode::<Vec<_>>(json!([
-        {"name":"hr.Employee","identity":[{"name":"primary","properties":["id"]}],"properties":[
-            {"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"text"}},
-            {"id":"national_id","type":{"kind":"text"},"markings":["pii"]},
-            {"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}
-        ]},
-        {"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[
-            {"id":"id","type":{"kind":"text"}},{"id":"employee_id","type":{"kind":"text"}},
-            {"id":"days","type":{"kind":"integer"}},
-            {"id":"created_by","type":{"kind":"text"},"constraints":{"nullable":true},"protected":true}
-        ],"links":[{"id":"employee","target":"hr.Employee","cardinality":{"to":"one","from":"many"}}]}
-    ]));
-    defs.push(action_call_type());
-    common::model_of(&defs)
-        .with_governing_laws(laws)
-        .expect("governing laws")
-}
-
-fn employee_slice() -> serde_json::Value {
-    json!({"name":"emp","objectType":"hr.Employee","key":{"property":{"from":"input","property":"employee_id"}}})
-}
-
-fn leave_action(
-    slices: &serde_json::Value,
-    aggregates: &serde_json::Value,
-    conditions: &[&str],
-    link: bool,
-    stamped: bool,
-) -> norn_ir::ActionRoot {
-    decode(json!({
-        "actionId":"hr.submit_leave","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
-        "inputSchema":{"type":"object","additionalProperties":false,"properties":{
-            "id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"},"created_by":{"type":"string"}
-        },"required":if stamped { vec!["id","employee_id","days","created_by"] } else { vec!["id","employee_id","days"] }},
-        "outputSchema":{"type":"object","additionalProperties":false,"properties":{}},
-        "derive":if stamped { json!([{"field":"created_by","expression":"actor.subjectId","inputRequired":false}]) } else { json!([]) },
-        "slice":slices,"aggregates":aggregates,"preconditions":conditions,
-        "createLinks":if link { json!([{"link":"employee","targetType":"hr.Employee","targetIdField":"employee_id"}]) } else { json!([]) },
-        "writes":[{"entityKind":"hr.LeaveRequest","change":"created"}],
-        "effectProgram":{
-            "kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest",
-            "entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}
-        }
-    }))
-}
-
-fn call_leave(
-    cell: &mut JsonHost,
-    catalog: &norn_kernel::TypeCatalog<'_>,
-    id: &str,
-    employee: &str,
-    action: &norn_ir::ActionRoot,
-    projected: bool,
-) -> &'static str {
-    let before = cell.store().image().expect("before");
-    let request = action_call(action, id, json!({"id":id,"employee_id":employee,"days":2}));
-    let outcome = norn_kernel::commit_action(cell, catalog, &request, &ReadAll { projected });
-    if outcome.is_err() {
-        assert_eq!(cell.store().image().expect("after"), before);
-    }
-    match outcome {
-        Ok(norn_kernel::ActionOutcome::Committed { .. }) => "committed",
-        Err(norn_kernel::ActionRefusal::TargetNotFound) => "concealed",
-        Err(norn_kernel::ActionRefusal::Decision(norn_kernel::DecisionRefusal::Host(
-            CellError::MarkingDeclassificationInvalid(_),
-        ))) => "classified",
-        other => panic!("unexpected action outcome: {other:?}"),
-    }
-}
-
-#[test]
-fn create_only_reference_lineage_enforces_link_ifc() {
-    let model = leave_model(&[]);
-    let mut cell = memory(model.clone());
-    let catalog = model.type_catalog();
-    fact(
-        &mut cell,
-        "hr.Employee",
-        "E1",
-        json!({"id":"E1","status":"active","national_id":"private"}),
-    );
-    fact(
-        &mut cell,
-        "hr.Employee",
-        "large",
-        json!({"id":"large","status":"active","national_id":"S".repeat(300_000)}),
-    );
-    let clean = "slice.emp.status == 'active'";
-    let marked = "slice.emp.national_id != 'unknown'";
-    let mut outcomes = Vec::new();
-    for (id, employee, expression, link, projected) in [
-        ("clean", "E1", clean, true, true),
-        ("marked", "E1", marked, true, true),
-        ("marked-fact", "E1", marked, false, true),
-        ("computed", "E1", "slice.emp.summary != ''", true, true),
-        ("whole", "E1", "slice.emp != null", true, true),
-        ("conservative", "E1", clean, true, false),
-        ("large-projected", "large", clean, true, true),
-        ("large-full", "large", clean, true, false),
-    ] {
-        let action = leave_action(
-            &json!([employee_slice()]),
-            &json!([]),
-            &[expression],
-            link,
-            false,
-        );
-        outcomes.push(format!(
-            "{id}: {}",
-            call_leave(&mut cell, &catalog, id, employee, &action, projected)
-        ));
-    }
-    expect![["clean: committed\nmarked: classified\nmarked-fact: committed\ncomputed: classified\nwhole: classified\nconservative: classified\nlarge-projected: committed\nlarge-full: concealed"]]
-        .assert_eq(&outcomes.join("\n"));
-    for (id, employee) in [("clean", "E1"), ("large-projected", "large")] {
-        assert!(
-            cell.load_link(&edge(
-                ("hr.LeaveRequest", id),
-                "employee",
-                ("hr.Employee", employee)
-            ))
-            .expect("edge")
-            .exists()
-        );
-        assert!(
-            cell.store()
-                .read()
-                .effective_markings("main", "hr.LeaveRequest", id, None)
-                .expect("labels")
-                .expect("complete")
-                .values()
-                .all(Vec::is_empty)
-        );
-    }
-    assert!(
-        cell.store()
-            .read()
-            .effective_markings("main", "hr.LeaveRequest", "marked-fact", None)
-            .expect("labels")
-            .expect("complete")["days"]
-            .contains(&"pii".to_owned())
-    );
-}
-fn create_ifc_law(id: &str, expression: &str) -> norn_ir::ArtifactEnvelope {
-    decode(json!({
-        "artifactId":format!("hr.{id}.law"),"version":"0.1.0","kind":"law","name":id,
-        "namespace":"hr","irVersion":"0.1","lifecycle":"draft","dependencies":[],
-        "scope":{"orgId":"org_demo","environmentId":"dev"},
-        "provenance":{"source":"system","sourcePath":"test"},
-        "payload":{
-            "id":id,"lawVersion":"0.1","modality":{"kind":"always"},"owner":"hr",
-            "provenance":{"source":"system","sourcePath":"test"},"rationale":id,
-            "response":{"kind":"predicate","expression":expression},
-            "scope":{"objectTypes":["hr.LeaveRequest"],"root":{"kind":"entity","id":"hr.LeaveRequest"}},
-            "severity":"error","subject":"hr.LeaveRequest"
-        }
-    }))
-}
-
-#[test]
-fn stamped_and_unstamped_link_ifc_follow_laws_and_predicate_lineage() {
-    let classified = create_ifc_law("read_secret", "self.employee.national_id != 'unknown'");
-    let public = create_ifc_law("read_status", "self.employee.status == 'active'");
-    for (id, law, matching, stamped, expected) in [
-        ("law-field", &classified, true, false, "classified"),
-        ("law-stale", &classified, false, false, "classified"),
-        ("law-stamped-stale", &classified, false, true, "classified"),
-        ("law-public", &public, true, false, "committed"),
-    ] {
-        let model = leave_model(std::slice::from_ref(law));
-        let mut cell = memory(model.clone());
-        fact(
-            &mut cell,
-            "hr.Employee",
-            "E1",
-            json!({"id":"E1","status":"active","national_id":"secret"}),
-        );
-        let mut catalog = model.type_catalog();
-        if matching {
-            catalog = catalog.with_governing_laws(model.law_artifacts());
-        }
-        let action = leave_action(&json!([employee_slice()]), &json!([]), &[], true, stamped);
-        assert_eq!(
-            call_leave(&mut cell, &catalog, id, "E1", &action, true),
-            expected
-        );
-    }
-    let model = leave_model(&[]);
-    let mut cell = memory(model.clone());
-    fact(
-        &mut cell,
-        "hr.Employee",
-        "E1",
-        json!({"id":"E1","status":"active","national_id":"secret"}),
-    );
-    let catalog = model.type_catalog();
-    let existing = json!({"name":"existing","objectType":"hr.LeaveRequest","key":{"predicate":{"filter":{"employee_id":"employee_id"},"maxItems":10}}});
-    let count = json!([{"name":"used","objectType":"hr.LeaveRequest","filter":{"employee_id":"employee_id"},"aggregate":{"kind":"sum","property":"days"},"maxItems":10}]);
-    for (id, conditions, expected) in [
-        (
-            "stamp",
-            &[
-                "slice.emp.status == 'active' and (aggregates.used + input.days) <= 21",
-                "all(slice.existing as r, r.days <= 10)",
-            ][..],
-            "committed",
-        ),
-        (
-            "stamp-classified",
-            &["all(slice.existing as r, r.days <= 10 and slice.emp.national_id != 'unknown')"][..],
-            "classified",
-        ),
-    ] {
-        let action = leave_action(
-            &json!([employee_slice(), existing]),
-            &count,
-            conditions,
-            true,
-            true,
-        );
-        assert_eq!(
-            call_leave(&mut cell, &catalog, id, "E1", &action, true),
-            expected
-        );
+        })
+        .expect("rep");
     }
     assert_eq!(
-        cell.load(&FactKey::new("hr.LeaveRequest", "stamp"))
-            .expect("stamped")
-            .values
-            .expect("live")["created_by"]
-            .as_str(),
-        Some("employee-1")
+        refuse(&mut cell, pins(read)).code(),
+        "commit.link_read_conflict"
     );
-    let employees = json!({"name":"all_emps","objectType":"hr.Employee","key":{"predicate":{"filter":{"id":"employee_id"},"maxItems":10}}});
-    for (id, slices) in [
-        ("point-first", json!([employee_slice(), employees])),
-        ("predicate-first", json!([employees, employee_slice()])),
-    ] {
-        let action = leave_action(
-            &slices,
-            &json!([]),
-            &[
-                "slice.emp.status == 'active'",
-                "all(slice.all_emps as e, e.status == 'active')",
-            ],
-            true,
-            true,
-        );
-        assert_eq!(
-            call_leave(&mut cell, &catalog, id, "E1", &action, true),
-            "classified"
-        );
-    }
-}
-
-fn decision_output(op: &str, from: &str, to: &str, create: bool) -> norn_ir::DecisionOutput {
-    let facts = if create {
-        [from, to]
-            .into_iter()
-            .map(|id| json!({"op":"create","objectType":"ifc.Public","key":id,"values":{"id":id}}))
-            .collect()
-    } else {
-        Vec::new()
+    let ds = CellCommit {
+        writes: vec![del("acme.Base", "s")],
+        ..CellCommit::empty()
     };
-    decode(json!({
-        "facts":facts,"links":[{"op":op,"sourceType":"ifc.Public","sourceKey":from,"link":"linked","targetType":"ifc.Public","targetKey":to}],
-        "commands":[],"timers":[]
-    }))
-}
-
-#[test]
-fn classified_decisions_cannot_materialize_or_remove_public_links() {
-    let model = model(json!([
-        {"name":"ifc.Secret","properties":[{"id":"ssn","type":{"kind":"text"},"markings":["pii"]}]},
-        {"name":"ifc.Public","properties":[{"id":"id","type":{"kind":"text"}}],"links":[link_def("linked","ifc.Public","many")]}
-    ]));
-    let mut cell = memory(model.clone());
-    let catalog = model.type_catalog();
-    fact(
-        &mut cell,
-        "ifc.Secret",
-        "secret",
-        json!({"ssn":"classified"}),
-    );
-    for id in ["s", "t"] {
-        fact(&mut cell, "ifc.Public", id, json!({"id":id}));
-    }
-    let public = ["s", "t"].map(|id| FactKey::new("ifc.Public", id));
-    let secret = FactKey::new("ifc.Secret", "secret");
-    let public_slice = norn_kernel::load_slice(&cell, public).expect("public facts");
-    let spoof = norn_kernel::ObservationId("mapping-bundle:untrusted".into());
-    cell.inject(&Observed {
-        id: spoof.clone(),
-        provenance: norn_kernel::Provenance {
-            source: "external".into(),
-            source_id: "input".into(),
-            observed_at: LogicalTime::from_millis(500),
-            mapping_version: "1".into(),
-        },
-        input: JsonObject::new(),
+    assert_eq!(refuse(&mut cell, ds).code(), "commit.dangling_link");
+    cell.commit(CellCommit {
+        links: vec![rem(&ea, 3), rem(&ez, 1)],
+        writes: vec![del("acme.Base", "s")],
+        ..CellCommit::empty()
     })
-    .expect("pending observation");
-    for (id, op, source, target, create, spoofed) in [
-        ("point-add", "add", "s", "t", false, false),
-        ("spoofed-add", "add", "s", "t", false, true),
-        ("new-endpoints", "add", "new-s", "new-t", true, false),
-        ("point-remove", "remove", "s", "t", false, false),
-    ] {
-        if op == "remove" {
-            norn_kernel::commit_decision(
-                &mut cell,
-                &catalog,
-                &public_slice,
-                &turn("public-add"),
-                &decision_output("add", "s", "t", false),
-            )
-            .expect("public decision");
+    .expect("rm");
+    assert!(!cell.load_link(&al).expect("r").exists());
+}
+
+#[rustfmt::skip]
+#[test]
+fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
+    let mut c = mem(model(r#"[{"name":"ifc.Record","properties":[{"id":"status","type":{"kind":"text"}},{"id":"tag","type":{"kind":"text"}},{"id":"ssn","type":{"kind":"text"},"markings":["pii.ssn"]},{"id":"day","type":{"kind":"date"},"markings":["pii.date"]}]},{"name":"ifc.Public","properties":[{"id":"note","type":{"kind":"text"}}],"links":[{"id":"linked","target":"ifc.Public","cardinality":{"to":"many","from":"many"}}]}]"#));
+    for id in ["s", "t"] { fact(&mut c, "ifc.Public", id, json!({"note":"init"})); }
+    let ed = edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t"));
+    let ssn = json!({"filter":{"ssn":"absent"}});
+    let win = json!({"window":{"property":"day","kind":"date","start":"2027-01-01","end":"2027-12-31","startInclusive":true,"endInclusive":true}});
+    let pcs = [("empty", ssn.clone(), "pii.ssn"), ("nonmatching", ssn, "pii.ssn"), ("window", win, "pii.date"), ("control", json!({"filter":{"status":"closed"}}), ""), ("dynamic", json!({"filter":{"tag":"absent"}}), "pii.ssn")];
+    for (id, fields, lbl) in pcs {
+        if id == "nonmatching" {
+            for r in ["r1", "r2"] { fact(&mut c, "ifc.Record", r, json!({"status":"open","tag":"pub","ssn":"t","day":"2026-01-15"})); }
+            c.commit(CellCommit { reads: vec![FactExpectation { key: FactKey::new("ifc.Record", "r1"), expected: FactVersion(1) }], writes: vec![fw_put(FactKey::new("ifc.Record", "r2"), FactVersion(1), parse(r#"{"status":"open","tag":"der","ssn":"t","day":"2026-01-15"}"#))], ..CellCommit::empty() }).expect("ok");
+            let ls = em(&c, "ifc.Record", "r2");
+            assert!(ls["status"].is_empty() && ls["tag"].contains(&"pii.ssn".to_owned()) && c.store().read().fact_occurrence_markings("main", "ifc.Record", "r2", None).expect("o").expect("c").is_empty());
         }
-        let slice = norn_kernel::load_slice(
-            &cell,
-            [
-                secret.clone(),
-                FactKey::new("ifc.Public", source),
-                FactKey::new("ifc.Public", target),
-            ],
-        )
-        .expect("classified facts");
-        let turn = norn_kernel::DecisionTurn {
-            consumes: spoofed.then(|| Consumed::Observation { id: spoof.clone() }),
-            ..turn(id)
-        };
-        let before = cell.store().image().expect("before");
-        let result = norn_kernel::commit_decision(
-            &mut cell,
-            &catalog,
-            &slice,
-            &turn,
-            &decision_output(op, source, target, create),
-        );
-        assert!(
-            matches!(
-                result,
-                Err(norn_kernel::DecisionRefusal::Host(
-                    CellError::MarkingDeclassificationInvalid(_)
-                ))
-            ),
-            "{id}: {result:?}"
-        );
-        assert_eq!(cell.store().image().expect("after"), before);
+        let q = pred("ifc.Record", fields);
+        assert_eq!(mems(&c, &q), []);
+        let (pin, rem) = (ppin(&q, Vec::new()), id == "dynamic");
+        let chg = lk(ed.clone(), u64::from(rem), !rem, json!({}));
+        let mut out = CellCommit { predicate_reads: vec![pin.clone()], writes: vec![fw_put(FactKey::new("ifc.Public", id), FactVersion::ABSENT, parse(r#"{"note":"der"}"#))], ..CellCommit::empty() };
+        if lbl.is_empty() { out.links.push(chg); } else { assert!(matches!(refuse(&mut c, CellCommit { predicate_reads: vec![pin], links: vec![chg], ..CellCommit::empty() }), CommitError::Host(CellError::MarkingDeclassificationInvalid(_)))); }
+        c.commit(out).expect("admit");
+        let ls = em(&c, "ifc.Public", id);
+        assert_eq!(ls["note"].contains(&lbl.to_owned()), !lbl.is_empty());
+        if lbl.is_empty() { assert!(ls["note"].is_empty() && c.load_link(&ed).expect("e").exists()); }
     }
-    let query = predicate("ifc.Secret", json!({}));
-    let pin = predicate_pin(&query, members(&cell, &query));
-    assert_marking_refusal(&atomic_refusal(
-        &mut cell,
-        CellCommit {
-            consumes: Some(Consumed::Observation { id: spoof }),
-            predicate_reads: vec![pin],
-            links: vec![link(
-                edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t")),
-                1,
-                false,
-                json!({}),
-            )],
-            ..CellCommit::empty()
-        },
-    ));
+
+    let es = json!({"name":"emp","objectType":"hr.Employee","key":{"property":{"from":"input","property":"employee_id"}}});
+    let m = leave_model(&[]);
+    let (mut lc, cat) = (mem(m.clone()), m.type_catalog());
+    fact(&mut lc, "hr.Employee", "E1", json!({"id":"E1","status":"active","national_id":"priv"}));
+    fact(&mut lc, "hr.Employee", "large", json!({"id":"large","status":"active","national_id":"S".repeat(300_000)}));
+    let (cln, mrk) = ("slice.emp.status == 'active'", "slice.emp.national_id != 'unknown'");
+    let matrix = [("clean","E1",cln,true,true),("marked","E1",mrk,true,true),("marked-fact","E1",mrk,false,true),("computed","E1","slice.emp.summary != ''",true,true),("whole","E1","slice.emp != null",true,true),("conservative","E1",cln,true,false),("large-projected","large",cln,true,true),("large-full","large",cln,true,false)];
+    let outs: Vec<_> = matrix.into_iter().map(|(id, e, x, l, p)| format!("{id}: {}", call_leave(&mut lc, &cat, id, e, &json!([es]), &json!([]), &[x], l, false, p))).collect();
+    expect![["clean: committed\nmarked: classified\nmarked-fact: committed\ncomputed: classified\nwhole: classified\nconservative: classified\nlarge-projected: committed\nlarge-full: concealed"]].assert_eq(&outs.join("\n"));
+    for (id, e) in [("clean", "E1"), ("large-projected", "large")] { assert!(lc.load_link(&edge(("hr.LeaveRequest", id), "employee", ("hr.Employee", e))).expect("e").exists() && em(&lc, "hr.LeaveRequest", id).values().all(Vec::is_empty)); }
+    assert!(em(&lc, "hr.LeaveRequest", "marked-fact")["days"].contains(&"pii".to_owned()));
+
+    let mk_law = |id: &str, expr: &str| dec::<ArtifactEnvelope>(json!({"artifactId":format!("hr.{id}.law"),"version":"0.1.0","kind":"law","name":id,"namespace":"hr","irVersion":"0.1","lifecycle":"draft","dependencies":[],"scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"system","sourcePath":"test"},"payload":{"id":id,"lawVersion":"0.1","modality":{"kind":"always"},"owner":"hr","provenance":{"source":"system","sourcePath":"test"},"rationale":id,"response":{"kind":"predicate","expression":expr},"scope":{"objectTypes":["hr.LeaveRequest"],"root":{"kind":"entity","id":"hr.LeaveRequest"}},"severity":"error","subject":"hr.LeaveRequest"}}));
+    let (cl, pl) = (mk_law("read_secret", "self.employee.national_id != 'unknown'"), mk_law("read_status", "self.employee.status == 'active'"));
+    for (id, law, mt, st, exp) in [("law-field",&cl,true,false,"classified"),("law-stale",&cl,false,false,"classified"),("law-stamped-stale",&cl,false,true,"classified"),("law-public",&pl,true,false,"committed")] {
+        let lm = leave_model(std::slice::from_ref(law));
+        let mut cell = mem(lm.clone());
+        fact(&mut cell, "hr.Employee", "E1", json!({"id":"E1","status":"active","national_id":"s"}));
+        let lcat = if mt { lm.type_catalog().with_governing_laws(lm.law_artifacts()) } else { lm.type_catalog() };
+        assert_eq!(call_leave(&mut cell, &lcat, id, "E1", &json!([es]), &json!([]), &[], true, st, true), exp);
+    }
+    let m2 = leave_model(&[]);
+    let (mut sc, scat) = (mem(m2.clone()), m2.type_catalog());
+    fact(&mut sc, "hr.Employee", "E1", json!({"id":"E1","status":"active","national_id":"secret"}));
+    let ex = json!({"name":"existing","objectType":"hr.LeaveRequest","key":{"predicate":{"filter":{"employee_id":"employee_id"},"maxItems":10}}});
+    let cnt = json!([{"name":"used","objectType":"hr.LeaveRequest","filter":{"employee_id":"employee_id"},"aggregate":{"kind":"sum","property":"days"},"maxItems":10}]);
+    let s1 = &["slice.emp.status == 'active' and (aggregates.used + input.days) <= 21", "all(slice.existing as r, r.days <= 10)"][..];
+    let s2 = &["all(slice.existing as r, r.days <= 10 and slice.emp.national_id != 'unknown')"][..];
+    for (id, conds, exp) in [("stamp", s1, "committed"), ("stamp-classified", s2, "classified")] { assert_eq!(call_leave(&mut sc, &scat, id, "E1", &json!([es, ex]), &cnt, conds, true, true, true), exp); }
+    assert_eq!(sc.load(&FactKey::new("hr.LeaveRequest", "stamp")).expect("s").values.expect("l")["created_by"].as_str(), Some("employee-1"));
+    let all = json!({"name":"all_emps","objectType":"hr.Employee","key":{"predicate":{"filter":{"id":"employee_id"},"maxItems":10}}});
+    for (id, sl) in [("point-first", json!([es, all])), ("predicate-first", json!([all, es]))] { assert_eq!(call_leave(&mut sc, &scat, id, "E1", &sl, &json!([]), &["slice.emp.status == 'active'", "all(slice.all_emps as e, e.status == 'active')"], true, true, true), "classified"); }
+
+    let dm = model(r#"[{"name":"ifc.Secret","properties":[{"id":"ssn","type":{"kind":"text"},"markings":["pii"]}]},{"name":"ifc.Public","properties":[{"id":"id","type":{"kind":"text"}}],"links":[{"id":"linked","target":"ifc.Public","cardinality":{"to":"many","from":"many"}}]}]"#);
+    let (mut dc, dcat) = (mem(dm.clone()), dm.type_catalog());
+    fact(&mut dc, "ifc.Secret", "secret", json!({"ssn":"classified"}));
+    for id in ["s", "t"] { fact(&mut dc, "ifc.Public", id, json!({"id":id})); }
+    let psl = load_slice(&dc, ["s", "t"].map(|id| FactKey::new("ifc.Public", id))).expect("p");
+    let spf = ObservationId("mapping-bundle:untrusted".into());
+    dc.inject(&Observed { id: spf.clone(), provenance: Provenance { source: "ext".into(), source_id: "i".into(), observed_at: LogicalTime::from_millis(500), mapping_version: "1".into() }, input: JsonObject::new() }).expect("o");
+    let dout = |op, f, t, cr| -> DecisionOutput {
+        let fs: Vec<_> = if cr { [f, t].into_iter().map(|i| json!({"op":"create","objectType":"ifc.Public","key":i,"values":{"id":i}})).collect() } else { Vec::new() };
+        dec(json!({"facts":fs,"links":[{"op":op,"sourceType":"ifc.Public","sourceKey":f,"link":"linked","targetType":"ifc.Public","targetKey":t}],"commands":[],"timers":[]}))
+    };
+    for (id, op, s, t, cr, sp) in [("point-add","add","s","t",false,false),("spoofed-add","add","s","t",false,true),("new-endpoints","add","new-s","new-t",true,false),("point-remove","remove","s","t",false,false)] {
+        if op == "remove" { commit_decision(&mut dc, &dcat, &psl, &turn("pub-add"), &dout("add", "s", "t", false)).expect("ok"); }
+        let sl = load_slice(&dc, [FactKey::new("ifc.Secret", "secret"), FactKey::new("ifc.Public", s), FactKey::new("ifc.Public", t)]).expect("s");
+        let tn = DecisionTurn { consumes: sp.then(|| Consumed::Observation { id: spf.clone() }), ..turn(id) };
+        let bef = dc.store().image().expect("b");
+        assert!(matches!(commit_decision(&mut dc, &dcat, &sl, &tn, &dout(op, s, t, cr)), Err(DecisionRefusal::Host(CellError::MarkingDeclassificationInvalid(_)))) && dc.store().image().expect("a") == bef);
+    }
+    let q = pred("ifc.Secret", json!({}));
+    let pin = ppin(&q, mems(&dc, &q));
+    assert!(matches!(refuse(&mut dc, CellCommit { consumes: Some(Consumed::Observation { id: spf }), predicate_reads: vec![pin], links: vec![lk(edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t")), 1, false, json!({}))], ..CellCommit::empty() }), CommitError::Host(CellError::MarkingDeclassificationInvalid(_))));
 }
 
 #[test]
 fn deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen() {
-    let run = |payload| {
-        let dir = simulator_dir();
-        let path = dir.path().join("cell.sqlite");
-        let identity = norn_cell::cell_identity::CellId::try_from(
-            "00112233445566778899aabbccddeeff".to_owned(),
-        )
-        .expect("identity");
-        let store = CellStore::open_bound(&path, law_model(), StoreOptions::default(), &identity)
-            .expect("bound store");
+    let id = CellId::try_from("00112233445566778899aabbccddeeff".to_owned()).expect("id");
+    let run = move |p| {
+        let d = sim_dir();
+        let path = d.path().join("cell.sqlite");
         let open = || {
-            law_cell(NativeEngine::open_unsynced(&path, StoreOptions::default()).expect("engine"))
-                .expect("reopen")
+            law_cell(NativeEngine::open_unsynced(&path, StoreOptions::default()).expect("e"))
+                .expect("r")
         };
-        let mut cell = SqliteCell::new(store, "law", law_cell_responder).expect("host");
-        cell.commit(CellCommit {
-            effects: vec![Effect::Perform(law_command(0, 0, payload))],
-            events: vec![payload],
-            writes: vec![fw_put(law_key(0), FactVersion::ABSENT, law_values(payload))],
+        let st =
+            CellStore::open_bound(&path, law_model(), StoreOptions::default(), &id).expect("b");
+        let mut c = SqliteCell::new(st, "law", law_resp).expect("h");
+        let cm = CellCommit {
+            effects: vec![Effect::Perform(law_command(0, 0, p))],
+            events: vec![p],
+            writes: vec![fw_put(law_key(0), FactVersion::ABSENT, law_values(p))],
             ..CellCommit::empty()
-        })
-        .expect("atomic enqueue");
-        let ClaimOutcome::Fresh(command) = cell.claim_perform().expect("claim") else {
-            panic!("fresh claim")
         };
-        drop(cell);
-        let mut cell = open();
+        c.commit(cm).expect("enq");
+        let ClaimOutcome::Fresh(cmd) = c.claim_perform().expect("cl") else {
+            panic!("fresh")
+        };
+        drop(c);
+        let mut c = open();
         assert!(matches!(
-            cell.perform(),
+            c.perform(),
             Err(CellError::PerformOutcomeUnknown { generation: 0, .. })
         ));
-        let delivered = cell
-            .complete_perform(&command, WireInput::Result(payload))
-            .expect("record")
-            .expect("active");
-        drop(cell);
-        let mut cell = open();
-        assert_eq!(cell.perform().expect("redelivery"), Some(delivered.clone()));
-        consume(&mut cell, &delivered);
-        let result = cell.store().image().expect("final image");
-        drop(cell);
-        let mut cell = open();
-        assert!(cell.perform().expect("no pending result").is_none());
-        assert_eq!(cell.store().image().expect("reopened image"), result);
-        result
+        let del = c
+            .complete_perform(&cmd, WireInput::Result(p))
+            .expect("rec")
+            .expect("act");
+        drop(c);
+        let mut c = open();
+        assert_eq!(c.perform().expect("redel"), Some(del.clone()));
+        consume(&mut c, &del);
+        let res = c.store().image().expect("img");
+        drop(c);
+        let mut c = open();
+        assert!(c.perform().expect("none").is_none() && c.store().image().expect("re") == res);
+        res
     };
     hegel(move |tc| {
-        let payload = tc.draw(gs::integers::<u8>());
-        assert_eq!(run(payload), run(payload));
+        let p = tc.draw(gs::integers::<u8>());
+        assert_eq!(run(p), run(p));
     });
 }
