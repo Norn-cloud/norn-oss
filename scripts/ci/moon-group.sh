@@ -80,4 +80,13 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
     echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
   fi
 fi
+# In native-1, run targets in order (rust:tests-1 before scripts:runnable-status)
+# so the status check reuses already-built test artifacts in target/, matching
+# scripts:native-1 (runDepsInParallel: false) in a full run.
+if [[ $group == native-1 && ${#targets[@]} -gt 1 ]]; then
+  for target in "${targets[@]}"; do
+    moon run "$target" "$@"
+  done
+  exit 0
+fi
 exec moon run "${targets[@]}" "$@"

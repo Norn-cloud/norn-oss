@@ -29,12 +29,35 @@ elif [[ ${NORN_CI_CRATES} != "none" ]]; then
   done
 fi
 
+if [[ -n ${NORN_CI_FEATURES_MODE:-} ]]; then
+  features_mode=$NORN_CI_FEATURES_MODE
+elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+  features_mode=pr
+else
+  features_mode=full
+fi
+case "$features_mode" in
+  pr|full) ;;
+  *)
+    echo "NORN_CI_FEATURES_MODE must be pr or full, not '$features_mode'" >&2
+    exit 2
+    ;;
+esac
+
 if [[ $run_canonical == true ]]; then
   # Default-feature tests for these crates already run in native-1..2; only run
   # non-default feature combinations here.
-  "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
-  "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
-  cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
+  if [[ $features_mode == pr ]]; then
+    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical --features norn-canonical/preserve-order-probe
+    cargo check --locked --tests -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
+    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir --lib --features serde_json/arbitrary_precision
+    cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
+    cargo check --locked --tests -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
+  else
+    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
+    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
+    cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
+  fi
 fi
 
 if [[ $run_datafusion == true ]]; then

@@ -1,8 +1,3 @@
-#![deny(
-    clippy::float_arithmetic,
-    clippy::integer_division,
-    clippy::modulo_arithmetic
-)]
 #![allow(
     missing_docs,
     reason = "TODO(rust-safety): 183 undocumented public items; document then remove"
@@ -12,6 +7,9 @@
     reason = "TODO(rust-safety): ~44 pedantic findings; fix then remove"
 )]
 #![deny(
+    clippy::float_arithmetic,
+    clippy::integer_division,
+    clippy::modulo_arithmetic,
     clippy::match_wildcard_for_single_variants,
     clippy::format_collect,
     clippy::format_push_string,
@@ -24,8 +22,10 @@
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    marker::PhantomData,
+};
 
 pub mod access;
 pub mod action;
@@ -280,19 +280,13 @@ pub use widget_ux::{
     WidgetView, WidgetViewKind, WidgetViewSubject, ZenCondition,
 };
 
-/// Representation-independent JSON number classification.
-/// Re-exported so downstream kernel crates share one number rule without a
-/// direct `norn-canonical` edge.
+/// Representation-independent JSON number classification, re-exported for downstream kernel crates.
 pub use norn_canonical::{JsonNumber, JsonNumberKind, json_tree_from_value};
 
-/// Deterministic per-thread work counters, re-exported so ring-0 and ring-1
-/// crates count commit-path work without a direct `norn-canonical` edge.
+/// Deterministic per-thread work counters, re-exported without a direct `norn-canonical` edge.
 pub use norn_canonical::counters;
 
-/// Norn1 canonical JSON and hash profiles, re-exported so ring-0 crates that
-/// content-address their own declarative data (the `norn-expr` type
-/// environment) use the one canonical form without a direct
-/// `norn-canonical` edge (SKELETON.md: `norn-expr ← zen-expression, ir`).
+/// Norn1 canonical JSON and hash profiles for ring-0 crates without a direct `norn-canonical` edge.
 pub mod canonical {
     pub use norn_canonical::{
         CanonicalJsonError, HashProfile, JsonValue, canonical_json_byte_len,

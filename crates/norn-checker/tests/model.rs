@@ -1,105 +1,73 @@
-//! `ModelIR`: a model is admitted only when its payload is
-//! well-formed, its trust is backed by contracts that fit its outputs, and its
-//! input type and features resolve in the set or the installed base; a named
-//! predictions type (M4) must hold every output with the same type and
-//! nullability, plus `subject` and `model_version`.
+//! `ModelIR`: a model is admitted only when its payload is well-formed, its
+//! trust is backed by contracts that fit its outputs, and its input type,
+//! features, and optional predictions type (M4) resolve in the set or base.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
     missing_docs,
     reason = "integration scenarios"
 )]
+
+use std::collections::BTreeSet;
+
 use crate::ir_fixture as ir;
 use norn_checker::check_artifact;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+
+fn j(raw: &str) -> Value {
+    serde_json::from_str(raw).expect(raw)
+}
 
 fn envelope(id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
-    let (namespace, name) = id.split_once('.').expect("qualified id");
+    let (ns, name) = id.split_once('.').expect("qualified id");
     serde_json::from_value(
-        ir::Envelope::draft(id, kind, namespace, name, "1.0.0").payload(payload.clone()),
+        ir::Envelope::draft(id, kind, ns, name, "1.0.0").payload(payload.clone()),
     )
     .expect("envelope")
 }
 
 fn entity(id: &str, object_type: &Value) -> ArtifactEnvelope {
-    envelope(id, "entity", &ir::entity(json!(object_type)))
+    envelope(id, "entity", &ir::entity(object_type.clone()))
 }
 
-/// `sales.Account`, the target of the customer's `account` link.
 fn account() -> ArtifactEnvelope {
     entity(
         "sales.Account.entity",
-        &ir::object_type(
-            "sales.Account",
-            json!([ir::primitive_property("code", "text")]),
+        &j(r#"{"name":"sales.Account","properties":[{"id":"code","type":{"kind":"text"}}]}"#),
+    )
+}
+
+fn customer() -> ArtifactEnvelope {
+    entity(
+        "sales.Customer.entity",
+        &j(
+            r#"{"name":"sales.Customer","properties":[{"id":"tenure_months","type":{"kind":"integer"}},{"id":"monthly_spend","type":{"kind":"decimal","scale":2}},{"id":"plan","type":{"kind":"enum","values":[{"value":"basic"},{"value":"pro"}]}},{"id":"region","type":{"kind":"text"}},{"id":"churned","type":{"kind":"boolean"}},{"id":"signed_up","type":{"kind":"timestamp","timezone":"utc"}}],"links":[{"id":"account","target":"sales.Account","cardinality":{"to":"one","from":"many"}}]}"#,
         ),
     )
 }
 
-/// `sales.Customer`: one property of every admitted kind, a timestamp, a
-/// shared `ref` and a link.
-fn customer() -> ArtifactEnvelope {
-    entity(
-        "sales.Customer.entity",
-        &json!({
-            "name": "sales.Customer",
-            "properties": [
-                ir::primitive_property("tenure_months", "integer"),
-                { "id": "monthly_spend", "type": { "kind": "decimal", "scale": 2 } },
-                { "id": "plan", "type": ir::enum_type(&["basic", "pro"]) },
-                ir::primitive_property("region", "text"),
-                ir::primitive_property("churned", "boolean"),
-                { "id": "signed_up", "type": { "kind": "timestamp", "timezone": "utc" } }
-            ],
-            "links": [
-                ir::link("account", "sales.Account", "one", "many")
-            ]
-        }),
-    )
-}
-
 fn churn_payload() -> Value {
-    json!({
-        "modelId": "sales.churn_model",
-        "title": "Churn risk",
-        "version": "1.0.0",
-        "input": { "kind": "objectType", "objectType": "sales.Customer" },
-        "features": ["tenure_months", "monthly_spend", "plan", "region"],
-        "target": "churned",
-        "outputs": [
-            { "id": "churn_probability", "type": { "kind": "decimal", "scale": 4 }, "nullable": false },
-            { "id": "risk_band", "type": ir::enum_type(&["low", "high"]), "nullable": true },
-            { "id": "will_churn", "type": { "kind": "boolean" }, "nullable": false }
-        ],
-        "trust": "contract_checked",
-        "contracts": [
-            { "id": "probability", "output": "churn_probability", "rule": { "kind": "range", "min": "0", "max": "1" } },
-            { "id": "finite", "output": "churn_probability", "rule": { "kind": "finite" } },
-            { "id": "band", "output": "risk_band", "rule": { "kind": "oneOf", "values": ["low", "high"] } },
-            { "id": "decided", "output": "will_churn", "rule": { "kind": "notNull" } }
-        ],
-        "method": { "label": "logistic regression", "version": "sklearn 1.6" }
-    })
+    j(
+        r#"{"modelId":"sales.churn_model","title":"Churn risk","version":"1.0.0","input":{"kind":"objectType","objectType":"sales.Customer"},"features":["tenure_months","monthly_spend","plan","region"],"target":"churned","outputs":[{"id":"churn_probability","type":{"kind":"decimal","scale":4},"nullable":false},{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"},{"value":"high"}]},"nullable":true},{"id":"will_churn","type":{"kind":"boolean"},"nullable":false}],"trust":"contract_checked","contracts":[{"id":"probability","output":"churn_probability","rule":{"kind":"range","min":"0","max":"1"}},{"id":"finite","output":"churn_probability","rule":{"kind":"finite"}},{"id":"band","output":"risk_band","rule":{"kind":"oneOf","values":["low","high"]}},{"id":"decided","output":"will_churn","rule":{"kind":"notNull"}}],"method":{"label":"logistic regression","version":"sklearn 1.6"}}"#,
+    )
 }
 
 fn model(payload: &Value) -> ArtifactEnvelope {
     envelope("sales.churn_model.model", "model", payload)
 }
 
-/// `churn_payload` with `pointer` replaced by `value`.
-fn with(pointer: &str, value: Value) -> Value {
-    let mut payload = churn_payload();
-    *payload.pointer_mut(pointer).expect("member") = value;
-    payload
+fn with(ptr: &str, value: Value) -> Value {
+    let mut p = churn_payload();
+    *p.pointer_mut(ptr).expect("member") = value;
+    p
 }
 
 fn codes(findings: &[norn_checker::Diagnostic]) -> BTreeSet<String> {
     findings
         .iter()
-        .filter(|finding| finding.is_error())
-        .map(|finding| finding.code.as_str().to_owned())
+        .filter(|f| f.is_error())
+        .map(|f| f.code.as_str().to_owned())
         .collect()
 }
 
@@ -111,16 +79,77 @@ fn set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTre
     codes(&crate::checker_fixture::check_set(candidates, base))
 }
 
-/// Only the model's own findings, so a scenario names exactly one refusal.
 fn model_set_codes(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeSet<String> {
     set_codes(candidates, base)
         .into_iter()
-        .filter(|code| code.starts_with("model."))
+        .filter(|c| c.starts_with("model."))
         .collect()
 }
 
 fn one(code: &str) -> BTreeSet<String> {
     BTreeSet::from([code.to_owned()])
+}
+
+fn churn_prediction(prop: Option<(&str, Value)>) -> ArtifactEnvelope {
+    let mut props = vec![
+        ir::primitive_property("prediction_id", "text"),
+        ir::primitive_property("subject", "text"),
+        ir::primitive_property("model_version", "text"),
+        j(r#"{"id":"churn_probability","type":{"kind":"decimal","scale":4}}"#),
+        j(
+            r#"{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"},{"value":"medium"},{"value":"high"}]},"constraints":{"nullable":true}}"#,
+        ),
+        ir::primitive_property("will_churn", "boolean"),
+    ];
+    if let Some((id, value)) = prop {
+        props.retain(|p| p["id"] != id);
+        if !value.is_null() {
+            props.push(value);
+        }
+    }
+    entity(
+        "sales.ChurnPrediction.entity",
+        &json!({"name": "sales.ChurnPrediction", "properties": props}),
+    )
+}
+
+fn predicting_to(predictions: Value) -> Value {
+    let mut p = churn_payload();
+    p["predictions"] = predictions;
+    p
+}
+
+fn markings(mask: &Value) -> ArtifactEnvelope {
+    envelope(
+        "sales.markings.entity",
+        "entity",
+        &json!({"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":mask},{"id":"finance.internal","label":"Internal","severity":"low","category":"finance","mask":{"kind":"redacted"}}]}),
+    )
+}
+
+fn marked_customer(marking: &str) -> ArtifactEnvelope {
+    let mut p: Value = serde_json::to_value(customer().payload.to_json_value()).expect("payload");
+    p["objectType"]["properties"][3]["markings"] = json!([marking]);
+    entity("sales.Customer.entity", &p["objectType"])
+}
+
+fn refusal(candidates: &[ArtifactEnvelope]) -> Option<String> {
+    crate::checker_fixture::check_set(candidates, &[])
+        .into_iter()
+        .find(|f| f.code.as_str() == "model.law.personal_data_never_trains")
+        .map(|f| f.message)
+}
+
+fn check_mapped(source: ArtifactEnvelope, mapping_payload: &Value) -> Option<String> {
+    let mapping = envelope("crm.contacts.mapping", "mapping", mapping_payload);
+    refusal(&[
+        account(),
+        customer(),
+        markings(&json!({"kind": "redacted"})),
+        source,
+        mapping,
+        model(&churn_payload()),
+    ])
 }
 
 #[test]
@@ -134,13 +163,13 @@ fn a_contract_checked_model_over_its_type_is_admitted() {
 
 #[test]
 fn an_installed_input_type_resolves_and_an_opaque_model_needs_no_contract() {
-    let mut payload = with("/trust", json!("opaque"));
-    let object = payload.as_object_mut().expect("payload object");
-    object.remove("contracts");
-    object.remove("target");
-    assert_eq!(local_codes(&payload), BTreeSet::new());
+    let mut p = with("/trust", json!("opaque"));
+    let obj = p.as_object_mut().expect("obj");
+    obj.remove("contracts");
+    obj.remove("target");
+    assert_eq!(local_codes(&p), BTreeSet::new());
     assert_eq!(
-        set_codes(&[model(&payload)], &[account(), customer()]),
+        set_codes(&[model(&p)], &[account(), customer()]),
         BTreeSet::new()
     );
 }
@@ -149,32 +178,24 @@ fn an_installed_input_type_resolves_and_an_opaque_model_needs_no_contract() {
 fn inherited_extension_and_shared_ref_properties_are_features() {
     let base = entity(
         "sales.Party.entity",
-        &ir::object_type(
-            "sales.Party",
-            json!([ir::primitive_property("score", "integer")]),
-        ),
+        &j(r#"{"name":"sales.Party","properties":[{"id":"score","type":{"kind":"integer"}}]}"#),
     );
     let lead = entity(
         "sales.Lead.entity",
-        &json!({
-            "name": "sales.Lead", "extends": "sales.Party",
-            "properties": [ { "id": "grade", "type": { "kind": "ref", "name": "sales.grade" } } ]
-        }),
+        &j(
+            r#"{"name":"sales.Lead","extends":"sales.Party","properties":[{"id":"grade","type":{"kind":"ref","name":"sales.grade"}}]}"#,
+        ),
     );
     let grades = envelope(
         "sales.grades.entity",
         "entity",
-        &json!({ "entityVersion": "2.0", "propertyTypes": [
-            { "name": "sales.grade", "type": ir::enum_type(&["a", "b"]) }
-        ] }),
+        &j(
+            r#"{"entityVersion":"2.0","propertyTypes":[{"name":"sales.grade","type":{"kind":"enum","values":[{"value":"a"},{"value":"b"}]}}]}"#,
+        ),
     );
-    let payload = json!({
-        "modelId": "sales.lead_model", "title": "Lead", "version": "0.1.0",
-        "input": { "kind": "objectType", "objectType": "sales.Lead" },
-        "features": ["score", "grade"],
-        "outputs": [ { "id": "won", "type": { "kind": "boolean" }, "nullable": false } ],
-        "trust": "opaque", "method": { "label": "rules" }
-    });
+    let payload = j(
+        r#"{"modelId":"sales.lead_model","title":"Lead","version":"0.1.0","input":{"kind":"objectType","objectType":"sales.Lead"},"features":["score","grade"],"outputs":[{"id":"won","type":{"kind":"boolean"},"nullable":false}],"trust":"opaque","method":{"label":"rules"}}"#,
+    );
     assert_eq!(
         model_set_codes(&[lead, model(&payload)], &[base, grades]),
         BTreeSet::new()
@@ -183,45 +204,41 @@ fn inherited_extension_and_shared_ref_properties_are_features() {
 
 #[test]
 fn an_unknown_input_type_is_refused() {
-    let payload = with(
+    let p = with(
         "/input",
-        json!({ "kind": "objectType", "objectType": "sales.Prospect" }),
+        json!({"kind": "objectType", "objectType": "sales.Prospect"}),
     );
     assert_eq!(
-        model_set_codes(&[account(), customer(), model(&payload)], &[]),
+        model_set_codes(&[account(), customer(), model(&p)], &[]),
         one("model.admission.unknown_input")
     );
 }
 
 #[test]
 fn an_unknown_feature_or_target_is_refused() {
-    let feature = with("/features/3", json!("lifetime_value"));
-    assert_eq!(
-        model_set_codes(&[account(), customer(), model(&feature)], &[]),
-        one("model.admission.unknown_feature")
-    );
-    let target = with("/target", json!("cancelled"));
-    assert_eq!(
-        model_set_codes(&[account(), customer(), model(&target)], &[]),
-        one("model.admission.unknown_feature")
-    );
+    for (ptr, val) in [("/features/3", "lifetime_value"), ("/target", "cancelled")] {
+        assert_eq!(
+            model_set_codes(&[account(), customer(), model(&with(ptr, json!(val)))], &[]),
+            one("model.admission.unknown_feature")
+        );
+    }
 }
 
 #[test]
 fn a_link_a_timestamp_or_a_text_target_is_not_an_admitted_kind() {
-    for (pointer, value) in [
-        ("/features/3", json!("account")),
-        ("/features/3", json!("signed_up")),
-        ("/target", json!("region")),
+    for (ptr, val) in [
+        ("/features/3", "account"),
+        ("/features/3", "signed_up"),
+        ("/target", "region"),
     ] {
-        let mut payload = with(pointer, value);
-        if pointer == "/target" {
-            payload["features"] = json!(["tenure_months", "monthly_spend", "plan"]);
+        let mut p = with(ptr, json!(val));
+        if ptr == "/target" {
+            p["features"] = json!(["tenure_months", "monthly_spend", "plan"]);
         }
         assert_eq!(
-            model_set_codes(&[account(), customer(), model(&payload)], &[]),
+            model_set_codes(&[account(), customer(), model(&p)], &[]),
             one("model.admission.feature_kind"),
-            "{pointer}"
+            "{ptr}"
         );
     }
 }
@@ -237,49 +254,46 @@ fn the_target_is_never_a_feature() {
 #[test]
 fn a_contract_must_fit_its_output() {
     for rule in [
-        json!({ "kind": "range", "min": "0" }),
-        json!({ "kind": "finite" }),
-        json!({ "kind": "oneOf", "values": ["true"] }),
+        json!({"kind":"range","min":"0"}),
+        json!({"kind":"finite"}),
+        json!({"kind":"oneOf","values":["true"]}),
     ] {
-        let payload = with(
+        let p = with(
             "/contracts/3",
-            json!({ "id": "decided", "output": "will_churn", "rule": rule }),
+            json!({"id": "decided", "output": "will_churn", "rule": rule}),
         );
         assert_eq!(
-            local_codes(&payload),
+            local_codes(&p),
             one("model.validation.invalid_contract"),
             "{rule}"
         );
     }
-    for (pointer, value) in [
-        ("/contracts/0/rule", json!({ "kind": "range" })),
+    for (ptr, val) in [
+        ("/contracts/0/rule", json!({"kind": "range"})),
         (
             "/contracts/0/rule",
-            json!({ "kind": "range", "min": "2", "max": "1" }),
+            json!({"kind": "range", "min": "2", "max": "1"}),
         ),
         (
             "/contracts/2/rule",
-            json!({ "kind": "oneOf", "values": ["medium"] }),
+            json!({"kind": "oneOf", "values": ["medium"]}),
         ),
         ("/contracts/2/output", json!("segment")),
     ] {
         assert_eq!(
-            local_codes(&with(pointer, value)),
+            local_codes(&with(ptr, val)),
             one("model.validation.invalid_contract"),
-            "{pointer}"
+            "{ptr}"
         );
     }
 }
 
 #[test]
 fn contract_checked_trust_needs_a_contract_and_native_trust_is_refused() {
-    let mut payload = churn_payload();
-    payload
-        .as_object_mut()
-        .expect("payload object")
-        .remove("contracts");
+    let mut p = churn_payload();
+    p.as_object_mut().expect("obj").remove("contracts");
     assert_eq!(
-        local_codes(&payload),
+        local_codes(&p),
         one("model.validation.trust_without_contract")
     );
     for trust in ["native", "proven"] {
@@ -292,11 +306,13 @@ fn contract_checked_trust_needs_a_contract_and_native_trust_is_refused() {
 
 #[test]
 fn ids_are_unique_and_well_formed() {
-    let duplicate = with(
-        "/outputs/2",
-        json!({ "id": "churn_probability", "type": { "kind": "boolean" }, "nullable": false }),
+    assert!(
+        local_codes(&with(
+            "/outputs/2",
+            j(r#"{"id":"churn_probability","type":{"kind":"boolean"},"nullable":false}"#)
+        ))
+        .contains("model.validation.duplicate_id")
     );
-    assert!(local_codes(&duplicate).contains("model.validation.duplicate_id"));
     assert_eq!(
         local_codes(&with("/features/1", json!("tenure_months"))),
         one("model.validation.duplicate_id")
@@ -313,99 +329,52 @@ fn ids_are_unique_and_well_formed() {
 
 #[test]
 fn an_output_is_an_inline_scalar_column() {
-    for value in [
-        json!({ "kind": "timestamp", "timezone": "utc" }),
-        json!({ "kind": "ref", "name": "sales.grade" }),
-        json!({ "kind": "decimal", "scale": 2, "unitSource": ["unit"] }),
+    for val in [
+        json!({"kind": "timestamp", "timezone": "utc"}),
+        json!({"kind": "ref", "name": "sales.grade"}),
+        json!({"kind": "decimal", "scale": 2, "unitSource": ["unit"]}),
     ] {
-        let mut payload = with("/outputs/0/type", value.clone());
-        payload["trust"] = json!("opaque");
-        payload
-            .as_object_mut()
-            .expect("payload object")
-            .remove("contracts");
+        let mut p = with("/outputs/0/type", val.clone());
+        p["trust"] = json!("opaque");
+        p.as_object_mut().expect("obj").remove("contracts");
         assert_eq!(
-            local_codes(&payload),
+            local_codes(&p),
             one("model.validation.invalid_output"),
-            "{value}"
+            "{val}"
         );
     }
 }
 
 #[test]
 fn an_unknown_member_or_a_free_expression_is_refused() {
-    let mut payload = churn_payload();
-    payload
-        .as_object_mut()
-        .expect("payload object")
+    let mut p = churn_payload();
+    p.as_object_mut()
+        .expect("obj")
         .insert("script".into(), json!("return 1"));
-    assert_eq!(
-        local_codes(&payload),
-        one("model.validation.invalid_payload")
-    );
+    assert_eq!(local_codes(&p), one("model.validation.invalid_payload"));
     assert_eq!(
         local_codes(&with(
             "/contracts/0/rule",
-            json!({ "kind": "expression", "source": "x > 0" })
+            json!({"kind": "expression", "source": "x > 0"})
         )),
         one("model.validation.invalid_payload")
     );
 }
 
-/// `sales.ChurnPrediction`: where `churn_payload`'s predictions are written,
-/// with `property` replaced by `value` (or removed when `value` is null).
-fn churn_prediction(property: Option<(&str, Value)>) -> ArtifactEnvelope {
-    let mut properties = vec![
-        ir::primitive_property("prediction_id", "text"),
-        ir::primitive_property("subject", "text"),
-        ir::primitive_property("model_version", "text"),
-        json!({ "id": "churn_probability", "type": { "kind": "decimal", "scale": 4 } }),
-        json!({ "id": "risk_band", "type": ir::enum_type(&["low", "medium", "high"]),
-            "constraints": { "nullable": true } }),
-        ir::primitive_property("will_churn", "boolean"),
-    ];
-    if let Some((id, value)) = property {
-        properties.retain(|property| property["id"] != id);
-        if !value.is_null() {
-            properties.push(value);
-        }
-    }
-    entity(
-        "sales.ChurnPrediction.entity",
-        &json!({ "name": "sales.ChurnPrediction", "properties": properties }),
-    )
-}
-
-/// `churn_payload` writing its predictions to `predictions`.
-fn predicting_to(predictions: Value) -> Value {
-    let mut payload = churn_payload();
-    payload["predictions"] = predictions;
-    payload
-}
-
-fn with_predictions() -> Value {
-    predicting_to(json!({ "objectType": "sales.ChurnPrediction" }))
-}
-
 #[test]
 fn a_predictions_type_with_every_output_is_admitted() {
-    let payload = with_predictions();
-    assert_eq!(local_codes(&payload), BTreeSet::new());
+    let p = predicting_to(json!({"objectType": "sales.ChurnPrediction"}));
+    assert_eq!(local_codes(&p), BTreeSet::new());
     assert_eq!(
         set_codes(
-            &[
-                account(),
-                customer(),
-                churn_prediction(None),
-                model(&payload)
-            ],
+            &[account(), customer(), churn_prediction(None), model(&p)],
             &[]
         ),
         BTreeSet::new()
     );
     assert_eq!(
         model_set_codes(
-            &[model(&payload)],
+            &[model(&p)],
             &[account(), customer(), churn_prediction(None)]
         ),
         BTreeSet::new()
@@ -414,7 +383,8 @@ fn a_predictions_type_with_every_output_is_admitted() {
 
 #[test]
 fn a_predictions_type_that_does_not_fit_the_outputs_is_refused() {
-    let cases = [
+    let pred = predicting_to(json!({"objectType": "sales.ChurnPrediction"}));
+    for (prop, val) in [
         ("subject", Value::Null),
         (
             "model_version",
@@ -423,7 +393,7 @@ fn a_predictions_type_that_does_not_fit_the_outputs_is_refused() {
         ("will_churn", Value::Null),
         (
             "churn_probability",
-            json!({ "id": "churn_probability", "type": { "kind": "decimal", "scale": 2 } }),
+            j(r#"{"id":"churn_probability","type":{"kind":"decimal","scale":2}}"#),
         ),
         (
             "churn_probability",
@@ -431,109 +401,84 @@ fn a_predictions_type_that_does_not_fit_the_outputs_is_refused() {
         ),
         (
             "risk_band",
-            json!({ "id": "risk_band", "type": ir::enum_type(&["low"]),
-                    "constraints": { "nullable": true } }),
+            j(
+                r#"{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"}]},"constraints":{"nullable":true}}"#,
+            ),
         ),
         (
             "risk_band",
-            json!({ "id": "risk_band", "type": ir::enum_type(&["low", "high"]) }),
+            j(
+                r#"{"id":"risk_band","type":{"kind":"enum","values":[{"value":"low"},{"value":"high"}]}}"#,
+            ),
         ),
         (
             "will_churn",
-            json!({ "id": "will_churn", "type": { "kind": "boolean" }, "constraints": { "nullable": true } }),
+            j(r#"{"id":"will_churn","type":{"kind":"boolean"},"constraints":{"nullable":true}}"#),
         ),
-    ];
-    for (property, value) in cases {
-        let prediction = churn_prediction(Some((property, value.clone())));
+    ] {
         assert_eq!(
             model_set_codes(
                 &[
                     account(),
                     customer(),
-                    prediction,
-                    model(&with_predictions())
+                    churn_prediction(Some((prop, val.clone()))),
+                    model(&pred)
                 ],
                 &[]
             ),
             one("model.admission.prediction_type_mismatch"),
-            "{property}: {value}"
+            "{prop}: {val}"
         );
     }
 }
 
 #[test]
 fn an_unknown_or_malformed_predictions_type_is_refused() {
-    let unknown = predicting_to(json!({ "objectType": "sales.Forecast" }));
     assert_eq!(
-        model_set_codes(&[account(), customer(), model(&unknown)], &[]),
+        model_set_codes(
+            &[
+                account(),
+                customer(),
+                model(&predicting_to(json!({"objectType": "sales.Forecast"})))
+            ],
+            &[]
+        ),
         one("model.admission.prediction_type_mismatch")
     );
     assert_eq!(
-        local_codes(&predicting_to(json!({ "objectType": "forecast" }))),
+        local_codes(&predicting_to(json!({"objectType": "forecast"}))),
         one("model.validation.invalid_id")
     );
     assert_eq!(
         local_codes(&predicting_to(
-            json!({ "objectType": "sales.ChurnPrediction", "writer": "x" })
+            json!({"objectType": "sales.ChurnPrediction", "writer": "x"})
         )),
         one("model.validation.invalid_payload")
     );
 }
 
-/// PRIVACY-3: a marking catalog declaring `pii.contact` with `mask`.
-fn markings(mask: &Value) -> ArtifactEnvelope {
-    envelope(
-        "sales.markings.entity",
-        "entity",
-        &json!({ "entityVersion": "2.0", "markings": [
-            { "id": "pii.contact", "label": "Contact", "severity": "high", "category": "pii.contact", "mask": mask },
-            { "id": "finance.internal", "label": "Internal", "severity": "low", "category": "finance", "mask": { "kind": "redacted" } }
-        ] }),
-    )
-}
-
-/// `sales.Customer` whose `region` is marked by `marking`, directly.
-fn marked_customer(marking: &str) -> ArtifactEnvelope {
-    let mut customer = customer();
-    let mut payload: Value =
-        serde_json::to_value(customer.payload.to_json_value()).expect("payload");
-    payload["objectType"]["properties"][3]["markings"] = json!([marking]);
-    customer = entity("sales.Customer.entity", &payload["objectType"]);
-    customer
-}
-
-fn refusal(candidates: &[ArtifactEnvelope]) -> Option<String> {
-    crate::checker_fixture::check_set(candidates, &[])
-        .into_iter()
-        .find(|finding| finding.code.as_str() == "model.law.personal_data_never_trains")
-        .map(|finding| finding.message)
-}
-
 #[test]
 fn personal_data_never_trains_a_model_unless_pseudonymized_or_dropped() {
-    let redacted = json!({ "kind": "redacted" });
-    let message = refusal(&[
+    let redacted = json!({"kind": "redacted"});
+    let msg = refusal(&[
         account(),
         marked_customer("pii.contact"),
         markings(&redacted),
         model(&churn_payload()),
     ])
-    .expect("a feature carrying pii.contact is refused");
-    assert!(message.contains("sales.Customer.region"), "{message}");
+    .expect("refused");
     assert!(
-        message.contains("`pii.contact` via sales.Customer.region"),
-        "{message}"
+        msg.contains("sales.Customer.region")
+            && msg.contains("`pii.contact` via sales.Customer.region")
+            && msg.contains("pseudonym")
+            && msg.contains("dropped"),
+        "{msg}"
     );
-    assert!(
-        message.contains("pseudonym") && message.contains("dropped"),
-        "{message}"
-    );
-    let pseudonym = json!({ "kind": "pseudonym", "subject": "Customer" });
     assert_eq!(
         refusal(&[
             account(),
             marked_customer("pii.contact"),
-            markings(&pseudonym),
+            markings(&json!({"kind": "pseudonym", "subject": "Customer"})),
             model(&churn_payload())
         ]),
         None
@@ -564,87 +509,48 @@ fn personal_data_never_trains_a_model_unless_pseudonymized_or_dropped() {
 
 #[test]
 fn the_refusal_follows_mapping_lineage_from_a_classified_source_field() {
-    let redacted = json!({ "kind": "redacted" });
-    let source = envelope(
+    let src = envelope(
         "crm.source.source",
         "source_schema",
-        &json!({ "fields": [
-            { "dataset": "contacts", "name": "postal_region", "ordinal": 0, "nativeType": "varchar",
-              "typeCandidate": { "type": "string", "origin": "declared" }, "markings": ["pii.contact"] }
-        ] }),
+        &j(
+            r#"{"fields":[{"dataset":"contacts","name":"postal_region","ordinal":0,"nativeType":"varchar","typeCandidate":{"type":"string","origin":"declared"},"markings":["pii.contact"]}]}"#,
+        ),
     );
-    let mapping = envelope(
-        "crm.contacts.mapping",
-        "mapping",
-        &json!({ "format": "norn.mapping/1", "maps": [{
-            "id": "customer", "source": { "dataset": "contacts" },
-            "target": { "entity": "sales.Customer.entity" },
-            "properties": [{ "property": "region", "value": "lower(input.postal_region)" }]
-        }] }),
-    );
-    let candidates = [
-        account(),
-        customer(),
-        markings(&redacted),
-        source,
-        mapping,
-        model(&churn_payload()),
-    ];
-    let message = crate::checker_fixture::check_set(&candidates, &[])
-        .into_iter()
-        .find(|finding| finding.code.as_str() == "model.law.personal_data_never_trains")
-        .map(|finding| finding.message)
-        .expect("lineage carries the source field's marking to the feature");
-    assert!(
-        message.contains("crm.source.source: contacts.postal_region → mapping crm.contacts.mapping → sales.Customer.region"),
-        "{message}"
-    );
+    let msg = check_mapped(src, &j(r#"{"format":"norn.mapping/1","maps":[{"id":"customer","source":{"dataset":"contacts"},"target":{"entity":"sales.Customer.entity"},"properties":[{"property":"region","value":"lower(input.postal_region)"}]}]}"#)).expect("lineage refused");
+    assert!(msg.contains("crm.source.source: contacts.postal_region → mapping crm.contacts.mapping → sales.Customer.region"), "{msg}");
 }
 
 #[test]
 fn privacy_3_follows_supertype_and_transitive_interface_inheritance() {
-    let redacted = json!({ "kind": "redacted" });
+    let redacted = json!({"kind": "redacted"});
     let base_iface = envelope(
         "sales.BaseContact.entity",
         "entity",
-        &ir::interface(ir::object_type(
-            "sales.BaseContact",
-            json!([
-                { "id": "region", "type": { "kind": "text" }, "markings": ["pii.contact"] }
-            ]),
+        &ir::interface(j(
+            r#"{"name":"sales.BaseContact","properties":[{"id":"region","type":{"kind":"text"},"markings":["pii.contact"]}]}"#,
         )),
     );
     let child_iface = envelope(
         "sales.ExtendedContact.entity",
         "entity",
-        &ir::interface(json!({
-            "name": "sales.ExtendedContact",
-            "extends": ["sales.BaseContact"],
-            "properties": []
-        })),
+        &ir::interface(j(
+            r#"{"name":"sales.ExtendedContact","extends":["sales.BaseContact"],"properties":[]}"#,
+        )),
     );
-    let iface_customer = entity(
+    let iface_cust = entity(
         "sales.Customer.entity",
-        &json!({
-            "name": "sales.Customer",
-            "implements": ["sales.ExtendedContact"],
-            "properties": [
-                ir::primitive_property("tenure_months", "integer"),
-                { "id": "monthly_spend", "type": { "kind": "decimal", "scale": 2 } },
-                { "id": "plan", "type": ir::enum_type(&["basic", "pro"]) },
-                ir::primitive_property("region", "text"),
-                ir::primitive_property("churned", "boolean")
-            ]
-        }),
+        &j(
+            r#"{"name":"sales.Customer","implements":["sales.ExtendedContact"],"properties":[{"id":"tenure_months","type":{"kind":"integer"}},{"id":"monthly_spend","type":{"kind":"decimal","scale":2}},{"id":"plan","type":{"kind":"enum","values":[{"value":"basic"},{"value":"pro"}]}},{"id":"region","type":{"kind":"text"}},{"id":"churned","type":{"kind":"boolean"}}]}"#,
+        ),
     );
     let iface_msg = refusal(&[
         base_iface,
         child_iface,
-        iface_customer,
+        iface_cust,
         markings(&redacted),
         model(&churn_payload()),
     ])
-    .expect("transitive parent interface PII marking must refuse");
+    .expect("iface refused");
     assert!(
         iface_msg.contains("sales.BaseContact.region"),
         "{iface_msg}"
@@ -652,175 +558,66 @@ fn privacy_3_follows_supertype_and_transitive_interface_inheritance() {
 
     let person = entity(
         "sales.Person.entity",
-        &ir::object_type(
-            "sales.Person",
-            json!([
-                { "id": "region", "type": { "kind": "text" }, "markings": ["pii.contact"] }
-            ]),
+        &j(
+            r#"{"name":"sales.Person","properties":[{"id":"region","type":{"kind":"text"},"markings":["pii.contact"]}]}"#,
         ),
     );
-    let sub_customer = entity(
+    let sub_cust = entity(
         "sales.Customer.entity",
-        &json!({
-            "name": "sales.Customer",
-            "extends": "sales.Person",
-            "properties": [
-                ir::primitive_property("tenure_months", "integer"),
-                { "id": "monthly_spend", "type": { "kind": "decimal", "scale": 2 } },
-                { "id": "plan", "type": ir::enum_type(&["basic", "pro"]) },
-                ir::primitive_property("churned", "boolean")
-            ]
-        }),
+        &j(
+            r#"{"name":"sales.Customer","extends":"sales.Person","properties":[{"id":"tenure_months","type":{"kind":"integer"}},{"id":"monthly_spend","type":{"kind":"decimal","scale":2}},{"id":"plan","type":{"kind":"enum","values":[{"value":"basic"},{"value":"pro"}]}},{"id":"churned","type":{"kind":"boolean"}}]}"#,
+        ),
     );
     let super_msg = refusal(&[
         person,
-        sub_customer,
+        sub_cust,
         markings(&redacted),
         model(&churn_payload()),
     ])
-    .expect("inherited supertype PII marking must refuse");
+    .expect("super refused");
     assert!(super_msg.contains("sales.Person.region"), "{super_msg}");
 }
 
 #[test]
 fn privacy_3_follows_bracket_dynamic_and_when_mapping_reads() {
-    let redacted = json!({ "kind": "redacted" });
-    let source = envelope(
+    let src = envelope(
         "crm.source.source",
         "source_schema",
-        &json!({ "fields": [
-            { "dataset": "contacts", "name": "postal_region", "ordinal": 0, "nativeType": "varchar",
-              "typeCandidate": { "type": "string", "origin": "declared" }, "markings": ["pii.contact"] },
-            { "dataset": "contacts", "name": "tier", "ordinal": 1, "nativeType": "varchar",
-              "typeCandidate": { "type": "string", "origin": "declared" } }
-        ] }),
+        &j(
+            r#"{"fields":[{"dataset":"contacts","name":"postal_region","ordinal":0,"nativeType":"varchar","typeCandidate":{"type":"string","origin":"declared"},"markings":["pii.contact"]},{"dataset":"contacts","name":"tier","ordinal":1,"nativeType":"varchar","typeCandidate":{"type":"string","origin":"declared"}}]}"#,
+        ),
     );
     for expr in ["input['postal_region']", "input[tier]"] {
-        let mapping = envelope(
-            "crm.contacts.mapping",
-            "mapping",
-            &json!({ "format": "norn.mapping/1", "maps": [{
-                "id": "customer", "source": { "dataset": "contacts" },
-                "target": { "entity": "sales.Customer.entity" },
-                "properties": [{ "property": "region", "value": expr }]
-            }] }),
-        );
-        let msg = refusal(&[
-            account(),
-            customer(),
-            markings(&redacted),
-            source.clone(),
-            mapping,
-            model(&churn_payload()),
-        ])
-        .expect("bracket or dynamic mapping expression must refuse PII training");
+        let msg = check_mapped(src.clone(), &json!({"format":"norn.mapping/1","maps":[{"id":"customer","source":{"dataset":"contacts"},"target":{"entity":"sales.Customer.entity"},"properties":[{"property":"region","value":expr}]}]})).expect("refused");
         assert!(msg.contains("contacts.postal_region"), "{msg}");
     }
-    let when_mapping = envelope(
-        "crm.contacts.mapping",
-        "mapping",
-        &json!({ "format": "norn.mapping/1", "maps": [{
-            "id": "customer", "source": { "dataset": "contacts" },
-            "target": { "entity": "sales.Customer.entity" },
-            "when": "input['postal_region'] != ''",
-            "properties": [{ "property": "region", "value": "input.tier" }]
-        }] }),
-    );
-    let when_msg = refusal(&[
-        account(),
-        customer(),
-        markings(&redacted),
-        source.clone(),
-        when_mapping,
-        model(&churn_payload()),
-    ])
-    .expect("map.when reading PII source field must refuse");
+    let when_msg = check_mapped(src.clone(), &j(r#"{"format":"norn.mapping/1","maps":[{"id":"customer","source":{"dataset":"contacts"},"target":{"entity":"sales.Customer.entity"},"when":"input['postal_region'] != ''","properties":[{"property":"region","value":"input.tier"}]}]}"#)).expect("when refused");
     assert!(when_msg.contains("contacts.postal_region"), "{when_msg}");
-
-    let key_only_mapping = envelope(
-        "crm.contacts.mapping",
-        "mapping",
-        &json!({ "format": "norn.mapping/1", "maps": [{
-            "id": "customer", "source": { "dataset": "contacts" },
-            "target": { "entity": "sales.Customer.entity" },
-            "subject": "input.postal_region",
-            "sourceRecord": "input.postal_region",
-            "properties": [{ "property": "region", "value": "input.tier" }]
-        }] }),
-    );
     assert_eq!(
-        refusal(&[
-            account(),
-            customer(),
-            markings(&redacted),
-            source,
-            key_only_mapping,
-            model(&churn_payload()),
-        ]),
+        check_mapped(
+            src,
+            &j(
+                r#"{"format":"norn.mapping/1","maps":[{"id":"customer","source":{"dataset":"contacts"},"target":{"entity":"sales.Customer.entity"},"subject":"input.postal_region","sourceRecord":"input.postal_region","properties":[{"property":"region","value":"input.tier"}]}]}"#
+            )
+        ),
         None
     );
 }
 
 #[test]
 fn privacy_3_follows_nested_property_dataset_where_and_parent_field() {
-    let redacted = json!({ "kind": "redacted" });
-    let source = envelope(
+    let src = envelope(
         "crm.source.source",
         "source_schema",
-        &json!({ "fields": [
-            { "dataset": "contacts", "name": "phones", "ordinal": 0, "nativeType": "json",
-              "typeCandidate": { "type": "json", "origin": "declared" } },
-            { "dataset": "contact_phones", "name": "number", "ordinal": 0, "nativeType": "varchar",
-              "typeCandidate": { "type": "string", "origin": "declared" }, "markings": ["pii.contact"] },
-            { "dataset": "contact_phones", "name": "kind", "ordinal": 1, "nativeType": "varchar",
-              "typeCandidate": { "type": "string", "origin": "declared" } }
-        ] }),
+        &j(
+            r#"{"fields":[{"dataset":"contacts","name":"phones","ordinal":0,"nativeType":"json","typeCandidate":{"type":"json","origin":"declared"}},{"dataset":"contact_phones","name":"number","ordinal":0,"nativeType":"varchar","typeCandidate":{"type":"string","origin":"declared"},"markings":["pii.contact"]},{"dataset":"contact_phones","name":"kind","ordinal":1,"nativeType":"varchar","typeCandidate":{"type":"string","origin":"declared"}}]}"#,
+        ),
     );
-    let nested_value_mapping = envelope(
-        "crm.contacts.mapping",
-        "mapping",
-        &json!({ "format": "norn.mapping/1", "maps": [{
-            "id": "customer", "source": { "dataset": "contacts" },
-            "target": { "entity": "sales.Customer.entity" },
-            "properties": [{
-                "property": "region",
-                "value": "input.number",
-                "nested": { "dataset": "contact_phones", "field": "phones", "where": "input.kind == 'mobile'" }
-            }]
-        }] }),
-    );
-    let msg = refusal(&[
-        account(),
-        customer(),
-        markings(&redacted),
-        source.clone(),
-        nested_value_mapping,
-        model(&churn_payload()),
-    ])
-    .expect("nested.dataset PII read in value must refuse");
-    assert!(msg.contains("contact_phones.number"), "{msg}");
-
-    let nested_where_mapping = envelope(
-        "crm.contacts.mapping",
-        "mapping",
-        &json!({ "format": "norn.mapping/1", "maps": [{
-            "id": "customer", "source": { "dataset": "contacts" },
-            "target": { "entity": "sales.Customer.entity" },
-            "properties": [{
-                "property": "region",
-                "value": "input.kind",
-                "nested": { "dataset": "contact_phones", "field": "phones", "where": "input.number != ''" }
-            }]
-        }] }),
-    );
-    let where_msg = refusal(&[
-        account(),
-        customer(),
-        markings(&redacted),
-        source,
-        nested_where_mapping,
-        model(&churn_payload()),
-    ])
-    .expect("nested.where PII read must refuse");
-    assert!(where_msg.contains("contact_phones.number"), "{where_msg}");
+    for (val, cond) in [
+        ("input.number", "input.kind == 'mobile'"),
+        ("input.kind", "input.number != ''"),
+    ] {
+        let msg = check_mapped(src.clone(), &json!({"format":"norn.mapping/1","maps":[{"id":"customer","source":{"dataset":"contacts"},"target":{"entity":"sales.Customer.entity"},"properties":[{"property":"region","value":val,"nested":{"dataset":"contact_phones","field":"phones","where":cond}}]}]})).expect("nested refused");
+        assert!(msg.contains("contact_phones.number"), "{msg}");
+    }
 }

@@ -113,6 +113,8 @@ tasks:
       - "group://crates-features"
       - "/scripts/ci/features.sh"
       - "$NORN_CI_CRATES"
+      - "$NORN_CI_FEATURES_MODE"
+      - "$GITHUB_EVENT_NAME"
     deps:
       - "scripts:fixtures"
     options:

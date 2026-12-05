@@ -189,6 +189,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("crates/norn-skeleton-guard/target", cache_paths)
         self.assertIn("~/.cargo/registry/cache", cache_paths)
 
+    def test_features_mode_inputs_isolate_pr_and_full_cache_keys(self):
+        root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))
+        inputs = root_moon["tasks"]["features"]["inputs"]
+        self.assertIn("$NORN_CI_FEATURES_MODE", inputs)
+        self.assertIn("$GITHUB_EVENT_NAME", inputs)
+
+    def test_native_1_runs_runnable_status_after_tests_1(self):
+        scripts_moon = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))
+        native_1 = scripts_moon["tasks"]["native-1"]
+        self.assertEqual(native_1["deps"], ["rust:tests-1", "~:runnable-status"])
+        self.assertFalse(native_1["options"]["runDepsInParallel"])
+        self.assertIn("runnable-status", scripts_moon["tasks"])
+
     def test_summary_accepts_only_the_expected_matrix_skip(self):
         step = self.jobs["ci"]["steps"][0]
         self.assertEqual(step["env"]["TEST_GROUPS"], "${{ needs.core.outputs.groups }}")
@@ -269,6 +282,8 @@ class MoonCratesTests(unittest.TestCase):
         tasks_all = self.read(".moon/tasks/all.yml")
         self.assertIn('  crates-duckdb:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-ir/**/*"', tasks_all)
         self.assertNotIn('  crates-duckdb:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-cli/**/*"', tasks_all)
+        self.assertIn('  crates-runnable-status:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-ir/**/*"', tasks_all)
+        self.assertNotIn('  crates-runnable-status:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-cli/**/*"', tasks_all)
         self.assertIn('  crates-rivet:\n    - "/crates/norn-cell-rivet/**/*"\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-ir/**/*"', tasks_all)
 
 

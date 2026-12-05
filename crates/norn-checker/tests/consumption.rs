@@ -364,18 +364,14 @@ fn consumption_and_semantic_anchors_wire_contract() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> TestResult {
+fn assert_named_enum_inherited_lifecycle() -> TestResult {
     let pt = envelope(
         "entity",
         "shop.types.entity",
         &json!([]),
         &json!({
             "entityVersion": "2.0",
-            "propertyTypes": [{
-                "name": "shop.status_enum",
-                "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }
-            }]
+            "propertyTypes": [{ "name": "shop.status_enum", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] } }]
         }),
     )?;
     let parent = envelope(
@@ -385,19 +381,10 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
         &json!({
             "entityVersion": "2.0",
             "objectType": {
-                "name": "shop.RefParent",
-                "consumption": "affine",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "status", "type": { "kind": "ref", "name": "shop.status_enum" }, "default": "open" }
-                ],
+                "name": "shop.RefParent", "consumption": "affine",
+                "properties": [{ "id": "id", "type": { "kind": "text" } }, { "id": "status", "type": { "kind": "ref", "name": "shop.status_enum" }, "default": "open" }],
                 "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["done"],
-                    "transitions": [{ "id": "close", "from": ["open"], "to": "done" }]
-                }]
+                "lifecycles": [{ "property": "status", "initial": ["open"], "terminal": ["done"], "transitions": [{ "id": "close", "from": ["open"], "to": "done" }] }]
             }
         }),
     )?;
@@ -417,6 +404,12 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
             .any(|c| c.starts_with("consumption.")),
         "named enum inherited lifecycle failed: {inherited_codes:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> TestResult {
+    assert_named_enum_inherited_lifecycle()?;
 
     let staged = object(
         "shop.StagedVoucher",

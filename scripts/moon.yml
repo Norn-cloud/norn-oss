@@ -79,12 +79,26 @@ tasks:
       - "react:test"
     options:
       cache: false
+  runnable-status:
+    command: "python3 -I scripts/ci/runnable_status.py"
+    inputs:
+      - "group://rust-shared"
+      - "group://crates-runnable-status"
+      - "/docs/authoring/runnable/status.md"
+      - "/scripts/ci/runnable_status.py"
+    deps:
+      - "rust:refresh"
+    options:
+      mutex: native-cargo
+      runFromWorkspaceRoot: true
   native-1:
     command: "noop"
     deps:
       - "rust:tests-1"
+      - "~:runnable-status"
     options:
       cache: false
+      runDepsInParallel: false
   native-2:
     command: "noop"
     deps:
