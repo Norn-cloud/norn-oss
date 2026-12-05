@@ -1,6 +1,6 @@
 //! Governed HTTP service for `POST /v1/questions:compose`: multi-view read-only
 //! SQL post-processing with semantic `LogicalPlan` checking and canonical
-//! [`NornComposeReceipt`] provenance.
+//! `NornComposeReceipt` provenance.
 
 use std::collections::BTreeMap;
 
@@ -180,7 +180,7 @@ pub fn authorize_compose<'h, E: SqlEngine>(
 }
 
 /// Execute governed read-only multi-view SQL post-processing with semantic
-/// `LogicalPlan` checking and canonical [`NornComposeReceipt`] provenance.
+/// `LogicalPlan` checking and canonical `NornComposeReceipt` provenance.
 #[utoipa::path(
     post,
     path = "/v1/questions:compose",
