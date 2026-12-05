@@ -38,4 +38,5 @@ tasks:
       - "rust:native"
       - "wasm:checker"
     options:
+      mutex: native-cargo
       runFromWorkspaceRoot: true
