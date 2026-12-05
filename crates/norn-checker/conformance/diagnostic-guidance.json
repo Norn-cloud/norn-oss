@@ -72,6 +72,26 @@
     "fix": "Choose a model from the configured model allowlist."
   },
   {
+    "code": "anchoring.capability.hierarchy_requires_acyclic",
+    "fix": "Set acyclic: true on the self-referential hierarchy or ownership link (or inherit it by extending org.OrgUnit) so cyclic reporting or ownership chains are refused at commit."
+  },
+  {
+    "code": "anchoring.capability.interval_requires_time_interval",
+    "fix": "Have the interval-bound object type transitively implement core.TimeInterval (or extend time.WorkingWindow or time.MaterializedWindow) so temporal ordering law C6 (start < end) is enforced."
+  },
+  {
+    "code": "anchoring.capability.ledger_requires_rea",
+    "fix": "Have the ledger-bound object type transitively implement core.EconomicEvent, core.ValuedEvent, core.LedgerEffect, core.Resource, core.Commitment, or core.Measure so quantity conservation and REA laws (C5) apply."
+  },
+  {
+    "code": "anchoring.capability.mapping_requires_observation",
+    "fix": "Have the mapped target object type transitively implement core.Observation, core.Evidence, norn.SourceEvidence, or norn.SourceDocument so external ingests enforce source provenance and immutability laws (C1/C2/C4)."
+  },
+  {
+    "code": "anchoring.domain.unanchored_object",
+    "fix": "Compose an L1/L2 foundation interface (such as core.Observation, core.EconomicEvent, core.Resource, core.Agent, core.Commitment, core.TimeInterval, gov.Approval, org.OrgUnit, location.Site, or core.TaxonomyTerm), or move static lookup tables to shared PropertyType enums or Setting artifacts."
+  },
+  {
     "code": "artifact_set.action.compensation_cycle",
     "fix": "Break the compensation cycle so each action compensates through an acyclic compensating action."
   },

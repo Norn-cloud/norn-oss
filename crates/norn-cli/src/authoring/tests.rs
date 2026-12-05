@@ -410,6 +410,7 @@ fn base_check_args() -> CheckArgs {
         env: None,
         forbid_unsafe_zen: false,
         forbid_unscoped_reads: false,
+        strict_anchoring: false,
         tool_root: None,
         format: crate::check_render::CheckFormat::Json,
         json: false,

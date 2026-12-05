@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.domain.unanchored_object",
+  "message": "domain object type {object_type} does not transitively implement or extend any L1/L2 foundation interface or type",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

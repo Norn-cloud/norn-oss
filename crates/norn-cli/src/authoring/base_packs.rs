@@ -66,18 +66,54 @@ pub(super) fn parse_manifest_base_packs(
     Ok(base_packs)
 }
 
-/// Reads only the optional `"basePacks"` entries from `norn.json` inside `app_root`.
-pub(super) fn read_manifest_base_packs_from_dir(
+/// Parses the optional `"strictAnchoring"` boolean from a `norn.json` object.
+pub(super) fn parse_manifest_strict_anchoring(
+    parsed: &Value,
+    manifest_display: &Path,
+) -> Result<bool, String> {
+    let Some(raw) = parsed.get("strictAnchoring") else {
+        return Ok(false);
+    };
+    if raw.is_null() {
+        return Ok(false);
+    }
+    raw.as_bool().ok_or_else(|| {
+        format!(
+            "{}: `strictAnchoring` must be a boolean",
+            manifest_display.display()
+        )
+    })
+}
+
+/// Reads the optional `"basePacks"` and `"strictAnchoring"` check options from
+/// `norn.json` inside `app_root`.
+pub(super) fn read_manifest_check_options_from_dir(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<(Vec<PathBuf>, bool), String> {
     let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     let manifest_display = app_root.display_path().join("norn.json");
     let parsed: Value = serde_json::from_str(&raw)
         .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
-    parse_manifest_base_packs(&parsed, &manifest_display)
+    let base_packs = parse_manifest_base_packs(&parsed, &manifest_display)?;
+    let strict_anchoring = parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
+    Ok((base_packs, strict_anchoring))
+}
+
+/// Reads only the optional `"strictAnchoring"` boolean from `norn.json` inside `app_root`.
+pub(super) fn read_manifest_strict_anchoring_from_dir(
+    app_root: &TrustedDir,
+    budget: &mut InvocationBudget,
+) -> Result<bool, String> {
+    let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
+        return Ok(false);
+    };
+    let manifest_display = app_root.display_path().join("norn.json");
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
+    parse_manifest_strict_anchoring(&parsed, &manifest_display)
 }
 
 /// Resolves `norn.json` `basePacks` (strictly inside `app_root`) plus explicit
@@ -870,6 +906,7 @@ export const Item = Norn.type({
             env: None,
             forbid_unsafe_zen: false,
             forbid_unscoped_reads: false,
+            strict_anchoring: false,
             tool_root: None,
             format: crate::check_render::CheckFormat::Json,
             json: false,

@@ -37,6 +37,10 @@ pub(crate) struct Cli {
 }
 
 #[derive(Debug, Args)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "clap CLI argument struct with independent boolean flags"
+)]
 pub(crate) struct CheckArgs {
     /// JSON artifact array file, or a directory of `*.json` artifact envelopes (recursive, bounded, symlink-free).
     #[arg(long, conflicts_with = "source", required_unless_present = "source")]
@@ -66,6 +70,9 @@ pub(crate) struct CheckArgs {
     /// Refuse governed or protected entity types that omit an explicit `norn.read` policy rule.
     #[arg(long)]
     pub(crate) forbid_unscoped_reads: bool,
+    /// Refuse artifact sets that violate capability-gated L1/L2 admission or strict domain anchoring.
+    #[arg(long)]
+    pub(crate) strict_anchoring: bool,
     /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
     #[arg(long, requires = "source")]
     pub(crate) tool_root: Option<PathBuf>,
@@ -303,7 +310,7 @@ fn run_check_args_with_boundary(
         )
         .into();
     }
-    let run = if let Some(source_path) = &args.source {
+    let mut run = if let Some(source_path) = &args.source {
         if args.artifacts.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
                 "--artifacts and --source cannot be combined",
@@ -342,11 +349,14 @@ fn run_check_args_with_boundary(
             boundary_root,
         })
     };
+    let strict_anchoring = args.strict_anchoring || run.strict_anchoring;
     if args.forbid_unscoped_reads {
-        red_team::enforce_scoped_reads(run)
-    } else {
-        run
+        run = red_team::enforce_scoped_reads(run);
     }
+    if strict_anchoring {
+        run = red_team::enforce_strict_anchoring(run);
+    }
+    run
 }
 
 fn legacy_to_output(result: Result<(String, bool), String>) -> authoring::CommandOutput {

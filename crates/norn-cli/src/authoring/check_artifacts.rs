@@ -30,10 +30,11 @@ pub(crate) struct CheckArtifactsRequest<'a> {
     pub(crate) boundary_root: Option<&'a Path>,
 }
 
-/// Candidate artifact array text and the scope of the enclosing `norn.json`, if any.
+/// Candidate artifact array text and enclosing `norn.json` options, if any.
 struct Candidates {
     json: String,
     project_scope: Option<(String, String)>,
+    strict_anchoring: bool,
 }
 
 /// Executes `norn check --artifacts <FILE|DIR> [--context <FILE>] [--base <PATH>...] [--org <ID> --env <ID>]`.
@@ -129,6 +130,7 @@ fn check_artifacts(req: &CheckArtifactsRequest<'_>) -> Result<CheckRun, Authorin
     Ok(CheckRun {
         output,
         artifacts_json: Some(candidates.json),
+        strict_anchoring: candidates.strict_anchoring,
     })
 }
 
@@ -153,17 +155,25 @@ fn load_candidates(
             (read_candidate_dir(&dir, budget)?, dir)
         }
     };
+    let app_root = find_norn_app_root_from_dir(&start_dir, boundary_root)?;
     let project_scope = if want_project_scope {
-        match find_norn_app_root_from_dir(&start_dir, boundary_root)? {
+        match app_root.as_ref() {
             Some(matched) => super::read_norn_scope_from_dir(matched.as_dir(&start_dir), budget)?,
             None => None,
         }
     } else {
         None
     };
+    let strict_anchoring = match app_root.as_ref() {
+        Some(matched) => {
+            base_packs::read_manifest_strict_anchoring_from_dir(matched.as_dir(&start_dir), budget)?
+        }
+        None => false,
+    };
     Ok(Candidates {
         json,
         project_scope,
+        strict_anchoring,
     })
 }
 

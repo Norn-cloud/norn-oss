@@ -145,6 +145,46 @@
       "no_fix": null
     },
     {
+      "code": "anchoring.capability.hierarchy_requires_acyclic",
+      "tier": "T3",
+      "severity": "error",
+      "message": "object type {object_type} declares self-referential hierarchy link {link} without acyclic: true",
+      "fix": "Set acyclic: true on the self-referential hierarchy or ownership link (or inherit it by extending org.OrgUnit) so cyclic reporting or ownership chains are refused at commit.",
+      "no_fix": null
+    },
+    {
+      "code": "anchoring.capability.interval_requires_time_interval",
+      "tier": "T3",
+      "severity": "error",
+      "message": "temporal interval capability in {source} targets object type {target} without core.TimeInterval ancestry",
+      "fix": "Have the interval-bound object type transitively implement core.TimeInterval (or extend time.WorkingWindow or time.MaterializedWindow) so temporal ordering law C6 (start < end) is enforced.",
+      "no_fix": null
+    },
+    {
+      "code": "anchoring.capability.ledger_requires_rea",
+      "tier": "T3",
+      "severity": "error",
+      "message": "ledger capability in {source} targets object type {target} without REA core ancestry",
+      "fix": "Have the ledger-bound object type transitively implement core.EconomicEvent, core.ValuedEvent, core.LedgerEffect, core.Resource, core.Commitment, or core.Measure so quantity conservation and REA laws (C5) apply.",
+      "no_fix": null
+    },
+    {
+      "code": "anchoring.capability.mapping_requires_observation",
+      "tier": "T3",
+      "severity": "error",
+      "message": "mapping {mapping} map {map} targets object type {target} without core.Observation or core.Evidence ancestry",
+      "fix": "Have the mapped target object type transitively implement core.Observation, core.Evidence, norn.SourceEvidence, or norn.SourceDocument so external ingests enforce source provenance and immutability laws (C1/C2/C4).",
+      "no_fix": null
+    },
+    {
+      "code": "anchoring.domain.unanchored_object",
+      "tier": "T3",
+      "severity": "error",
+      "message": "domain object type {object_type} does not transitively implement or extend any L1/L2 foundation interface or type",
+      "fix": "Compose an L1/L2 foundation interface (such as core.Observation, core.EconomicEvent, core.Resource, core.Agent, core.Commitment, core.TimeInterval, gov.Approval, org.OrgUnit, location.Site, or core.TaxonomyTerm), or move static lookup tables to shared PropertyType enums or Setting artifacts.",
+      "no_fix": null
+    },
+    {
       "code": "artifact_set.action.compensation_cycle",
       "tier": "T3",
       "severity": "error",

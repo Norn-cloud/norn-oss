@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.capability.mapping_requires_observation",
+  "message": "mapping {mapping} map {map} targets object type {target} without core.Observation or core.Evidence ancestry",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

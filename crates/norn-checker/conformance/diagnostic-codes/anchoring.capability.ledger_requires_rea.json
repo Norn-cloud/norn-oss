@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.capability.ledger_requires_rea",
+  "message": "ledger capability in {source} targets object type {target} without REA core ancestry",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}
