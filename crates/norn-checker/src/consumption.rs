@@ -27,10 +27,11 @@ use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode,
     DiagnosticRemediation, DiagnosticSeverity, EntityRoot, FactChangeOp, InterfaceDef, Lifecycle,
     ObjectTypeDef, ObjectTypeExtension, Property, PropertyId, PropertyType, PropertyTypeDef,
-    UpsertWriteMode, WriteChange, effective_lifecycles_with_interfaces,
+    ScopeRef, UpsertWriteMode, WriteChange, effective_lifecycles_with_interfaces,
 };
 
 use crate::entity_artifacts::{Decoded, decode_v2};
+use crate::entity_scopes::scope_visible;
 use crate::lifecycle_writes::{FactSchema, fact_decisions, rule_emitted_transitions};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
@@ -52,10 +53,10 @@ pub mod codes {
 pub struct ConsumptionIndex {
     objects: BTreeMap<String, ObjectTypeDef>,
     interfaces: BTreeMap<String, InterfaceDef>,
-    extensions: Vec<ObjectTypeExtension>,
+    extensions: Vec<(ScopeRef, ObjectTypeExtension)>,
     resolved_objects: BTreeMap<String, ObjectTypeDef>,
     resolved_interfaces: BTreeMap<String, InterfaceDef>,
-    resolved_extensions: Vec<ObjectTypeExtension>,
+    resolved_extensions: Vec<(ScopeRef, ObjectTypeExtension)>,
 }
 
 impl ConsumptionIndex {
@@ -78,7 +79,7 @@ impl ConsumptionIndex {
                         interfaces.insert(name, iface.interface);
                     }
                     EntityRoot::V2Extension(ext) => {
-                        extensions.push(ext.object_type_extension);
+                        extensions.push((artifact.scope.clone(), ext.object_type_extension));
                     }
                     EntityRoot::V2PropertyTypes(catalog) => {
                         for def in catalog.property_types {
@@ -113,10 +114,10 @@ impl ConsumptionIndex {
             .collect();
         let resolved_extensions = extensions
             .iter()
-            .map(|ext| {
+            .map(|(scope, ext)| {
                 let mut cloned = ext.clone();
                 resolve_enum_refs_in_properties(&mut cloned.properties, &property_types);
-                cloned
+                (scope.clone(), cloned)
             })
             .collect();
         Self {
@@ -141,10 +142,14 @@ impl ConsumptionIndex {
         self.interfaces.get(name)
     }
 
-    /// Scoped object type extensions visible in this index.
+    /// Scoped object type extensions visible to `consumer_scope`.
     #[must_use]
-    pub fn extensions(&self) -> &[ObjectTypeExtension] {
-        &self.extensions
+    pub fn extensions_for_scope(&self, consumer_scope: &ScopeRef) -> Vec<&ObjectTypeExtension> {
+        self.extensions
+            .iter()
+            .filter(|(scope, _)| scope_visible(consumer_scope, scope))
+            .map(|(_, ext)| ext)
+            .collect()
     }
 
     /// Strongest consumption discipline inherited by an interface from its transitive `extends` chain.
@@ -259,24 +264,26 @@ impl ConsumptionIndex {
         names
     }
 
-    /// Effective lifecycles of `name` including supertype and interface inheritance.
+    /// Effective lifecycles of `name` visible from `consumer_scope`, including
+    /// supertype, interface, and scope-visible extension inheritance.
     #[must_use]
-    pub fn effective_lifecycles(&self, name: &str) -> BTreeMap<PropertyId, Lifecycle> {
-        let ext_refs: Vec<&ObjectTypeExtension> = self.resolved_extensions.iter().collect();
-        let mut lifecycles = effective_lifecycles_with_interfaces(
+    pub fn effective_lifecycles(
+        &self,
+        name: &str,
+        consumer_scope: &ScopeRef,
+    ) -> BTreeMap<PropertyId, Lifecycle> {
+        let ext_refs: Vec<&ObjectTypeExtension> = self
+            .resolved_extensions
+            .iter()
+            .filter(|(scope, _)| scope_visible(consumer_scope, scope))
+            .map(|(_, ext)| ext)
+            .collect();
+        effective_lifecycles_with_interfaces(
             &|key| self.resolved_objects.get(key),
             &|key| self.resolved_interfaces.get(key),
             &ext_refs,
             name,
-        );
-        if let Some(def) = self.objects.get(name) {
-            for lc in &def.lifecycles {
-                lifecycles
-                    .entry(lc.property.clone())
-                    .or_insert_with(|| lc.clone());
-            }
-        }
-        lifecycles
+        )
     }
 }
 
@@ -528,14 +535,20 @@ fn check_action(
             }
         }
         None => {
+            let ui_consuming = root
+                .ui_effects
+                .as_ref()
+                .is_some_and(|effects| effects.irreversible || effects.destructive);
             for (idx, write) in root.writes.iter().enumerate() {
-                if write.change == WriteChange::Deleted {
+                let consuming_write = write.change == WriteChange::Deleted
+                    || (ui_consuming && write.change == WriteChange::Modified);
+                if consuming_write {
                     let effective = index.effective_object_consumption(&write.entity_kind);
                     if !effective.is_unrestricted() {
                         findings.push(finding(
                             codes::NON_TERMINAL_CONSUMPTION,
                             format!(
-                                "consuming action {:?} deletes {:?} object type {:?} without firing a terminal lifecycle transition",
+                                "consuming action {:?} mutates or deletes {:?} object type {:?} without firing a terminal lifecycle transition",
                                 root.action_id,
                                 effective.as_str(),
                                 write.entity_kind,
@@ -563,7 +576,7 @@ fn check_fire_transition_action(
     if effective.is_unrestricted() {
         return;
     }
-    let lifecycles = index.effective_lifecycles(object_kind);
+    let lifecycles = index.effective_lifecycles(object_kind, &artifact.scope);
     let Some(lc) = lifecycles.get(lifecycle) else {
         return;
     };
@@ -658,7 +671,7 @@ fn check_object(
     if effective.is_unrestricted() {
         return;
     }
-    let lifecycles = index.effective_lifecycles(name);
+    let lifecycles = index.effective_lifecycles(name, &artifact.scope);
     if !lifecycles.values().any(|lc| !lc.terminal.is_empty()) {
         findings.push(finding(
             codes::MISSING_TERMINAL,
