@@ -16,11 +16,20 @@ tasks:
       - "/Cargo.lock"
       - "/.cargo/**/*"
       - "/rustfmt.toml"
-      - "/crates/**/*"
+      - "/crates/**/*.rs"
+      - "/crates/**/Cargo.toml"
+      - "/crates/**/rustfmt.toml"
+      - "/crates/**/.rustfmt.toml"
       - "!/crates/norn-cell-rivet/**/*"
       - "!/crates/norn-skeleton-guard/**/*"
-      - "/vendor/**/*"
-      - "/third_party/**/*"
+      - "/vendor/**/*.rs"
+      - "/vendor/**/Cargo.toml"
+      - "/vendor/**/rustfmt.toml"
+      - "/vendor/**/.rustfmt.toml"
+      - "/third_party/**/*.rs"
+      - "/third_party/**/Cargo.toml"
+      - "/third_party/**/rustfmt.toml"
+      - "/third_party/**/.rustfmt.toml"
   cli:
     script: |
       set -euo pipefail
