@@ -1,154 +1,181 @@
-//! Retained definitions (dashboards, agents) end to end through the fetch
-//! dispatch: admit is side-effect free, install and retire append a version
-//! through the governed definitions install, reads need only Population, and
-//! every denied request gets the one opaque 403. The refusals Studio's
-//! question-save stand-in serves are pinned in
-//! `apps/studio/test/fixtures/definition-call.json`.
+//! Retained definitions (dashboards, views, questions, bindings, agents, flows)
+//! end-to-end through the DO fetch dispatch.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
     clippy::too_many_lines,
-    reason = "route correspondence"
+    reason = "definitions route integration tests"
 )]
-use crate::hosted::analytics_question;
-use crate::hosted::request as http_request;
-use std::collections::BTreeSet;
 
-use super::hosted::{ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, NOW, request};
+use super::hosted::{
+    ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, NOW, analytics_question,
+    dashboard as host_dash, request,
+};
+use norn_api::binding_definitions::{derived_version, manifest_digest};
 use norn_api::definition_routes::{
-    AgentAdmissionContext, AgentToolBinding, DefinitionKinds, connector_well_formed,
+    AgentAdmissionContext, AgentToolBinding, DefinitionKinds, checker_restatement,
+    connector_well_formed,
 };
 use norn_api::host::DevHost;
 use norn_cell::compute::lineage::{keyed_lineage_handle, keyed_receipt_handle};
 use norn_cell::engine::NativeEngine;
+use norn_cell::retained::{
+    RetainedDefinition, RetainedDefinitionChange, RetainedLifecycle, payload_sha256 as sha,
+};
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
-use norn_cell_do::principal::DEMO_FIXTURES;
-use norn_cell_do::principal::FixturePrincipals;
+use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server::{self, Response};
 use norn_checker::{Diagnostic, DiagnosticCode, DiagnosticSeverity, Span};
 use norn_ir::{MetricDefinition, ResourceLimitProfile};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
-/// The fixture principal holding `admin`.
-const ADMIN: Option<&str> = Some("Bearer fixture:admin@demo");
-/// The fixture principal holding `viewer`.
-const VIEWER: Option<&str> = Some("Bearer fixture:guest@demo");
-/// The host secret the cell's lineage handle key derives from.
-const HANDLE_KEY: [u8; 32] = [5; 32];
-/// Path to the refusal documents Studio's stand-in (`apps/studio/e2e/question-save.e2e.ts`) serves.
-fn fixture_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/studio/test/fixtures/definition-call.json")
-}
+const ADM: Option<&str> = Some("Bearer fixture:admin@demo");
+const VWR: Option<&str> = Some("Bearer fixture:guest@demo");
+const HK: [u8; 32] = [5; 32];
+const BID: &str = "studio.dashboard.b";
+const ROLES: [&str; 4] = ["viewer", "member", "admin", "owner"];
+const VECTORS: &str = include_str!(
+    "../../../tools/norn-ts/src/builder/fixtures/binding-manifest-digest.vectors.json"
+);
+const LOWERED: &str =
+    include_str!("../../../tools/norn-ts/fixtures/vertical/route-message.ir.json");
+const FID: &str = "crm.route_message";
+const TOOL: &str = "norn.classify.whatsapp-intent";
+const ADMIT: &str = "/v1/definitions:admit";
+const INST: &str = "/v1/definitions:install";
+const LIST: &str = "/v1/definitions:list";
 
-/// The keyed receipt handle a reader without whole-world Values sees: the
-/// cell derives its handle key from the host secret and its scope.
-fn receipt_handle(raw: &str) -> String {
-    let key = keyed_lineage_handle(&HANDLE_KEY, &analytics::analytics_scope().key());
-    keyed_receipt_handle(key.as_bytes(), raw)
-}
+#[rustfmt::skip]
+fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
+#[rustfmt::skip]
+fn rhandle(raw: &str) -> String { keyed_receipt_handle(keyed_lineage_handle(&HK, &analytics::analytics_scope().key()).as_bytes(), raw) }
+#[rustfmt::skip]
+fn q_ir() -> Value { analytics_question("studio.tile.yield", None).unwrap() }
+#[rustfmt::skip]
+fn dash(t: &str) -> Value { host_dash(t).unwrap() }
+#[rustfmt::skip]
+fn ptrs(doc: &Value) -> Vec<(String, String)> { doc["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap().into(), d["span"]["pointer"].as_str().unwrap_or("").into())).collect() }
+#[rustfmt::skip]
+fn codes(doc: &Value) -> Vec<String> { ptrs(doc).into_iter().map(|(c, _)| c).collect() }
+#[rustfmt::skip]
+fn has_p(doc: &Value, code: &str, ptr: &str) { let f = ptrs(doc); assert!(f.contains(&(code.into(), ptr.into())), "{code} {ptr} in {f:?}"); }
+#[rustfmt::skip]
+fn chk_code((st, d): (u16, Value), exp: u16, code: &str) { assert_eq!((st, d["code"].as_str()), (exp, Some(code)), "{d}"); }
 
-fn cell(kinds: DefinitionKinds) -> Cell {
-    cell_on(NativeEngine::open_in_memory().unwrap(), kinds)
-}
-
-fn cell_on(engine: NativeEngine, kinds: DefinitionKinds) -> Cell {
-    cell_seeded(engine, kinds, |_, _| {})
-}
-
-/// A cell whose store `seed` writes to before any route serves it.
-fn cell_seeded(
-    engine: NativeEngine,
-    kinds: DefinitionKinds,
-    seed: impl FnOnce(&mut norn_cell::CellStore<NativeEngine>, &str),
-) -> Cell {
-    Cell::open(engine, DEMO_FIXTURES, kinds, &HANDLE_KEY, seed).unwrap()
-}
-
-fn call(
-    cell: &Cell,
-    method: &str,
-    path: &str,
-    query: &str,
-    auth: Option<&str>,
-    body: &str,
-) -> Response {
-    cell.serve(request(method, path, query, auth, NOW, body))
-}
-
-fn question() -> Value {
-    analytics_question("studio.tile.yield", None).unwrap()
-}
-
-fn dashboard(title: &str) -> Value {
-    crate::hosted::dashboard(title).unwrap()
-}
-
-fn install(cell: &Cell, id: &str, payload: &Value, expected: Option<u64>) -> (u16, Value) {
-    let mut body = json!({ "kind": "dashboard", "id": id, "payload": payload });
-    if let Some(expected) = expected {
-        body["expectedVersion"] = json!(expected);
+struct C(Cell);
+#[rustfmt::skip]
+impl C {
+    fn new(kinds: DefinitionKinds) -> Self { Self::seeded(NativeEngine::open_in_memory().unwrap(), kinds, |_, _| {}) }
+    fn seeded(eng: NativeEngine, kinds: DefinitionKinds, seed: impl FnOnce(&mut norn_cell::CellStore<NativeEngine>, &str)) -> Self {
+        Self(Cell::open(eng, DEMO_FIXTURES, kinds, &HK, seed).unwrap())
     }
-    cell.post("/v1/definitions:install", ADMIN, &body)
+    fn raw(&self, method: &str, path: &str, query: &str, actor: Option<&str>, body: &str) -> Response { self.0.serve(request(method, path, query, actor, NOW, body)) }
+    fn adm(&self, k: &str, id: &str, p: &Value) -> Value {
+        let (st, d) = self.0.post(ADMIT, ADM, &json!({"kind": k, "id": id, "payload": p}));
+        assert_eq!(st, 200, "{d}");
+        d
+    }
+    fn ins(&self, k: &str, id: &str, p: &Value, ver: Option<u64>) -> (u16, Value) {
+        let mut b = json!({"kind": k, "id": id, "payload": p});
+        if let Some(v) = ver { b["expectedVersion"] = json!(v); }
+        self.0.post(INST, ADM, &b)
+    }
+    fn ret(&self, id: &str, v: u64) -> (u16, Value) { self.0.post(&format!("/v1/definitions/{id}:retire"), ADM, &json!({"expectedVersion": v})) }
+    fn get(&self, id: &str, q: &str, a: Option<&str>) -> (u16, Value) { self.0.get(&format!("/v1/definitions/{id}"), q, a) }
+    fn list(&self, q: &str) -> Value { let (st, d) = self.0.get(LIST, q, VWR); assert_eq!(st, 200, "{d}"); d }
+    fn ins_raw(&self, id: &str, ver: Option<u64>, p: &str) -> (u16, Value) {
+        let e = ver.map_or(String::new(), |v| format!(r#","expectedVersion":{v}"#));
+        let r = self.raw("POST", INST, SCOPE, ADM, &format!(r#"{{"kind":"binding","id":"{id}"{e},"payload":{p}}}"#));
+        (r.status, j(&r.body))
+    }
+    fn flw(&self, body: &Value) -> (u16, Value) {
+        let mut b = body.clone();
+        if b["kind"] == "flow" && b.get("signoff").is_none() {
+            let mut a = b.clone();
+            a.as_object_mut().unwrap().remove("expectedVersion");
+            if let Some(d) = self.0.post(ADMIT, ADM, &a).1["restatementSha256"].as_str() { b["signoff"] = json!({"restatementSha256": d}); }
+        }
+        self.0.post(INST, ADM, &b)
+    }
+    fn bind_tool(&self) { assert_eq!(self.ins("binding", TOOL, &bnd("Intent", "member", &j("{}")), None).0, 200); }
 }
 
-fn pointers(document: &Value) -> Vec<(String, String)> {
-    document["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| {
-            (
-                d["code"].as_str().unwrap().to_owned(),
-                d["span"]["pointer"].as_str().unwrap_or("").to_owned(),
-            )
-        })
-        .collect()
+#[rustfmt::skip]
+fn seed_ret(st: &mut norn_cell::CellStore<NativeEngine>, sc: &str, kind: &str, id: &str, title: &str, payload: String) {
+    let act = st.read().installed_definitions(None).unwrap().unwrap();
+    let ch = RetainedDefinitionChange {
+        definition: RetainedDefinition { kind: kind.into(), id: id.into(), revision: 1, lifecycle: RetainedLifecycle::Active, title: title.into(), payload_sha256: sha(&payload), payload, signoff: None, authority: None },
+        expected_revision: None,
+    };
+    let inp = norn_cell::InstalledDefinitionInput {
+        canonical_set: act.canonical_set.clone(), registry: act.registry.clone(), receipt_sha256: act.receipt_sha256.clone(),
+        admission_receipt: act.admission_receipt.clone(), readmission: None,
+        diff: j(r#"{"added":[],"removed":[],"changed":[],"narrowing":[]}"#), installed_at: act.installed_at, layout: None,
+    };
+    let m = st.model().clone();
+    st.install_retained_definition(m, &inp, Some(act.version), sc, &ch).unwrap();
+}
+
+#[rustfmt::skip]
+fn bnd_over(inp: &Value, lbl: &str, role: &str, map: &Value) -> Value {
+    let out = j(r#"{"type":"object"}"#);
+    let d = manifest_digest("executor", "github", "list_issues", inp, &out).unwrap();
+    json!({"connector": {"gateway": "executor", "origin": "https://executor.example", "app": "github", "tool": "list_issues", "version": derived_version(&d)}, "inputSchema": inp, "outputSchema": out, "manifestDigest": d, "label": lbl, "inputMapping": map, "runRole": role})
+}
+#[rustfmt::skip]
+fn bnd(lbl: &str, role: &str, map: &Value) -> Value { bnd_over(&j(r#"{"type":"object","properties":{"repo":{"type":"string"},"limit":{"type":"integer"},"state":{"enum":["open","closed"]}}}"#), lbl, role, map) }
+#[rustfmt::skip]
+fn lowered() -> Vec<Value> {
+    let mut a: Vec<Value> = serde_json::from_str(LOWERED).unwrap();
+    for x in &mut a { x["scope"] = j(r#"{"orgId":"org_demo","environmentId":"analytics"}"#); }
+    a
+}
+#[rustfmt::skip]
+fn fbody(id: &str, arts: &[Value], ver: Option<u64>) -> Value {
+    let mut b = json!({"kind": "flow", "id": id, "payload": {"flow": {"id": FID, "version": "1.0.0"}, "artifacts": arts}});
+    if let Some(v) = ver { b["expectedVersion"] = json!(v); }
+    b
+}
+#[rustfmt::skip]
+fn fkinds() -> DefinitionKinds { DefinitionKinds::default().with_roles(ROLES).with_restater(checker_restatement) }
+#[rustfmt::skip]
+fn stub_rs(kind: &str, payload: &str, metrics: &[MetricDefinition]) -> Result<String, String> {
+    let payload: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+    assert!(metrics.iter().any(|metric| metric.name == "demo.yield"));
+    Ok(format!("A {kind} titled {}", payload["title"]))
+}
+#[rustfmt::skip]
+fn diag(code: &str, msg: String, ptr: &str) -> Vec<Diagnostic> {
+    vec![Diagnostic { witness: None, code: DiagnosticCode::new(code), severity: DiagnosticSeverity::Error, message: msg, span: Some(Span::pointer(ptr)), artifact_id: None, remediation: None }]
 }
 
 #[test]
-fn admit_runs_the_dashboard_validator_without_side_effects() {
-    let cell = cell(DefinitionKinds::default());
-    let (status, before) = cell.get("/v1/definitions", "", ADMIN);
-    assert_eq!(
-        (status, before["version"].clone()),
-        (200, json!(1)),
-        "{before}"
-    );
-    let body = json!({ "kind": "dashboard", "id": "studio.dashboard.a", "payload": dashboard("Refinery") });
-    let (status, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(
-        admitted,
-        json!({ "admitted": true, "diagnostics": [], "restatement": null, "restatementSha256": null })
-    );
-    let (_, after) = cell.get("/v1/definitions", "", ADMIN);
-    assert_eq!(before["version"], after["version"]);
+#[rustfmt::skip]
+fn dashboard_admit_views_origins_and_code_lowering() {
+    let c = C::new(DefinitionKinds::default());
+    let (st, before) = c.0.get("/v1/definitions", "", ADM);
+    assert_eq!((st, before["version"].as_u64()), (200, Some(1)));
+    let adm = c.adm("dashboard", "studio.dashboard.a", &dash("Refinery"));
+    assert_eq!(adm, j(r#"{"admitted":true,"diagnostics":[],"restatement":null,"restatementSha256":null}"#));
+    assert_eq!(before["version"], c.0.get("/v1/definitions", "", ADM).1["version"]);
 
-    let mut bad = dashboard("  ");
+    let mut bad = dash("  ");
     bad["extra"] = json!(1);
     bad["tiles"][0]["title"] = json!("two\nlines");
-    bad["tiles"][0]["view"] = json!({ "kind": "table", "chart": "bar" });
-    bad["tiles"][0]["layout"] = json!({ "x": -1, "y": 0, "w": 0, "h": 4 });
-    let mut unknown_property = dashboard("x")["tiles"][0].clone();
-    unknown_property["id"] = json!("t2");
-    unknown_property["question"]["groupBy"] =
-        json!([{"path": {"property": "no_such_property"}, "grain": "week"}]);
-    let mut undecodable = unknown_property.clone();
-    undecodable["id"] = json!("t3");
-    undecodable["question"] = json!({ "name": 7 });
-    bad["tiles"]
-        .as_array_mut()
-        .unwrap()
-        .extend([unknown_property, undecodable]);
-    let body = json!({ "kind": "dashboard", "id": "studio.dashboard.a", "payload": bad });
-    let (status, refused) = cell.post("/v1/definitions:admit", ADMIN, &body);
-    assert_eq!(status, 200, "{refused}");
-    assert_eq!(refused["admitted"], json!(false));
-    let found = pointers(&refused);
-    for expected in [
+    bad["tiles"][0]["view"] = j(r#"{"kind":"table","chart":"bar"}"#);
+    bad["tiles"][0]["layout"] = j(r#"{"x":-1,"y":0,"w":0,"h":4}"#);
+    let mut t2 = dash("x")["tiles"][0].clone();
+    t2["id"] = json!("t2");
+    t2["question"]["groupBy"] = j(r#"[{"path":{"property":"no_such_property"},"grain":"week"}]"#);
+    let mut t3 = t2.clone();
+    (t3["id"], t3["question"]) = (json!("t3"), j(r#"{"name":7}"#));
+    bad["tiles"].as_array_mut().unwrap().extend([t2, t3]);
+    let refu = c.adm("dashboard", "studio.dashboard.a", &bad);
+    assert_eq!(refu["admitted"], false);
+    for (cd, pt) in [
         ("definition.invalid_payload", "/extra"),
         ("definition.tile_title_invalid", "/title"),
         ("definition.tile_title_invalid", "/tiles/0/title"),
@@ -157,2269 +184,592 @@ fn admit_runs_the_dashboard_validator_without_side_effects() {
         ("definition.layout_invalid", "/tiles/0/layout/w"),
         ("definition.question_invalid", "/tiles/2/question"),
     ] {
-        assert!(
-            found.contains(&(expected.0.to_owned(), expected.1.to_owned())),
-            "{expected:?} in {found:?}"
-        );
+        has_p(&refu, cd, pt);
     }
-    assert!(
-        found
-            .iter()
-            .any(|(code, pointer)| !code.starts_with("definition.")
-                && pointer.starts_with("/tiles/1/question/")),
-        "{found:?}"
-    );
-}
+    assert!(ptrs(&refu).iter().any(|(c, p)| !c.starts_with("definition.") && p.starts_with("/tiles/1/question/")));
 
-/// A view must fit the answer it draws: a number shows one value per measure
-/// (no group-by); a pie shows the parts of one whole (one summable, non-ratio
-/// measure over one category, no time grain). Each refusal names the view.
-#[test]
-fn a_view_is_admitted_only_when_it_can_draw_its_question_honestly() {
-    let cell = cell(DefinitionKinds::default());
-    let tile = |metric: &str, group_by: Value, view: Value| {
-        let mut question = question();
-        question["aggregate"] = json!([{ "metric": metric }]);
-        question["groupBy"] = group_by;
-        json!({ "id": "t1", "title": "Tile", "question": question, "view": view, "layout": { "x": 0, "y": 0, "w": 1, "h": 1 } })
+    let tile = |m: &str, gb: &str, v: &str| {
+        let mut q = q_ir();
+        (q["aggregate"], q["groupBy"]) = (json!([{"metric": m}]), j(gb));
+        json!({"title": "V", "tiles": [{"id": "t1", "title": "T", "question": q, "view": j(v), "layout": {"x": 0, "y": 0, "w": 1, "h": 1}}]})
     };
-    let admit = |tile: Value| {
-        let body = json!({ "kind": "dashboard", "id": "studio.dashboard.views", "payload": { "title": "Views", "tiles": [tile] } });
-        let (status, document) = cell.post("/v1/definitions:admit", ADMIN, &body);
-        assert_eq!(status, 200, "{document}");
-        document
-    };
-    let by_metal = json!([{ "path": { "property": "metal" } }]);
-    let by_week = json!([{ "path": { "property": "occurred_at" }, "grain": "week" }]);
-    let number = json!({ "kind": "number" });
-    let pie = json!({ "kind": "chart", "chart": "pie" });
-    for admitted in [
-        tile("demo.yield", json!([]), number.clone()),
-        tile("demo.recovered", by_metal.clone(), pie.clone()),
+    let bm = r#"[{"path":{"property":"metal"}}]"#;
+    let bw = r#"[{"path":{"property":"occurred_at"},"grain":"week"}]"#;
+    let (num, pie) = (r#"{"kind":"number"}"#, r#"{"kind":"chart","chart":"pie"}"#);
+    for (p, ok) in [
+        (tile("demo.yield", "[]", num), true),
+        (tile("demo.recovered", bm, pie), true),
+        (tile("demo.yield", bw, num), false),
+        (tile("demo.yield", bm, pie), false),
+        (tile("demo.recovered", bw, pie), false),
+        (tile("demo.recovered", "[]", pie), false),
+        (tile("demo.recovered", bm, r#"{"kind":"number","chart":"pie"}"#), false),
     ] {
-        let document = admit(admitted.clone());
-        assert_eq!(document["admitted"], json!(true), "{admitted} {document}");
+        let d = c.adm("dashboard", "studio.dashboard.views", &p);
+        assert_eq!(d["admitted"], ok);
+        if !ok {
+            has_p(&d, "definition.view_invalid", "/tiles/0/view");
+        }
     }
-    for refused in [
-        tile("demo.yield", by_week.clone(), number),
-        tile("demo.yield", by_metal.clone(), pie.clone()),
-        tile("demo.recovered", by_week, pie.clone()),
-        tile("demo.recovered", json!([]), pie),
-        tile(
-            "demo.recovered",
-            by_metal,
-            json!({ "kind": "number", "chart": "pie" }),
-        ),
+
+    for (orig, ptr) in [
+        (j(r#"{"by":"studio"}"#), None),
+        (j(r#"{"by":"code"}"#), None),
+        (j(r#"{"by":"assistant","proposal":"p1","model":"claude-sonnet-5-5","request":"a\nb"}"#), None),
+        (j(r#"{"by":"robot"}"#), Some("/origin/by")),
+        (j(r#"{"by":"studio","request":"why"}"#), Some("/origin/request")),
+        (j(r#"{"by":"assistant","model":""}"#), Some("/origin/model")),
+        (json!({"by": "assistant", "request": "x".repeat(2001)}), Some("/origin/request")),
+        (j(r#"{"by":"assistant","note":"x"}"#), Some("/origin/note")),
     ] {
-        let document = admit(refused.clone());
-        assert_eq!(document["admitted"], json!(false), "{refused} {document}");
-        assert!(
-            pointers(&document).contains(&(
-                "definition.view_invalid".to_owned(),
-                "/tiles/0/view".to_owned()
-            )),
-            "{refused} {document}"
-        );
+        let mut p = dash("Origins");
+        p["origin"] = orig;
+        let d = c.adm("dashboard", "studio.dashboard.origin", &p);
+        assert_eq!(d["admitted"], ptr.is_none());
+        if let Some(pt) = ptr {
+            has_p(&d, "definition.invalid_payload", pt);
+        }
     }
+
+    let c2 = C::new(DefinitionKinds::default().with_restater(checker_restatement));
+    let comp: Value = j(include_str!("../../../tools/norn-ts/fixtures/dashboards/refinery.dashboard.json"));
+    let adm = c2.adm("dashboard", "code.dashboard.refinery", &comp[0]);
+    assert!(adm["admitted"] == true && adm["restatement"].as_str().unwrap().starts_with("Refinery weekly\nWritten as code.\n1. Recovered in total: "));
 }
 
 #[test]
-fn writes_need_a_writer_grant_and_every_denial_is_the_same_document() {
-    let cell = cell(DefinitionKinds::default());
-    let body =
-        json!({ "kind": "dashboard", "id": "studio.dashboard.a", "payload": dashboard("A") });
+#[rustfmt::skip]
+fn writes_ids_kinds_methods_cursors_and_cas_history() {
+    let c = C::new(DefinitionKinds::default());
+    let b = json!({"kind": "dashboard", "id": "studio.dashboard.a", "payload": dash("A")}).to_string();
     let denied: Vec<Response> = [
-        ("/v1/definitions:admit", VIEWER, SCOPE),
-        ("/v1/definitions:install", VIEWER, SCOPE),
-        ("/v1/definitions:install", None, SCOPE),
-        (
-            "/v1/definitions:install",
-            Some("Bearer fixture:nobody@demo"),
-            SCOPE,
-        ),
-        (
-            "/v1/definitions:install",
-            ADMIN,
-            "orgId=org_demo&environmentId=dev",
-        ),
-        ("/v1/definitions:install", ADMIN, ""),
-        ("/v1/definitions/studio.dashboard.a:retire", VIEWER, SCOPE),
+        ("POST", ADMIT, SCOPE, VWR, b.as_str()),
+        ("POST", INST, SCOPE, VWR, &b),
+        ("POST", INST, SCOPE, None, &b),
+        ("POST", INST, SCOPE, Some("Bearer fixture:nobody@demo"), &b),
+        ("POST", INST, "orgId=org_demo&environmentId=dev", ADM, &b),
+        ("POST", INST, "", ADM, &b),
+        ("POST", "/v1/definitions/studio.dashboard.a:retire", SCOPE, VWR, &b),
+        ("POST", INST, SCOPE, VWR, "{"),
+        ("GET", LIST, &format!("{SCOPE}&kind=dashboard"), None, ""),
     ]
     .into_iter()
-    .map(|(path, auth, query)| call(&cell, "POST", path, query, auth, &body.to_string()))
+    .map(|(m, p, q, a, body)| c.raw(m, p, q, a, body))
     .collect();
-    for response in &denied {
-        assert_eq!(response.status, 403, "{}", response.body);
-        assert_eq!(response.body, denied[0].body);
+    assert!(denied.iter().all(|r| r.status == 403 && r.body == denied[0].body));
+    assert_eq!(c.list("&kind=dashboard"), j(r#"{"items":[],"cursor":null}"#));
+
+    for id in ["", "Upper", "9lead", "a/b", &"a".repeat(129)] {
+        chk_code(c.ins("dashboard", id, &dash("A"), None), 400, "definition.id_invalid");
     }
-    let response = call(&cell, "POST", "/v1/definitions:install", SCOPE, VIEWER, "{");
-    assert_eq!((response.status, &response.body), (403, &denied[0].body));
-    let anonymous = call(
-        &cell,
-        "GET",
-        "/v1/definitions:list",
-        &format!("{SCOPE}&kind=dashboard"),
-        None,
-        "",
-    );
-    assert_eq!((anonymous.status, &anonymous.body), (403, &denied[0].body));
-    let (status, page) = cell.get("/v1/definitions:list", "&kind=dashboard", VIEWER);
-    assert_eq!(status, 200, "{page}");
-    assert_eq!(page, json!({ "items": [], "cursor": null }));
-}
-
-const DASHBOARD_ID: &str = "studio.dashboard.b";
-
-struct DashboardRevision {
-    title: String,
-    lifecycle: &'static str,
-    receipt: Value,
-}
-
-impl DashboardRevision {
-    fn from_write(title: &str, lifecycle: &'static str, write: (u16, Value), version: u64) -> Self {
-        let (status, mut document) = write;
-        assert_eq!(status, 200, "{document}");
-        assert_eq!(document["installed"], true);
-        assert_eq!(document["id"], DASHBOARD_ID);
-        assert_eq!(document["version"], version);
-        let mut receipt = document["receipt"].take();
-        assert_eq!(receipt["recordedAtMs"], 1_800_000_000_000_u64);
-        let raw = receipt["receiptHash"].as_str().unwrap();
-        assert_eq!(raw.len(), 64);
-        receipt["receiptHash"] = json!(receipt_handle(raw));
-        Self {
-            title: title.into(),
-            lifecycle,
-            receipt,
-        }
+    assert_eq!(c.adm("dashboard", &"a".repeat(128), &dash("A"))["admitted"], true);
+    for k in ["widget", "agent"] {
+        chk_code(c.0.post(ADMIT, ADM, &json!({"kind": k, "id": "studio.x", "payload": {}})), 422, "definition.kind_unknown");
     }
-}
+    assert_eq!(c.raw("GET", INST, SCOPE, ADM, "").status, 405);
+    assert_eq!(c.raw("POST", LIST, SCOPE, ADM, "{}").status, 405);
+    assert_eq!(c.raw("POST", INST, SCOPE, ADM, "{").status, 400);
 
-fn assert_dashboard_history(cell: &Cell, history: &[DashboardRevision]) {
-    let path = format!("/v1/definitions/{DASHBOARD_ID}");
-    for (index, revision) in history.iter().enumerate() {
-        let version = index.saturating_add(1);
-        let (status, doc) = cell.get(&path, &format!("&version={version}"), VIEWER);
-        assert_eq!(status, 200, "{doc}");
-        assert_eq!(doc["kind"], "dashboard");
-        assert_eq!(doc["version"], json!(version));
-        assert_eq!(doc["lifecycle"], revision.lifecycle);
-        assert_eq!(doc["payload"], dashboard(&revision.title));
-        assert_eq!(doc["receipt"], revision.receipt);
-        if version == history.len() {
-            assert_eq!(cell.get(&path, "", VIEWER), (200, doc));
-        }
+    for id in ["studio.dashboard.c", "studio.dashboard.a", BID] {
+        assert_eq!(c.ins("dashboard", id, &dash(id), None).0, 200);
     }
-}
+    let ids = |p: &Value| p["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect::<Vec<_>>();
+    let p1 = c.list("&kind=dashboard&limit=2");
+    assert_eq!(ids(&p1), [json!("studio.dashboard.a"), json!(BID)]);
+    assert_eq!(p1["items"][0], j(r#"{"id":"studio.dashboard.a","kind":"dashboard","title":"studio.dashboard.a","version":1,"lifecycle":"active","updatedAtMs":1800000000000}"#));
+    let cur = p1["cursor"].as_str().unwrap();
+    let p2 = c.list(&format!("&kind=dashboard&limit=2&cursor={cur}"));
+    assert_eq!((ids(&p2), p2["cursor"].clone()), (vec![json!("studio.dashboard.c")], Value::Null));
+    for q in [format!("&kind=agent&cursor={cur}"), format!("&kind=dashboard&include=retired&cursor={cur}"), "&kind=dashboard&cursor=bad".into()] {
+        chk_code(c.0.get(LIST, &q, VWR), 400, "definition.cursor_invalid");
+    }
+    for q in ["", "&kind=dashboard&limit=0", "&kind=dashboard&limit=101", "&kind=dashboard&include=all"] {
+        assert_eq!(c.0.get(LIST, q, VWR).0, 400);
+    }
+    assert_eq!(c.ret(BID, 1).0, 200);
+    assert_eq!(ids(&c.list("&kind=dashboard")), [json!("studio.dashboard.a"), json!("studio.dashboard.c")]);
+    assert_eq!(c.list("&kind=dashboard&include=retired")["items"][1]["lifecycle"], "retired");
 
-#[test]
-fn dashboard_history_follows_compare_and_set_transitions() {
     crate::hosted::assert_hegel(8, |tc| {
         use norn_testkit::hegel::generators::integers;
-
-        let cell = cell(DefinitionKinds::default());
-        let put = |title: &str, expected| install(&cell, DASHBOARD_ID, &dashboard(title), expected);
-        let retire = |expected| {
-            cell.post(
-                &format!("/v1/definitions/{DASHBOARD_ID}:retire"),
-                ADMIN,
-                &json!({"expectedVersion": expected}),
-            )
+        let c = C::new(DefinitionKinds::default());
+        let rec = |t: &str, lc: &'static str, (st, mut d): (u16, Value), ver: u64| {
+            assert_eq!((st, d["installed"].as_bool(), d["version"].as_u64()), (200, Some(true), Some(ver)));
+            let mut rc = d["receipt"].take();
+            let raw = rc["receiptHash"].as_str().unwrap();
+            assert_eq!((rc["recordedAtMs"].as_u64(), raw.len()), (Some(1_800_000_000_000), 64));
+            rc["receiptHash"] = json!(rhandle(raw));
+            (t.to_owned(), lc, rc)
         };
-        let (status, missing) = retire(1);
-        assert_eq!(status, 404, "{missing}");
-        let mut history = vec![DashboardRevision::from_write(
-            "B",
-            "active",
-            put("B", None),
-            1,
-        )];
-        for expected in [None, Some(0), Some(2)] {
-            let (status, conflict) = put("Again", expected);
-            assert_eq!(status, 409, "{conflict}");
-            assert_eq!(conflict["code"], "definition.version_conflict");
-        }
-        assert_dashboard_history(&cell, &history);
-        let rounds = tc.draw(integers::<u64>().min_value(1).max_value(3));
-        let mut version: u64 = 1;
-        let mut title = "B".to_owned();
-        for round in 0..rounds {
-            let (status, refused) = put("", Some(version));
-            assert_eq!(status, 422, "{refused}");
-            assert_eq!(refused["code"], "definition.refused");
-            assert_eq!(
-                pointers(&refused),
-                [("definition.tile_title_invalid".into(), "/title".into())]
-            );
-            assert_dashboard_history(&cell, &history);
-
-            assert_eq!(retire(version.saturating_add(6)).0, 409);
-            history.push(DashboardRevision::from_write(
-                &title,
-                "retired",
-                retire(version),
-                version.saturating_add(1),
-            ));
-            version = version.saturating_add(1);
-            let (status, again) = retire(version);
-            assert_eq!(status, 422, "{again}");
-            assert_eq!(pointers(&again)[0].0, "definition.already_retired");
-            assert_dashboard_history(&cell, &history);
-            assert_eq!(listed_dashboards(&cell, "")["items"], json!([]));
-            assert_eq!(
-                listed_dashboards(&cell, "&include=retired")["items"][0]["lifecycle"],
-                "retired"
-            );
-
-            title = format!("Dashboard {round}");
-            history.push(DashboardRevision::from_write(
-                &title,
-                "active",
-                put(&title, Some(version)),
-                version.saturating_add(1),
-            ));
-            version = version.saturating_add(1);
-            assert_dashboard_history(&cell, &history);
-
-            let new_title = format!("Revised {round}");
-            history.push(DashboardRevision::from_write(
-                &new_title,
-                "active",
-                put(&new_title, Some(version)),
-                version.saturating_add(1),
-            ));
-            version = version.saturating_add(1);
-            title = new_title;
-            assert_dashboard_history(&cell, &history);
-        }
-        assert!(history.windows(2).all(|pair| {
-            pair[0].receipt["commitSeq"].as_u64().unwrap()
-                < pair[1].receipt["commitSeq"].as_u64().unwrap()
-        }));
-        for (path, query) in [
-            ("/v1/definitions/studio.dashboard.none", ""),
-            (
-                format!("/v1/definitions/{DASHBOARD_ID}").as_str(),
-                "&version=99",
-            ),
-        ] {
-            let (status, missing) = cell.get(path, query, VIEWER);
-            assert_eq!(status, 404, "{missing}");
-            assert_eq!(missing["code"], "definition.not_found");
-        }
-        assert_eq!(cell.get("/v1/definitions", "", VIEWER).0, 200);
-    });
-}
-
-fn listed_dashboards(cell: &Cell, suffix: &str) -> Value {
-    let (status, page) = cell.get(
-        "/v1/definitions:list",
-        &format!("&kind=dashboard{suffix}"),
-        VIEWER,
-    );
-    assert_eq!(status, 200, "{page}");
-    page
-}
-
-#[test]
-fn dashboard_cursors_preserve_order_and_request_scope() {
-    let cell = cell(DefinitionKinds::default());
-    for id in ["studio.dashboard.c", "studio.dashboard.a", DASHBOARD_ID] {
-        assert_eq!(install(&cell, id, &dashboard(id), None).0, 200);
-    }
-    let page = listed_dashboards(&cell, "&limit=2");
-    let ids = |page: &Value| {
-        page["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["id"].clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        ids(&page),
-        vec![json!("studio.dashboard.a"), json!(DASHBOARD_ID)]
-    );
-    assert_eq!(
-        page["items"][0],
-        json!({ "id": "studio.dashboard.a", "kind": "dashboard", "title": "studio.dashboard.a", "version": 1, "lifecycle": "active", "updatedAtMs": 1_800_000_000_000_u64 })
-    );
-    let cursor = page["cursor"].as_str().unwrap();
-    let next = listed_dashboards(&cell, &format!("&limit=2&cursor={cursor}"));
-    assert_eq!(ids(&next), vec![json!("studio.dashboard.c")]);
-    assert_eq!(next["cursor"], Value::Null);
-    for query in [
-        format!("&kind=agent&cursor={cursor}"),
-        format!("&kind=dashboard&include=retired&cursor={cursor}"),
-        "&kind=dashboard&cursor=not-a-cursor".to_owned(),
-    ] {
-        let (status, refused) = cell.get("/v1/definitions:list", &query, VIEWER);
-        assert_eq!(status, 400, "{refused}");
-        assert_eq!(refused["code"], "definition.cursor_invalid");
-    }
-    for query in [
-        "",
-        "&kind=dashboard&limit=0",
-        "&kind=dashboard&limit=101",
-        "&kind=dashboard&include=all",
-    ] {
-        assert_eq!(
-            cell.get("/v1/definitions:list", query, VIEWER).0,
-            400,
-            "{query}"
-        );
-    }
-    let (status, retired) = cell.post(
-        &format!("/v1/definitions/{DASHBOARD_ID}:retire"),
-        ADMIN,
-        &json!({"expectedVersion": 1}),
-    );
-    assert_eq!(status, 200, "{retired}");
-    assert_eq!(
-        ids(&listed_dashboards(&cell, "")),
-        vec![json!("studio.dashboard.a"), json!("studio.dashboard.c")]
-    );
-    assert_eq!(
-        listed_dashboards(&cell, "&include=retired")["items"][1]["lifecycle"],
-        "retired"
-    );
-}
-
-#[test]
-fn ids_kinds_and_methods_are_checked() {
-    let cell = cell(DefinitionKinds::default());
-    for id in ["", "Upper", "9lead", "a/b", &"a".repeat(129)] {
-        let body = json!({ "kind": "dashboard", "id": id, "payload": dashboard("A") });
-        let (status, refused) = cell.post("/v1/definitions:install", ADMIN, &body);
-        assert_eq!(status, 400, "{id:?}: {refused}");
-        assert_eq!(refused["code"], json!("definition.id_invalid"));
-    }
-    let body = json!({ "kind": "dashboard", "id": &"a".repeat(128), "payload": dashboard("A") });
-    assert_eq!(cell.post("/v1/definitions:admit", ADMIN, &body).0, 200);
-    for kind in ["widget", "agent"] {
-        let body = json!({ "kind": kind, "id": "studio.x", "payload": {} });
-        let (status, refused) = cell.post("/v1/definitions:admit", ADMIN, &body);
-        assert_eq!(status, 422, "{refused}");
-        assert_eq!(refused["code"], json!("definition.kind_unknown"));
-    }
-    assert_eq!(
-        call(&cell, "GET", "/v1/definitions:install", SCOPE, ADMIN, "").status,
-        405
-    );
-    assert_eq!(
-        call(&cell, "POST", "/v1/definitions:list", SCOPE, ADMIN, "{}").status,
-        405
-    );
-    let malformed = call(&cell, "POST", "/v1/definitions:install", SCOPE, ADMIN, "{");
-    assert_eq!(malformed.status, 400, "{}", malformed.body);
-}
-
-/// VIEW-DEF-1: a saved records view is admitted when its type is declared and
-/// its filter, sort and columns hold for that type, by the grid's own rules;
-/// each violation is refused at its pointer, and an admitted view installs,
-/// lists and reads back like any retained definition.
-#[test]
-fn a_saved_view_is_checked_by_the_grid_rules_and_kept_like_any_definition() {
-    let cell = cell(DefinitionKinds::default());
-    let view = json!({
-        "title": "Gold conversions",
-        "objectType": analytics::TYPE,
-        "filter": {"all": [{"property": "metal", "op": "eq", "value": "gold"}]},
-        "sort": "occurred_at:desc",
-        "columns": ["metal", "input", "occurred_at"]
-    });
-    let body =
-        |payload: &Value| json!({ "kind": "view", "id": "studio.view.gold", "payload": payload });
-    let (status, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body(&view));
-    assert_eq!(status, 200, "{admitted}");
-    let wrong = json!({
-        "title": "",
-        "objectType": analytics::TYPE,
-        "filter": {"all": [{"property": "input", "op": "contains", "value": "1"}]},
-        "sort": "nowhere:asc",
-        "columns": ["metal", "nowhere"],
-        "extra": true
-    });
-    let (status, refused) = cell.post("/v1/definitions:admit", ADMIN, &body(&wrong));
-    assert_eq!(
-        (status, refused["admitted"].clone()),
-        (200, json!(false)),
-        "{refused}"
-    );
-    let found = pointers(&refused);
-    for pointer in ["/title", "/columns/1", "/extra"] {
-        assert!(
-            found.iter().any(|(_, at)| at == pointer),
-            "{pointer}: {found:?}"
-        );
-    }
-    for prefix in ["/filter", "/sort"] {
-        assert!(
-            found.iter().any(|(_, at)| at.starts_with(prefix)),
-            "{prefix}: {found:?}"
-        );
-    }
-    let unknown = json!({ "title": "X", "objectType": "demo.Missing" });
-    let (status, refused) = cell.post("/v1/definitions:admit", ADMIN, &body(&unknown));
-    assert_eq!(
-        (status, refused["admitted"].clone()),
-        (200, json!(false)),
-        "{refused}"
-    );
-    assert_eq!(
-        pointers(&refused),
-        [(
-            "definition.invalid_payload".to_owned(),
-            "/objectType".to_owned()
-        )]
-    );
-    let (status, installed) = cell.post("/v1/definitions:install", ADMIN, &body(&view));
-    assert_eq!(status, 200, "{installed}");
-    let (status, listed) = cell.get("/v1/definitions:list", "&kind=view", VIEWER);
-    assert_eq!(status, 200, "{listed}");
-    assert!(listed.to_string().contains("Gold conversions"), "{listed}");
-    let (status, read) = cell.get("/v1/definitions/studio.view.gold", "", VIEWER);
-    assert_eq!(status, 200, "{read}");
-    assert_eq!(read["payload"]["sort"], json!("occurred_at:desc"));
-}
-
-/// The agent hook: the registered checker sees the canonical payload and the
-/// host's context, and its findings come back with their pointers.
-fn stub_agent(payload: &str, context: &AgentAdmissionContext) -> Vec<Diagnostic> {
-    let payload: Value = serde_json::from_str(payload).unwrap();
-    let model = payload["model"].as_str().unwrap_or_default();
-    if context.models.contains(model) {
-        return vec![];
-    }
-    vec![Diagnostic {
-        witness: None,
-        code: DiagnosticCode::new("agent.validation.unknown_model"),
-        severity: DiagnosticSeverity::Error,
-        message: format!("model {model:?} is not allowed"),
-        span: Some(Span::pointer("/model")),
-        artifact_id: None,
-        remediation: None,
-    }]
-}
-
-#[test]
-fn agents_are_admitted_by_the_registered_checker_against_host_context() {
-    let context = AgentAdmissionContext {
-        models: BTreeSet::from(["claude-opus-5-5".to_owned()]),
-        bindings: vec![],
-        laws: BTreeSet::new(),
-        limits: ResourceLimitProfile::norn_limits_v1(),
-    };
-    let cell = cell(DefinitionKinds::default().with_agent(stub_agent, context));
-    let agent = |model: &str| json!({ "kind": "agent", "id": "studio.agent.triage", "payload": { "title": "Triage", "model": model } });
-    let (status, refused) = cell.post("/v1/definitions:install", ADMIN, &agent("gpt-x"));
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(
-        pointers(&refused),
-        [(
-            "agent.validation.unknown_model".to_owned(),
-            "/model".to_owned()
-        )]
-    );
-    let (status, installed) =
-        cell.post("/v1/definitions:install", ADMIN, &agent("claude-opus-5-5"));
-    assert_eq!(status, 200, "{installed}");
-    let (_, page) = cell.get("/v1/definitions:list", "&kind=agent", VIEWER);
-    assert_eq!(page["items"][0]["title"], json!("Triage"));
-    let (status, taken) = install(&cell, "studio.agent.triage", &dashboard("A"), Some(1));
-    assert_eq!(status, 422, "{taken}");
-    assert_eq!(pointers(&taken)[0].0, "definition.id_in_use");
-}
-
-#[test]
-fn tool_bindings_follow_the_connector_naming_contract() {
-    let digest = format!("sha256:{}", "a".repeat(64));
-    let binding =
-        AgentToolBinding::new("b1", "executor:github/create_issue@1.2.0", &digest).unwrap();
-    assert_eq!(binding.connector, "executor:github/create_issue@1.2.0");
-    for connector in [
-        "executor:github/create_issue",
-        "github/create_issue@1",
-        "executor:github@1",
-        "executor:/create_issue@1",
-        "executor:github/ create_issue@1",
-        "executor:git/hub/create_issue@1",
-        "",
-    ] {
-        assert!(!connector_well_formed(connector), "{connector:?}");
-        assert!(AgentToolBinding::new("b1", connector, &digest).is_err());
-    }
-    for digest in [
-        "a".repeat(64),
-        format!("sha256:{}", "A".repeat(64)),
-        format!("sha256:{}", "a".repeat(63)),
-    ] {
-        assert!(AgentToolBinding::new("b1", "executor:github/create_issue@1", digest).is_err());
-    }
-    assert!(
-        AgentToolBinding::new(
-            " ",
-            "executor:github/create_issue@1",
-            format!("sha256:{}", "0".repeat(64))
-        )
-        .is_err()
-    );
-}
-
-/// A stand-in for the shared restatement generator: deterministic in the
-/// admitted payload.
-fn stub_restate(kind: &str, payload: &str, metrics: &[MetricDefinition]) -> Result<String, String> {
-    let payload: Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
-    assert!(metrics.iter().any(|metric| metric.name == "demo.yield"));
-    Ok(format!("A {kind} titled {}", payload["title"]))
-}
-
-fn sha256(text: &str) -> String {
-    norn_cell::retained::payload_sha256(text)
-}
-
-#[test]
-fn a_signoff_is_verified_against_the_recomputed_restatement_and_recorded_by_the_host() {
-    let signed = |cell: &Cell, digest: &str, expected: Option<u64>| {
-        let mut body = json!({
-            "kind": "dashboard", "id": "studio.dashboard.signed", "payload": dashboard("Signed"),
-            "signoff": { "restatementSha256": digest },
-        });
-        if let Some(expected) = expected {
-            body["expectedVersion"] = json!(expected);
-        }
-        cell.post("/v1/definitions:install", ADMIN, &body)
-    };
-    let right = sha256(r#"A dashboard titled "Signed""#);
-
-    let unverifiable = cell(DefinitionKinds::default());
-    let (status, unverifiable_refusal) = signed(&unverifiable, &right, None);
-    assert_eq!(status, 422, "{unverifiable_refusal}");
-    assert_eq!(
-        unverifiable_refusal["code"],
-        json!("definition.signoff_unavailable")
-    );
-
-    let cell = cell(DefinitionKinds::default().with_restater(stub_restate));
-    let (status, refused) = signed(&cell, &sha256("something else"), None);
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["code"], json!("definition.signoff_mismatch"));
-    assert_eq!(
-        refused["restatement"],
-        json!(r#"A dashboard titled "Signed""#)
-    );
-    assert_eq!(refused["restatementSha256"], json!(right));
-    assert!(unverifiable_refusal.get("restatement").is_none());
-    assert_eq!(
-        cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER)
-            .0,
-        404
-    );
-
-    let (status, installed) = signed(&cell, &right, None);
-    assert_eq!(status, 200, "{installed}");
-    let (_, document) = cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER);
-    assert_eq!(
-        document["signoff"],
-        json!({
-            "signer": "admin@demo",
-            "signedAtMs": installed["receipt"]["recordedAtMs"],
-            "restatementSha256": right,
-        })
-    );
-    let forged = json!({
-        "kind": "dashboard", "id": "studio.dashboard.signed", "payload": dashboard("Signed"),
-        "expectedVersion": 1, "signoff": { "restatementSha256": right, "signer": "ceo@demo" },
-    });
-    assert_eq!(cell.post("/v1/definitions:install", ADMIN, &forged).0, 400);
-    assert_eq!(
-        install(
-            &cell,
-            "studio.dashboard.signed",
-            &dashboard("Signed"),
-            Some(1)
-        )
-        .0,
-        200
-    );
-    let (_, unsigned) = cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER);
-    assert_eq!(unsigned["signoff"], Value::Null);
-    let (_, first) = cell.get(
-        "/v1/definitions/studio.dashboard.signed",
-        "&version=1",
-        VIEWER,
-    );
-    assert_eq!(first["signoff"]["restatementSha256"], json!(right));
-}
-
-/// The served response is the fixture's document `name`, with the status the
-/// fixture's `status` member pins for it.
-fn served(fixture: &Value, name: &str, (status, document): &(u16, Value)) {
-    assert_eq!(
-        Some(u64::from(*status)),
-        fixture["status"][name].as_u64(),
-        "{name}: {document}"
-    );
-    assert_eq!(document, &fixture[name], "{name}");
-}
-
-/// Every refusal Studio's question-save stand-in serves, as the definitions
-/// routes serve it. The stand-in imports these documents, substituting only
-/// the mismatch's restatement and digest, which the cell recomputes from the
-/// caller's own payload. `NORN_BLESS=1` regenerates the fixture from the
-/// live routes.
-#[test]
-fn studio_definition_refusals_match_the_client_contract() {
-    let body = json!({
-        "kind": "dashboard", "id": "studio.dashboard.signed", "payload": dashboard("Signed"),
-        "signoff": { "restatementSha256": sha256("something else") },
-    });
-    let unverifiable = cell(DefinitionKinds::default());
-    let signoff_unavailable = unverifiable.post("/v1/definitions:install", ADMIN, &body);
-    let cell = cell(DefinitionKinds::default().with_restater(stub_restate));
-    let signoff_mismatch = cell.post("/v1/definitions:install", ADMIN, &body);
-    let not_found = cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER);
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        let document = json!({
-            "status": {
-                "signoffUnavailable": signoff_unavailable.0,
-                "signoffMismatch": signoff_mismatch.0,
-                "notFound": not_found.0,
-            },
-            "signoffUnavailable": signoff_unavailable.1,
-            "signoffMismatch": signoff_mismatch.1,
-            "notFound": not_found.1,
-        });
-        let text = format!("{}\n", serde_json::to_string_pretty(&document).unwrap());
-        std::fs::write(fixture_path(), text).unwrap();
-    }
-    let fixture: Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture_path()).unwrap()).unwrap();
-    served(&fixture, "signoffUnavailable", &signoff_unavailable);
-    served(&fixture, "signoffMismatch", &signoff_mismatch);
-    served(&fixture, "notFound", &not_found);
-}
-
-#[test]
-fn the_checker_restatement_signs_off_saved_questions_and_dashboards() {
-    let cell = cell(
-        DefinitionKinds::default().with_restater(norn_api::definition_routes::checker_restatement),
-    );
-    let admit = |kind: &str, payload: Value| {
-        let (status, admitted) = cell.post(
-            "/v1/definitions:admit",
-            ADMIN,
-            &json!({ "kind": kind, "id": format!("studio.{kind}.signed"), "payload": payload }),
-        );
-        assert_eq!(status, 200, "{admitted}");
-        assert_eq!(admitted["admitted"], json!(true), "{admitted}");
-        let words = admitted["restatement"].as_str().unwrap().to_owned();
-        assert_eq!(admitted["restatementSha256"], json!(sha256(&words)));
-        words
-    };
-    let asked = admit("question", question());
-    let shown = admit("dashboard", dashboard("Signed"));
-    assert_eq!(shown, format!("Signed\n1. Yield by week: {asked}"));
-    for (kind, id, payload, words) in [
-        ("question", "studio.question.signed", question(), &asked),
-        (
-            "dashboard",
-            "studio.dashboard.signed",
-            dashboard("Signed"),
-            &shown,
-        ),
-    ] {
-        let body = json!({
-            "kind": kind, "id": id, "payload": payload,
-            "signoff": { "restatementSha256": sha256(words) },
-        });
-        let (status, installed) = cell.post("/v1/definitions:install", ADMIN, &body);
-        assert_eq!(status, 200, "{installed}");
-    }
-}
-
-#[test]
-fn a_saved_question_is_a_bare_question_ir_admitted_as_a_tile_is() {
-    let cell = cell(DefinitionKinds::default());
-    let saved = |payload: &Value| {
-        let body = json!({ "kind": "question", "id": "studio.question.yield", "payload": payload });
-        cell.post("/v1/definitions:install", ADMIN, &body)
-    };
-    let mut bad = question();
-    bad["groupBy"] = json!([{"path": {"property": "no_such_property"}, "grain": "week"}]);
-    let (status, refused) = saved(&bad);
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["code"], json!("definition.refused"));
-    let tile = json!({ "kind": "dashboard", "id": "studio.dashboard.q", "payload": {
-        "title": "Q", "tiles": [{ "id": "t", "title": "T", "question": bad,
-        "view": { "kind": "table" }, "layout": { "x": 0, "y": 0, "w": 1, "h": 1 } }] } });
-    let (_, as_tile) = cell.post("/v1/definitions:admit", ADMIN, &tile);
-    let nested: Vec<(String, String)> = pointers(&as_tile)
-        .into_iter()
-        .map(|(code, pointer)| {
-            (
-                code,
-                pointer.trim_start_matches("/tiles/0/question").to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(pointers(&refused), nested);
-    let (status, undecodable) = saved(&json!({ "name": 7 }));
-    assert_eq!(status, 422, "{undecodable}");
-    assert_eq!(
-        pointers(&undecodable),
-        [("definition.question_invalid".to_owned(), String::new())]
-    );
-
-    let (status, installed) = saved(&question());
-    assert_eq!(status, 200, "{installed}");
-    let (_, page) = cell.get("/v1/definitions:list", "&kind=question", VIEWER);
-    assert_eq!(page["items"][0]["title"], json!("studio.tile.yield"));
-    let (_, document) = cell.get("/v1/definitions/studio.question.yield", "", VIEWER);
-    assert_eq!(document["payload"], question());
-}
-
-const VECTORS: &str = include_str!(
-    "../../../tools/norn-ts/src/builder/fixtures/binding-manifest-digest.vectors.json"
-);
-const ROLES: [&str; 4] = ["viewer", "member", "admin", "owner"];
-
-/// JCS (RFC 8785) over CONNECT's golden vectors, from the raw manifest text.
-#[test]
-fn manifest_digests_match_the_shared_jcs_vectors() {
-    use norn_api::binding_definitions::derived_version;
-    use norn_api::jcs::canonicalize_text;
-    let vectors: Value = serde_json::from_str(VECTORS).unwrap();
-    assert_eq!(
-        vectors["format"],
-        json!("norn.binding-manifest-digest.vectors/1")
-    );
-    let vectors = vectors["vectors"].as_array().unwrap();
-    assert!(vectors.len() >= 5);
-    for vector in vectors {
-        let name = vector["name"].as_str().unwrap();
-        let canonical = canonicalize_text(vector["manifestJson"].as_str().unwrap()).unwrap();
-        assert_eq!(canonical, vector["canonical"].as_str().unwrap(), "{name}");
-        let digest = format!("sha256:{}", sha256(&canonical));
-        assert_eq!(digest, vector["manifestDigest"].as_str().unwrap(), "{name}");
-        assert_eq!(
-            derived_version(&digest),
-            vector["version"].as_str().unwrap(),
-            "{name}"
-        );
-    }
-}
-
-fn binding(label: &str, run_role: &str, mapping: &Value) -> Value {
-    let input = json!({ "type": "object", "properties": {
-        "repo": { "type": "string" }, "limit": { "type": "integer" }, "state": { "enum": ["open", "closed"] } } });
-    binding_over(&input, label, run_role, mapping)
-}
-
-/// A binding over `input` with the host's own JCS digest of its manifest.
-fn binding_over(input: &Value, label: &str, run_role: &str, mapping: &Value) -> Value {
-    let output = json!({ "type": "object" });
-    let digest = norn_api::binding_definitions::manifest_digest(
-        "executor",
-        "github",
-        "list_issues",
-        input,
-        &output,
-    )
-    .unwrap();
-    json!({
-        "connector": { "gateway": "executor", "origin": "https://executor.example", "app": "github",
-            "tool": "list_issues", "version": norn_api::binding_definitions::derived_version(&digest) },
-        "inputSchema": input, "outputSchema": output, "manifestDigest": digest,
-        "label": label, "inputMapping": mapping, "runRole": run_role,
-    })
-}
-
-fn install_binding(cell: &Cell, id: &str, payload: &Value, expected: Option<u64>) -> (u16, Value) {
-    let mut body = json!({ "kind": "binding", "id": id, "payload": payload });
-    if let Some(expected) = expected {
-        body["expectedVersion"] = json!(expected);
-    }
-    cell.post("/v1/definitions:install", ADMIN, &body)
-}
-
-#[test]
-fn bindings_are_admitted_against_their_recomputed_digest_and_declared_roles() {
-    let cell = cell(DefinitionKinds::default().with_roles(ROLES));
-    let good = binding(
-        "Open issues",
-        "member",
-        &json!({ "repo": { "fixed": "norn/norn" }, "state": { "fixed": "open" } }),
-    );
-    let (status, installed) = install_binding(&cell, "studio.binding.issues", &good, None);
-    assert_eq!(status, 200, "{installed}");
-    let (_, page) = cell.get("/v1/definitions:list", "&kind=binding", VIEWER);
-    assert_eq!(page["items"][0]["title"], json!("Open issues"));
-
-    let mut tampered = good.clone();
-    tampered["inputSchema"]["properties"]["repo"]["type"] = json!("number");
-    let mut versioned = good.clone();
-    versioned["connector"]["version"] = json!("sha256-000000000000");
-    let mut unknown = good.clone();
-    unknown["extra"] = json!(true);
-    for (payload, expected) in [
-        (
-            tampered,
-            ("definition.binding_digest_mismatch", "/manifestDigest"),
-        ),
-        (
-            versioned,
-            ("definition.binding_version_mismatch", "/connector/version"),
-        ),
-        (
-            binding("  ", "member", &json!({})),
-            ("definition.binding_label_invalid", "/label"),
-        ),
-        (
-            binding("L", "root", &json!({})),
-            ("definition.binding_role_unknown", "/runRole"),
-        ),
-        (
-            binding("L", "member", &json!({ "nope": { "fixed": 1 } })),
-            (
-                "definition.binding_mapping_unknown_field",
-                "/inputMapping/nope",
-            ),
-        ),
-        (
-            binding("L", "member", &json!({ "limit": { "fixed": "ten" } })),
-            (
-                "definition.binding_mapping_invalid",
-                "/inputMapping/limit/fixed",
-            ),
-        ),
-        (
-            binding("L", "member", &json!({ "state": { "fixed": "merged" } })),
-            (
-                "definition.binding_mapping_invalid",
-                "/inputMapping/state/fixed",
-            ),
-        ),
-        (
-            binding("L", "member", &json!({ "repo": "norn/norn" })),
-            ("definition.binding_mapping_invalid", "/inputMapping/repo"),
-        ),
-        (unknown, ("definition.binding_invalid_payload", "/extra")),
-    ] {
-        let (status, refused) = install_binding(&cell, "studio.binding.bad", &payload, None);
-        assert_eq!(status, 422, "{expected:?}: {refused}");
-        assert!(
-            pointers(&refused).contains(&(expected.0.to_owned(), expected.1.to_owned())),
-            "{expected:?} in {refused}"
-        );
-    }
-    let mut blank = good.clone();
-    blank["connector"]["app"] = json!(" ");
-    let (_, refused) = install_binding(&cell, "studio.binding.bad", &blank, None);
-    assert!(pointers(&refused).contains(&(
-        "definition.binding_connector_invalid".to_owned(),
-        "/connector/app".to_owned()
-    )));
-    let bare = crate::definitions::cell(DefinitionKinds::default());
-    let (status, refused) = install_binding(&bare, "studio.binding.issues", &good, None);
-    assert_eq!(status, 422, "{refused}");
-}
-
-/// a binding installed before, whose digest the old check
-/// derived with `serde_json`'s default float parser, stays revisable with its
-/// stored payload; a new id with that digest is refused by the exact reader.
-#[test]
-fn a_binding_retained_before_the_exact_reader_is_revisable_with_its_stored_payload() {
-    use norn_api::binding_definitions::{derived_version, manifest_digest};
-    use norn_cell::retained::{
-        RetainedDefinition, RetainedDefinitionChange, RetainedLifecycle, payload_sha256,
-    };
-    const ID: &str = "studio.binding.legacy";
-    let input = r#"{"type":"object","properties":{"limit":{"type":"number","minimum":333333333.33333329}}}"#;
-    let output = json!({ "type": "object" });
-    let digest_of = |schema: &Value| {
-        manifest_digest("executor", "github", "list_issues", schema, &output).unwrap()
-    };
-    let legacy = digest_of(&serde_json::from_str(input).unwrap());
-    assert_ne!(
-        legacy,
-        digest_of(&norn_api::jcs::read(input).unwrap()),
-        "the number tells the readers apart"
-    );
-    let raw = format!(
-        r#"{{"connector":{{"gateway":"executor","origin":"https://executor.example","app":"github","tool":"list_issues","version":"{}"}},"inputSchema":{input},"outputSchema":{{"type":"object"}},"manifestDigest":"{legacy}","label":"Legacy","inputMapping":{{}},"runRole":"member"}}"#,
-        derived_version(&legacy)
-    );
-    let stored = String::from_utf8(
-        norn_ir::RuntimeValue::from_json_text(&raw)
-            .unwrap()
-            .canonical_json()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(stored.contains("333333333.33333329"), "{stored}");
-    let seeded = stored.clone();
-    let cell = cell_seeded(
-        NativeEngine::open_in_memory().unwrap(),
-        DefinitionKinds::default().with_roles(ROLES),
-        move |store, scope| {
-            let active = store.read().installed_definitions(None).unwrap().unwrap();
-            let change = RetainedDefinitionChange {
-                definition: RetainedDefinition {
-                    kind: "binding".to_owned(),
-                    id: ID.to_owned(),
-                    revision: 1,
-                    lifecycle: RetainedLifecycle::Active,
-                    title: "Legacy".to_owned(),
-                    payload_sha256: payload_sha256(&seeded),
-                    payload: seeded,
-                    signoff: None,
-                    authority: None,
-                },
-                expected_revision: None,
-            };
-            let input = norn_cell::InstalledDefinitionInput {
-                canonical_set: active.canonical_set.clone(),
-                registry: active.registry.clone(),
-                receipt_sha256: active.receipt_sha256.clone(),
-                admission_receipt: active.admission_receipt.clone(),
-                readmission: None,
-                diff: json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-                installed_at: active.installed_at,
-                layout: None,
-            };
-            let model = store.model().clone();
-            store
-                .install_retained_definition(model, &input, Some(active.version), scope, &change)
-                .unwrap();
-        },
-    );
-    let (status, revised) = install_raw(&cell, ID, Some(1), &stored);
-    assert_eq!(status, 200, "{revised}");
-    assert_eq!(revised["version"], json!(2), "{revised}");
-    let respelled = stored.replace("333333333.33333329", "3.3333333333333329e8");
-    assert_ne!(respelled, stored);
-    let (status, revised) = install_raw(&cell, ID, Some(2), &respelled);
-    assert_eq!(status, 200, "{revised}");
-    assert_eq!(revised["version"], json!(3), "{revised}");
-    let (status, refused) = install_raw(&cell, "studio.binding.fresh", None, &stored);
-    assert_digest_mismatch(status, &refused);
-    let changed = stored.replace("333333333.33333329", "5");
-    let changed: Value = serde_json::from_str(&changed).unwrap();
-    let exact = digest_of(&changed["inputSchema"]);
-    let mut changed = changed;
-    changed["manifestDigest"] = json!(exact);
-    changed["connector"]["version"] = json!(derived_version(&exact));
-    let (status, revised) = install_binding(&cell, ID, &changed, Some(3));
-    assert_eq!(status, 200, "{revised}");
-    assert_eq!(revised["version"], json!(4), "{revised}");
-    let (status, refused) = install_raw(&cell, ID, Some(4), &stored);
-    assert_digest_mismatch(status, &refused);
-}
-
-/// Install a binding payload given as text, so its numbers keep their spelling.
-fn install_raw(cell: &Cell, id: &str, expected: Option<u64>, payload: &str) -> (u16, Value) {
-    let expected = expected.map_or(String::new(), |v| format!(r#","expectedVersion":{v}"#));
-    let body = format!(r#"{{"kind":"binding","id":"{id}"{expected},"payload":{payload}}}"#);
-    let response = call(cell, "POST", "/v1/definitions:install", SCOPE, ADMIN, &body);
-    let document: Value = serde_json::from_str(&response.body).unwrap();
-    (response.status, document)
-}
-
-/// The install was refused (422) at `/manifestDigest` with
-/// `definition.binding_digest_mismatch`.
-fn assert_digest_mismatch(status: u16, refused: &Value) {
-    assert_eq!(status, 422, "{refused}");
-    assert!(
-        pointers(refused).contains(&(
-            "definition.binding_digest_mismatch".to_owned(),
-            "/manifestDigest".to_owned()
-        )),
-        "{refused}"
-    );
-}
-
-/// a binding installed under the exact reader cannot seed
-/// the legacy fallback. Its manifest's exact digest D is also the legacy
-/// derivation of a different manifest (a schema number one ULP away); that
-/// revision, submitted with D, is a schema change and is refused.
-#[test]
-fn a_fresh_binding_cannot_seed_the_legacy_digest_fallback() {
-    use norn_api::binding_definitions::{derived_version, manifest_digest};
-    const ID: &str = "studio.binding.seeded";
-    let output = json!({ "type": "object" });
-    let digest_of = |schema: &Value| {
-        manifest_digest("executor", "github", "list_issues", schema, &output).unwrap()
-    };
-    let attack_schema = r#"{"type":"object","properties":{"limit":{"type":"number","minimum":333333333.33333329}}}"#;
-    let legacy_value: Value = serde_json::from_str(attack_schema).unwrap();
-    let first_schema = serde_json::to_string(&legacy_value).unwrap();
-    let seeded = digest_of(&norn_api::jcs::read(&first_schema).unwrap());
-    assert_eq!(seeded, digest_of(&legacy_value), "a real legacy collision");
-    let attack_exact = digest_of(&norn_api::jcs::read(attack_schema).unwrap());
-    assert_ne!(attack_exact, seeded, "the two manifests differ exactly");
-    let payload = |schema: &str, digest: &str| {
-        format!(
-            r#"{{"connector":{{"gateway":"executor","origin":"https://executor.example","app":"github","tool":"list_issues","version":"{}"}},"inputSchema":{schema},"outputSchema":{{"type":"object"}},"manifestDigest":"{digest}","label":"Seeded","inputMapping":{{}},"runRole":"member"}}"#,
-            derived_version(digest)
-        )
-    };
-    let cell = cell(DefinitionKinds::default().with_roles(ROLES));
-    let (status, installed) = install_raw(&cell, ID, None, &payload(&first_schema, &seeded));
-    assert_eq!(status, 200, "{installed}");
-    let (status, refused) = install_raw(&cell, ID, Some(1), &payload(attack_schema, &seeded));
-    assert_digest_mismatch(status, &refused);
-    let (status, revised) = install_raw(&cell, ID, Some(1), &payload(attack_schema, &attack_exact));
-    assert_eq!(status, 200, "{revised}");
-    assert_eq!(revised["version"], json!(2), "{revised}");
-}
-
-/// An agent may name only the cell's installed, active bindings, by the
-/// connector string the browser check uses.
-fn binding_agent(payload: &str, context: &AgentAdmissionContext) -> Vec<Diagnostic> {
-    let payload: Value = serde_json::from_str(payload).unwrap();
-    let tool = payload["tools"][0].as_str().unwrap_or_default();
-    match context.bindings.iter().find(|binding| binding.id == tool) {
-        Some(binding)
-            if binding
-                .connector
-                .starts_with("executor:github/list_issues@sha256-") =>
-        {
-            vec![]
-        }
-        _ => vec![Diagnostic {
-            witness: None,
-            code: DiagnosticCode::new("agent.validation.unbound_tool"),
-            severity: DiagnosticSeverity::Error,
-            message: format!("{tool} is not bound"),
-            span: Some(Span::pointer("/tools/0")),
-            artifact_id: None,
-            remediation: None,
-        }],
-    }
-}
-
-#[test]
-fn agents_see_installed_active_bindings_only() {
-    let context = AgentAdmissionContext {
-        models: BTreeSet::new(),
-        bindings: vec![],
-        laws: BTreeSet::new(),
-        limits: ResourceLimitProfile::norn_limits_v1(),
-    };
-    let cell = cell(
-        DefinitionKinds::default()
-            .with_roles(ROLES)
-            .with_agent(binding_agent, context),
-    );
-    let agent = json!({ "kind": "agent", "id": "studio.agent.triage",
-        "payload": { "title": "Triage", "tools": ["studio.binding.issues"] } });
-    let (status, unbound) = cell.post("/v1/definitions:admit", ADMIN, &agent);
-    assert_eq!(
-        (status, unbound["admitted"].clone()),
-        (200, json!(false)),
-        "{unbound}"
-    );
-    assert_eq!(
-        install_binding(
-            &cell,
-            "studio.binding.issues",
-            &binding("Issues", "member", &json!({})),
-            None
-        )
-        .0,
-        200
-    );
-    let (_, bound) = cell.post("/v1/definitions:admit", ADMIN, &agent);
-    assert_eq!(bound["admitted"], json!(true), "{bound}");
-    let retire = json!({ "expectedVersion": 1 });
-    assert_eq!(
-        cell.post(
-            "/v1/definitions/studio.binding.issues:retire",
-            ADMIN,
-            &retire
-        )
-        .0,
-        200
-    );
-    let (_, retired) = cell.post("/v1/definitions:admit", ADMIN, &agent);
-    assert_eq!(
-        pointers(&retired),
-        [(
-            "agent.validation.unbound_tool".to_owned(),
-            "/tools/0".to_owned()
-        )]
-    );
-}
-
-thread_local! {
-    /// The cell a racing checker retires the binding on, taken once.
-    static RACING: std::cell::RefCell<Option<std::rc::Rc<Cell>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// [`binding_agent`], after another writer retires the binding it saw.
-fn racing_agent(payload: &str, context: &AgentAdmissionContext) -> Vec<Diagnostic> {
-    let findings = binding_agent(payload, context);
-    if let Some(cell) = RACING.with(|racing| racing.borrow_mut().take()) {
-        let retire = json!({ "expectedVersion": 1 });
-        let (status, retired) = cell.post(
-            "/v1/definitions/studio.binding.issues:retire",
-            ADMIN,
-            &retire,
-        );
-        assert_eq!(status, 200, "{retired}");
-    }
-    findings
-}
-
-/// An agent admitted against a binding retired before it commits is not
-/// installed: the install refuses as a version conflict.
-#[test]
-fn an_agent_is_not_installed_over_a_binding_retired_during_admission() {
-    let context = AgentAdmissionContext {
-        models: BTreeSet::new(),
-        bindings: vec![],
-        laws: BTreeSet::new(),
-        limits: ResourceLimitProfile::norn_limits_v1(),
-    };
-    let cell = std::rc::Rc::new(cell(
-        DefinitionKinds::default()
-            .with_roles(ROLES)
-            .with_agent(racing_agent, context),
-    ));
-    let issues = binding("Issues", "member", &json!({}));
-    let (status, installed) = install_binding(&cell, "studio.binding.issues", &issues, None);
-    assert_eq!(status, 200, "{installed}");
-    RACING.with(|racing| *racing.borrow_mut() = Some(std::rc::Rc::clone(&cell)));
-    let agent = json!({ "kind": "agent", "id": "studio.agent.triage",
-        "payload": { "title": "Triage", "tools": ["studio.binding.issues"] } });
-    let (status, refused) = cell.post("/v1/definitions:install", ADMIN, &agent);
-    assert_eq!(status, 409, "{refused}");
-    assert_eq!(refused["code"], json!("definition.version_conflict"));
-    let (status, _) = cell.get("/v1/definitions/studio.agent.triage", "", VIEWER);
-    assert_eq!(status, 404);
-}
-
-fn reworded(kind: &str, payload: &str, _metrics: &[MetricDefinition]) -> Result<String, String> {
-    let payload: Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
-    Ok(format!("The {kind} called {}", payload["title"]))
-}
-
-/// Admit and GET return the server's restatement; GET recomputes it at read
-/// time, so a recorded sign-off whose words now restate differently shows it.
-#[test]
-fn admit_and_get_return_the_recomputed_restatement() {
-    let mut cell = cell(DefinitionKinds::default().with_restater(stub_restate));
-    let words = r#"A dashboard titled "Signed""#;
-    let body = json!({ "kind": "dashboard", "id": "studio.dashboard.signed", "payload": dashboard("Signed") });
-    let (status, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(admitted["restatement"], json!(words));
-    assert_eq!(admitted["restatementSha256"], json!(sha256(words)));
-    let bad =
-        json!({ "kind": "dashboard", "id": "studio.dashboard.signed", "payload": dashboard("") });
-    let (_, refused) = cell.post("/v1/definitions:admit", ADMIN, &bad);
-    assert_eq!(
-        (
-            refused["restatement"].clone(),
-            refused["restatementSha256"].clone()
-        ),
-        (Value::Null, Value::Null)
-    );
-
-    let mut signed = body;
-    signed["signoff"] = json!({ "restatementSha256": sha256(words) });
-    assert_eq!(cell.post("/v1/definitions:install", ADMIN, &signed).0, 200);
-    let read = |cell: &Cell| {
-        cell.get("/v1/definitions/studio.dashboard.signed", "", VIEWER)
-            .1
-    };
-    let document = read(&cell);
-    assert_eq!(document["restatement"], json!(words));
-    assert_eq!(
-        document["restatementSha256"],
-        document["signoff"]["restatementSha256"]
-    );
-
-    cell.kinds = DefinitionKinds::default().with_restater(reworded);
-    let drifted = read(&cell);
-    assert_eq!(
-        drifted["restatement"],
-        json!(r#"The dashboard called "Signed""#)
-    );
-    assert_eq!(drifted["signoff"], document["signoff"]);
-    assert_ne!(
-        drifted["restatementSha256"],
-        drifted["signoff"]["restatementSha256"]
-    );
-    cell.kinds = DefinitionKinds::default();
-    let bare = read(&cell);
-    assert_eq!(
-        (
-            bare["restatement"].clone(),
-            bare["restatementSha256"].clone()
-        ),
-        (Value::Null, Value::Null)
-    );
-}
-
-/// `lowerFlow`'s golden output (tools/norn-ts' vertical fixture), scoped to
-/// this cell as `lowerFlow` would scope it with the cell's scope option.
-const LOWERED: &str =
-    include_str!("../../../tools/norn-ts/fixtures/vertical/route-message.ir.json");
-const FLOW_ID: &str = "crm.route_message";
-const TOOL: &str = "norn.classify.whatsapp-intent";
-
-fn lowered() -> Vec<Value> {
-    let mut artifacts: Vec<Value> = serde_json::from_str(LOWERED).unwrap();
-    for artifact in &mut artifacts {
-        artifact["scope"] = json!({ "orgId": "org_demo", "environmentId": "analytics" });
-    }
-    artifacts
-}
-
-fn flow_body(id: &str, artifacts: &[Value], expected: Option<u64>) -> Value {
-    let mut body = json!({ "kind": "flow", "id": id,
-        "payload": { "flow": { "id": FLOW_ID, "version": "1.0.0" }, "artifacts": artifacts } });
-    if let Some(expected) = expected {
-        body["expectedVersion"] = json!(expected);
-    }
-    body
-}
-
-/// Install `body`, signing the server's words for a flow the cell admits
-/// (a flow is never installed unsigned). A refused admission installs
-/// unsigned, so the install returns the same refusal.
-fn install_flow(cell: &Cell, body: &Value) -> (u16, Value) {
-    let mut body = body.clone();
-    if body["kind"] == json!("flow") && body.get("signoff").is_none() {
-        let mut admit = body.clone();
-        admit.as_object_mut().unwrap().remove("expectedVersion");
-        let (_, admitted) = cell.post("/v1/definitions:admit", ADMIN, &admit);
-        if let Some(digest) = admitted["restatementSha256"].as_str() {
-            body["signoff"] = json!({ "restatementSha256": digest });
-        }
-    }
-    cell.post("/v1/definitions:install", ADMIN, &body)
-}
-
-/// A cell whose flows install: roles, and the checker's restatement.
-fn flow_kinds() -> DefinitionKinds {
-    DefinitionKinds::default()
-        .with_roles(ROLES)
-        .with_restater(norn_api::definition_routes::checker_restatement)
-}
-
-#[track_caller]
-fn assert_tool_bound(cell: &Cell) {
-    let (status, binding) =
-        install_binding(cell, TOOL, &binding("Intent", "member", &json!({})), None);
-    assert_eq!(status, 200, "{binding}");
-}
-
-fn codes_of(refused: &Value) -> Vec<String> {
-    pointers(refused)
-        .into_iter()
-        .map(|(code, _)| code)
-        .collect()
-}
-
-#[test]
-fn a_flow_installs_into_the_kernel_set_once_its_tool_is_bound() {
-    let cell = cell(flow_kinds());
-    let (status, refused) = install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None));
-    assert_eq!(status, 422, "{refused}");
-    let unknown = pointers(&refused);
-    assert_ne!(unknown, [], "{refused}");
-    for (code, pointer) in &unknown {
-        assert_eq!(code, "definition.flow_function_unknown");
-        assert!(
-            pointer.starts_with("/artifacts/1/payload/graph/nodes/"),
-            "{unknown:?}"
-        );
-    }
-
-    assert_tool_bound(&cell);
-    let (status, installed) = install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None));
-    assert_eq!(status, 200, "{installed}");
-    assert_eq!(
-        installed["flow"],
-        json!({ "flowId": FLOW_ID, "version": "1.0.0", "ruleArtifactId": "crm.route_message.flow.rule", "runType": "crm.RouteMessageRun" })
-    );
-    let (_, catalog) = cell.get("/v1/definitions", "", VIEWER);
-    let ids: Vec<&str> = catalog["artifacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["artifactId"].as_str().unwrap())
-        .collect();
-    assert!(
-        ids.contains(&"crm.route_message.flow.rule") && ids.contains(&"crm.RouteMessageRun.entity"),
-        "{ids:?}"
-    );
-    let (_, document) = cell.get(&format!("/v1/definitions/{FLOW_ID}"), "", VIEWER);
-    assert_eq!(document["flow"], installed["flow"]);
-    assert_eq!(
-        document["restatement"],
-        json!(
-            "Automation \"crm.route_message\" (version 1.0.0).\nIt runs when a run of it is started.\n1. classify: calls norn.classify.whatsapp-intent at version 1."
-        )
-    );
-
-    let (_, page) = cell.get(
-        "/v1/definitions:list",
-        &format!("&kind=flow&uses={TOOL}"),
-        VIEWER,
-    );
-    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
-    assert_eq!(page["items"][0]["pinnedVersion"], json!("1"));
-    let rule = lowered()
-        .into_iter()
-        .find(|a| a["kind"] == json!("rule"))
-        .unwrap();
-    let pairs: Vec<(String, String)> = norn_checker::flow_performs::perform_refs(&rule["payload"])
-        .unwrap()
-        .into_iter()
-        .filter_map(|perform| perform.name)
-        .collect();
-    assert_ne!(pairs, []);
-    assert!(
-        pairs
-            .iter()
-            .all(|pair| *pair == (TOOL.to_owned(), "1".to_owned())),
-        "{pairs:?}"
-    );
-    let (_, none) = cell.get(
-        "/v1/definitions:list",
-        "&kind=flow&uses=studio.binding.other",
-        VIEWER,
-    );
-    assert_eq!(none["items"], json!([]));
-    assert_eq!(
-        cell.get(
-            "/v1/definitions:list",
-            &format!("&kind=dashboard&uses={TOOL}"),
-            VIEWER
-        )
-        .0,
-        400
-    );
-
-    assert_eq!(
-        install_binding(
-            &cell,
-            TOOL,
-            &binding("Intent v2", "member", &json!({})),
-            Some(1)
-        )
-        .0,
-        200
-    );
-    let (status, stale) = install_flow(&cell, &flow_body(FLOW_ID, &lowered(), Some(1)));
-    assert_eq!(status, 422, "{stale}");
-    assert!(
-        codes_of(&stale)
-            .iter()
-            .all(|code| code == "definition.flow_function_unknown"),
-        "{stale}"
-    );
-
-    let retire = json!({ "expectedVersion": 1 });
-    let (status, live) = cell.post(&format!("/v1/definitions/{FLOW_ID}:retire"), ADMIN, &retire);
-    assert_eq!(
-        (status, live["code"].clone()),
-        (409, json!("definition.flow_runs_live")),
-        "{live}"
-    );
-}
-
-#[test]
-fn a_registered_builtin_resolves_a_perform() {
-    fn resolve(function: &str, version: u32) -> bool {
-        function == TOOL && version == 1
-    }
-    let cell = cell(
-        DefinitionKinds::default()
-            .with_builtins(resolve)
-            .with_restater(norn_api::definition_routes::checker_restatement),
-    );
-    let (status, installed) = install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None));
-    assert_eq!(status, 200, "{installed}");
-}
-
-#[test]
-fn a_flow_owns_exactly_its_two_lowered_artifacts() {
-    let cell = cell(flow_kinds());
-    assert_tool_bound(&cell);
-    let admit = |body: &Value| cell.post("/v1/definitions:admit", ADMIN, body).1;
-    assert_eq!(
-        codes_of(&admit(&flow_body("crm.other_flow", &lowered(), None))),
-        ["definition.flow_id_mismatch"]
-    );
-    let mut foreign = lowered();
-    let mut extra = foreign[0].clone();
-    extra["artifactId"] = json!("crm.Other.entity");
-    foreign.push(extra);
-    let found = admit(&flow_body(FLOW_ID, &foreign, None));
-    assert!(
-        codes_of(&found).contains(&"definition.flow_artifact_foreign".to_owned()),
-        "{found}"
-    );
-    let mut declared = lowered();
-    declared.push(
-        serde_json::from_str(include_str!(
-            "../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"
-        ))
-        .unwrap(),
-    );
-    let found = admit(&flow_body(FLOW_ID, &declared, None));
-    assert!(
-        codes_of(&found).contains(&"definition.flow_action_declared".to_owned()),
-        "{found}"
-    );
-    let foreign_scope: Vec<Value> = serde_json::from_str(LOWERED).unwrap();
-    let found = admit(&flow_body(FLOW_ID, &foreign_scope, None));
-    assert!(
-        codes_of(&found).contains(&"definition.flow_scope_conflict".to_owned()),
-        "{found}"
-    );
-    let computed: Vec<Value> = serde_json::from_str(
-        &serde_json::to_string(&lowered())
-            .unwrap()
-            .replace(&format!("function: '{TOOL}'"), "function: input.fn"),
-    )
-    .unwrap();
-    let found = admit(&flow_body(FLOW_ID, &computed, None));
-    assert!(
-        !codes_of(&found).is_empty()
-            && codes_of(&found)
-                .iter()
-                .all(|code| code == "definition.flow_function_unknown"),
-        "{found}"
-    );
-    assert!(
-        found["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not a literal")
-    );
-    let found = admit(&flow_body(FLOW_ID, &lowered()[..1], None));
-    assert_eq!(
-        codes_of(&found),
-        ["definition.flow_shape_invalid"],
-        "{found}"
-    );
-}
-
-/// The decide rule of `artifacts`, with its every `commands` cell replaced.
-fn with_commands(mut artifacts: Vec<Value>, cell: &str) -> Vec<Value> {
-    for artifact in &mut artifacts {
-        if artifact["kind"] != json!("rule") {
-            continue;
-        }
-        for node in artifact["payload"]["graph"]["nodes"]
-            .as_array_mut()
-            .unwrap()
-        {
-            if node["type"] != json!("decisionTableNode") {
-                continue;
-            }
-            for rule in node["content"]["rules"].as_array_mut().unwrap() {
-                if rule.get("o_commands").is_some() {
-                    rule["o_commands"] = json!(cell);
+        let chk_h = |h: &[(String, &str, Value)]| {
+            for (i, (t, lc, rc)) in h.iter().enumerate() {
+                let v = i + 1;
+                let (st, d) = c.get(BID, &format!("&version={v}"), VWR);
+                assert_eq!((st, d["lifecycle"].as_str(), &d["payload"], &d["receipt"]), (200, Some(*lc), &dash(t), rc));
+                if v == h.len() {
+                    assert_eq!(c.get(BID, "", VWR), (200, d));
                 }
             }
+        };
+        assert_eq!(c.ret(BID, 1).0, 404);
+        let mut h = vec![rec("B", "active", c.ins("dashboard", BID, &dash("B"), None), 1)];
+        for e in [None, Some(0), Some(2)] {
+            chk_code(c.ins("dashboard", BID, &dash("Again"), e), 409, "definition.version_conflict");
         }
-    }
-    artifacts
+        chk_h(&h);
+        let (mut ver, mut title) = (1_u64, "B".to_owned());
+        for round in 0..tc.draw(integers::<u64>().min_value(1).max_value(3)) {
+            let (st, r) = c.ins("dashboard", BID, &dash(""), Some(ver));
+            assert_eq!((st, r["code"].as_str()), (422, Some("definition.refused")));
+            has_p(&r, "definition.tile_title_invalid", "/title");
+            assert_eq!(c.ret(BID, ver + 6).0, 409);
+            ver += 1;
+            h.push(rec(&title, "retired", c.ret(BID, ver - 1), ver));
+            let (st, ag) = c.ret(BID, ver);
+            assert_eq!((st, ptrs(&ag)[0].0.as_str()), (422, "definition.already_retired"));
+            assert_eq!(c.list("&kind=dashboard")["items"], j("[]"));
+            assert_eq!(c.list("&kind=dashboard&include=retired")["items"][0]["lifecycle"], "retired");
+            for t in [format!("Dashboard {round}"), format!("Revised {round}")] {
+                title = t;
+                ver += 1;
+                h.push(rec(&title, "active", c.ins("dashboard", BID, &dash(&title), Some(ver - 1)), ver));
+                chk_h(&h);
+            }
+        }
+        assert!(h.windows(2).all(|w| w[0].2["commitSeq"].as_u64() < w[1].2["commitSeq"].as_u64()));
+        chk_code(c.get("studio.dashboard.none", "", VWR), 404, "definition.not_found");
+        chk_code(c.get(BID, "&version=99", VWR), 404, "definition.not_found");
+        assert_eq!(c.0.get("/v1/definitions", "", VWR).0, 200);
+    });
 }
 
-/// A command record constructed without fixed literals is refused,
-/// so neither the install check nor `uses=` can miss the call it makes.
 #[test]
-fn constructed_command_records_are_refused() {
-    let cell = cell(flow_kinds());
-    assert_tool_bound(&cell);
-    for constructed in [
+#[rustfmt::skip]
+fn views_questions_and_signoff_restatements_follow_the_contract() {
+    let c = C::new(DefinitionKinds::default());
+    let view = j(r#"{"title":"Gold conversions","objectType":"demo.Conversion","filter":{"all":[{"property":"metal","op":"eq","value":"gold"}]},"sort":"occurred_at:desc","columns":["metal","input","occurred_at"]}"#);
+    assert_eq!(c.adm("view", "studio.view.gold", &view)["admitted"], true);
+    let wrong = j(r#"{"title":"","objectType":"demo.Conversion","filter":{"all":[{"property":"input","op":"contains","value":"1"}]},"sort":"nowhere:asc","columns":["metal","nowhere"],"extra":true}"#);
+    let f = ptrs(&c.adm("view", "studio.view.gold", &wrong));
+    assert!(["/title", "/columns/1", "/extra"].iter().all(|p| f.iter().any(|(_, a)| a == p)));
+    assert!(["/filter", "/sort"].iter().all(|p| f.iter().any(|(_, a)| a.starts_with(p))));
+    has_p(&c.adm("view", "studio.view.gold", &j(r#"{"title":"X","objectType":"demo.Missing"}"#)), "definition.invalid_payload", "/objectType");
+    assert_eq!(c.ins("view", "studio.view.gold", &view, None).0, 200);
+    assert!(c.list("&kind=view").to_string().contains("Gold conversions"));
+    assert_eq!(c.get("studio.view.gold", "", VWR).1["payload"]["sort"], "occurred_at:desc");
+
+    let mut bq = q_ir();
+    bq["groupBy"] = j(r#"[{"path":{"property":"no_such_property"},"grain":"week"}]"#);
+    let (st, rq) = c.ins("question", "studio.question.yield", &bq, None);
+    assert_eq!((st, rq["code"].as_str()), (422, Some("definition.refused")));
+    let tile = json!({"title": "Q", "tiles": [{"id": "t", "title": "T", "question": bq, "view": {"kind": "table"}, "layout": {"x": 0, "y": 0, "w": 1, "h": 1}}]});
+    let nested: Vec<_> = ptrs(&c.adm("dashboard", "studio.dashboard.q", &tile))
+        .into_iter()
+        .map(|(cd, p)| (cd, p.trim_start_matches("/tiles/0/question").into()))
+        .collect();
+    assert_eq!(ptrs(&rq), nested);
+    let (st, und) = c.ins("question", "studio.question.yield", &j(r#"{"name":7}"#), None);
+    assert_eq!((st, ptrs(&und)), (422, vec![("definition.question_invalid".into(), String::new())]));
+    assert_eq!(c.ins("question", "studio.question.yield", &q_ir(), None).0, 200);
+    assert_eq!(c.list("&kind=question")["items"][0]["title"], "studio.tile.yield");
+    assert_eq!(c.get("studio.question.yield", "", VWR).1["payload"], q_ir());
+
+    let words = r#"A dashboard titled "Signed""#;
+    let right = sha(words);
+    let sbody = |d: &str| json!({"kind": "dashboard", "id": "studio.dashboard.signed", "payload": dash("Signed"), "signoff": {"restatementSha256": d}});
+    let unv = c.0.post(INST, ADM, &sbody(&sha("something else")));
+    assert_eq!((unv.0, unv.1["code"].as_str(), unv.1.get("restatement").is_none()), (422, Some("definition.signoff_unavailable"), true));
+    let mut c2 = C::new(DefinitionKinds::default().with_restater(stub_rs));
+    let mm = c2.0.post(INST, ADM, &sbody(&sha("something else")));
+    assert_eq!((mm.0, mm.1["code"].as_str(), mm.1["restatement"].as_str()), (422, Some("definition.signoff_mismatch"), Some(words)));
+    let nf = c2.get("studio.dashboard.signed", "", VWR);
+    assert_eq!(nf.0, 404);
+
+    let fpath = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/studio/test/fixtures/definition-call.json");
+    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
+        let doc = json!({"status": {"signoffUnavailable": unv.0, "signoffMismatch": mm.0, "notFound": nf.0}, "signoffUnavailable": unv.1, "signoffMismatch": mm.1, "notFound": nf.1});
+        std::fs::write(&fpath, format!("{}\n", serde_json::to_string_pretty(&doc).unwrap())).unwrap();
+    }
+    let fix = j(&std::fs::read_to_string(&fpath).unwrap());
+    for (k, (s, d)) in [("signoffUnavailable", &unv), ("signoffMismatch", &mm), ("notFound", &nf)] {
+        assert_eq!((Some(u64::from(*s)), d), (fix["status"][k].as_u64(), &fix[k]), "{k}");
+    }
+
+    let adm = c2.adm("dashboard", "studio.dashboard.signed", &dash("Signed"));
+    assert_eq!((adm["restatement"].as_str(), adm["restatementSha256"].as_str()), (Some(words), Some(right.as_str())));
+    let bad_a = c2.adm("dashboard", "studio.dashboard.signed", &dash(""));
+    assert_eq!((bad_a["restatement"].clone(), bad_a["restatementSha256"].clone()), (Value::Null, Value::Null));
+    let (st, inst) = c2.0.post(INST, ADM, &sbody(&right));
+    assert_eq!(st, 200);
+    let doc = c2.get("studio.dashboard.signed", "", VWR).1;
+    assert_eq!(doc["signoff"], json!({"signer": "admin@demo", "signedAtMs": inst["receipt"]["recordedAtMs"], "restatementSha256": right}));
+    let forged = json!({"kind": "dashboard", "id": "studio.dashboard.signed", "payload": dash("Signed"), "expectedVersion": 1, "signoff": {"restatementSha256": right, "signer": "ceo@demo"}});
+    assert_eq!(c2.0.post(INST, ADM, &forged).0, 400);
+    assert_eq!(c2.ins("dashboard", "studio.dashboard.signed", &dash("Signed"), Some(1)).0, 200);
+    assert_eq!(c2.get("studio.dashboard.signed", "", VWR).1["signoff"], Value::Null);
+    assert_eq!(c2.get("studio.dashboard.signed", "&version=1", VWR).1["signoff"]["restatementSha256"], right);
+    c2.0.kinds = DefinitionKinds::default().with_restater(|k, p, _| Ok(format!("The {k} called {}", j(p)["title"])));
+    let dr = c2.get("studio.dashboard.signed", "&version=1", VWR).1;
+    assert!(dr["restatement"] == r#"The dashboard called "Signed""# && dr["restatementSha256"] != dr["signoff"]["restatementSha256"]);
+    c2.0.kinds = DefinitionKinds::default();
+    assert_eq!(c2.get("studio.dashboard.signed", "", VWR).1["restatement"], Value::Null);
+
+    let c3 = C::new(DefinitionKinds::default().with_restater(checker_restatement));
+    let asked = c3.adm("question", "studio.question.signed", &q_ir())["restatement"].as_str().unwrap().to_owned();
+    let shown = c3.adm("dashboard", "studio.dashboard.signed", &dash("Signed"))["restatement"].as_str().unwrap().to_owned();
+    assert_eq!(shown, format!("Signed\n1. Yield by week: {asked}"));
+    for (k, id, p, w) in [("question", "studio.question.signed", q_ir(), &asked), ("dashboard", "studio.dashboard.signed", dash("Signed"), &shown)] {
+        let b = json!({"kind": k, "id": id, "payload": p, "signoff": {"restatementSha256": sha(w)}});
+        assert_eq!(c3.0.post(INST, ADM, &b).0, 200);
+    }
+}
+
+#[test]
+#[rustfmt::skip]
+fn bindings_jcs_nfc_legacy_fallback_and_agents() {
+    let vecs = j(VECTORS);
+    assert_eq!(vecs["format"], "norn.binding-manifest-digest.vectors/1");
+    for v in vecs["vectors"].as_array().unwrap() {
+        let canon = norn_api::jcs::canonicalize_text(v["manifestJson"].as_str().unwrap()).unwrap();
+        let d = format!("sha256:{}", sha(&canon));
+        assert_eq!((canon.as_str(), d.as_str(), derived_version(&d).as_str()), (v["canonical"].as_str().unwrap(), v["manifestDigest"].as_str().unwrap(), v["version"].as_str().unwrap()));
+    }
+    let d64 = format!("sha256:{}", "a".repeat(64));
+    assert_eq!(AgentToolBinding::new("b1", "executor:github/create_issue@1.2.0", &d64).unwrap().connector, "executor:github/create_issue@1.2.0");
+    for bad in ["executor:github/create_issue", "github/create_issue@1", "executor:github@1", "executor:/create_issue@1", "executor:github/ create_issue@1", "executor:git/hub/create_issue@1", ""] {
+        assert!(!connector_well_formed(bad) && AgentToolBinding::new("b1", bad, &d64).is_err());
+    }
+    for bad in ["a".repeat(64), format!("sha256:{}", "A".repeat(64)), format!("sha256:{}", "a".repeat(63))] {
+        assert!(AgentToolBinding::new("b1", "executor:github/create_issue@1", bad).is_err());
+    }
+    assert!(AgentToolBinding::new(" ", "executor:github/create_issue@1", format!("sha256:{}", "0".repeat(64))).is_err());
+
+    let c = C::new(DefinitionKinds::default().with_roles(ROLES));
+    let good = bnd("Open issues", "member", &j(r#"{"repo":{"fixed":"norn/norn"},"state":{"fixed":"open"}}"#));
+    assert_eq!(c.ins("binding", "studio.binding.issues", &good, None).0, 200);
+    assert_eq!(c.list("&kind=binding")["items"][0]["title"], "Open issues");
+    let (mut tamp, mut ver, mut unk, mut blank) = (good.clone(), good.clone(), good.clone(), good.clone());
+    tamp["inputSchema"]["properties"]["repo"]["type"] = json!("number");
+    ver["connector"]["version"] = json!("sha256-000000000000");
+    unk["extra"] = json!(true);
+    blank["connector"]["app"] = json!(" ");
+    for (p, cd, pt) in [
+        (tamp, "definition.binding_digest_mismatch", "/manifestDigest"),
+        (ver, "definition.binding_version_mismatch", "/connector/version"),
+        (bnd("  ", "member", &j("{}")), "definition.binding_label_invalid", "/label"),
+        (bnd("L", "root", &j("{}")), "definition.binding_role_unknown", "/runRole"),
+        (bnd("L", "member", &j(r#"{"nope":{"fixed":1}}"#)), "definition.binding_mapping_unknown_field", "/inputMapping/nope"),
+        (bnd("L", "member", &j(r#"{"limit":{"fixed":"ten"}}"#)), "definition.binding_mapping_invalid", "/inputMapping/limit/fixed"),
+        (bnd("L", "member", &j(r#"{"state":{"fixed":"merged"}}"#)), "definition.binding_mapping_invalid", "/inputMapping/state/fixed"),
+        (bnd("L", "member", &j(r#"{"repo":"norn/norn"}"#)), "definition.binding_mapping_invalid", "/inputMapping/repo"),
+        (unk, "definition.binding_invalid_payload", "/extra"),
+        (blank, "definition.binding_connector_invalid", "/connector/app"),
+    ] {
+        let (st, r) = c.ins("binding", "studio.binding.bad", &p, None);
+        assert_eq!(st, 422);
+        has_p(&r, cd, pt);
+    }
+    assert_eq!(C::new(DefinitionKinds::default()).ins("binding", "studio.binding.issues", &good, None).0, 422);
+
+    for (inp, pt) in [
+        (j(r#"{"type":"object","properties":{"state":{"enum":["e\u0301"]}}}"#), "/inputSchema/properties/state/enum/0"),
+        (j(r#"{"type":"object","properties":{"e\u0301tat":{"type":"string"}}}"#), "/inputSchema/properties/e\u{301}tat"),
+    ] {
+        let p = bnd_over(&inp, "Accents", "member", &j("{}"));
+        let (st, r) = c.ins("binding", "studio.binding.nfd", &p, None);
+        assert_eq!((st, ptrs(&r), c.get("studio.binding.nfd", "", VWR).0), (422, vec![("definition.binding_not_nfc".into(), pt.into())], 404));
+    }
+    let nfc_p = bnd_over(&j(r#"{"type":"object","properties":{"\u00e9tat":{"type":"string"},"state":{"enum":["\u00e9"]}}}"#), "Accents", "member", &j(r#"{"state":{"fixed":"\u00e9"}}"#));
+    assert_eq!(c.ins("binding", "studio.binding.nfc", &nfc_p, None).0, 200);
+    let s = &c.get("studio.binding.nfc", "", VWR).1["payload"];
+    assert_eq!(*s, nfc_p);
+    assert_eq!(s["manifestDigest"], manifest_digest("executor", "github", "list_issues", &s["inputSchema"], &s["outputSchema"]).unwrap());
+
+    let out = j(r#"{"type":"object"}"#);
+    let dig = |s: &Value| manifest_digest("executor", "github", "list_issues", s, &out).unwrap();
+    let atk = r#"{"type":"object","properties":{"limit":{"type":"number","minimum":333333333.33333329}}}"#;
+    let lval = j(atk);
+    let (ld, exact) = (dig(&lval), dig(&norn_api::jcs::read(atk).unwrap()));
+    assert_ne!(ld, exact);
+    let mk_raw = |s: &str, d: &str| format!(r#"{{"connector":{{"gateway":"executor","origin":"https://executor.example","app":"github","tool":"list_issues","version":"{}"}},"inputSchema":{s},"outputSchema":{{"type":"object"}},"manifestDigest":"{d}","label":"Legacy","inputMapping":{{}},"runRole":"member"}}"#, derived_version(d));
+    let stored = String::from_utf8(norn_ir::RuntimeValue::from_json_text(mk_raw(atk, &ld)).unwrap().canonical_json().unwrap()).unwrap();
+    let s_cl = stored.clone();
+    let lc = C::seeded(NativeEngine::open_in_memory().unwrap(), DefinitionKinds::default().with_roles(ROLES), move |st, sc| seed_ret(st, sc, "binding", "studio.binding.legacy", "Legacy", s_cl));
+    assert_eq!(lc.ins_raw("studio.binding.legacy", Some(1), &stored).1["version"], 2);
+    assert_eq!(lc.ins_raw("studio.binding.legacy", Some(2), &stored.replace("333333333.33333329", "3.3333333333333329e8")).1["version"], 3);
+    has_p(&lc.ins_raw("studio.binding.fresh", None, &stored).1, "definition.binding_digest_mismatch", "/manifestDigest");
+    let mut ch = j(&stored.replace("333333333.33333329", "5"));
+    let ex = dig(&ch["inputSchema"]);
+    (ch["manifestDigest"], ch["connector"]["version"]) = (json!(ex), json!(derived_version(&ex)));
+    assert_eq!(lc.ins("binding", "studio.binding.legacy", &ch, Some(3)).1["version"], 4);
+    has_p(&lc.ins_raw("studio.binding.legacy", Some(4), &stored).1, "definition.binding_digest_mismatch", "/manifestDigest");
+
+    let fs = serde_json::to_string(&lval).unwrap();
+    let sd = dig(&norn_api::jcs::read(&fs).unwrap());
+    assert_eq!(c.ins_raw("studio.binding.seeded", None, &mk_raw(&fs, &sd)).0, 200);
+    has_p(&c.ins_raw("studio.binding.seeded", Some(1), &mk_raw(atk, &sd)).1, "definition.binding_digest_mismatch", "/manifestDigest");
+    assert_eq!(c.ins_raw("studio.binding.seeded", Some(1), &mk_raw(atk, &exact)).1["version"], 2);
+
+    fn stub_ag(p: &str, ctx: &AgentAdmissionContext) -> Vec<Diagnostic> {
+        let m = j(p)["model"].as_str().unwrap_or("").to_owned();
+        if ctx.models.contains(&m) { vec![] } else { diag("agent.validation.unknown_model", m, "/model") }
+    }
+    fn bind_ag(p: &str, ctx: &AgentAdmissionContext) -> Vec<Diagnostic> {
+        let t = j(p)["tools"][0].as_str().unwrap_or("").to_owned();
+        if ctx.bindings.iter().any(|b| b.id == t && b.connector.starts_with("executor:github/list_issues@sha256-")) { vec![] } else { diag("agent.validation.unbound_tool", t, "/tools/0") }
+    }
+    let ctx = AgentAdmissionContext { models: BTreeSet::from(["claude-opus-5-5".into()]), bindings: vec![], laws: BTreeSet::new(), limits: ResourceLimitProfile::norn_limits_v1() };
+    let ca = C::new(DefinitionKinds::default().with_agent(stub_ag, ctx));
+    has_p(&ca.ins("agent", "studio.agent.triage", &j(r#"{"title":"Triage","model":"gpt-x"}"#), None).1, "agent.validation.unknown_model", "/model");
+    assert_eq!(ca.ins("agent", "studio.agent.triage", &j(r#"{"title":"Triage","model":"claude-opus-5-5"}"#), None).0, 200);
+    assert_eq!(ca.list("&kind=agent")["items"][0]["title"], "Triage");
+    assert_eq!(ptrs(&ca.ins("dashboard", "studio.agent.triage", &dash("A"), Some(1)).1)[0].0, "definition.id_in_use");
+
+    let ectx = || AgentAdmissionContext { models: BTreeSet::new(), bindings: vec![], laws: BTreeSet::new(), limits: ResourceLimitProfile::norn_limits_v1() };
+    let cb = C::new(DefinitionKinds::default().with_roles(ROLES).with_agent(bind_ag, ectx()));
+    let ag = j(r#"{"title":"Triage","tools":["studio.binding.issues"]}"#);
+    assert_eq!(cb.adm("agent", "studio.agent.triage", &ag)["admitted"], false);
+    assert_eq!(cb.ins("binding", "studio.binding.issues", &bnd("Issues", "member", &j("{}")), None).0, 200);
+    assert_eq!(cb.adm("agent", "studio.agent.triage", &ag)["admitted"], true);
+    assert_eq!(cb.ret("studio.binding.issues", 1).0, 200);
+    has_p(&cb.adm("agent", "studio.agent.triage", &ag), "agent.validation.unbound_tool", "/tools/0");
+
+    thread_local! { static RACE: std::cell::RefCell<Option<std::rc::Rc<C>>> = const { std::cell::RefCell::new(None) }; }
+    fn racing(p: &str, ctx: &AgentAdmissionContext) -> Vec<Diagnostic> {
+        let f = bind_ag(p, ctx);
+        if let Some(c) = RACE.with(|r| r.borrow_mut().take()) {
+            assert_eq!(c.ret("studio.binding.issues", 1).0, 200);
+        }
+        f
+    }
+    let rc = std::rc::Rc::new(C::new(DefinitionKinds::default().with_roles(ROLES).with_agent(racing, ectx())));
+    assert_eq!(rc.ins("binding", "studio.binding.issues", &bnd("Issues", "member", &j("{}")), None).0, 200);
+    RACE.with(|r| *r.borrow_mut() = Some(std::rc::Rc::clone(&rc)));
+    chk_code(rc.ins("agent", "studio.agent.triage", &ag, None), 409, "definition.version_conflict");
+    assert_eq!(rc.get("studio.agent.triage", "", VWR).0, 404);
+}
+
+#[test]
+#[rustfmt::skip]
+fn flows_ownership_commands_reserved_receipts_and_reopen() {
+    let cell = C::new(fkinds());
+    let (st, refu) = cell.flw(&fbody(FID, &lowered(), None));
+    assert!(st == 422 && !ptrs(&refu).is_empty() && ptrs(&refu).iter().all(|(cd, p)| cd == "definition.flow_function_unknown" && p.starts_with("/artifacts/1/payload/graph/nodes/")));
+
+    cell.bind_tool();
+    let (st, inst) = cell.flw(&fbody(FID, &lowered(), None));
+    assert_eq!((st, inst["flow"].clone()), (200, j(r#"{"flowId":"crm.route_message","version":"1.0.0","ruleArtifactId":"crm.route_message.flow.rule","runType":"crm.RouteMessageRun"}"#)));
+    let cat = cell.0.get("/v1/definitions", "", VWR).1.to_string();
+    assert!(cat.contains("crm.route_message.flow.rule") && cat.contains("crm.RouteMessageRun.entity"));
+    let doc = cell.get(FID, "", VWR).1;
+    assert_eq!(doc["restatement"], "Automation \"crm.route_message\" (version 1.0.0).\nIt runs when a run of it is started.\n1. classify: calls norn.classify.whatsapp-intent at version 1.");
+    let filtered_flows = cell.list(&format!("&kind=flow&uses={TOOL}"));
+    assert_eq!((filtered_flows["items"].as_array().unwrap().len(), filtered_flows["items"][0]["pinnedVersion"].as_str()), (1, Some("1")));
+    let rule = lowered().into_iter().find(|a| a["kind"] == "rule").unwrap();
+    let pairs: Vec<_> = norn_checker::flow_performs::perform_refs(&rule["payload"]).unwrap().into_iter().filter_map(|p| p.name).collect();
+    assert!(!pairs.is_empty() && pairs.iter().all(|p| *p == (TOOL.into(), "1".into())));
+    assert_eq!(cell.list("&kind=flow&uses=studio.binding.other")["items"], j("[]"));
+    assert_eq!(cell.0.get(LIST, &format!("&kind=dashboard&uses={TOOL}"), VWR).0, 400);
+
+    assert_eq!(cell.ins("binding", TOOL, &bnd("Intent v2", "member", &j("{}")), Some(1)).0, 200);
+    let (st, stale) = cell.flw(&fbody(FID, &lowered(), Some(1)));
+    assert!(st == 422 && codes(&stale).iter().all(|cd| cd == "definition.flow_function_unknown"));
+    chk_code(cell.ret(FID, 1), 409, "definition.flow_runs_live");
+
+    let cbi = C::new(DefinitionKinds::default().with_builtins(|f, v| f == TOOL && v == 1).with_restater(checker_restatement));
+    assert_eq!(cbi.flw(&fbody(FID, &lowered(), None)).0, 200);
+    let dec: Vec<Value> = serde_json::from_str(&serde_json::to_string(&lowered()).unwrap().replace(&format!("function: '{TOOL}'"), "function: 'norn.decision'")).unwrap();
+    let dp = json!({"flow": {"id": FID, "version": "1.0.0"}, "artifacts": dec}).to_string();
+    let restatement = norn_api::flow_definitions::restate(&dp).unwrap();
+    assert!(restatement.starts_with("Automation \"crm.route_message\" (version 1.0.0).") && restatement.ends_with("1. classify: asks a person to decide, and waits for their decision.") && norn_api::flow_definitions::restate(&dp).unwrap() == restatement);
+
+    let cl = C::new(fkinds());
+    cl.bind_tool();
+    let mut b = fbody(FID, &lowered(), None);
+    b["payload"]["flow"]["title"] = json!("Route a WhatsApp message");
+    b["payload"]["flow"]["steps"] = j(r#"[{"id":"classify","label":"Classify the intent"}]"#);
+    let lw = cl.0.post(ADMIT, ADM, &b).1["restatement"].as_str().unwrap().to_owned();
+    assert_eq!(lw, "Automation \"Route a WhatsApp message\" (version 1.0.0).\nIt runs when a run of it is started.\n1. Classify the intent: calls norn.classify.whatsapp-intent at version 1.");
+    chk_code(cl.0.post(INST, ADM, &b), 422, "definition.signoff_required");
+    let mut wrong = b.clone();
+    wrong["signoff"] = json!({"restatementSha256": sha("other")});
+    chk_code(cl.flw(&wrong), 422, "definition.signoff_mismatch");
+    b["signoff"] = json!({"restatementSha256": sha(&lw)});
+    assert_eq!(cl.flw(&b).1["flow"]["title"], "Route a WhatsApp message");
+    assert_eq!(cl.list("&kind=flow")["items"][0]["title"], "Route a WhatsApp message");
+    for (ed, cd, pt) in [
+        (j(r#"{"title":""}"#), "definition.flow_label_invalid", "/flow/title"),
+        (j(r#"{"steps":[{"id":"classify","label":"two\nlines"}]}"#), "definition.flow_label_invalid", "/flow/steps/0/label"),
+        (j(r#"{"steps":[{"id":"a","label":"A"},{"id":"a","label":"B"}]}"#), "definition.flow_shape_invalid", "/flow/steps/1"),
+        (j(r#"{"owner":"x"}"#), "definition.flow_shape_invalid", "/flow/owner"),
+    ] {
+        let mut fb = fbody(FID, &lowered(), None);
+        for (k, v) in ed.as_object().unwrap() { fb["payload"]["flow"][k] = v.clone(); }
+        has_p(&cl.0.post(ADMIT, ADM, &fb).1, cd, pt);
+    }
+    let bare = C::new(DefinitionKinds::default().with_roles(ROLES));
+    bare.bind_tool();
+    chk_code(bare.flw(&fbody(FID, &lowered(), None)), 422, "definition.signoff_unavailable");
+
+    let co = C::new(fkinds());
+    co.bind_tool();
+    let adm = |b: &Value| co.0.post(ADMIT, ADM, b).1;
+    assert_eq!(codes(&adm(&fbody("crm.other_flow", &lowered(), None))), ["definition.flow_id_mismatch"]);
+    let (mut foreign, mut decl) = (lowered(), lowered());
+    let mut ex = foreign[0].clone();
+    ex["artifactId"] = json!("crm.Other.entity");
+    foreign.push(ex);
+    decl.push(j(include_str!("../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json")));
+    assert!(codes(&adm(&fbody(FID, &foreign, None))).contains(&"definition.flow_artifact_foreign".into()));
+    assert!(codes(&adm(&fbody(FID, &decl, None))).contains(&"definition.flow_action_declared".into()));
+    let fscope: Vec<Value> = serde_json::from_str(LOWERED).unwrap();
+    assert!(codes(&adm(&fbody(FID, &fscope, None))).contains(&"definition.flow_scope_conflict".into()));
+    let comp: Vec<Value> = serde_json::from_str(&serde_json::to_string(&lowered()).unwrap().replace(&format!("function: '{TOOL}'"), "function: input.fn")).unwrap();
+    let found = adm(&fbody(FID, &comp, None));
+    assert!(codes(&found).iter().all(|cd| cd == "definition.flow_function_unknown") && found["diagnostics"][0]["message"].as_str().unwrap().contains("not a literal"));
+    assert_eq!(codes(&adm(&fbody(FID, &lowered()[..1], None))), ["definition.flow_shape_invalid"]);
+
+    let edit = |f: &dyn Fn(&mut Value)| {
+        let mut a = lowered();
+        for x in a.iter_mut().filter(|x| x["kind"] == "rule") {
+            for n in x["payload"]["graph"]["nodes"].as_array_mut().unwrap().iter_mut().filter(|n| n["type"] == "decisionTableNode") { f(n); }
+        }
+        a
+    };
+    for expr in [
         "[merge([{kind: 'timer', function: 'uninstalled', functionVersion: '1'}, {['ki' + 'nd']: 'perform'}])]",
-        "[event.command]",
-        "event.commands",
+        "[event.command]", "event.commands",
         "[{kind: 'perform', runId: key, step: 's', function: 'x.y', functionVersion: '1', input: {}, kind: 'timer'}]",
         "[{kind: 'perform', runId: key, step: 's', function: 'payments.charge', functionVersion: '1', input: {}, function: 'norn.decision'}]",
         "[{kind: 'timer', runId: key, step: 's', function: 'x.y', functionVersion: '1', input: {}, [k]: 'perform'}]",
     ] {
-        let (status, refused) = install_flow(
-            &cell,
-            &flow_body(FLOW_ID, &with_commands(lowered(), constructed), None),
-        );
-        assert_eq!(status, 422, "{constructed}: {refused}");
-        assert!(
-            codes_of(&refused).contains(&"definition.flow_command_unverifiable".to_owned()),
-            "{constructed}: {refused}"
-        );
+        let a = edit(&|n| for r in n["content"]["rules"].as_array_mut().unwrap() { if r.get("o_commands").is_some() { r["o_commands"] = json!(expr); } });
+        assert!(codes(&co.flw(&fbody(FID, &a, None)).1).contains(&"definition.flow_command_unverifiable".into()));
     }
-}
-
-/// A second output column whose field the engine
-/// normalises onto `commands` (padded, or a nested path) would overwrite the
-/// checked column at run time, so the install refuses it.
-#[test]
-fn a_second_writer_to_commands_is_refused() {
-    let cell = cell(flow_kinds());
-    assert_tool_bound(&cell);
-    for field in [" commands ", "commands.0"] {
-        let mut artifacts = lowered();
-        for artifact in &mut artifacts {
-            if artifact["kind"] != json!("rule") {
-                continue;
-            }
-            for node in artifact["payload"]["graph"]["nodes"]
-                .as_array_mut()
-                .unwrap()
-            {
-                if node["type"] != json!("decisionTableNode") {
-                    continue;
-                }
-                node["content"]["outputs"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({ "id": "o_shadow", "name": "shadow", "field": field }));
-                for rule in node["content"]["rules"].as_array_mut().unwrap() {
-                    rule["o_shadow"] = json!(
-                        "[{kind: 'perform', runId: key, step: 's', function: 'norn.uninstalled', functionVersion: '1', input: {}}]"
-                    );
-                }
-            }
-        }
-        let (status, refused) = install_flow(&cell, &flow_body(FLOW_ID, &artifacts, None));
-        assert_eq!(status, 422, "{field:?}: {refused}");
-        assert!(
-            codes_of(&refused).contains(&"definition.flow_command_unverifiable".to_owned()),
-            "{field:?}: {refused}"
-        );
+    for fld in [" commands ", "commands.0"] {
+        let a = edit(&|n| {
+            n["content"]["outputs"].as_array_mut().unwrap().push(json!({"id": "o_shadow", "name": "shadow", "field": fld}));
+            for r in n["content"]["rules"].as_array_mut().unwrap() { r["o_shadow"] = json!("[{kind: 'perform', runId: key, step: 's', function: 'norn.uninstalled', functionVersion: '1', input: {}}]"); }
+        });
+        assert!(codes(&co.flw(&fbody(FID, &a, None)).1).contains(&"definition.flow_command_unverifiable".into()));
     }
-}
+    assert_eq!(co.flw(&fbody(FID, &lowered(), None)).0, 200);
+    let twin = "crm.route__message";
+    let mut ta = lowered();
+    for a in ta.iter_mut().filter(|a| a["kind"] == "rule") { a["artifactId"] = json!(format!("{twin}.flow.rule")); }
+    let mut tb = fbody(twin, &ta, None);
+    tb["payload"]["flow"]["id"] = json!(twin);
+    assert_eq!(codes(&co.flw(&tb).1), ["definition.flow_artifact_conflict"]);
+    assert_eq!(co.flw(&fbody(FID, &lowered(), Some(1))).0, 200);
 
-/// The performs are re-resolved under the write lock, so a function
-/// that resolved at validation but not at commit refuses the install. The
-/// route validates and commits in one call, so the change in between is
-/// simulated by a resolver that stops resolving after the validation pass.
-#[test]
-fn performs_are_re_resolved_under_the_write_lock() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static CALLS: AtomicUsize = AtomicUsize::new(0);
-    static VALIDATION_CALLS: AtomicUsize = AtomicUsize::new(0);
-    fn vanishing(function: &str, version: u32) -> bool {
-        function == TOOL
-            && version == 1
-            && CALLS.fetch_add(1, Ordering::SeqCst) < VALIDATION_CALLS.load(Ordering::SeqCst)
-    }
-    let rule = lowered()
-        .into_iter()
-        .find(|a| a["kind"] == json!("rule"))
-        .unwrap();
-    let performs = norn_checker::flow_performs::perform_refs(&rule["payload"])
-        .unwrap()
-        .len();
-    let cell = cell(
-        DefinitionKinds::default()
-            .with_builtins(vanishing)
-            .with_restater(norn_api::definition_routes::checker_restatement),
-    );
-    VALIDATION_CALLS.store(usize::MAX, Ordering::SeqCst);
-    let mut body = flow_body(FLOW_ID, &lowered(), None);
-    let (status, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
+    static LIMIT: AtomicUsize = AtomicUsize::new(0);
+    fn vanish(f: &str, v: u32) -> bool { f == TOOL && v == 1 && CALLS.fetch_add(1, Ordering::SeqCst) < LIMIT.load(Ordering::SeqCst) }
+    let cv = C::new(DefinitionKinds::default().with_builtins(vanish).with_restater(checker_restatement));
+    LIMIT.store(usize::MAX, Ordering::SeqCst);
+    let mut b = fbody(FID, &lowered(), None);
+    b["signoff"] = json!({"restatementSha256": cv.0.post(ADMIT, ADM, &b).1["restatementSha256"]});
     CALLS.store(0, Ordering::SeqCst);
-    VALIDATION_CALLS.store(performs, Ordering::SeqCst);
-    let (status, refused) = install_flow(&cell, &body);
-    assert_eq!(status, 422, "{refused}");
-    assert!(
-        codes_of(&refused)
-            .iter()
-            .all(|code| code == "definition.flow_function_unknown"),
-        "{refused}"
-    );
-    assert!(
-        refused["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("no longer installed"),
-        "{refused}"
-    );
-    assert_eq!(
-        cell.get(&format!("/v1/definitions/{FLOW_ID}"), "", VIEWER)
-            .0,
-        404
-    );
-}
+    LIMIT.store(pairs.len(), Ordering::SeqCst);
+    let (st, r) = cv.flw(&b);
+    assert!(st == 422 && r["diagnostics"][0]["message"].as_str().unwrap().contains("no longer installed") && cv.get(FID, "", VWR).0 == 404);
 
-/// An id in the trusted base's reserved namespace is refused for
-/// every kind, so no submitted artifact can be classified as trusted.
-#[test]
-fn reserved_namespaces_are_refused() {
-    let cell = cell(flow_kinds());
-    let mut core = flow_body("core.example", &lowered(), None);
+    let mut core = fbody("core.example", &lowered(), None);
     core["payload"]["flow"]["id"] = json!("core.example");
-    for body in [
-        core,
-        json!({ "kind": "binding", "id": "std.tool", "payload": binding("T", "member", &json!({})) }),
-        json!({ "kind": "dashboard", "id": "core.dashboard", "payload": dashboard("A") }),
-    ] {
-        let (status, refused) = install_flow(&cell, &body);
-        assert_eq!(
-            (status, refused["code"].clone()),
-            (400, json!("definition.id_reserved")),
-            "{refused}"
-        );
+    for b in [core, json!({"kind": "binding", "id": "std.tool", "payload": bnd("T", "member", &j("{}"))}), json!({"kind": "dashboard", "id": "core.dashboard", "payload": dash("A")})] {
+        chk_code(co.flw(&b), 400, "definition.id_reserved");
     }
-    assert_eq!(
-        cell.get("/v1/definitions/core.dashboard", "", VIEWER).0,
-        404
-    );
-    assert_eq!(
-        cell.post(
-            "/v1/definitions/core.dashboard:retire",
-            ADMIN,
-            &json!({ "expectedVersion": 1 })
-        )
-        .0,
-        404
-    );
-}
+    assert_eq!((co.get("core.dashboard", "", VWR).0, co.ret("core.dashboard", 1).0), (404, 404));
+    let sd = String::from_utf8(norn_ir::RuntimeValue::from_json(dash("Core")).unwrap().canonical_json().unwrap()).unwrap();
+    let cs = C::seeded(NativeEngine::open_in_memory().unwrap(), DefinitionKinds::default(), move |st, sc| seed_ret(st, sc, "dashboard", "core.dashboard", "Core", sd));
+    assert_eq!(cs.get("core.dashboard", "", VWR).1["payload"], dash("Core"));
+    assert_eq!(cs.ins("dashboard", "core.dashboard", &dash("Core, revised"), Some(1)).1["version"], 2);
+    assert_eq!(cs.ret("core.dashboard", 2).1["version"], 3);
+    assert_eq!(cs.get("core.dashboard", "", VWR).1["lifecycle"], "retired");
+    chk_code(cs.ins("dashboard", "core.other", &dash("Other"), None), 400, "definition.id_reserved");
 
-/// Round two: a retained definition that already holds a
-/// reserved id (from before the namespace was reserved) stays readable,
-/// revisable and retirable through the routes. Only new ids are refused.
-#[test]
-fn an_existing_reserved_definition_is_read_revised_and_retired() {
-    use norn_cell::retained::{
-        RetainedDefinition, RetainedDefinitionChange, RetainedLifecycle, payload_sha256,
-    };
-    const ID: &str = "core.dashboard";
-    let cell = cell_seeded(
-        NativeEngine::open_in_memory().unwrap(),
-        DefinitionKinds::default(),
-        |store, scope| {
-            let active = store.read().installed_definitions(None).unwrap().unwrap();
-            let payload = String::from_utf8(
-                norn_ir::RuntimeValue::from_json(dashboard("Core"))
-                    .unwrap()
-                    .canonical_json()
-                    .unwrap(),
-            )
-            .unwrap();
-            let change = RetainedDefinitionChange {
-                definition: RetainedDefinition {
-                    kind: "dashboard".to_owned(),
-                    id: ID.to_owned(),
-                    revision: 1,
-                    lifecycle: RetainedLifecycle::Active,
-                    title: "Core".to_owned(),
-                    payload_sha256: payload_sha256(&payload),
-                    payload,
-                    signoff: None,
-                    authority: None,
-                },
-                expected_revision: None,
-            };
-            let input = norn_cell::InstalledDefinitionInput {
-                canonical_set: active.canonical_set.clone(),
-                registry: active.registry.clone(),
-                receipt_sha256: active.receipt_sha256.clone(),
-                admission_receipt: active.admission_receipt.clone(),
-                readmission: None,
-                diff: json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-                installed_at: active.installed_at,
-                layout: None,
-            };
-            let model = store.model().clone();
-            store
-                .install_retained_definition(model, &input, Some(active.version), scope, &change)
-                .unwrap();
-        },
-    );
-    let path = format!("/v1/definitions/{ID}");
-    let (status, document) = cell.get(&path, "", VIEWER);
-    assert_eq!(status, 200, "{document}");
-    assert_eq!(document["version"], json!(1), "{document}");
-    assert_eq!(document["payload"], dashboard("Core"), "{document}");
-
-    let (status, revised) = install(&cell, ID, &dashboard("Core, revised"), Some(1));
-    assert_eq!(status, 200, "{revised}");
-    assert_eq!(revised["version"], json!(2), "{revised}");
-    let (_, document) = cell.get(&path, "", VIEWER);
-    assert_eq!(
-        document["payload"],
-        dashboard("Core, revised"),
-        "{document}"
-    );
-
-    let (status, retired) = cell.post(
-        &format!("{path}:retire"),
-        ADMIN,
-        &json!({ "expectedVersion": 2 }),
-    );
-    assert_eq!(status, 200, "{retired}");
-    assert_eq!(retired["version"], json!(3), "{retired}");
-    let (_, document) = cell.get(&path, "", VIEWER);
-    assert_eq!(document["lifecycle"], json!("retired"), "{document}");
-
-    let (status, refused) = install(&cell, "core.other", &dashboard("Other"), None);
-    assert_eq!(
-        (status, refused["code"].clone()),
-        (400, json!("definition.id_reserved")),
-        "{refused}"
-    );
-}
-
-/// Two flow ids that derive the same Run type cannot overwrite each
-/// other's artifacts; only a flow's own previous revision is replaced.
-#[test]
-fn colliding_flow_artifacts_are_refused() {
-    let cell = cell(flow_kinds());
-    assert_tool_bound(&cell);
-    assert_eq!(
-        install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None)).0,
-        200
-    );
-    let twin = "crm.route__message";
-    let mut artifacts = lowered();
-    for artifact in &mut artifacts {
-        if artifact["kind"] == json!("rule") {
-            artifact["artifactId"] = json!(format!("{twin}.flow.rule"));
-        }
+    let cr = C::new(DefinitionKinds::default());
+    let r1 = cr.ins("dashboard", "studio.dashboard.receipts", &dash("R1"), None).1["receipt"]["receiptHash"].as_str().unwrap().to_owned();
+    let r2 = cr.ins("dashboard", "studio.dashboard.receipts", &dash("R2"), Some(1)).1["receipt"]["receiptHash"].as_str().unwrap().to_owned();
+    for (q, raw, t) in [("&version=1", &r1, "R1"), ("", &r2, "R2")] {
+        let p = "/v1/definitions/studio.dashboard.receipts";
+        assert_eq!(j(&cr.raw("GET", p, &format!("{SCOPE}{q}"), ADM, "").body)["receipt"]["receiptHash"], raw.as_str());
+        let vr = cr.raw("GET", p, &format!("{SCOPE}{q}"), VWR, "");
+        assert_eq!((&j(&vr.body)["payload"], j(&vr.body)["receipt"]["receiptHash"].as_str()), (&dash(t), Some(rhandle(raw).as_str())));
+        assert!(!vr.body.contains(&r1) && !vr.body.contains(&r2));
     }
-    let mut body = flow_body(twin, &artifacts, None);
-    body["payload"]["flow"]["id"] = json!(twin);
-    let (status, refused) = install_flow(&cell, &body);
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(
-        codes_of(&refused),
-        ["definition.flow_artifact_conflict"],
-        "{refused}"
-    );
-    assert_eq!(
-        install_flow(&cell, &flow_body(FLOW_ID, &lowered(), Some(1))).0,
-        200
-    );
-}
+    let lr = cr.raw("GET", LIST, &format!("{SCOPE}&kind=dashboard&include=retired"), VWR, "");
+    assert!(!lr.body.contains(&r1) && !lr.body.contains(&r2));
+    let bb = json!({"kind": "binding", "id": "studio.binding.bare", "payload": bnd("O", "member", &j("{}"))}).to_string();
+    for (m, p, a, bd) in [("POST", INST, ADM, bb.as_str()), ("GET", "/v1/definitions/studio.binding.bare", VWR, ""), ("GET", "/v1/definitions/studio.binding.bare", ADM, "")] {
+        let r = server::handle_all(&bare.0.host, &bare.0.principals, None, &bare.0.kinds, &request(m, p, SCOPE, a, NOW, bd));
+        assert_eq!((r.status, j(&r.body)["receipt"]["receiptHash"].clone()), (200, Value::Null));
+    }
 
-/// A cell whose active set gained a flow (and its Run type) reopens with
-/// the model of that set, and reopening writes nothing.
-#[test]
-fn a_cell_with_an_installed_flow_reopens_unchanged() {
-    let directory =
-        std::env::temp_dir().join(format!("norn-defs-flow-reopen-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("cell.sqlite");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cell.sqlite");
     let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
     {
-        let cell = cell_on(open(), flow_kinds());
-        assert_tool_bound(&cell);
-        assert_eq!(
-            install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None)).0,
-            200
-        );
+        let cf = C::seeded(open(), fkinds(), |_, _| {});
+        cf.bind_tool();
+        assert_eq!(cf.flw(&fbody(FID, &lowered(), None)).0, 200);
     }
-    let reopened = analytics::provision(open(), &analytics::analytics_scope()).unwrap();
-    let head = reopened.store.verified_head().unwrap().commits;
-    let active = reopened
-        .store
-        .read()
-        .installed_definitions(None)
-        .unwrap()
-        .unwrap();
-    assert!(active.canonical_set.contains("crm.route_message.flow.rule"));
-    assert!(
-        reopened
-            .store
-            .model()
-            .object_types()
-            .any(|object_type| object_type.name.as_str() == "crm.RouteMessageRun")
-    );
-    drop(reopened);
-    let again = analytics::provision(open(), &analytics::analytics_scope()).unwrap();
-    assert_eq!(
-        again.store.verified_head().unwrap().commits,
-        head,
-        "reopening writes nothing"
-    );
-    std::fs::remove_dir_all(&directory).unwrap();
+    let re = analytics::provision(open(), &analytics::analytics_scope()).unwrap();
+    let head = re.store.verified_head().unwrap().commits;
+    assert!(re.store.read().installed_definitions(None).unwrap().unwrap().canonical_set.contains("crm.route_message.flow.rule"));
+    assert!(re.store.model().object_types().any(|t| t.name.as_str() == "crm.RouteMessageRun"));
+    drop(re);
+    assert_eq!(analytics::provision(open(), &analytics::analytics_scope()).unwrap().store.verified_head().unwrap().commits, head);
 }
 
-#[test]
-fn flow_labels_and_signoff_agree_with_the_served_restatement() {
-    let cell = cell(flow_kinds());
-    assert_tool_bound(&cell);
-    let mut body = flow_body(FLOW_ID, &lowered(), None);
-    body["payload"]["flow"]["title"] = json!("Route a WhatsApp message");
-    body["payload"]["flow"]["steps"] =
-        json!([{ "id": "classify", "label": "Classify the intent" }]);
-    let (status, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
-    assert_eq!(status, 200, "{admitted}");
-    let words = admitted["restatement"].as_str().unwrap().to_owned();
-    assert_eq!(
-        words,
-        "Automation \"Route a WhatsApp message\" (version 1.0.0).\nIt runs when a run of it is started.\n1. Classify the intent: calls norn.classify.whatsapp-intent at version 1."
-    );
-    assert_eq!(admitted["restatementSha256"], json!(sha256(&words)));
-
-    let (status, unsigned) = cell.post("/v1/definitions:install", ADMIN, &body);
-    assert_eq!(
-        (status, unsigned["code"].clone()),
-        (422, json!("definition.signoff_required")),
-        "{unsigned}"
-    );
-    let mut wrong = body.clone();
-    wrong["signoff"] = json!({ "restatementSha256": sha256("something else") });
-    let (status, refused) = install_flow(&cell, &wrong);
-    assert_eq!(
-        (status, refused["code"].clone()),
-        (422, json!("definition.signoff_mismatch")),
-        "{refused}"
-    );
-    assert_eq!(refused["restatement"], json!(words));
-    let mut signed = body;
-    signed["signoff"] = json!({ "restatementSha256": sha256(&words) });
-    let (status, installed) = install_flow(&cell, &signed);
-    assert_eq!(status, 200, "{installed}");
-    let (_, document) = cell.get(&format!("/v1/definitions/{FLOW_ID}"), "", VIEWER);
-    assert_eq!(document["restatement"], json!(words));
-    assert_eq!(
-        document["signoff"]["restatementSha256"],
-        json!(sha256(&words))
-    );
-    assert_eq!(document["signoff"]["signer"], json!("admin@demo"));
-    let title = "Route a WhatsApp message";
-    assert_eq!(installed["flow"]["title"], title);
-    assert_eq!(document["flow"]["title"], title);
-    assert_eq!(
-        document["payload"]["flow"]["steps"][0]["label"],
-        "Classify the intent"
-    );
-    let (_, page) = cell.get("/v1/definitions:list", "&kind=flow", VIEWER);
-    assert_eq!(page["items"][0]["title"], title);
-
-    for (flow_edit, expected) in [
-        (
-            json!({ "title": "" }),
-            ("definition.flow_label_invalid", "/flow/title"),
-        ),
-        (
-            json!({ "steps": [{ "id": "classify", "label": "two\nlines" }] }),
-            ("definition.flow_label_invalid", "/flow/steps/0/label"),
-        ),
-        (
-            json!({ "steps": [{ "id": "a", "label": "A" }, { "id": "a", "label": "B" }] }),
-            ("definition.flow_shape_invalid", "/flow/steps/1"),
-        ),
-        (
-            json!({ "owner": "x" }),
-            ("definition.flow_shape_invalid", "/flow/owner"),
-        ),
-    ] {
-        let mut body = flow_body(FLOW_ID, &lowered(), None);
-        for (key, value) in flow_edit.as_object().unwrap() {
-            body["payload"]["flow"][key.as_str()] = value.clone();
-        }
-        let (_, refused) = cell.post("/v1/definitions:admit", ADMIN, &body);
-        assert!(
-            pointers(&refused).contains(&(expected.0.to_owned(), expected.1.to_owned())),
-            "{expected:?} in {refused}"
-        );
-    }
-
-    let bare = crate::definitions::cell(DefinitionKinds::default().with_roles(ROLES));
-    assert_tool_bound(&bare);
-    let (status, refused) = install_flow(&bare, &flow_body(FLOW_ID, &lowered(), None));
-    assert_eq!(
-        (status, refused["code"].clone()),
-        (422, json!("definition.signoff_unavailable")),
-        "{refused}"
-    );
-}
-
-#[test]
-fn a_decision_step_restates_as_asking_a_person() {
-    let decision: Vec<Value> = serde_json::from_str(
-        &serde_json::to_string(&lowered())
-            .unwrap()
-            .replace(&format!("function: '{TOOL}'"), "function: 'norn.decision'"),
-    )
-    .unwrap();
-    let payload = json!({ "flow": { "id": FLOW_ID, "version": "1.0.0" }, "artifacts": decision });
-    let words = norn_api::flow_definitions::restate(&payload.to_string()).unwrap();
-    assert!(
-        words.ends_with("1. classify: asks a person to decide, and waits for their decision."),
-        "{words}"
-    );
-    assert!(
-        words.starts_with("Automation \"crm.route_message\" (version 1.0.0)."),
-        "{words}"
-    );
-    assert_eq!(
-        norn_api::flow_definitions::restate(&payload.to_string()).unwrap(),
-        words
-    );
-}
-
-/// (CWE-200): a retained definition's receipt commits to the ledger
-/// head, so to every earlier event's values. The analytics cell's K1 load
-/// commits Values-gated records before any definition is installed, so a
-/// Population-only reader gets the keyed receipt handle, on the current and a
-/// historical version alike, while the definition itself stays readable to
-/// it; a reader with Values over every object type gets the raw hash.
-#[test]
-fn a_population_reader_never_sees_a_definition_receipt_hash() {
-    let cell = cell(DefinitionKinds::default());
-    let id = "studio.dashboard.receipts";
-    let (status, first) = install(&cell, id, &dashboard("Receipts"), None);
-    assert_eq!(status, 200, "{first}");
-    let (status, second) = install(&cell, id, &dashboard("Receipts v2"), Some(1));
-    assert_eq!(status, 200, "{second}");
-    let raws: Vec<String> = [&first, &second]
-        .map(|installed| {
-            installed["receipt"]["receiptHash"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .to_vec();
-    for raw in &raws {
-        assert_eq!(raw.len(), 64, "{raw}");
-    }
-    for (query, raw, title) in [
-        ("&version=1", &raws[0], "Receipts"),
-        ("", &raws[1], "Receipts v2"),
-    ] {
-        let path = format!("/v1/definitions/{id}");
-        let full = call(&cell, "GET", &path, &format!("{SCOPE}{query}"), ADMIN, "");
-        let document: Value = serde_json::from_str(&full.body).unwrap();
-        assert_eq!(full.status, 200, "{document}");
-        assert_eq!(document["receipt"]["receiptHash"], json!(raw));
-
-        let viewer = call(&cell, "GET", &path, &format!("{SCOPE}{query}"), VIEWER, "");
-        let document: Value = serde_json::from_str(&viewer.body).unwrap();
-        assert_eq!(viewer.status, 200, "{document}");
-        assert_eq!(document["payload"], dashboard(title));
-        assert_eq!(
-            document["receipt"]["receiptHash"],
-            json!(receipt_handle(raw))
-        );
-        for any in &raws {
-            assert!(!viewer.body.contains(any.as_str()), "{}", viewer.body);
-        }
-    }
-    let listed = call(
-        &cell,
-        "GET",
-        "/v1/definitions:list",
-        &format!("{SCOPE}&kind=dashboard&include=retired"),
-        VIEWER,
-        "",
-    );
-    assert_eq!(listed.status, 200, "{}", listed.body);
-    for raw in &raws {
-        assert!(!listed.body.contains(raw.as_str()), "{}", listed.body);
-    }
-
-    let bare = crate::definitions::cell(DefinitionKinds::default().with_roles(ROLES));
-    let good = binding("Open issues", "member", &json!({}));
-    let body = json!({ "kind": "binding", "id": "studio.binding.bare", "payload": good });
-    for (method, path, auth, body) in [
-        ("POST", "/v1/definitions:install", ADMIN, body.to_string()),
-        (
-            "GET",
-            "/v1/definitions/studio.binding.bare",
-            VIEWER,
-            String::new(),
-        ),
-        (
-            "GET",
-            "/v1/definitions/studio.binding.bare",
-            ADMIN,
-            String::new(),
-        ),
-    ] {
-        let request = http_request(method, path, SCOPE, auth, 1_800_000_000, &body);
-        let response =
-            server::handle_all(&bare.host, &bare.principals, None, &bare.kinds, &request);
-        let document: Value = serde_json::from_str(&response.body).unwrap();
-        assert_eq!(response.status, 200, "{document}");
-        assert_eq!(
-            document["receipt"]["receiptHash"],
-            Value::Null,
-            "{document}"
-        );
-    }
-}
-
-/// (CWE-354): a binding is checked and digested as submitted (JCS) but
-/// stored as Norn1, which NFC-normalizes strings and member names. A
-/// decomposed string or property name is refused, so the checked, digested
-/// and stored manifest are the same bytes; the composed form installs and
-/// reads back with a digest that still recomputes.
-#[test]
-fn binding_strings_and_member_names_are_nfc_so_the_stored_manifest_keeps_its_digest() {
-    let cell = cell(DefinitionKinds::default().with_roles(ROLES));
-    let decomposed_enum = json!({ "type": "object", "properties": {
-        "state": { "enum": ["e\u{301}"] } } });
-    let decomposed_name = json!({ "type": "object", "properties": {
-        "e\u{301}tat": { "type": "string" } } });
-    for (input, pointer) in [
-        (decomposed_enum, "/inputSchema/properties/state/enum/0"),
-        (decomposed_name, "/inputSchema/properties/e\u{301}tat"),
-    ] {
-        let payload = binding_over(&input, "Accents", "member", &json!({}));
-        assert!(
-            payload["manifestDigest"]
-                .as_str()
-                .unwrap()
-                .starts_with("sha256:")
-        );
-        let (status, refused) = install_binding(&cell, "studio.binding.nfd", &payload, None);
-        assert_eq!(status, 422, "{refused}");
-        assert_eq!(
-            pointers(&refused),
-            [("definition.binding_not_nfc".to_owned(), pointer.to_owned())],
-            "{refused}"
-        );
-        let (status, missing) = cell.get("/v1/definitions/studio.binding.nfd", "", VIEWER);
-        assert_eq!(status, 404, "{missing}");
-    }
-
-    let composed = json!({ "type": "object", "properties": {
-        "\u{e9}tat": { "type": "string" }, "state": { "enum": ["\u{e9}"] } } });
-    let payload = binding_over(
-        &composed,
-        "Accents",
-        "member",
-        &json!({ "state": { "fixed": "\u{e9}" } }),
-    );
-    let (status, installed) = install_binding(&cell, "studio.binding.nfc", &payload, None);
-    assert_eq!(status, 200, "{installed}");
-    let (status, read) = cell.get("/v1/definitions/studio.binding.nfc", "", VIEWER);
-    assert_eq!(status, 200, "{read}");
-    assert_eq!(read["payload"], payload);
-    let stored = &read["payload"];
-    let recomputed = norn_api::binding_definitions::manifest_digest(
-        stored["connector"]["gateway"].as_str().unwrap(),
-        stored["connector"]["app"].as_str().unwrap(),
-        stored["connector"]["tool"].as_str().unwrap(),
-        &stored["inputSchema"],
-        &stored["outputSchema"],
-    )
-    .unwrap();
-    assert_eq!(stored["manifestDigest"], json!(recomputed));
-}
-
-/// A dashboard may name who authored this version; only an assistant's
-/// origin carries a proposal, model and request, each bounded text.
-#[test]
-fn a_dashboard_origin_names_its_author_and_only_an_assistant_names_a_request() {
-    let cell = cell(DefinitionKinds::default());
-    let admit = |origin: Value| {
-        let mut payload = dashboard("Origins");
-        payload["origin"] = origin;
-        let body =
-            json!({ "kind": "dashboard", "id": "studio.dashboard.origin", "payload": payload });
-        let (status, document) = cell.post("/v1/definitions:admit", ADMIN, &body);
-        assert_eq!(status, 200, "{document}");
-        document
-    };
-    for admitted in [
-        json!({ "by": "studio" }),
-        json!({ "by": "code" }),
-        json!({ "by": "assistant", "proposal": "prop_1", "model": "claude-sonnet-5-5", "request": "Weekly gold yield\nand inputs" }),
-    ] {
-        assert_eq!(
-            admit(admitted.clone())["admitted"],
-            json!(true),
-            "{admitted}"
-        );
-    }
-    for (refused, pointer) in [
-        (json!({ "by": "robot" }), "/origin/by"),
-        (
-            json!({ "by": "studio", "request": "why" }),
-            "/origin/request",
-        ),
-        (json!({ "by": "assistant", "model": "" }), "/origin/model"),
-        (
-            json!({ "by": "assistant", "request": "x".repeat(2001) }),
-            "/origin/request",
-        ),
-        (json!({ "by": "assistant", "note": "x" }), "/origin/note"),
-    ] {
-        let document = admit(refused.clone());
-        assert_eq!(document["admitted"], json!(false), "{refused}");
-        assert!(
-            pointers(&document)
-                .contains(&("definition.invalid_payload".to_owned(), pointer.to_owned())),
-            "{refused} {document}"
-        );
-    }
-}
-
-/// DASHBOARD-LOWER-1: the dashboard `Norn.dashboard` compiles to
-/// (tools/norn-ts/fixtures/dashboards) is admitted like one saved in Studio,
-/// and the checker's words say it was written as code.
-#[test]
-fn a_code_dashboard_is_admitted_like_one_saved_in_studio() {
-    let cell = cell(
-        DefinitionKinds::default().with_restater(norn_api::definition_routes::checker_restatement),
-    );
-    let compiled: Value = serde_json::from_str(include_str!(
-        "../../../tools/norn-ts/fixtures/dashboards/refinery.dashboard.json"
-    ))
-    .unwrap();
-    let body =
-        json!({ "kind": "dashboard", "id": "code.dashboard.refinery", "payload": compiled[0] });
-    let (status, admitted) = cell.post("/v1/definitions:admit", ADMIN, &body);
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(admitted["admitted"], json!(true), "{admitted}");
-    let words = admitted["restatement"].as_str().unwrap();
-    assert!(
-        words.starts_with("Refinery weekly\nWritten as code.\n1. Recovered in total: "),
-        "{words}"
-    );
-}
-
-/// The read policy with one change: no candidate model is servable, as when
-/// a flow's run type is one the cell's read rules cannot compile.
 struct ReadRulesRefuse(ReadPolicy);
-
+#[rustfmt::skip]
 impl norn_api::authz::Authorizer for ReadRulesRefuse {
-    fn read(
-        &self,
-        request: &norn_api::authz::ReadRequest<'_>,
-    ) -> Result<(), norn_api::refusal::Refusal> {
-        self.0.read(request)
+    fn read(&self, r: &norn_api::authz::ReadRequest<'_>) -> Result<(), norn_api::refusal::Refusal> { self.0.read(r) }
+    fn action(&self, r: &norn_kernel::ActionAuthzRequest<'_>) -> Result<(), norn_kernel::ActionDenial> { self.0.action(r) }
+    fn action_read(&self, r: &norn_kernel::ActionReadAuthzRequest<'_>) -> Result<(), norn_kernel::ActionDenial> { self.0.action_read(r) }
+    fn action_read_type(&self, r: &norn_kernel::ActionReadTypeAuthzRequest<'_>) -> Result<(), norn_kernel::ActionDenial> { self.0.action_read_type(r) }
+    fn admits_model(&self, _: &[norn_ir::ObjectTypeDef]) -> Result<(), norn_api::refusal::Refusal> {
+        Err(norn_api::refusal::Refusal::new(http::StatusCode::CONFLICT, "defs.migration_refused", "cannot carry live data", "read rules do not compile"))
     }
-    fn action(
-        &self,
-        request: &norn_kernel::ActionAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        self.0.action(request)
-    }
-    fn action_read(
-        &self,
-        request: &norn_kernel::ActionReadAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        self.0.action_read(request)
-    }
-    fn action_read_type(
-        &self,
-        request: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::ActionDenial> {
-        self.0.action_read_type(request)
-    }
-    fn admits_model(
-        &self,
-        _object_types: &[norn_ir::ObjectTypeDef],
-    ) -> Result<(), norn_api::refusal::Refusal> {
-        Err(norn_api::refusal::Refusal::new(
-            http::StatusCode::CONFLICT,
-            "defs.migration_refused",
-            "the candidate definitions cannot carry the cell's live data",
-            "the cell's read rules do not compile for the candidate model",
-        ))
-    }
-    fn disclose_refusal_detail(&self, request: &norn_api::authz::RefusalDetailRequest<'_>) -> bool {
-        self.0.disclose_refusal_detail(request)
-    }
-    fn authorize(
-        &self,
-        request: &norn_api::authz::AccessRequest<'_>,
-    ) -> Result<(), norn_api::refusal::Refusal> {
-        self.0.authorize(request)
-    }
+    fn disclose_refusal_detail(&self, r: &norn_api::authz::RefusalDetailRequest<'_>) -> bool { self.0.disclose_refusal_detail(r) }
+    fn authorize(&self, r: &norn_api::authz::AccessRequest<'_>) -> Result<(), norn_api::refusal::Refusal> { self.0.authorize(r) }
 }
 
-/// DEFS-REOPEN-1: a flow install the cell's read policy cannot serve is
-/// refused before anything is written (the route asks the policy first), the
-/// active definitions are unchanged, and the cell reopens as it was.
 #[test]
-fn a_flow_the_read_rules_cannot_serve_is_refused_and_the_cell_reopens() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
-    let before = {
-        let cell = cell_on(open(), flow_kinds());
-        assert_tool_bound(&cell);
-        cell.host.active_definitions().unwrap().unwrap().version
-    };
-    {
-        let scope = analytics::analytics_scope();
-        let opened = analytics::provision(open(), &scope).unwrap();
-        let policy =
-            ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-        let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-        let host = DevHost::from_store(opened.store, scope.clone(), |command| {
-            command.payload.clone()
-        })
-        .unwrap()
-        .with_authorizer(ReadRulesRefuse(policy));
-        let questions = DemoQuestions::new(opened.plan, scope)
-            .with_handle_key(&HANDLE_KEY)
-            .with_metrics(opened.definitions, opened.catalog);
-        let cell = Cell {
-            host,
-            questions,
-            principals,
-            kinds: flow_kinds(),
-        };
-        let (status, refused) = install_flow(&cell, &flow_body(FLOW_ID, &lowered(), None));
-        assert_eq!(
-            (status, refused["code"].as_str()),
-            (409, Some("defs.migration_refused")),
-            "{refused}"
-        );
-        assert_eq!(
-            cell.host.active_definitions().unwrap().unwrap().version,
-            before
-        );
-    }
-    let reopened = analytics::provision(open(), &analytics::analytics_scope()).unwrap();
-    assert!(
-        !reopened
-            .store
-            .model()
-            .object_types()
-            .any(|object_type| object_type.name.as_str() == "crm.RouteMessageRun")
-    );
-    assert_eq!(
-        reopened
-            .store
-            .read()
-            .installed_definitions(None)
-            .unwrap()
-            .unwrap()
-            .version,
-        before
-    );
-}
-
-/// The read policy refuses a candidate model whose read rules do not
-/// compile, with the same compile the cell's reopen runs.
-#[test]
-fn the_read_policy_admits_only_models_its_rules_compile_for() {
+#[rustfmt::skip]
+fn read_policy_admits_only_compilable_models_and_refuses_unservable_flows() {
     use norn_api::authz::Authorizer as _;
     let scope = analytics::analytics_scope();
-    let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let types: Vec<norn_ir::ObjectTypeDef> = opened.store.model().object_types().cloned().collect();
-    let policy = ReadPolicy::compile(types.iter(), &scope, &DEMO_GRANTS).unwrap();
-    assert!(policy.admits_model(&types).is_ok());
+    let op = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
+    let types: Vec<_> = op.store.model().object_types().cloned().collect();
+    let pol = ReadPolicy::compile(types.iter(), &scope, &DEMO_GRANTS).unwrap();
+    assert!(pol.admits_model(&types).is_ok());
     let mut doubled = types.clone();
     doubled.push(types[0].clone());
-    let refused = policy.admits_model(&doubled).unwrap_err();
-    assert_eq!(
-        (refused.status, refused.code.as_str()),
-        (409, "defs.migration_refused"),
-        "{refused:?}"
-    );
+    let err = pol.admits_model(&doubled).unwrap_err();
+    assert_eq!((err.status, err.code.as_str()), (409, "defs.migration_refused"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cell.sqlite");
+    let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
+    let before = {
+        let c = C::seeded(open(), fkinds(), |_, _| {});
+        c.bind_tool();
+        c.0.host.active_definitions().unwrap().unwrap().version
+    };
+    {
+        let op = analytics::provision(open(), &scope).unwrap();
+        let pol = ReadPolicy::compile(op.store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
+        let pr = FixturePrincipals::new(DEMO_FIXTURES, pol.caller());
+        let host = DevHost::from_store(op.store, scope.clone(), |c| c.payload.clone()).unwrap().with_authorizer(ReadRulesRefuse(pol));
+        let questions = DemoQuestions::new(op.plan, scope.clone()).with_handle_key(&HK).with_metrics(op.definitions, op.catalog);
+        let c = C(Cell { host, questions, principals: pr, kinds: fkinds() });
+        chk_code(c.flw(&fbody(FID, &lowered(), None)), 409, "defs.migration_refused");
+        assert_eq!(c.0.host.active_definitions().unwrap().unwrap().version, before);
+    }
+    let re = analytics::provision(open(), &scope).unwrap();
+    assert!(!re.store.model().object_types().any(|t| t.name.as_str() == "crm.RouteMessageRun"));
+    assert_eq!(re.store.read().installed_definitions(None).unwrap().unwrap().version, before);
 }

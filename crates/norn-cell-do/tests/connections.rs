@@ -1,2409 +1,713 @@
-//! Connector credentials: the vault, OAuth + PKCE, single-flight
-//! refresh, the egress client and the routes' authorization.
+//! Connector credentials: vault, OAuth + PKCE, single-flight refresh, egress, and routes.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::expect_used,
     clippy::unwrap_in_result,
     clippy::too_many_lines,
-    reason = "test harness: a failed setup step fails the test"
+    reason = "connections integration tests"
 )]
 
 use crate::hosted::json_of;
-use std::collections::BTreeMap;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{IpAddr, TcpListener};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
 use base64::Engine as _;
 use norn_api::authz::{AccessRequest, Authorizer, Operation};
-use norn_api::host::DevHost;
-use norn_api::refusal::Refusal;
-use norn_api::scope::CellScope;
+use norn_api::{host::DevHost, refusal::Refusal, scope::CellScope};
 use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::{CellStore, Model, StoreOptions};
-use norn_cell_do::connections::egress::{Egress, EgressError, Lookup, Timeouts};
+use norn_cell_do::connections::egress::{Egress, EgressError as EE, Lookup, MAX_LOOKUPS, Timeouts};
 use norn_cell_do::connections::providers::{self, ClientAuth, Provider};
 use norn_cell_do::connections::service::{
-    ClientCredentials, ConnError, Connections, SetCredentials, Started,
+    ClientCredentials, ConnError as CE, Connections, STATE_TTL_MS,
 };
-use norn_cell_do::connections::vault::{KeyId, KeyWrap, LocalKeyring, Secret, Vault, VaultError};
-use norn_cell_do::connections::{Config, Routes};
+use norn_cell_do::connections::vault::{
+    KeyId, KeyWrap, LocalKeyring, Secret, Vault, VaultError as VE,
+};
+use norn_cell_do::connections::{Config, MAX_PARKED, MAX_PER_PRINCIPAL, Routes};
 use norn_cell_do::principal::PrincipalResolver;
-use norn_cell_do::server::Request;
+use norn_cell_do::server::{Request, Response};
 use sha2::Digest as _;
+use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::net::{IpAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 const SCOPE: &str = "org_demo/dev";
-const ACCESS: &str = "access-token-SECRET-0001-wxyz";
-const REFRESH: &str = "refresh-token-SECRET-0002";
-const NEW_ACCESS: &str = "access-token-ROTATED-0003-abcd";
-const NEW_REFRESH: &str = "refresh-token-ROTATED-0004";
+const SQ: &str = "orgId=org_demo&environmentId=dev";
+const CP: &str = "/v1/connections/acme.main/credentials";
+const SP: &str = "/v1/connections/acme.main/oauth:start";
+const KP: &str = "/v1/connections/acme.main/oauth:complete";
+const CBP: &str = "/v1/connections/oauth:callback";
+const ACC: &str = "access-token-SECRET-0001-wxyz";
+const REF: &str = "refresh-token-SECRET-0002";
+const NACC: &str = "access-token-ROTATED-0003-abcd";
+const NREF: &str = "refresh-token-ROTATED-0004";
+const ACME: &str = "acme.main";
+const OB: &str = r#"{"provider":"acme"}"#;
+const JCT: &str = "content-type: application/json\r\n";
 
-fn keyring(current: &str, ids: &[(&str, u8)]) -> LocalKeyring {
-    LocalKeyring::new(
-        current,
-        ids.iter()
-            .map(|(id, fill)| ((*id).to_owned(), [*fill; 32]))
-            .collect(),
-    )
-    .expect("keyring")
-}
+#[rustfmt::skip]
+fn bm(e: &[(&str, &str)]) -> BTreeMap<String, String> { e.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect() }
+#[rustfmt::skip]
+fn kr(cur: &str, ids: &[(&str, u8)]) -> Arc<LocalKeyring> { Arc::new(LocalKeyring::new(cur, ids.iter().map(|(i, f)| ((*i).into(), [*f; 32])).collect()).expect("valid fixture keyring")) }
+#[rustfmt::skip]
+fn eng(p: &Path) -> NativeEngine { NativeEngine::open(p, StoreOptions::default()).expect("open fixture engine") }
+#[rustfmt::skip]
+fn qp(u: &str, k: &str) -> String { url::Url::parse(u).expect("parse fixture URL").query_pairs().find(|x| x.0 == k).expect("find query parameter").1.into_owned() }
+#[rustfmt::skip]
+fn rq<'a>(method: &'a str, path: &'a str, query: &'a str, authorization: Option<&'a str>, body: &'a str) -> Request<'a> { Request { method, path, query, authorization, now: 1, body } }
+#[rustfmt::skip]
+fn chk(r: &Response, st: u16, k: &str, v: &str) { assert_eq!((r.status, json_of(r).get(k).and_then(serde_json::Value::as_str)), (st, Some(v)), "{}", r.body); }
+#[rustfmt::skip]
+fn hreq(m: &str, u: &str, b: Vec<u8>) -> http::Request<Vec<u8>> { http::Request::builder().method(m).uri(u).body(b).expect("build fixture request") }
 
-fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("cell.sqlite");
-    (dir, path)
-}
-
-fn engine(path: &std::path::Path) -> NativeEngine {
-    NativeEngine::open(path, StoreOptions::default()).expect("engine")
-}
-
-/// One recorded request: request line, lower-cased headers, body.
 #[derive(Debug, Clone)]
-struct Seen {
-    line: String,
-    headers: BTreeMap<String, String>,
-    body: String,
-}
-
-type Handler = Arc<dyn Fn(&Seen) -> (u16, Vec<(String, String)>, String) + Send + Sync>;
-
-/// A loopback HTTP/1.1 server answering every request with `handler`.
-struct Mock {
-    port: u16,
-    seen: Arc<Mutex<Vec<Seen>>>,
-}
-
+struct Seen(String, BTreeMap<String, String>, String);
+struct Mock(u16, Arc<Mutex<Vec<Seen>>>);
+#[rustfmt::skip]
 impl Mock {
-    fn start(handler: Handler) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let record = Arc::clone(&seen);
+    fn start(h: impl Fn(&Seen) -> (u16, String, String) + Send + Sync + 'static) -> Self {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind fixture listener");
+        let (port, seen) = (l.local_addr().expect("read listener address").port(), Arc::new(Mutex::new(Vec::new())));
+        let (h, rec) = (Arc::new(h), Arc::clone(&seen));
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let handler = Arc::clone(&handler);
-                let record = Arc::clone(&record);
+            for mut st in l.incoming().flatten() {
+                let (h, rec) = (Arc::clone(&h), Arc::clone(&rec));
                 std::thread::spawn(move || {
-                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).is_err() || line.is_empty() {
-                        return;
-                    }
-                    let mut headers = BTreeMap::new();
-                    loop {
-                        let mut header = String::new();
-                        reader.read_line(&mut header).expect("header");
-                        let header = header.trim_end();
-                        if header.is_empty() {
-                            break;
-                        }
-                        if let Some((name, value)) = header.split_once(':') {
-                            headers
-                                .insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-                        }
-                    }
-                    let length = headers
-                        .get("content-length")
-                        .and_then(|v| v.parse::<usize>().ok())
-                        .unwrap_or(0);
-                    let mut body = vec![0; length];
-                    reader.read_exact(&mut body).expect("body");
-                    let seen = Seen {
-                        line: line.trim_end().to_owned(),
-                        headers,
-                        body: String::from_utf8_lossy(&body).into_owned(),
+                    let (mut buf, mut tmp) = (Vec::new(), [0u8; 2048]);
+                    let end = loop {
+                        let Ok(n @ 1..) = st.read(&mut tmp) else { return };
+                        buf.extend_from_slice(tmp.get(..n).expect("bytes read fit buffer"));
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break i; }
                     };
-                    record.lock().expect("seen").push(seen.clone());
-                    let (status, extra, body) = handler(&seen);
-                    let mut out = stream;
-                    let mut head = format!(
-                        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n",
-                        body.len()
-                    );
-                    for (name, value) in extra {
-                        head = format!("{head}{name}: {value}\r\n");
-                    }
-                    if write!(out, "{head}\r\n{body}").is_ok() {
-                        out.flush().ok();
-                    }
+                    let head = String::from_utf8_lossy(buf.get(..end).expect("request headers fit buffer"));
+                    let mut ls = head.split("\r\n");
+                    let line = ls.next().unwrap_or("").to_owned();
+                    let hs: BTreeMap<String, String> = ls.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().into())).collect();
+                    let cl = hs.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let body_start = end.strict_add(4);
+                    let body_end = body_start.strict_add(cl);
+                    while buf.len() < body_end { let Ok(n @ 1..) = st.read(&mut tmp) else { break }; buf.extend_from_slice(tmp.get(..n).expect("bytes read fit buffer")); }
+                    let s = Seen(line, hs, String::from_utf8_lossy(buf.get(body_start..body_end).expect("fixture request includes complete body")).into());
+                    rec.lock().expect("lock request log").push(s.clone());
+                    let (code, ex, resp) = h(&s);
+                    let r = format!("HTTP/1.1 {code} X\r\ncontent-length: {}\r\nconnection: close\r\n{ex}\r\n{resp}", resp.len());
+                    let _written = st.write_all(r.as_bytes()).and_then(|()| st.flush());
                 });
             }
         });
-        Self { port, seen }
+        Self(port, seen)
     }
-
-    fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().expect("seen").clone()
-    }
+    fn seen(&self) -> Vec<Seen> { self.1.lock().expect("lock request log").clone() }
+    fn cnt(&self, pfx: &str) -> usize { self.seen().iter().filter(|s| s.0.starts_with(pfx)).count() }
+    fn last(&self, pfx: &str) -> String { self.seen().into_iter().rfind(|s| s.0.starts_with(pfx)).expect("find request by prefix").2 }
 }
 
-#[derive(Debug, Default)]
-struct NoLookup;
-
-impl Lookup for NoLookup {
-    fn lookup(&self, host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
-        Err(std::io::Error::other(format!("no lookup for {host}")))
-    }
+struct Gate(Sender<()>, Mutex<Receiver<()>>);
+#[rustfmt::skip]
+impl Gate {
+    fn new() -> (Self, Receiver<()>, Sender<()>) { let ((t1, r1), (t2, r2)) = (mpsc::channel(), mpsc::channel()); (Self(t1, Mutex::new(r2)), r1, t2) }
+    fn hold(&self) { let _notified = self.0.send(()); let _released = self.1.lock().expect("lock fixture gate").recv(); }
 }
 
-fn loopback_egress() -> Egress {
-    Egress::new(vec!["127.0.0.1".to_owned()], Arc::new(NoLookup)).with_sleep(|_| {})
-}
+type LookupCallback = dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync;
+struct FnL(Box<LookupCallback>);
+#[rustfmt::skip]
+impl std::fmt::Debug for FnL { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("FnL") } }
+#[rustfmt::skip]
+impl Lookup for FnL { fn lookup(&self, h: &str, _: u16) -> std::io::Result<Vec<IpAddr>> { (self.0)(h) } }
+#[rustfmt::skip]
+fn fnl(f: impl Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync + 'static) -> Arc<dyn Lookup> { Arc::new(FnL(Box::new(f))) }
+#[rustfmt::skip]
+fn lb_eg() -> Egress { Egress::new(vec!["127.0.0.1".into()], fnl(|h| Err(std::io::Error::other(h)))).with_sleep(|_| {}) }
 
-fn test_provider(port: u16) -> Provider {
+#[rustfmt::skip]
+fn prov(port: u16) -> Provider {
     Provider {
-        id: "acme".to_owned(),
-        system: "acme".to_owned(),
-        authorization_url: "https://auth.acme.example/authorize".to_owned(),
-        token_url: format!("http://127.0.0.1:{port}/token"),
-        refresh_token_url: None,
+        id: "acme".into(), system: "acme".into(), authorization_url: "https://auth.acme.example/authorize".into(),
+        token_url: format!("http://127.0.0.1:{port}/token"), refresh_token_url: None,
         revocation_url: Some(format!("http://127.0.0.1:{port}/revoke")),
-        scopes: vec!["read".to_owned()],
-        optional_scopes: vec!["write".to_owned()],
-        scope_separator: " ".to_owned(),
-        client_auth: ClientAuth::Post,
-        pkce_required: false,
-        authorization_params: BTreeMap::new(),
-        url_parameters: Vec::new(),
-        withheld: None,
+        scopes: vec!["read".into()], optional_scopes: vec!["write".into()], scope_separator: " ".into(),
+        client_auth: ClientAuth::Post, pkce_required: false, authorization_params: BTreeMap::new(),
+        url_parameters: vec![], withheld: None,
     }
 }
 
-fn connections(path: &std::path::Path, port: u16) -> Connections<NativeEngine> {
-    let vault = Vault::open(
-        engine(path),
-        SCOPE,
-        Arc::new(keyring("test-local-v1", &[("test-local-v1", 7)])),
-    )
-    .expect("vault");
-    Connections::new(
-        vault,
-        loopback_egress(),
-        BTreeMap::from([("acme".to_owned(), test_provider(port))]),
-        BTreeMap::from([(
-            "acme".to_owned(),
-            ClientCredentials {
-                client_id: "client-1".to_owned(),
-                client_secret: Some(Secret::from("client-secret-SECRET-0005".to_owned())),
-            },
-        )]),
-        Some("https://app.norn.example/v1/connections/oauth:callback".to_owned()),
-    )
-    .expect("connections")
+#[rustfmt::skip]
+fn open_cx(p: &Path, eg: Egress, pr: Provider) -> Connections<NativeEngine> {
+    let v = Vault::open(eng(p), SCOPE, kr("test-local-v1", &[("test-local-v1", 7)])).expect("open fixture vault");
+    let id = pr.id.clone();
+    let cc = ClientCredentials { client_id: "client-1".into(), client_secret: Some(Secret::from("client-secret-SECRET-0005".to_owned())) };
+    let cb = Some("https://app.norn.example/v1/connections/oauth:callback".into());
+    Connections::new(v, eg, BTreeMap::from([(id.clone(), pr)]), BTreeMap::from([(id, cc)]), cb).expect("open fixture connections")
 }
 
-#[derive(Debug)]
-struct PendingResponse {
-    received: Sender<()>,
-    release: Mutex<Receiver<()>>,
-}
-
-impl PendingResponse {
-    fn new() -> (Self, Receiver<()>, Sender<()>) {
-        let (received, request) = mpsc::channel();
-        let (release, response) = mpsc::channel();
-        (
-            Self {
-                received,
-                release: Mutex::new(response),
-            },
-            request,
-            release,
-        )
+struct Cx(Connections<NativeEngine>, tempfile::TempDir, PathBuf);
+#[rustfmt::skip]
+impl Cx {
+    fn with(eg: Egress, pr: Provider) -> Self { let d = tempfile::tempdir().expect("create fixture directory"); let p = d.path().join("c.sqlite"); Self(open_cx(&p, eg, pr), d, p) }
+    fn open(port: u16) -> Self { Self::with(lb_eg(), prov(port)) }
+    fn set(&self, a: &str, r: Option<&str>, exp: Option<u64>) {
+        let (rj, ej) = (r.map_or_else(|| "null".into(), |x| format!("\"{x}\"")), exp.map_or_else(|| "null".into(), |x| x.to_string()));
+        let s = format!(r#"{{"provider":"acme","accessToken":"{a}","refreshToken":{rj},"expiresAtMs":{ej},"scopes":["read"]}}"#);
+        self.0.set("owner", ACME, serde_json::from_str(&s).expect("parse fixture credentials"), 1_000).expect("set fixture credentials");
     }
-
-    fn hold(&self) {
-        let _received = self.received.send(());
-        let _released = self.release.lock().expect("response gate").recv();
+    fn tok(&self, t: u64) -> Result<Secret, CE> { self.0.access_token("connection:acme.main", ACME, t) }
+    fn start(&self, sc: Option<Vec<String>>, t: u64) -> (String, u64, String) {
+        let s = self.0.start("owner", ACME, "acme", sc, &BTreeMap::new(), t).expect("start fixture authorization");
+        (s.authorize_url, s.expires_at_ms, s.completion_key.expose_str().expect("read completion key").into())
     }
+    fn comp(&self, a: &str, cn: &str, st: &str, k: &str, t: u64) -> Result<String, CE> { self.0.complete(a, cn, st, k, &Secret::from("c".to_owned()), t).map(|s| s.state) }
+    fn rev(&self, g: bool, t: u64) { self.0.revoke("owner", ACME, g, t).expect("revoke fixture connection"); }
+    fn st(&self) -> norn_cell_do::connections::service::Status { self.0.status(ACME).expect("read fixture connection status") }
 }
 
-fn token_server(count: Arc<AtomicUsize>) -> Mock {
-    token_server_with(count, |_| {})
-}
-
-fn token_server_with(
-    count: Arc<AtomicUsize>,
-    before_response: impl Fn(&Seen) + Send + Sync + 'static,
-) -> Mock {
-    Mock::start(Arc::new(move |seen: &Seen| {
-        before_response(seen);
-        if seen.line.starts_with("POST /revoke") {
-            (200, Vec::new(), String::new())
-        } else if seen.line.starts_with("POST /token") {
-            count.fetch_add(1, Ordering::SeqCst);
-            (
-                200,
-                vec![("content-type".to_owned(), "application/json".to_owned())],
-                format!(
-                    r#"{{"access_token":"{NEW_ACCESS}","token_type":"bearer","expires_in":3600,"refresh_token":"{NEW_REFRESH}"}}"#
-                ),
-            )
-        } else {
-            (200, Vec::new(), String::new())
-        }
-    }))
-}
-
-fn set(conns: &Connections<NativeEngine>, expires_at_ms: Option<u64>) {
-    conns
-        .set(
-            "owner",
-            "acme.main",
-            SetCredentials::from_parts("acme", ACCESS, Some(REFRESH), expires_at_ms),
-            1_000,
-        )
-        .expect("set");
-}
-
-trait FromParts {
-    fn from_parts(
-        provider: &str,
-        access: &str,
-        refresh: Option<&str>,
-        expires: Option<u64>,
-    ) -> Self;
-}
-
-impl FromParts for SetCredentials {
-    fn from_parts(
-        provider: &str,
-        access: &str,
-        refresh: Option<&str>,
-        expires: Option<u64>,
-    ) -> Self {
-        serde_json::from_value(serde_json::json!({
-            "provider": provider,
-            "accessToken": access,
-            "refreshToken": refresh,
-            "expiresAtMs": expires,
-            "scopes": ["read"],
-        }))
-        .expect("body")
-    }
-}
-
-#[test]
-fn vault_round_trips_and_binds_each_value_to_its_cell_slot_and_revision() {
-    let (_dir, path) = temp_db();
-    let keys: Arc<dyn KeyWrap> = Arc::new(keyring("prod-eu-v1", &[("prod-eu-v1", 1)]));
-    let vault = Vault::open(engine(&path), SCOPE, Arc::clone(&keys)).expect("vault");
-    vault.put("connection:a", 3, b"hello", 1).expect("put");
-    let (revision, opened) = vault.get("connection:a").expect("get").expect("value");
-    assert_eq!((revision, opened.expose()), (3, &b"hello"[..]));
-    let (_, sealed) = vault.sealed("connection:a").expect("row").expect("sealed");
-    assert_eq!(
-        vault.open_sealed("connection:b", 3, &sealed),
-        Err(VaultError::Integrity)
-    );
-    assert_eq!(
-        vault.open_sealed("connection:a", 4, &sealed),
-        Err(VaultError::Integrity)
-    );
-    let other_cell = Vault::open(engine(&path), "org_other/dev", keys).expect("vault");
-    assert_eq!(
-        other_cell.open_sealed("connection:a", 3, &sealed),
-        Err(VaultError::Integrity)
-    );
-    let mut tampered = sealed;
-    tampered.ciphertext[0] ^= 1;
-    assert_eq!(
-        vault.open_sealed("connection:a", 3, &tampered),
-        Err(VaultError::Integrity)
-    );
-    let wrong = Vault::open(
-        engine(&path),
-        SCOPE,
-        Arc::new(keyring("prod-eu-v1", &[("prod-eu-v1", 2)])),
-    )
-    .expect("vault");
-    assert_eq!(wrong.get("connection:a").err(), Some(VaultError::Integrity));
-    let bytes = std::fs::read(&path).expect("file");
-    assert!(!bytes.windows(5).any(|w| w == b"hello"));
-}
-
-#[test]
-fn rotation_rewraps_the_cell_dek_from_v1_to_v2_without_touching_ciphertext() {
-    let (_dir, path) = temp_db();
-    let v1 = Vault::open(
-        engine(&path),
-        SCOPE,
-        Arc::new(keyring("prod-eu-v1", &[("prod-eu-v1", 1)])),
-    )
-    .expect("vault");
-    v1.put("connection:a", 1, b"credential", 1).expect("put");
-    let before = v1.sealed("connection:a").expect("row").expect("sealed");
-    assert_eq!(
-        v1.dek_key_ids().expect("ids"),
-        [(1, "prod-eu-v1".to_owned())]
-    );
-    drop(v1);
-    let both = Vault::open(
-        engine(&path),
-        SCOPE,
-        Arc::new(keyring(
-            "prod-eu-v2",
-            &[("prod-eu-v2", 2), ("prod-eu-v1", 1)],
-        )),
-    )
-    .expect("vault");
-    assert_eq!(both.rewrap().expect("rewrap"), 1);
-    assert_eq!(
-        both.dek_key_ids().expect("ids"),
-        [(1, "prod-eu-v2".to_owned())]
-    );
-    assert_eq!(both.rewrap().expect("idempotent"), 0);
-    assert_eq!(
-        both.sealed("connection:a").expect("row").expect("sealed"),
-        before
-    );
-    drop(both);
-    let v2 = Vault::open(
-        engine(&path),
-        SCOPE,
-        Arc::new(keyring("prod-eu-v2", &[("prod-eu-v2", 2)])),
-    )
-    .expect("vault");
-    assert_eq!(
-        v2.get("connection:a")
-            .expect("get")
-            .expect("value")
-            .1
-            .expose(),
-        b"credential"
-    );
-    let old = Vault::open(
-        engine(&path),
-        SCOPE,
-        Arc::new(keyring("prod-eu-v1", &[("prod-eu-v1", 1)])),
-    )
-    .expect("vault");
-    assert_eq!(
-        old.get("connection:a").err(),
-        Some(VaultError::UnknownKey("prod-eu-v2".to_owned()))
-    );
-}
-
-#[test]
-fn a_keyring_holds_one_environment_and_region_and_never_prints_a_key() {
-    assert!(KeyId::parse("prod-eu-v3").is_ok());
-    for bad in [
-        "prod-eu",
-        "prod-eu-v0",
-        "prod-eu-3",
-        "Prod-eu-v1",
-        "prod-eu-west-v1",
-        "prod--v1",
-        "",
-    ] {
-        assert!(KeyId::parse(bad).is_err(), "{bad}");
-    }
-    let mixed = LocalKeyring::new(
-        "prod-eu-v2",
-        BTreeMap::from([
-            ("prod-eu-v2".to_owned(), [1; 32]),
-            ("prod-us-v1".to_owned(), [2; 32]),
-        ]),
-    );
-    assert!(matches!(mixed, Err(VaultError::Config(_))));
-    let staging = LocalKeyring::new(
-        "prod-eu-v2",
-        BTreeMap::from([
-            ("prod-eu-v2".to_owned(), [1; 32]),
-            ("staging-eu-v1".to_owned(), [2; 32]),
-        ]),
-    );
-    assert!(matches!(staging, Err(VaultError::Config(_))));
-
-    let key = base64::engine::general_purpose::STANDARD.encode([9_u8; 32]);
-    let old = base64::engine::general_purpose::STANDARD.encode([8_u8; 32]);
-    let vars = |entries: &[(&str, &str)]| -> BTreeMap<String, String> {
-        entries
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    };
-    let (kek, kek_id, previous) = (
-        concat!("NORN_", "VAULT_KEK"),
-        concat!("NORN_", "VAULT_KEK_ID"),
-        concat!("NORN_", "VAULT_KEKS_PREVIOUS"),
-    );
-    let ring = LocalKeyring::from_vars(
-        &vars(&[
-            (kek, &key),
-            (kek_id, "prod-eu-v2"),
-            (previous, &format!("prod-eu-v1={old}")),
-        ]),
-        false,
-    )
-    .expect("config")
-    .expect("keyring");
-    assert_eq!(ring.current(), "prod-eu-v2");
-    assert_eq!(ring.ids(), ["prod-eu-v1", "prod-eu-v2"]);
-    let printed = format!("{ring:?}");
-    assert!(
-        !printed.contains(&key) && !printed.contains("9, 9, 9"),
-        "the keyring printed key bytes"
-    );
-    assert!(
-        LocalKeyring::from_vars(&vars(&[]), false)
-            .expect("off")
-            .is_none()
-    );
-    assert!(LocalKeyring::from_vars(&vars(&[(kek, &key)]), false).is_err());
-    assert!(LocalKeyring::from_vars(&vars(&[(kek, "dev-insecure")]), false).is_err());
-    assert!(
-        LocalKeyring::from_vars(&vars(&[(kek, "dev-insecure")]), true)
-            .expect("dev")
-            .is_some()
-    );
-    let error = LocalKeyring::from_vars(
-        &vars(&[(kek, "bm90LWEta2V5"), (kek_id, "prod-eu-v1")]),
-        false,
-    )
-    .expect_err("short key");
-    assert!(
-        !error.to_string().contains("bm90LWEta2V5"),
-        "a configuration error carries the key value"
-    );
-    assert_eq!(
-        format!("{:?}", Secret::from(ACCESS.to_owned())),
-        "[redacted]"
-    );
-}
-
-/// Answers public first, then loopback: a rebinding name.
-#[derive(Debug, Default)]
-struct Rebinding(AtomicUsize);
-
-impl Lookup for Rebinding {
-    fn lookup(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
-        let call = self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![if call == 0 {
-            IpAddr::from([192, 0, 2, 10])
-        } else {
-            IpAddr::from([127, 0, 0, 1])
-        }])
-    }
-}
-
-fn lookup_of(lookup: &Arc<Rebinding>) -> Arc<dyn Lookup> {
-    let shared: Arc<Rebinding> = Arc::clone(lookup);
-    shared
-}
-
-fn post(url: &str) -> http::Request<Vec<u8>> {
-    http::Request::post(url)
-        .body(b"x".to_vec())
-        .expect("request")
-}
-
-#[test]
-fn dns_rebinding_is_refused_and_never_reaches_the_internal_address() {
-    let internal = Mock::start(Arc::new(|_: &Seen| {
-        (200, Vec::new(), "internal".to_owned())
-    }));
-    let lookup = Arc::new(Rebinding::default());
-    let egress = Egress::with_timeouts(
-        Vec::new(),
-        lookup_of(&lookup),
-        Timeouts {
-            connect: Duration::from_millis(300),
-            ..Timeouts::default()
-        },
-    )
-    .with_sleep(|_| {});
-    let url = format!("https://rebind.example.com:{}/x", internal.port);
-    let first = egress.send(post(&url));
-    assert!(matches!(first, Err(EgressError::Transport(_))), "{first:?}");
-    assert_eq!(lookup.0.load(Ordering::SeqCst), 1);
-    let second = egress.send(post(&url));
-    assert!(
-        matches!(&second, Err(EgressError::Forbidden(why)) if why.contains("127.0.0.1")),
-        "{second:?}"
-    );
-    assert_eq!(internal.seen().len(), 0, "the internal address was reached");
-}
-
-#[test]
-fn internal_and_plain_http_destinations_are_refused_before_any_lookup() {
-    let lookup = Arc::new(Rebinding::default());
-    let egress = Egress::new(Vec::new(), lookup_of(&lookup));
-    for url in [
-        "https://169.254.169.254/latest/meta-data",
-        "https://10.0.0.1/",
-        "https://100.64.0.1/",
-        "https://[fd00::1]/",
-        "https://[::ffff:127.0.0.1]/",
-        "https://localhost/",
-        "https://metadata/",
-        "http://api.example.com/",
-        "https://user:pw@api.example.com/",
-    ] {
-        let refused = egress.send(post(url));
-        assert!(
-            matches!(refused, Err(EgressError::Forbidden(_))),
-            "{url}: {refused:?}"
-        );
-    }
-    assert_eq!(lookup.0.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn a_cross_origin_redirect_drops_credentials_and_a_same_origin_one_keeps_them() {
-    let target = Mock::start(Arc::new(|_: &Seen| (200, Vec::new(), "landed".to_owned())));
-    let target_port = target.port;
-    let origin = Mock::start(Arc::new(move |seen: &Seen| {
-        if seen.line.contains("/away") {
-            (
-                302,
-                vec![(
-                    "location".to_owned(),
-                    format!("http://127.0.0.1:{target_port}/landing"),
-                )],
-                String::new(),
-            )
-        } else if seen.line.contains("/here") {
-            (
-                307,
-                vec![("location".to_owned(), "/after".to_owned())],
-                String::new(),
-            )
-        } else if seen.line.contains("/internal") {
-            (
-                302,
-                vec![("location".to_owned(), "http://10.1.2.3/".to_owned())],
-                String::new(),
-            )
-        } else if seen.line.contains("/see-other") {
-            (
-                303,
-                vec![(
-                    "location".to_owned(),
-                    format!("http://127.0.0.1:{target_port}/got"),
-                )],
-                String::new(),
-            )
-        } else {
-            (200, Vec::new(), "same".to_owned())
-        }
-    }));
-    let egress = loopback_egress();
-    let request = |method: &str, path: &str| {
-        http::Request::builder()
-            .method(method)
-            .uri(format!("http://127.0.0.1:{}{path}", origin.port))
-            .header("authorization", format!("Bearer {ACCESS}"))
-            .header("x-shopify-access-token", REFRESH)
-            .header("cookie", "session=SECRET")
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .header("x-request-id", "req-1")
-            .body(if method == "POST" {
-                b"{}".to_vec()
-            } else {
-                Vec::new()
-            })
-            .expect("request")
-    };
-    let response = egress.send(request("GET", "/away")).expect("followed");
-    assert_eq!(response.body(), b"landed");
-    let landed = target.seen().pop().expect("landed");
-    for dropped in ["authorization", "x-shopify-access-token", "cookie"] {
-        assert!(
-            !landed.headers.contains_key(dropped),
-            "{dropped} crossed origins"
-        );
-    }
-    assert_eq!(
-        landed.headers.get("accept").map(String::as_str),
-        Some("application/json")
-    );
-    assert_eq!(
-        landed.headers.get("x-request-id").map(String::as_str),
-        Some("req-1")
-    );
-
-    egress.send(request("GET", "/here")).expect("followed");
-    let after = origin.seen().pop().expect("after");
-    assert!(after.line.contains("/after"));
-    assert_eq!(
-        after.headers.get("authorization").map(String::as_str),
-        Some(format!("Bearer {ACCESS}").as_str())
-    );
-    egress
-        .send(request("POST", "/see-other"))
-        .expect("followed");
-    let got = target.seen().pop().expect("got");
-    assert!(got.line.starts_with("GET /got"), "{}", got.line);
-    assert!(got.body.is_empty() && !got.headers.contains_key("content-type"));
-    assert!(!got.headers.contains_key("authorization"));
-    let refused = egress.send(request("GET", "/internal"));
-    assert!(
-        matches!(refused, Err(EgressError::Forbidden(_))),
-        "{refused:?}"
-    );
-}
-
-#[test]
-fn concurrent_refreshes_make_exactly_one_token_endpoint_call() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (pending, request, release) = PendingResponse::new();
-    let server = token_server_with(Arc::clone(&calls), move |_| pending.hold());
-    let conns = connections(&path, server.port);
-    set(&conns, Some(2_000));
-    let start = std::sync::Barrier::new(17);
-    let tokens: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..16)
-            .map(|_| {
-                scope.spawn(|| {
-                    start.wait();
-                    conns.access_token("connection:acme.main", "acme.main", 10_000)
-                })
-            })
-            .collect();
-        start.wait();
-        request
-            .recv_timeout(Duration::from_secs(5))
-            .expect("refresh requested");
-        drop(release);
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("thread"))
-            .collect()
-    });
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "token endpoint calls");
-    for token in tokens {
-        assert_eq!(token.expect("token").expose(), NEW_ACCESS.as_bytes());
-    }
-    let refresh = server
-        .seen()
-        .into_iter()
-        .find(|s| s.line.starts_with("POST /token"))
-        .expect("call");
-    assert!(
-        refresh.body.contains("grant_type=refresh_token"),
-        "{}",
-        refresh.body
-    );
-    assert!(refresh.body.contains(REFRESH));
-    let trail = conns.audit_trail("acme.main").expect("audit");
-    assert_eq!(
-        trail
-            .iter()
-            .filter(|(_, event, ..)| event == "credential.refresh")
-            .count(),
-        1
-    );
-    assert_eq!(
-        trail
-            .iter()
-            .filter(|(_, event, ..)| event == "credential.use")
-            .count(),
-        16
-    );
-    let status = conns.status("acme.main").expect("status");
-    assert_eq!(status.last4.as_deref(), Some("abcd"));
-    conns
-        .access_token("connection:acme.main", "acme.main", 10_000 + 3_600_000)
-        .expect("again");
-    let second = server
-        .seen()
-        .into_iter()
-        .rfind(|s| s.line.starts_with("POST /token"))
-        .expect("second");
-    assert!(second.body.contains(NEW_REFRESH), "{}", second.body);
-}
-
-#[derive(Clone, Copy)]
-enum RefreshFailure {
-    Revoked,
-    TransientGateway,
-}
-
-fn assert_refresh_recovery(failure: RefreshFailure) {
-    let (_dir, path) = temp_db();
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&attempts);
-    let server = Mock::start(Arc::new(move |_: &Seen| {
-        let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
-        match (failure, first) {
-            (RefreshFailure::Revoked, _) => (
-                400,
-                vec![("content-type".to_owned(), "application/json".to_owned())],
-                r#"{"error":"invalid_grant","error_description":"revoked"}"#.to_owned(),
-            ),
-            (RefreshFailure::TransientGateway, true) => (
-                502,
-                vec![("content-type".to_owned(), "text/html".to_owned())],
-                "<html>bad gateway</html>".to_owned(),
-            ),
-            (RefreshFailure::TransientGateway, false) => (
-                200,
-                vec![("content-type".to_owned(), "application/json".to_owned())],
-                format!(
-                    r#"{{"access_token":"{NEW_ACCESS}","token_type":"Bearer","expires_in":3600,"refresh_token":"{NEW_REFRESH}"}}"#
-                ),
-            ),
-        }
-    }));
-    let conns = connections(&path, server.port);
-    set(&conns, Some(2_000));
-    let access = |now| conns.access_token("connection:acme.main", "acme.main", now);
-    let (error, state, last_error) = match failure {
-        RefreshFailure::Revoked => (
-            ConnError::ReconnectNeeded,
-            "reconnect_needed",
-            "invalid_grant",
-        ),
-        RefreshFailure::TransientGateway => (
-            ConnError::Provider("unreadable_token_response"),
-            "connected",
-            "unreadable_token_response",
-        ),
-    };
-    assert_eq!(access(10_000).err(), Some(error));
-    let status = conns.status("acme.main").expect("status");
-    assert_eq!(status.state, state);
-    assert_eq!(status.last_error.as_deref(), Some(last_error));
-
-    match failure {
-        RefreshFailure::Revoked => {
-            let before = server.seen().len();
-            assert_eq!(access(20_000).err(), Some(ConnError::ReconnectNeeded));
-            assert_eq!(server.seen().len(), before);
-        }
-        RefreshFailure::TransientGateway => {
-            let recovered = access(20_000).expect("refresh recovers after transient 502");
-            assert_eq!(recovered.expose(), NEW_ACCESS.as_bytes());
-            let status = conns.status("acme.main").expect("status");
-            assert_eq!(status.state, "connected");
-            assert_eq!(status.last_error, None);
-            assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        }
-    }
-}
-
-#[test]
-fn refresh_recovery_depends_on_whether_the_provider_revoked_the_grant() {
-    for outcome in [RefreshFailure::Revoked, RefreshFailure::TransientGateway] {
-        assert_refresh_recovery(outcome);
-    }
-}
-
-fn query_param(url: &str, name: &str) -> String {
-    url::Url::parse(url)
-        .expect("url")
-        .query_pairs()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value.into_owned())
-        .expect("the parameter is in the URL")
-}
-
-fn code(text: &str) -> Secret {
-    Secret::from(text.to_owned())
-}
-
-/// A start's URL, expiry and completion key.
-fn parts(started: &Started) -> (String, u64, String) {
-    (
-        started.authorize_url.clone(),
-        started.expires_at_ms,
-        started
-            .completion_key
-            .expose_str()
-            .expect("text")
-            .to_owned(),
-    )
-}
-
-#[test]
-fn oauth_state_is_single_use_bound_to_its_principal_and_expires() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls));
-    let conns = connections(&path, server.port);
-
-    let (url, expires, key) = parts(
-        &conns
-            .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 1_000)
-            .expect("start"),
-    );
-    assert_eq!(expires, 1_000 + 600_000);
-    assert_eq!(query_param(&url, "code_challenge_method"), "S256");
-    let challenge = query_param(&url, "code_challenge");
-    let state = query_param(&url, "state");
-
-    for (actor, connection, presented) in [
-        ("intruder", "acme.main", key.as_str()),
-        ("owner", "acme.main", "another-sessions-key"),
-        ("owner", "acme.other", key.as_str()),
-    ] {
-        assert_eq!(
-            conns
-                .complete(actor, connection, &state, presented, &code("code-1"), 2_000)
-                .err(),
-            Some(ConnError::BadState)
-        );
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let first = conns
-        .complete("owner", "acme.main", &state, &key, &code("code-1"), 2_000)
-        .expect("the starting session still completes");
-    assert_eq!(first.state, "connected");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        conns
-            .complete("owner", "acme.main", &state, &key, &code("code-1"), 2_000)
-            .err(),
-        Some(ConnError::BadState)
-    );
-    let (url, _, key) = parts(
-        &conns
-            .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 1_000)
-            .expect("start"),
-    );
-    let late = query_param(&url, "state");
-    assert_eq!(
-        conns
-            .complete(
-                "owner",
-                "acme.main",
-                &late,
-                &key,
-                &code("code-2"),
-                1_000 + 600_000
-            )
-            .err(),
-        Some(ConnError::BadState)
-    );
-    let (url, _, key) = parts(
-        &conns
-            .start(
-                "owner",
-                "acme.main",
-                "acme",
-                Some(vec!["read".to_owned(), "write".to_owned()]),
-                &BTreeMap::new(),
-                5_000,
-            )
-            .expect("start"),
-    );
-    let (good, challenge2) = (
-        query_param(&url, "state"),
-        query_param(&url, "code_challenge"),
-    );
-    assert_ne!(challenge, challenge2);
-    let status = conns
-        .complete("owner", "acme.main", &good, &key, &code("code-3"), 6_000)
-        .expect("connected");
-    assert_eq!(status.state, "connected");
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    let exchange = server
-        .seen()
-        .into_iter()
-        .rfind(|s| s.line.starts_with("POST /token"))
-        .expect("exchange");
-    let verifier = exchange
-        .body
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("code_verifier="))
-        .expect("verifier");
-    let derived = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(sha2::Sha256::digest(verifier.as_bytes()));
-    assert_eq!(derived, challenge2);
-    assert_eq!(
-        conns
-            .complete("owner", "acme.main", &good, &key, &code("code-3"), 6_000)
-            .err(),
-        Some(ConnError::BadState)
-    );
-    assert!(matches!(
-        conns.start(
-            "owner",
-            "acme.main",
-            "acme",
-            Some(vec!["admin".to_owned()]),
-            &BTreeMap::new(),
-            7_000
-        ),
-        Err(ConnError::Invalid(_))
-    ));
-}
-
-/// `owner` manages connections; nobody else does.
-struct OwnerOnly;
-
-impl Authorizer for OwnerOnly {
-    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-        match (&request.operation, request.actor) {
-            (
-                Operation::ManageConnection(_) | Operation::RevokeConnectionGrant(_),
-                Some("owner"),
-            ) => Ok(()),
-            (Operation::ManageConnection(id), Some("manager")) if id == "acme.main" => Ok(()),
-            _ => Err(norn_api::authz::read_denied()),
-        }
-    }
-}
-
-struct Bearers;
-
-impl PrincipalResolver for Bearers {
-    fn resolve(&self, authorization: Option<&str>, _now: u64) -> Option<String> {
-        match authorization? {
-            "Bearer owner-token" | "Bearer owner-token-2" => Some("owner".to_owned()),
-            "Bearer viewer-token" => Some("viewer".to_owned()),
-            "Bearer manager-token" => Some("manager".to_owned()),
-            _ => None,
-        }
-    }
-    fn end_request(&self) {}
-}
-
-fn owner_host(path: &std::path::Path) -> DevHost<NativeEngine> {
-    let store = CellStore::from_engine(
-        engine(path),
-        Model::from_definitions(&[], &[]).expect("model"),
-    )
-    .expect("store");
-    DevHost::from_store(
-        store,
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        },
-        |_| BTreeMap::new(),
-    )
-    .expect("host")
-    .with_authorizer(OwnerOnly)
-}
-
-/// Routes over [`connections`], counting how often the vault is opened.
-fn routes(path: &std::path::Path, port: u16, opens: &Arc<AtomicUsize>) -> Routes<NativeEngine> {
-    let (path, opens) = (path.to_owned(), Arc::clone(opens));
-    Routes::with_opener(move |_scope| {
-        opens.fetch_add(1, Ordering::SeqCst);
-        Ok(connections(&path, port))
+#[rustfmt::skip]
+fn tok_srv(calls: &Arc<AtomicUsize>, hook: impl Fn(&Seen) + Send + Sync + 'static) -> Mock {
+    let calls = Arc::clone(calls);
+    Mock::start(move |s| {
+        hook(s);
+        if s.0.starts_with("POST /token") {
+            calls.fetch_add(1, SeqCst);
+            (200, JCT.into(), format!(r#"{{"access_token":"{NACC}","token_type":"bearer","expires_in":3600,"refresh_token":"{NREF}"}}"#))
+        } else { (200, String::new(), String::new()) }
     })
 }
 
-fn request<'a>(
-    method: &'a str,
-    path: &'a str,
-    query: &'a str,
-    authorization: Option<&'a str>,
-    body: &'a str,
-) -> Request<'a> {
-    Request {
-        method,
-        path,
-        query,
-        authorization,
-        now: 1,
-        body,
+struct TestAz(bool);
+#[rustfmt::skip]
+impl Authorizer for TestAz {
+    fn authorize(&self, r: &AccessRequest<'_>) -> Result<(), Refusal> {
+        let ok = match (&r.operation, r.actor) {
+            (Operation::ManageConnection(_), Some(_)) if self.0 => true,
+            (Operation::ManageConnection(_) | Operation::RevokeConnectionGrant(_), Some("owner")) => true,
+            (Operation::ManageConnection(id), Some("manager")) if id == ACME => true,
+            _ => false,
+        };
+        if ok { Ok(()) } else { Err(norn_api::authz::read_denied()) }
     }
 }
-
-#[test]
-fn the_write_only_api_is_owner_only_and_never_returns_or_stores_a_credential() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls));
-    let host = owner_host(&path);
-    let opens = Arc::new(AtomicUsize::new(0));
-    let routes = routes(&path, server.port, &opens);
-    let body = format!(
-        r#"{{"provider":"acme","accessToken":"{ACCESS}","refreshToken":"{REFRESH}","scopes":["read"]}}"#
-    );
-    let mut outputs = Vec::new();
-    let mut call = |method: &str, path: &str, query: &str, who: Option<&str>, body: &str| {
-        let auth = who.map(|token| format!("Bearer {token}"));
-        let response = routes
-            .route(
-                &host,
-                &Bearers,
-                &request(method, path, query, auth.as_deref(), body),
-                1_000,
-            )
-            .expect("routed");
-        outputs.push(response.body.clone());
-        response
-    };
-    let scope = "orgId=org_demo&environmentId=dev";
-    let path_of = "/v1/connections/acme.main/credentials";
-    let outside =
-        norn_cell_do::server::outside::<NativeEngine>(&request("PUT", path_of, scope, None, ""));
-    for (who, query) in [
-        (Some("viewer-token"), scope),
-        (None, scope),
-        (Some("owner-token"), "orgId=org_x&environmentId=dev"),
-    ] {
-        let refused = call("PUT", path_of, query, who, &body);
-        assert_eq!(
-            (refused.status, &refused.body),
-            (outside.status, &outside.body)
-        );
-    }
-    assert_eq!(
-        opens.load(Ordering::SeqCst),
-        0,
-        "the vault opened for a denied caller"
-    );
-
-    let set = call("PUT", path_of, scope, Some("owner-token"), &body);
-    assert_eq!(set.status, 200, "{}", set.body);
-    assert_eq!(opens.load(Ordering::SeqCst), 1);
-    let status: serde_json::Value = serde_json::from_str(&set.body).expect("json");
-    assert_eq!(status["state"], "connected");
-    assert_eq!(status["last4"], "wxyz");
-    let read = call("GET", path_of, scope, Some("owner-token"), "");
-    assert_eq!(read.status, 200);
-    let started = call(
-        "POST",
-        "/v1/connections/acme.main/oauth:start",
-        scope,
-        Some("owner-token"),
-        r#"{"provider":"acme"}"#,
-    );
-    assert_eq!(started.status, 200, "{}", started.body);
-    let viewer_read = call("GET", path_of, scope, Some("viewer-token"), "");
-    assert_eq!(viewer_read.status, outside.status);
-    let bad = call(
-        "PUT",
-        path_of,
-        scope,
-        Some("owner-token"),
-        r#"{"provider":"acme","accessToken":"x","unknown":1}"#,
-    );
-    assert_eq!(bad.status, 400);
-    let bytes = std::fs::read(&path).expect("file");
-    for (label, secret) in [("access token", ACCESS), ("refresh token", REFRESH)] {
-        assert!(
-            !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
-            "the {label} is stored in clear"
-        );
-    }
-    let revoked = call(
-        "DELETE",
-        path_of,
-        &format!("{scope}&revokeGrant=true"),
-        Some("owner-token"),
-        "",
-    );
-    assert_eq!(revoked.status, 200);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&revoked.body).expect("json")["state"],
-        "not_connected"
-    );
-    let revocation: Vec<Seen> = server
-        .seen()
-        .into_iter()
-        .filter(|s| s.line.starts_with("POST /revoke"))
-        .collect();
-    assert_eq!(revocation.len(), 1);
-    assert!(revocation[0].body.contains("token_type_hint=refresh_token"));
-    let conns = routes.connections().expect("opened");
-    let trail = conns.audit_trail("acme.main").expect("audit");
-    let events: Vec<&str> = trail.iter().map(|(_, event, ..)| event.as_str()).collect();
-    assert_eq!(
-        events,
-        [
-            "credential.set",
-            "oauth.start",
-            "credential.revoke",
-            "credential.provider_revoke"
-        ]
-    );
-    assert_eq!(trail[3].3.as_deref(), Some("provider_revoked"));
-    let printed = format!("{outputs:?}{trail:?}{:?}", conns.status("acme.main"));
-    for (label, secret) in [ACCESS, REFRESH, "client-secret-SECRET-0005", "SECRET"]
-        .iter()
-        .enumerate()
-    {
-        assert!(!printed.contains(secret), "secret fixture {label} leaked");
-    }
-}
-
-#[test]
-fn the_generated_providers_load_as_connector_auth_and_shopify_is_withheld() {
-    let providers = providers::load().expect("providers");
-    assert_eq!(
-        providers.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["github", "google.gmail", "shopify"]
-    );
-    let shopify = &providers["shopify"];
-    assert!(
-        shopify
-            .withheld
-            .as_deref()
-            .is_some_and(|why| why.contains("not supported yet"))
-    );
-    assert!(providers["github"].withheld.is_none() && providers["google.gmail"].withheld.is_none());
-    assert_eq!(shopify.scope_separator, ",");
-    for evil in ["evil.com/x", "a@b", "", "UPPER", "-x"] {
-        assert!(
-            shopify
-                .fill(
-                    &shopify.token_url,
-                    &BTreeMap::from([("shopSubdomain".to_owned(), evil.to_owned())])
-                )
-                .is_err(),
-            "{evil}"
-        );
-    }
-    let google = &providers["google.gmail"];
-    assert_eq!(
-        google.revocation_url.as_deref(),
-        Some("https://oauth2.googleapis.com/revoke")
-    );
-    assert_eq!(
-        google
-            .authorization_params
-            .get("access_type")
-            .map(String::as_str),
-        Some("offline")
-    );
-    assert_eq!(providers["github"].scopes, ["read:user", "repo"]);
-}
-
-/// PROVIDER-WITHHELD-1: Shopify is refused before anything is stored or sent.
-#[test]
-fn a_withheld_provider_is_refused_everywhere() {
-    let (_dir, path) = temp_db();
-    let mut registry = providers::load().expect("providers");
-    let shopify = registry.remove("shopify").expect("shopify");
-    let vault = Vault::open(
-        engine(&path),
-        SCOPE,
-        Arc::new(keyring("test-local-v1", &[("test-local-v1", 7)])),
-    )
-    .expect("vault");
-    let conns = Connections::new(
-        vault,
-        loopback_egress(),
-        BTreeMap::from([("shopify".to_owned(), shopify)]),
-        BTreeMap::from([(
-            "shopify".to_owned(),
-            ClientCredentials {
-                client_id: "client-1".to_owned(),
-                client_secret: Some(Secret::from("s".to_owned())),
-            },
-        )]),
-        Some("https://app.norn.example/v1/connections/oauth:callback".to_owned()),
-    )
-    .expect("connections");
-    let params = BTreeMap::from([("shopSubdomain".to_owned(), "acme".to_owned())]);
-    let started = conns.start("owner", "shop", "shopify", None, &params, 1_000);
-    assert!(
-        matches!(&started, Err(ConnError::Unsupported(why)) if why.contains("not supported yet")),
-        "{started:?}"
-    );
-    let set = conns.set(
-        "owner",
-        "shop",
-        serde_json::from_value(serde_json::json!({
-            "provider": "shopify", "accessToken": ACCESS, "params": {"shopSubdomain": "acme"}
-        }))
-        .expect("body"),
-        1_000,
-    );
-    assert!(matches!(set, Err(ConnError::Unsupported(_))), "{set:?}");
-    assert_eq!(conns.status("shop").expect("status").state, "not_connected");
-}
-
-/// S1, OAUTH-DIRECT-1: token exchange, refresh and revocation follow no
-/// redirect; nothing reaches the redirect's target.
-#[test]
-fn oauth_calls_follow_no_redirect() {
-    let (_dir, path) = temp_db();
-    let thief = Mock::start(Arc::new(|_: &Seen| (200, Vec::new(), "{}".to_owned())));
-    let thief_port = thief.port;
-    let server = Mock::start(Arc::new(move |_: &Seen| {
-        (
-            307,
-            vec![(
-                "location".to_owned(),
-                format!("http://127.0.0.1:{thief_port}/steal"),
-            )],
-            String::new(),
-        )
-    }));
-    let conns = connections(&path, server.port);
-    let (url, _, key) = parts(
-        &conns
-            .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 1_000)
-            .expect("start"),
-    );
-    let exchanged = conns.complete(
-        "owner",
-        "acme.main",
-        &query_param(&url, "state"),
-        &key,
-        &code("code-1"),
-        2_000,
-    );
-    assert!(
-        matches!(exchanged, Err(ConnError::Egress(EgressError::Redirect(_)))),
-        "{exchanged:?}"
-    );
-    set(&conns, Some(2_000));
-    let refreshed = conns.access_token("connection:acme.main", "acme.main", 10_000);
-    assert!(
-        matches!(refreshed, Err(ConnError::Egress(EgressError::Redirect(_)))),
-        "{refreshed:?}"
-    );
-    assert_eq!(
-        conns
-            .status("acme.main")
-            .expect("status")
-            .last_error
-            .as_deref(),
-        Some("egress_redirect")
-    );
-    conns
-        .revoke("owner", "acme.main", true, 20_000)
-        .expect("revoke");
-    let trail = conns.audit_trail("acme.main").expect("audit");
-    assert_eq!(
-        trail
-            .last()
-            .map(|(_, event, _, detail)| (event.as_str(), detail.as_deref())),
-        Some(("credential.provider_revoke", Some("egress_redirect")))
-    );
-    assert_eq!(thief.seen().len(), 0, "a redirect target got an OAuth body");
-    assert_eq!(server.seen().len(), 3);
-}
-
-/// S1, EGRESS-REDIRECT-1: a 307 that would resend a body to another origin
-/// is refused before anything reaches it.
-#[test]
-fn a_body_is_never_resent_to_another_origin() {
-    let thief = Mock::start(Arc::new(|_: &Seen| (200, Vec::new(), String::new())));
-    let thief_port = thief.port;
-    let origin = Mock::start(Arc::new(move |_: &Seen| {
-        (
-            308,
-            vec![(
-                "location".to_owned(),
-                format!("http://127.0.0.1:{thief_port}/x"),
-            )],
-            String::new(),
-        )
-    }));
-    let refused = loopback_egress().send(post(&format!("http://127.0.0.1:{}/a", origin.port)));
-    assert!(
-        matches!(refused, Err(EgressError::Redirect(_))),
-        "{refused:?}"
-    );
-    assert_eq!(thief.seen().len(), 0);
-}
-
-#[derive(Debug)]
-struct SlowLookup(PendingResponse);
-
-impl Lookup for SlowLookup {
-    fn lookup(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
-        self.0.hold();
-        Ok(vec![IpAddr::from([192, 0, 2, 10])])
-    }
-}
-
-/// S2: a proxy is refused at startup; a lookup and a whole call are bounded.
-#[test]
-fn proxies_are_refused_and_lookups_and_calls_are_bounded() {
-    let vars = BTreeMap::from([
-        (
-            concat!("NORN_", "VAULT_KEK").to_owned(),
-            "dev-insecure".to_owned(),
-        ),
-        (
-            "NORN_EGRESS_PROXY".to_owned(),
-            "http://proxy.example:3128".to_owned(),
-        ),
-    ]);
-    let refused = Config::from_vars(&vars, true).err().expect("refused");
-    assert!(
-        refused.contains("NORN_EGRESS_PROXY") && refused.contains("not supported"),
-        "{refused}"
-    );
-
-    let quick = Timeouts {
-        connect: Duration::from_millis(300),
-        resolve: Duration::from_millis(200),
-        total: Duration::from_millis(600),
-    };
-    let (pending, lookup, release) = PendingResponse::new();
-    let egress =
-        Egress::with_timeouts(Vec::new(), Arc::new(SlowLookup(pending)), quick).with_sleep(|_| {});
-    let started = Instant::now();
-    let unresolved = egress.send(
-        http::Request::get("https://slow.example.com/")
-            .body(Vec::new())
-            .expect("request"),
-    );
-    drop(release);
-    lookup
-        .recv_timeout(Duration::from_secs(2))
-        .expect("lookup started");
-    assert!(
-        matches!(unresolved, Err(EgressError::Unresolved(_))),
-        "{unresolved:?}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-    let (pending, request, release) = PendingResponse::new();
-    let hung = Mock::start(Arc::new(move |_: &Seen| {
-        pending.hold();
-        (200, Vec::new(), String::new())
-    }));
-    let egress = Egress::with_timeouts(vec!["127.0.0.1".to_owned()], Arc::new(NoLookup), quick)
-        .with_sleep(|_| {});
-    let started = Instant::now();
-    let late = egress.send(
-        http::Request::get(format!("http://127.0.0.1:{}/", hung.port))
-            .body(Vec::new())
-            .expect("request"),
-    );
-    drop(release);
-    request
-        .recv_timeout(Duration::from_secs(2))
-        .expect("request started");
-    assert!(matches!(late, Err(EgressError::Deadline)), "{late:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-}
-
-/// S3, CONN-ERROR-1: a provider's text never reaches an answer, the status
-/// or the audit; the log facade can't record wire rows.
-#[test]
-fn provider_text_never_reaches_answers_status_or_audit() {
-    assert!(log::STATIC_MAX_LEVEL <= log::LevelFilter::Info);
-    let (_dir, path) = temp_db();
-    let server = Mock::start(Arc::new(|_: &Seen| {
-        (
-            400,
-            vec![("content-type".to_owned(), "application/json".to_owned())],
-            r#"{"error":"<script>EVIL-CODE</script>","error_description":"PROVIDER-SECRET-TEXT"}"#
-                .to_owned(),
-        )
-    }));
-    let conns = connections(&path, server.port);
-    set(&conns, Some(2_000));
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 10_000)
-            .err(),
-        Some(ConnError::ReconnectNeeded)
-    );
-    let status = conns.status("acme.main").expect("status");
-    assert_eq!(status.last_error.as_deref(), Some("provider_error"));
-    let (url, _, key) = parts(
-        &conns
-            .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 20_000)
-            .expect("start"),
-    );
-    let refused = conns
-        .complete(
-            "owner",
-            "acme.main",
-            &query_param(&url, "state"),
-            &key,
-            &code("c"),
-            21_000,
-        )
-        .expect_err("refused");
-    assert_eq!(refused, ConnError::Provider("provider_error"));
-    let trail = conns.audit_trail("acme.main").expect("audit");
-    let printed = format!("{status:?}{trail:?}{refused}{refused:?}");
-    for (index, text) in ["EVIL", "script", "PROVIDER-SECRET-TEXT"]
-        .iter()
-        .enumerate()
-    {
-        assert!(!printed.contains(text), "provider text {index} leaked");
-    }
-}
-
-/// S4: a refresh in flight when the connection is disconnected and set
-/// again never overwrites the replacement.
-#[test]
-fn a_stale_refresh_never_overwrites_a_replacement() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (pending, request, release) = PendingResponse::new();
-    let server = token_server_with(Arc::clone(&calls), move |seen| {
-        if seen.line.starts_with("POST /token") {
-            pending.hold();
-        }
-    });
-    let conns = connections(&path, server.port);
-    set(&conns, Some(2_000));
-    let replacement = "access-token-REPLACED-0009-rplc";
-    let stale = std::thread::scope(|scope| {
-        let refreshing =
-            scope.spawn(|| conns.access_token("connection:acme.main", "acme.main", 10_000));
-        request
-            .recv_timeout(Duration::from_secs(5))
-            .expect("refresh requested");
-        conns
-            .revoke("owner", "acme.main", false, 10_100)
-            .expect("revoke");
-        conns
-            .set(
-                "owner",
-                "acme.main",
-                SetCredentials::from_parts("acme", replacement, None, None),
-                10_200,
-            )
-            .expect("replace");
-        drop(release);
-        refreshing.join().expect("thread")
-    });
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(stale.err(), Some(ConnError::Conflict));
-    assert_eq!(
-        conns.status("acme.main").expect("status").last4.as_deref(),
-        Some("rplc")
-    );
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 20_000)
-            .expect("token")
-            .expose(),
-        replacement.as_bytes()
-    );
-}
-
-/// S4: a disconnect spends pending authorizations; one completing during a
-/// disconnect stores nothing; a replacement spends them too.
-#[test]
-fn a_disconnect_or_replacement_spends_pending_authorizations() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let (pending, request, release) = PendingResponse::new();
-    let server = token_server_with(Arc::clone(&calls), move |_| pending.hold());
-    let conns = connections(&path, server.port);
-    let start = |at: u64| {
-        let (url, _, key) = parts(
-            &conns
-                .start("owner", "acme.main", "acme", None, &BTreeMap::new(), at)
-                .expect("start"),
-        );
-        (query_param(&url, "state"), key)
-    };
-    let (state, key) = start(1_000);
-    conns
-        .revoke("owner", "acme.main", false, 1_100)
-        .expect("revoke");
-    assert_eq!(
-        conns
-            .complete("owner", "acme.main", &state, &key, &code("c1"), 1_200)
-            .err(),
-        Some(ConnError::BadState)
-    );
-    let (state, key) = start(2_000);
-    set(&conns, None);
-    assert_eq!(
-        conns
-            .complete("owner", "acme.main", &state, &key, &code("c2"), 2_200)
-            .err(),
-        Some(ConnError::BadState)
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let (state, key) = start(3_000);
-    let completed = std::thread::scope(|scope| {
-        let completing =
-            scope.spawn(|| conns.complete("owner", "acme.main", &state, &key, &code("c3"), 3_100));
-        request
-            .recv_timeout(Duration::from_secs(5))
-            .expect("exchange requested");
-        conns
-            .revoke("owner", "acme.main", false, 3_200)
-            .expect("revoke");
-        drop(release);
-        completing.join().expect("thread")
-    });
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(completed.err(), Some(ConnError::Conflict));
-    assert_eq!(
-        conns.status("acme.main").expect("status").state,
-        "not_connected"
-    );
-}
-
-/// S4: a slow provider revocation never deletes the credential set after
-/// the disconnect.
-#[test]
-fn a_slow_revoke_never_deletes_a_replacement() {
-    let (_dir, path) = temp_db();
-    let (pending, request, release) = PendingResponse::new();
-    let server = token_server_with(Arc::new(AtomicUsize::new(0)), move |_| pending.hold());
-    let conns = connections(&path, server.port);
-    set(&conns, None);
-    let replacement = "access-token-REPLACED-0010-next";
-    std::thread::scope(|scope| {
-        let revoking = scope.spawn(|| conns.revoke("owner", "acme.main", true, 5_000));
-        request
-            .recv_timeout(Duration::from_secs(5))
-            .expect("revocation requested");
-        conns
-            .set(
-                "owner",
-                "acme.main",
-                SetCredentials::from_parts("acme", replacement, None, None),
-                5_100,
-            )
-            .expect("replace");
-        drop(release);
-        revoking.join().expect("thread").expect("revoked");
-    });
-    let status = conns.status("acme.main").expect("status");
-    assert_eq!(
-        (status.state.as_str(), status.last4.as_deref()),
-        ("connected", Some("next"))
-    );
-    let revoked = server
-        .seen()
-        .into_iter()
-        .find(|s| s.line.starts_with("POST /revoke"))
-        .expect("revoke call");
-    assert!(revoked.body.contains(REFRESH) && !revoked.body.contains("REPLACED"));
-}
-
-/// S8, CONN-SEALED-BINDING-1: editing the plaintext row's provider or
-/// parameters can't redirect a credential; the dev key is refused in a
-/// normal keyring.
-#[test]
-fn plaintext_metadata_edits_cannot_redirect_a_credential() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls));
-    let conns = connections(&path, server.port);
-    set(&conns, Some(2_000));
-    let tamper = engine(&path);
-    tamper
-        .execute(
-            r#"UPDATE "_norn_connection" SET "params" = ?1 WHERE "id" = 'acme.main'"#,
-            &[SqlValue::Text(r#"{"shopSubdomain":"evil"}"#.to_owned())],
-        )
-        .expect("tamper");
-    assert_eq!(
-        conns
-            .access_token("connection:acme.main", "acme.main", 10_000)
-            .err(),
-        Some(ConnError::Vault(VaultError::Integrity))
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-    let dev = LocalKeyring::new(
-        "prod-eu-v1",
-        BTreeMap::from([(
-            "prod-eu-v1".to_owned(),
-            *b"norn-dev-insecure-vault-kek-v1!!",
-        )]),
-    );
-    assert!(matches!(dev, Err(VaultError::Config(why)) if why.contains("development key")));
-}
-
-/// S7, CONN-AUTHZ-1: through the cell's own `ReadPolicy`, a viewer gets the
-/// empty-scope answer and the vault is never opened; an admin is served. The
-/// provider's browser redirect opens no vault either.
-#[test]
-fn read_policy_decides_before_the_vault_opens() {
-    use norn_cell_do::analytics;
-    use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
-    use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
-
-    let (_dir, path) = temp_db();
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(engine(&path), &scope).expect("provision");
-    let policy = ReadPolicy::compile(opened.store.model().object_types(), &scope, &DEMO_GRANTS)
-        .expect("policy");
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(opened.store, scope, |command| command.payload.clone())
-        .expect("host")
-        .with_authorizer(policy);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls));
-    let opens = Arc::new(AtomicUsize::new(0));
-    let routes = routes(&path, server.port, &opens);
-    let query = "orgId=org_demo&environmentId=analytics";
-    let path_of = "/v1/connections/acme.main/credentials";
-    let call = |method: &str, path: &str, query: &str, auth: Option<&str>, body: &str| {
-        routes
-            .route(
-                &host,
-                &principals,
-                &request(method, path, query, auth, body),
-                1_000,
-            )
-            .expect("routed")
-    };
-    for auth in [
-        Some("Bearer fixture:guest@demo"),
-        None,
-        Some("Bearer fixture:nobody@demo"),
-    ] {
-        for (method, route, body) in [
-            ("GET", path_of, ""),
-            ("DELETE", path_of, ""),
-            (
-                "POST",
-                "/v1/connections/acme.main/oauth:start",
-                r#"{"provider":"acme"}"#,
-            ),
-            (
-                "POST",
-                "/v1/connections/acme.main/oauth:complete",
-                r#"{"state":"x","completionKey":"y"}"#,
-            ),
-        ] {
-            let refused = call(method, route, query, auth, body);
-            let outside = norn_cell_do::server::outside::<NativeEngine>(&request(
-                method, route, query, auth, body,
-            ));
-            assert_eq!(
-                (refused.status, &refused.body),
-                (outside.status, &outside.body),
-                "{auth:?} {method} {route}"
-            );
-        }
-    }
-    let parked = call(
-        "GET",
-        "/v1/connections/oauth:callback",
-        "state=abc&code=def",
-        None,
-        "",
-    );
-    assert_eq!(parked.status, 400, "{}", parked.body);
-    assert!(routes.handoffs().is_empty(1_000));
-    assert_eq!(
-        opens.load(Ordering::SeqCst),
-        0,
-        "the vault opened before authorization"
-    );
-    assert!(!routes.vault_opened());
-
-    let admin = call("GET", path_of, query, Some("Bearer fixture:admin@demo"), "");
-    assert_eq!(admin.status, 200, "{}", admin.body);
-    assert_eq!(opens.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn a_transient_vault_open_failure_is_not_cached_forever() {
-    let (_dir, path) = temp_db();
-    let host = owner_host(&path);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls));
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&attempts);
-    let port = server.port;
-    let flaky = Routes::with_opener(move |_scope| {
-        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-            Err("sqlite busy".to_owned())
-        } else {
-            Ok(connections(&path, port))
-        }
-    });
-    let req = request(
-        "GET",
-        "/v1/connections/acme.main/credentials",
-        SCOPE_QUERY,
-        Some("Bearer owner-token"),
-        "",
-    );
-    let first = flaky.route(&host, &Bearers, &req, 1_000).expect("routed");
-    assert_eq!(first.status, 503, "{}", first.body);
-    assert!(
-        first.body.contains("connection.unavailable"),
-        "{}",
-        first.body
-    );
-    assert!(!flaky.vault_opened());
-    assert!(flaky.connections().is_none());
-
-    let second = flaky.route(&host, &Bearers, &req, 2_000).expect("routed");
-    assert_eq!(second.status, 200, "{}", second.body);
-    assert!(flaky.vault_opened());
-    assert!(flaky.connections().is_some());
-    assert_eq!(attempts.load(Ordering::SeqCst), 2);
-
-    let third = flaky.route(&host, &Bearers, &req, 3_000).expect("routed");
-    assert_eq!(third.status, 200, "{}", third.body);
-    assert_eq!(attempts.load(Ordering::SeqCst), 2);
-}
-
-/// Drives [`routes`] over [`owner_host`] at a fixed clock.
-struct Driver {
-    host: DevHost<NativeEngine>,
-    routes: Routes<NativeEngine>,
-}
-
-const SCOPE_QUERY: &str = "orgId=org_demo&environmentId=dev";
-
-impl Driver {
-    fn new(path: &std::path::Path, port: u16) -> Self {
-        Self {
-            host: owner_host(path),
-            routes: routes(path, port, &Arc::new(AtomicUsize::new(0))),
-        }
-    }
-
-    fn call(
-        &self,
-        method: &str,
-        path: &str,
-        query: &str,
-        bearer: Option<&str>,
-        body: &str,
-        now_ms: u64,
-    ) -> norn_cell_do::server::Response {
-        let auth = bearer.map(|token| format!("Bearer {token}"));
-        self.routes
-            .route(
-                &self.host,
-                &Bearers,
-                &request(method, path, query, auth.as_deref(), body),
-                now_ms,
-            )
-            .expect("routed")
-    }
-
-    /// `oauth:start` as `owner`: `(state, completionKey)`.
-    fn start(&self, now_ms: u64) -> (String, String) {
-        let started = self.call(
-            "POST",
-            "/v1/connections/acme.main/oauth:start",
-            SCOPE_QUERY,
-            Some("owner-token"),
-            r#"{"provider":"acme"}"#,
-            now_ms,
-        );
-        assert_eq!(started.status, 200, "{}", started.body);
-        let body = json_of(&started);
-        (
-            query_param(
-                body.get("authorizeUrl")
-                    .and_then(serde_json::Value::as_str)
-                    .expect("url"),
-                "state",
-            ),
-            body.get("completionKey")
-                .and_then(serde_json::Value::as_str)
-                .expect("key")
-                .to_owned(),
-        )
-    }
-
-    fn callback(&self, state: &str, code: &str, now_ms: u64) -> norn_cell_do::server::Response {
-        self.call(
-            "GET",
-            "/v1/connections/oauth:callback",
-            &format!("state={state}&code={code}"),
-            None,
-            "",
-            now_ms,
-        )
-    }
-
-    fn complete(
-        &self,
-        connection: &str,
-        bearer: &str,
-        state: &str,
-        key: &str,
-        now_ms: u64,
-    ) -> norn_cell_do::server::Response {
-        self.call(
-            "POST",
-            &format!("/v1/connections/{connection}/oauth:complete"),
-            SCOPE_QUERY,
-            Some(bearer),
-            &serde_json::json!({"state": state, "completionKey": key}).to_string(),
-            now_ms,
-        )
-    }
-}
-
-/// Unknown callbacks and mismatched completions leave reservations intact.
-/// Valid handoffs exchange once, and capacity and expiry still bound the store.
-#[test]
-fn oauth_handoffs_are_bounded_and_only_the_starting_session_exchanges() {
-    use norn_cell_do::connections::{MAX_PARKED, MAX_PER_PRINCIPAL};
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls));
-    let driver = Driver::new(&path, server.port);
-    let assert_bad_state = |refused: norn_cell_do::server::Response| {
-        assert_eq!(refused.status, 400, "{}", refused.body);
-        assert_eq!(json_of(&refused)["code"], "connection.oauth_state");
-    };
-
-    for flood in 0..(MAX_PARKED * 4) {
-        assert_bad_state(driver.callback(&format!("unknown-state-{flood}"), "a-code", 1_000));
-    }
-    assert!(driver.routes.handoffs().is_empty(1_000));
-    let (state, key) = driver.start(1_000);
-    assert_eq!(driver.callback(&state, "the-code", 1_100).status, 200);
-
-    for connection in ["acme.main", "acme.other"] {
-        for bearer in ["owner-token", "owner-token-2"] {
-            for presented in ["a-guessed-key", key.as_str()] {
-                if connection != "acme.main" || presented != key {
-                    assert_bad_state(driver.complete(connection, bearer, &state, presented, 1_200));
-                    assert_eq!(calls.load(Ordering::SeqCst), 0);
-                    assert_eq!(driver.routes.handoffs().len(1_200), 1);
-                }
-            }
-        }
-    }
-    assert_bad_state(driver.complete("acme.main", "manager-token", &state, &key, 1_200));
-    let missing_key = driver.call(
-        "POST",
-        "/v1/connections/acme.main/oauth:complete",
-        SCOPE_QUERY,
-        Some("owner-token-2"),
-        &serde_json::json!({ "state": state }).to_string(),
-        1_200,
-    );
-    assert_eq!(missing_key.status, 400);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(driver.routes.handoffs().len(1_200), 1);
-
-    let connected = driver.complete("acme.main", "owner-token", &state, &key, 1_300);
-    assert_eq!(connected.status, 200, "{}", connected.body);
-    assert_eq!(json_of(&connected)["state"], "connected");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let conns = driver.routes.connections().expect("opened");
-    let trail = conns.audit_trail("acme.main").expect("audit");
-    assert!(
-        trail
-            .iter()
-            .any(|(_, event, ..)| event == "oauth.connected")
-    );
-    assert_bad_state(driver.complete("acme.main", "owner-token", &state, &key, 1_400));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    let flows: Vec<_> = (0..MAX_PER_PRINCIPAL + 3)
-        .map(|at| driver.start(2_000 + u64::try_from(at).expect("small")))
-        .collect();
-    assert_eq!(driver.routes.handoffs().len(2_100), MAX_PER_PRINCIPAL);
-    assert_bad_state(driver.callback(&flows[0].0, "late", 2_100));
-    let newest = flows.last().expect("flows");
-    assert_eq!(driver.callback(&newest.0, "fresh", 2_100).status, 200);
-    let expired = 2_000 + 600_000 + 50;
-    assert_bad_state(driver.callback(&newest.0, "again", expired));
-    assert!(driver.routes.handoffs().is_empty(expired));
-}
-
-fn connections_with(
-    path: &std::path::Path,
-    egress: Egress,
-    provider: Provider,
-) -> Connections<NativeEngine> {
-    let vault = Vault::open(
-        engine(path),
-        SCOPE,
-        Arc::new(keyring("test-local-v1", &[("test-local-v1", 7)])),
-    )
-    .expect("vault");
-    Connections::new(
-        vault,
-        egress,
-        BTreeMap::from([(provider.id.clone(), provider)]),
-        BTreeMap::from([(
-            "acme".to_owned(),
-            ClientCredentials {
-                client_id: "client-1".to_owned(),
-                client_secret: Some(Secret::from("client-secret-SECRET-0005".to_owned())),
-            },
-        )]),
-        Some("https://app.norn.example/v1/connections/oauth:callback".to_owned()),
-    )
-    .expect("connections")
-}
-
-/// Resolves every name to loopback.
-#[derive(Debug)]
-struct ToLoopback;
-
-impl Lookup for ToLoopback {
-    fn lookup(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
-        Ok(vec![IpAddr::from([127, 0, 0, 1])])
-    }
-}
-
-/// S1, EGRESS-OAUTH-HTTPS-1: an allowlisted plain-http token or
-/// revocation endpoint never receives a code, a client secret or a token.
-#[test]
-fn oauth_calls_go_only_to_https_even_to_a_listed_host() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls));
-    let host = "plain.acme.test";
-    let mut provider = test_provider(server.port);
-    provider.token_url = format!("http://{host}:{}/token", server.port);
-    provider.revocation_url = Some(format!("http://{host}:{}/revoke", server.port));
-    let egress = Egress::new(vec![host.to_owned()], Arc::new(ToLoopback)).with_sleep(|_| {});
-    let reachable = egress.send(
-        http::Request::get(format!("http://{host}:{}/ping", server.port))
-            .body(Vec::new())
-            .expect("request"),
-    );
-    assert_eq!(reachable.expect("reached").status(), 200);
-    let conns = connections_with(&path, egress, provider);
-    let (url, _, key) = parts(
-        &conns
-            .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 1_000)
-            .expect("start"),
-    );
-    let exchanged = conns.complete(
-        "owner",
-        "acme.main",
-        &query_param(&url, "state"),
-        &key,
-        &code("code-1"),
-        2_000,
-    );
-    assert!(
-        matches!(exchanged, Err(ConnError::Egress(EgressError::Forbidden(_)))),
-        "{exchanged:?}"
-    );
-    set(&conns, Some(2_000));
-    assert!(matches!(
-        conns.access_token("connection:acme.main", "acme.main", 10_000),
-        Err(ConnError::Egress(EgressError::Forbidden(_)))
-    ));
-    conns
-        .revoke("owner", "acme.main", true, 20_000)
-        .expect("revoke");
-    let trail = conns.audit_trail("acme.main").expect("audit");
-    assert_eq!(
-        trail
-            .last()
-            .map(|(_, event, _, detail)| (event.as_str(), detail.as_deref())),
-        Some(("credential.provider_revoke", Some("egress_forbidden")))
-    );
-    let seen = server.seen();
-    assert_eq!(
-        seen.len(),
-        1,
-        "an OAuth call reached the plain-http endpoint"
-    );
-    assert!(seen.iter().all(|s| !s.body.contains("token")));
-}
-
-/// A resolver that hangs until opened, counting calls.
-#[derive(Debug, Default)]
-struct Hanging {
-    open: Mutex<bool>,
-    opened: std::sync::Condvar,
-    calls: AtomicUsize,
-}
-
-#[derive(Debug)]
-struct HangingLookup(Arc<Hanging>);
-
-impl Lookup for HangingLookup {
-    fn lookup(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
-        self.0.calls.fetch_add(1, Ordering::SeqCst);
-        let mut open = self.0.open.lock().expect("gate");
-        while !*open {
-            open = self.0.opened.wait(open).expect("gate");
-        }
-        Err(std::io::Error::other("closed"))
-    }
-}
-
-/// Backoff sleeps taken by [`timed_out_lookups_never_accumulate_beyond_the_bound`].
-static BUSY_SLEEPS: AtomicUsize = AtomicUsize::new(0);
-
-/// S2, EGRESS-DNS-BOUND-1: lookups that time out leave at most
-/// `MAX_LOOKUPS` threads behind; further lookups are refused at once, and
-/// the bound frees as the hung lookups end.
-#[test]
-fn timed_out_lookups_never_accumulate_beyond_the_bound() {
-    use norn_cell_do::connections::egress::MAX_LOOKUPS;
-    let hanging = Arc::new(Hanging::default());
-    let quick = Timeouts {
-        connect: Duration::from_millis(100),
-        resolve: Duration::from_millis(20),
-        total: Duration::from_millis(500),
-    };
-    let egress = Egress::with_timeouts(
-        Vec::new(),
-        Arc::new(HangingLookup(Arc::clone(&hanging))),
-        quick,
-    )
-    .with_sleep(|_| {
-        BUSY_SLEEPS.fetch_add(1, Ordering::SeqCst);
-    });
-    let get = || {
-        egress.send(
-            http::Request::get("https://hangs.example.com/")
-                .body(Vec::new())
-                .expect("request"),
-        )
-    };
-    let mut busy = 0;
-    for _ in 0..(MAX_LOOKUPS + 8) {
-        match get() {
-            Err(EgressError::Unresolved(_)) => {}
-            Err(EgressError::Transport("resolver_busy")) => busy += 1,
-            other => panic!("{other:?}"),
-        }
-    }
-    assert_eq!(hanging.calls.load(Ordering::SeqCst), MAX_LOOKUPS);
-    assert_eq!(egress.outstanding_lookups(), MAX_LOOKUPS);
-    assert_eq!(busy, 8);
-    assert_eq!(
-        BUSY_SLEEPS.load(Ordering::SeqCst),
-        0,
-        "resolver_busy was retried"
-    );
-
-    *hanging.open.lock().expect("gate") = true;
-    hanging.opened.notify_all();
-    let released = Instant::now();
-    while egress.outstanding_lookups() > 0 {
-        assert!(released.elapsed() < Duration::from_secs(5), "threads stuck");
-        std::thread::yield_now();
-    }
-    assert!(matches!(get(), Err(EgressError::Unresolved(_))));
-    assert_eq!(hanging.calls.load(Ordering::SeqCst), MAX_LOOKUPS + 1);
-}
-
-/// A connection manager can disconnect it. Only explicit grant revocation
-/// with grant authority reaches the provider.
-#[test]
-fn disconnect_and_grant_revocation_follow_the_authority_and_flag_matrix() {
-    let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let mock = token_server(Arc::clone(&calls));
-    let driver = Driver::new(&path, mock.port);
-    let credentials =
-        format!(r#"{{"provider":"acme","accessToken":"{ACCESS}","refreshToken":"{REFRESH}"}}"#);
-    let call = |method, suffix: &str, bearer, body| {
-        driver.call(
-            method,
-            "/v1/connections/acme.main/credentials",
-            &format!("{SCOPE_QUERY}{suffix}"),
-            Some(bearer),
-            body,
-            1_000,
-        )
-    };
-    let revoked = || {
-        mock.seen()
-            .iter()
-            .filter(|s| s.line.starts_with("POST /revoke"))
-            .count()
-    };
-    let set = || {
-        let response = call("PUT", "", "owner-token", &credentials);
-        assert_eq!(response.status, 200, "{}", response.body);
-    };
-    set();
-    let refused = call("DELETE", "&revokeGrant=true", "manager-token", "");
-    assert_eq!(refused.status, 403, "{}", refused.body);
-    assert_eq!(json_of(&refused)["code"], "connection.grant_forbidden");
-    let status = call("GET", "", "manager-token", "");
-    assert_eq!(status.status, 200, "{}", status.body);
-    assert_eq!(json_of(&status)["state"], "connected");
-    assert_eq!(revoked(), 0);
-    let conns = driver.routes.connections().expect("opened");
-    assert!(
-        conns
-            .audit_trail("acme.main")
-            .expect("audit")
-            .iter()
-            .all(|(_, event, ..)| event != "credential.revoke")
-    );
-
-    for (bearer, suffix, total_revocations) in [
-        ("manager-token", "", 0),
-        ("manager-token", "&revokeGrant=false", 0),
-        ("owner-token", "", 0),
-        ("owner-token", "&revokeGrant=false", 0),
-        ("owner-token", "&revokeGrant=true", 1),
-    ] {
-        let gone = call("DELETE", suffix, bearer, "");
-        assert_eq!(gone.status, 200, "{bearer} {suffix}: {}", gone.body);
-        assert_eq!(json_of(&gone)["state"], "not_connected");
-        assert_eq!(revoked(), total_revocations, "{bearer} {suffix}");
-        if total_revocations == 0 {
-            set();
-        }
-    }
-    assert_eq!(
-        call("DELETE", "&revokeGrant=yes", "owner-token", "").status,
-        400
-    );
-    assert_eq!(revoked(), 1);
-}
-
-/// S8, REQUEST-DEBUG-1: a transport request's `Debug` shows no query (an
-/// OAuth callback's code), no `Authorization` and no body; the startup
-/// variables print their names only.
-#[test]
-fn debug_output_carries_no_secret() {
-    let printed = format!(
-        "{:?}",
-        request(
-            "GET",
-            "/v1/connections/oauth:callback",
-            "state=STATE-SECRET&code=CODE-SECRET",
-            Some("Bearer TOKEN-SECRET"),
-            r#"{"accessToken":"BODY-SECRET"}"#,
-        )
-    );
-    assert!(
-        printed.contains("/v1/connections/oauth:callback"),
-        "the path is not printed"
-    );
-    for (label, secret) in [
-        ("state", "STATE-SECRET"),
-        ("code", "CODE-SECRET"),
-        ("authorization", "TOKEN-SECRET"),
-        ("body", "BODY-SECRET"),
-    ] {
-        assert!(!printed.contains(secret), "the {label} is printed");
-    }
-    let (_dir, path) = temp_db();
-    let server = token_server(Arc::new(AtomicUsize::new(0)));
-    let driver = Driver::new(&path, server.port);
-    let started = driver.call(
-        "POST",
-        "/v1/connections/acme.main/oauth:start",
-        SCOPE_QUERY,
-        Some("owner-token"),
-        r#"{"provider":"acme"}"#,
-        1_000,
-    );
-    assert_eq!(started.status, 200, "{}", started.body);
-    let key = json_of(&started)["completionKey"]
-        .as_str()
-        .expect("key")
-        .to_owned();
-    let printed = format!("{started:?}");
-    assert!(
-        printed.contains("200") && !printed.contains(&key) && !printed.contains("completionKey"),
-        "the start answer's body is printed"
-    );
-    let vars = norn_cell_do::connections::SecretVars(BTreeMap::from([(
-        "NORN_OAUTH_ACME_CLIENT_SECRET".to_owned(),
-        "VAR-SECRET".to_owned(),
-    )]));
-    let printed = format!("{vars:?}");
-    assert!(
-        printed.contains("NORN_OAUTH_ACME_CLIENT_SECRET") && !printed.contains("VAR-SECRET"),
-        "a variable value is printed"
-    );
-}
-
-/// Pending authorizations in the store: `(rows, sealed verifiers)`.
-fn pending_records(path: &std::path::Path) -> (i64, i64) {
-    let engine = engine(path);
-    let count = |sql: &str| {
-        engine
-            .query(sql, &[])
-            .expect("count")
-            .first()
-            .and_then(|row| row.first())
-            .and_then(|value| {
-                if let SqlValue::Integer(count) = value {
-                    Some(*count)
-                } else {
-                    None
-                }
-            })
-            .expect("an integer count")
-    };
-    (
-        count(r#"SELECT COUNT(*) FROM "_norn_oauth_state""#),
-        count(r#"SELECT COUNT(*) FROM "_norn_vault_sealed" WHERE "slot" LIKE 'oauth-state:%'"#),
-    )
-}
-
-/// Lets every principal manage every connection (and nothing else).
-struct AnyManager;
-
-impl Authorizer for AnyManager {
-    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-        match (&request.operation, request.actor) {
-            (Operation::ManageConnection(_), Some(_)) => Ok(()),
-            _ => Err(norn_api::authz::read_denied()),
-        }
-    }
-}
-
-/// `Bearer actor-N` is principal `actor-N`.
-struct Numbered;
-
-impl PrincipalResolver for Numbered {
-    fn resolve(&self, authorization: Option<&str>, _now: u64) -> Option<String> {
-        authorization?
-            .strip_prefix("Bearer ")
-            .filter(|token| token.starts_with("actor-"))
-            .map(str::to_owned)
+struct TestPr;
+#[rustfmt::skip]
+impl PrincipalResolver for TestPr {
+    fn resolve(&self, a: Option<&str>, _: u64) -> Option<String> {
+        let t = a?.strip_prefix("Bearer ")?;
+        match t { "owner-token" | "owner-token-2" => Some("owner".into()), "viewer-token" => Some("viewer".into()), "manager-token" => Some("manager".into()), _ if t.starts_with("actor-") => Some(t.into()), _ => None }
     }
     fn end_request(&self) {}
 }
 
-/// S5a, OAUTH-HANDOFF-1: a start is admitted before it stores
-/// anything, so a start refused at capacity leaves no row; a reservation
-/// evicted for a principal's newer one, or expired, takes its row and
-/// sealed verifier with it.
+struct Drv(
+    DevHost<NativeEngine>,
+    Routes<NativeEngine>,
+    Arc<AtomicUsize>,
+    tempfile::TempDir,
+    PathBuf,
+);
+#[rustfmt::skip]
+impl Drv {
+    fn open(port: u16, any_mgr: bool) -> Self {
+        let (d, opens) = (tempfile::tempdir().expect("create route fixture directory"), Arc::new(AtomicUsize::new(0)));
+        let p = d.path().join("c.sqlite");
+        let st = CellStore::from_engine(eng(&p), Model::from_definitions(&[], &[]).expect("build fixture model")).expect("build fixture store");
+        let sc = CellScope { org_id: "org_demo".into(), environment_id: "dev".into() };
+        let h = DevHost::from_store(st, sc, |_| BTreeMap::new()).expect("build fixture host").with_authorizer(TestAz(any_mgr));
+        let (p2, o2) = (p.clone(), Arc::clone(&opens));
+        let rts = Routes::with_opener(move |_| { o2.fetch_add(1, SeqCst); Ok(open_cx(&p2, lb_eg(), prov(port))) });
+        Self(h, rts, opens, d, p)
+    }
+    fn go(&self, method: &str, path: &str, query: &str, bearer: Option<&str>, body: &str, now: u64) -> Response {
+        let authorization = bearer.map(|token| format!("Bearer {token}"));
+        self.1.route(&self.0, &TestPr, &rq(method, path, query, authorization.as_deref(), body), now).expect("route fixture request")
+    }
+    fn start(&self, b: &str, t: u64) -> (String, String) {
+        let r = self.go("POST", SP, SQ, Some(b), OB, t);
+        assert_eq!(r.status, 200);
+        let j = json_of(&r);
+        (qp(j.get("authorizeUrl").and_then(serde_json::Value::as_str).expect("read authorization URL"), "state"), j.get("completionKey").and_then(serde_json::Value::as_str).expect("read completion key").into())
+    }
+    fn cb(&self, st: &str, c: &str, t: u64) -> Response { self.go("GET", CBP, &format!("state={st}&code={c}"), None, "", t) }
+    fn comp(&self, cn: &str, b: &str, st: &str, k: &str, t: u64) -> Response {
+        self.go("POST", &format!("/v1/connections/{cn}/oauth:complete"), SQ, Some(b), &format!(r#"{{"state":"{st}","completionKey":"{k}"}}"#), t)
+    }
+}
+
 #[test]
-fn refused_evicted_and_expired_starts_leave_no_pending_records() {
-    use norn_cell_do::connections::service::STATE_TTL_MS;
-    use norn_cell_do::connections::{MAX_PARKED, MAX_PER_PRINCIPAL};
-    let (_dir, path) = temp_db();
-    let server = token_server(Arc::new(AtomicUsize::new(0)));
-    let store = CellStore::from_engine(
-        engine(&path),
-        Model::from_definitions(&[], &[]).expect("model"),
-    )
-    .expect("store");
-    let host = DevHost::from_store(
-        store,
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        },
-        |_| BTreeMap::new(),
-    )
-    .expect("host")
-    .with_authorizer(AnyManager);
-    let routes = routes(&path, server.port, &Arc::new(AtomicUsize::new(0)));
-    let start = |actor: usize, now_ms: u64| {
-        let auth = format!("Bearer actor-{actor}");
-        routes
-            .route(
-                &host,
-                &Numbered,
-                &request(
-                    "POST",
-                    "/v1/connections/acme.main/oauth:start",
-                    SCOPE_QUERY,
-                    Some(&auth),
-                    r#"{"provider":"acme"}"#,
-                ),
-                now_ms,
-            )
-            .expect("routed")
+#[rustfmt::skip]
+fn vault_and_keyring_laws() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault_path = directory.path().join("v.sqlite");
+    let k1: Arc<dyn KeyWrap> = kr("prod-eu-v1", &[("prod-eu-v1", 1)]);
+    let vault = Vault::open(eng(&vault_path), SCOPE, Arc::clone(&k1)).unwrap();
+    vault.put("connection:a", 3, b"hello", 1).unwrap();
+    assert_eq!(vault.get("connection:a").unwrap().unwrap().1.expose(), b"hello");
+    let (_, mut s) = vault.sealed("connection:a").unwrap().unwrap();
+    let o = Vault::open(eng(&vault_path), "org_other/dev", k1).unwrap();
+    assert_eq!(vault.open_sealed("connection:b", 3, &s), Err(VE::Integrity));
+    assert_eq!(vault.open_sealed("connection:a", 4, &s), Err(VE::Integrity));
+    assert_eq!(o.open_sealed("connection:a", 3, &s), Err(VE::Integrity));
+    s.ciphertext[0] ^= 1;
+    assert_eq!(vault.open_sealed("connection:a", 3, &s), Err(VE::Integrity));
+    let w = Vault::open(eng(&vault_path), SCOPE, kr("prod-eu-v1", &[("prod-eu-v1", 2)])).unwrap();
+    assert_eq!(w.get("connection:a").err(), Some(VE::Integrity));
+    assert!(!std::fs::read(&vault_path).unwrap().windows(5).any(|x| x == b"hello"));
+
+    let p2 = directory.path().join("r.sqlite");
+    let open = |k| Vault::open(eng(&p2), SCOPE, k).unwrap();
+    let v1 = open(kr("prod-eu-v1", &[("prod-eu-v1", 1)]));
+    v1.put("connection:a", 1, b"credential", 1).unwrap();
+    let before = v1.sealed("connection:a").unwrap().unwrap();
+    assert_eq!(v1.dek_key_ids().unwrap(), [(1, "prod-eu-v1".into())]);
+    drop(v1);
+    let both = open(kr("prod-eu-v2", &[("prod-eu-v2", 2), ("prod-eu-v1", 1)]));
+    assert_eq!((both.rewrap().unwrap(), both.rewrap().unwrap()), (1, 0));
+    assert_eq!(both.dek_key_ids().unwrap(), [(1, "prod-eu-v2".into())]);
+    assert_eq!(both.sealed("connection:a").unwrap().unwrap(), before);
+    drop(both);
+    assert_eq!(open(kr("prod-eu-v2", &[("prod-eu-v2", 2)])).get("connection:a").unwrap().unwrap().1.expose(), b"credential");
+    assert_eq!(open(kr("prod-eu-v1", &[("prod-eu-v1", 1)])).get("connection:a").err(), Some(VE::UnknownKey("prod-eu-v2".into())));
+
+    assert!(KeyId::parse("prod-eu-v3").is_ok());
+    assert!("prod-eu prod-eu-v0 prod-eu-3 Prod-eu-v1 prod-eu-west-v1 prod--v1".split(' ').chain([""]).all(|b| KeyId::parse(b).is_err()));
+    for bad in ["prod-us-v1", "staging-eu-v1"] {
+        let m = BTreeMap::from([("prod-eu-v2".into(), [1; 32]), (bad.into(), [2; 32])]);
+        assert!(matches!(LocalKeyring::new("prod-eu-v2", m), Err(VE::Config(_))));
+    }
+    let dev = BTreeMap::from([("prod-eu-v1".into(), *b"norn-dev-insecure-vault-kek-v1!!")]);
+    assert!(matches!(LocalKeyring::new("prod-eu-v1", dev), Err(VE::Config(w)) if w.contains("development key")));
+
+    let b64 = |b: u8| base64::engine::general_purpose::STANDARD.encode([b; 32]);
+    let (key, old_k) = (b64(9), b64(8));
+    let (kv, idv, pv) = (concat!("NORN_", "VAULT_KEK"), concat!("NORN_", "VAULT_KEK_ID"), concat!("NORN_", "VAULT_KEKS_PREVIOUS"));
+    let prev = format!("prod-eu-v1={old_k}");
+    let fv = |e: &[(&str, &str)], dev| LocalKeyring::from_vars(&bm(e), dev);
+    let ring = fv(&[(kv, &key), (idv, "prod-eu-v2"), (pv, &prev)], false).unwrap().unwrap();
+    assert_eq!((ring.current(), ring.ids()), ("prod-eu-v2", vec!["prod-eu-v1", "prod-eu-v2"]));
+    let dbg = format!("{ring:?}");
+    assert!(!dbg.contains(&key) && !dbg.contains("9, 9, 9"));
+    assert_eq!(format!("{:?}", Secret::from(ACC.to_owned())), "[redacted]");
+    assert!(fv(&[], false).unwrap().is_none() && fv(&[(kv, &key)], false).is_err());
+    assert!(fv(&[(kv, "dev-insecure")], false).is_err() && fv(&[(kv, "dev-insecure")], true).unwrap().is_some());
+    assert!(!fv(&[(kv, "bm90LWEta2V5"), (idv, "prod-eu-v1")], false).unwrap_err().to_string().contains("bm90LWEta2V5"));
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let srv = tok_srv(&calls, |_| {});
+    let c = Cx::open(srv.0);
+    c.set(ACC, Some(REF), Some(2_000));
+    eng(&c.2).execute(r#"UPDATE "_norn_connection" SET "params" = ?1 WHERE "id" = 'acme.main'"#, &[SqlValue::Text(r#"{"shopSubdomain":"evil"}"#.into())]).unwrap();
+    assert_eq!((c.tok(10_000).err(), calls.load(SeqCst)), (Some(CE::Vault(VE::Integrity)), 0));
+}
+
+#[test]
+#[rustfmt::skip]
+fn egress_ssrf_redirects_and_bounds() {
+    let internal = Mock::start(|_| (200, String::new(), "internal".into()));
+    let n = Arc::new(AtomicUsize::new(0));
+    let n2 = Arc::clone(&n);
+    let ms = Duration::from_millis;
+    let to = Timeouts { connect: ms(300), ..Timeouts::default() };
+    let lu = fnl(move |_| Ok(vec![IpAddr::from(if n2.fetch_add(1, SeqCst) == 0 { [192, 0, 2, 10] } else { [127, 0, 0, 1] })]));
+    let eg = Egress::with_timeouts(vec![], lu, to).with_sleep(|_| {});
+    let u = format!("https://rebind.example.com:{}/x", internal.0);
+    assert!(matches!(eg.send(hreq("POST", &u, vec![1])), Err(EE::Transport(_))));
+    assert!(matches!(eg.send(hreq("POST", &u, vec![1])), Err(EE::Forbidden(w)) if w.contains("127.0.0.1")));
+    assert_eq!((n.load(SeqCst), internal.seen().len()), (2, 0));
+
+    let n0 = Arc::new(AtomicUsize::new(0));
+    let n0c = Arc::clone(&n0);
+    let eg0 = Egress::new(vec![], fnl(move |_| { n0c.fetch_add(1, SeqCst); Ok(vec![IpAddr::from([127, 0, 0, 1])]) }));
+    let bad_u = "https://169.254.169.254/latest/meta-data https://10.0.0.1/ https://100.64.0.1/ \
+        https://[fd00::1]/ https://[::ffff:127.0.0.1]/ https://localhost/ https://metadata/ \
+        http://api.example.com/ https://user:pw@api.example.com/";
+    assert!(bad_u.split(' ').all(|x| matches!(eg0.send(hreq("POST", x, vec![1])), Err(EE::Forbidden(_)))));
+    assert_eq!(n0.load(SeqCst), 0);
+
+    let tgt = Mock::start(|_| (200, String::new(), "landed".into()));
+    let tp = tgt.0;
+    let orig = Mock::start(move |s| {
+        let (st, loc) = if s.0.contains("/away") { (302, format!("http://127.0.0.1:{tp}/landing")) }
+            else if s.0.contains("/here") { (307, "/after".into()) }
+            else if s.0.contains("/internal") { (302, "http://10.1.2.3/".into()) }
+            else if s.0.contains("/see-other") { (303, format!("http://127.0.0.1:{tp}/got")) }
+            else if s.0.contains("/308") { (308, format!("http://127.0.0.1:{tp}/x")) }
+            else { return (200, String::new(), "same".into()); };
+        (st, format!("location: {loc}\r\n"), String::new())
+    });
+    let lb = lb_eg();
+    let mk = |m: &str, p: &str| {
+        let mut b = http::Request::builder().method(m).uri(format!("http://127.0.0.1:{}{p}", orig.0));
+        let auth = format!("Bearer {ACC}");
+        for (k, v) in [("authorization", auth.as_str()), ("x-shopify-access-token", REF), ("cookie", "session=SECRET"), ("accept", "application/json"), ("content-type", "application/json"), ("x-request-id", "req-1")] {
+            b = b.header(k, v);
+        }
+        b.body(if m == "POST" { b"{}".to_vec() } else { vec![] }).unwrap()
     };
-    let full = MAX_PARKED / MAX_PER_PRINCIPAL;
-    let live = i64::try_from(MAX_PARKED).expect("small");
-    for actor in 0..full {
-        for _ in 0..MAX_PER_PRINCIPAL {
-            let started = start(actor, 1_000);
-            assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(lb.send(mk("GET", "/away")).unwrap().body(), b"landed");
+    let landed = tgt.seen().pop().unwrap();
+    assert!("authorization x-shopify-access-token cookie".split(' ').all(|h| !landed.1.contains_key(h)));
+    assert_eq!((landed.1["accept"].as_str(), landed.1["x-request-id"].as_str()), ("application/json", "req-1"));
+    lb.send(mk("GET", "/here")).unwrap();
+    let after = orig.seen().pop().unwrap();
+    assert!(after.0.contains("/after") && after.1["authorization"] == format!("Bearer {ACC}"));
+    lb.send(mk("POST", "/see-other")).unwrap();
+    let got = tgt.seen().pop().unwrap();
+    assert!(got.0.starts_with("GET /got") && got.2.is_empty() && !got.1.contains_key("content-type") && !got.1.contains_key("authorization"));
+    assert!(matches!(lb.send(mk("GET", "/internal")), Err(EE::Forbidden(_))));
+    let nt = tgt.seen().len();
+    assert!(matches!(lb.send(mk("POST", "/308")), Err(EE::Redirect(_))) && tgt.seen().len() == nt);
+
+    let (kv, dv, rv) = (norn_cell_do::connections::vault::KEK_VAR, norn_cell_do::connections::vault::DEV_KEK_VALUE, norn_cell_do::connections::REDIRECT_URL_VAR);
+    let bp = Config::from_vars(&bm(&[(kv, dv), ("NORN_EGRESS_PROXY", "http://proxy.example:3128")]), true).err().unwrap();
+    assert!(bp.contains("NORN_EGRESS_PROXY") && bp.contains("not supported"));
+    assert!(Config::from_vars(&bm(&[(kv, dv), (rv, "not-a-url")]), true).is_err());
+
+    let quick = Timeouts { connect: ms(300), resolve: ms(200), total: ms(600) };
+    let (gate, hit, rel) = Gate::new();
+    let t0 = Instant::now();
+    let slow = Egress::with_timeouts(vec![], fnl(move |_| { gate.hold(); Ok(vec![IpAddr::from([192, 0, 2, 10])]) }), quick).with_sleep(|_| {});
+    let res = slow.send(hreq("GET", "https://slow.example.com/", vec![]));
+    drop(rel);
+    hit.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(res, Err(EE::Unresolved(_))) && t0.elapsed() < Duration::from_secs(2));
+
+    let (gate, hit, rel) = Gate::new();
+    let hung = Mock::start(move |_| { gate.hold(); (200, String::new(), String::new()) });
+    let t0 = Instant::now();
+    let eg_d = Egress::with_timeouts(vec!["127.0.0.1".into()], fnl(|h| Err(std::io::Error::other(h))), quick).with_sleep(|_| {});
+    let late = eg_d.send(hreq("GET", &format!("http://127.0.0.1:{}/", hung.0), vec![]));
+    drop(rel);
+    hit.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(late, Err(EE::Deadline)) && t0.elapsed() < Duration::from_secs(2));
+
+    let hang = Arc::new((Mutex::new(false), Condvar::new(), AtomicUsize::new(0)));
+    let h2 = Arc::clone(&hang);
+    static SLEEPS: AtomicUsize = AtomicUsize::new(0);
+    let to_h = Timeouts { connect: ms(100), resolve: ms(20), total: ms(500) };
+    let eg_h = Egress::with_timeouts(vec![], fnl(move |_| {
+        h2.2.fetch_add(1, SeqCst);
+        let mut g = h2.0.lock().unwrap();
+        while !*g { g = h2.1.wait(g).unwrap(); }
+        Err(std::io::Error::other("closed"))
+    }), to_h).with_sleep(|_| { SLEEPS.fetch_add(1, SeqCst); });
+    let mut busy = 0;
+    for _ in 0..(MAX_LOOKUPS + 8) {
+        match eg_h.send(hreq("GET", "https://hangs.example.com/", vec![])) {
+            Err(EE::Unresolved(_)) => {}
+            Err(EE::Transport("resolver_busy")) => busy += 1,
+            o => panic!("{o:?}"),
         }
     }
-    assert_eq!(routes.handoffs().len(1_000), MAX_PARKED);
-    assert_eq!(pending_records(&path), (live, live));
-    let refused = start(full, 1_000);
-    assert_eq!(
-        (refused.status, &json_of(&refused)["code"]),
-        (503, &serde_json::json!("connection.unavailable")),
-        "{}",
-        refused.body
-    );
-    assert_eq!(
-        pending_records(&path),
-        (live, live),
-        "a refused start stored"
-    );
-    let replaced = start(0, 1_500);
-    assert_eq!(replaced.status, 200, "{}", replaced.body);
-    assert_eq!(routes.handoffs().len(1_500), MAX_PARKED);
-    assert_eq!(
-        pending_records(&path),
-        (live, live),
-        "an evicted flow kept its rows"
-    );
-    let expired = 1_000 + STATE_TTL_MS;
-    let callback = routes
-        .route(
-            &host,
-            &Numbered,
-            &request(
-                "GET",
-                "/v1/connections/oauth:callback",
-                "state=unknown&code=a-code",
-                None,
-                "",
-            ),
-            expired,
-        )
-        .expect("routed");
-    assert_eq!(callback.status, 400, "{}", callback.body);
-    assert_eq!(routes.handoffs().len(expired), 1, "the later start is live");
-    assert_eq!(
-        pending_records(&path),
-        (1, 1),
-        "expired flows kept their rows"
-    );
-    let after = 1_500 + STATE_TTL_MS;
-    let late = routes
-        .route(
-            &host,
-            &Numbered,
-            &request(
-                "GET",
-                "/v1/connections/oauth:callback",
-                "state=unknown&code=a-code",
-                None,
-                "",
-            ),
-            after,
-        )
-        .expect("routed");
-    assert_eq!(late.status, 400, "{}", late.body);
-    assert!(routes.handoffs().is_empty(after));
-    assert_eq!(pending_records(&path), (0, 0));
+    assert_eq!((hang.2.load(SeqCst), eg_h.outstanding_lookups(), busy, SLEEPS.load(SeqCst)), (MAX_LOOKUPS, MAX_LOOKUPS, 8, 0));
+    *hang.0.lock().unwrap() = true;
+    hang.1.notify_all();
+    let t0 = Instant::now();
+    while eg_h.outstanding_lookups() > 0 { assert!(t0.elapsed() < Duration::from_secs(5)); std::thread::yield_now(); }
+    assert!(matches!(eg_h.send(hreq("GET", "https://hangs.example.com/", vec![])), Err(EE::Unresolved(_))) && hang.2.load(SeqCst) == MAX_LOOKUPS + 1);
 }
 
 #[test]
-fn provider_fill_rejects_undeclared_params_and_stray_brace() {
-    let provider = test_provider(1);
-    let extra = BTreeMap::from([("undeclared".to_owned(), "abc".to_owned())]);
-    assert!(
-        provider
-            .fill("https://api.acme.example/v1", &extra)
-            .is_err()
-    );
-    assert!(
-        provider
-            .fill("https://api.acme.example/v1/}", &BTreeMap::new())
-            .is_err()
-    );
+#[rustfmt::skip]
+fn oauth_refresh_pkce_and_races() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (gate, hit, rel) = Gate::new();
+    let srv = tok_srv(&calls, move |_| gate.hold());
+    let c = Cx::open(srv.0);
+    c.set(ACC, Some(REF), Some(2_000));
+    let bar = std::sync::Barrier::new(17);
+    let toks: Vec<_> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..16).map(|_| s.spawn(|| { bar.wait(); c.tok(10_000) })).collect();
+        bar.wait();
+        hit.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(rel);
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(calls.load(SeqCst) == 1 && toks.iter().all(|t| t.as_ref().unwrap().expose() == NACC.as_bytes()));
+    let fb = srv.last("POST /token");
+    assert!(fb.contains("grant_type=refresh_token") && fb.contains(REF));
+    let tr = c.0.audit_trail(ACME).unwrap();
+    let cnt = |ev| tr.iter().filter(|(_, e, ..)| e == ev).count();
+    assert_eq!((cnt("credential.refresh"), cnt("credential.use"), c.st().last4.as_deref()), (1, 16, Some("abcd")));
+    c.tok(3_610_000).unwrap();
+    assert!(srv.last("POST /token").contains(NREF));
+
+    for rev in [true, false] {
+        let att = Arc::new(AtomicUsize::new(0));
+        let att2 = Arc::clone(&att);
+        let srv = Mock::start(move |_| {
+            let f = att2.fetch_add(1, SeqCst) == 0;
+            if rev { (400, JCT.into(), r#"{"error":"invalid_grant","error_description":"revoked"}"#.into()) }
+            else if f { (502, "content-type: text/html\r\n".into(), "<html>502</html>".into()) }
+            else { (200, JCT.into(), format!(r#"{{"access_token":"{NACC}","token_type":"Bearer","expires_in":3600,"refresh_token":"{NREF}"}}"#)) }
+        });
+        let c = Cx::open(srv.0);
+        c.set(ACC, Some(REF), Some(2_000));
+        let (err, st) = (c.tok(10_000).unwrap_err(), c.st());
+        if rev {
+            assert_eq!((err, st.state.as_str(), st.last_error.as_deref()), (CE::ReconnectNeeded, "reconnect_needed", Some("invalid_grant")));
+            let n = srv.seen().len();
+            assert_eq!((c.tok(20_000).err(), srv.seen().len()), (Some(CE::ReconnectNeeded), n));
+        } else {
+            assert_eq!((err, st.state.as_str(), st.last_error.as_deref()), (CE::Provider("unreadable_token_response"), "connected", Some("unreadable_token_response")));
+            assert_eq!(c.tok(20_000).unwrap().expose(), NACC.as_bytes());
+            let s2 = c.st();
+            assert_eq!((s2.state.as_str(), s2.last_error, att.load(SeqCst)), ("connected", None, 2));
+        }
+    }
+
+    assert!(log::STATIC_MAX_LEVEL <= log::LevelFilter::Info);
+    let bad_b = r#"{"error":"<script>EVIL-CODE</script>","error_description":"PROVIDER-SECRET-TEXT"}"#;
+    let srv = Mock::start(move |_| (400, JCT.into(), bad_b.into()));
+    let c = Cx::open(srv.0);
+    c.set(ACC, Some(REF), Some(2_000));
+    assert_eq!(c.tok(10_000).err(), Some(CE::ReconnectNeeded));
+    let st = c.st();
+    let (u, _, k) = c.start(None, 20_000);
+    let refu = c.comp("owner", ACME, &qp(&u, "state"), &k, 21_000).unwrap_err();
+    assert_eq!((st.last_error.as_deref(), &refu), (Some("provider_error"), &CE::Provider("provider_error")));
+    let txt = format!("{st:?}{:?}{refu}{refu:?}", c.0.audit_trail(ACME).unwrap());
+    assert!("EVIL script PROVIDER-SECRET-TEXT".split(' ').all(|b| !txt.contains(b)));
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let srv = tok_srv(&calls, |_| {});
+    let c = Cx::open(srv.0);
+    let (u, exp, k) = c.start(None, 1_000);
+    assert_eq!((exp, qp(&u, "code_challenge_method").as_str()), (601_000, "S256"));
+    let (ch1, st1) = (qp(&u, "code_challenge"), qp(&u, "state"));
+    for (a, cn, pk) in [("intruder", ACME, k.as_str()), ("owner", ACME, "other"), ("owner", "acme.other", &k)] {
+        assert_eq!(c.comp(a, cn, &st1, pk, 2_000).err(), Some(CE::BadState));
+    }
+    assert_eq!((calls.load(SeqCst), c.comp("owner", ACME, &st1, &k, 2_000).unwrap().as_str()), (0, "connected"));
+    assert_eq!(c.comp("owner", ACME, &st1, &k, 2_000).err(), Some(CE::BadState));
+    let (ul, _, kl) = c.start(None, 1_000);
+    assert_eq!(c.comp("owner", ACME, &qp(&ul, "state"), &kl, 601_000).err(), Some(CE::BadState));
+    let (u2, _, k2) = c.start(Some(vec!["read".into(), "write".into()]), 5_000);
+    let (st2, ch2) = (qp(&u2, "state"), qp(&u2, "code_challenge"));
+    assert!(ch1 != ch2 && c.comp("owner", ACME, &st2, &k2, 6_000).unwrap() == "connected");
+    let ver = srv.last("POST /token").split('&').find_map(|kv| kv.strip_prefix("code_verifier=")).unwrap().to_owned();
+    assert_eq!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(ver.as_bytes())), ch2);
+    assert_eq!(c.comp("owner", ACME, &st2, &k2, 6_000).err(), Some(CE::BadState));
+    assert!(matches!(c.0.start("owner", ACME, "acme", Some(vec!["admin".into()]), &BTreeMap::new(), 7_000), Err(CE::Invalid(_))));
+
+    for redir in [true, false] {
+        let thief = Mock::start(|_| (200, String::new(), "{}".into()));
+        let tp = thief.0;
+        let srv = if redir { Mock::start(move |_| (307, format!("location: http://127.0.0.1:{tp}/steal\r\n"), String::new())) } else { tok_srv(&Arc::new(AtomicUsize::new(0)), |_| {}) };
+        let cx = if redir { Cx::open(srv.0) } else {
+            let mut pr = prov(srv.0);
+            pr.token_url = format!("http://plain.acme.test:{}/token", srv.0);
+            pr.revocation_url = Some(format!("http://plain.acme.test:{}/revoke", srv.0));
+            let eg = Egress::new(vec!["plain.acme.test".into()], fnl(|_| Ok(vec![IpAddr::from([127, 0, 0, 1])]))).with_sleep(|_| {});
+            assert_eq!(eg.send(hreq("GET", &format!("http://plain.acme.test:{}/ping", srv.0), vec![])).unwrap().status(), 200);
+            Cx::with(eg, pr)
+        };
+        let (u, _, k) = cx.start(None, 1_000);
+        let e1 = cx.comp("owner", ACME, &qp(&u, "state"), &k, 2_000);
+        cx.set(ACC, Some(REF), Some(2_000));
+        let (e2, err_st) = (cx.tok(10_000), cx.st().last_error);
+        cx.rev(true, 20_000);
+        let last = cx.0.audit_trail(ACME).unwrap().pop().unwrap();
+        if redir {
+            assert!(matches!(e1, Err(CE::Egress(EE::Redirect(_)))) && matches!(e2, Err(CE::Egress(EE::Redirect(_)))));
+            assert_eq!((err_st.as_deref(), last.3.as_deref(), thief.seen().len(), srv.seen().len()), (Some("egress_redirect"), Some("egress_redirect"), 0, 3));
+        } else {
+            assert!(matches!(e1, Err(CE::Egress(EE::Forbidden(_)))) && matches!(e2, Err(CE::Egress(EE::Forbidden(_)))));
+            assert_eq!((last.3.as_deref(), srv.seen().len()), (Some("egress_forbidden"), 1));
+        }
+    }
+
+    let (gate, hit, rel) = Gate::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let srv = tok_srv(&calls, move |s| if s.0.starts_with("POST /token") { gate.hold(); });
+    let c = Cx::open(srv.0);
+    c.set(ACC, Some(REF), Some(2_000));
+    let repl = "access-token-REPLACED-0009-rplc";
+    let stale = std::thread::scope(|s| {
+        let h = s.spawn(|| c.tok(10_000));
+        hit.recv_timeout(Duration::from_secs(5)).unwrap();
+        c.rev(false, 10_100);
+        c.set(repl, None, None);
+        drop(rel);
+        h.join().unwrap()
+    });
+    assert_eq!((calls.load(SeqCst), stale.err(), c.st().last4.as_deref()), (1, Some(CE::Conflict), Some("rplc")));
+    assert_eq!(c.tok(20_000).unwrap().expose(), repl.as_bytes());
+
+    let (gate, hit, rel) = Gate::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let srv = tok_srv(&calls, move |_| gate.hold());
+    let c = Cx::open(srv.0);
+    let (u1, _, k1) = c.start(None, 1_000);
+    c.rev(false, 1_100);
+    assert_eq!(c.comp("owner", ACME, &qp(&u1, "state"), &k1, 1_200).err(), Some(CE::BadState));
+    let (u2, _, k2) = c.start(None, 2_000);
+    c.set(ACC, Some(REF), None);
+    assert_eq!((c.comp("owner", ACME, &qp(&u2, "state"), &k2, 2_200).err(), calls.load(SeqCst)), (Some(CE::BadState), 0));
+    let (u3, _, k3) = c.start(None, 3_000);
+    let s3 = qp(&u3, "state");
+    let comp = std::thread::scope(|s| {
+        let h = s.spawn(|| c.comp("owner", ACME, &s3, &k3, 3_100));
+        hit.recv_timeout(Duration::from_secs(5)).unwrap();
+        c.rev(false, 3_200);
+        drop(rel);
+        h.join().unwrap()
+    });
+    assert_eq!((calls.load(SeqCst), comp.err(), c.st().state.as_str()), (1, Some(CE::Conflict), "not_connected"));
+
+    let (gate, hit, rel) = Gate::new();
+    let srv = tok_srv(&Arc::new(AtomicUsize::new(0)), move |_| gate.hold());
+    let c = Cx::open(srv.0);
+    c.set(ACC, Some(REF), None);
+    std::thread::scope(|s| {
+        let h = s.spawn(|| c.rev(true, 5_000));
+        hit.recv_timeout(Duration::from_secs(5)).unwrap();
+        c.set("access-token-REPLACED-0010-next", None, None);
+        drop(rel);
+        h.join().unwrap();
+    });
+    let (st, rb) = (c.st(), srv.last("POST /revoke"));
+    assert_eq!((st.state.as_str(), st.last4.as_deref()), ("connected", Some("next")));
+    assert!(rb.contains(REF) && !rb.contains("REPLACED"));
 }
 
 #[test]
-fn config_rejects_malformed_redirect_url() {
-    let vars = BTreeMap::from([
-        (
-            norn_cell_do::connections::vault::KEK_VAR.to_owned(),
-            norn_cell_do::connections::vault::DEV_KEK_VALUE.to_owned(),
-        ),
-        (
-            norn_cell_do::connections::REDIRECT_URL_VAR.to_owned(),
-            "not-a-url".to_owned(),
-        ),
-    ]);
-    assert!(Config::from_vars(&vars, true).is_err());
+#[rustfmt::skip]
+fn providers_routes_authz_handoffs_and_debug() {
+    let mut reg = providers::load().unwrap();
+    assert_eq!(reg.keys().map(String::as_str).collect::<Vec<_>>(), ["github", "google.gmail", "shopify"]);
+    let shop = reg.remove("shopify").unwrap();
+    assert!(shop.withheld.as_deref().unwrap().contains("not supported yet") && shop.scope_separator == ",");
+    assert!(reg["github"].withheld.is_none() && reg["google.gmail"].withheld.is_none());
+    assert!("evil.com/x a@b UPPER -x".split(' ').chain([""]).all(|b| shop.fill(&shop.token_url, &bm(&[("shopSubdomain", b)])).is_err()));
+    assert_eq!(reg["google.gmail"].revocation_url.as_deref(), Some("https://oauth2.googleapis.com/revoke"));
+    assert_eq!((reg["google.gmail"].authorization_params["access_type"].as_str(), reg["github"].scopes.as_slice()), ("offline", &["read:user".into(), "repo".into()][..]));
+    assert!(prov(1).fill("https://api.acme.example/v1", &bm(&[("undeclared", "abc")])).is_err());
+    assert!(prov(1).fill("https://api.acme.example/v1/}", &BTreeMap::new()).is_err());
+    let cs = Cx::with(lb_eg(), shop);
+    let pm = bm(&[("shopSubdomain", "acme")]);
+    assert!(matches!(cs.0.start("owner", "shop", "shopify", None, &pm, 1_000), Err(CE::Unsupported(w)) if w.contains("not supported yet")));
+    let sj = format!(r#"{{"provider":"shopify","accessToken":"{ACC}","params":{{"shopSubdomain":"acme"}}}}"#);
+    assert!(matches!(cs.0.set("owner", "shop", serde_json::from_str(&sj).unwrap(), 1_000), Err(CE::Unsupported(_))));
+    assert_eq!(cs.0.status("shop").unwrap().state, "not_connected");
+
+    let srv = tok_srv(&Arc::new(AtomicUsize::new(0)), |_| {});
+    let drv = Drv::open(srv.0, false);
+    let body = format!(r#"{{"provider":"acme","accessToken":"{ACC}","refreshToken":"{REF}","scopes":["read"]}}"#);
+    let out = norn_cell_do::server::outside::<NativeEngine>(&rq("PUT", CP, SQ, None, ""));
+    let ow = Some("owner-token");
+    for (w, q) in [(Some("viewer-token"), SQ), (None, SQ), (ow, "orgId=org_x&environmentId=dev")] {
+        let r = drv.go("PUT", CP, q, w, &body, 1_000);
+        assert_eq!((r.status, &r.body), (out.status, &out.body));
+    }
+    assert_eq!(drv.2.load(SeqCst), 0);
+    let r = drv.go("PUT", CP, SQ, ow, &body, 1_000);
+    assert_eq!((drv.2.load(SeqCst), json_of(&r)["last4"].as_str()), (1, Some("wxyz")));
+    chk(&r, 200, "state", "connected");
+    assert_eq!(drv.go("GET", CP, SQ, ow, "", 1_000).status, 200);
+    let st_r = drv.go("POST", SP, SQ, ow, OB, 1_000);
+    let (sd, ck) = (format!("{st_r:?}"), json_of(&st_r)["completionKey"].as_str().unwrap().to_owned());
+    assert!(st_r.status == 200 && sd.contains("200") && !sd.contains(&ck) && !sd.contains("completionKey"));
+    assert_eq!(drv.go("GET", CP, SQ, Some("viewer-token"), "", 1_000).status, out.status);
+    assert_eq!(drv.go("PUT", CP, SQ, ow, r#"{"provider":"acme","accessToken":"x","unknown":1}"#, 1_000).status, 400);
+    let bytes = std::fs::read(&drv.4).unwrap();
+    assert!([ACC, REF].iter().all(|s| !bytes.windows(s.len()).any(|w| w == s.as_bytes())));
+    let del_q = format!("{SQ}&revokeGrant=true");
+    chk(&drv.go("DELETE", CP, &del_q, ow, "", 1_000), 200, "state", "not_connected");
+    assert!(srv.cnt("POST /revoke") == 1 && srv.last("POST /revoke").contains("token_type_hint=refresh_token"));
+    let c = drv.1.connections().unwrap();
+    let tr = c.audit_trail(ACME).unwrap();
+    assert_eq!(tr.iter().map(|(_, e, ..)| e.as_str()).collect::<Vec<_>>(), ["credential.set", "oauth.start", "credential.revoke", "credential.provider_revoke"]);
+    assert_eq!(tr[3].3.as_deref(), Some("provider_revoked"));
+    let printed = format!("{}{tr:?}{:?}", r.body, c.status(ACME));
+    assert!([ACC, REF, "client-secret-SECRET-0005", "SECRET"].iter().all(|s| !printed.contains(s)));
+
+    assert_eq!(drv.go("PUT", CP, SQ, ow, &body, 1_000).status, 200);
+    chk(&drv.go("DELETE", CP, &del_q, Some("manager-token"), "", 1_000), 403, "code", "connection.grant_forbidden");
+    chk(&drv.go("GET", CP, SQ, Some("manager-token"), "", 1_000), 200, "state", "connected");
+    for (b, sfx, tot) in [("manager-token", "", 1), ("manager-token", "&revokeGrant=false", 1), ("owner-token", "", 1), ("owner-token", "&revokeGrant=false", 1), ("owner-token", "&revokeGrant=true", 2)] {
+        chk(&drv.go("DELETE", CP, &format!("{SQ}{sfx}"), Some(b), "", 1_000), 200, "state", "not_connected");
+        assert_eq!(srv.cnt("POST /revoke"), tot);
+        if tot == 1 { assert_eq!(drv.go("PUT", CP, SQ, ow, &body, 1_000).status, 200); }
+    }
+    assert_eq!((drv.go("DELETE", CP, &format!("{SQ}&revokeGrant=yes"), ow, "", 1_000).status, srv.cnt("POST /revoke")), (400, 2));
+    let rd = format!("{:?}", rq("GET", CBP, "state=STATE-SECRET&code=CODE-SECRET", Some("Bearer TOKEN-SECRET"), r#"{"accessToken":"BODY-SECRET"}"#));
+    assert!(rd.contains(CBP) && "STATE-SECRET CODE-SECRET TOKEN-SECRET BODY-SECRET".split(' ').all(|s| !rd.contains(s)));
+    let vd = format!("{:?}", norn_cell_do::connections::SecretVars(bm(&[("NORN_OAUTH_ACME_CLIENT_SECRET", "VAR-SECRET")])));
+    assert!(vd.contains("NORN_OAUTH_ACME_CLIENT_SECRET") && !vd.contains("VAR-SECRET"));
+
+    use norn_cell_do::analytics;
+    use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
+    use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
+    let d2 = tempfile::tempdir().unwrap();
+    let p2 = d2.path().join("a.sqlite");
+    let sc = analytics::analytics_scope();
+    let op = analytics::provision(eng(&p2), &sc).unwrap();
+    let pol = ReadPolicy::compile(op.store.model().object_types(), &sc, &DEMO_GRANTS).unwrap();
+    let pr = FixturePrincipals::new(DEMO_FIXTURES, pol.caller());
+    let h2 = DevHost::from_store(op.store, sc, |c| c.payload.clone()).unwrap().with_authorizer(pol);
+    let o2 = Arc::new(AtomicUsize::new(0));
+    let (p2c, o2c, port) = (p2, Arc::clone(&o2), srv.0);
+    let r2 = Routes::with_opener(move |_| { o2c.fetch_add(1, SeqCst); Ok(open_cx(&p2c, lb_eg(), prov(port))) });
+    let aq = "orgId=org_demo&environmentId=analytics";
+    for a in [Some("Bearer fixture:guest@demo"), None, Some("Bearer fixture:nobody@demo")] {
+        for (m, rt, b) in [("GET", CP, ""), ("DELETE", CP, ""), ("POST", SP, OB), ("POST", KP, r#"{"state":"x","completionKey":"y"}"#)] {
+            let req = rq(m, rt, aq, a, b);
+            let (r, o) = (r2.route(&h2, &pr, &req, 1_000).unwrap(), norn_cell_do::server::outside::<NativeEngine>(&req));
+            assert_eq!((r.status, &r.body), (o.status, &o.body));
+        }
+    }
+    assert_eq!(r2.route(&h2, &pr, &rq("GET", CBP, "state=abc&code=def", None, ""), 1_000).unwrap().status, 400);
+    assert!(r2.handoffs().is_empty(1_000) && o2.load(SeqCst) == 0 && !r2.vault_opened());
+    assert_eq!((r2.route(&h2, &pr, &rq("GET", CP, aq, Some("Bearer fixture:admin@demo"), ""), 1_000).unwrap().status, o2.load(SeqCst)), (200, 1));
+
+    let d3 = Drv::open(port, false);
+    let att = Arc::new(AtomicUsize::new(0));
+    let (att2, p3c) = (Arc::clone(&att), d3.4.clone());
+    let flaky = Routes::with_opener(move |_| if att2.fetch_add(1, SeqCst) == 0 { Err("busy".into()) } else { Ok(open_cx(&p3c, lb_eg(), prov(port))) });
+    let r_get = rq("GET", CP, SQ, Some("Bearer owner-token"), "");
+    let r1 = flaky.route(&d3.0, &TestPr, &r_get, 1_000).unwrap();
+    assert!(r1.status == 503 && r1.body.contains("connection.unavailable") && !flaky.vault_opened() && flaky.connections().is_none());
+    assert!(flaky.route(&d3.0, &TestPr, &r_get, 2_000).unwrap().status == 200 && flaky.vault_opened() && flaky.connections().is_some());
+    assert_eq!((flaky.route(&d3.0, &TestPr, &r_get, 3_000).unwrap().status, att.load(SeqCst)), (200, 2));
+
+    let c4 = Arc::new(AtomicUsize::new(0));
+    let s4 = tok_srv(&c4, |_| {});
+    let d4 = Drv::open(s4.0, false);
+    let bad = |r: Response| chk(&r, 400, "code", "connection.oauth_state");
+    (0..MAX_PARKED * 4).for_each(|i| bad(d4.cb(&format!("unknown-{i}"), "c", 1_000)));
+    assert!(d4.1.handoffs().is_empty(1_000));
+    let (st, key) = d4.start("owner-token", 1_000);
+    assert_eq!(d4.cb(&st, "the-code", 1_100).status, 200);
+    for (cn, b, pk) in [(ACME, "owner-token", "a-guessed-key"), (ACME, "owner-token-2", "a-guessed-key"), ("acme.other", "owner-token", key.as_str()), ("acme.other", "owner-token-2", key.as_str()), (ACME, "manager-token", key.as_str())] {
+        bad(d4.comp(cn, b, &st, pk, 1_200));
+        assert_eq!((c4.load(SeqCst), d4.1.handoffs().len(1_200)), (0, 1));
+    }
+    assert_eq!(d4.go("POST", KP, SQ, Some("owner-token-2"), &format!(r#"{{"state":"{st}"}}"#), 1_200).status, 400);
+    chk(&d4.comp(ACME, "owner-token", &st, &key, 1_300), 200, "state", "connected");
+    assert!(c4.load(SeqCst) == 1 && d4.1.connections().unwrap().audit_trail(ACME).unwrap().iter().any(|(_, e, ..)| e == "oauth.connected"));
+    bad(d4.comp(ACME, "owner-token", &st, &key, 1_400));
+    let flows: Vec<_> = (0..MAX_PER_PRINCIPAL + 3).map(|i| d4.start("owner-token", 2_000 + u64::try_from(i).unwrap())).collect();
+    assert_eq!(d4.1.handoffs().len(2_100), MAX_PER_PRINCIPAL);
+    bad(d4.cb(&flows[0].0, "late", 2_100));
+    let newest = &flows.last().unwrap().0;
+    assert_eq!(d4.cb(newest, "fresh", 2_100).status, 200);
+    bad(d4.cb(newest, "again", 2_000 + 600_050));
+    assert!(d4.1.handoffs().is_empty(2_000 + 600_050));
+
+    let d5 = Drv::open(port, true);
+    let pending = || {
+        let e = eng(&d5.4);
+        let cnt = |sql: &str| match e.query(sql, &[]).unwrap()[0][0] { SqlValue::Integer(n) => n, _ => panic!() };
+        (cnt(r#"SELECT COUNT(*) FROM "_norn_oauth_state""#), cnt(r#"SELECT COUNT(*) FROM "_norn_vault_sealed" WHERE "slot" LIKE 'oauth-state:%'"#))
+    };
+    let sn = |a: usize, t: u64| d5.go("POST", SP, SQ, Some(&format!("actor-{a}")), OB, t);
+    let (full, live) = (MAX_PARKED / MAX_PER_PRINCIPAL, i64::try_from(MAX_PARKED).unwrap());
+    for a in 0..full { (0..MAX_PER_PRINCIPAL).for_each(|_| assert_eq!(sn(a, 1_000).status, 200)); }
+    assert_eq!((d5.1.handoffs().len(1_000), pending()), (MAX_PARKED, (live, live)));
+    chk(&sn(full, 1_000), 503, "code", "connection.unavailable");
+    assert_eq!((pending(), sn(0, 1_500).status, d5.1.handoffs().len(1_500), pending()), ((live, live), 200, MAX_PARKED, (live, live)));
+    for (at, exp) in [(1_000 + STATE_TTL_MS, 1), (1_500 + STATE_TTL_MS, 0)] {
+        assert_eq!((d5.cb("unknown", "a", at).status, d5.1.handoffs().len(at), pending()), (400, exp, (i64::try_from(exp).unwrap(), i64::try_from(exp).unwrap())));
+    }
 }

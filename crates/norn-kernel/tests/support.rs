@@ -16,7 +16,24 @@ use norn_kernel::{
     NamingSeriesInspectionRequest, Observed, Performed, PredicateObject, PredicateQuery, World,
 };
 use norn_testkit::cell_host::MemoryCell;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+#[track_caller]
+#[expect(clippy::expect_used, reason = "fixture json must decode")]
+pub(crate) fn j<T: DeserializeOwned>(raw: &str) -> T {
+    serde_json::from_str(raw).expect("fixture json")
+}
+
+#[track_caller]
+#[expect(clippy::expect_used, reason = "fixture value must decode")]
+pub(crate) fn jv<T: DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).expect("fixture value")
+}
+
+pub(crate) fn rec(value: Value) -> JsonObject {
+    jv(value)
+}
 
 pub(crate) type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
 
@@ -223,6 +240,8 @@ pub(crate) struct HookCell {
     cell: RefCell<Cell>,
     on_commit: Option<CommitHook>,
     predicate_unsupported: bool,
+    page_size: Option<usize>,
+    prefix_seen: Counter<Option<usize>>,
     commit_calls: usize,
     link_loads: Counter<usize>,
 }
@@ -233,24 +252,34 @@ impl HookCell {
             cell: RefCell::new(cell),
             on_commit: None,
             predicate_unsupported: false,
+            page_size: None,
+            prefix_seen: Counter::new(None),
             commit_calls: 0,
             link_loads: Counter::new(0),
         }
     }
 
+    pub(crate) fn with_page_size(cell: Cell, page_size: Option<usize>) -> Self {
+        Self {
+            page_size,
+            ..Self::new(cell)
+        }
+    }
+
+    pub(crate) const fn prefix_seen(&self) -> Option<usize> {
+        self.prefix_seen.get()
+    }
+
     pub(crate) fn on_commit_once(cell: Cell, hook: impl FnOnce(&mut Cell) + 'static) -> Self {
         let mut hook = Some(hook);
         Self {
-            cell: RefCell::new(cell),
             on_commit: Some(Box::new(move |inner, _| {
                 if let Some(run) = hook.take() {
                     run(inner);
                 }
                 Ok(())
             })),
-            predicate_unsupported: false,
-            commit_calls: 0,
-            link_loads: Counter::new(0),
+            ..Self::new(cell)
         }
     }
 
@@ -263,21 +292,15 @@ impl HookCell {
         + 'static,
     ) -> Self {
         Self {
-            cell: RefCell::new(cell),
             on_commit: Some(Box::new(hook)),
-            predicate_unsupported: false,
-            commit_calls: 0,
-            link_loads: Counter::new(0),
+            ..Self::new(cell)
         }
     }
 
-    pub(crate) const fn without_predicates(cell: Cell) -> Self {
+    pub(crate) fn without_predicates(cell: Cell) -> Self {
         Self {
-            cell: RefCell::new(cell),
-            on_commit: None,
             predicate_unsupported: true,
-            commit_calls: 0,
-            link_loads: Counter::new(0),
+            ..Self::new(cell)
         }
     }
 
@@ -328,9 +351,17 @@ impl CellHost for HookCell {
         max_targets: usize,
         max_key_bytes: u64,
     ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
-        self.cell
-            .borrow()
-            .read_link_targets(source, link, max_targets, max_key_bytes)
+        let targets =
+            self.cell
+                .borrow()
+                .read_link_targets(source, link, max_targets, max_key_bytes)?;
+        if let (Some(size), Some(items)) = (self.page_size, &targets) {
+            self.prefix_seen.set(Some(size.min(items.len())));
+            if size < items.len() {
+                return Ok(None);
+            }
+        }
+        Ok(targets)
     }
 
     fn read_predicate(
@@ -373,4 +404,17 @@ impl CellHost for HookCell {
     fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), Self::Error> {
         self.cell.get_mut().publish(receipt)
     }
+}
+
+pub(crate) fn fk(ty: &str, key: &str) -> FactKey {
+    FactKey::new(ty, key)
+}
+
+pub(crate) fn tn(id: &str) -> DecisionTurn {
+    main_turn(id, 1_000)
+}
+
+pub(crate) fn vis(c: &Cell, ks: &[FactKey]) -> (Vec<FactState>, usize, usize, usize) {
+    let fs = ks.iter().map(|k| c.load(k).unwrap()).collect();
+    (fs, c.ledger().len(), c.outbox().len(), c.timers().len())
 }
