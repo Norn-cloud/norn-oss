@@ -374,6 +374,21 @@
     "consistency.theory.vacuous": {
       "message": "{$relation} can never hold a tuple: from {$witness} the rules [{$rules}] force {$left} = {$right}"
     },
+    "consumption.affine.missing_terminal": {
+      "message": "object type {$object_type} has effective consumption {$consumption} but declares no lifecycle with a terminal state"
+    },
+    "consumption.affine.non_terminal_consumption": {
+      "message": "consuming action {$action_id} on {$consumption} object type {$object_type} does not transition to a terminal state"
+    },
+    "consumption.affine.terminal_resurrection": {
+      "message": "object type {$object_type} lifecycle {$lifecycle} transition {$transition} leaves terminal state {$state}"
+    },
+    "consumption.inheritance.weakened": {
+      "message": "{$kind} {$name} declares consumption {$declared}, which weakens inherited {$inherited} from {$source}"
+    },
+    "consumption.linear.stranded_state": {
+      "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no valid exit path to a terminal state"
+    },
     "core.composition.duplicate_instance": {
       "message": "instance ID must be unique in the retained scoped graph"
     },
@@ -2203,6 +2218,27 @@
     },
     "widget.machine.unreachable_state": {
       "message": "a page machine state cannot be reached from the initial state: {$detail}"
+    },
+    "widget.ontology.approval_sod_bypass": {
+      "message": "widget approval slot {$slot} on {$object_type} omits separation of duties or approve and refuse resolution paths"
+    },
+    "widget.ontology.lifecycle_incomplete": {
+      "message": "widget lifecycle badge slot {$slot} on {$object_type} omits reachable states {$states}"
+    },
+    "widget.ontology.linear_orphan": {
+      "message": "widget displaying linear object type {$object_type} omits a discharge action trigger for reachable non-terminal state {$state}"
+    },
+    "widget.ontology.provenance_missing": {
+      "message": "widget provenance slot {$slot} on {$object_type} omits an inspectable lineage affordance"
+    },
+    "widget.ontology.substructural_double_fire": {
+      "message": "widget action slot {$slot} targeting {$consumption} object type {$object_type} omits double-fire safeguards"
+    },
+    "widget.ontology.unanchored_interval": {
+      "message": "widget slot {$slot} binds interval object type {$object_type} without required start, end, timezone, or order validation"
+    },
+    "widget.ontology.unanchored_measure": {
+      "message": "widget slot {$slot} renders measure property {$property} on {$object_type} without binding unit or currency"
     },
     "widget.validation.invalid_payload": {
       "message": "WidgetIR payload is invalid at {$path}: {$detail}"

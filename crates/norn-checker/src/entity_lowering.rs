@@ -101,6 +101,7 @@ pub fn lower_entity_v1(v1: &EntityRootV1) -> EntityRootV2 {
             lifecycles: Vec::new(),
             accounting_leg: None,
             distinct_from: Vec::new(),
+            consumption: norn_ir::ConsumptionMode::Unrestricted,
         },
         mutation_authority: v1.mutation_authority,
         extensions: v1.extensions.clone(),

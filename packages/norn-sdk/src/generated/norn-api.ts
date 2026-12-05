@@ -4805,6 +4805,11 @@ export interface components {
             /** @description The referenced fields, in the same order as the constraint's fields. */
             fields: string[];
         };
+        /**
+         * @description Substructural instance consumption discipline (`unrestricted < affine < linear`).
+         * @enum {string}
+         */
+        NornIrConsumptionMode: "unrestricted" | "affine" | "linear";
         /** @description `context.<name> <op> <value>` over a typed context value. */
         NornIrContextCondition: {
             name: string;
@@ -6359,6 +6364,11 @@ export interface components {
          *     has, and the invariants every such object satisfies.
          */
         NornIrInterfaceDef: {
+            /**
+             * @description Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`.
+             * @enum {string}
+             */
+            consumption?: "unrestricted" | "affine" | "linear";
             description?: string;
             /** @description Interfaces mutually exclusive with this one; no interface or object type may inherit both. Omitted when empty. */
             disjointWith?: components["schemas"]["NornIrInterfaceName"][];
@@ -8345,6 +8355,12 @@ export interface components {
              *     Inherited by subtypes. Omitted for object types that are not GL legs.
              */
             accountingLeg?: components["schemas"]["NornIrAccountingLegDeclaration"] | null;
+            /**
+             * @description Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).
+             *     Omitted on the wire when `unrestricted`.
+             * @enum {string}
+             */
+            consumption?: "unrestricted" | "affine" | "linear";
             description?: string;
             /**
              * @description Auditable waivers declaring intentional structural distinction from
@@ -10978,6 +10994,96 @@ export interface components {
              */
             role: "thing" | "happening";
         };
+        /** @description Semantic anchor binding one free-form UI slot to a backend ontology contract. */
+        NornIrUiSemanticAnchor: components["schemas"]["NornIrUiSemanticAnchorOneOf0"] | components["schemas"]["NornIrUiSemanticAnchorOneOf1"] | components["schemas"]["NornIrUiSemanticAnchorOneOf2"] | components["schemas"]["NornIrUiSemanticAnchorOneOf3"] | components["schemas"]["NornIrUiSemanticAnchorOneOf4"] | components["schemas"]["NornIrUiSemanticAnchorOneOf5"];
+        /** @description An action trigger surface bound to a backend action and optional object type. */
+        NornIrUiSemanticAnchorOneOf0: {
+            /** @description Action binding or action artifact identifier triggered by this slot. */
+            actionId: string;
+            /** @description Whether the trigger binds an idempotency key for substructural safety. */
+            bindsIdempotencyKey?: boolean;
+            /** @enum {string} */
+            kind: "action_trigger";
+            /** @description Whether the trigger locks while the backend call is pending. */
+            locksOnPending?: boolean;
+            /** @description Whether the trigger locks once the target instance reaches a terminal state. */
+            locksOnTerminal?: boolean;
+            /** @description Optional target backend object type name. */
+            objectType?: string;
+            /** @description Whether the trigger resets back to idle after a successful call on the same instance. */
+            resetsToIdleAfterSuccess?: boolean;
+            /** @description Stable UI slot identifier. */
+            slot: string;
+        };
+        /** @description A numeric measure or money display surface bound to a backend property. */
+        NornIrUiSemanticAnchorOneOf1: {
+            /** @description Whether the surface renders the authoritative unit or ISO 4217 currency. */
+            bindsUnitOrCurrency?: boolean;
+            /** @enum {string} */
+            kind: "measure_display";
+            /** @description Bound backend object type name. */
+            objectType: string;
+            /** @description Bound property id on `object_type`. */
+            property: string;
+            /** @description Stable UI slot identifier. */
+            slot: string;
+        };
+        /** @description A temporal interval view or editor bound to a `core.TimeInterval` object. */
+        NornIrUiSemanticAnchorOneOf2: {
+            /** @description Whether the surface binds the interval end endpoint (`ends_at`). */
+            bindsEnd?: boolean;
+            /** @description Whether the surface binds the interval start endpoint (`starts_at`). */
+            bindsStart?: boolean;
+            /** @description Whether the surface binds an explicit IANA timezone. */
+            bindsTimezone?: boolean;
+            /** @enum {string} */
+            kind: "interval_view";
+            /** @description Bound backend object type name. */
+            objectType: string;
+            /** @description Stable UI slot identifier. */
+            slot: string;
+            /** @description Whether the surface validates `starts_at < ends_at`. */
+            validatesOrder?: boolean;
+        };
+        /** @description An approval decision surface bound to a `gov.Approval` object. */
+        NornIrUiSemanticAnchorOneOf3: {
+            /** @description Whether `enabledWhen` enforces separation of duties (`actor != requester`). */
+            enforcesSodInEnabledWhen?: boolean;
+            /** @description Whether the surface exposes an approve resolution path. */
+            exposesApprove?: boolean;
+            /** @description Whether the surface exposes a refuse or return resolution path. */
+            exposesRefuseOrReturn?: boolean;
+            /** @enum {string} */
+            kind: "approval_gate";
+            /** @description Bound backend object type name. */
+            objectType: string;
+            /** @description Stable UI slot identifier. */
+            slot: string;
+        };
+        /** @description A lifecycle status badge or indicator bound to a backend object lifecycle. */
+        NornIrUiSemanticAnchorOneOf4: {
+            /** @description Exhaustive list of backend lifecycle states handled by this badge. */
+            coveredStates?: string[];
+            /** @enum {string} */
+            kind: "lifecycle_badge";
+            /** @description Bound lifecycle property id on `object_type`. */
+            lifecycleProperty: string;
+            /** @description Bound backend object type name. */
+            objectType: string;
+            /** @description Stable UI slot identifier. */
+            slot: string;
+        };
+        /** @description A derived/KPI or observed surface wired to provenance drill-down. */
+        NornIrUiSemanticAnchorOneOf5: {
+            /** @description Whether the surface exposes an inspectable lineage/provenance affordance. */
+            exposesLineageAffordance?: boolean;
+            /** @enum {string} */
+            kind: "provenance_trigger";
+            /** @description Bound backend object type name. */
+            objectType: string;
+            /** @description Stable UI slot identifier. */
+            slot: string;
+        };
         /**
          * @description A reference to a unit of measure in a standard unit vocabulary.
          *     The code is not interpreted here; resolving it against the
@@ -12369,12 +12475,7 @@ export interface components {
              *     framework, each with a typed props contract, declared events and its machine.
              */
             catalog?: components["schemas"]["NornIrWidgetCatalogEntry"][];
-            /**
-             * @description Reads of one object whose type and key a page's context supplies: a
-             *     page that presents any object type, such as Studio's record page. A page machine reads
-             *     one as it reads a data binding; no property, field, form, filter or list names one, since
-             *     no entity is bound to check them against, so only catalog islands draw it.
-             */
+            /** @description Reads of one object whose type and key a page's context supplies. */
             contextReads?: components["schemas"]["NornIrWidgetContextRead"][];
             /** @description Exact object reads used by pages, fields, and actions. */
             dataBindings: components["schemas"]["NornIrWidgetDataBinding"][];
@@ -12388,6 +12489,8 @@ export interface components {
             overrides: components["schemas"]["NornIrWidgetOverride"][];
             /** @description Named pages owned by this widget UX contract. */
             pages: components["schemas"]["NornIrWidgetPage"][];
+            /** @description Optional UI-to-backend ontology semantic anchors. */
+            semanticAnchors?: components["schemas"]["NornIrUiSemanticAnchor"][];
             /** @description Closed error/result handlers supplied by the application shell. */
             shellHandlers?: components["schemas"]["NornIrWidgetShellHandlers"];
             /**

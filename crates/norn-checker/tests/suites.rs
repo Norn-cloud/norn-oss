@@ -40,6 +40,8 @@ mod consistency;
 mod consistency_divergence;
 #[path = "consistency_exchange.rs"]
 mod consistency_exchange;
+#[path = "consumption.rs"]
+mod consumption;
 #[path = "core_preservation.rs"]
 mod core_preservation;
 #[path = "core_time.rs"]

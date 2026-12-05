@@ -95,6 +95,7 @@ pub use rounding::Rounding;
 pub mod rule;
 pub mod runtime;
 pub mod sealing;
+pub mod semantic_anchors;
 pub mod setting;
 pub mod source_schema;
 pub mod source_tree;
@@ -172,9 +173,10 @@ pub use entity_v2::naming_series::{
     NamingCounterSeed, NamingGapPolicy, NamingResetPolicy, NamingSeriesIR,
 };
 pub use entity_v2::object::{
-    ComponentNormalization, DefaultValue, DistinctFromWaiver, IdentityRule, KeyName, KeySpec,
-    MEMBER_ID_PATTERN, Normalization, OBJECT_TYPE_NAME_PATTERN, ObjectTypeDef, ObjectTypeName,
-    OwnedChildCollection, Property, PropertyId, PropertyOrigin, ResolutionPolicyName,
+    ComponentNormalization, ConsumptionMode, DefaultValue, DistinctFromWaiver, IdentityRule,
+    KeyName, KeySpec, MEMBER_ID_PATTERN, Normalization, OBJECT_TYPE_NAME_PATTERN, ObjectTypeDef,
+    ObjectTypeName, OwnedChildCollection, Property, PropertyId, PropertyOrigin,
+    ResolutionPolicyName,
 };
 pub use entity_v2::property::{
     DECIMAL_LITERAL_PATTERN, DecimalLiteral, EnumValue, PROPERTY_TYPE_NAME_PATTERN,
@@ -235,6 +237,7 @@ pub use sealing::{
     SEAL_PRECEDENCE_LADDER, SEALING_IR_VERSION, SealAnnotation, SealError, SealInput, SealOutcome,
     SealValidationResult, SealableNodeKind,
 };
+pub use semantic_anchors::UiSemanticAnchor;
 pub use setting::{
     SettingReview, SettingReviewState, SettingRoot, SettingSupersedes, SettingValue,
     SettingValueType,

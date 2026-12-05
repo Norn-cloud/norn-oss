@@ -105,6 +105,26 @@
         }
       ]
     },
+    "ConsumptionMode": {
+      "description": "Substructural instance consumption discipline (`unrestricted < affine < linear`).",
+      "oneOf": [
+        {
+          "description": "Instances may be read, mutated, or left open indefinitely (default).",
+          "type": "string",
+          "const": "unrestricted"
+        },
+        {
+          "description": "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
+          "type": "string",
+          "const": "affine"
+        },
+        {
+          "description": "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states).",
+          "type": "string",
+          "const": "linear"
+        }
+      ]
+    },
     "DecimalLiteral": {
       "description": "An exact decimal number written as a JSON string: an optional `-`, an\ninteger part without leading zeros, and an optional fraction\n(`\"0\"`, `\"-12\"`, `\"19.990\"`). No exponent, no `+`.\n\nTrailing fraction zeros are kept: they carry the literal's scale.",
       "type": "string",
@@ -582,6 +602,10 @@
       "description": "An interface: the properties and links every implementing object type\nhas, and the invariants every such object satisfies.",
       "type": "object",
       "properties": {
+        "consumption": {
+          "description": "Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`.",
+          "$ref": "#/$defs/ConsumptionMode"
+        },
         "description": {
           "type": "string"
         },
@@ -1386,6 +1410,10 @@
               "type": "null"
             }
           ]
+        },
+        "consumption": {
+          "description": "Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).\nOmitted on the wire when `unrestricted`.",
+          "$ref": "#/$defs/ConsumptionMode"
         },
         "description": {
           "type": "string"

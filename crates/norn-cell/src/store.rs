@@ -3776,6 +3776,7 @@ mod identity_history_tests {
                 markings: vec![],
                 accounting_leg: None,
                 distinct_from: vec![],
+                consumption: norn_ir::ConsumptionMode::Unrestricted,
             }],
             property_types: vec![],
             interfaces: vec![],

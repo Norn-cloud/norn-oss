@@ -3134,6 +3134,26 @@
         "fields"
       ]
     },
+    "ConsumptionMode": {
+      "description": "Substructural instance consumption discipline (`unrestricted < affine < linear`).",
+      "oneOf": [
+        {
+          "description": "Instances may be read, mutated, or left open indefinitely (default).",
+          "type": "string",
+          "const": "unrestricted"
+        },
+        {
+          "description": "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
+          "type": "string",
+          "const": "affine"
+        },
+        {
+          "description": "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states).",
+          "type": "string",
+          "const": "linear"
+        }
+      ]
+    },
     "ContextCondition": {
       "description": "`context.<name> <op> <value>` over a typed context value.",
       "type": "object",
@@ -5262,6 +5282,10 @@
       "description": "An interface: the properties and links every implementing object type\nhas, and the invariants every such object satisfies.",
       "type": "object",
       "properties": {
+        "consumption": {
+          "description": "Substructural consumption discipline inherited monotonically by child interfaces and implementers. Omitted when `unrestricted`.",
+          "$ref": "#/$defs/ConsumptionMode"
+        },
         "description": {
           "type": "string"
         },
@@ -8733,6 +8757,10 @@
               "type": "null"
             }
           ]
+        },
+        "consumption": {
+          "description": "Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).\nOmitted on the wire when `unrestricted`.",
+          "$ref": "#/$defs/ConsumptionMode"
         },
         "description": {
           "type": "string"
@@ -13202,6 +13230,228 @@
         "origin"
       ]
     },
+    "UiSemanticAnchor": {
+      "description": "Semantic anchor binding one free-form UI slot to a backend ontology contract.",
+      "oneOf": [
+        {
+          "description": "An action trigger surface bound to a backend action and optional object type.",
+          "type": "object",
+          "properties": {
+            "actionId": {
+              "description": "Action binding or action artifact identifier triggered by this slot.",
+              "type": "string"
+            },
+            "bindsIdempotencyKey": {
+              "description": "Whether the trigger binds an idempotency key for substructural safety.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "action_trigger"
+            },
+            "locksOnPending": {
+              "description": "Whether the trigger locks while the backend call is pending.",
+              "type": "boolean"
+            },
+            "locksOnTerminal": {
+              "description": "Whether the trigger locks once the target instance reaches a terminal state.",
+              "type": "boolean"
+            },
+            "objectType": {
+              "description": "Optional target backend object type name.",
+              "type": "string"
+            },
+            "resetsToIdleAfterSuccess": {
+              "description": "Whether the trigger resets back to idle after a successful call on the same instance.",
+              "type": "boolean"
+            },
+            "slot": {
+              "description": "Stable UI slot identifier.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "slot",
+            "actionId"
+          ]
+        },
+        {
+          "description": "A numeric measure or money display surface bound to a backend property.",
+          "type": "object",
+          "properties": {
+            "bindsUnitOrCurrency": {
+              "description": "Whether the surface renders the authoritative unit or ISO 4217 currency.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "measure_display"
+            },
+            "objectType": {
+              "description": "Bound backend object type name.",
+              "type": "string"
+            },
+            "property": {
+              "description": "Bound property id on `object_type`.",
+              "type": "string"
+            },
+            "slot": {
+              "description": "Stable UI slot identifier.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "slot",
+            "objectType",
+            "property"
+          ]
+        },
+        {
+          "description": "A temporal interval view or editor bound to a `core.TimeInterval` object.",
+          "type": "object",
+          "properties": {
+            "bindsEnd": {
+              "description": "Whether the surface binds the interval end endpoint (`ends_at`).",
+              "type": "boolean"
+            },
+            "bindsStart": {
+              "description": "Whether the surface binds the interval start endpoint (`starts_at`).",
+              "type": "boolean"
+            },
+            "bindsTimezone": {
+              "description": "Whether the surface binds an explicit IANA timezone.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "interval_view"
+            },
+            "objectType": {
+              "description": "Bound backend object type name.",
+              "type": "string"
+            },
+            "slot": {
+              "description": "Stable UI slot identifier.",
+              "type": "string"
+            },
+            "validatesOrder": {
+              "description": "Whether the surface validates `starts_at < ends_at`.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "slot",
+            "objectType"
+          ]
+        },
+        {
+          "description": "An approval decision surface bound to a `gov.Approval` object.",
+          "type": "object",
+          "properties": {
+            "enforcesSodInEnabledWhen": {
+              "description": "Whether `enabledWhen` enforces separation of duties (`actor != requester`).",
+              "type": "boolean"
+            },
+            "exposesApprove": {
+              "description": "Whether the surface exposes an approve resolution path.",
+              "type": "boolean"
+            },
+            "exposesRefuseOrReturn": {
+              "description": "Whether the surface exposes a refuse or return resolution path.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "approval_gate"
+            },
+            "objectType": {
+              "description": "Bound backend object type name.",
+              "type": "string"
+            },
+            "slot": {
+              "description": "Stable UI slot identifier.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "slot",
+            "objectType"
+          ]
+        },
+        {
+          "description": "A lifecycle status badge or indicator bound to a backend object lifecycle.",
+          "type": "object",
+          "properties": {
+            "coveredStates": {
+              "description": "Exhaustive list of backend lifecycle states handled by this badge.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "lifecycle_badge"
+            },
+            "lifecycleProperty": {
+              "description": "Bound lifecycle property id on `object_type`.",
+              "type": "string"
+            },
+            "objectType": {
+              "description": "Bound backend object type name.",
+              "type": "string"
+            },
+            "slot": {
+              "description": "Stable UI slot identifier.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "slot",
+            "objectType",
+            "lifecycleProperty"
+          ]
+        },
+        {
+          "description": "A derived/KPI or observed surface wired to provenance drill-down.",
+          "type": "object",
+          "properties": {
+            "exposesLineageAffordance": {
+              "description": "Whether the surface exposes an inspectable lineage/provenance affordance.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "provenance_trigger"
+            },
+            "objectType": {
+              "description": "Bound backend object type name.",
+              "type": "string"
+            },
+            "slot": {
+              "description": "Stable UI slot identifier.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "slot",
+            "objectType"
+          ]
+        }
+      ]
+    },
     "UnitRef": {
       "description": "A reference to a unit of measure in a standard unit vocabulary.\nThe code is not interpreted here; resolving it against the\nvocabulary is registry work.",
       "type": "object",
@@ -16709,7 +16959,7 @@
           }
         },
         "contextReads": {
-          "description": "Reads of one object whose type and key a page's context supplies: a\npage that presents any object type, such as Studio's record page. A page machine reads\none as it reads a data binding; no property, field, form, filter or list names one, since\nno entity is bound to check them against, so only catalog islands draw it.",
+          "description": "Reads of one object whose type and key a page's context supplies.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetContextRead"
@@ -16755,6 +17005,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/WidgetPage"
+          }
+        },
+        "semanticAnchors": {
+          "description": "Optional UI-to-backend ontology semantic anchors.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UiSemanticAnchor"
           }
         },
         "shellHandlers": {

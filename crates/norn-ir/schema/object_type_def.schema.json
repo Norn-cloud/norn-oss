@@ -15,6 +15,10 @@
         }
       ]
     },
+    "consumption": {
+      "description": "Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).\nOmitted on the wire when `unrestricted`.",
+      "$ref": "#/$defs/ConsumptionMode"
+    },
     "description": {
       "type": "string"
     },
@@ -180,6 +184,26 @@
           "description": "A violation does not refuse a command or observation. Observed\nviolations produce expectation findings.",
           "type": "string",
           "const": "quality"
+        }
+      ]
+    },
+    "ConsumptionMode": {
+      "description": "Substructural instance consumption discipline (`unrestricted < affine < linear`).",
+      "oneOf": [
+        {
+          "description": "Instances may be read, mutated, or left open indefinitely (default).",
+          "type": "string",
+          "const": "unrestricted"
+        },
+        {
+          "description": "Instances may be consumed at most once (no double-spend; may expire or cancel unused).",
+          "type": "string",
+          "const": "affine"
+        },
+        {
+          "description": "Instances must be consumed exactly once (no double-spend and no stranded non-terminal states).",
+          "type": "string",
+          "const": "linear"
         }
       ]
     },

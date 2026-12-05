@@ -1136,6 +1136,7 @@ fn scoped_sku_cardinality_cell() -> MemoryCell<(), (), ()> {
         lifecycles: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
+        consumption: norn_ir::ConsumptionMode::Unrestricted,
     };
     let sku_link = |from: Multiplicity| Link {
         id: LinkId("sku".to_owned()),

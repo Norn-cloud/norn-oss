@@ -52,8 +52,8 @@ use norn_ir::{DataQualityOutcome, InvariantId, InvariantOwner};
 use serde::{Deserialize, Serialize};
 
 pub use norn_ir::{
-    ArtifactEnvelope, InterfaceDef, Link, LinkCardinality, LinkId, Multiplicity, ObjectTypeDef,
-    ObjectTypeName, PropertyTypeDef, ResourceStatus,
+    ArtifactEnvelope, ConsumptionMode, InterfaceDef, Link, LinkCardinality, LinkId, Multiplicity,
+    ObjectTypeDef, ObjectTypeName, PropertyTypeDef, ResourceStatus,
 };
 
 /// An object's property values, a command payload, or a timer payload: an

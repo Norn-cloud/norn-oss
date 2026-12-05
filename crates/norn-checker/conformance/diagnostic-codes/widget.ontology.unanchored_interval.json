@@ -1,0 +1,7 @@
+{
+  "code": "widget.ontology.unanchored_interval",
+  "message": "widget slot {slot} binds interval object type {object_type} without required start, end, timezone, or order validation",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

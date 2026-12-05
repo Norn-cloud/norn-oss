@@ -226,6 +226,54 @@ pub struct ObjectTypeDef {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub distinct_from: Vec<DistinctFromWaiver>,
+    /// Substructural consumption discipline (`unrestricted`, `affine`, or `linear`).
+    /// Omitted on the wire when `unrestricted`.
+    #[serde(default, skip_serializing_if = "ConsumptionMode::is_unrestricted")]
+    pub consumption: ConsumptionMode,
+}
+
+/// Substructural instance consumption discipline (`unrestricted < affine < linear`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsumptionMode {
+    /// Instances may be read, mutated, or left open indefinitely (default).
+    #[default]
+    Unrestricted,
+    /// Instances may be consumed at most once (no double-spend; may expire or cancel unused).
+    Affine,
+    /// Instances must be consumed exactly once (no double-spend and no stranded non-terminal states).
+    Linear,
+}
+
+impl ConsumptionMode {
+    /// Whether this mode is the default [`Self::Unrestricted`] discipline.
+    #[must_use]
+    pub const fn is_unrestricted(&self) -> bool {
+        matches!(self, Self::Unrestricted)
+    }
+
+    /// Canonical wire string for this consumption mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unrestricted => "unrestricted",
+            Self::Affine => "affine",
+            Self::Linear => "linear",
+        }
+    }
 }
 
 /// Auditable waiver declaring why an object type is intentionally distinct

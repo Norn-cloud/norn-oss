@@ -42,10 +42,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_kernel::cell_host::{FactKey, JsonObject, JsonValue};
 use norn_kernel::pack_mbt_support::MappingIr;
 use norn_kernel::pack_mbt_support::{
-    AccessIr, ActionRoot, ArtifactEnvelope, ArtifactPayload, DecisionOutput, EntityRoot,
-    FactChange, InterfaceDef, LawExampleVerdict as Verdict, LawIR, Lifecycle, ObjectTypeDef,
-    ObjectTypeName, PolicyRoot, Property, PropertyConstraints, PropertyId, PropertyType,
-    PropertyTypeDef, ResourceStatus, TransitionId, ZenExpression,
+    AccessIr, ActionRoot, ArtifactEnvelope, ArtifactPayload, ConsumptionMode, DecisionOutput,
+    EntityRoot, FactChange, InterfaceDef, LawExampleVerdict as Verdict, LawIR, Lifecycle,
+    ObjectTypeDef, ObjectTypeName, PolicyRoot, Property, PropertyConstraints, PropertyId,
+    PropertyType, PropertyTypeDef, ResourceStatus, TransitionId, ZenExpression,
 };
 use norn_kernel::{
     CellHost, DecisionRefusal, DecisionTurn, FactEvent, LogicalTime, TransitionGuard, TypeCatalog,
@@ -402,6 +402,7 @@ pub fn function_command_object_type() -> ObjectTypeDef {
         markings: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
+        consumption: ConsumptionMode::Unrestricted,
     }
 }
 
@@ -464,6 +465,7 @@ pub fn action_call_object_type() -> ObjectTypeDef {
         markings: Vec::new(),
         accounting_leg: None,
         distinct_from: Vec::new(),
+        consumption: ConsumptionMode::Unrestricted,
     }
 }
 

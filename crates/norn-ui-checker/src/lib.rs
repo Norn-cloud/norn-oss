@@ -16,6 +16,7 @@ pub mod ui_interaction;
 pub mod ui_layer;
 pub mod ui_lifecycle;
 pub mod ui_machine;
+pub mod ui_ontology;
 pub mod ui_sdk;
 pub mod ui_view;
 pub mod widget_ux;

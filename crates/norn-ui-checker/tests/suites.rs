@@ -59,5 +59,8 @@ mod ui_lifecycle;
 #[path = "widget_snapshots.rs"]
 mod widget_snapshots;
 
+#[path = "ui_ontology.rs"]
+mod ui_ontology;
+
 #[path = "widget_ux.rs"]
 mod widget_ux;

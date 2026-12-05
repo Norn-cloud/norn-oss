@@ -345,6 +345,7 @@ fn kernel_record_type(name: &str, text: &[&str], json: &[&str]) -> ObjectTypeDef
         markings: vec![],
         accounting_leg: None,
         distinct_from: vec![],
+        consumption: norn_ir::ConsumptionMode::Unrestricted,
     }
 }
 

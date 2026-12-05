@@ -1,0 +1,7 @@
+{
+  "code": "widget.ontology.approval_sod_bypass",
+  "message": "widget approval slot {slot} on {object_type} omits separation of duties or approve and refuse resolution paths",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

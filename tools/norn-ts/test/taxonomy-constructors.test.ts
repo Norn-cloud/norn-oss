@@ -35,29 +35,35 @@ test("L1/L2 object and vocabulary constructors produce byte-identical IR between
     writeFileSync(file, `import { Schema } from "effect"\nimport { Norn } from "@norn/authoring"
 const P = Schema.Struct({ id: Schema.String })
 export const Tax = Norn.vocabulary({ name: "shop.tax_category", title: "Tax category", version: "0.1.0", values: ["standard", "exempt"], description: "Tax codes." })
+export const HoldIface = Norn.interfaceType({ name: "shop.HoldContract", title: "Hold contract", version: "0.1.0", consumption: "linear", properties: P })
 export const Obs = Norn.observation({ name: "shop.Reading", title: "Reading", version: "0.1.0", properties: P, identity: ["id"], implements: ["core.Observation", "core.TimeInterval"] })
-export const Evt = Norn.economicEvent({ name: "shop.Shipment", title: "Shipment", version: "0.1.0", properties: P, identity: ["id"] })
-export const Com = Norn.commitment({ name: "shop.OrderLine", title: "Order line", version: "0.1.0", properties: P, identity: ["id"] })
+export const Evt = Norn.economicEvent({ name: "shop.Shipment", title: "Shipment", version: "0.1.0", consumption: "unrestricted", properties: P, identity: ["id"] })
+export const Com = Norn.commitment({ name: "shop.OrderLine", title: "Order line", version: "0.1.0", consumption: "linear", properties: P, identity: ["id"] })
 export const Res = Norn.resource({ name: "shop.Item", title: "Item", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, tax: Norn.ref("shop.tax_category") }), identity: ["id"] })
 export const Agt = Norn.agent({ name: "shop.Party", title: "Party", version: "0.1.0", properties: P, identity: ["id"] })
-export const Apr = Norn.approval({ name: "shop.SignOff", title: "Sign off", version: "0.1.0", properties: P, identity: ["id"] })
-export const Pack = Norn.pack({ id: "shop.pack", title: "Shop", version: "0.1.0", artifacts: [Tax, Obs, Evt, Com, Res, Agt, Apr] })
+export const Apr = Norn.approval({ name: "shop.SignOff", title: "Sign off", version: "0.1.0", consumption: "affine", properties: P, identity: ["id"] })
+export const Pack = Norn.pack({ id: "shop.pack", title: "Shop", version: "0.1.0", artifacts: [Tax, HoldIface, Obs, Evt, Com, Res, Agt, Apr] })
 `)
     const opts = { scope, sourcePath }
     const idProp = [E.property("id", E.text())]
     const idKey = [{ name: "primary", properties: ["id"] }]
     const tsLowered = [
       E.lowerVocabulary(E.vocabulary({ name: "shop.tax_category", title: "Tax category", version: "0.1.0", values: ["standard", "exempt"], description: "Tax codes." }), opts),
+      E.lowerEntity(E.interfaceType({ name: "shop.HoldContract", title: "Hold contract", version: "0.1.0", consumption: "linear", properties: idProp }), opts),
       E.lowerEntity(E.observation({ name: "shop.Reading", title: "Reading", version: "0.1.0", properties: idProp, identity: idKey, implements: ["core.Observation", "core.TimeInterval"] }), opts),
-      E.lowerEntity(E.economicEvent({ name: "shop.Shipment", title: "Shipment", version: "0.1.0", properties: idProp, identity: idKey }), opts),
-      E.lowerEntity(E.commitment({ name: "shop.OrderLine", title: "Order line", version: "0.1.0", properties: idProp, identity: idKey }), opts),
+      E.lowerEntity(E.economicEvent({ name: "shop.Shipment", title: "Shipment", version: "0.1.0", consumption: "unrestricted", properties: idProp, identity: idKey }), opts),
+      E.lowerEntity(E.commitment({ name: "shop.OrderLine", title: "Order line", version: "0.1.0", consumption: "linear", properties: idProp, identity: idKey }), opts),
       E.lowerEntity(E.resource({ name: "shop.Item", title: "Item", version: "0.1.0", properties: [...idProp, E.property("tax", E.ref("shop.tax_category"))], identity: idKey }), opts),
       E.lowerEntity(E.agent({ name: "shop.Party", title: "Party", version: "0.1.0", properties: idProp, identity: idKey }), opts),
-      E.lowerEntity(E.approval({ name: "shop.SignOff", title: "Sign off", version: "0.1.0", properties: idProp, identity: idKey }), opts),
+      E.lowerEntity(E.approval({ name: "shop.SignOff", title: "Sign off", version: "0.1.0", consumption: "affine", properties: idProp, identity: idKey }), opts),
     ].map((r) => { if (!r.ok) throw new Error(JSON.stringify(r.diagnostics)); return r.artifact })
     const compiled = compileDefinitions(file, opts)
     if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics))
-    expect(canonicalJson(compiled.artifacts.slice(0, 7))).toBe(canonicalJson(tsLowered))
+    expect(canonicalJson(compiled.artifacts.slice(0, 8))).toBe(canonicalJson(tsLowered))
+    expect((tsLowered[1] as any).payload.interface.consumption).toBe("linear")
+    expect((tsLowered[3] as any).payload.objectType.consumption).toBeUndefined()
+    expect((tsLowered[4] as any).payload.objectType.consumption).toBe("linear")
+    expect((tsLowered[7] as any).payload.objectType.consumption).toBe("affine")
     expect((tsLowered[0] as any).payload.propertyTypes[0].type).toEqual({ kind: "enum", values: [{ value: "standard" }, { value: "exempt" }] })
     expect((tsLowered[0] as any).payload.objectType).toBeUndefined()
     expect(E.lowerVocabulary(E.vocabulary({ name: "bad", title: "Bad", version: "0.1.0", values: [] }), opts).ok).toBe(false)

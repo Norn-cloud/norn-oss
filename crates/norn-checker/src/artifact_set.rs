@@ -428,6 +428,7 @@ fn resolved_set_findings(
             .chain(check_sub_decision_closures(norm, base))
             .chain(check_action_set_in(norm, ctx, views.registered()))
             .chain(check_lifecycle_write_set_in(norm, ctx, views.registered()))
+            .chain(crate::consumption::check_consumption_set(norm, base))
             .chain(crate::decision_links::check_decision_links_set_in(
                 norm,
                 ctx,
