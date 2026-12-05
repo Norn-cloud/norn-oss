@@ -698,7 +698,7 @@ fn collect_package_rust_files(
 /// `.rs` file cannot be read.
 pub fn check_ring1_ui_source_seam(metadata: &Metadata) -> Result<Vec<Violation>, ScanError> {
     let workspace_root = metadata.workspace_root.as_std_path();
-    check_member_source_seam(workspace_root, &Default::default(), Some(metadata), |_| {
+    check_member_source_seam(workspace_root, &BTreeMap::default(), Some(metadata), |_| {
         true
     })
 }

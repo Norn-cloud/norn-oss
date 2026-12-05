@@ -184,9 +184,10 @@ impl Workspace<'_> {
             return Ok((None, ScanStats::default()));
         }
         let selected = |path: &Path| self.selected(path);
+        let pred: &dyn Fn(&Path) -> bool = &selected;
         let scope = (!self.options.paths.is_empty()
             && !self.has(&["loc-cap", "ratchets", "test-loc", "lint-pin"]))
-        .then_some(&selected as &dyn Fn(&Path) -> bool);
+        .then_some(pred);
         let (metrics, scan) = scan_scoped_metrics(self.root, self.options.cache, scope)
             .map_err(|err| err.to_string())?;
         Ok((Some(metrics), scan))
@@ -259,6 +260,29 @@ impl Workspace<'_> {
         Ok(findings)
     }
 
+    fn check_ring0_boundary(
+        &self,
+        inputs: &Inputs<'_>,
+        baseline: &str,
+    ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
+        let found = ring0_ui_modules(self.root).map_err(|err| err.to_string())?;
+        let mut out = check_ring0_ui_modules(&found, baseline).map_err(|err| err.to_string())?;
+        out.extend(
+            check_member_source_seam(self.root, inputs.members, inputs.metadata, |path| {
+                self.selected(path)
+            })
+            .map_err(|err| err.to_string())?,
+        );
+        let skipped = if let Some(meta) = inputs.metadata {
+            out.extend(check_ring0_dependencies(meta));
+            out.extend(check_ring1_ui_feature_seam(meta));
+            None
+        } else {
+            Some("resolved dependencies, features and external Cargo targets")
+        };
+        Ok((out, skipped))
+    }
+
     fn check(&self, name: &'static str, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
         let root = self.root;
         let guard = root.join(GUARD_DIR);
@@ -269,13 +293,14 @@ impl Workspace<'_> {
         let global = |path: &str| selected(Path::new(path));
         let mut skipped = None;
         let findings = match name {
-            "skeleton-dependencies" => match metadata {
-                Some(meta) => crate::check_dependencies(meta),
-                None => {
+            "skeleton-dependencies" => {
+                if let Some(meta) = metadata {
+                    crate::check_dependencies(meta)
+                } else {
                     skipped = Some("dependency resolution");
                     Vec::new()
                 }
-            },
+            }
             "boundary-files" => policy::check_member_layout(root, inputs.members, selected),
             "markdown-budget" => check_markdown_docs(
                 root,
@@ -286,13 +311,11 @@ impl Workspace<'_> {
             "non-doc-comments" if !self.config.limits.allow_non_doc_comments => {
                 metrics()?.rust_comments.clone()
             }
-            "non-doc-comments" => Vec::new(),
             "ir-validators" if self.overlaps(Path::new(IR_SRC)) => {
                 let found =
                     crate::pub_validate_fns(&root.join(IR_SRC)).map_err(|err| err.to_string())?;
                 crate::check_norn_ir_validators(&found)
             }
-            "ir-validators" => Vec::new(),
             "raw-json" => metrics()?
                 .raw_json_calls
                 .iter()
@@ -301,10 +324,8 @@ impl Workspace<'_> {
             "ring0-wasm-targets" if global("crates/norn-checker-wasm/moon.yml") => {
                 policy::wasm_targets(root)?
             }
-            "ring0-wasm-targets" => Vec::new(),
             "default-members" => policy::default_members(inputs.members, inputs.defaults),
             "jiff-clock-bans" if global("clippy.toml") => policy::jiff_bans(root)?,
-            "jiff-clock-bans" => Vec::new(),
             "tzdb-pin"
                 if ["vendor", "crates"]
                     .iter()
@@ -312,7 +333,6 @@ impl Workspace<'_> {
             {
                 crate::tzdb_pin::check_tzdb_bundles(root)
             }
-            "tzdb-pin" => Vec::new(),
             "zen-pin" => {
                 if metadata.is_none() {
                     skipped = Some("resolved zen dependency");
@@ -332,30 +352,19 @@ impl Workspace<'_> {
             {
                 policy::ci_profile(root, &guard)?
             }
-            "guard-ci-profile" => Vec::new(),
             "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
-            "ring0-io" => match metadata {
-                Some(meta) => policy::ring0_io(meta)?,
-                None => {
+            "ring0-io" => {
+                if let Some(meta) = metadata {
+                    policy::ring0_io(meta)?
+                } else {
                     skipped = Some("resolved dependency graph");
                     Vec::new()
                 }
-            },
+            }
             "machine-boundaries" => policy::machine_boundaries(root, selected)?,
             "ring0-boundary" => {
-                let found = ring0_ui_modules(root).map_err(|err| err.to_string())?;
-                let mut out =
-                    check_ring0_ui_modules(&found, &baseline()?).map_err(|err| err.to_string())?;
-                out.extend(
-                    check_member_source_seam(root, inputs.members, metadata, selected)
-                        .map_err(|err| err.to_string())?,
-                );
-                if let Some(meta) = metadata {
-                    out.extend(check_ring0_dependencies(meta));
-                    out.extend(check_ring1_ui_feature_seam(meta));
-                } else {
-                    skipped = Some("resolved dependencies, features and external Cargo targets");
-                }
+                let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
+                skipped = skip;
                 out
             }
             "ratchets" => {
@@ -375,6 +384,12 @@ impl Workspace<'_> {
                     .finish_lint_pin(pin)
                     .map_err(|err| err.to_string())?
             }
+            "non-doc-comments"
+            | "ir-validators"
+            | "ring0-wasm-targets"
+            | "jiff-clock-bans"
+            | "tzdb-pin"
+            | "guard-ci-profile" => Vec::new(),
             _ => return Err(format!("unknown guard {name}")),
         };
         let mut violations = self.filter(findings);
@@ -441,7 +456,8 @@ fn join<T>(
     task: std::thread::ScopedJoinHandle<'_, Result<T, String>>,
     name: &str,
 ) -> Result<T, String> {
-    task.join().map_err(|_| format!("{name} thread panicked"))?
+    task.join()
+        .map_err(|_panic| format!("{name} thread panicked"))?
 }
 
 /// Run the selected guards concurrently and return them in registration order.
@@ -492,6 +508,10 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
         let checks = std::thread::scope(|scope| {
             let workspace = &workspace;
             let inputs = &inputs;
+            #[allow(
+                clippy::needless_collect,
+                reason = "spawn all guard threads before joining"
+            )]
             let tasks: Vec<_> = workspace
                 .chosen
                 .iter()
