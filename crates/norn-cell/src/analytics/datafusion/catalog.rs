@@ -173,7 +173,7 @@ pub(super) fn sweep(conn: &Connection, objects: &Path) -> Outcome<usize> {
         let path = io(entry)?.path();
         let object = path
             .extension()
-            .is_some_and(|extension| extension == "parquet");
+            .is_some_and(|extension| extension == "parquet" || extension == "vortex");
         if object && !named(conn, &path)? {
             io(std::fs::remove_file(&path))?;
             removed = removed.saturating_add(1);

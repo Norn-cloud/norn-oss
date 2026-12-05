@@ -24,7 +24,7 @@
 //!   ledger, so export, restore and replay reproduce it with no side table.
 //! - MANIFEST-CACHE-1: the engine table that answers questions is a cache of
 //!   the data file. Its identity (the manifest's `load`) is made of the
-//!   table and the two files' digests ([`dataset_cache_id`]); the engine
+//!   table and the two files' digests ([`crate::analytics::dataset_cache_id`]); the engine
 //!   rebuilds it from files of exactly those digests on a miss.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +32,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::analytics::{FileFormat, RuleCount, TableSchema, ValidRange, dataset_cache_id};
+use crate::analytics::{
+    ColumnarFormat, FileFormat, RuleCount, TableSchema, ValidRange, dataset_cache_id_for_format,
+};
 use crate::engine::{SqlEngine, params};
 use crate::system::{LEDGER, META};
 use crate::{CellError, CellStore, Receipt, StoreReader};
@@ -105,6 +107,36 @@ pub struct ManifestFile {
     pub rows: u64,
     /// Bytes in it.
     pub bytes: u64,
+    /// Columnar file format (defaults to Parquet; omitted when Parquet so
+    /// existing manifest JSON and canonical hashes remain byte-identical).
+    #[serde(default, skip_serializing_if = "ColumnarFormat::is_parquet")]
+    pub format: ColumnarFormat,
+}
+
+impl ManifestFile {
+    /// Construct a Parquet [`ManifestFile`].
+    #[must_use]
+    pub const fn parquet(uri: String, sha256: String, rows: u64, bytes: u64) -> Self {
+        Self {
+            uri,
+            sha256,
+            rows,
+            bytes,
+            format: ColumnarFormat::Parquet,
+        }
+    }
+
+    /// Construct a Vortex [`ManifestFile`].
+    #[must_use]
+    pub const fn vortex(uri: String, sha256: String, rows: u64, bytes: u64) -> Self {
+        Self {
+            uri,
+            sha256,
+            rows,
+            bytes,
+            format: ColumnarFormat::Vortex,
+        }
+    }
 }
 
 /// What a dataset was typed and checked by (MANIFEST-PIN-1).
@@ -158,7 +190,7 @@ pub struct DatasetManifest {
     pub version: String,
     /// The admitted object type the rows are typed by.
     pub object_type: String,
-    /// The cache identity: [`dataset_cache_id`] of the table and the two
+    /// The cache identity: [`crate::analytics::dataset_cache_id`] of the table and the two
     /// files' digests (MANIFEST-CACHE-1).
     pub load: String,
     /// The source upload.
@@ -360,10 +392,11 @@ impl<E: SqlEngine> CellStore<E> {
             || manifest.table.name != manifest.object_type
             || !counts_reconcile(manifest)
             || manifest.load
-                != dataset_cache_id(
+                != dataset_cache_id_for_format(
                     &manifest.table,
                     &manifest.data.sha256,
                     &manifest.held.sha256,
+                    manifest.data.format,
                 )
             || binding_pin(&manifest.binding)? != manifest.pins.binding
         {
@@ -680,18 +713,8 @@ mod tests {
                 mapping: "map@sha".to_owned(),
                 laws: "l".to_owned(),
             },
-            data: ManifestFile {
-                uri: "s3://data".to_owned(),
-                sha256: "b".repeat(64),
-                rows: 3,
-                bytes: 10,
-            },
-            held: ManifestFile {
-                uri: "s3://held".to_owned(),
-                sha256: "c".repeat(64),
-                rows: 2,
-                bytes: 10,
-            },
+            data: ManifestFile::parquet("s3://data".to_owned(), "b".repeat(64), 3, 10),
+            held: ManifestFile::parquet("s3://held".to_owned(), "c".repeat(64), 2, 10),
             counts: ManifestCounts {
                 source: 5,
                 admitted: 3,

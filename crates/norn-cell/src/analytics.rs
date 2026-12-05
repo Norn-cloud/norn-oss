@@ -10,12 +10,14 @@ pub mod backend;
 pub mod datafusion;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 pub mod engine;
+pub mod iceberg_federation;
 mod lower;
 mod mirror;
 mod predicate;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 mod settle;
 mod store_body;
+pub mod vortex_format;
 
 pub use assemble::{Prepared, bucket_value};
 pub use backend::{
@@ -24,6 +26,7 @@ pub use backend::{
 };
 pub use lower::{lower, table_schema};
 pub use mirror::MirrorBatch;
+pub use vortex_format::{ColumnarFormat, dataset_cache_id_for_format};
 
 /// A tenant's analytics database: the hex SHA-256 of its verified cell scope key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -974,16 +977,11 @@ pub struct LandResponse {
 /// it, rebuilding the table from the files of exactly those digests.
 #[must_use]
 pub fn dataset_cache_id(table: &TableSchema, data_sha256: &str, held_sha256: &str) -> String {
-    format!(
-        "l{}",
-        hex_digest(
-            format!(
-                "{}\n{}\n{data_sha256}\n{held_sha256}",
-                table.name, table.pin
-            )
-            .as_bytes()
-        )
-    )
+    let preimage = format!(
+        "{}\n{}\n{data_sha256}\n{held_sha256}",
+        table.name, table.pin
+    );
+    format!("l{}", hex_digest(preimage.as_bytes()))
 }
 
 /// Profile columns of a source.

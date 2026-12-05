@@ -967,11 +967,9 @@ fn analytics_b() -> Host {
     let table = store.analytics_table(analytics::TYPE).unwrap();
     let binding = BTreeMap::new();
     let (data, held) = ("ab".repeat(32), "cd".repeat(32));
-    let file = |sha256: &str, rows| ManifestFile {
-        uri: format!("s3://uploads-bucket/uploads/org_demo%2Fanalytics/{sha256}.parquet"),
-        sha256: sha256.to_owned(),
-        rows,
-        bytes: 1,
+    let file = |sha256: &str, rows| {
+        let uri = format!("s3://uploads-bucket/uploads/org_demo%2Fanalytics/{sha256}.parquet");
+        ManifestFile::parquet(uri, sha256.to_owned(), rows, 1)
     };
     let manifest = DatasetManifest {
         version: MANIFEST_VERSION.into(),
