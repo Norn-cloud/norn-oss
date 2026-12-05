@@ -2226,6 +2226,748 @@
         }
       }
     },
+    "/v1/definitions:stage": {
+      "post": {
+        "tags": [
+          "crate::definition_staging"
+        ],
+        "summary": "`POST /v1/definitions:stage`: open a bounded, scoped, durable multi-part stage.",
+        "operationId": "begin_definition_stage",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BeginStageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The opened stage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StageStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: aggregate bundle cap exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The request was refused: too many concurrent open stages.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/definitions:stage/{stageId}": {
+      "get": {
+        "tags": [
+          "crate::definition_staging"
+        ],
+        "summary": "`GET /v1/definitions:stage/{stageId}`: inspect durable stage status.",
+        "operationId": "get_definition_stage",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "path",
+            "description": "The stage identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current stage status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StageStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope, authority, or stage ownership denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: stage not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/definitions:stage/{stageId}/parts/{index}": {
+      "put": {
+        "tags": [
+          "crate::definition_staging"
+        ],
+        "summary": "`PUT /v1/definitions:stage/{stageId}/parts/{index}`: upload one bounded part.",
+        "operationId": "put_definition_stage_part",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "path",
+            "description": "The stage identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "description": "Zero-based part index.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StagePartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored (or idempotently replayed) part.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StagePartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope, authority, or stage ownership denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: stage not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: stage closed or conflicting part rewrite.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The request was refused: stage expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: part or aggregate bundle cap exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request was refused: part SHA-256 mismatch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/definitions:stage/{stageId}:abort": {
+      "delete": {
+        "tags": [
+          "crate::definition_staging"
+        ],
+        "summary": "`DELETE /v1/definitions:stage/{stageId}:abort`: abandon an open stage.",
+        "operationId": "abort_definition_stage",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "path",
+            "description": "The stage identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The aborted stage status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StageStatusResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope, authority, or stage ownership denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: stage not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: stage already consumed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/definitions:stage/{stageId}:admit": {
+      "post": {
+        "tags": [
+          "crate::definition_staging"
+        ],
+        "summary": "`POST /v1/definitions:stage/{stageId}:admit`: verify digest and run side-effect-free admission.",
+        "operationId": "admit_definition_stage",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "path",
+            "description": "The stage identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The side-effect-free admission decision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StageAdmitResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope, authority, or stage ownership denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: stage not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: stage incomplete, closed, or live data conflict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The request was refused: stage expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: payload or aggregate cap exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request was refused: digest mismatch or inadmissible definitions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/definitions:stage/{stageId}:install": {
+      "post": {
+        "tags": [
+          "crate::definition_staging"
+        ],
+        "summary": "`POST /v1/definitions:stage/{stageId}:install`: verify digest and activate atomically.",
+        "operationId": "install_definition_stage",
+        "parameters": [
+          {
+            "name": "stageId",
+            "in": "path",
+            "description": "The stage identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StageInstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The atomically activated definitions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StageInstallResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope, authority, or stage ownership denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The request was refused: stage not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request was refused: stage incomplete/closed, stale version, or live data conflict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The request was refused: stage expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request was refused: payload or aggregate cap exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request was refused: digest mismatch or inadmissible definitions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
     "/v1/guard/{id}:restore": {
       "post": {
         "tags": [
@@ -7525,6 +8267,73 @@
           "installed",
           "unchanged"
         ]
+      },
+      "BeginStageRequest": {
+        "type": "object",
+        "description": "`POST /v1/definitions:stage` request body.",
+        "required": [
+          "totalParts",
+          "expectedSha256"
+        ],
+        "properties": {
+          "expectedBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional declared total reassembled byte length (`1..=MAX_STAGE_TOTAL_BYTES`).",
+            "minimum": 0
+          },
+          "expectedSha256": {
+            "type": "string",
+            "description": "Lower-case 64-hex SHA-256 of the reassembled UTF-8 payload bytes."
+          },
+          "expectedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional expected active definitions version (bundle) or revision (retained).",
+            "minimum": 0
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Retained definition id; required when `kind` names a retained kind."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent or `\"bundle\"` for a whole-pack kernel definitions change;\notherwise a retained definition kind (`dashboard`, `question`, etc.)."
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Optional caller metadata bound to the stage.",
+            "additionalProperties": true
+          },
+          "totalParts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total parts to upload (`1..=MAX_STAGE_PARTS`).",
+            "minimum": 0
+          },
+          "ttlSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Stage lifetime in seconds (`1..=MAX_STAGE_TTL_SECONDS`).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "CatalogLink": {
         "type": "object",
@@ -39908,6 +40717,356 @@
           }
         },
         "additionalProperties": false
+      },
+      "StageAdmitResponse": {
+        "type": "object",
+        "description": "Response from `POST /v1/definitions:stage/{stageId}:admit`.",
+        "required": [
+          "stageId",
+          "mode",
+          "admitted",
+          "sha256",
+          "bytes"
+        ],
+        "properties": {
+          "admitted": {
+            "type": "boolean",
+            "description": "Whether admission succeeded with no error diagnostics."
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Reassembled byte length.",
+            "minimum": 0
+          },
+          "definition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdmitDefinitionResponse",
+                "description": "Retained admission decision when `mode == definition`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/StageMode",
+            "description": "Admission mode."
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionsPlan",
+                "description": "Whole-pack plan when `mode == bundle`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Verified SHA-256 digest of the reassembled bytes."
+          },
+          "stageId": {
+            "type": "string",
+            "description": "Stage identifier."
+          }
+        }
+      },
+      "StageInstallRequest": {
+        "type": "object",
+        "description": "`POST /v1/definitions:stage/{stageId}:install` request body (all fields optional).",
+        "properties": {
+          "expectedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Expected active definitions version (bundle) or current revision (retained).",
+            "minimum": 0
+          },
+          "signoff": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SignoffRequest",
+                "description": "Optional sign-off for retained definitions that require it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "StageInstallResponse": {
+        "type": "object",
+        "description": "Response from `POST /v1/definitions:stage/{stageId}:install`.",
+        "required": [
+          "stageId",
+          "mode",
+          "installed",
+          "sha256",
+          "bytes"
+        ],
+        "properties": {
+          "applied": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionsApplied",
+                "description": "Applied kernel definitions when `mode == bundle`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Reassembled byte length.",
+            "minimum": 0
+          },
+          "definition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InstallDefinitionResponse",
+                "description": "Installed retained definition when `mode == definition`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installed": {
+            "type": "boolean",
+            "description": "Whether a new version or revision was installed."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/StageMode",
+            "description": "Activation mode."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Verified SHA-256 digest of the reassembled bytes."
+          },
+          "stageId": {
+            "type": "string",
+            "description": "Stage identifier."
+          }
+        }
+      },
+      "StageMode": {
+        "type": "string",
+        "description": "Whether a stage carries a whole-pack kernel bundle or a single retained definition.",
+        "enum": [
+          "bundle",
+          "definition"
+        ]
+      },
+      "StagePartRequest": {
+        "type": "object",
+        "description": "`PUT /v1/definitions:stage/{stageId}/parts/{index}` request body.",
+        "properties": {
+          "data": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "UTF-8 chunk text (mutually exclusive with `dataBase64`)."
+          },
+          "dataBase64": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Standard base64-encoded chunk bytes (mutually exclusive with `data`)."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional lower-case 64-hex SHA-256 of this part's decoded bytes."
+          }
+        },
+        "additionalProperties": false
+      },
+      "StagePartResponse": {
+        "type": "object",
+        "description": "Response from uploading one part.",
+        "required": [
+          "stageId",
+          "index",
+          "bytes",
+          "sha256",
+          "uploadedCount",
+          "totalParts",
+          "duplicate"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Decoded byte length of this part.",
+            "minimum": 0
+          },
+          "duplicate": {
+            "type": "boolean",
+            "description": "True when this request replayed an identical already-stored part."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based part index.",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Lower-case hex SHA-256 of this part's decoded bytes."
+          },
+          "stageId": {
+            "type": "string",
+            "description": "Stage identifier."
+          },
+          "totalParts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Declared total parts.",
+            "minimum": 0
+          },
+          "uploadedCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total parts uploaded for this stage so far.",
+            "minimum": 0
+          }
+        }
+      },
+      "StageStatus": {
+        "type": "string",
+        "description": "Lifecycle state of a multi-part definition stage.",
+        "enum": [
+          "open",
+          "consumed",
+          "aborted",
+          "expired"
+        ]
+      },
+      "StageStatusResponse": {
+        "type": "object",
+        "description": "Current durable state of a multi-part definition stage.",
+        "required": [
+          "stageId",
+          "status",
+          "mode",
+          "totalParts",
+          "uploadedParts",
+          "uploadedCount",
+          "expectedSha256",
+          "createdAtMs",
+          "expiresAtMs"
+        ],
+        "properties": {
+          "consumedDefinitionsVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Definitions version produced when consumed, if any.",
+            "minimum": 0
+          },
+          "createdAtMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Host timestamp when the stage opened, in Unix milliseconds.",
+            "minimum": 0
+          },
+          "expectedBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional declared aggregate byte length.",
+            "minimum": 0
+          },
+          "expectedSha256": {
+            "type": "string",
+            "description": "Expected lower-case hex SHA-256 of the reassembled bytes."
+          },
+          "expectedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional pinned expected version.",
+            "minimum": 0
+          },
+          "expiresAtMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Host timestamp when the stage expires, in Unix milliseconds.",
+            "minimum": 0
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional retained definition id."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional target kind."
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Optional caller metadata bound to the stage.",
+            "additionalProperties": true
+          },
+          "mode": {
+            "$ref": "#/components/schemas/StageMode",
+            "description": "Target admission mode."
+          },
+          "stageId": {
+            "type": "string",
+            "description": "Unique stage identifier."
+          },
+          "status": {
+            "$ref": "#/components/schemas/StageStatus",
+            "description": "Current lifecycle status."
+          },
+          "totalParts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Total declared parts.",
+            "minimum": 0
+          },
+          "uploadedCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of uploaded parts.",
+            "minimum": 0
+          },
+          "uploadedParts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Sorted indices of parts durably stored so far."
+          }
+        }
       },
       "StartRunRequest": {
         "type": "object",

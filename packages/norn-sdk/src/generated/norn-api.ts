@@ -426,6 +426,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/definitions:stage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** `POST /v1/definitions:stage`: open a bounded, scoped, durable multi-part stage. */
+        post: operations["begin_definition_stage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/definitions:stage/{stageId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** `GET /v1/definitions:stage/{stageId}`: inspect durable stage status. */
+        get: operations["get_definition_stage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/definitions:stage/{stageId}/parts/{index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** `PUT /v1/definitions:stage/{stageId}/parts/{index}`: upload one bounded part. */
+        put: operations["put_definition_stage_part"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/definitions:stage/{stageId}:abort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** `DELETE /v1/definitions:stage/{stageId}:abort`: abandon an open stage. */
+        delete: operations["abort_definition_stage"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/definitions:stage/{stageId}:admit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** `POST /v1/definitions:stage/{stageId}:admit`: verify digest and run side-effect-free admission. */
+        post: operations["admit_definition_stage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/definitions:stage/{stageId}:install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** `POST /v1/definitions:stage/{stageId}:install`: verify digest and activate atomically. */
+        post: operations["install_definition_stage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/guard/{id}:restore": {
         parameters: {
             query?: never;
@@ -1383,6 +1485,42 @@ export interface components {
          * @enum {string}
          */
         ApplyOutcome: "installed" | "unchanged";
+        /** @description `POST /v1/definitions:stage` request body. */
+        BeginStageRequest: {
+            /**
+             * Format: int64
+             * @description Optional declared total reassembled byte length (`1..=MAX_STAGE_TOTAL_BYTES`).
+             */
+            expectedBytes?: number | null;
+            /** @description Lower-case 64-hex SHA-256 of the reassembled UTF-8 payload bytes. */
+            expectedSha256: string;
+            /**
+             * Format: int64
+             * @description Optional expected active definitions version (bundle) or revision (retained).
+             */
+            expectedVersion?: number | null;
+            /** @description Retained definition id; required when `kind` names a retained kind. */
+            id?: string | null;
+            /**
+             * @description Absent or `"bundle"` for a whole-pack kernel definitions change;
+             *     otherwise a retained definition kind (`dashboard`, `question`, etc.).
+             */
+            kind?: string | null;
+            /** @description Optional caller metadata bound to the stage. */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Format: int32
+             * @description Total parts to upload (`1..=MAX_STAGE_PARTS`).
+             */
+            totalParts: number;
+            /**
+             * Format: int64
+             * @description Stage lifetime in seconds (`1..=MAX_STAGE_TTL_SECONDS`).
+             */
+            ttlSeconds?: number | null;
+        };
         /** @description One link of a listed object type, to a readable target. */
         CatalogLink: {
             /** @description The link role, as a path's `links` names it. */
@@ -14186,6 +14324,155 @@ export interface components {
             /** @description Lower-case hex SHA-256 of the UTF-8 restatement. */
             restatementSha256: string;
         };
+        /** @description Response from `POST /v1/definitions:stage/{stageId}:admit`. */
+        StageAdmitResponse: {
+            /** @description Whether admission succeeded with no error diagnostics. */
+            admitted: boolean;
+            /**
+             * Format: int64
+             * @description Reassembled byte length.
+             */
+            bytes: number;
+            definition?: components["schemas"]["AdmitDefinitionResponse"] | null;
+            /** @description Admission mode. */
+            mode: components["schemas"]["StageMode"];
+            plan?: components["schemas"]["DefinitionsPlan"] | null;
+            /** @description Verified SHA-256 digest of the reassembled bytes. */
+            sha256: string;
+            /** @description Stage identifier. */
+            stageId: string;
+        };
+        /** @description `POST /v1/definitions:stage/{stageId}:install` request body (all fields optional). */
+        StageInstallRequest: {
+            /**
+             * Format: int64
+             * @description Expected active definitions version (bundle) or current revision (retained).
+             */
+            expectedVersion?: number | null;
+            signoff?: components["schemas"]["SignoffRequest"] | null;
+        };
+        /** @description Response from `POST /v1/definitions:stage/{stageId}:install`. */
+        StageInstallResponse: {
+            applied?: components["schemas"]["DefinitionsApplied"] | null;
+            /**
+             * Format: int64
+             * @description Reassembled byte length.
+             */
+            bytes: number;
+            definition?: components["schemas"]["InstallDefinitionResponse"] | null;
+            /** @description Whether a new version or revision was installed. */
+            installed: boolean;
+            /** @description Activation mode. */
+            mode: components["schemas"]["StageMode"];
+            /** @description Verified SHA-256 digest of the reassembled bytes. */
+            sha256: string;
+            /** @description Stage identifier. */
+            stageId: string;
+        };
+        /**
+         * @description Whether a stage carries a whole-pack kernel bundle or a single retained definition.
+         * @enum {string}
+         */
+        StageMode: "bundle" | "definition";
+        /** @description `PUT /v1/definitions:stage/{stageId}/parts/{index}` request body. */
+        StagePartRequest: {
+            /** @description UTF-8 chunk text (mutually exclusive with `dataBase64`). */
+            data?: string | null;
+            /** @description Standard base64-encoded chunk bytes (mutually exclusive with `data`). */
+            dataBase64?: string | null;
+            /** @description Optional lower-case 64-hex SHA-256 of this part's decoded bytes. */
+            sha256?: string | null;
+        };
+        /** @description Response from uploading one part. */
+        StagePartResponse: {
+            /**
+             * Format: int64
+             * @description Decoded byte length of this part.
+             */
+            bytes: number;
+            /** @description True when this request replayed an identical already-stored part. */
+            duplicate: boolean;
+            /**
+             * Format: int32
+             * @description Zero-based part index.
+             */
+            index: number;
+            /** @description Lower-case hex SHA-256 of this part's decoded bytes. */
+            sha256: string;
+            /** @description Stage identifier. */
+            stageId: string;
+            /**
+             * Format: int32
+             * @description Declared total parts.
+             */
+            totalParts: number;
+            /**
+             * Format: int32
+             * @description Total parts uploaded for this stage so far.
+             */
+            uploadedCount: number;
+        };
+        /**
+         * @description Lifecycle state of a multi-part definition stage.
+         * @enum {string}
+         */
+        StageStatus: "open" | "consumed" | "aborted" | "expired";
+        /** @description Current durable state of a multi-part definition stage. */
+        StageStatusResponse: {
+            /**
+             * Format: int64
+             * @description Definitions version produced when consumed, if any.
+             */
+            consumedDefinitionsVersion?: number | null;
+            /**
+             * Format: int64
+             * @description Host timestamp when the stage opened, in Unix milliseconds.
+             */
+            createdAtMs: number;
+            /**
+             * Format: int64
+             * @description Optional declared aggregate byte length.
+             */
+            expectedBytes?: number | null;
+            /** @description Expected lower-case hex SHA-256 of the reassembled bytes. */
+            expectedSha256: string;
+            /**
+             * Format: int64
+             * @description Optional pinned expected version.
+             */
+            expectedVersion?: number | null;
+            /**
+             * Format: int64
+             * @description Host timestamp when the stage expires, in Unix milliseconds.
+             */
+            expiresAtMs: number;
+            /** @description Optional retained definition id. */
+            id?: string | null;
+            /** @description Optional target kind. */
+            kind?: string | null;
+            /** @description Optional caller metadata bound to the stage. */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /** @description Target admission mode. */
+            mode: components["schemas"]["StageMode"];
+            /** @description Unique stage identifier. */
+            stageId: string;
+            /** @description Current lifecycle status. */
+            status: components["schemas"]["StageStatus"];
+            /**
+             * Format: int32
+             * @description Total declared parts.
+             */
+            totalParts: number;
+            /**
+             * Format: int32
+             * @description Number of uploaded parts.
+             */
+            uploadedCount: number;
+            /** @description Sorted indices of parts durably stored so far. */
+            uploadedParts: number[];
+        };
         /** @description `POST /v1/runs` body. */
         StartRunRequest: {
             /**
@@ -15491,6 +15778,527 @@ export interface operations {
             };
             /** @description The request was refused: scope or authority denied. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    begin_definition_stage: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BeginStageRequest"];
+            };
+        };
+        responses: {
+            /** @description The opened stage. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageStatusResponse"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: aggregate bundle cap exceeded. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: too many concurrent open stages. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_definition_stage: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The stage identifier. */
+                stageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current stage status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageStatusResponse"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope, authority, or stage ownership denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    put_definition_stage_part: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The stage identifier. */
+                stageId: string;
+                /** @description Zero-based part index. */
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StagePartRequest"];
+            };
+        };
+        responses: {
+            /** @description The stored (or idempotently replayed) part. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StagePartResponse"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope, authority, or stage ownership denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage closed or conflicting part rewrite. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: part or aggregate bundle cap exceeded. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: part SHA-256 mismatch. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    abort_definition_stage: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The stage identifier. */
+                stageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The aborted stage status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageStatusResponse"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope, authority, or stage ownership denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage already consumed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    admit_definition_stage: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The stage identifier. */
+                stageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The side-effect-free admission decision. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageAdmitResponse"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope, authority, or stage ownership denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage incomplete, closed, or live data conflict. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: payload or aggregate cap exceeded. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: digest mismatch or inadmissible definitions. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    install_definition_stage: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path: {
+                /** @description The stage identifier. */
+                stageId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StageInstallRequest"];
+            };
+        };
+        responses: {
+            /** @description The atomically activated definitions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StageInstallResponse"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope, authority, or stage ownership denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage incomplete/closed, stale version, or live data conflict. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: stage expired. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: payload or aggregate cap exceeded. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: digest mismatch or inadmissible definitions. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
