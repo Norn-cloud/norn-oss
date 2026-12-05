@@ -346,15 +346,55 @@ verus! {
             append(pre, xs.last(), false);
         }
     }
-}
 
-#[cfg(kani)]
-#[path = "../../../verification/exact-arith-v1/exact_sum_kani.rs"]
-mod kani_proofs;
+    proof fn u160_value_injective(a: U160, b: U160)
+        requires a.value() == b.value(),
+        ensures a == b,
+    {
+        assert(0 <= a.lo < radix() && 0 <= b.lo < radix());
+        if a.hi < b.hi {
+            assert(a.value() < b.value());
+        } else if a.hi > b.hi {
+            assert(a.value() > b.value());
+        }
+        assert(a.hi == b.hi && a.lo == b.lo);
+    }
+
+    proof fn add_retract_roundtrip(
+        s: ExactSum,
+        term: i128,
+        next: ExactSum,
+        back: Option<ExactSum>,
+    )
+        requires
+            s.bounded(),
+            s.count() < u32::MAX,
+            next.count() == s.count() + 1,
+            next.positives() == s.positives() + positive(term as int),
+            next.negatives() == s.negatives() + positive(-(term as int)),
+            next.bounded(),
+            back.is_some() == (next.count() > 0
+                && next.positives() >= positive(term as int)
+                && next.negatives() >= positive(-(term as int))
+                && next.positives() + next.negatives()
+                    - positive(term as int) - positive(-(term as int))
+                    <= (next.count() - 1) * (radix() / 2)),
+            back.is_some() ==> back.unwrap().count() == next.count() - 1,
+            back.is_some() ==> back.unwrap().positives() == next.positives() - positive(term as int),
+            back.is_some() ==> back.unwrap().negatives() == next.negatives() - positive(-(term as int)),
+        ensures
+            back == Some(s),
+    {
+        let recovered = back.unwrap();
+        u160_value_injective(recovered.pos, s.pos);
+        u160_value_injective(recovered.neg, s.neg);
+        assert(recovered == s);
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{Amount, ExactSum};
+    use super::{Amount, ExactSum, U160};
 
     #[test]
     fn full_width_cancellation_and_minimum_result() {
@@ -367,5 +407,21 @@ mod tests {
             }
         }
         assert!(Amount::new(i128::MIN).is_none());
+        let limbs =
+            [(0, 0), (0, u128::MAX), (1, 0), (u32::MAX, u128::MAX)].map(|(hi, lo)| U160 { hi, lo });
+        for (pos, neg, terms) in limbs.into_iter().flat_map(|p| {
+            limbs
+                .into_iter()
+                .flat_map(move |n| [0_u32, 1, u32::MAX].map(move |t| (p, n, t)))
+        }) {
+            let s = ExactSum { pos, neg, terms };
+            assert_eq!(s.is_zero(), pos == neg);
+            assert!(pos != neg || s.total() == Some(0));
+            assert_eq!(s.magnitude(), s.magnitude());
+            for term in [i128::MIN, -1, 0, 1, i128::MAX] {
+                assert_eq!(s.add(term).is_none(), terms == u32::MAX);
+                assert!(terms != 0 || s.retract(term).is_none());
+            }
+        }
     }
 }

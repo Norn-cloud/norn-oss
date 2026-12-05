@@ -1,5 +1,48 @@
 //! Pure timer ordering and deadline arithmetic; the cell owns persistence and authority.
 
+#![deny(clippy::default_numeric_fallback)]
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn effective_now_spec(sample: u64, floor: u64) -> int {
+        if sample < floor { floor as int } else { sample as int }
+    }
+
+    pub open spec fn deadline_spec(
+        sample: u64,
+        floor: u64,
+        after_millis: u64,
+        result: Option<u64>,
+    ) -> bool {
+        let now = effective_now_spec(sample, floor);
+        match result {
+            Some(due) => due as int == now + after_millis as int && due as int >= now,
+            None => now + after_millis as int > u64::MAX as int,
+        }
+    }
+
+    proof fn deadline_never_wraps_or_precedes_floor(
+        sample: u64,
+        floor: u64,
+        delay: u64,
+        now: u64,
+        result: Option<u64>,
+    )
+        requires
+            now as int == effective_now_spec(sample, floor),
+            deadline_spec(sample, floor, delay, result),
+        ensures
+            now >= floor && now >= sample,
+            match result {
+                Some(due) => due >= now && due - now == delay,
+                None => delay > u64::MAX - now,
+            },
+    {}
+}
+
 /// The durable ordering fields of a pending timer. One incarnation per id is live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimerDeadline<'a> {
@@ -11,6 +54,11 @@ pub struct TimerDeadline<'a> {
 
 /// FLOW-TIME-1: a backwards clock sample never precedes the persisted floor.
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r as int == effective_now_spec(sample, floor),
+    r >= sample,
+    r >= floor,
+))]
 pub const fn effective_now(sample: u64, floor: u64) -> u64 {
     if sample < floor { floor } else { sample }
 }
@@ -19,6 +67,9 @@ pub const fn effective_now(sample: u64, floor: u64) -> u64 {
 ///
 /// `None` must refuse the whole scheduling commit, never clamp the deadline.
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    deadline_spec(sample, floor, after_millis, r),
+))]
 pub const fn deadline(sample: u64, floor: u64, after_millis: u64) -> Option<u64> {
     effective_now(sample, floor).checked_add(after_millis)
 }

@@ -15,11 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
 
+use crate::meter_core;
 use crate::variable::Variable;
-
-#[cfg(kani)]
-#[path = "../../../../../verification/ordered-fold-v1/meter_kani.rs"]
-mod proof;
 
 /// Returned when a charge would take a [`Meter`] past its limit.
 ///
@@ -115,24 +112,21 @@ impl Meter {
 
     /// FOLD-METER-EXACT: overflow or excess fuel refuses without charging; refusal is sticky.
     pub fn charge(&self, units: u64) -> Result<(), BudgetExhausted> {
-        if let Some(exhausted) = self.exhausted() {
-            return Err(exhausted);
-        }
-
-        let previous = self.used();
-        let Some(used) = previous
-            .checked_add(units)
-            .filter(|used| *used <= self.0.limit)
-        else {
-            let used = previous.saturating_add(units);
-            self.0.exhausted_at.store(used, Ordering::Relaxed);
+        let prior_exhausted = self.0.exhausted_at.load(Ordering::Relaxed);
+        let step = meter_core::charge_step(self.0.limit, self.used(), prior_exhausted, units);
+        if let Some(used) = step.refused_used {
+            if prior_exhausted == 0 {
+                self.0
+                    .exhausted_at
+                    .store(step.exhausted_at, Ordering::Relaxed);
+            }
             return Err(BudgetExhausted {
                 limit: self.0.limit,
                 used,
             });
-        };
+        }
 
-        self.0.used.store(used, Ordering::Relaxed);
+        self.0.used.store(step.used, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -248,5 +242,48 @@ pub mod cost {
         let mut acc = 0;
         walk(value, &mut acc, cap, steps);
         acc.min(cap.saturating_add(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Meter;
+    use crate::scaled::{Rounding, ScaledArithmetic};
+
+    /// FOLD-METER-EXACT: shared atomic storage across policy clones matches
+    /// exact mathematical addition and keeps refusal sticky at every u64 boundary.
+    #[test]
+    fn shared_atomic_meter_matches_mathematical_budget_and_stays_refused() {
+        let values = [0_u64, 1, 2, 10, u64::MAX / 2, u64::MAX - 1, u64::MAX];
+        for limit in values {
+            for first in values {
+                for second in values {
+                    let meter = Meter::new(limit);
+                    let local = meter.with_arithmetic(ScaledArithmetic {
+                        scale: 18,
+                        rounding: Rounding::HalfEven,
+                    });
+                    let a = local.charge(first);
+                    assert_eq!(a.is_ok(), first <= limit);
+                    if let Err(error) = a {
+                        assert_eq!(meter.charge(second), Err(error));
+                        assert_eq!(local.charge(0), Err(error));
+                        assert_eq!(meter.used(), 0);
+                    } else {
+                        let total = u128::from(first) + u128::from(second);
+                        let b = meter.charge(second);
+                        assert_eq!(b.is_ok(), total <= u128::from(limit));
+                        if let Err(error) = b {
+                            assert_eq!(local.charge(0), Err(error));
+                            assert_eq!(meter.used(), first);
+                        } else {
+                            assert_eq!(u128::from(local.used()), total);
+                        }
+                    }
+                    assert!(meter.arithmetic().is_none());
+                    assert!(local.arithmetic().is_some());
+                }
+            }
+        }
     }
 }

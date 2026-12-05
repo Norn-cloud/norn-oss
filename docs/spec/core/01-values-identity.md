@@ -19,7 +19,7 @@ Definition identity is exact artifact/version/digest plus stable member ID. Rena
 
 The Decimal wire declaration accepts optional `rounding` using the shared `Rounding` modes (`refuse`, `toward_zero`, `half_even`, `half_away_from_zero`); omission means exact/refuse. The declared scale is the sole result-scale authority at a rounding site. The Norn-owned rescale adapter delegates to `ScaledArithmetic` at scales 0–18; the existing exact storage/transport range remains 0–28. The bounded exact-site binding activates these modes through the shared expression VM and effective-property store canonicalizer; unsupported arithmetic sites refuse as `core.values.inexact`.
 
-The declaration adapter is checked against generated signed-integer references. A production-core Kani harness covers all u32 scale derivations and fixed full-width coefficient/decimal overflow witnesses; this scope does not cover IR decoding, adapter parsing or the remaining expression/store binding.
+The declaration adapter is checked against generated signed-integer references. `verification/exact-arith-v1/ScaledProof.lean` proves all `u32` scale derivations and overflow refusals on the Aeneas-extracted production core, paired with boundary unit tests in `vendor/zen/core/expression/src/scaled.rs`; this scope does not cover IR decoding, adapter parsing or the remaining expression/store binding.
 
 Within the single `ScaledArithmetic`, exact `+`/`−` derive the maximum operand scale, `×` derives their sum and comparisons align scales exactly, refusing a derived scale above 18 or coefficient overflow; division, rescale and `round` require an explicit result scale and rounding at a destination Decimal or `round(x, n, mode)` site.
 
@@ -63,7 +63,7 @@ The inline Verus contracts in `crates/norn-kernel/src/version_check.rs` (`kernel
 
 Evidence expected: structural codec/schema checks; runtime-enforced uniqueness/reference constraints; sampled transport/replay correspondence; generated arithmetic side conditions over the same exact-number semantics. Do not infer universal identity correctness from a hash function.
 
-The ledger's allocation-free decimal core (`quantity_ledger/decimal.rs`) preserves exact coefficient/scale value while removing trailing zeros, and refuses power-of-ten overflow. Proptests cover arbitrary `i128` coefficients and `u8` scales. The standalone `verification/canonical-values-v1/decimal_kani.rs` harness imports those production functions directly: normalization uses signed 8-bit coefficients and scales 0–2; multiplier checks use exponents 0–6 plus the overflow boundary 39. These bounded implementation checks do not prove the full ledger, runtime Decimal parser, rounding semantics or temporal evaluator. Run each harness in a disposable sandbox with a 300-second bound; an absent verdict remains unknown.
+The ledger's allocation-free decimal core (`quantity_ledger/decimal.rs`) preserves exact coefficient/scale value while removing trailing zeros, and refuses power-of-ten overflow. Proptests cover arbitrary `i128` coefficients and `u8` scales, and `verification/exact-arith-v1/DecimalProof.lean` proves the Aeneas-extracted production decimal core over all `i128` coefficients and `u8` scales. These implementation checks do not prove the full ledger, runtime Decimal parser, rounding semantics or temporal evaluator.
 
 ## Named acceptance scenarios
 

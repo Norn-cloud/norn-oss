@@ -488,11 +488,12 @@ components and each identity dimension; **FLOW-KEY-REDELIVERY** returns the same
 SQLite receipt after reopen without a second event; **FLOW-KEY-MISMATCH** refuses
 changed payload under an existing key; **FLOW-TIME-BOUNDARY** checks exact due
 boundaries, clock rollback, empty queues and overflow. Generated tests sample key
-uniqueness, arbitrary redelivery orders and scheduling correspondence. The bounded
-Kani harness checks full-width deadline arithmetic and ordering over three live
-identities, not cryptographic collision freedom or scheduler liveness. Run it with
-`kani --fail-fast --output-format terse verification/kernel-l1/timer_schedule_kani.rs`.
-This harness is enrolled source evidence, not a promoted full-profile gate.
+uniqueness, arbitrary redelivery orders and scheduling correspondence. Inline
+Verus contracts in `crates/norn-kernel/src/timer_schedule.rs` prove full-width
+`effective_now` and `deadline` arithmetic over all `u64` inputs, and
+`crates/norn-kernel/tests/flow_primitives.rs` checks all six permutations of
+three live identities across relative-order and boundary classes (not
+cryptographic collision freedom or scheduler liveness).
 
 The dispatch integration is a subsequent implementation unit. It must persist
 schedule/cancel alongside lifecycle state, commands and receipts, re-enter the
