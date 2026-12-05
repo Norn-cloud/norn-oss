@@ -194,20 +194,16 @@ fn lineage_is_deterministic_under_input_order() {
     reversed.objects.reverse();
     let fact = FactRef::new("commerce.SalesOrder", "1001", 2);
     assert_eq!(
-        explain(&forward, &fact).expect("explained"),
-        explain(&reversed, &fact).expect("explained")
+        explain(&forward, &fact).expect("ok"),
+        explain(&reversed, &fact).expect("ok")
     );
 }
 
 #[test]
 fn lineage_explains_an_earlier_version() {
-    let chain = explain(&input(), &FactRef::new("commerce.SalesOrder", "1001", 1))
-        .expect("v1 is explained");
+    let chain = explain(&input(), &FactRef::new("commerce.SalesOrder", "1001", 1)).expect("v1");
     assert_eq!(chain.root, "fact:commerce.SalesOrder/1001@v1");
-    assert!(
-        chain.node("commit:main/3").is_none(),
-        "v1 predates the hold"
-    );
+    assert!(chain.node("commit:main/3").is_none());
     assert!(chain.node("observation:obs-erp-so-1001").is_some());
 }
 
@@ -219,104 +215,89 @@ fn lineage_follows_stored_instance_provenance() {
         fact: fact.clone(),
         provenance: vec![InstanceProvenance {
             source: SourceRecordRef::new("ERPNext", "Customer/CUST-77"),
-            mapping_version: MappingVersion("erpnext.customer@2".to_owned()),
+            mapping_version: MappingVersion("erpnext.customer@2".into()),
             transform: None,
             observed_at: None,
-            recorded_at: UtcTimestamp("2026-09-30T08:00:02Z".to_owned()),
+            recorded_at: UtcTimestamp("2026-09-30T08:00:02Z".into()),
             source_fields: Vec::new(),
             markings: Vec::new(),
             upstream: vec![FactRef::new("crm.Customer", "C-77", 1)],
         }],
     });
-    let chain = explain(&input, &fact).expect("stored provenance explains the fact");
-    let causes: Vec<(&str, &str)> = chain
+    let chain = explain(&input, &fact).expect("stored provenance");
+    let causes: Vec<_> = chain
         .causes("fact:crm.CreditExposure/C-77@v1")
-        .map(|edge| (edge.to.as_str(), edge.kind.name()))
+        .map(|e| (e.to.as_str(), e.kind.name()))
         .collect();
     assert_eq!(
         causes,
         [
             ("source:ERPNext/Customer/CUST-77", "observedFrom"),
             ("object:technical.Mapping/erpnext.customer@2", "mappedBy"),
-            ("fact:crm.Customer/C-77@v1", "derivedFrom"),
+            ("fact:crm.Customer/C-77@v1", "derivedFrom")
         ]
     );
-    assert!(
-        chain.node("commit:main/1").is_some(),
-        "the upstream fact is explained in turn"
-    );
+    assert!(chain.node("commit:main/1").is_some());
 }
 
 #[test]
 fn lineage_refuses_unknown_and_ambiguous_input() {
-    let input = input();
+    let inp = input();
+    let fact2 = FactRef::new("commerce.SalesOrder", "1001", 2);
     assert_eq!(
-        explain(&input, &FactRef::new("commerce.SalesOrder", "1001", 9)),
+        explain(&inp, &FactRef::new("commerce.SalesOrder", "1001", 9)),
         Err(LineageError::UnknownFact {
-            fact: "fact:commerce.SalesOrder/1001@v9".to_owned()
+            fact: "fact:commerce.SalesOrder/1001@v9".into()
         })
     );
     assert_eq!(
-        explain_latest(&input, &order(), "9999"),
+        explain_latest(&inp, &order(), "9999"),
         Err(LineageError::UnknownObject {
-            object: "object:commerce.SalesOrder/9999".to_owned()
+            object: "object:commerce.SalesOrder/9999".into()
         })
     );
-
-    let mut duplicate_writer = input.clone();
-    let mut second = duplicate_writer.commits[0].clone();
+    let mut dup_w = inp.clone();
+    let mut second = dup_w.commits[0].clone();
     second.seq = 4;
-    duplicate_writer.commits.push(second);
+    dup_w.commits.push(second);
     assert_eq!(
-        explain(
-            &duplicate_writer,
-            &FactRef::new("commerce.SalesOrder", "1001", 2)
-        ),
+        explain(&dup_w, &fact2),
         Err(LineageError::DuplicateWriter {
-            fact: "fact:commerce.SalesOrder/1001@v2".to_owned()
+            fact: "fact:commerce.SalesOrder/1001@v2".into()
         })
     );
-
-    let mut duplicate_commit = input;
-    let mut again = duplicate_commit.commits[1].clone();
+    let mut dup_c = inp;
+    let mut again = dup_c.commits[1].clone();
     again.written.clear();
-    duplicate_commit.commits.push(again);
+    dup_c.commits.push(again);
     assert_eq!(
-        explain(
-            &duplicate_commit,
-            &FactRef::new("commerce.SalesOrder", "1001", 2)
-        ),
+        explain(&dup_c, &fact2),
         Err(LineageError::DuplicateCommit {
-            commit: "commit:main/1".to_owned()
+            commit: "commit:main/1".into()
         })
     );
 }
 
 #[test]
 fn lineage_two_views_from_one_artifact_set() {
-    let mut defs: Vec<ObjectTypeDef> =
-        serde_json::from_str(TECHNICAL).expect("technical view decodes");
-    defs.extend(serde_json::from_str::<Vec<ObjectTypeDef>>(BUSINESS).expect("business decodes"));
-
+    let mut defs: Vec<ObjectTypeDef> = serde_json::from_str(TECHNICAL).expect("tech");
+    defs.extend(serde_json::from_str::<Vec<ObjectTypeDef>>(BUSINESS).expect("biz"));
     let views = project_views(&defs);
-    assert_eq!(views, project_views(&defs), "the projection is pure");
-
-    // Business view: the two business types, their properties, and only the
-    // business link (customer); no technical type, no lineage link.
-    let business: Vec<(&str, Vec<&str>, Vec<&str>)> = views
+    assert_eq!(views, project_views(&defs));
+    let biz: Vec<_> = views
         .business
         .types
         .iter()
-        .map(|ty| {
+        .map(|t| {
             (
-                ty.name.as_str(),
-                ty.properties.iter().map(|id| id.as_str()).collect(),
-                ty.links.iter().map(|link| link.id.as_str()).collect(),
+                t.name.as_str(),
+                t.properties.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
+                t.links.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
             )
         })
         .collect();
     assert_eq!(
-        business,
+        biz,
         [
             (
                 "crm.Customer",
@@ -327,29 +308,21 @@ fn lineage_two_views_from_one_artifact_set() {
                 "commerce.SalesOrder",
                 vec!["so_number", "grand_total", "status"],
                 vec!["customer"]
-            ),
+            )
         ]
     );
-
-    // Technical view: all nine assets, and four bindings (two families on
-    // each business type).
-    let assets: Vec<Option<TechnicalType>> = views
-        .technical
-        .assets
-        .iter()
-        .map(|asset| asset.kind)
-        .collect();
+    let assets: Vec<_> = views.technical.assets.iter().map(|a| a.kind).collect();
     assert_eq!(assets.len(), TechnicalType::ALL.len());
     assert!(assets.iter().all(Option::is_some));
-    let bindings: Vec<(&str, &str, &str)> = views
+    let bindings: Vec<_> = views
         .technical
         .bindings
         .iter()
-        .map(|binding| {
+        .map(|b| {
             (
-                binding.business_type.as_str(),
-                binding.relation.relation_name(),
-                binding.target.as_str(),
+                b.business_type.as_str(),
+                b.relation.relation_name(),
+                b.target.as_str(),
             )
         })
         .collect();
@@ -359,7 +332,7 @@ fn lineage_two_views_from_one_artifact_set() {
             ("crm.Customer", "backedBy", "technical.Table"),
             ("crm.Customer", "derivedFrom", "technical.Mapping"),
             ("commerce.SalesOrder", "backedBy", "technical.Table"),
-            ("commerce.SalesOrder", "derivedFrom", "technical.Mapping"),
+            ("commerce.SalesOrder", "derivedFrom", "technical.Mapping")
         ]
     );
 }

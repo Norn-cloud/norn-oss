@@ -11,53 +11,30 @@ fn paths(value: &Value) -> Result<JsonValue, serde_json::Error> {
 }
 fn manifest_err(doc: &Value) -> String {
     let Ok(p) = paths(doc) else {
-        return "invalid JSON".to_owned();
+        return "invalid JSON".into();
     };
     match ToolManifest::from_openapi_paths(&p) {
         Err(err) => err.to_string(),
-        Ok(_) => "unexpectedly admitted".to_owned(),
+        Ok(_) => "unexpectedly admitted".into(),
     }
 }
-
 fn declared(arguments: &Value) -> Value {
     json!({
-        "name": "norn_get_object",
-        "title": "Read a record",
-        "description": "One record by type and id.",
-        "inputSchema": {"type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": {
-            "type": {"x-norn-domain": "objectType"}, "id": {"type": "string"}, "detail": {"type": "string"}
-        }},
+        "name": "norn_get_object", "title": "Read a record", "description": "One record by type and id.",
+        "inputSchema": {"type": "object", "additionalProperties": false, "required": ["type", "id"], "properties": {"type": {"x-norn-domain": "objectType"}, "id": {"type": "string"}, "detail": {"type": "string"}}},
         "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
-        "view": "records",
-        "offered": "always",
-        "arguments": arguments,
+        "view": "records", "offered": "always", "arguments": arguments,
     })
 }
-
 fn document(tool: &Value) -> Value {
     json!({
-        "/v1/objects/{type}/{id}": {"get": {
-            "operationId": "get_object",
-            "parameters": [
-                {"in": "query", "name": "orgId"},
-                {"in": "query", "name": "environmentId"},
-                {"in": "path", "name": "type"},
-                {"in": "path", "name": "id"}
-            ],
-            TOOL_EXTENSION: tool,
-        }},
+        "/v1/objects/{type}/{id}": {"get": {"operationId": "get_object", "parameters": [{"in": "query", "name": "orgId"}, {"in": "query", "name": "environmentId"}, {"in": "path", "name": "type"}, {"in": "path", "name": "id"}], TOOL_EXTENSION: tool}},
         "/v1/inbox": {"get": {"operationId": "get_inbox"}},
     })
 }
-
 fn bound() -> Value {
-    json!([
-        {"name": "type", "in": "path"},
-        {"name": "id", "in": "path"},
-        {"name": "detail", "in": "local"}
-    ])
+    json!([{"name": "type", "in": "path"}, {"name": "id", "in": "path"}, {"name": "detail", "in": "local"}])
 }
-
 #[test]
 fn a_tool_is_read_from_the_operation_that_declares_it() {
     let manifest =
@@ -69,11 +46,22 @@ fn a_tool_is_read_from_the_operation_that_declares_it() {
         "an operation without a tool is no tool"
     );
     let tool = manifest.tool("norn_get_object").expect("declared");
-    assert_eq!(tool.operation_id, "get_object");
-    assert_eq!(tool.method, ToolMethod::Get);
-    assert_eq!(tool.path, "/v1/objects/{type}/{id}");
-    assert_eq!(tool.offered, Offered::Always);
-    assert_eq!(tool.view.as_deref(), Some("records"));
+    assert_eq!(
+        (
+            tool.operation_id.as_str(),
+            tool.method,
+            tool.path.as_str(),
+            tool.offered,
+            tool.view.as_deref()
+        ),
+        (
+            "get_object",
+            ToolMethod::Get,
+            "/v1/objects/{type}/{id}",
+            Offered::Always,
+            Some("records")
+        )
+    );
     let first = &tool.arguments[0];
     assert_eq!(
         (
@@ -84,8 +72,10 @@ fn a_tool_is_read_from_the_operation_that_declares_it() {
         ),
         ("type", Location::Path, Encoding::Text, true)
     );
-    assert_eq!(tool.arguments[2].location, Location::Local);
-    assert!(!tool.arguments[2].required);
+    assert_eq!(
+        (tool.arguments[2].location, tool.arguments[2].required),
+        (Location::Local, false)
+    );
 }
 
 #[test]
@@ -103,8 +93,10 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
         },
     ))
     .expect("JSON");
-    assert_eq!(projected["name"], "norn_get_object");
-    assert_eq!(projected["title"], "Read a record");
+    assert_eq!(
+        (&projected["name"], &projected["title"]),
+        (&json!("norn_get_object"), &json!("Read a record"))
+    );
     assert_eq!(
         projected["inputSchema"]["properties"]["type"],
         json!({"type": "string", "enum": ["demo.Batch"], "description": "An object type this workspace declares."})
@@ -129,12 +121,16 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
 fn a_declaration_that_does_not_fit_its_operation_is_refused() {
     let refused = |tool: Value| manifest_err(&document(&tool));
     let mut arguments = bound();
-    arguments[2] = json!({"name": "detail", "in": "query"});
-    assert!(refused(declared(&arguments)).contains("does not fit"));
-    arguments[2] = json!({"name": "detail", "in": "body"});
-    assert!(refused(declared(&arguments)).contains("does not fit"));
-    let unbound = json!([{"name": "type", "in": "path"}, {"name": "detail", "in": "local"}]);
-    assert!(refused(declared(&unbound)).contains("id has no argument"));
+    for loc in ["query", "body"] {
+        arguments[2] = json!({"name": "detail", "in": loc});
+        assert!(refused(declared(&arguments)).contains("does not fit"));
+    }
+    assert!(
+        refused(declared(
+            &json!([{"name": "type", "in": "path"}, {"name": "detail", "in": "local"}])
+        ))
+        .contains("id has no argument")
+    );
     let mut extra = bound();
     extra
         .as_array_mut()
@@ -156,7 +152,7 @@ fn a_declaration_that_does_not_fit_its_operation_is_refused() {
 
 #[test]
 fn a_path_segment_bound_outside_the_path_is_refused() {
-    let id_bound_in = |location: &str| {
+    for location in ["local", "query", "body"] {
         let mut arguments = bound();
         arguments[1] = json!({"name": "id", "in": location});
         let mut doc = document(&declared(&arguments));
@@ -170,17 +166,11 @@ fn a_path_segment_bound_outside_the_path_is_refused() {
                 let mut post = op["get"].take();
                 post["requestBody"] =
                     json!({"content": {"application/json": {"schema": {"type": "object"}}}});
-                *op = json!({ "post": post });
+                *op = json!({"post": post});
             }
             _ => {}
         }
-        doc
-    };
-    for location in ["local", "query", "body"] {
-        assert!(
-            manifest_err(&id_bound_in(location))
-                .contains("path segment id has no argument in the path")
-        );
+        assert!(manifest_err(&doc).contains("path segment id has no argument in the path"));
     }
 }
 
@@ -202,22 +192,20 @@ fn a_path_template_with_an_unclosed_segment_is_refused() {
     let mut arguments = bound();
     arguments[1] = json!({"name": "id", "in": "local"});
     let fixture = document(&declared(&arguments));
-    let mut open = serde_json::Map::new();
-    open.insert(
-        "/v1/objects/{type}/{id".to_owned(),
+    let open = serde_json::Map::from_iter([(
+        "/v1/objects/{type}/{id".into(),
         fixture["/v1/objects/{type}/{id}"].clone(),
-    );
+    )]);
     assert!(manifest_err(&Value::Object(open)).contains("unclosed"));
 }
 
 #[test]
 fn stray_closing_brace_and_undeclared_required_property_are_refused() {
     let fixture = document(&declared(&bound()));
-    let mut stray = serde_json::Map::new();
-    stray.insert(
-        "/v1/objects/{type}/{id}}".to_owned(),
+    let stray = serde_json::Map::from_iter([(
+        "/v1/objects/{type}/{id}}".into(),
         fixture["/v1/objects/{type}/{id}"].clone(),
-    );
+    )]);
     assert!(manifest_err(&Value::Object(stray)).contains("unmatched closing brace"));
     let mut bad_req = declared(&bound());
     bad_req["inputSchema"]["required"] = json!(["type", "id", "ghost"]);

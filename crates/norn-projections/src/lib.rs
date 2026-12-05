@@ -1,4 +1,7 @@
 pub mod cedar;
+/// Ontology-native Ring-0 data science primitives (censoring/survival,
+/// bitemporal forecasting + `MinT`, conformal calibration, statistical checker).
+pub mod data_science;
 pub mod interop;
 pub mod lifecycle;
 pub mod lineage;
@@ -13,6 +16,20 @@ pub use cedar::{
     project_cedar_schema, project_cedar_schema_with_catalog,
     project_cedar_schema_with_catalog_and_principal_attributes,
     project_cedar_schema_with_principal_attributes, project_host_access_schema,
+};
+pub use data_science::{
+    AciStepOutcome, AdaptiveConformalState, AnalysisReceipt, AnalysisVerdict,
+    BitemporalSeriesPoint, CensoredObservation, CensoringError, CheckerError, ConformalError,
+    ConformalInterval, DATA_SCIENCE_CHECKER_VERSION, DriftAlert, DriftDirection, EvidenceLevel,
+    ExperimentAuditSpec, FindingSeverity, ForecastError, ForecastModelKind, HierarchySpec,
+    LifecycleDurationRecord, ModelScore, ObservationBoundsSpec, PageHinkleyConfig,
+    PageHinkleyDetector, ReconciledHierarchy, ReconciliationMethod, ResidualAnomalyFinding,
+    SplitConformalCalibrator, StatisticalAuditInput, StatisticalAuditPolicy, StatisticalCheckCode,
+    StatisticalFinding, SurvivalCurve, SurvivalPoint, TournamentConfig, TournamentResult,
+    WeibullSurvivalFit, check_statistical_study, check_statistical_study_with_policy,
+    chi_squared_survival_p_value, derive_lifecycle_observations, detect_changepoints,
+    detect_residual_anomalies, fit_weibull_survival, kaplan_meier, kaplan_meier_with_confidence,
+    reconcile_hierarchy, run_bitemporal_tournament, validate_asof_knowledge,
 };
 pub use interop::{
     ExportScope, InteropError, dcat_catalog, openlineage_run_events, prov_document,
