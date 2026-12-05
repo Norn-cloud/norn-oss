@@ -64,6 +64,12 @@ fn mem() -> Store {
 fn disk(p: &Path) -> Store {
     CellStore::open(p, model(), StoreOptions::default()).expect("s")
 }
+fn disk_fixture() -> (tempfile::TempDir, std::path::PathBuf, Store) {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("cell.sqlite");
+    let store = disk(&path);
+    (dir, path, store)
+}
 fn limits() -> ReactiveLimits {
     ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1())
 }
@@ -198,10 +204,13 @@ fn execute_sql(p: &Path, q: &str, ps: impl rusqlite::Params) {
 fn try_replay(rs: &[ExportRecord], h: &str) -> Result<Store, CellError> {
     CellStore::rebuild_export_history(NativeEngine::open_in_memory()?, rs, h)
 }
+fn export_records(store: &Store, count: u64) -> Vec<ExportRecord> {
+    (1..=count)
+        .map(|seq| store.export_record(seq).expect("export").expect("record"))
+        .collect()
+}
 fn replay(s: &Store, n: u64) -> Store {
-    let rs: Vec<_> = (1..=n)
-        .map(|i| s.export_record(i).expect("e").expect("r"))
-        .collect();
+    let rs = export_records(s, n);
     try_replay(&rs, &rs.last().expect("h").hash().expect("h")).expect("rb")
 }
 fn history_proofs(s: &Store) -> (Option<Value>, Labels, Labels) {
@@ -212,6 +221,11 @@ fn history_proofs(s: &Store) -> (Option<Value>, Labels, Labels) {
         r.fact_event_markings(&e).expect("m"),
         r.ledger_markings(&e).expect("l"),
     )
+}
+#[track_caller]
+fn assert_no_fact_proof(store: &Store) {
+    let (event, labels, _) = history_proofs(store);
+    assert_eq!((event, labels), (None, None));
 }
 fn assert_masked(s: &Store, ledger: bool) {
     let (event, fact_markings, ledger_markings) = history_proofs(s);
@@ -227,6 +241,14 @@ fn assert_masked(s: &Store, ledger: bool) {
     assert_eq!(pg[0].event, runtime_json(r#"{"masked":true}"#));
     assert!(!serde_json::to_string(&pg).expect("j").contains(CLASSIFIED));
 }
+fn seed_summary(objects: &Json) -> Value {
+    runtime(json!({"type": "seed.loaded", "objects": objects}))
+}
+
+fn seed_object(object_type: &str, key: &str) -> Json {
+    json!({"objectType": object_type, "key": key})
+}
+
 fn known_value(
     store: &Store,
     world: &str,
@@ -288,9 +310,7 @@ fn version_evidence(
 
 #[test]
 fn materialized_values_and_event_snapshots_survive_restart() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("materialized.sqlite");
-    let mut store = disk(&path);
+    let (_dir, path, mut store) = disk_fixture();
     let writes = ["one", "two"].map(item);
     write(&mut store, writes.into());
     drop(store);
@@ -314,9 +334,7 @@ fn materialized_values_and_event_snapshots_survive_restart() {
 
 #[test]
 fn legacy_format_is_refused_before_snapshot_verification() {
-    let dir = tempfile::tempdir().expect("directory");
-    let p0 = dir.path().join("leg.sqlite");
-    let mut s = disk(&p0);
+    let (_dir, p0, mut s) = disk_fixture();
     put_item(&mut s, "orig");
     drop(s);
     execute_sql(
@@ -417,9 +435,7 @@ fn recorded_time_bounds_each_incarnation() {
 #[test]
 fn historical_receipts_require_the_exact_identity_and_proofs() {
     let l = limits();
-    let dir = tempfile::tempdir().expect("directory");
-    let p = dir.path().join("r.sqlite");
-    let mut s = disk(&p);
+    let (dir, p, mut s) = disk_fixture();
     let r1 = write_at(&mut s, 100, item("1"));
     let r2 = write_at(&mut s, 300, item_delete());
     let r3 = write_at(&mut s, 302, put(ITEM, "other", "3"));
@@ -634,10 +650,8 @@ fn historical_revision_reproduces_its_prefix_within_budget() {
 
 #[test]
 fn every_written_version_requires_a_receipt_commitment() {
-    let dir = tempfile::tempdir().expect("directory");
+    let (_dir, pm, mut m) = disk_fixture();
     let l = limits();
-    let pm = dir.path().join("m.sqlite");
-    let mut m = disk(&pm);
     let out = write(
         &mut m,
         vec![item("1"), item("2"), item_delete(), item_delete()],
@@ -747,7 +761,10 @@ fn occurrence_lineage_covers_empty_and_noop_mutations() {
         ),
     ] {
         commit(&mut s, &fact_batch(vec![fact], vec![in_r.clone()], vec![]));
-        assert!(occ(&s, ty, k, v) == pii && (!chk || eff(&s, ty, k, v, "value").is_empty()));
+        assert_eq!(occ(&s, ty, k, v), pii);
+        if chk {
+            assert_eq!(eff(&s, ty, k, v, "value").len(), 0);
+        }
     }
     for is_set in [false, true] {
         let mut s = mem();
@@ -819,9 +836,7 @@ fn authenticated_triggers_do_not_authorize_unrelated_rule_detail() {
 
 #[test]
 fn replay_requires_complete_envelopes_and_authentic_event_snapshots() {
-    let dir = tempfile::tempdir().expect("d");
-    let pe = dir.path().join("env.sqlite");
-    let mut s = disk(&pe);
+    let (_dir, pe, mut s) = disk_fixture();
     put_item(&mut s, "one");
     record(&mut s, fact_event("modified", "two"), vec![item("two")]);
     assert!(
@@ -833,9 +848,7 @@ fn replay_requires_complete_envelopes_and_authentic_event_snapshots() {
         MAIN_WORLD,
         &fact_event("modified", CLASSIFIED)
     )));
-    let mut recs: Vec<_> = (1..=2)
-        .map(|i| s.export_record(i).expect("e").expect("r"))
-        .collect();
+    let mut recs = export_records(&s, 2);
     let head = recs[1].hash().expect("h");
     for ver in 2..=6 {
         let mut leg = recs.clone();
@@ -873,10 +886,11 @@ fn replay_requires_complete_envelopes_and_authentic_event_snapshots() {
 fn scope_binds_live_versions_and_tombstones() {
     let mut s = mem();
     put_item(&mut s, "one");
-    let wrong = CommitBatch {
+    let wrong_scope = |row| CommitBatch {
         scope: "other/dev".into(),
-        ..batch(vec![item("two")])
+        ..batch(vec![row])
     };
+    let wrong = wrong_scope(item("two"));
     assert!(unproven(&s.commit(&wrong)));
     assert_eq!(s.export_commit_count().expect("head"), 1);
     put_item(&mut s, "two");
@@ -897,12 +911,7 @@ fn scope_binds_live_versions_and_tombstones() {
     bc.bind("scope", "org/dev").expect("b");
     let before = bc.read().dump().expect("b");
     for w in [put(ITEM, "new", "v"), delete_row(ITEM, "absent")] {
-        let err = bc
-            .commit(&CommitBatch {
-                scope: "other/dev".into(),
-                ..batch(vec![w])
-            })
-            .expect_err("b");
+        let err = bc.commit(&wrong_scope(w)).expect_err("b");
         assert!(
             matches!(err, CellError::BindingMismatch { key, expected, found } if key == "scope" && expected == "other/dev" && found == "org/dev")
         );
@@ -937,7 +946,7 @@ fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure() {
                 )));
             } else {
                 out.expect("ok");
-                assert!(history_proofs(&s).0.is_none() && history_proofs(&s).1.is_none());
+                assert_no_fact_proof(&s);
             }
             let before = s.read().dump().expect("before duplicate");
             let ev = fact_event(op, "two");
@@ -968,9 +977,7 @@ fn replay_authenticates_the_payload_of_a_created_or_set_event() {
         }
         record(&mut store, fact_event(op, "two"), vec![item("two")]);
         let count = store.export_commit_count().expect("commit count");
-        let mut records: Vec<_> = (1..=count)
-            .map(|seq| store.export_record(seq).expect("export").expect("record"))
-            .collect();
+        let mut records = export_records(&store, count);
         let last = records.last_mut().expect("event record");
         let forged = fact_event(op, CLASSIFIED);
         last.entries[0].event = forged.clone();
@@ -1062,9 +1069,10 @@ fn history_masks_opaque_payload_kinds() {
 fn seed_summaries_require_the_ordered_creations_of_their_receipt() {
     let pii = Some(BTreeSet::from(["pii.contact".to_owned()]));
     let mut s = mem();
-    let sum = runtime_json(
-        r#"{"type":"seed.loaded","objects":[{"objectType":"proof.Item","key":"pub"},{"objectType":"proof.Input","key":"priv"}]}"#,
-    );
+    let sum = seed_summary(&json!([
+        seed_object(ITEM, "pub"),
+        seed_object(INPUT, "priv")
+    ]));
     let mut ev = sum.clone();
     ev.as_object_mut()
         .expect("o")
@@ -1075,7 +1083,8 @@ fn seed_summaries_require_the_ordered_creations_of_their_receipt() {
         vec![put(ITEM, "pub", "p"), put("proof.Input", "priv", "s")],
     );
     for cur in [&s, &replay(&s, 1)] {
-        assert!(history_proofs(cur).0 == Some(sum.clone()) && history_proofs(cur).2 == pii);
+        let (event, _, labels) = history_proofs(cur);
+        assert_eq!((event, labels), (Some(sum.clone()), pii.clone()));
     }
     for (pl, key, ok_r) in [
         (r#"{"note":"ok"}"#, "item", true),
@@ -1086,14 +1095,11 @@ fn seed_summaries_require_the_ordered_creations_of_their_receipt() {
         ),
     ] {
         let mut s = mem();
-        let sm = runtime(
-            json!({"type":"seed.loaded","objects":[{"objectType":"proof.Observed","key":"src"},{"objectType":ITEM,"key":key}]}),
-        );
-        let obs = put_row(
-            "proof.Observed",
-            "src",
-            BTreeMap::from([("observationJson".into(), Value::from(pl))]),
-        );
+        let sm = seed_summary(&json!([
+            seed_object("proof.Observed", "src"),
+            seed_object(ITEM, key)
+        ]));
+        let obs = text_fields("proof.Observed", "src", "observationJson", pl);
         record(&mut s, sm.clone(), vec![obs, item("v")]);
         assert_eq!(history_proofs(&s).0, ok_r.then_some(sm));
     }
@@ -1109,19 +1115,18 @@ fn seed_summaries_require_the_ordered_creations_of_their_receipt() {
         let mut s = mem();
         record(
             &mut s,
-            runtime(json!({"type":"seed.loaded","objects":objs})),
+            seed_summary(&objs),
             vec![put(ITEM, "1", "a"), put(ITEM, "2", "b")],
         );
-        assert!(history_proofs(&s).0.is_none() && history_proofs(&s).2.is_none());
+        let (event, _, labels) = history_proofs(&s);
+        assert_eq!((event, labels), (None, None));
     }
     for upd in [false, true] {
         let mut s = mem();
         put_item(&mut s, "o");
         record(
             &mut s,
-            runtime_json(
-                r#"{"type":"seed.loaded","objects":[{"objectType":"proof.Item","key":"item"}]}"#,
-            ),
+            seed_summary(&json!([seed_object(ITEM, "item")])),
             if upd { vec![item("u")] } else { vec![] },
         );
         assert!(history_proofs(&s).0.is_none());
@@ -1129,9 +1134,7 @@ fn seed_summaries_require_the_ordered_creations_of_their_receipt() {
     let mut s = mem();
     record(
         &mut s,
-        runtime_json(
-            r#"{"type":"seed.loaded","objects":[{"objectType":"proof.Item","key":"lg"}]}"#,
-        ),
+        seed_summary(&json!([seed_object(ITEM, "lg")])),
         vec![put(ITEM, "lg", &"x".repeat(1024 * 1024))],
     );
     assert!(history_proofs(&s).0.is_none());
@@ -1155,35 +1158,31 @@ fn history_masks_unproven_findings_and_consumed_payloads() {
         DataQualityFindingStatus::Open,
     )
     .expect("f");
-    let mut s = mem();
-    record(
-        &mut s,
-        norn_ir::runtime_object! { "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&f).expect("e") },
-        vec![item("p")],
-    );
-    for cur in [&s, &replay(&s, 1)] {
-        assert_masked(cur, true);
-    }
-    let mut s = mem();
-    s.inject(
-        "obs",
-        &runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}})),
-    )
-    .expect("i");
-    commit(
-        &mut s,
-        &CommitBatch {
-            consumes: Some(Consumption::Observation {
-                observation_id: "obs".into(),
-            }),
-            events: vec![runtime(
-                json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}),
-            )],
-            ..batch(vec![item("p")])
-        },
-    );
-    for cur in [&s, &replay(&s, 1)] {
-        assert_masked(cur, true);
+    let finding = norn_ir::runtime_object! {
+        "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&f).expect("finding")
+    };
+    let classified_input =
+        runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}}));
+    let observation =
+        runtime(json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}));
+    let consume_observation = Consumption::Observation {
+        observation_id: "obs".into(),
+    };
+    for (event, consumes) in [(finding, None), (observation, Some(consume_observation))] {
+        let mut store = mem();
+        if consumes.is_some() {
+            store
+                .inject("obs", &classified_input)
+                .expect("inject observation");
+        }
+        let batch = CommitBatch {
+            consumes,
+            ..event_batch(vec![event], vec![item("p")])
+        };
+        commit(&mut store, &batch);
+        for version in [&store, &replay(&store, 1)] {
+            assert_masked(version, true);
+        }
     }
     let mut s = mem();
     let cmd = OutboxCommand {
@@ -1200,12 +1199,8 @@ fn history_masks_unproven_findings_and_consumed_payloads() {
             ..batch(vec![])
         },
     );
-    s.record_performed(
-        "c",
-        1,
-        &runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}})),
-    )
-    .expect("r");
+    s.record_performed("c", 1, &classified_input)
+        .expect("record performed result");
     let res_ev = runtime(
         json!({"type":"command.result","commandId":"c","generation":1,"result":{"message":CLASSIFIED,"markings":["pii.contact"]}}),
     );
@@ -1237,12 +1232,9 @@ fn transition_and_deletion_proofs_require_adjacent_mutations() {
     let mut s = mem();
     write(
         &mut s,
-        vec![put_row(
-            "proof.State",
-            "st",
-            BTreeMap::from([("status".into(), Value::from("draft"))]),
-        )],
+        vec![text_fields("proof.State", "st", "status", "draft")],
     );
+    let deleted = runtime_json(r#"{"op":"deleted","key":{"objectType":"proof.State","key":"st"}}"#);
     let tr = runtime_json(
         r#"{"op":"transitioned","key":{"objectType":"proof.State","key":"st"},"lifecycle":"status","transition":"approve","from":"draft","to":"approved"}"#,
     );
@@ -1273,23 +1265,21 @@ fn transition_and_deletion_proofs_require_adjacent_mutations() {
         runtime_json(
             r#"{"op":"observed_transition","key":{"objectType":"proof.State","key":"st"},"property":"status","transition":"approve","from":"draft","to":"approved"}"#,
         ),
-        runtime_json(r#"{"op":"deleted","key":{"objectType":"proof.State","key":"st"}}"#),
+        deleted.clone(),
     ] {
         record(
             &mut s,
             ev,
             vec![put_row("proof.State", "st", app.values.clone())],
         );
-        assert!(history_proofs(&s).0.is_none() && history_proofs(&s).1.is_none());
+        assert_no_fact_proof(&s);
     }
     commit(
         &mut s,
         &fact_batch(
             vec![delete_fact("proof.State", "st")],
             vec![],
-            vec![runtime_json(
-                r#"{"op":"deleted","key":{"objectType":"proof.State","key":"st"}}"#,
-            )],
+            vec![deleted],
         ),
     );
     assert!(history_proofs(&s).0.is_some());
@@ -1346,9 +1336,7 @@ proptest! {
         original in any::<u64>(), bit in 0_u32..64, tombstone in any::<bool>(),
     ) {
         let limits = limits();
-        let dir = tempfile::tempdir().expect("directory");
-        let path = dir.path().join("commitments.sqlite");
-        let mut store = disk(&path);
+        let (_dir, path, mut store) = disk_fixture();
         put_item(&mut store, &original.to_string());
         if tombstone { write(&mut store, vec![item_delete()]); }
         let version = if tombstone { 2 } else { 1 };

@@ -10,6 +10,8 @@
 
 use super::common::{SeededStore, open_unsynced_store};
 use super::query_support::*;
+use norn_cell::compute::restatement::{PreparedRestatement, RestatementBuild};
+use norn_cell::engine::SqlEngine as _;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellStore, CommitBatch, CommitPoint, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell,
@@ -20,7 +22,7 @@ use norn_cell::{
     },
 };
 use norn_checker::metric::compute::{QuestionPlan, certificate};
-use norn_ir::{ActionRoot, ObjectTypeDef};
+use norn_ir::ActionRoot;
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, DecisionTurn,
@@ -34,13 +36,16 @@ use std::{
 };
 const SCOPE: &str = "org_demo/dev";
 const ID: &str = "scrap-yield";
-fn entity() -> ObjectTypeDef {
-    let artifact: Value = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.analytics.Restatement.entity.json"
-    ))
-    .expect("generated entity");
-    serde_json::from_value(artifact["payload"]["objectType"].clone()).expect("typed concept")
+const ENTITY: &str =
+    include_str!("../../../registry/core/artifacts/core.analytics.Restatement.entity.json");
+const INTERFACE: &str = include_str!(
+    "../../../registry/core/artifacts/core.analytics.RestatementEvidence.interface.json"
+);
+
+fn artifact(source: &str) -> Value {
+    serde_json::from_str(source).expect("generated artifact")
 }
+
 fn action(transition: &str) -> ActionRoot {
     let bytes = match transition {
         "approve" => include_str!(
@@ -51,25 +56,22 @@ fn action(transition: &str) -> ActionRoot {
         ),
         _ => panic!("test transition"),
     };
-    let artifact: Value = serde_json::from_str(bytes).expect("generated action");
-    serde_json::from_value(artifact["payload"].clone()).expect("typed action")
+    serde_json::from_value(artifact(bytes)["payload"].clone()).expect("typed action")
 }
 fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
     let (base, plan, mut context) = fixture_model();
     let mut types: Vec<_> = base.object_types().cloned().collect();
-    types.push(entity());
+    types.push(
+        serde_json::from_value(artifact(ENTITY)["payload"]["objectType"].clone())
+            .expect("typed concept"),
+    );
     types.extend(
         norn_cell::kernel_record_types()
             .into_iter()
             .filter(|record| record.name.as_str() == ACTION_CALL_TYPE),
     );
-    let interface: Value = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.analytics.RestatementEvidence.interface.json"
-    ))
-    .expect("generated interface");
-    let interface: norn_ir::InterfaceDef =
-        serde_json::from_value(interface["payload"]["interface"].clone())
-            .expect("policy interface");
+    let interface = serde_json::from_value(artifact(INTERFACE)["payload"]["interface"].clone())
+        .expect("policy interface");
     let model =
         Model::from_definitions_with_interfaces(&types, &[], &[interface]).expect("native model");
     let mut store =
@@ -143,6 +145,50 @@ fn requests<'a>(
         })
         .collect()
 }
+fn slot(store: &CellStore) -> norn_cell::ObjectRecord {
+    store
+        .read()
+        .object(MAIN_WORLD, RESTATEMENT_TYPE, ID)
+        .expect("slot read")
+        .expect("present slot")
+}
+
+fn slot_version(store: &CellStore) -> u64 {
+    store
+        .read()
+        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
+        .expect("slot version")
+}
+
+fn slice_ids() -> BTreeSet<String> {
+    BTreeSet::from(["week".into(), "loss".into()])
+}
+
+fn begin(
+    store: &mut CellStore,
+    context: &QueryContext,
+    version: u64,
+    reason: &str,
+) -> Result<RestatementBuild, norn_cell::CellError> {
+    store.begin_restatement(ID, context.clone(), version, reason, &slice_ids())
+}
+
+fn prepare(
+    store: &CellStore,
+    build: RestatementBuild,
+    plan: &QuestionPlan,
+    context: &QueryContext,
+    point: KnowledgeCutoff,
+) -> Result<PreparedRestatement, norn_cell::CellError> {
+    store.prepare_restatement(build, requests(plan, context, point), |_| Ok(true))
+}
+
+fn resume(store: &CellStore, context: &QueryContext) -> RestatementBuild {
+    store
+        .resume_restatement(ID, context.clone())
+        .expect("resume restatement")
+}
+
 fn stage(
     store: &mut CellStore,
     plan: &QuestionPlan,
@@ -158,28 +204,16 @@ fn stage_at(
     query_context: &QueryContext,
     point: KnowledgeCutoff,
 ) {
-    let version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("slot version");
-    let build = store
-        .begin_restatement(
-            ID,
-            build_context.clone(),
-            version,
-            "late analytical evidence",
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("private rebuild");
-    let prepared = store
-        .prepare_restatement(build, requests(plan, query_context, point), |_| Ok(true))
-        .expect("delta correspondence");
+    let version = slot_version(store);
+    let build =
+        begin(store, build_context, version, "late analytical evidence").expect("private rebuild");
+    let prepared = prepare(store, build, plan, query_context, point).expect("delta correspondence");
     store
         .stage_restatement(prepared)
         .expect("complete candidate");
 }
 
-fn clock_test_correction(store: &mut CellStore, at: u64, recovered: i64) {
+fn commit_correction(store: &mut CellStore, at: u64, recovered: i64) {
     store
         .commit(&CommitBatch {
             world: MAIN_WORLD.into(),
@@ -206,19 +240,16 @@ fn finish_resumed_clock_build(
     point: KnowledgeCutoff,
 ) -> CellStore {
     let mut store = open(path, model);
-    let build = store
-        .resume_restatement(ID, build_context.clone())
-        .expect("recover build after reopen");
+    let build = resume(&store, build_context);
     let head = store.verified_head().expect("before preparation");
-    let prepared = store
-        .prepare_restatement(build, requests(plan, query_context, point), |_| Ok(true))
-        .expect("clock-ahead correspondence");
+    let prepared =
+        prepare(&store, build, plan, query_context, point).expect("clock-ahead correspondence");
     assert_eq!(store.verified_head().expect("read-only preparation"), head);
     let later = build_context
         .now_ms
         .checked_add(2)
         .expect("later source clock");
-    clock_test_correction(&mut store, later, 69_000);
+    commit_correction(&mut store, later, 69_000);
     store
         .stage_restatement(prepared)
         .expect("stage over concurrent source commits");
@@ -261,11 +292,8 @@ fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
     let mut store = open(&path, &model);
     let old = view(&store, &context);
     assert_eq!(week(&old).totals[0].canonical(), "294");
-    let old_version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("old version");
-    clock_test_correction(&mut store, receipt_time, 72_000);
+    let old_version = slot_version(&store);
+    commit_correction(&mut store, receipt_time, 72_000);
     let frontier = store.verified_head().expect("K2 frontier").commits;
     assert!(
         store
@@ -285,16 +313,8 @@ fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
         frontier,
     );
     let point = cutoff(&store, &query);
-    let build = store
-        .begin_restatement(
-            ID,
-            context.clone(),
-            old_version,
-            "clock-ahead correction",
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("begin");
-    clock_test_correction(
+    let build = begin(&mut store, &context, old_version, "clock-ahead correction").expect("begin");
+    commit_correction(
         &mut store,
         receipt_time.checked_add(1).expect("later source clock"),
         70_000,
@@ -453,10 +473,7 @@ fn governed_activation_switches_all_slices_and_preserves_old_answers() {
     let mut store = open(&path, &model);
     let old = view(&store, &context);
     let old_bytes = serde_json::to_vec(&old).expect("original answer");
-    let old_version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("version");
+    let old_version = slot_version(&store);
     assert_eq!(week(&old).totals[0].canonical(), "294");
     assert_eq!(week(&old).value.expect("ratio").canonical(), "0.98");
     assert_eq!(
@@ -466,37 +483,12 @@ fn governed_activation_switches_all_slices_and_preserves_old_answers() {
     assert_eq!(old.label, "restated");
     assert!(!old.stale);
     let at = CLOCK + 86_400_000;
-    store
-        .commit(&CommitBatch {
-            world: MAIN_WORLD.into(),
-            scope: SCOPE.into(),
-            logical_time: at,
-            writes: vec![put(
-                "SYN-MELT-15-1",
-                75_000,
-                72_000,
-                "2026-10-23T12:01:00Z",
-                "gold",
-            )],
-            ..CommitBatch::default()
-        })
-        .expect("late correction");
+    commit_correction(&mut store, at, 72_000);
     let frontier = store.verified_head().expect("K2").commits;
     progress(&mut context, at, frontier);
     let k2 = cutoff(&store, &context);
-    let version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("version");
-    let build = store
-        .begin_restatement(
-            ID,
-            context.clone(),
-            version,
-            "late correction",
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("begin");
+    let version = slot_version(&store);
+    let build = begin(&mut store, &context, version, "late correction").expect("begin");
     let stale = view(&store, &context);
     assert!(stale.stale);
     assert_eq!(stale.generation, old.generation);
@@ -506,12 +498,8 @@ fn governed_activation_switches_all_slices_and_preserves_old_answers() {
     let mut store = open(&path, &model);
     assert_eq!(view(&store, &context).generation, old.generation);
     assert!(view(&store, &context).stale);
-    let resumed = store
-        .resume_restatement(ID, context.clone())
-        .expect("resume");
-    let prepared = store
-        .prepare_restatement(resumed, requests(&plan, &context, k2), |_| Ok(true))
-        .expect("restart correspondence");
+    let resumed = resume(&store, &context);
+    let prepared = prepare(&store, resumed, &plan, &context, k2).expect("restart correspondence");
     store.stage_restatement(prepared).expect("ready");
     assert_eq!(view(&store, &context).generation, old.generation);
     drop(store);
@@ -539,14 +527,12 @@ fn governed_activation_switches_all_slices_and_preserves_old_answers() {
 }
 fn interrupt_staging(
     store: &mut CellStore,
-    build: norn_cell::compute::restatement::RestatementBuild,
+    build: RestatementBuild,
     plan: &QuestionPlan,
     context: &QueryContext,
     k2: KnowledgeCutoff,
 ) {
-    let prepared = store
-        .prepare_restatement(build, requests(plan, context, k2), |_| Ok(true))
-        .expect("delta equals full recompute");
+    let prepared = prepare(store, build, plan, context, k2).expect("delta equals full recompute");
     assert!(
         store
             .stage_restatement_probed(
@@ -593,19 +579,16 @@ fn assert_activated_showcase(
             expected
         );
     }
-    let delta = &current.deltas["week"];
-    assert_eq!(delta.retract["\"2026-10-19\""].totals[0].canonical(), "294");
-    assert_eq!(
-        delta.replace["\"2026-10-19\""].totals[0].canonical(),
-        "292.5"
-    );
+    for (id, before, after) in [("week", "294", "292.5"), ("loss", "6", "7.5")] {
+        let delta = &current.deltas[id];
+        let row = "\"2026-10-19\"";
+        assert_eq!(delta.retract[row].totals[0].canonical(), before);
+        assert_eq!(delta.replace[row].totals[0].canonical(), after);
+    }
     let original = store
         .read_restatement_at_version(ID, old_version, context)
         .expect("reproducible original");
     assert_eq!(serde_json::to_vec(&original).expect("original"), old_bytes);
-    let delta = &current.deltas["loss"];
-    assert_eq!(delta.retract["\"2026-10-19\""].totals[0].canonical(), "6");
-    assert_eq!(delta.replace["\"2026-10-19\""].totals[0].canonical(), "7.5");
     let mut revoked = context.clone();
     revoked.authorization_epoch = revoked
         .authorization_epoch
@@ -624,21 +607,8 @@ fn missing_incomplete_and_stale_candidates_never_replace_the_complete_output() {
     activate(&path, &model, "initial");
     let mut store = open(&path, &model);
     let old = view(&store, &context).generation;
-    let version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("version");
-    assert!(
-        store
-            .begin_restatement(
-                ID,
-                context.clone(),
-                version,
-                "",
-                &BTreeSet::from(["week".into(), "loss".into()])
-            )
-            .is_err()
-    );
+    let version = slot_version(&store);
+    assert!(begin(&mut store, &context, version, "").is_err());
     assert!(
         store
             .begin_restatement(
@@ -650,15 +620,7 @@ fn missing_incomplete_and_stale_candidates_never_replace_the_complete_output() {
             )
             .is_err()
     );
-    let build = store
-        .begin_restatement(
-            ID,
-            context.clone(),
-            version,
-            "review replacement",
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("build");
+    let build = begin(&mut store, &context, version, "review replacement").expect("build");
     let mut missing = requests(&plan, &context, point);
     missing.pop();
     assert!(
@@ -666,9 +628,7 @@ fn missing_incomplete_and_stale_candidates_never_replace_the_complete_output() {
             .prepare_restatement(build, missing, |_| Ok(true))
             .is_err()
     );
-    let build = store
-        .resume_restatement(ID, context.clone())
-        .expect("resume");
+    let build = resume(&store, &context);
     let mut incomplete = requests(&plan, &context, point);
     incomplete[0]
         .context
@@ -683,30 +643,17 @@ fn missing_incomplete_and_stale_candidates_never_replace_the_complete_output() {
             .prepare_restatement(build, incomplete, |_| Ok(true))
             .is_err()
     );
-    let first = store
-        .prepare_restatement(
-            store
-                .resume_restatement(ID, context.clone())
-                .expect("resume"),
-            requests(&plan, &context, point),
-            |_| Ok(true),
-        )
-        .expect("complete first");
-    let late = store
-        .prepare_restatement(
-            store
-                .resume_restatement(ID, context.clone())
-                .expect("same incarnation"),
-            requests(&plan, &context, point),
-            |_| Ok(true),
-        )
-        .expect("complete late");
+    let complete = || {
+        prepare(&store, resume(&store, &context), &plan, &context, point)
+            .expect("complete candidate")
+    };
+    let (first, late) = (complete(), complete());
     store.stage_restatement(first).expect("stage first");
     assert!(store.stage_restatement(late).is_err());
     assert_eq!(view(&store, &context).generation, old);
     assert!(view(&store, &context).stale);
 }
-fn generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool)>) {
+fn assert_generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool)>) {
     static INITIAL: OnceLock<(SeededStore, (QuestionPlan, QueryContext))> = OnceLock::new();
     let (seed, (plan, context)) = INITIAL.get_or_init(|| {
         SeededStore::capture_with(|path| {
@@ -726,10 +673,7 @@ fn generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool)>) {
     let mut store = seed.open_unsynced(&path);
     let model = store.model().clone();
     let mut context = context.clone();
-    let original_version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("version");
+    let original_version = slot_version(&store);
     let original = serde_json::to_vec(&view(&store, &context)).expect("original");
     for (index, (recovered, day, deleted, redeliver, restart)) in (0_u64..).zip(changes) {
         let at = CLOCK
@@ -765,31 +709,17 @@ fn generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool)>) {
         progress(&mut context, at, head.commits);
         let point = cutoff(&store, &context);
         let old = view(&store, &context).generation;
-        let version = store
-            .read()
-            .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-            .expect("version");
-        let build = store
-            .begin_restatement(
-                ID,
-                context.clone(),
-                version,
-                "generated late evidence",
-                &BTreeSet::from(["week".into(), "loss".into()]),
-            )
-            .expect("begin");
+        let version = slot_version(&store);
+        let build = begin(&mut store, &context, version, "generated late evidence").expect("begin");
         if restart {
             drop(build);
             drop(store);
             store = open(&path, &model);
             assert_eq!(view(&store, &context).generation, old);
         }
-        let build = store
-            .resume_restatement(ID, context.clone())
-            .expect("durable build");
-        let prepared = store
-            .prepare_restatement(build, requests(plan, &context, point), |_| Ok(true))
-            .expect("generated IVM equals recompute");
+        let build = resume(&store, &context);
+        let prepared =
+            prepare(&store, build, plan, &context, point).expect("generated IVM equals recompute");
         store.stage_restatement(prepared).expect("stage");
         assert_eq!(view(&store, &context).generation, old);
         drop(store);
@@ -832,7 +762,7 @@ proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(16))]
     #[test]
     fn activated_deltas_equal_full_recompute_through_redelivery_and_restart(changes in proptest::collection::vec((0i64..75_000,14u8..28,proptest::bool::ANY,proptest::bool::ANY,proptest::bool::ANY),1..5)) {
-        generated_restatement_sequence(changes);
+        assert_generated_restatement_sequence(changes);
     }
 }
 
@@ -882,7 +812,7 @@ fn prepared_candidates_stay_bound_to_their_native_host() {
             c.payload.clone()
         })
         .expect("right host");
-    let ids = BTreeSet::from(["week".into(), "loss".into()]);
+    let ids = slice_ids();
     let build = left
         .begin_restatement(ID, context.clone(), 0, "native candidate", &ids)
         .expect("left build");
@@ -935,17 +865,9 @@ fn candidate_budget_includes_the_complete_staged_slot() {
     )
     .expect("bounded text");
     let reason = "x".repeat(size);
-    let build = store
-        .begin_restatement(
-            ID,
-            context.clone(),
-            0,
-            &reason,
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("initial row fits");
+    let build = begin(&mut store, &context, 0, &reason).expect("initial row fits");
     assert!(matches!(
-        store.prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true)),
+        prepare(&store, build, &plan, &context, point),
         Err(norn_cell::CellError::ComputeRefused(
             "core.compute.bound_exceeded"
         ))
@@ -961,21 +883,8 @@ fn resumed_slice_declarations_keep_the_same_admission_bound() {
     ] {
         let directory = tempfile::tempdir().expect("directory");
         let (mut store, plan, context, _) = setup(&directory.path().join("cell.sqlite"));
-        store
-            .begin_restatement(
-                ID,
-                context.clone(),
-                0,
-                "resume boundary",
-                &BTreeSet::from(["week".into(), "loss".into()]),
-            )
-            .expect("initial declaration");
-        let mut values = store
-            .read()
-            .object(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-            .expect("slot")
-            .expect("present")
-            .values;
+        begin(&mut store, &context, 0, "resume boundary").expect("initial declaration");
+        let mut values = slot(&store).values;
         values.insert(
             "slice_ids".into(),
             norn_ir::RuntimeValue::from(
@@ -996,9 +905,7 @@ fn resumed_slice_declarations_keep_the_same_admission_bound() {
             })
             .expect("authenticated alternate writer");
         let point = cutoff(&store, &context);
-        let build = store
-            .resume_restatement(ID, context.clone())
-            .expect("authenticated resume");
+        let build = resume(&store, &context);
         let slices = declared
             .iter()
             .map(|id| RestatementSlice {
@@ -1032,11 +939,7 @@ fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation() {
             assert!(governed(&path, &model, "approve", "reviewed", true));
         }
         let store = open(&path, &model);
-        let record = store
-            .read()
-            .object(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-            .expect("slot")
-            .expect("present");
+        let record = slot(&store);
         let key = norn_kernel::FactKey::new(RESTATEMENT_TYPE, ID);
         let slice = norn_kernel::FactSlice::from([(
             key.clone(),
@@ -1071,10 +974,7 @@ fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation() {
             Err(norn_kernel::DecisionRefusal::ImmutableStateWrite { .. })
         ));
         assert_eq!(
-            store
-                .read()
-                .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-                .expect("unchanged"),
+            slot_version(&store),
             slice.get(&key).expect("read").version.0
         );
     }
@@ -1088,18 +988,10 @@ fn approved_candidate_refuses_an_alternate_kernel_writer_before_activation() {
 }
 
 fn restatement_catalog_artifacts() -> Value {
-    let restatement: Value = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.analytics.Restatement.entity.json"
-    ))
-    .expect("generated restatement entity");
-    let interface: Value = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.analytics.RestatementEvidence.interface.json"
-    ))
-    .expect("generated interface");
     json!([
         {"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object_type()}},
-        restatement,
-        interface,
+        artifact(ENTITY),
+        artifact(INTERFACE),
         {"irVersion":"0.1","artifactId":"demo.markings.entity","kind":"entity","namespace":"demo","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}}]}}
     ])
 }
@@ -1109,20 +1001,25 @@ fn install_restatement_marking_catalog(store: &mut CellStore, model: Model) {
     store
         .install_definitions(
             model,
-            norn_cell::InstalledDefinitionInput {
-                canonical_set: serde_json::to_string(&artifacts).expect("set"),
-                registry: vec![],
-                receipt_sha256: "restatement-catalog".into(),
-                admission_receipt: None,
-                readmission: None,
-                diff: json!({}),
-                installed_at: CLOCK,
-                layout: None,
-            },
+            super::builders::install_input(
+                serde_json::to_string(&artifacts).expect("set"),
+                "restatement-catalog".into(),
+                json!({}),
+                CLOCK,
+            ),
             Some(0),
             SCOPE,
         )
         .expect("install marking catalog");
+}
+
+fn metal_marking(key: &str) -> norn_ir::RuntimeValue {
+    norn_ir::RuntimeValue::from_json(json!({
+        "type": "observation.recorded",
+        "mapped": [{"objectType": TYPE, "key": key,
+            "propertyProvenance": {"metal": {"markings": ["pii.contact"]}}}]
+    }))
+    .expect("marking event")
 }
 
 fn commit_and_delete_row(
@@ -1132,21 +1029,10 @@ fn commit_and_delete_row(
     labelled_row: bool,
     drop_historical_snapshot: bool,
 ) -> (u64, u64) {
-    let events = if labelled_row {
-        vec![
-            norn_ir::RuntimeValue::from_json(json!({
-                "type": "observation.recorded",
-                "mapped": [{
-                    "objectType": TYPE,
-                    "key": "SYN-LABELLED-1",
-                    "propertyProvenance": {"metal": {"markings": ["pii.contact"]}}
-                }]
-            }))
-            .expect("event"),
-        ]
-    } else {
-        vec![]
-    };
+    let events = labelled_row
+        .then(|| metal_marking("SYN-LABELLED-1"))
+        .into_iter()
+        .collect();
     let committed = store
         .commit(&CommitBatch {
             world: MAIN_WORLD.into(),
@@ -1178,7 +1064,6 @@ fn commit_and_delete_row(
         })
         .expect("delete row");
     if drop_historical_snapshot {
-        use norn_cell::engine::SqlEngine as _;
         norn_cell::engine::NativeEngine::open(path, StoreOptions::default())
             .expect("raw engine")
             .execute(
@@ -1213,20 +1098,15 @@ fn run_restatement_marking_world(
         recorded_at: LogicalTime::from_millis(committed_time),
         frontier: committed_seq,
     };
-    let version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("slot version");
-    let build = store
-        .begin_restatement(
-            ID,
-            context.clone(),
-            version,
-            "rebuild over deleted history",
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("private rebuild");
-    let outcome = store.prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true));
+    let version = slot_version(&store);
+    let build = begin(
+        &mut store,
+        &context,
+        version,
+        "rebuild over deleted history",
+    )
+    .expect("private rebuild");
+    let outcome = prepare(&store, build, &plan, &context, point);
     if !labelled_row && !drop_historical_snapshot {
         assert!(
             outcome.is_ok(),
@@ -1244,11 +1124,7 @@ fn run_restatement_marking_world(
         ),
         "expected question.marked_history, got {error:?}"
     );
-    let slot = store
-        .read()
-        .object(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("slot")
-        .expect("slot present");
+    let slot = slot(&store);
     assert_eq!(
         slot.values
             .get("candidate")
@@ -1293,22 +1169,15 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
     let path = directory.path().join("cell.sqlite");
     let (mut store, plan, mut context, _model) = setup(&path);
     let point = cutoff(&store, &context);
-    let version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("slot version");
-    let build = store
-        .begin_restatement(
-            ID,
-            context.clone(),
-            version,
-            "clean build before reclassification",
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("private rebuild");
-    let prepared = store
-        .prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true))
-        .expect("clean cell prepares");
+    let version = slot_version(&store);
+    let build = begin(
+        &mut store,
+        &context,
+        version,
+        "clean build before reclassification",
+    )
+    .expect("private rebuild");
+    let prepared = prepare(&store, build, &plan, &context, point).expect("clean cell prepares");
     context.now_ms = CLOCK + 500;
     store
         .commit(&CommitBatch {
@@ -1322,17 +1191,7 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
                 "2026-10-23T12:00:00Z",
                 "secret-metal",
             )],
-            events: vec![
-                norn_ir::RuntimeValue::from_json(json!({
-                    "type": "observation.recorded",
-                    "mapped": [{
-                        "objectType": TYPE,
-                        "key": "SYN-LATE-MARKED",
-                        "propertyProvenance": {"metal": {"markings": ["pii.contact"]}}
-                    }]
-                }))
-                .expect("event"),
-            ],
+            events: vec![metal_marking("SYN-LATE-MARKED")],
             ..CommitBatch::default()
         })
         .expect("reclassifying commit");
@@ -1346,11 +1205,7 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
         ),
         "expected question.marked_history, got {error:?}"
     );
-    let slot = store
-        .read()
-        .object(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("slot")
-        .expect("slot present");
+    let slot = slot(&store);
     assert_eq!(
         slot.values
             .get("candidate")
@@ -1384,7 +1239,6 @@ fn prepare_restatement_fails_closed_on_malformed_entity_after_valid_catalog() {
         "payload":{"entityVersion":"2.0","markings":"not-an-array"}
     }));
     {
-        use norn_cell::engine::SqlEngine as _;
         let tamper =
             norn_cell::engine::NativeEngine::open(&path, StoreOptions::default()).expect("engine");
         tamper
@@ -1399,22 +1253,15 @@ fn prepare_restatement_fails_closed_on_malformed_entity_after_valid_catalog() {
             .expect("corrupt retained set");
     }
     let point = cutoff(&store, &context);
-    let version = store
-        .read()
-        .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
-        .expect("slot version");
-    let build = store
-        .begin_restatement(
-            ID,
-            context.clone(),
-            version,
-            "rebuild with corrupt retained entity",
-            &BTreeSet::from(["week".into(), "loss".into()]),
-        )
-        .expect("private rebuild");
-    let Err(error) =
-        store.prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true))
-    else {
+    let version = slot_version(&store);
+    let build = begin(
+        &mut store,
+        &context,
+        version,
+        "rebuild with corrupt retained entity",
+    )
+    .expect("private rebuild");
+    let Err(error) = prepare(&store, build, &plan, &context, point) else {
         panic!("malformed retained entity payload must fail closed");
     };
     assert!(
