@@ -71,7 +71,7 @@ tokio = { version = "1.48.0", features = ["test-util"] }
 default = ["datafusion"]
 # Embed Apache DataFusion in-process so Rivet deployments serve analytics
 # without a separate norn-olapd sidecar when NORN_OLAP_URL is unset.
-datafusion = ["norn-cell/datafusion"]
+datafusion = ["norn-cell/datafusion", "norn-api/datafusion"]
 # Local smoke and test builds only: fixture principals (norn-cell-do's
 # `fixtures`), served only on a smoke or test stage.
 fixtures = ["norn-cell-do/fixtures"]

@@ -182,6 +182,8 @@ routes! {
     QuestionTrace => ("GET", "/v1/questions/{question}/trace"),
     QuestionsEvaluate => ("POST", "/v1/questions:evaluate"),
     QuestionsTrace => ("POST", "/v1/questions:trace"),
+    QuestionsCompose => ("POST", "/v1/questions:compose"),
+    Optimize => ("POST", "/v1/optimize"),
     SourceSync => ("POST", "/v1/sources/{id}:sync"),
     UploadBegin => ("POST", "/v1/uploads:begin"),
     UploadRead => ("POST", "/v1/uploads:read"),
@@ -262,6 +264,8 @@ impl Route {
             "/v1/definitions" => return Some(Self::DefinitionsCatalog),
             "/v1/questions:evaluate" => return Some(Self::QuestionsEvaluate),
             "/v1/questions:trace" => return Some(Self::QuestionsTrace),
+            norn_api::compose_routes::COMPOSE_PATH => return Some(Self::QuestionsCompose),
+            norn_api::optimize_routes::OPTIMIZE_PATH => return Some(Self::Optimize),
             crate::mcp::MCP_PATH => return Some(Self::Mcp),
             "/v1/questions:metrics" => return Some(Self::QuestionsMetrics),
             "/v1/runs" => return Some(Self::RunStart),
@@ -733,6 +737,10 @@ fn route<E: SqlEngine>(
         ad_hoc_question(host, published, actor, method, path, query, body)
     } else if path == "/v1/questions:catalog" {
         ad_hoc_catalog(cell(host)?, questions, actor, method, query)
+    } else if let Some(route) =
+        route_of.filter(|route| matches!(route, Route::Optimize | Route::QuestionsCompose))
+    {
+        crate::optimize_compose::dispatch(host, actor, route, method, query, body)
     } else if route_of == Some(Route::Inbox) {
         inbox(
             cell(host)?,

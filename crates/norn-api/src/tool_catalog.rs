@@ -54,6 +54,7 @@ fn declarations() -> Vec<Declared> {
     declared.extend(record_tools());
     declared.extend(definition_tools());
     declared.extend(question_tools());
+    declared.extend(optimize_tools());
     declared
 }
 
@@ -326,6 +327,39 @@ fn question_tools() -> Vec<Declared> {
             "arguments": [{"name": "kind", "in": "body"}, {"name": "id", "in": "body"}, {"name": "payload", "in": "body", "encoding": "value"}],
         })),
     ]
+}
+
+/// Governed Ring-0 optimization and asymmetric decision-economics tools.
+fn optimize_tools() -> Vec<Declared> {
+    vec![on::<crate::optimize_routes::__path_run_optimization>(
+        json!({
+            "name": "norn_optimize",
+            "title": "Solve an optimization problem",
+            "description": "Solve a governed Ring-0 LP, MILP, lexicographic multi-tier, CVaR tail-risk, or asymmetric decision-economics problem and return a signed canonical OptimizationReceipt or structured refusal.",
+            "inputSchema": {"type": "object", "additionalProperties": false, "properties": {
+                "kind": {"type": "string", "enum": ["lp", "milp", "lexicographic", "lexicographic_milp", "economics"]},
+                "variables": {"type": "array", "maxItems": 256, "items": {"type": "object"}},
+                "constraints": {"type": "array", "maxItems": 512, "items": {"type": "object"}},
+                "objective": {"type": "object"},
+                "stages": {"type": "array", "maxItems": 16, "items": {"type": "object"}},
+                "cvarConstraints": {"type": "array", "maxItems": 16, "items": {"type": "object"}},
+                "decisionEconomics": {"type": "object"},
+                "config": {"type": "object"}
+            }},
+            "annotations": read_only(),
+            "offered": "always",
+            "arguments": [
+                {"name": "kind", "in": "body"},
+                {"name": "variables", "in": "body", "encoding": "array"},
+                {"name": "constraints", "in": "body", "encoding": "array"},
+                {"name": "objective", "in": "body", "encoding": "object"},
+                {"name": "stages", "in": "body", "encoding": "array"},
+                {"name": "cvarConstraints", "in": "body", "encoding": "array"},
+                {"name": "decisionEconomics", "in": "body", "encoding": "object"},
+                {"name": "config", "in": "body", "encoding": "object"}
+            ],
+        }),
+    )]
 }
 
 /// `method` as an `OpenAPI` path item writes it.

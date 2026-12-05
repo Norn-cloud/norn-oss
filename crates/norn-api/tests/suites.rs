@@ -58,6 +58,9 @@ mod object_projection;
 mod object_query;
 #[path = "object_routes.rs"]
 mod object_routes;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "optimize_compose.rs"]
+mod optimize_compose;
 #[path = "privacy.rs"]
 mod privacy;
 #[path = "pull_cursor_atomicity_quint.rs"]

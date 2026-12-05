@@ -20,11 +20,15 @@ pub mod authz;
 /// The `automation` retained-definition kind (`AUTOMATION-1`).
 pub mod automation_definitions;
 pub mod clock;
+/// Governed multi-view SQL post-processing (`POST /v1/questions:compose`).
+pub mod compose_routes;
 pub mod contracts;
 pub(crate) mod decision_refusal;
 pub mod decisions;
 pub mod olap_credential;
 pub mod openapi;
+/// Governed Ring-0 optimization and asymmetric decision-economics (`POST /v1/optimize`).
+pub mod optimize_routes;
 pub mod principal_member;
 /// Stable host refusal wire contract.
 pub mod refusal;

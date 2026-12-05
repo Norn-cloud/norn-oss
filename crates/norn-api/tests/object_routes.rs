@@ -334,13 +334,31 @@ fn an_unreadable_quarantined_row_is_not_counted() {
     );
 }
 
-/// A mapping that commits through a second connection the first time it maps a row.
-struct Committing {
+/// Fault-injecting `ObjectAccess` running `action` through a second connection
+/// either on the first row access (`on_row`) or inside the `nth` locked section.
+struct FaultAccess<F: Fn(&mut CellStore) + Send + Sync> {
     path: std::path::PathBuf,
     model: Model,
-    fired: std::sync::atomic::AtomicBool,
+    on_row: bool,
+    nth: usize,
+    hits: std::sync::atomic::AtomicUsize,
+    action: F,
 }
-impl ObjectAccess for Committing {
+impl<F: Fn(&mut CellStore) + Send + Sync> FaultAccess<F> {
+    fn open(&self) -> CellStore {
+        CellStore::open(
+            &self.path,
+            self.model.clone(),
+            norn_cell::StoreOptions::default(),
+        )
+        .expect("second connection")
+    }
+    fn run(&self) {
+        let mut store = self.open();
+        (self.action)(&mut store);
+    }
+}
+impl<F: Fn(&mut CellStore) + Send + Sync> ObjectAccess for FaultAccess<F> {
     fn access(
         &self,
         scope: &CellScope,
@@ -349,35 +367,69 @@ impl ObjectAccess for Committing {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<PdpRequest, Refusal> {
-        if row.is_some() && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            let mut store = CellStore::open(
-                &self.path,
-                self.model.clone(),
-                norn_cell::StoreOptions::default(),
-            )
-            .map_err(Refusal::host)?;
-            store
-                .commit(&crate::cell_fixture::writes(
-                    physical().key(),
-                    query_support::CLOCK + 10_000_000,
-                    vec![put("SYN-LATE", 1_000, 900, "2026-07-10T12:00:00Z", "gold")],
-                ))
-                .map_err(Refusal::host)?;
+        if self.on_row
+            && row.is_some()
+            && self.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        {
+            self.run();
         }
         Mapping.access(scope, actor, capability, object_type, row)
     }
+    fn within_snapshot(&self) {
+        if !self.on_row
+            && self
+                .hits
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .saturating_add(1)
+                == self.nth
+        {
+            self.run();
+        }
+    }
 }
 
-/// The scan releases the cell between batches; a commit in between refuses
-/// the page as retryable rather than mixing two snapshots.
+fn fault_access<F: Fn(&mut CellStore) + Send + Sync>(
+    dir: &tempfile::TempDir,
+    on_row: bool,
+    nth: usize,
+    action: F,
+) -> FaultAccess<F> {
+    FaultAccess {
+        path: dir.path().join("cell.sqlite"),
+        model: quality_model().0,
+        on_row,
+        nth,
+        hits: std::sync::atomic::AtomicUsize::new(0),
+        action,
+    }
+}
+
+fn commit_row(store: &mut CellStore, id: &str, clock_offset: u64) {
+    let row = put(id, 1_000, 900, "2026-07-10T12:00:00Z", "gold");
+    let ts = query_support::CLOCK.saturating_add(clock_offset);
+    store
+        .commit(&crate::cell_fixture::writes(
+            physical().key(),
+            ts,
+            vec![row],
+        ))
+        .expect("second connection commit");
+}
+
+fn assert_moved(refused: &Refusal, label: &str) {
+    assert_eq!(
+        (refused.status, refused.code.as_str(), refused.retryable),
+        (409, "object.snapshot_moved", true),
+        "{label}"
+    );
+}
+
 #[test]
 fn a_commit_during_the_scan_refuses_the_page_as_retryable() {
     let (host, dir) = host();
-    let committing = Committing {
-        path: dir.path().join("cell.sqlite"),
-        model: quality_model().0,
-        fired: std::sync::atomic::AtomicBool::new(false),
-    };
+    let committing = fault_access(&dir, true, 0, |s| {
+        commit_row(s, "SYN-LATE", 10_000_000);
+    });
     let refused = get_object_page(
         &host,
         &scope(),
@@ -388,155 +440,42 @@ fn a_commit_during_the_scan_refuses_the_page_as_retryable() {
         &committing,
     )
     .unwrap_err();
-    assert_eq!(
-        (refused.status, refused.code.as_str(), refused.retryable),
-        (409, "object.snapshot_moved", true)
-    );
+    assert_moved(&refused, "between batches");
     let retried =
         get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, &Mapping).unwrap();
     assert!(retried.records.iter().any(|r| r.id == "SYN-LATE"));
 }
 
-/// Commits through a second connection inside the `nth` locked read section of
-/// a page, after its opening head check (the fault-injection seam).
-struct CommitsInside {
-    path: std::path::PathBuf,
-    model: Model,
-    nth: usize,
-    sections: std::sync::atomic::AtomicUsize,
-}
-impl ObjectAccess for CommitsInside {
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-        row: Option<&ObjectRecord>,
-    ) -> Result<PdpRequest, Refusal> {
-        Mapping.access(scope, actor, capability, object_type, row)
-    }
-    fn within_snapshot(&self) {
-        let section = self
-            .sections
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            .saturating_add(1);
-        if section == self.nth {
-            let mut store = CellStore::open(
-                &self.path,
-                self.model.clone(),
-                norn_cell::StoreOptions::default(),
-            )
-            .expect("second connection");
-            store
-                .commit(&crate::cell_fixture::writes(
-                    physical().key(),
-                    query_support::CLOCK + 20_000_000,
-                    vec![put(
-                        "SYN-INSIDE",
-                        1_000,
-                        900,
-                        "2026-07-10T12:00:00Z",
-                        "gold",
-                    )],
-                ))
-                .expect("commit inside the section");
-        }
-    }
-}
-
-/// A commit after a section's opening head check and before its reads (the
-/// batch read, or the quarantine reads) refuses the page: the closing check
-/// sees the moved head, so quarantine state from one snapshot never filters
-/// rows read at another.
 #[test]
 fn a_commit_inside_a_read_section_refuses_the_page() {
     for (nth, section) in [(1, "batch read"), (2, "quarantine reads")] {
         let (host, dir) = host();
-        let commits = CommitsInside {
-            path: dir.path().join("cell.sqlite"),
-            model: quality_model().0,
-            nth,
-            sections: std::sync::atomic::AtomicUsize::new(0),
-        };
+        let commits = fault_access(&dir, false, nth, |s| {
+            commit_row(s, "SYN-INSIDE", 20_000_000);
+        });
         let refused = get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, &commits)
             .unwrap_err();
-        assert_eq!(
-            (refused.status, refused.code.as_str(), refused.retryable),
-            (409, "object.snapshot_moved", true),
-            "{section}"
-        );
+        assert_moved(&refused, section);
     }
 }
 
-/// Writes through a second connection without a receipt (as receipt-less
-/// evidence such as mapping conflicts does) inside the `nth` locked section.
-struct WritesWithoutReceipt {
-    path: std::path::PathBuf,
-    model: Model,
-    nth: usize,
-    sections: std::sync::atomic::AtomicUsize,
-    heads: std::sync::Mutex<Vec<u64>>,
-}
-impl ObjectAccess for WritesWithoutReceipt {
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-        row: Option<&ObjectRecord>,
-    ) -> Result<PdpRequest, Refusal> {
-        Mapping.access(scope, actor, capability, object_type, row)
-    }
-    fn within_snapshot(&self) {
-        let section = self
-            .sections
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            .saturating_add(1);
-        if section == self.nth {
-            let mut store = CellStore::open(
-                &self.path,
-                self.model.clone(),
-                norn_cell::StoreOptions::default(),
-            )
-            .expect("second connection");
-            let before = store.read().head_commit_seq().expect("head");
-            store
-                .bind("probe", "receipt-less")
-                .expect("write without a receipt");
-            let after = store.read().head_commit_seq().expect("head");
-            self.heads.lock().expect("heads").extend([before, after]);
-        }
-    }
-}
-
-/// The receipt head does not move for receipt-less writes; the database
-/// revision does, so such a write inside either section refuses the page.
 #[test]
 fn a_write_without_a_receipt_inside_a_section_refuses_the_page() {
     for (nth, section) in [(1, "batch read"), (2, "quarantine reads")] {
         let (host, dir) = host();
-        let writes = WritesWithoutReceipt {
-            path: dir.path().join("cell.sqlite"),
-            model: quality_model().0,
-            nth,
-            sections: std::sync::atomic::AtomicUsize::new(0),
-            heads: std::sync::Mutex::new(Vec::new()),
-        };
+        let heads = std::sync::Mutex::new(Vec::new());
+        let writes = fault_access(&dir, false, nth, |s| {
+            let before = s.read().head_commit_seq().expect("head");
+            s.bind("probe", "receipt-less").expect("write");
+            let after = s.read().head_commit_seq().expect("head");
+            heads.lock().expect("heads").extend([before, after]);
+        });
         let refused =
             get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, &writes).unwrap_err();
-        assert_eq!(
-            (refused.status, refused.code.as_str(), refused.retryable),
-            (409, "object.snapshot_moved", true),
-            "{section}"
-        );
-        let heads = writes.heads.lock().unwrap().clone();
-        assert_eq!(heads.len(), 2, "{section}: the write happened");
-        assert_eq!(
-            heads[0], heads[1],
-            "{section}: the receipt head did not move"
-        );
+        assert_moved(&refused, section);
+        let seen = heads.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "{section}: the write happened");
+        assert_eq!(seen[0], seen[1], "{section}: the receipt head did not move");
     }
 }
 

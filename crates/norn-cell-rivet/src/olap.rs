@@ -682,9 +682,11 @@ pub use embedded::{EmbeddedOlap, shared};
 
 #[cfg(all(test, feature = "datafusion"))]
 mod tests {
+    use norn_api::compose_routes::COMPOSE_ENGINE_AVAILABLE;
     use norn_api::olap_credential::Issuer;
     use norn_cell::analytics::TenantId;
     use norn_cell::analytics::datafusion::Settings;
+    use norn_cell::compose::{ComposeInputView, ComposeLimits, compose_views};
     use serde_json::{Value, json};
 
     use super::{EmbeddedOlap, EngineAnswer, execute};
@@ -697,6 +699,7 @@ mod tests {
     const PR: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"columns":["region","amount"],"modelPin":"m1","cellRevision":"r1"}"#;
     const PG: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"filters":[],"sort":[],"offset":0,"limit":10,"modelPin":"m1"}"#;
     const EX: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"columns":["region"],"format":"jsonl","modelPin":"m1"}"#;
+    const CV: &str = r#"[{"view_name":"f","snapshot_seq":1,"read_receipt_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","columns":[{"name":"w","additivity":"non_additive","is_key":true},{"name":"a","additivity":"additive"}],"rows":[{"w":1,"a":100}]}]"#;
 
     #[tokio::test]
     async fn embedded_datafusion_runs_mirror_queries_and_enforces_tenant_credentials() {
@@ -728,9 +731,11 @@ mod tests {
                 }
             }
         };
-        let t1 = TenantId::of_scope("org_a/prod");
-        let t2 = TenantId::of_scope("org_b/prod");
-        assert!(hc.embedded_olap());
+        let (t1, t2) = (
+            TenantId::of_scope("org_a/prod"),
+            TenantId::of_scope("org_b/prod"),
+        );
+        assert!(hc.embedded_olap() && COMPOSE_ENGINE_AVAILABLE);
         let fr = run(&t1, "frontier", FR).await;
         assert_eq!(fr, (200, json!({"frontier": 0})));
         assert_eq!(run(&t1, "sync", SY).await.0, 200);
@@ -740,10 +745,8 @@ mod tests {
         let tot = ev.1.pointer("/buckets/0/totals/0").and_then(Value::as_str);
         assert_eq!((ev.0, tot), (200, Some("12500000")));
         let pr = run(&t1, "profile", PR).await;
-        assert_eq!(
-            (pr.0, pr.1.get("rows").and_then(Value::as_u64)),
-            (200, Some(1))
-        );
+        let rows = pr.1.get("rows").and_then(Value::as_u64);
+        assert_eq!((pr.0, rows), (200, Some(1)));
         let pg = run(&t1, "page", PG).await;
         let n = pg.1.get("rows").and_then(Value::as_array).map(Vec::len);
         assert_eq!((pg.0, n), (200, Some(1)));
@@ -752,6 +755,14 @@ mod tests {
             && String::from_utf8_lossy(r.body()).contains("\"eu\""));
         let bad = call(&t2, &t1, "frontier", FR).await;
         assert!(ok && matches!(bad, EngineAnswer::Answer(401, _)));
+        let vs: Vec<ComposeInputView> = serde_json::from_str(CV).expect("cv");
+        let sql = "SELECT w, a + 5 AS t FROM f ORDER BY w";
+        let got = std::thread::spawn(move || compose_views(&vs, sql, ComposeLimits::default()))
+            .join()
+            .expect("j")
+            .expect("c");
+        let val = got.rows.first().and_then(|r| r.get("t"));
+        assert!(got.derived_sql && val == Some(&json!(105)));
         let _cleaned = std::fs::remove_dir_all(&root);
     }
 }
