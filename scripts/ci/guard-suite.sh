@@ -46,30 +46,14 @@ cargo deny --locked check
 cargo deny --locked --config "$PWD/deny.toml" "${guard[@]}" check
 guard_dir="$PWD/crates/norn-skeleton-guard"
 guard_target=(--target-dir "$guard_dir/target")
-workspace_check="$guard_dir/target/workspace-check"
+norn_guard="$guard_dir/target/release/norn-guard"
 # A matching cache key binds the executable to the guard sources and toolchain.
 # A prefix restore only warms dependencies and must rebuild the check.
-if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $workspace_check ]]; then
-  executable=$(cargo test --locked --release "${guard[@]}" "${guard_target[@]}" \
-    --test workspace --no-run --message-format=json | python3 -I -c '
-import json
-import sys
-
-paths = []
-for line in sys.stdin:
-    event = json.loads(line)
-    if event["reason"] == "compiler-message":
-        print(event["message"]["rendered"] or event["message"]["message"], file=sys.stderr)
-    if event.get("executable") and event["target"]["name"] == "workspace":
-        paths.append(event["executable"])
-if len(paths) != 1:
-    sys.exit("expected exactly one workspace check executable")
-print(paths[0])
-')
-  install -m 755 "$executable" "$workspace_check"
+if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
+  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
 fi
 workspace_status=0
-(cd "$guard_dir" && "$workspace_check") || workspace_status=$?
+"$norn_guard" check --root "$PWD" --base "$base_sha" || workspace_status=$?
 
 if [[ $scope == affected ]]; then
   merge_base=$(git merge-base "$base_sha" "$head_sha")
@@ -78,5 +62,5 @@ if [[ $scope == affected ]]; then
     exit "$workspace_status"
   fi
 fi
-cargo test --locked --no-fail-fast "${guard[@]}" "${guard_target[@]}"
+cargo test --locked --no-fail-fast "${guard[@]}" "${guard_target[@]}" -- --skip workspace_guards
 exit "$workspace_status"

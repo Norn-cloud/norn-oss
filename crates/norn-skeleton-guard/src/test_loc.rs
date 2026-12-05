@@ -255,6 +255,34 @@ pub fn ts_test_loc(workspace_root: &Path) -> Result<TestLoc, ScanError> {
     Ok(out)
 }
 
+pub(crate) fn selected_units(
+    root: &Path,
+    selected: impl Fn(&Path) -> bool,
+) -> Result<std::collections::BTreeSet<String>, ScanError> {
+    let mut units = std::collections::BTreeSet::new();
+    for parent in std::iter::once("crates").chain(TS_PACKAGE_PARENTS) {
+        let dir = root.join(parent);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(dir).min_depth(1).max_depth(1) {
+            let entry = entry.map_err(ScanError::Walk)?;
+            if !entry.file_type().is_dir() || !selected(entry.path()) {
+                continue;
+            }
+            let name = if parent == "crates" {
+                cargo_package_name(entry.path())?
+            } else {
+                npm_package_name(entry.path())?
+            };
+            units.insert(
+                name.unwrap_or_else(|| format!("{parent}/{}", entry.file_name().to_string_lossy())),
+            );
+        }
+    }
+    Ok(units)
+}
+
 fn parse_section(root: &serde_json::Value, key: &str) -> Result<TestLoc, BaselineError> {
     let section = root
         .get(key)

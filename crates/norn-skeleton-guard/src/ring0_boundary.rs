@@ -647,13 +647,11 @@ fn scan_tokens_for_sealed_idents(
     }
 }
 
-fn collect_package_rust_files(
-    pkg: &cargo_metadata::Package,
+fn collect_directory_rust_files(
+    pkg_dir: &Path,
     files: &mut BTreeSet<PathBuf>,
 ) -> Result<(), ScanError> {
-    if let Some(pkg_dir) = pkg.manifest_path.as_std_path().parent()
-        && pkg_dir.is_dir()
-    {
+    if pkg_dir.is_dir() {
         let walker = walkdir::WalkDir::new(pkg_dir)
             .sort_by_file_name()
             .into_iter()
@@ -668,6 +666,16 @@ fn collect_package_rust_files(
                 files.insert(path.to_path_buf());
             }
         }
+    }
+    Ok(())
+}
+
+fn collect_package_rust_files(
+    pkg: &cargo_metadata::Package,
+    files: &mut BTreeSet<PathBuf>,
+) -> Result<(), ScanError> {
+    if let Some(dir) = pkg.manifest_path.as_std_path().parent() {
+        collect_directory_rust_files(dir, files)?;
     }
     for target in &pkg.targets {
         let src = target.src_path.as_std_path();
@@ -690,16 +698,41 @@ fn collect_package_rust_files(
 /// `.rs` file cannot be read.
 pub fn check_ring1_ui_source_seam(metadata: &Metadata) -> Result<Vec<Violation>, ScanError> {
     let workspace_root = metadata.workspace_root.as_std_path();
-    let mut files = BTreeSet::new();
-    for pkg in metadata.workspace_packages() {
-        if pkg.name == "norn-skeleton-guard" {
-            continue;
-        }
-        collect_package_rust_files(pkg, &mut files)?;
-    }
+    check_member_source_seam(workspace_root, &BTreeMap::default(), Some(metadata), |_| {
+        true
+    })
+}
 
+pub(crate) fn check_member_source_seam(
+    root: &Path,
+    members: &crate::workspace_policy::Members,
+    metadata: Option<&Metadata>,
+    selected: impl Fn(&Path) -> bool,
+) -> Result<Vec<Violation>, ScanError> {
+    let mut files = BTreeSet::new();
+    if let Some(metadata) = metadata {
+        for pkg in metadata.workspace_packages() {
+            if pkg.name.as_str() != crate::GUARD_CRATE {
+                collect_package_rust_files(pkg, &mut files)?;
+            }
+        }
+    } else {
+        for (name, dir) in members {
+            if name != crate::GUARD_CRATE {
+                collect_directory_rust_files(dir, &mut files)?;
+            }
+        }
+    }
+    check_seam_files(root, files, selected)
+}
+
+fn check_seam_files(
+    workspace_root: &Path,
+    files: BTreeSet<PathBuf>,
+    selected: impl Fn(&Path) -> bool,
+) -> Result<Vec<Violation>, ScanError> {
     let mut out = Vec::new();
-    for path in files {
+    for path in files.into_iter().filter(|path| selected(path)) {
         let source =
             std::fs::read_to_string(&path).map_err(|err| ScanError::Io(path.clone(), err))?;
         if !source.contains(RING1_UI_INTERNAL_FEATURE)

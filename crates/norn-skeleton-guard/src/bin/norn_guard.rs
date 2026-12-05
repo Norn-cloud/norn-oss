@@ -3,68 +3,20 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Instant;
 
-use cargo_metadata::Metadata;
-use norn_skeleton_guard::ci::cache::{
-    ScanStats, resolve_cache_dir, scan_workspace_metrics, workspace_metadata,
-};
+use norn_skeleton_guard::ci::cache::resolve_cache_dir;
 use norn_skeleton_guard::config::Config;
-use norn_skeleton_guard::loc_cap::check_loc_cap_with_limit;
-use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
-use norn_skeleton_guard::ratchet::check_ratchets;
 use norn_skeleton_guard::report::{Options, Report, Sections};
-use norn_skeleton_guard::ring0_boundary::{
-    check_ring0_dependencies, check_ring0_ui_modules, check_ring1_ui_feature_seam,
-    check_ring1_ui_source_seam, ring0_ui_modules,
-};
-use norn_skeleton_guard::test_loc::{TEST_LOC_BASELINE, check_test_loc, ts_test_loc};
-use norn_skeleton_guard::{
-    Violation, ZenPin, check_dependencies, check_ring0_io_free, check_zen_lock, check_zen_packages,
-    check_zen_vendor,
-};
+use norn_skeleton_guard::workspace::{self, GuardReport};
 use serde::Serialize;
 
-const GUARD_REL: &str = "crates/norn-skeleton-guard";
-
-const HELP: &str = "Fast workspace architecture and quality guard with worktree-shared caching
-
-Usage: norn-guard [--config PATH] <check|report> [OPTIONS]
-
-Commands:
-  check   Run the core workspace guards
-  report  Report duplicate functions, complexity, workspace shape, and test paradigms
-
-Options:
-  --config PATH  Override the optional workspace norn-guard.toml file
-  -h, --help     Print help";
-
-const CHECK_HELP: &str = "Usage: norn-guard check [OPTIONS]
-
-  --root PATH       Override the auto-detected workspace root
-  --json            Emit structured JSON
-  --no-cache        Disable caching
-  --config PATH     Override the optional workspace norn-guard.toml file
-  --base REF        Base Git ref (defaults to NORN_CI_BASE when set)
-  --cache-dir PATH  Override the content-addressed cache directory
-  -h, --help        Print help";
-
-const REPORT_HELP: &str = "Usage: norn-guard report [OPTIONS]
-
-  --root PATH    Override the auto-detected workspace root
-  --json         Emit structured JSON
-  --no-cache     Disable caching
-  --config PATH  Override the optional workspace norn-guard.toml file
-  --clones       Find duplicate production functions
-  --complexity   Report function complexity and source limits
-  --shape        Show first-party crate and workspace size
-  --tests        Audit test functions for structured paradigms
-  --lcov PATH    Use LCOV line coverage to calculate CRAP scores
-  --strict       Fail when any selected report finds a violation
-  --base REF     Base Git ref (defaults to NORN_CI_BASE or HEAD)
-  -h, --help     Print help
-
-All reports run when no section is selected. Exit status is advisory by default.";
+const HELP: &str = "norn-guard [check [PATHS...] | report] [OPTIONS]
+  check   Run workspace guards (default)
+  report  Audit clones, complexity, shape and tests
+  --root PATH --base REF --config PATH --json --no-cache --top N (0=all)
+  check: --only NAME,... --verbose --no-cargo --cache-dir PATH
+  report: --clones --complexity --shape --tests --lcov PATH --strict
+  0=ok 1=violations 2=error";
 
 struct Cli {
     config: Option<PathBuf>,
@@ -81,6 +33,10 @@ struct CheckArgs {
     workspace: WorkspaceArgs,
     base: Option<String>,
     cache_dir: Option<PathBuf>,
+    no_cargo: bool,
+    only: Option<String>,
+    paths: Vec<PathBuf>,
+    verbose: bool,
 }
 
 #[derive(Default)]
@@ -88,6 +44,7 @@ struct WorkspaceArgs {
     root: Option<PathBuf>,
     json: bool,
     no_cache: bool,
+    top: Option<usize>,
 }
 
 #[derive(Default)]
@@ -97,14 +54,6 @@ struct ReportArgs {
     lcov: Option<PathBuf>,
     strict: bool,
     base: Option<String>,
-}
-
-fn command_help(command: Option<&CliCommand>) -> &'static str {
-    match command {
-        Some(CliCommand::Check(_)) => CHECK_HELP,
-        Some(CliCommand::Report(_)) => REPORT_HELP,
-        None => HELP,
-    }
 }
 
 fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'static str>, String> {
@@ -122,12 +71,10 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
                 .ok_or_else(|| format!("{flag} requires a value"))
         };
         match flag {
-            "-h" | "--help" if inline.is_none() => return Ok(Err(command_help(command.as_ref()))),
+            "-h" | "--help" if inline.is_none() => return Ok(Err(HELP)),
             "help" if command.is_none() && inline.is_none() => {
                 return match args.next().as_deref() {
-                    None => Ok(Err(HELP)),
-                    Some("check") => Ok(Err(CHECK_HELP)),
-                    Some("report") => Ok(Err(REPORT_HELP)),
+                    None | Some("check" | "report") => Ok(Err(HELP)),
                     Some(other) => Err(format!("unknown command {other}")),
                 };
             }
@@ -141,6 +88,22 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             }
             _ => {}
         }
+        if arg == "--" {
+            let cmd = command.get_or_insert_with(default_command);
+            if let CliCommand::Check(check) = cmd {
+                check.paths.extend(args.map(PathBuf::from));
+                break;
+            }
+            return Err("report does not accept paths".to_owned());
+        }
+        if !arg.starts_with('-') {
+            let cmd = command.get_or_insert_with(default_command);
+            if let CliCommand::Check(check) = cmd {
+                check.paths.push(PathBuf::from(arg));
+                continue;
+            }
+            return Err(format!("report does not accept path {arg}"));
+        }
         if !seen.insert(flag.to_owned()) {
             return Err(format!("{flag} can only be used once"));
         }
@@ -148,16 +111,30 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             config = Some(value()?.into());
             continue;
         }
-        let workspace = match command.as_mut() {
-            Some(CliCommand::Check(check)) => &mut check.workspace,
-            Some(CliCommand::Report(report)) => &mut report.workspace,
-            None => return Err(format!("expected check or report, got {arg}")),
+        let cmd = command.get_or_insert_with(default_command);
+        let workspace = match cmd {
+            CliCommand::Check(check) => &mut check.workspace,
+            CliCommand::Report(report) => &mut report.workspace,
         };
         match flag {
             "--root" => workspace.root = Some(value()?.into()),
             "--json" if inline.is_none() => workspace.json = true,
             "--no-cache" if inline.is_none() => workspace.no_cache = true,
+            "--top" => {
+                workspace.top = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_err| "--top requires a nonnegative integer")?,
+                );
+            }
             _ => match (command.as_mut(), flag) {
+                (Some(CliCommand::Check(check)), "--no-cargo") if inline.is_none() => {
+                    check.no_cargo = true;
+                }
+                (Some(CliCommand::Check(check)), "--verbose") if inline.is_none() => {
+                    check.verbose = true;
+                }
+                (Some(CliCommand::Check(check)), "--only") => check.only = Some(value()?),
                 (Some(CliCommand::Check(check)), "--base") => check.base = Some(value()?),
                 (Some(CliCommand::Check(check)), "--cache-dir") => {
                     check.cache_dir = Some(value()?.into());
@@ -176,315 +153,147 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             },
         }
     }
-    let command = command.ok_or_else(|| HELP.to_owned())?;
-    Ok(Ok(Cli { config, command }))
+    Ok(Ok(Cli {
+        config,
+        command: command.unwrap_or_else(default_command),
+    }))
 }
 
-#[derive(Serialize)]
-struct CheckResult {
-    name: &'static str,
-    ok: bool,
-    violations: Vec<Violation>,
+fn default_command() -> CliCommand {
+    CliCommand::Check(CheckArgs::default())
 }
 
-#[derive(Serialize)]
-struct GuardReport {
-    ok: bool,
-    elapsed_ms: u128,
-    total_violations: usize,
-    scan: ScanStats,
-    checks: Vec<CheckResult>,
+#[expect(
+    clippy::disallowed_methods,
+    reason = "discovers the local repository and base ref"
+)]
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|text| text.trim_end().to_owned())
 }
 
-fn find_workspace_root(explicit: Option<&Path>) -> Result<PathBuf, String> {
+fn find_workspace_root(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, String> {
     if let Some(root) = explicit {
         return root
             .canonicalize()
             .map_err(|err| format!("resolve --root {}: {err}", root.display()));
     }
-    let cwd = std::env::current_dir().map_err(|err| format!("read current_dir: {err}"))?;
-    let mut cursor = cwd.as_path();
-    loop {
-        if cursor.join("Cargo.toml").is_file() && cursor.join("crates").is_dir() {
-            return Ok(cursor.to_path_buf());
-        }
-        let Some(parent) = cursor.parent() else {
-            return Ok(cwd);
-        };
-        cursor = parent;
-    }
-}
-
-fn read_text(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "workspace guard reads the trusted base ref baseline with git"
-)]
-fn base_test_loc_baseline(root: &Path, base: Option<&str>) -> Result<Option<String>, String> {
-    let Some(base) = base else {
-        return Ok(None);
-    };
-    let output = Command::new("git")
-        .current_dir(root)
-        .args(["show", &format!("{base}:{TEST_LOC_BASELINE}")])
-        .output()
-        .map_err(|err| format!("run git show for {base}: {err}"))?;
-    if output.status.success() {
-        let text = String::from_utf8(output.stdout)
-            .map_err(|err| format!("decode {base}:{TEST_LOC_BASELINE}: {err}"))?;
-        Ok(Some(text))
-    } else {
-        Ok(Some(
-            serde_json::json!({ "rust": {}, "ts": {} }).to_string(),
-        ))
-    }
-}
-
-fn check_ring0_and_skeleton(
-    metadata: &Metadata,
-    ring0_ui_found: &std::collections::BTreeSet<String>,
-    baseline_json: &str,
-) -> Result<Vec<Violation>, String> {
-    let mut violations = check_dependencies(metadata);
-    violations.extend(check_ring0_dependencies(metadata));
-    violations.extend(check_ring0_io_free(metadata));
-    violations.extend(
-        check_ring0_ui_modules(ring0_ui_found, baseline_json)
-            .map_err(|err| format!("check ring0 ui modules: {err}"))?,
-    );
-    violations.extend(check_ring1_ui_feature_seam(metadata));
-    violations.extend(
-        check_ring1_ui_source_seam(metadata)
-            .map_err(|err| format!("check ring1 ui source seam: {err}"))?,
-    );
-    violations.sort();
-    violations.dedup();
-    Ok(violations)
-}
-
-fn check_zen(root: &Path, metadata: &Metadata) -> Result<Vec<Violation>, String> {
-    let pin = ZenPin::checked_in().map_err(|err| format!("parse zen-pin.json: {err}"))?;
-    let lock_text = read_text(&root.join("Cargo.lock"))?;
-    let mut violations = check_zen_lock(&lock_text, &pin)
-        .map_err(|err| format!("check Cargo.lock zen pin: {err}"))?;
-    violations.extend(check_zen_vendor(root, &pin));
-    violations.extend(check_zen_packages(metadata, &pin));
-    violations.sort();
-    violations.dedup();
-    Ok(violations)
-}
-
-fn push_check(checks: &mut Vec<CheckResult>, name: &'static str, violations: Vec<Violation>) {
-    checks.push(CheckResult {
-        name,
-        ok: violations.is_empty(),
-        violations,
-    });
-}
-
-fn join_check<T>(
-    handle: std::thread::ScopedJoinHandle<'_, Result<T, String>>,
-    name: &str,
-) -> Result<T, String> {
-    handle
-        .join()
-        .map_err(|_panic| format!("{name} thread panicked"))?
-}
-
-struct ParallelChecks {
-    metrics: norn_skeleton_guard::ci::source::SourceMetrics,
-    scan: ScanStats,
-    ts_loc: norn_skeleton_guard::test_loc::TestLoc,
-    md_violations: Vec<Violation>,
-    ring0_violations: Vec<Violation>,
-    zen_violations: Vec<Violation>,
-    lint_violations: Vec<Violation>,
-}
-
-fn run_parallel_checks(
-    root: &Path,
-    cache: Option<&Path>,
-    baseline_json: &str,
-    md_baseline_json: &str,
-    lint_pin_json: &str,
-    ratchet_md: bool,
-) -> Result<ParallelChecks, String> {
-    std::thread::scope(|scope| {
-        let metrics = scope.spawn(move || {
-            scan_workspace_metrics(root, cache).map_err(|err| format!("scan crate sources: {err}"))
-        });
-        let ts =
-            scope.spawn(|| ts_test_loc(root).map_err(|err| format!("scan TS test LOC: {err}")));
-        let md = scope.spawn(|| {
-            check_markdown_docs(root, md_baseline_json, ratchet_md)
-                .map_err(|err| format!("check markdown docs: {err}"))
-        });
-        let lint = scope.spawn(|| {
-            norn_skeleton_guard::lint_pin::LintPinCheck::prepare(root, lint_pin_json)
-                .map_err(|err| format!("check lint pin: {err}"))
-        });
-        let ui = scope.spawn(|| {
-            ring0_ui_modules(root).map_err(|err| format!("scan Ring-0 UI modules: {err}"))
-        });
-        let architecture = scope.spawn(move || {
-            let metadata = workspace_metadata(root, cache)
-                .map_err(|err| format!("run cargo metadata: {err}"))?;
-            std::thread::scope(|scope| {
-                let zen = scope.spawn(|| check_zen(root, &metadata));
-                let ring = check_ring0_and_skeleton(
-                    &metadata,
-                    &join_check(ui, "Ring-0 UI")?,
-                    baseline_json,
-                );
-                Ok::<_, String>((ring?, join_check(zen, "zen pin")?))
-            })
-        });
-        let (metrics, scan) = join_check(metrics, "source scan")?;
-        let lint = metrics
-            .finish_lint_pin(join_check(lint, "lint pin")?)
-            .map_err(|err| format!("check lint pin: {err}"))?;
-        let (ring, zen) = join_check(architecture, "architecture")?;
-        Ok(ParallelChecks {
-            metrics,
-            scan,
-            ts_loc: join_check(ts, "TS test LOC")?,
-            md_violations: join_check(md, "markdown")?,
-            ring0_violations: ring,
-            zen_violations: zen,
-            lint_violations: lint,
-        })
-    })
-}
-
-fn run_check(root: &Path, config: &Config, args: &CheckArgs) -> Result<GuardReport, String> {
-    let started = Instant::now();
-    let guard_dir = root.join(GUARD_REL);
-    let base_ref = args
-        .base
-        .clone()
-        .or_else(|| std::env::var("NORN_CI_BASE").ok());
-    let cache_dir = resolve_cache_dir(root, args.cache_dir.as_deref(), args.workspace.no_cache);
-
-    let baseline_json = read_text(&guard_dir.join("baseline.json"))?;
-    let loc_baseline_json = read_text(&guard_dir.join("loc-baseline.json"))?;
-    let test_loc_baseline_json = read_text(&root.join(TEST_LOC_BASELINE))?;
-    let md_baseline_json = read_text(&root.join(MARKDOWN_BASELINE))?;
-    let lint_pin_json = read_text(&guard_dir.join("lint-pin.json"))?;
-    let base_baseline = base_test_loc_baseline(root, base_ref.as_deref())?;
-
-    let ParallelChecks {
-        metrics,
-        scan,
-        ts_loc,
-        md_violations,
-        ring0_violations,
-        zen_violations,
-        lint_violations,
-    } = run_parallel_checks(
-        root,
-        cache_dir.as_deref(),
-        &baseline_json,
-        &md_baseline_json,
-        &lint_pin_json,
-        base_ref.is_some(),
-    )?;
-
-    let mut checks = Vec::with_capacity(9);
-    push_check(
-        &mut checks,
-        "non-doc-comments",
-        if config.limits.allow_non_doc_comments {
-            Vec::new()
-        } else {
-            metrics.rust_comments.clone()
-        },
-    );
-    push_check(
-        &mut checks,
-        "loc-cap",
-        check_loc_cap_with_limit(
-            &metrics.non_test,
-            &loc_baseline_json,
-            config.limits.max_file_loc,
-        )
-        .map_err(|err| format!("check loc cap: {err}"))?,
-    );
-    push_check(
-        &mut checks,
-        "test-loc",
-        check_test_loc(
-            &metrics.rust_test,
-            &ts_loc,
-            &test_loc_baseline_json,
-            base_baseline.as_deref(),
-        )
-        .map_err(|err| format!("check test loc: {err}"))?,
-    );
-    push_check(&mut checks, "markdown-budget", md_violations);
-    push_check(
-        &mut checks,
-        "ratchets",
-        check_ratchets(&metrics.ratchets, &baseline_json)
-            .map_err(|err| format!("check ratchets: {err}"))?,
-    );
-    push_check(&mut checks, "ring0-boundary", ring0_violations);
-    let raw_json_violations = metrics
-        .raw_json_calls
-        .iter()
-        .map(|call| Violation {
-            rule: "raw-json-bytes",
-            message: format!(
-                "{call} (use norn_canonical::canonical_json_of / domain_hash_hex instead)"
-            ),
-        })
-        .collect();
-    push_check(&mut checks, "raw-json", raw_json_violations);
-    push_check(&mut checks, "lint-pin", lint_violations);
-    push_check(&mut checks, "zen-pin", zen_violations);
-
-    let total_violations = checks.iter().fold(0_usize, |acc, check| {
-        acc.saturating_add(check.violations.len())
-    });
-
-    Ok(GuardReport {
-        ok: total_violations == 0,
-        elapsed_ms: started.elapsed().as_millis(),
-        total_violations,
-        scan,
-        checks,
-    })
-}
-
-fn render_human(report: &GuardReport, out: &mut impl Write) -> io::Result<()> {
-    for check in &report.checks {
-        if check.ok {
-            writeln!(out, "PASS  {}", check.name)?;
-        } else {
-            writeln!(
-                out,
-                "FAIL  {} ({} violation(s))",
-                check.name,
-                check.violations.len()
-            )?;
-            for violation in &check.violations {
-                writeln!(out, "  {violation}")?;
-            }
-        }
-    }
-    writeln!(
-        out,
-        "norn-guard: {} ({} violation(s), {} ms, files={} hits={} misses={} workers={})",
-        if report.ok { "OK" } else { "FAILED" },
-        report.total_violations,
-        report.elapsed_ms,
-        report.scan.files_scanned,
-        report.scan.cache_hits,
-        report.scan.cache_misses,
-        report.scan.workers,
+    Ok(
+        git(cwd, &["rev-parse", "--show-toplevel"])
+            .map_or_else(|| cwd.to_path_buf(), PathBuf::from),
     )
+}
+
+fn default_base(root: &Path) -> Option<String> {
+    ["oss/main", "origin/main"]
+        .into_iter()
+        .find(|base| {
+            git(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{base}^{{commit}}"),
+                ],
+            )
+            .is_some()
+        })
+        .map(str::to_owned)
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::Normal(_) => normalized.push(part.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn render_human(
+    report: &GuardReport,
+    verbose: bool,
+    top: usize,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let limit = if top == 0 { usize::MAX } else { top };
+    let mut remaining = limit;
+    let mut rules = std::collections::BTreeSet::new();
+    let mut prose = std::collections::BTreeSet::new();
+    for check in &report.checks {
+        if let Some(skipped) = check.skipped {
+            writeln!(out, "SKIP  {}: {skipped}", check.name)?;
+        }
+        if check.ok {
+            if verbose && report.ok && check.skipped.is_none() {
+                writeln!(out, "PASS  {}", check.name)?;
+            }
+            continue;
+        }
+        writeln!(out, "FAIL  {} ({})", check.name, check.violations.len())?;
+        for violation in check.violations.iter().take(remaining) {
+            if rules.insert(violation.rule) {
+                writeln!(out, "  [{}]", violation.rule)?;
+                if violation.rule == "raw-json-bytes" {
+                    writeln!(
+                        out,
+                        "  Use norn_canonical::canonical_json_of / domain_hash_hex."
+                    )?;
+                }
+            }
+            let mut sentences = violation.message.split(". ");
+            if let Some(first) = sentences.next() {
+                write!(out, "  {first}")?;
+            }
+            for sentence in sentences {
+                if prose.insert(sentence) {
+                    write!(out, ". {sentence}")?;
+                }
+            }
+            writeln!(out)?;
+            remaining = remaining.saturating_sub(1);
+        }
+    }
+    let omitted = report.total_violations.saturating_sub(limit);
+    if omitted != 0 {
+        writeln!(out, "... +{omitted} more (--top 0 for all)")?;
+    }
+    if report.ok {
+        if let Some(reason) = &report.cargo_fallback {
+            writeln!(out, "Cargo metadata unavailable ({reason})")?;
+        }
+        let completed = report
+            .checks
+            .iter()
+            .filter(|check| check.skipped.is_none())
+            .count();
+        writeln!(
+            out,
+            "OK {completed}/{} guards ({}ms, files={} hits={})",
+            report.checks.len(),
+            report.elapsed_ms,
+            report.scan.files_scanned,
+            report.scan.cache_hits
+        )?;
+    }
+    Ok(())
 }
 
 fn write_report<T: Serialize>(
@@ -508,19 +317,54 @@ fn run(cli: Cli) -> Result<bool, String> {
         CliCommand::Check(args) => &args.workspace,
         CliCommand::Report(args) => &args.workspace,
     };
-    let root = find_workspace_root(workspace.root.as_deref())?;
+    let cwd = std::env::current_dir().map_err(|err| format!("read current directory: {err}"))?;
+    let root = find_workspace_root(workspace.root.as_deref(), &cwd)?;
     let config = Config::load(&root, cli.config.as_deref())?;
     match cli.command {
         CliCommand::Check(args) => {
-            let report = run_check(&root, &config, &args)?;
+            let cache =
+                resolve_cache_dir(&root, args.cache_dir.as_deref(), args.workspace.no_cache);
+            let base = args
+                .base
+                .or_else(|| std::env::var("NORN_CI_BASE").ok())
+                .or_else(|| default_base(&root));
+            let only: Vec<_> = args
+                .only
+                .as_deref()
+                .map_or_else(Vec::new, |names| names.split(',').map(str::trim).collect());
+            let path_base = if args.workspace.root.is_some() {
+                &root
+            } else {
+                &cwd
+            };
+            let paths: Vec<_> = args
+                .paths
+                .iter()
+                .map(|path| normalize_path(&path_base.join(path)))
+                .collect();
+            if let Some(path) = paths.iter().find(|path| !path.starts_with(&root)) {
+                return Err(format!("path is outside the workspace: {}", path.display()));
+            }
+            let report = workspace::run(
+                &root,
+                &config,
+                &workspace::Options {
+                    base: base.as_deref(),
+                    cache: cache.as_deref(),
+                    no_cargo: args.no_cargo,
+                    only: &only,
+                    paths: &paths,
+                },
+            )?;
             write_report(&report, args.workspace.json, |value, out| {
-                render_human(value, out)
+                render_human(value, args.verbose, args.workspace.top.unwrap_or(20), out)
             })?;
             Ok(report.ok)
         }
         CliCommand::Report(args) => {
             let cache = resolve_cache_dir(&root, None, args.workspace.no_cache);
             let base = args.base.or_else(|| std::env::var("NORN_CI_BASE").ok());
+            let top = args.workspace.top.unwrap_or(10);
             let report = Report::run(
                 &root,
                 &config,
@@ -530,9 +374,12 @@ fn run(cli: Cli) -> Result<bool, String> {
                     lcov: args.lcov.as_deref(),
                     base: base.as_deref().unwrap_or("HEAD"),
                     strict: args.strict,
+                    top: if args.workspace.json { 50 } else { top },
                 },
             )?;
-            write_report(&report, args.workspace.json, |value, out| value.render(out))?;
+            write_report(&report, args.workspace.json, |value, out| {
+                value.render(out, top)
+            })?;
             Ok(report.ok())
         }
     }

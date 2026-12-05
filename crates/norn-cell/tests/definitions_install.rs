@@ -214,6 +214,10 @@ fn json_fact(ty: &str, key: &str, fields: Json) -> FactWriteRow {
     put_row(ty, key, values)
 }
 
+fn total_fact(ty: &str, key: &str, total: i64) -> FactWriteRow {
+    json_fact(ty, key, json!({"name":key,"total":total}))
+}
+
 fn batch(write: FactWriteRow, logical_time: u64) -> CommitBatch {
     writes_batch(SCOPE, logical_time, vec![write])
 }
@@ -1016,8 +1020,6 @@ fn assert_inv_err(
 #[test]
 fn invariants_cover_concrete_and_inherited_values() {
     use hegel::generators as gs;
-    let put_total =
-        |ty: &str, k: &str, total: i64| json_fact(ty, k, json!({"name":k,"total":total}));
     let inh_m = |inv: bool| {
         let mut b = json!({"name":"defs.Base","properties":[{"id":"name","type":{"kind":"text"}},{"id":"total","type":{"kind":"integer"}}]});
         if inv {
@@ -1065,7 +1067,7 @@ fn invariants_cover_concrete_and_inherited_values() {
         ] {
             for total in [-amt, 0, amt] {
                 let mut s = seeded(&orig, "u");
-                seed_batch(&mut s, 2, w, vec![put_total(ty, "item-1", total)], vec![]);
+                seed_batch(&mut s, 2, w, vec![total_fact(ty, "item-1", total)], vec![]);
                 let r = check_and_install(&mut s, &cand, 1, 3);
                 if total < 0 {
                     let f = assert_inv_err(r, w, ty, "item-1");
@@ -1148,7 +1150,6 @@ fn first_install_and_changed_invariants_validate_normalized_defaults() {
 
 #[test]
 fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
-    let put_total = |ty, key, total| json_fact(ty, key, json!({"name":key,"total":total}));
     let (plain_t, inv_t) = (
         total_invariant_model(true, None, false),
         total_invariant_model(true, None, true),
@@ -1165,7 +1166,7 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
         let mut objs = base.definitions_snapshot().object_types;
         objs.push(serde_json::from_value(other).expect("o"));
         let mut s = seeded(base, "old");
-        s.put_at(put_total(ITEM, "known-bad", -1), 2);
+        s.put_at(total_fact(ITEM, "known-bad", -1), 2);
         assert_eq!(
             check_and_install(
                 &mut s,
@@ -1735,14 +1736,12 @@ fn subtype_composite_keys_track_concrete_rows() {
     };
     s.commit(&set_mgr("Pat", 5)).expect("set");
     s.put_at(acc("test.Sub", "c", "Sam", "123"), 6);
-    assert!(matches!(
-        s.commit(&set_mgr("Sam", 7)),
-        Err(CellError::Sqlite(_))
-    ));
-    assert!(matches!(
-        s.commit(&batch(acc("test.Sub", "c", "Pat", "123"), 7)),
-        Err(CellError::Sqlite(_))
-    ));
+    for req in [
+        set_mgr("Sam", 7),
+        batch(acc("test.Sub", "c", "Pat", "123"), 7),
+    ] {
+        assert!(matches!(s.commit(&req), Err(CellError::Sqlite(_))));
+    }
     s.put_at(acc("test.Sub", "c", "Lee", "123"), 8);
     s.put_at(acc("test.Sub", "d", "Sam", "123"), 9);
     s.put_at(delete_row("test.Sub", "a"), 10);
@@ -1780,10 +1779,10 @@ fn normalized_identity_rejects_collisions_in_another_world() {
     });
     let cand = Model::from_definitions(&defs, &[]).expect("norm");
     let mut s = seeded(&orig, "nv1");
-    for (id, name, t) in [("a", " abc ", 2), ("b", "ABC", 3)] {
+    for (at, id, name) in [(2, "a", " abc "), (3, "b", "ABC")] {
         seed_batch(
             &mut s,
-            t,
+            at,
             "simulation-key",
             vec![put_type(ITEM, id, name, None)],
             vec![],

@@ -847,9 +847,21 @@ pub fn scan_workspace_metrics(
     root: &Path,
     cache_dir: Option<&Path>,
 ) -> Result<(SourceMetrics, ScanStats), ScanError> {
-    let (summaries, stats) = scan_cached_files(root, cache_dir, scan_source_summary, |summary| {
-        summary.schema == CACHE_SCHEMA_VERSION
-    })?;
+    scan_scoped_metrics(root, cache_dir, None)
+}
+
+pub(crate) fn scan_scoped_metrics(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    selected: Option<&dyn Fn(&Path) -> bool>,
+) -> Result<(SourceMetrics, ScanStats), ScanError> {
+    let (summaries, stats) = scan_files(
+        root,
+        cache_dir,
+        scan_source_summary,
+        |summary| summary.schema == CACHE_SCHEMA_VERSION,
+        selected,
+    )?;
     Ok((aggregate_metrics(root, &summaries)?, stats))
 }
 
@@ -859,6 +871,16 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
     summarize: impl Fn(&Path, &str) -> Result<T, ScanError> + Sync,
     valid: impl Fn(&T) -> bool + Sync,
 ) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
+    scan_files(root, cache_dir, summarize, valid, None)
+}
+
+fn scan_files<T: DeserializeOwned + Serialize + Send>(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    summarize: impl Fn(&Path, &str) -> Result<T, ScanError> + Sync,
+    valid: impl Fn(&T) -> bool + Sync,
+    selected: Option<&dyn Fn(&Path) -> bool>,
+) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
     let walker = walkdir::WalkDir::new(root.join("crates"))
         .sort_by_file_name()
         .into_iter()
@@ -867,7 +889,10 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
     for entry in walker {
         let entry = entry.map_err(ScanError::Walk)?;
         let path = entry.path();
-        if entry.file_type().is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+        if entry.file_type().is_file()
+            && path.extension().is_some_and(|ext| ext == "rs")
+            && selected.is_none_or(|predicate| predicate(path))
+        {
             files.push(path.to_path_buf());
         }
     }
@@ -937,7 +962,9 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
         }
     }
     let old_len = entries.len();
-    entries.retain(|rel, _| summaries.contains_key(rel));
+    if selected.is_none() {
+        entries.retain(|rel, _| summaries.contains_key(rel));
+    }
     if let Some(path) = stat_path
         && (changed || entries.len() != old_len)
     {

@@ -295,6 +295,25 @@ fn h_commit(h: &HistoricalQuestionResult) -> &str {
         _ => panic!("hist"),
     }
 }
+fn result_of(answer: &DisclosedAnswer) -> &QueryResult {
+    match answer.as_answer() {
+        QuestionAnswer::Live(result) => result,
+        QuestionAnswer::Historical(answer) => &answer.result,
+    }
+}
+
+fn disclosed_hash<'a>(actor: &str, raw: &'a str, keyed: &'a str) -> &'a str {
+    if actor == "auditor" { raw } else { keyed }
+}
+
+fn assert_refusal(refusal: &Refusal, status: u16, code: &str) {
+    assert_eq!(
+        (refusal.status, refusal.code.as_str()),
+        (status, code),
+        "{refusal:?}"
+    );
+}
+
 fn base_fix() -> (CellStore, QuestionPlan, QueryContext) {
     let (s, p, mut c) = fixture();
     (c.scope, c.world) = (phys().key(), MAIN_WORLD.into());
@@ -506,8 +525,7 @@ fn freshness_and_cutoffs_refuse_inexact_traces() {
     );
     for (mode, expected) in [(Mode::MissingCut, UNSUPPORTED), (Mode::WrongCut, STALE)] {
         let error = cfg(mode).ans(Some("reader")).unwrap_err();
-        assert_eq!(error.status, 422);
-        assert_eq!(error.code, expected);
+        assert_refusal(&error, 422, expected);
     }
 }
 
@@ -643,32 +661,31 @@ fn live_route_documents_conform_to_the_generated_sdk() {
 fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write() {
     let (mut store, plan, mut context) = base_fix();
     cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
-    let correction = correction();
     let receipt = cev(
         &mut store,
         &context.scope,
         CLOCK + 1000,
-        vec![correction],
+        vec![correction()],
         vec![],
     );
     let plan = asof_plan(&store, &plan, K2_T);
     context.now_ms = receipt.body.logical_time;
     let cutoff = cut(&receipt);
     let hash = receipt.hash;
+    let handle = keyed_receipt_handle(&KEY, &hash);
     let fixture = Fx(qhost(store), Rt::new(plan, context).cut(Some(cutoff)));
     for actor in ["reader", "mixed", "rowwise", "auditor"] {
         let answer = fixture.hist(actor);
         assert_eq!(answer.result.known_as_of, 2, "{actor}");
-        if actor == "auditor" {
-            assert_eq!(h_commit(&answer), hash);
-        } else {
-            assert_eq!(
-                h_commit(&answer),
-                keyed_receipt_handle(&KEY, &hash),
-                "{actor}"
-            );
-            assert!(!wire(&answer).contains(&hash), "{actor}");
-        }
+        assert_eq!(
+            h_commit(&answer),
+            disclosed_hash(actor, &hash, &handle),
+            "{actor}"
+        );
+        assert!(
+            actor == "auditor" || !wire(&answer).contains(&hash),
+            "{actor}"
+        );
     }
 }
 
@@ -716,15 +733,9 @@ fn live_and_historical_revisions_follow_disclosure_policy() {
         let fixture = Fx(qhost(store), runtime);
         let keyed = keyed_revision_handle(&KEY, &head.hash);
         for actor in ["reader", "mixed", "slice", "rowwise", "auditor"] {
-            let hash = if actor == "auditor" {
-                &head.hash
-            } else {
-                &keyed
-            };
+            let hash = disclosed_hash(actor, &head.hash, &keyed);
             let answer = fixture.ans(Some(actor)).unwrap();
-            let result = answer
-                .live()
-                .unwrap_or_else(|| &answer.historical().unwrap().result);
+            let result = result_of(&answer);
             assert_eq!(result.revision.seq, head.seq);
             assert_eq!(&result.revision.hash, hash);
             let mut docs = vec![wire(&answer)];
@@ -732,12 +743,10 @@ fn live_and_historical_revisions_follow_disclosure_policy() {
                 let historical = answer.historical().unwrap();
                 assert_eq!(historical.result.known_as_of, 2);
                 let handle = keyed_receipt_handle(&KEY, &receipt.hash);
-                let expected = if actor == "auditor" {
-                    &receipt.hash
-                } else {
-                    &handle
-                };
-                assert_eq!(h_commit(historical), expected);
+                assert_eq!(
+                    h_commit(historical),
+                    disclosed_hash(actor, &receipt.hash, &handle)
+                );
             } else {
                 let trace = fixture.tr_ok(actor, &result.lineage_ref, WEEK);
                 assert_eq!(trace.result.revision, result.revision);
@@ -888,10 +897,8 @@ fn quarantine_findings_use_the_readers_disclosure_policy() {
         let handle = keyed_finding_handle(&KEY, finding);
         for actor in ["reader", "mixed", "slice", "auditor"] {
             let answer = fixture.ans(Some(actor)).unwrap();
-            let expected = if actor == "auditor" { finding } else { &handle };
-            let result = answer
-                .live()
-                .unwrap_or_else(|| &answer.historical().unwrap().result);
+            let expected = disclosed_hash(actor, finding, &handle);
+            let result = result_of(&answer);
             let exclusions = &result.exclusions;
             assert_eq!(exclusions.len(), 1);
             assert_eq!(&exclusions[E_ID], expected);
@@ -1018,7 +1025,7 @@ fn pack_metrics_and_runtime_marking_laws() {
             &Rt::new(p, ctx.clone()).cut(Some(ccut)),
         )
         .unwrap_err();
-        assert!(d.status == 422 && d.code == MARKED_HISTORY);
+        assert_refusal(&d, 422, MARKED_HISTORY);
         assert!(d.diagnostics.iter().any(|x| x.code == MARKED_HISTORY
             && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
     }
@@ -1200,10 +1207,7 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
             .unwrap();
         });
         let a = if kind == 3 { "auditor" } else { "reader" };
-        let lin = match fx.ans(Some(a)).unwrap().as_answer() {
-            QuestionAnswer::Live(r) => r.lineage_ref.clone(),
-            QuestionAnswer::Historical(x) => x.result.lineage_ref.clone(),
-        };
+        let lin = result_of(&fx.ans(Some(a)).unwrap()).lineage_ref.clone();
         fx.1.eval_err = kind == 2;
         match kind {
             0 | 2 => {
@@ -1231,13 +1235,11 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
     ] {
         let (a, b) = (run_race("secret-alpha", k), run_race("secret-beta", k));
         let w = wire(&a);
-        assert!(
-            a.status == st
-                && a.code == code
-                && w == wire(&b)
-                && !w.contains("secret-alpha")
-                && !w.contains("secret-beta")
-        );
+        assert_refusal(&a, st, code);
+        assert_eq!(w, wire(&b));
+        for secret in ["secret-alpha", "secret-beta"] {
+            assert!(!w.contains(secret));
+        }
     }
 
     let (mut ms, plan, ctx) = base_fix();
@@ -1282,12 +1284,8 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
         get_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap_err(),
         get_fork_answer(&mh, &dsq(), Some("auditor"), Q, &rt).unwrap_err(),
     );
-    assert!(
-        e1.status == 422
-            && e1.code == "core.world.fork_invalid_world"
-            && e2.status == 422
-            && e2.code == "core.world.simulation_forbidden"
-    );
+    assert_refusal(&e1, 422, "core.world.fork_invalid_world");
+    assert_refusal(&e2, 422, "core.world.simulation_forbidden");
     let (ma, fa) = (
         get_answer(&mh, &dsq(), Some("auditor"), Q, &rt).unwrap(),
         get_fork_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap(),
@@ -1354,5 +1352,5 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
     );
     rt.cutoff = Some(mcut);
     let e3 = get_fork_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap_err();
-    assert!(e3.status == 422 && e3.code == "core.world.fork_invalid_world");
+    assert_refusal(&e3, 422, "core.world.fork_invalid_world");
 }

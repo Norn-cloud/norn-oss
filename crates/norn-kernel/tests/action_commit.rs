@@ -196,6 +196,11 @@ fn seed(c: &mut Cell, ty: &str, so: &str, st: &str) -> FK {
     .unwrap();
     k
 }
+fn draft_order(key: &str) -> (Cell, FK) {
+    let mut cell = new_cell();
+    let order = seed(&mut cell, ORDER, key, "draft");
+    (cell, order)
+}
 #[track_caller]
 fn ca(c: &mut Cell, cat: &TypeCatalog<'_>, r: &ActionCall<'_>) -> AO {
     commit_action(c, cat, r, &AllowWithNamingSeries).unwrap()
@@ -214,6 +219,16 @@ fn bad(
     assert!(!e.to_string().is_empty());
     e
 }
+#[track_caller]
+fn assert_refused(
+    c: &mut Cell,
+    cat: &TypeCatalog<'_>,
+    req: &ActionCall<'_>,
+    code: &str,
+) -> AR<Infallible> {
+    bad(c, cat, req, &AllowWithNamingSeries, code)
+}
+
 fn okey(o: AO) -> String {
     match o {
         AO::Committed { record, .. } | AO::Replayed { record } => record.object.key,
@@ -384,6 +399,16 @@ fn ocall<'a>(a: &'a ActionRoot, k: &str, ver: &str, v: Value, rs: Value) -> Acti
     r.input = rec(m);
     r
 }
+fn owned_create<'a>(action: &'a ActionRoot, key: &str, rows: Value) -> ActionCall<'a> {
+    ocall(
+        action,
+        key,
+        "0",
+        json!({"name": "ORDER-1", "company": "ACME"}),
+        rows,
+    )
+}
+
 fn oadd(id: &str) -> Value {
     json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"name":format!("LINE-{id}"),"label":"line"}})
 }
@@ -788,8 +813,7 @@ fn action_history_preflight_limits_and_boundary_refusals() {
     })
     .run();
 
-    let mut c = new_cell();
-    let tgt = seed(&mut c, ORDER, "SO-1", "draft");
+    let (mut c, tgt) = draft_order("SO-1");
     seed(&mut c, QUOTE, "Q-1", "draft");
     for (ch, code) in [
         ("org", "action.missing_scope"),
@@ -822,16 +846,15 @@ fn action_history_preflight_limits_and_boundary_refusals() {
             "kind" => r.object_type = Some(OTN(QUOTE.into())),
             _ => {}
         }
-        bad(&mut c, &cat, &r, &AllowWithNamingSeries, code);
+        assert_refused(&mut c, &cat, &r, code);
     }
     for expr in ["false", "42", "missing_field > 0", "so_number != \"SO-1\""] {
         let mut g = ap.clone();
         g.preconditions = vec![ZenExpression(expr.into())];
-        bad(
+        assert_refused(
             &mut c,
             &cat,
             &call(&g, "SO-1", "k"),
-            &AllowWithNamingSeries,
             "action.precondition_failed",
         );
         assert_eq!(fact_value(&c, &tgt, "status"), Some("draft".into()));
@@ -847,13 +870,7 @@ fn action_history_preflight_limits_and_boundary_refusals() {
         if ok {
             assert!(matches!(ca(&mut sc, &scat, &r), AO::Committed { .. }));
         } else {
-            bad(
-                &mut sc,
-                &scat,
-                &r,
-                &AllowWithNamingSeries,
-                "decision.guard_false",
-            );
+            assert_refused(&mut sc, &scat, &r, "decision.guard_false");
         }
         assert_eq!(
             fact_value(&sc, &k, "status"),
@@ -861,8 +878,7 @@ fn action_history_preflight_limits_and_boundary_refusals() {
         );
     }
 
-    let mut lc = new_cell();
-    seed(&mut lc, ORDER, "SO-LEG", "draft");
+    let (mut lc, _) = draft_order("SO-LEG");
     ca(&mut lc, &cat, &call(&ap, "SO-LEG", "k1"));
     let rk = fk(ACTION_CALL_TYPE, "commerce.sales_order.approve/k1");
     let st = lc.load(&rk).unwrap();
@@ -908,7 +924,7 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
             }
             let req = call(&act, "SO-1", "w");
             if let Some(cd) = code {
-                bad(&mut c, &icat, &req, &AllowWithNamingSeries, cd);
+                assert_refused(&mut c, &icat, &req, cd);
             } else {
                 assert!(matches!(ca(&mut c, &icat, &req), AO::Committed { .. }));
                 let created = c
@@ -1003,8 +1019,7 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
     let (defs, ap) = (order_types(), approve());
     let cat = TypeCatalog::new(&defs);
     for ok in [false, true] {
-        let mut c = new_cell();
-        seed(&mut c, ORDER, "SO-A", "draft");
+        let (mut c, _) = draft_order("SO-A");
         let au = PropAuthz::new(
             "status",
             if ok {
@@ -1039,17 +1054,10 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
     ] {
         let mut r = call(&up, "new", f);
         r.input.insert(f.into(), v);
-        bad(
-            &mut uc,
-            &cat,
-            &r,
-            &AllowWithNamingSeries,
-            "action.invalid_input",
-        );
+        assert_refused(&mut uc, &cat, &r, "action.invalid_input");
     }
 
-    let mut gc = new_cell();
-    seed(&mut gc, ORDER, "SO-1", "draft");
+    let (mut gc, _) = draft_order("SO-1");
     for (m, o, rs) in [
         ("123", "input.owner", "input.rows"),
         (r#""  ""#, "input.owner", "input.rows"),
@@ -1059,13 +1067,7 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
         ("input.modified", "input.owner", "[1]"),
     ] {
         let a = approve_guarded(m, o, rs);
-        bad(
-            &mut gc,
-            &cat,
-            &gcall(&a, "g"),
-            &AllowWithNamingSeries,
-            "decision.invalid_output",
-        );
+        assert_refused(&mut gc, &cat, &gcall(&a, "g"), "decision.invalid_output");
     }
     let ga = approve_guarded("input.modified", "input.owner", "input.rows");
     ca(&mut gc, &cat, &gcall(&ga, "g"));
@@ -1092,20 +1094,13 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
         let cmd = json!({"connector":"erpnext","operation":"create","doctype":"Sales Order","fields":{"q1":e,"q2":e,"q3":e,"q4":e,"q5":e,"q6":e}});
         p["commands"] = Value::Array(vec![cmd; cnt]);
         let fa: ActionRoot = jv(p);
-        let mut fc = new_cell();
-        seed(&mut fc, ORDER, "SO-1", "draft");
+        let (mut fc, _) = draft_order("SO-1");
         let mut r = call(&fa, "SO-1", "cf");
         r.input.insert("large".into(), "x".repeat(30_000).into());
         if cnt == 1 {
             ca(&mut fc, &cat, &r);
         } else {
-            let err = bad(
-                &mut fc,
-                &cat,
-                &r,
-                &AllowWithNamingSeries,
-                "decision.invalid_output",
-            );
+            let err = assert_refused(&mut fc, &cat, &r, "decision.invalid_output");
             assert!(
                 err.to_string()
                     .contains("expression evaluation budget exhausted")
@@ -1114,19 +1109,16 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
     }
 
     let (miss, conn) = (approve_cmd("input.missing"), approve_cmd("input.so_number"));
-    let mut mc = new_cell();
-    seed(&mut mc, ORDER, "SO-1", "draft");
-    bad(
+    let (mut mc, _) = draft_order("SO-1");
+    assert_refused(
         &mut mc,
         &cat,
         &call(&miss, "SO-1", "a"),
-        &AllowWithNamingSeries,
         "decision.invalid_output",
     );
     for (act, cc, ec) in [(&ap, 0, 2), (&conn, 1, 3)] {
         for me in 0..=3 {
-            let mut c = new_cell();
-            seed(&mut c, ORDER, "SO-1", "draft");
+            let (mut c, _) = draft_order("SO-1");
             let lim = EnvelopeLimits {
                 max_events: me,
                 max_commands: cc,
@@ -1153,13 +1145,15 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
         }
     }
 
-    let mut tc = new_cell();
-    seed(&mut tc, ORDER, "SO-1", "draft");
-    let mut m1 = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
-        max_events: 1,
-        max_commands: 1,
-        max_timers: 1,
-    });
+    let (mut tc, _) = draft_order("SO-1");
+    let meter = |max_events| {
+        TurnEnvelopeMeter::new(TurnEnvelopeLimits {
+            max_events,
+            max_commands: 1,
+            max_timers: 1,
+        })
+    };
+    let mut m1 = meter(1);
     let dout: norn_ir::DecisionOutput = j(
         r#"{"facts":[{"op":"create","objectType":"commerce.SalesOrder","key":"SO-m","values":{"so_number":"SO-m","status":"draft"}}],"commands":[],"timers":[]}"#,
     );
@@ -1173,28 +1167,23 @@ fn write_modes_property_authz_commands_envelopes_and_race_replay() {
     )
     .unwrap_err();
     assert_eq!(e.code(), "decision.turn_envelope_exceeded");
-    let mut m2 = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
-        max_events: 2,
-        max_commands: 1,
-        max_timers: 1,
-    });
-    let rc = call(&ap, "SO-1", "mr");
-    assert!(matches!(
-        commit_action_with_meter(&mut tc, &cat, &rc, &AllowWithNamingSeries, &mut m2).unwrap(),
-        AO::Committed { .. }
-    ));
-    assert!(matches!(
-        commit_action_with_meter(&mut tc, &cat, &rc, &AllowWithNamingSeries, &mut m2).unwrap(),
-        AO::Replayed { .. }
-    ));
+    let mut m2 = meter(2);
+    let req = call(&ap, "SO-1", "mr");
+    for replay in [false, true] {
+        let outcome =
+            commit_action_with_meter(&mut tc, &cat, &req, &AllowWithNamingSeries, &mut m2).unwrap();
+        assert!(matches!(
+            (replay, outcome),
+            (false, AO::Committed { .. }) | (true, AO::Replayed { .. })
+        ));
+    }
     assert_eq!(m2.used().events, 2);
 
     for cons in [false, true] {
         for rev in [false, true] {
             let auth = Arc::new(AtomicBool::new(true));
             let wa = Arc::clone(&auth);
-            let mut c = new_cell();
-            let o = seed(&mut c, ORDER, "SO-1", "draft");
+            let (mut c, o) = draft_order("SO-1");
             let mut f = call(&ap, "SO-1", "k1");
             if cons {
                 let t = Timer {
@@ -1631,28 +1620,19 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
         ca(&mut rc, &cat, &ncall(&a, "ACME", "rv", T26)),
         AO::Replayed { .. }
     ));
-    bad(
-        &mut rc,
-        &cat,
-        &ncall(&tp, "ACME", "rv", T26),
-        &AllowWithNamingSeries,
-        "action.precondition_failed",
-    );
-    bad(
-        &mut rc,
-        &cat,
-        &ncall(&ts2, "ACME", "rv", T26),
-        &AllowWithNamingSeries,
-        "action.invalid_input",
-    );
+    for (action, code) in [
+        (&tp, "action.precondition_failed"),
+        (&ts2, "action.invalid_input"),
+    ] {
+        assert_refused(&mut rc, &cat, &ncall(action, "ACME", "rv", T26), code);
+    }
 
     let (mut sc, mut bad_p) = (new_cell(), a.clone());
     bad_p.preconditions = vec![ZenExpression("false".into())];
-    bad(
+    assert_refused(
         &mut sc,
         &cat,
         &ncall(&bad_p, "ACME", "rej", T25),
-        &AllowWithNamingSeries,
         "action.precondition_failed",
     );
     let sd = nseed(NAMED, 37);
@@ -1688,28 +1668,18 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
     );
 
     let mut mc = new_cell();
-    let mut sup = ncall(&a, "ACME", "m1", T25);
-    sup.input.insert("name".into(), "SO-ACME-2025-00001".into());
-    bad(
-        &mut mc,
-        &cat,
-        &sup,
-        &AllowWithNamingSeries,
-        "action.invalid_input",
-    );
     let mut up_ns = a.clone();
     if let Some(AEP::UpsertInputObject { write_mode, .. }) = &mut up_ns.effect_program {
         *write_mode = UpsertWriteMode::Upsert;
     }
-    let mut sup2 = ncall(&up_ns, "ACME", "m2", T25);
-    sup2.input.insert("name".into(), "CALLER".into());
-    bad(
-        &mut mc,
-        &cat,
-        &sup2,
-        &AllowWithNamingSeries,
-        "action.write_mode_failed",
-    );
+    for (action, key, name, code) in [
+        (&a, "m1", "SO-ACME-2025-00001", "action.invalid_input"),
+        (&up_ns, "m2", "CALLER", "action.write_mode_failed"),
+    ] {
+        let mut req = ncall(action, "ACME", key, T25);
+        req.input.insert("name".into(), name.into());
+        assert_refused(&mut mc, &cat, &req, code);
+    }
 
     for st in [
         "fresh",
@@ -1813,13 +1783,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     qact.quantity_effect = Some(j(
         r#"{"ledgerId":"stock","balanceVersionsField":"versions","operation":{"kind":"post_reservation","reservationIdField":"reservation","postingIdField":"posting"}}"#,
     ));
-    let mut qreq = ocall(
-        &qact,
-        "uq",
-        "0",
-        json!({"name": "ORDER-1", "company": "ACME"}),
-        json!([oadd("row-c")]),
-    );
+    let mut qreq = owned_create(&qact, "uq", json!([oadd("row-c")]));
     qreq.input.extend(j::<JsonObject>(
         r#"{"versions":[],"reservation":"hold","posting":"posted"}"#,
     ));
@@ -1878,13 +1842,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
                 }
                 rows.push(r);
             }
-            let req = ocall(
-                &a,
-                "rf",
-                "0",
-                json!({"name": "ORDER-1", "company": "ACME"}),
-                json!(rows),
-            );
+            let req = owned_create(&a, "rf", json!(rows));
             let res =
                 commit_action_with_limits(&mut c, &fcat, &req, &AllowWithNamingSeries, &flims);
             if cnt == within {
@@ -1907,13 +1865,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     ca(
         &mut sc,
         &cat,
-        &ocall(
-            &act,
-            "seed",
-            "0",
-            json!({"name": "ORDER-1", "company": "ACME"}),
-            json!([oadd("row-a"), oadd("row-b")]),
-        ),
+        &owned_create(&act, "seed", json!([oadd("row-a"), oadd("row-b")])),
     );
     sc = sc.with_types(sdefs.clone());
     let cseed = NamingCounterSeed {
@@ -1993,17 +1945,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         TypeCatalog::new(&mdefs),
         new_cell().with_types(mdefs.clone()),
     );
-    ca(
-        &mut mc,
-        &mcat,
-        &ocall(
-            &mact,
-            "cm",
-            "0",
-            json!({"name": "ORDER-1", "company": "ACME"}),
-            json!([]),
-        ),
-    );
+    ca(&mut mc, &mcat, &owned_create(&mact, "cm", json!([])));
     let AO::Committed { receipt, .. } = ca(
         &mut mc,
         &mcat,
@@ -2038,13 +1980,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     let e = ref_own(
         &mut new_cell().with_types(bdefs.clone()),
         &TypeCatalog::new(&bdefs),
-        &ocall(
-            &bact,
-            "ts",
-            "0",
-            json!({"name": "ORDER-1", "company": "ACME"}),
-            json!([]),
-        ),
+        &owned_create(&bact, "ts", json!([])),
     );
     assert!(matches!(e, AR::SliceUnavailable { entry, .. } if entry == "$owned_rows"));
 
@@ -2169,13 +2105,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         if sup {
             row["values"]["system_value"] = json!("caller");
         }
-        let req = ocall(
-            &act,
-            "p",
-            "0",
-            json!({"name": "ORDER-1", "company": "ACME"}),
-            json!([row]),
-        );
+        let req = owned_create(&act, "p", json!([row]));
         let r = commit_action(
             &mut pc,
             &TypeCatalog::new(&pdefs),
@@ -2273,8 +2203,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
             .unwrap();
     let rman = norn_ir::function::Digest(format!("sha256:{}", "b".repeat(64)));
     hegel::Hegel::new(|tc| {
-        let mut c = new_cell();
-        seed(&mut c, ORDER, "SO-1", "draft");
+        let (mut c, _) = draft_order("SO-1");
         assert!(c.resolve_accepted_receipt(&rref, &rman).unwrap().is_none());
         let mut req = call(&ract, "SO-1", "re");
         req.input.insert(
@@ -2320,8 +2249,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         }
     }
     for actor in ["agent:a", "agent:ops"] {
-        let mut c = new_cell();
-        let o = seed(&mut c, ORDER, "SO-1", "draft");
+        let (mut c, o) = draft_order("SO-1");
         let mut req = call(&sact, "SO-1", "ar");
         req.actor = actor.into();
         ca(&mut c, &rcat, &req);
@@ -2339,30 +2267,21 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         );
         assert!(matches!(ca(&mut c, &rcat, &req), AO::Replayed { .. }));
         req.scope.insert("orgId".into(), "diff".into());
-        bad(
-            &mut c,
-            &rcat,
-            &req,
-            &AllowWithNamingSeries,
-            "action.idempotency_conflict",
-        );
+        assert_refused(&mut c, &rcat, &req, "action.idempotency_conflict");
         req.scope = demo_scope();
-        let mut dc = new_cell();
-        seed(&mut dc, ORDER, "SO-1", "draft");
+        let (mut dc, _) = draft_order("SO-1");
         bad(&mut dc, &rcat, &req, &DenyQuote, "action.permission_denied");
         let mut uncov = sact.clone();
         uncov.writes.retain(|w| w.entity_kind == ORDER);
-        bad(
+        assert_refused(
             &mut dc,
             &rcat,
             &call(&uncov, "SO-1", "u"),
-            &AllowWithNamingSeries,
             "core.txn.unchecked_writer",
         );
     }
 
-    let mut rc = new_cell();
-    seed(&mut rc, ORDER, "SO-1", "draft");
+    let (mut rc, _) = draft_order("SO-1");
     let AO::Committed { mut record, .. } = ca(&mut rc, &cat, &call(&approve(), "SO-1", "rb"))
     else {
         unreachable!()
@@ -2431,13 +2350,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     seed(&mut lref, ORDER, "ABC", "draft");
     let mut lreq2 = call(&la2, "ABC", "al2");
     lreq2.actor = "ABC".into();
-    bad(
-        &mut lref,
-        &lcat,
-        &lreq2,
-        &AllowWithNamingSeries,
-        "core.txn.unchecked_writer",
-    );
+    assert_refused(&mut lref, &lcat, &lreq2, "core.txn.unchecked_writer");
 
     let mut too_many = approve();
     let cl = ActionCreateLink {
@@ -2581,8 +2494,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     };
     let mut tr_vals = None;
     for t in [None, Some(tr)] {
-        let mut c = new_cell();
-        seed(&mut c, ORDER, "SO-1", "draft");
+        let (mut c, _) = draft_order("SO-1");
         let mut req = call(&ap, "SO-1", "tr");
         req.trace = t.clone();
         let AO::Committed { record, .. } = ca(&mut c, &cat, &req) else {
@@ -2606,13 +2518,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
             ch.trace_id = "diff".into();
             for nxt in [Some(ch), None] {
                 req.trace = nxt;
-                bad(
-                    &mut c,
-                    &cat,
-                    &req,
-                    &AllowWithNamingSeries,
-                    "action.idempotency_conflict",
-                );
+                assert_refused(&mut c, &cat, &req, "action.idempotency_conflict");
             }
             tr_vals = Some(st);
         }
@@ -2741,8 +2647,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         Ok(Prepared::Commit(i)) => Some(i.digest),
         _ => None,
     };
-    let mut ic = new_cell();
-    let itgt = seed(&mut ic, ORDER, "SO-1", "draft");
+    let (mut ic, itgt) = draft_order("SO-1");
     let iact = approve_cmd("input.so_number");
     let gr = call(&iact, "SO-1", "a1");
     let dig = idig(&ic, &cat, &gr);
@@ -2750,13 +2655,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let mut o1 = gr.clone();
     o1.approved_intent = dig.clone();
     o1.turn.id = "other".into();
-    bad(
-        &mut ic,
-        &cat,
-        &o1,
-        &AllowWithNamingSeries,
-        "action.approved_intent_changed",
-    );
+    assert_refused(&mut ic, &cat, &o1, "action.approved_intent_changed");
     ic.commit(put_commit(
         itgt,
         FV(1),
@@ -2765,21 +2664,14 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     .unwrap();
     let mut o2 = gr.clone();
     o2.approved_intent = dig.clone();
-    bad(
-        &mut ic,
-        &cat,
-        &o2,
-        &AllowWithNamingSeries,
-        "action.approved_intent_changed",
-    );
+    assert_refused(&mut ic, &cat, &o2, "action.approved_intent_changed");
     let reg = idig(&ic, &cat, &gr);
     assert!(reg.is_some() && reg != dig);
     let mut o3 = gr;
     o3.approved_intent = reg;
     assert!(matches!(ca(&mut ic, &cat, &o3), AO::Committed { .. }));
 
-    let mut uc = new_cell();
-    seed(&mut uc, ORDER, "SO-1", "draft");
+    let (mut uc, _) = draft_order("SO-1");
     let ga = approve_guarded("input.modified", "input.owner", "input.rows");
     let sp = |o: &str| {
         let mut x = gcall(&ga, "ao");
@@ -2790,13 +2682,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let gd = idig(&uc, &cat, &comp);
     assert!(gd.is_some() && gd != idig(&uc, &cat, &decomp));
     decomp.approved_intent = gd;
-    bad(
-        &mut uc,
-        &cat,
-        &decomp,
-        &AllowWithNamingSeries,
-        "action.approved_intent_changed",
-    );
+    assert_refused(&mut uc, &cat, &decomp, "action.approved_intent_changed");
 
     let (nts, mut nc, na) = (
         ns_types("gapless_within_commit", "year"),
@@ -2853,13 +2739,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     oc.commit(create_commit(ork.clone(), JsonObject::new()))
         .unwrap();
     del_all(&mut oc, &[ork]);
-    let oreq = ocall(
-        &oa,
-        "kot",
-        "0",
-        json!({"name": "ORDER-1", "company": "ACME"}),
-        json!([oadd("R1")]),
-    );
+    let oreq = owned_create(&oa, "kot", json!([oadd("R1")]));
     assert!(matches!(
         commit_action(&mut oc, &ocat, &oreq, &AllowWithNamingSeries),
         Err(AR::TargetNotFound)

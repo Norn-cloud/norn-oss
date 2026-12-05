@@ -277,7 +277,11 @@ impl TestAudit {
             || !self.ratchet_growth.is_empty()
     }
 
-    pub(super) fn render(&self, out: &mut impl Write) -> io::Result<()> {
+    pub(super) fn render(
+        &self,
+        out: &mut impl Write,
+        budget: &mut super::OutputBudget,
+    ) -> io::Result<()> {
         writeln!(
             out,
             "Tests: {} total, {} plain example(s), {} outside the allowed paradigms",
@@ -288,10 +292,18 @@ impl TestAudit {
         for (paradigm, count) in &self.by_paradigm {
             writeln!(out, "  {paradigm:?}: {count}")?;
         }
-        for finding in &self.disallowed_tests {
+        for finding in self
+            .disallowed_tests
+            .iter()
+            .take(budget.take(self.disallowed_tests.len()))
+        {
             writeln!(out, "  {}", finding.location)?;
         }
-        for growth in &self.ratchet_growth {
+        for growth in self
+            .ratchet_growth
+            .iter()
+            .take(budget.take(self.ratchet_growth.len()))
+        {
             writeln!(
                 out,
                 "  {}  findings increased from {} to {}",

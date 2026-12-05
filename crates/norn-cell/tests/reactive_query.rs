@@ -25,30 +25,13 @@ use norn_ir::{ResourceLimitProfile, RuntimeValue as Value};
 use serde_json::json;
 
 fn model() -> Model {
-    common::model_of(&[
-        serde_json::from_value(json!({
-            "name": "commerce.SalesOrder",
-            "properties": [
-                { "id": "so_number", "type": { "kind": "text" } },
-                { "id": "status", "type": { "kind": "text" } }
-            ]
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "crm.Customer",
-            "properties": [{ "id": "status", "type": { "kind": "text" } }]
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "crm.KeyAccount",
-            "extends": "crm.Customer"
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "crm.Prospect",
-            "extends": "crm.Customer"
-        }))
-        .expect("decodes"),
+    let orders = json!({"name":ORDER, "properties":[text("so_number"), text("status")]});
+    let customers = json!({"name":"crm.Customer", "properties":[text("status")]});
+    schema([
+        orders,
+        customers,
+        subtype("crm.KeyAccount", "crm.Customer"),
+        subtype("crm.Prospect", "crm.Customer"),
     ])
 }
 
@@ -57,41 +40,34 @@ fn tombstone_model() -> Model {
 }
 
 fn tombstone_model_with_status(status: bool) -> Model {
-    common::model_of(&[
-        serde_json::from_value(json!({
-            "name": "test.Node",
-            "properties": if status { json!([{"id":"status", "type":{"kind":"text"}, "constraints":{"nullable":true}}]) } else { json!([]) }
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "test.SpecialNode",
-            "extends": "test.Node"
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "norn.SystemRecord",
-            "properties": [
-                { "id": "objectType", "type": { "kind": "text" } },
-                { "id": "key", "type": { "kind": "text" } }
-            ]
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "norn.ObservedTombstone",
-            "extends": "norn.SystemRecord"
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "norn.ArchivedObservedTombstone",
-            "extends": "norn.ObservedTombstone"
-        }))
-        .expect("decodes"),
-        serde_json::from_value(json!({
-            "name": "norn.OtherSystemRecord",
-            "extends": "norn.SystemRecord"
-        }))
-        .expect("decodes"),
+    let properties = if status {
+        vec![json!({"id":"status", "type":{"kind":"text"}, "constraints":{"nullable":true}})]
+    } else {
+        vec![]
+    };
+    schema([
+        json!({"name":"test.Node", "properties":properties}),
+        subtype("test.SpecialNode", "test.Node"),
+        json!({"name":"norn.SystemRecord", "properties":[text("objectType"), text("key")]}),
+        subtype("norn.ObservedTombstone", "norn.SystemRecord"),
+        subtype("norn.ArchivedObservedTombstone", "norn.ObservedTombstone"),
+        subtype("norn.OtherSystemRecord", "norn.SystemRecord"),
     ])
+}
+
+fn schema<const N: usize>(definitions: [serde_json::Value; N]) -> Model {
+    common::model_of(
+        &definitions
+            .map(|definition| serde_json::from_value(definition).expect("definition decodes")),
+    )
+}
+
+fn text(id: &str) -> serde_json::Value {
+    json!({"id": id, "type": {"kind":"text"}})
+}
+
+fn subtype(name: &str, parent: &str) -> serde_json::Value {
+    json!({"name": name, "extends": parent})
 }
 
 fn node_write(object_type: &str, key: &str) -> FactWriteRow {
@@ -113,10 +89,6 @@ fn tombstone_write(object_type: &str, key: &str) -> FactWriteRow {
     system_record_write("norn.ObservedTombstone", object_type, key)
 }
 
-fn put_row(object_type: String, key: String, values: BTreeMap<String, Value>) -> FactWriteRow {
-    super::builders::put_row(object_type, key, values)
-}
-
 fn writes_batch(writes: Vec<FactWriteRow>) -> CommitBatch {
     CommitBatch {
         world: MAIN_WORLD.to_owned(),
@@ -130,10 +102,73 @@ fn limits() -> ReactiveLimits {
     ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1())
 }
 
+#[track_caller]
+fn live_rows(store: &CellStore, object_type: &str, limit: usize) -> (Vec<(String, String)>, bool) {
+    let mut budget = norn_cell::reactive::DecodeBudget::new(&limits());
+    store
+        .read()
+        .untombstoned_root_rows_with_budget(MAIN_WORLD, object_type, limit, &mut budget)
+        .expect("scan live roots")
+}
+
+const ORDER: &str = "commerce.SalesOrder";
+
+fn order(key: impl Into<String>, source: impl Into<Value>, status: &str) -> FactWriteRow {
+    super::builders::put_row(
+        ORDER,
+        key,
+        BTreeMap::from([
+            ("so_number".into(), source.into()),
+            ("status".into(), Value::from(status)),
+        ]),
+    )
+}
+
+fn draft_orders(
+    store: &mut CellStore,
+    rows: impl IntoIterator<Item = (impl Into<String>, impl Into<Value>)>,
+) {
+    commit_writes(
+        store,
+        rows.into_iter()
+            .map(|(key, source)| order(key, source, "draft"))
+            .collect(),
+    );
+}
+
+fn orders_with_status(
+    store: &mut CellStore,
+    rows: impl IntoIterator<Item = (&'static str, &'static str)>,
+) {
+    commit_writes(
+        store,
+        rows.into_iter()
+            .map(|(key, status)| order(key, key, status))
+            .collect(),
+    );
+}
+
+#[track_caller]
+fn commit_writes(store: &mut CellStore, writes: Vec<FactWriteRow>) {
+    store.commit(&writes_batch(writes)).expect("commit fixture");
+}
+
+fn subscribe(
+    registry: &mut Registry,
+    model: &Model,
+    query: SliceQuery,
+) -> norn_cell::reactive::QueryKey {
+    registry
+        .subscribe(model, query)
+        .expect("key")
+        .expect("admitted")
+        .1
+}
+
 fn on_hold() -> SliceQuery {
     SliceQuery {
         binding: None,
-        object_type: "commerce.SalesOrder".to_owned(),
+        object_type: ORDER.into(),
         filter: BTreeMap::from([("status".to_owned(), Value::from("on_hold"))]),
         limit: 50,
     }
@@ -155,56 +190,31 @@ fn change(object_type: &str, key: &str, status: Option<&str>) -> Change {
 fn a_change_entering_or_leaving_a_slice_invalidates_it_and_others_do_not() {
     let model = model();
     let mut registry = Registry::new(limits());
-    let (_, key) = registry
-        .subscribe(&model, on_hold())
-        .expect("key")
-        .expect("admitted");
+    let key = subscribe(&mut registry, &model, on_hold());
     registry.record(&key, result_with(&[], true));
-    assert_eq!(
-        registry.invalidated(
-            &model,
-            &[change("commerce.SalesOrder", "SO-1", Some("on_hold"))]
-        ),
-        std::slice::from_ref(&key)
-    );
-    assert_eq!(
-        registry.invalidated(
-            &model,
-            &[change("commerce.SalesOrder", "SO-2", Some("draft"))]
-        ),
-        []
-    );
-    assert_eq!(
-        registry.invalidated(&model, &[change("crm.Customer", "C-1", Some("on_hold"))]),
-        []
-    );
+    for (kind, id, status, expected) in [
+        (ORDER, "SO-1", "on_hold", std::slice::from_ref(&key)),
+        (ORDER, "SO-2", "draft", &[]),
+        ("crm.Customer", "C-1", "on_hold", &[]),
+    ] {
+        assert_eq!(
+            registry.invalidated(&model, &[change(kind, id, Some(status))]),
+            expected
+        );
+    }
 
     let mut store = CellStore::open_in_memory(model.clone()).expect("opens");
-    store
-        .commit(&writes_batch(vec![put_row(
-            "commerce.SalesOrder".to_owned(),
-            "SO-1".to_owned(),
-            BTreeMap::from([
-                ("so_number".to_owned(), Value::from("SO-1")),
-                ("status".to_owned(), Value::from("on_hold")),
-            ]),
-        )]))
-        .expect("commits");
+    orders_with_status(&mut store, [("SO-1", "on_hold")]);
     let result = evaluate(&store.read(), MAIN_WORLD, &on_hold(), &limits(), 1).expect("evaluates");
     assert_eq!(result.items.len(), 1);
     assert!(result.complete);
     registry.record(&key, result);
-    assert_eq!(
-        registry.invalidated(
-            &model,
-            &[change("commerce.SalesOrder", "SO-1", Some("approved"))]
-        ),
-        std::slice::from_ref(&key)
-    );
-    assert_eq!(
-        registry.invalidated(&model, &[change("commerce.SalesOrder", "SO-1", None)]),
-        [key]
-    );
+    for status in [Some("approved"), None] {
+        assert_eq!(
+            registry.invalidated(&model, &[change(ORDER, "SO-1", status)]),
+            std::slice::from_ref(&key)
+        );
+    }
 }
 
 #[test]
@@ -212,20 +222,11 @@ fn identical_subscriptions_coalesce_into_one_evaluation() {
     let model = model();
     let mut registry = Registry::new(limits());
     let keys: Vec<_> = (0..5)
-        .map(|_| {
-            registry
-                .subscribe(&model, on_hold())
-                .expect("key")
-                .expect("admitted")
-                .1
-        })
+        .map(|_| subscribe(&mut registry, &model, on_hold()))
         .collect();
     assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
     assert_eq!(registry.slice_count(), 1);
-    let invalidated = registry.invalidated(
-        &model,
-        &[change("commerce.SalesOrder", "SO-1", Some("on_hold"))],
-    );
+    let invalidated = registry.invalidated(&model, &[change(ORDER, "SO-1", Some("on_hold"))]);
     assert_eq!(invalidated.len(), 1, "one evaluation for five subscribers");
     assert_eq!(registry.subscribers(&invalidated[0]).len(), 5);
 }
@@ -243,10 +244,8 @@ fn the_per_commit_fan_out_is_capped() {
             .expect("key")
             .expect("admitted");
     }
-    let plan = registry.plan(registry.invalidated(
-        &model,
-        &[change("commerce.SalesOrder", "SO-1", Some("on_hold"))],
-    ));
+    let plan =
+        registry.plan(registry.invalidated(&model, &[change(ORDER, "SO-1", Some("on_hold"))]));
     assert_eq!(plan.evaluate.len(), 2);
     assert_eq!(plan.stale.len(), 3);
 }
@@ -305,25 +304,15 @@ fn over_profile_empty_and_unknown_slices_are_refused() {
 fn evaluation_filters_orders_and_bounds() {
     let model = model();
     let mut store = CellStore::open_in_memory(model).expect("opens");
-    let writes = [
-        ("SO-3", "on_hold"),
-        ("SO-1", "on_hold"),
-        ("SO-2", "draft"),
-        ("SO-4", "on_hold"),
-    ]
-    .into_iter()
-    .map(|(key, status)| {
-        put_row(
-            "commerce.SalesOrder".to_owned(),
-            key.to_owned(),
-            BTreeMap::from([
-                ("so_number".to_owned(), Value::from(key)),
-                ("status".to_owned(), Value::from(status)),
-            ]),
-        )
-    })
-    .collect();
-    store.commit(&writes_batch(writes)).expect("commits");
+    orders_with_status(
+        &mut store,
+        [
+            ("SO-3", "on_hold"),
+            ("SO-1", "on_hold"),
+            ("SO-2", "draft"),
+            ("SO-4", "on_hold"),
+        ],
+    );
     let result = evaluate(
         &store.read(),
         MAIN_WORLD,
@@ -367,10 +356,7 @@ fn a_subtype_deleted_through_its_supertype_invalidates_the_subtype_slice() {
         object_type: "crm.KeyAccount".to_owned(),
         ..on_hold()
     };
-    let (_, key) = registry
-        .subscribe(&model, query)
-        .expect("key")
-        .expect("admitted");
+    let key = subscribe(&mut registry, &model, query);
     registry.record(&key, result_with(&[("crm.KeyAccount", "KA-1")], true));
     assert_eq!(
         registry.invalidated(&model, &[change("crm.Customer", "KA-1", None)]),
@@ -386,11 +372,8 @@ fn a_subtype_deleted_through_its_supertype_invalidates_the_subtype_slice() {
 fn stale_and_incomplete_slices_are_invalidated_by_any_related_change() {
     let model = model();
     let mut registry = Registry::new(limits());
-    let (_, key) = registry
-        .subscribe(&model, on_hold())
-        .expect("key")
-        .expect("admitted");
-    let unrelated_status = [change("commerce.SalesOrder", "SO-9", Some("draft"))];
+    let key = subscribe(&mut registry, &model, on_hold());
+    let unrelated_status = [change(ORDER, "SO-9", Some("draft"))];
 
     registry.record(&key, result_with(&[], true));
     assert_eq!(registry.invalidated(&model, &unrelated_status), []);
@@ -422,20 +405,10 @@ fn stale_and_incomplete_slices_are_invalidated_by_any_related_change() {
 fn the_scan_bound_counts_every_examined_row() {
     let model = model();
     let mut store = CellStore::open_in_memory(model).expect("opens");
-    let writes = [("SO-1", "draft"), ("SO-2", "draft"), ("SO-3", "on_hold")]
-        .into_iter()
-        .map(|(key, status)| {
-            put_row(
-                "commerce.SalesOrder".to_owned(),
-                key.to_owned(),
-                BTreeMap::from([
-                    ("so_number".to_owned(), Value::from(key)),
-                    ("status".to_owned(), Value::from(status)),
-                ]),
-            )
-        })
-        .collect();
-    store.commit(&writes_batch(writes)).expect("commits");
+    orders_with_status(
+        &mut store,
+        [("SO-1", "draft"), ("SO-2", "draft"), ("SO-3", "on_hold")],
+    );
     let bounded = ReactiveLimits {
         max_scan: 2,
         ..limits()
@@ -460,49 +433,29 @@ fn an_incomplete_slice_is_invalidated_by_sibling_changes_sharing_its_scan() {
         object_type: "crm.KeyAccount".to_owned(),
         ..on_hold()
     };
-    let (_, key) = registry
-        .subscribe(&model, query)
-        .expect("key")
-        .expect("admitted");
-    registry.record(&key, result_with(&[], false));
-    assert_eq!(
-        registry.invalidated(&model, &[change("crm.Prospect", "P-1", None)]),
-        std::slice::from_ref(&key),
-        "deleting a sibling row may bring a match into the scan"
-    );
-    registry.record(&key, result_with(&[], true));
-    assert_eq!(
-        registry.invalidated(&model, &[change("crm.Prospect", "P-1", None)]),
-        []
-    );
-    registry.record(&key, result_with(&[], false));
-    assert_eq!(
-        registry.invalidated(&model, &[change("commerce.SalesOrder", "SO-1", None)]),
-        []
-    );
+    let key = subscribe(&mut registry, &model, query);
+    for (complete, kind, id, expected) in [
+        (false, "crm.Prospect", "P-1", std::slice::from_ref(&key)),
+        (true, "crm.Prospect", "P-1", &[]),
+        (false, ORDER, "SO-1", &[]),
+    ] {
+        registry.record(&key, result_with(&[], complete));
+        assert_eq!(
+            registry.invalidated(&model, &[change(kind, id, None)]),
+            expected
+        );
+    }
 }
 
 fn candidate_store(status: &str, count: usize) -> CellStore {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
-    store
-        .commit(&writes_batch(
-            (0..count)
-                .map(|index| {
-                    put_row(
-                        "commerce.SalesOrder".to_owned(),
-                        format!("SO-{index:04}"),
-                        BTreeMap::from([
-                            (
-                                "so_number".to_owned(),
-                                Value::from(format!("SO-{index:04}")),
-                            ),
-                            ("status".to_owned(), Value::from(status)),
-                        ]),
-                    )
-                })
-                .collect(),
-        ))
-        .expect("commits");
+    let writes = (0..count)
+        .map(|index| {
+            let key = format!("SO-{index:04}");
+            order(key.clone(), key, status)
+        })
+        .collect();
+    commit_writes(&mut store, writes);
     store
 }
 
@@ -587,7 +540,7 @@ fn oversized_candidate_is_refused_before_decoding() {
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
     let read = store
         .read()
-        .object_with_budget(MAIN_WORLD, "commerce.SalesOrder", "SO-0000", &mut budget)
+        .object_with_budget(MAIN_WORLD, ORDER, "SO-0000", &mut budget)
         .expect("bounded read");
     assert!(matches!(read, norn_cell::reactive::BudgetedRead::Exhausted));
     assert!(budget.remaining_bytes() > 0);
@@ -617,57 +570,32 @@ fn per_item_authorization_budget_exhaustion_makes_the_result_incomplete() {
 fn matching_root_pages_resume_after_a_deleted_boundary_and_ignore_other_sources() {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let source = "source'quoted";
-    store
-        .commit(&writes_batch(
-            [
-                ("a", "other"),
-                ("b'boundary", source),
-                ("c", "other"),
-                ("d", source),
-                ("e", source),
-            ]
-            .into_iter()
-            .map(|(key, source)| {
-                put_row(
-                    "commerce.SalesOrder".to_owned(),
-                    key.to_owned(),
-                    BTreeMap::from([
-                        ("so_number".to_owned(), Value::from(source)),
-                        ("status".to_owned(), Value::from("draft")),
-                    ]),
-                )
-            })
-            .collect(),
-        ))
-        .expect("commits");
+    draft_orders(
+        &mut store,
+        [
+            ("a", "other"),
+            ("b'boundary", source),
+            ("c", "other"),
+            ("d", source),
+            ("e", source),
+        ],
+    );
     let predicates = [("so_number", source), ("status", "draft")];
     let mut budget = norn_cell::reactive::DecodeBudget::new(&limits());
     let (first, complete) = store
         .read()
-        .matching_root_rows_after_with_budget(
-            MAIN_WORLD,
-            "commerce.SalesOrder",
-            &predicates,
-            None,
-            1,
-            &mut budget,
-        )
+        .matching_root_rows_after_with_budget(MAIN_WORLD, ORDER, &predicates, None, 1, &mut budget)
         .expect("first filtered page");
     assert_eq!(first[0].0, "b'boundary");
     assert_eq!(first.len(), 1);
     assert!(!complete);
-    store
-        .commit(&writes_batch(vec![delete_row(
-            "commerce.SalesOrder",
-            first[0].0.clone(),
-        )]))
-        .expect("delete boundary");
+    commit_writes(&mut store, vec![delete_row(ORDER, first[0].0.clone())]);
     let mut budget = norn_cell::reactive::DecodeBudget::new(&limits());
     let (next, complete) = store
         .read()
         .matching_root_rows_after_with_budget(
             MAIN_WORLD,
-            "commerce.SalesOrder",
+            ORDER,
             &predicates,
             Some(&first[0].0),
             2,
@@ -685,27 +613,14 @@ fn matching_root_pages_resume_after_a_deleted_boundary_and_ignore_other_sources(
 fn matching_root_pages_charge_only_matching_metadata_and_resume_after_byte_exhaustion() {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let long_matching = format!("c{}", "x".repeat(1_024));
-    store
-        .commit(&writes_batch(
-            [
-                (format!("a{}", "x".repeat(16_384)), "other"),
-                ("b".to_owned(), "source"),
-                (long_matching.clone(), "source"),
-            ]
-            .into_iter()
-            .map(|(key, source)| {
-                put_row(
-                    "commerce.SalesOrder".to_owned(),
-                    key,
-                    BTreeMap::from([
-                        ("so_number".to_owned(), Value::from(source)),
-                        ("status".to_owned(), Value::from("draft")),
-                    ]),
-                )
-            })
-            .collect(),
-        ))
-        .expect("commits");
+    draft_orders(
+        &mut store,
+        [
+            (format!("a{}", "x".repeat(16_384)), "other"),
+            ("b".into(), "source"),
+            (long_matching.clone(), "source"),
+        ],
+    );
     let bounded = ReactiveLimits {
         max_candidate_bytes_per_commit: 128,
         ..limits()
@@ -715,7 +630,7 @@ fn matching_root_pages_charge_only_matching_metadata_and_resume_after_byte_exhau
         .read()
         .matching_root_rows_after_with_budget(
             MAIN_WORLD,
-            "commerce.SalesOrder",
+            ORDER,
             &[("so_number", "source")],
             None,
             10,
@@ -730,7 +645,7 @@ fn matching_root_pages_charge_only_matching_metadata_and_resume_after_byte_exhau
         .read()
         .matching_root_rows_after_with_budget(
             MAIN_WORLD,
-            "commerce.SalesOrder",
+            ORDER,
             &[("so_number", "source")],
             Some(&first[0].0),
             10,
@@ -754,9 +669,7 @@ fn live_root_scans_skip_large_tombstone_history_before_budgeting() {
     }
     let live_key = "zz-live";
     writes.push(node_write("test.Node", live_key));
-    store
-        .commit(&writes_batch(writes))
-        .expect("commits historical rows and one live row");
+    commit_writes(&mut store, writes);
 
     let live_bytes = u64::try_from(
         live_key
@@ -800,9 +713,7 @@ fn live_root_scans_skip_large_tombstone_history_before_budgeting() {
 #[test]
 fn tombstones_in_another_world_do_not_hide_root_rows() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
-    store
-        .commit(&writes_batch(vec![node_write("test.Node", "same-key")]))
-        .expect("commits main row");
+    commit_writes(&mut store, vec![node_write("test.Node", "same-key")]);
     store
         .commit(&CommitBatch {
             world: "fork-1".to_owned(),
@@ -812,12 +723,7 @@ fn tombstones_in_another_world_do_not_hide_root_rows() {
         })
         .expect("commits fork tombstone");
 
-    let bounded = limits();
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 2, &mut budget)
-        .expect("scans main world");
+    let (rows, complete) = live_rows(&store, "test.Node", 2);
 
     assert_eq!(rows, vec![("same-key".to_owned(), "test.Node".to_owned())]);
     assert!(complete);
@@ -826,23 +732,19 @@ fn tombstones_in_another_world_do_not_hide_root_rows() {
 #[test]
 fn tombstone_keys_match_the_root_row_concrete_type_and_id() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
-    store
-        .commit(&writes_batch(vec![
+    commit_writes(
+        &mut store,
+        vec![
             node_write("test.Node", "base-target"),
             node_write("test.SpecialNode", "child-target"),
             node_write("test.SpecialNode", "child-deleted"),
             tombstone_write("test.SpecialNode", "base-target"),
             tombstone_write("test.Node", "child-target"),
             tombstone_write("test.SpecialNode", "child-deleted"),
-        ]))
-        .expect("commits rows and tombstones");
+        ],
+    );
 
-    let bounded = limits();
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 4, &mut budget)
-        .expect("scans base hierarchy");
+    let (rows, complete) = live_rows(&store, "test.Node", 4);
 
     assert_eq!(
         rows,
@@ -857,8 +759,9 @@ fn tombstone_keys_match_the_root_row_concrete_type_and_id() {
 #[test]
 fn subtype_tombstone_hides_target_but_sibling_sharing_root_does_not() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
-    store
-        .commit(&writes_batch(vec![
+    commit_writes(
+        &mut store,
+        vec![
             node_write("test.Node", "hidden-by-subtype"),
             node_write("test.Node", "visible-by-sibling"),
             system_record_write(
@@ -867,15 +770,10 @@ fn subtype_tombstone_hides_target_but_sibling_sharing_root_does_not() {
                 "hidden-by-subtype",
             ),
             system_record_write("norn.OtherSystemRecord", "test.Node", "visible-by-sibling"),
-        ]))
-        .expect("commits target rows and shared-root system records");
+        ],
+    );
 
-    let bounded = limits();
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 2, &mut budget)
-        .expect("scans base hierarchy");
+    let (rows, complete) = live_rows(&store, "test.Node", 2);
 
     assert_eq!(
         rows,
@@ -887,50 +785,32 @@ fn subtype_tombstone_hides_target_but_sibling_sharing_root_does_not() {
 #[test]
 fn untombstoned_root_scan_works_when_model_has_no_tombstone_type() {
     let store = candidate_store("draft", 1);
-    let bounded = limits();
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "commerce.SalesOrder", 2, &mut budget)
-        .expect("scans without tombstone schema");
+    let (rows, complete) = live_rows(&store, ORDER, 2);
 
-    assert_eq!(
-        rows,
-        vec![("SO-0000".to_owned(), "commerce.SalesOrder".to_owned())]
-    );
+    assert_eq!(rows, vec![("SO-0000".to_owned(), ORDER.to_owned())]);
     assert!(complete);
 }
 
 #[test]
 fn deleting_a_tombstone_restores_root_row_visibility() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
-    store
-        .commit(&writes_batch(vec![
+    commit_writes(
+        &mut store,
+        vec![
             node_write("test.Node", "restored"),
             tombstone_write("test.Node", "restored"),
-        ]))
-        .expect("commits row and tombstone");
+        ],
+    );
 
-    let bounded = limits();
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 2, &mut budget)
-        .expect("scans tombstoned row");
+    let (rows, complete) = live_rows(&store, "test.Node", 2);
     assert_eq!(rows, []);
     assert!(complete);
 
-    store
-        .commit(&writes_batch(vec![delete_row(
-            "norn.ObservedTombstone",
-            "test.Node/restored",
-        )]))
-        .expect("deletes tombstone");
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 2, &mut budget)
-        .expect("scans visible recreated row");
+    commit_writes(
+        &mut store,
+        vec![delete_row("norn.ObservedTombstone", "test.Node/restored")],
+    );
+    let (rows, complete) = live_rows(&store, "test.Node", 2);
 
     assert_eq!(rows, vec![("restored".to_owned(), "test.Node".to_owned())]);
     assert!(complete);
@@ -939,19 +819,15 @@ fn deleting_a_tombstone_restores_root_row_visibility() {
 #[test]
 fn untombstoned_root_scan_still_reports_live_row_overflow() {
     let mut store = CellStore::open_in_memory(tombstone_model()).expect("opens");
-    store
-        .commit(&writes_batch(vec![
+    commit_writes(
+        &mut store,
+        vec![
             node_write("test.Node", "first"),
             node_write("test.Node", "second"),
-        ]))
-        .expect("commits visible rows");
+        ],
+    );
 
-    let bounded = limits();
-    let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
-    let (rows, complete) = store
-        .read()
-        .untombstoned_root_rows_with_budget(MAIN_WORLD, "test.Node", 1, &mut budget)
-        .expect("scans bounded visible prefix");
+    let (rows, complete) = live_rows(&store, "test.Node", 1);
 
     assert_eq!(rows, vec![("first".to_owned(), "test.Node".to_owned())]);
     assert!(
@@ -964,23 +840,13 @@ fn untombstoned_root_scan_still_reports_live_row_overflow() {
 fn long_scan_ids_are_bounded_before_owned_metadata_is_allocated() {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let prefix = "x".repeat(50 * 1_024);
-    store
-        .commit(&writes_batch(
-            (0..20)
-                .map(|index| {
-                    let key = format!("{prefix}{index:04}");
-                    put_row(
-                        "commerce.SalesOrder".to_owned(),
-                        key.clone(),
-                        BTreeMap::from([
-                            ("so_number".to_owned(), Value::from(key)),
-                            ("status".to_owned(), Value::from("draft")),
-                        ]),
-                    )
-                })
-                .collect(),
-        ))
-        .expect("commits");
+    draft_orders(
+        &mut store,
+        (0..20).map(|index| {
+            let key = format!("{prefix}{index:04}");
+            (key.clone(), key)
+        }),
+    );
     let bounded = ReactiveLimits {
         max_candidate_bytes_per_commit: 100 * 1_024,
         ..limits()
@@ -988,12 +854,7 @@ fn long_scan_ids_are_bounded_before_owned_metadata_is_allocated() {
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
     let (rows, complete) = store
         .read()
-        .root_rows_with_budget(
-            MAIN_WORLD,
-            "commerce.SalesOrder",
-            bounded.max_scan,
-            &mut budget,
-        )
+        .root_rows_with_budget(MAIN_WORLD, ORDER, bounded.max_scan, &mut budget)
         .expect("metadata scan");
     assert_eq!(
         rows.len(),
@@ -1023,12 +884,7 @@ fn long_scan_ids_are_bounded_before_owned_metadata_is_allocated() {
     );
     let (second, complete) = store
         .read()
-        .root_rows_with_budget(
-            MAIN_WORLD,
-            "commerce.SalesOrder",
-            bounded.max_scan,
-            &mut budget,
-        )
+        .root_rows_with_budget(MAIN_WORLD, ORDER, bounded.max_scan, &mut budget)
         .expect("second scan");
     assert_eq!(
         second,
@@ -1042,26 +898,12 @@ fn long_scan_ids_are_bounded_before_owned_metadata_is_allocated() {
 fn an_individual_id_larger_than_the_budget_is_not_fetched() {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let key = "x".repeat(300 * 1_024);
-    store
-        .commit(&writes_batch(vec![put_row(
-            "commerce.SalesOrder".to_owned(),
-            key.clone(),
-            BTreeMap::from([
-                ("so_number".to_owned(), Value::from(key)),
-                ("status".to_owned(), Value::from("draft")),
-            ]),
-        )]))
-        .expect("commits");
+    draft_orders(&mut store, [(key.clone(), key)]);
     let bounded = limits();
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
     let (rows, complete) = store
         .read()
-        .root_rows_with_budget(
-            MAIN_WORLD,
-            "commerce.SalesOrder",
-            bounded.max_scan,
-            &mut budget,
-        )
+        .root_rows_with_budget(MAIN_WORLD, ORDER, bounded.max_scan, &mut budget)
         .expect("metadata scan");
     assert_eq!(
         rows,
@@ -1084,23 +926,10 @@ fn budgeted_id_page_skips_oversized_legacy_ids_before_fetching_them() {
     let mut store = CellStore::open_in_memory(model()).expect("opens");
     let oversized = format!("a{}", "x".repeat(300 * 1_024));
     let small = "z-normal";
-    store
-        .commit(&writes_batch(
-            [oversized, small.to_owned()]
-                .into_iter()
-                .map(|key| {
-                    put_row(
-                        "commerce.SalesOrder".to_owned(),
-                        key.clone(),
-                        BTreeMap::from([
-                            ("so_number".to_owned(), Value::from(key.as_str())),
-                            ("status".to_owned(), Value::from("draft")),
-                        ]),
-                    )
-                })
-                .collect(),
-        ))
-        .expect("commits");
+    draft_orders(
+        &mut store,
+        [oversized.as_str(), small].map(|key| (key, key)),
+    );
 
     let bounded = ReactiveLimits {
         max_candidate_bytes_per_commit: 100_000,
@@ -1109,14 +938,7 @@ fn budgeted_id_page_skips_oversized_legacy_ids_before_fetching_them() {
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
     let (ids, complete) = store
         .read()
-        .ids_after_with_budget(
-            MAIN_WORLD,
-            "commerce.SalesOrder",
-            None,
-            10,
-            4_096,
-            &mut budget,
-        )
+        .ids_after_with_budget(MAIN_WORLD, ORDER, None, 10, 4_096, &mut budget)
         .expect("preflights IDs");
     assert_eq!(ids, [small]);
     assert!(
@@ -1138,22 +960,10 @@ fn budgeted_id_page_returns_an_incomplete_affordable_prefix() {
     let keys: Vec<String> = (0..8)
         .map(|index| format!("{}-{index:02}", "x".repeat(100)))
         .collect();
-    store
-        .commit(&writes_batch(
-            keys.iter()
-                .map(|key| {
-                    put_row(
-                        "commerce.SalesOrder".to_owned(),
-                        key.clone(),
-                        BTreeMap::from([
-                            ("so_number".to_owned(), Value::from(key.as_str())),
-                            ("status".to_owned(), Value::from("draft")),
-                        ]),
-                    )
-                })
-                .collect(),
-        ))
-        .expect("commits");
+    draft_orders(
+        &mut store,
+        keys.iter().map(|key| (key.as_str(), key.as_str())),
+    );
 
     let bounded = ReactiveLimits {
         max_candidate_bytes_per_commit: 1_000,
@@ -1162,14 +972,7 @@ fn budgeted_id_page_returns_an_incomplete_affordable_prefix() {
     let mut budget = norn_cell::reactive::DecodeBudget::new(&bounded);
     let (ids, complete) = store
         .read()
-        .ids_after_with_budget(
-            MAIN_WORLD,
-            "commerce.SalesOrder",
-            None,
-            8,
-            4_096,
-            &mut budget,
-        )
+        .ids_after_with_budget(MAIN_WORLD, ORDER, None, 8, 4_096, &mut budget)
         .expect("preflights IDs");
     assert_eq!(ids.len(), 4, "only the affordable ID prefix is fetched");
     assert!(!complete, "a byte-truncated page must be resumed later");

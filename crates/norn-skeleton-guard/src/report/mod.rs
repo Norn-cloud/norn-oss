@@ -62,6 +62,8 @@ pub struct Options<'a> {
     pub base: &'a str,
     /// Treat findings in every selected report as failures.
     pub strict: bool,
+    /// Number of clone pairs to retain, or zero for all.
+    pub top: usize,
 }
 
 #[derive(Serialize)]
@@ -175,7 +177,7 @@ impl Report {
         }
         let clones = sections
             .clones
-            .then(|| clones::CloneReport::compare(candidates, &config.clones));
+            .then(|| clones::CloneReport::compare(candidates, &config.clones, options.top));
         let shape = sections
             .shape
             .then(|| shape::Shape::measure(root, &loc, &config.workspace_shape))
@@ -216,19 +218,21 @@ impl Report {
     }
 
     /// Write the report for terminal use.
-    pub fn render(&self, out: &mut impl Write) -> io::Result<()> {
+    pub fn render(&self, out: &mut impl Write, top: usize) -> io::Result<()> {
+        let mut budget = OutputBudget::new(top);
         if let Some(report) = &self.clones {
-            report.render(out)?;
+            report.render(out, &mut budget)?;
         }
         if let Some(report) = &self.complexity {
-            report.render(out)?;
+            report.render(out, &mut budget)?;
         }
         if let Some(report) = &self.shape {
-            report.render(out)?;
+            report.render(out, &mut budget)?;
         }
         if let Some(report) = &self.tests {
-            report.render(out)?;
+            report.render(out, &mut budget)?;
         }
+        budget.finish(out)?;
         writeln!(
             out,
             "norn-guard: {} ({} ms, files={} hits={} misses={})",
@@ -238,5 +242,33 @@ impl Report {
             self.scan.cache_hits,
             self.scan.cache_misses
         )
+    }
+}
+
+struct OutputBudget {
+    remaining: usize,
+    omitted: usize,
+}
+
+impl OutputBudget {
+    fn new(top: usize) -> Self {
+        Self {
+            remaining: if top == 0 { usize::MAX } else { top },
+            omitted: 0,
+        }
+    }
+
+    fn take(&mut self, count: usize) -> usize {
+        let shown = self.remaining.min(count);
+        self.remaining = self.remaining.saturating_sub(shown);
+        self.omitted = self.omitted.saturating_add(count.saturating_sub(shown));
+        shown
+    }
+
+    fn finish(&self, out: &mut impl Write) -> io::Result<()> {
+        if self.omitted != 0 {
+            writeln!(out, "... +{} more (--top 0 for all)", self.omitted)?;
+        }
+        Ok(())
     }
 }
