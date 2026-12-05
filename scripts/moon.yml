@@ -114,6 +114,7 @@ tasks:
       - "wasm:target"
     options:
       cache: false
+      runDepsInParallel: true
   all:
     command: "noop"
     deps:

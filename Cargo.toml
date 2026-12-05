@@ -184,6 +184,9 @@ opt-level = 1
 # test binaries compile and link fast, while optimizing the hot workspace
 # library crates and inner-loop dependencies (cached in remote mbx).
 # debug-assertions and overflow-checks stay enabled everywhere.
+[profile.test]
+debug = "line-tables-only"
+
 [profile.test.package.norn-canonical]
 opt-level = 3
 
