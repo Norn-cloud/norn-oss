@@ -114,5 +114,8 @@ mod stress_purchase;
 #[path = "synchronous_action.rs"]
 mod synchronous_action;
 #[cfg(feature = "native")]
+#[path = "vortex_iceberg.rs"]
+mod vortex_iceberg;
+#[cfg(feature = "native")]
 #[path = "xpa_dst_harness.rs"]
 mod xpa_dst_harness;

@@ -129,8 +129,25 @@ fn names(files: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+async fn read_files(ctx: &SessionContext, files: &[PathBuf]) -> Outcome<DataFrame> {
+    let all_vortex = files
+        .iter()
+        .all(|path| path.extension().is_some_and(|ext| ext == "vortex"));
+    if all_vortex {
+        let entries: Vec<(PathBuf, Option<String>)> =
+            files.iter().map(|path| (path.clone(), None)).collect();
+        let table = super::super::vortex_format::VortexDatasetTable::open_files(entries)
+            .map_err(|err| engine_error(err.to_string()))?;
+        let provider: Arc<dyn datafusion::datasource::TableProvider> = Arc::new(table);
+        return super::df(ctx.read_table(provider));
+    }
+    super::df(
+        ctx.read_parquet(names(files), ParquetReadOptions::default())
+            .await,
+    )
+}
+
 async fn frame(ctx: &SessionContext, plan: Plan) -> Outcome<Option<DataFrame>> {
-    let read = |files: Vec<String>| ctx.read_parquet(files, ParquetReadOptions::default());
     Ok(match plan {
         Plan::Scan {
             files,
@@ -141,7 +158,7 @@ async fn frame(ctx: &SessionContext, plan: Plan) -> Outcome<Option<DataFrame>> {
             if files.is_empty() {
                 return Ok(None);
             }
-            let mut frame = super::df(read(names(&files)).await)?;
+            let mut frame = read_files(ctx, &files).await?;
             if let Some(filter) = filter {
                 frame = super::df(frame.filter(filter))?;
             }

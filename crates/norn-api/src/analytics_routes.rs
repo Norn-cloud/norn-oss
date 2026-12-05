@@ -1466,18 +1466,8 @@ fn commit_manifest<E: SqlEngine>(
         binding: request.load.headers.clone(),
         table: table.clone(),
         pins: request.pins.clone(),
-        data: ManifestFile {
-            uri: data_uri,
-            sha256: data.sha256.clone(),
-            rows: data.rows,
-            bytes: data.bytes,
-        },
-        held: ManifestFile {
-            uri: held_uri,
-            sha256: held.sha256.clone(),
-            rows: held.rows,
-            bytes: held.bytes,
-        },
+        data: ManifestFile::parquet(data_uri, data.sha256.clone(), data.rows, data.bytes),
+        held: ManifestFile::parquet(held_uri, held.sha256.clone(), held.rows, held.bytes),
         counts: ManifestCounts {
             source: land.load.rows.saturating_add(land.load.rejected),
             admitted: data.rows,
@@ -3678,18 +3668,18 @@ mod tests {
                 binding,
                 table: table.clone(),
                 pins,
-                data: ManifestFile {
-                    uri: "s3://datasets/demo/runs.parquet".to_owned(),
-                    sha256: data_sha,
-                    rows: 1,
-                    bytes: 32,
-                },
-                held: ManifestFile {
-                    uri: "s3://datasets/demo/runs.held.parquet".to_owned(),
-                    sha256: held_sha,
-                    rows: 0,
-                    bytes: 0,
-                },
+                data: ManifestFile::parquet(
+                    "s3://datasets/demo/runs.parquet".to_owned(),
+                    data_sha,
+                    1,
+                    32,
+                ),
+                held: ManifestFile::parquet(
+                    "s3://datasets/demo/runs.held.parquet".to_owned(),
+                    held_sha,
+                    0,
+                    0,
+                ),
                 counts: ManifestCounts {
                     source: 1,
                     admitted: 1,

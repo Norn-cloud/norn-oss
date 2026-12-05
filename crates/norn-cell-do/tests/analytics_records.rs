@@ -1177,18 +1177,18 @@ fn profile_refuses_load_time_marked_dataset_and_stays_monotone() {
         binding,
         markings: store.dataset_markings("test.Customer", &table).unwrap(),
         table,
-        data: ManifestFile {
-            uri: "s3://uploads/demo/customers-data.parquet".into(),
-            sha256: data_sha,
-            rows: 2,
-            bytes: 64,
-        },
-        held: ManifestFile {
-            uri: "s3://uploads/demo/customers-held.parquet".into(),
-            sha256: held_sha,
-            rows: 0,
-            bytes: 0,
-        },
+        data: ManifestFile::parquet(
+            "s3://uploads/demo/customers-data.parquet".into(),
+            data_sha,
+            2,
+            64,
+        ),
+        held: ManifestFile::parquet(
+            "s3://uploads/demo/customers-held.parquet".into(),
+            held_sha,
+            0,
+            0,
+        ),
         counts: ManifestCounts {
             source: 2,
             admitted: 2,

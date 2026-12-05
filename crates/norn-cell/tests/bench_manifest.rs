@@ -205,18 +205,8 @@ fn bpi_2019_through_one_manifest() {
         binding,
         table,
         pins,
-        data: ManifestFile {
-            uri: data_uri,
-            sha256: data.sha256.clone(),
-            rows: data.rows,
-            bytes: data.bytes,
-        },
-        held: ManifestFile {
-            uri: held_uri,
-            sha256: held.sha256.clone(),
-            rows: held.rows,
-            bytes: held.bytes,
-        },
+        data: ManifestFile::parquet(data_uri, data.sha256.clone(), data.rows, data.bytes),
+        held: ManifestFile::parquet(held_uri, held.sha256.clone(), held.rows, held.bytes),
         counts: ManifestCounts {
             source: response.load.rows + response.load.rejected,
             admitted: data.rows,
