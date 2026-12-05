@@ -32,7 +32,6 @@ use norn_expr::{
     validate_unary_evaluation_source,
 };
 use norn_ir::{ObjectTypeDef, ResourceLimitProfile, TimezonePolicy};
-use norn_testkit::hegel;
 
 /// The Norn1 hash of `PROFILE.md`, pinned with the profile id: editing the
 /// profile without bumping `CHECKER_PROFILE` (and re-pinning) fails here.
@@ -619,10 +618,11 @@ fn temporal_arithmetic_is_checked_and_projects_canonical_strings() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn year_zero_wire_values_evaluate_as_temporals() {
-    use hegel::generators::integers;
     use norn_expr::temporal::{canonical_timestamp, validate_date};
+    use norn_testkit::hegel::{self, generators::integers};
 
     hegel::Hegel::new(|tc| {
         let day = tc.draw(integers::<u8>().min_value(1).max_value(29));

@@ -14,9 +14,10 @@ use std::collections::BTreeSet;
 
 use norn_datalog::{
     Atom, Budget, Code, ExecBudget, Facts, Literal, Mode, Predicate, Program, RelationKind, Rule,
-    Term, Tuple, Usage, Value, Version, evaluate,
+    Term, Tuple, Value, Version, evaluate,
 };
-use proptest::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
+use norn_testkit::hegel::{self, Hegel, Settings, TestCase, generators as gs};
 
 fn variable(name: &str) -> Term {
     Term::Variable(name.to_owned())
@@ -115,13 +116,7 @@ fn name(node: usize) -> String {
 
 fn graph_facts(nodes: usize, edges: &[(usize, usize)], starts: &[usize]) -> Facts {
     Facts::from([
-        (
-            "edge".to_owned(),
-            edges
-                .iter()
-                .map(|(from, to)| vec![text(&name(*from)), text(&name(*to))])
-                .collect(),
-        ),
+        ("edge".to_owned(), edge_tuples(edges.iter().copied())),
         (
             "node".to_owned(),
             (0..nodes).map(|node| vec![text(&name(node))]).collect(),
@@ -131,6 +126,13 @@ fn graph_facts(nodes: usize, edges: &[(usize, usize)], starts: &[usize]) -> Fact
             starts.iter().map(|node| vec![text(&name(*node))]).collect(),
         ),
     ])
+}
+
+fn edge_tuples(edges: impl IntoIterator<Item = (usize, usize)>) -> Vec<Tuple> {
+    edges
+        .into_iter()
+        .map(|(from, to)| vec![text(&name(from)), text(&name(to))])
+        .collect()
 }
 
 /// Every `(from, to)` joined by a path of at least one edge, by search.
@@ -551,152 +553,150 @@ fn a_program_the_contract_refuses_is_never_run() {
     );
 }
 
-fn graphs() -> impl Strategy<Value = (usize, Vec<(usize, usize)>, Vec<usize>)> {
-    (1_usize..9).prop_flat_map(|nodes| {
-        (
-            Just(nodes),
-            proptest::collection::vec((0..nodes, 0..nodes), 0..24),
-            proptest::collection::vec(0..nodes, 0..3),
-        )
-    })
+#[cfg(not(target_arch = "wasm32"))]
+fn graphs(tc: &TestCase) -> (norn_datalog::graph::Graph<usize>, Vec<usize>) {
+    let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+    let node = || gs::integers::<usize>().max_value(count - 1);
+    let edges = tc.draw(gs::vecs(hegel::tuples!(node(), node())).max_size(23));
+    let graph = norn_datalog::graph::Graph {
+        nodes: (0..count).collect(),
+        edges,
+    };
+    (graph, tc.draw(gs::vecs(node()).max_size(2)))
 }
 
-proptest! {
-    /// `path` is exactly graph reachability, and `isolated` is exactly the
-    /// nodes outside the start set and everything reachable from it.
-    #[test]
-    fn recursion_and_negation_agree_with_graph_search((nodes, edges, starts) in graphs()) {
-        let result = run(&reachability(), &graph_facts(nodes, &edges, &starts));
-        let expected = closure(nodes, &edges);
-        let paths: Vec<Tuple> = expected
-            .iter()
-            .map(|(from, to)| vec![text(&name(*from)), text(&name(*to))])
-            .collect();
-        prop_assert_eq!(result.tuples("path"), paths.as_slice());
-        let reached: BTreeSet<usize> = starts
-            .iter()
-            .copied()
-            .chain(expected.iter().filter(|(from, _)| starts.contains(from)).map(|(_, to)| *to))
-            .collect();
-        let isolated: Vec<Tuple> = (0..nodes)
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn recursion_and_negation_agree_with_graph_search() {
+    use norn_datalog::Usage;
+
+    Hegel::new(|tc| {
+        let (graph, starts) = graphs(&tc);
+        let nodes = graph.nodes.len();
+        let program = reachability();
+        let facts = graph_facts(nodes, &graph.edges, &starts);
+        let baseline = run(&program, &facts);
+        let expected = closure(nodes, &graph.edges);
+        assert_eq!(
+            baseline.tuples("path"),
+            edge_tuples(expected.iter().copied())
+        );
+        let mut reached: BTreeSet<_> = starts.iter().copied().collect();
+        reached.extend(
+            expected
+                .iter()
+                .filter(|(from, _)| starts.contains(from))
+                .map(|(_, to)| *to),
+        );
+        let isolated: Vec<_> = (0..nodes)
             .filter(|node| !reached.contains(node))
             .map(|node| vec![text(&name(node))])
             .collect();
-        prop_assert_eq!(result.tuples("isolated"), isolated.as_slice());
-    }
+        assert_eq!(baseline.tuples("isolated"), isolated);
 
-    /// The result and the metered work depend on the set of facts only: not
-    /// on their order, not on repeats. The result does not depend on rule
-    /// order either.
-    #[test]
-    fn the_result_is_independent_of_fact_and_rule_order(
-        (nodes, edges, starts) in graphs(),
-        rotate in 0_usize..24,
-    ) {
-        let program = reachability();
-        let facts = graph_facts(nodes, &edges, &starts);
-        let baseline = run(&program, &facts);
+        // Every pending value was charged before it was held.
+        let width: usize = baseline
+            .relations
+            .iter()
+            .flat_map(|relation| &relation.tuples)
+            .map(Vec::len)
+            .sum();
+        assert_eq!(width, baseline.usage.derived_values);
+        assert!(baseline.usage.peak_pending_values <= baseline.usage.derived_values);
+
+        let rotate = tc.draw(gs::integers::<usize>().max_value(23));
         let mut shuffled = facts.clone();
-        for tuples in shuffled.values_mut() {
-            if !tuples.is_empty() {
-                let at = rotate % tuples.len();
-                tuples.rotate_left(at);
-                tuples.reverse();
-            }
-        }
-        let reordered = run(&program, &shuffled);
-        prop_assert_eq!(&reordered.relations, &baseline.relations);
-        prop_assert_eq!(reordered.usage, baseline.usage);
         let mut repeated = facts.clone();
-        for tuples in repeated.values_mut() {
-            let again = tuples.clone();
-            tuples.extend(again);
+        for tuples in shuffled.values_mut().filter(|tuples| !tuples.is_empty()) {
+            let at = rotate % tuples.len();
+            tuples.rotate_left(at);
+            tuples.reverse();
         }
-        let again = run(&program, &repeated);
-        prop_assert_eq!(&again.relations, &baseline.relations);
-        // Only the raw supplied count sees the repeats.
-        prop_assert_eq!(
-            Usage { supplied_facts: baseline.usage.supplied_facts, ..again.usage },
-            baseline.usage
-        );
-        let mut reversed = program;
+        for tuples in repeated.values_mut() {
+            tuples.extend_from_within(..);
+        }
+        let mut reversed = program.clone();
         reversed.rules.reverse();
         reversed.predicates.reverse();
-        let flipped = run(&reversed, &facts);
-        prop_assert_eq!(&flipped.relations, &baseline.relations);
-        prop_assert_eq!(flipped.usage, baseline.usage);
-    }
+        for (program, facts) in [
+            (&program, &shuffled),
+            (&program, &repeated),
+            (&reversed, &facts),
+        ] {
+            let result = run(program, facts);
+            assert_eq!(result.relations, baseline.relations);
+            // Only the raw supplied count sees the repeats.
+            let supplied_facts = facts.values().map(Vec::len).sum();
+            assert_eq!(
+                result.usage,
+                Usage {
+                    supplied_facts,
+                    ..baseline.usage
+                }
+            );
+        }
 
-    /// A recursive rule with two premises from its own stratum (path joined
-    /// with path) still computes exactly graph reachability: the delta must
-    /// be tried at every recursive premise, not only the first.
-    #[test]
-    fn a_doubly_recursive_closure_agrees_with_graph_search((nodes, edges, _starts) in graphs()) {
-        let program = Program {
-            version: Version::V1,
-            predicates: vec![
-                predicate("edge", 2, RelationKind::Input),
-                predicate("path", 2, RelationKind::Derived),
-            ],
-            rules: vec![
-                rule(
-                    "path.edge",
-                    over("path", &["a", "b"]),
-                    vec![Literal::Positive(over("edge", &["a", "b"]))],
-                ),
-                rule(
-                    "path.join",
-                    over("path", &["a", "c"]),
-                    vec![
-                        Literal::Positive(over("path", &["a", "b"])),
-                        Literal::Positive(over("path", &["b", "c"])),
-                    ],
-                ),
-            ],
-        };
-        let mut facts = graph_facts(nodes, &edges, &[]);
-        facts.retain(|name, _| name == "edge");
+        // A join with two recursive premises must try the delta at both premises.
+        let mut program = program;
+        program
+            .predicates
+            .retain(|p| matches!(p.name.as_str(), "edge" | "path"));
+        program.rules.retain(|r| r.head.predicate == "path");
+        let step = program
+            .rules
+            .iter_mut()
+            .find(|rule| rule.id == "path.step")
+            .unwrap();
+        step.body[1] = Literal::Positive(over("path", &["b", "c"]));
+        let facts = Facts::from([("edge".to_owned(), edge_tuples(graph.edges.iter().copied()))]);
         let result = run(&program, &facts);
-        let paths: Vec<Tuple> = closure(nodes, &edges)
-            .iter()
-            .map(|(from, to)| vec![text(&name(*from)), text(&name(*to))])
-            .collect();
-        prop_assert_eq!(result.tuples("path"), paths.as_slice());
-    }
+        assert_eq!(result.tuples("path"), edge_tuples(expected));
+    })
+    .settings(Settings::new().test_cases(256))
+    .run();
+}
 
-    /// Every row held between derivation and the model was charged first.
-    #[test]
-    fn rows_held_never_exceed_what_was_charged((nodes, edges, starts) in graphs()) {
-        let result = run(&reachability(), &graph_facts(nodes, &edges, &starts));
-        let usage = result.usage;
-        prop_assert!(usage.peak_pending_values <= usage.derived_values);
-        let width: usize = result.relations.iter().flat_map(|relation| &relation.tuples).map(Vec::len).sum();
-        prop_assert_eq!(width, usage.derived_values);
-    }
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn graph_reachability_refuses_exactly_past_the_walk_charge() {
+    use norn_datalog::graph::{self, Budget, BudgetExceeded, Direction, Error, Limit};
 
-    #[test]
-    fn graph_reachability_refuses_exactly_past_the_walk_charge(
-        (nodes, edges, seeds) in graphs(),
-        upstream in any::<bool>(),
-    ) {
-        use norn_datalog::graph::{self, Budget, BudgetExceeded, Direction, Error, Graph, Limit};
-        let direction = if upstream { Direction::Upstream } else { Direction::Downstream };
-        let subject = Graph { nodes: (0..nodes).collect::<Vec<_>>(), edges: edges.clone() };
-        let budget = |max_steps| Budget { max_nodes: nodes, max_edges: edges.len(), max_steps };
-        let found = graph::reachability(&subject, &seeds, direction, budget(usize::MAX)).unwrap();
-        let degree = |node: &usize| {
-            edges
+    Hegel::new(|tc| {
+        let (subject, seeds) = graphs(&tc);
+        let upstream = tc.draw(gs::booleans());
+        let direction = if upstream {
+            Direction::Upstream
+        } else {
+            Direction::Downstream
+        };
+        let (nodes, edges) = (subject.nodes.len(), subject.edges.len());
+        let budget = |max_steps| Budget {
+            max_nodes: nodes,
+            max_edges: edges,
+            max_steps,
+        };
+        let walk = |steps| graph::reachability(&subject, &seeds, direction, budget(steps));
+        let found = walk(usize::MAX).unwrap();
+        let degrees = found.iter().map(|node| {
+            subject
+                .edges
                 .iter()
                 .filter(|(from, to)| if upstream { to == node } else { from == node })
                 .count()
-        };
-        let charge = nodes + edges.len() + seeds.len() + found.len() + found.iter().map(degree).sum::<usize>();
-        prop_assert_eq!(graph::reachability(&subject, &seeds, direction, budget(charge)), Ok(found));
-        prop_assert_eq!(
-            graph::reachability(&subject, &seeds, direction, budget(charge - 1)),
-            Err(Error::BudgetExceeded(BudgetExceeded { resource: Limit::Steps, limit: charge - 1 }))
+        });
+        let charge = nodes + edges + seeds.len() + found.len() + degrees.sum::<usize>();
+        assert_eq!(walk(charge), Ok(found));
+        let below = charge - 1;
+        assert_eq!(
+            walk(below),
+            Err(Error::BudgetExceeded(BudgetExceeded {
+                resource: Limit::Steps,
+                limit: below
+            }))
         );
-    }
+    })
+    .settings(Settings::new().test_cases(256))
+    .run();
 }
 
 #[test]

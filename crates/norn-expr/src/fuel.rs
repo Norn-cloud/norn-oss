@@ -135,7 +135,8 @@ pub fn sort_cost(len: u64) -> u64 {
 mod tests {
     use super::{TurnFuel, sort_cost};
     use crate::{EvaluationAttempt, EvaluationBudget, ExprError, Expression, Value};
-    use proptest::prelude::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use norn_testkit::hegel::{self, Hegel, Settings, generators as gs};
 
     fn eval(fuel: &mut TurnFuel, source: &str) -> EvaluationAttempt {
         let expression = Expression::compile(source).expect("compiles");
@@ -201,72 +202,80 @@ mod tests {
         assert_eq!(sort_cost(u64::MAX), u64::MAX);
     }
 
-    proptest! {
-        /// Spent units never decrease and never pass the limit, whatever the
-        /// mix of charges and evaluations.
-        #[test]
-        fn spent_is_monotonic_and_bounded(
-            limit in 0u64..10_000,
-            steps in proptest::collection::vec((any::<bool>(), 0u64..4_000), 0..24),
-        ) {
+    const FAILED: ExprError = ExprError::Evaluation {
+        message: String::new(),
+    };
+
+    /// Spent units never decrease and never pass the limit, whatever the
+    /// mix of charges and evaluations.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn spent_is_monotonic_and_bounded() {
+        Hegel::new(|tc| {
+            let limit = tc.draw(gs::integers::<u64>().max_value(9_999));
+            let units = gs::integers::<u64>().max_value(3_999);
+            let steps = tc.draw(gs::vecs(hegel::tuples!(gs::booleans(), units)).max_size(23));
             let mut fuel = TurnFuel::new(limit);
-            let mut before = 0;
             let mut exhausted = false;
             for (evaluate, units) in steps {
+                let before = fuel.spent();
                 if evaluate {
                     let attempt = fuel.spend(|budget| EvaluationAttempt {
-                        result: Err(ExprError::Evaluation { message: String::new() }),
+                        result: Err(FAILED),
                         units_used: units.min(budget.units()),
                     });
-                    prop_assert!(attempt.units_used <= limit.saturating_sub(before));
+                    assert!(attempt.units_used <= limit.saturating_sub(before));
                 } else {
                     let charged = fuel.charge(units);
-                    prop_assert_eq!(charged.is_ok(), !exhausted && before.saturating_add(units) <= limit);
+                    assert_eq!(
+                        charged.is_ok(),
+                        !exhausted && before.saturating_add(units) <= limit
+                    );
                     exhausted |= charged.is_err();
                 }
-                prop_assert!(fuel.spent() >= before);
-                prop_assert!(fuel.spent() <= fuel.limit());
-                prop_assert_eq!(fuel.spent().saturating_add(fuel.remaining()), fuel.limit());
-                before = fuel.spent();
+                assert!(fuel.spent() >= before);
+                assert!(fuel.spent() <= fuel.limit());
+                assert_eq!(fuel.spent().saturating_add(fuel.remaining()), fuel.limit());
             }
-        }
+        })
+        .settings(Settings::new().test_cases(256))
+        .run();
+    }
 
-        /// Nested and looped evaluations share the tank: the total any
-        /// sequence of evaluations can be charged is at most the limit, so no
-        /// nesting depth amplifies the budget.
-        #[test]
-        fn nesting_never_amplifies_the_budget(
-            limit in 0u64..10_000,
-            loops in 1usize..8,
-            depth in 1usize..6,
-        ) {
+    /// Each prefix of up to seven loops by five nested evaluations shares one tank.
+    #[test]
+    fn nesting_never_amplifies_the_budget() {
+        for limit in 0..10_000 {
             let mut fuel = TurnFuel::new(limit);
             let mut lent_total: u64 = 0;
-            for _ in 0..loops {
-                for _ in 0..depth {
-                    let attempt = fuel.spend(|budget| EvaluationAttempt {
-                        result: Err(ExprError::Evaluation { message: String::new() }),
-                        units_used: budget.units().div_ceil(2),
-                    });
-                    lent_total = lent_total.saturating_add(attempt.units_used);
-                }
+            for _ in 0..35 {
+                let attempt = fuel.spend(|budget| EvaluationAttempt {
+                    result: Err(FAILED),
+                    units_used: budget.units().div_ceil(2),
+                });
+                lent_total = lent_total.saturating_add(attempt.units_used);
+                assert!(lent_total <= limit);
+                assert_eq!(fuel.spent(), lent_total);
             }
-            prop_assert!(lent_total <= limit);
-            prop_assert_eq!(fuel.spent(), lent_total);
         }
+    }
 
-        /// The sort charge depends only on the length: a refusal at the exact
-        /// threshold is deterministic.
-        #[test]
-        fn sort_charge_refuses_exactly_past_its_cost(len in 0usize..5_000) {
+    /// The sort charge depends only on the length: a refusal at the exact
+    /// threshold is deterministic.
+    #[test]
+    fn sort_charge_refuses_exactly_past_its_cost() {
+        for len in 0..5_000 {
             let cost = sort_cost(u64::try_from(len).expect("fits"));
             let mut exact = TurnFuel::new(cost);
-            prop_assert!(exact.charge_sort(len).is_ok());
+            assert!(exact.charge_sort(len).is_ok());
             if let Some(below) = cost.checked_sub(1) {
                 let mut short = TurnFuel::new(below);
-                prop_assert_eq!(
+                assert_eq!(
                     short.charge_sort(len),
-                    Err(ExprError::BudgetExhausted { limit: below, used: cost })
+                    Err(ExprError::BudgetExhausted {
+                        limit: below,
+                        used: cost
+                    })
                 );
             }
         }

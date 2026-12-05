@@ -32,8 +32,29 @@ use norn_decisions::{
     AdmissionError, AdmittedDecision, DecisionError, ENGINE_TAG, StrictSite, evaluate,
     evaluate_explained_with_fact_check,
 };
-use norn_expr::{EvaluationBudget, Value};
+#[cfg(not(target_arch = "wasm32"))]
+use norn_expr::{EnvOptions, Type, ZenTypeEnv};
+use norn_expr::{EvaluationBudget, Expression, Value};
+use norn_ir::{PropertyAdditivity, PropertyType, Rounding, RuntimeValue, WholeNumber};
+#[cfg(not(target_arch = "wasm32"))]
+use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde_json::{Value as Json, json};
+#[cfg(not(target_arch = "wasm32"))]
+use zen_engine::scaled::Rounding as EngineRounding;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn generated(property: impl FnMut(TestCase)) {
+    Hegel::new(property)
+        .settings(Settings::new().test_cases(256))
+        .run();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn integers<T: gs::Integer>(range: std::ops::RangeInclusive<T>) -> gs::IntegerGenerator<T> {
+    gs::integers::<T>()
+        .min_value(*range.start())
+        .max_value(*range.end())
+}
 
 fn run_default(decision: &AdmittedDecision, slice: Value) -> Outcome {
     run(decision, slice, event(), EvaluationBudget::default())
@@ -115,13 +136,13 @@ fn commands_rule(rule_id: &str, slice: &Json, commands: &str) -> Json {
 
 /// A record parsed exactly from JSON text.
 fn exact_record(text: &str) -> norn_ir::RuntimeObject {
-    match norn_ir::RuntimeValue::from_json_text(text).unwrap() {
-        norn_ir::RuntimeValue::Object(record) => record,
-        other @ (norn_ir::RuntimeValue::Null
-        | norn_ir::RuntimeValue::Bool(_)
-        | norn_ir::RuntimeValue::Number(_)
-        | norn_ir::RuntimeValue::String(_)
-        | norn_ir::RuntimeValue::Array(_)) => panic!("not a record: {other:?}"),
+    match RuntimeValue::from_json_text(text).unwrap() {
+        RuntimeValue::Object(record) => record,
+        other @ (RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Number(_)
+        | RuntimeValue::String(_)
+        | RuntimeValue::Array(_)) => panic!("not a record: {other:?}"),
     }
 }
 
@@ -162,12 +183,12 @@ fn a_host_fact_refusal_happens_before_patch_lowering_and_returns_no_effects() {
         |record| {
             checked += 1;
             assert_eq!(
-                record.get("op").and_then(norn_ir::RuntimeValue::as_str),
+                record.get("op").and_then(RuntimeValue::as_str),
                 Some("patch")
             );
             assert_eq!(
                 record.get("patch").unwrap().get("half"),
-                Some(&norn_ir::RuntimeValue::from_json_text("1.25").unwrap())
+                Some(&RuntimeValue::from_json_text("1.25").unwrap())
             );
             Err("effective property refused".to_owned())
         },
@@ -182,26 +203,36 @@ fn a_host_fact_refusal_happens_before_patch_lowering_and_returns_no_effects() {
     );
 }
 
-proptest::proptest! {
-    #[test]
-    fn reorder_replays_with_exact_fuel(on_hand in 0_i64..=20, reorder_point in 0_i64..=20) {
-        let fixture = corpus("reorder_decision.json");
-        let decision = admit_fixture(&fixture).unwrap();
-        let readmitted = admit_fixture(&fixture).unwrap();
-        let slice = value(&json!({"sku":{"skuId":"sku-1","onHand":on_hand,"reorderPoint":reorder_point,"status":"active"}}));
-        let event = value(&json!({"quantity":100,"unitCost":50}));
-        let evaluate = |decision: &AdmittedDecision, budget| run(decision, slice.clone(), event.clone(), budget);
-        let first = evaluate(&decision, EvaluationBudget::default()).unwrap();
-        let used = first.units_used;
-        proptest::prop_assert!(used > 0);
-        proptest::prop_assert_eq!(readmitted.binding(), decision.binding());
-        proptest::prop_assert_eq!(readmitted.engine_tag(), ENGINE_TAG);
-        for admission in [&decision, &readmitted] {
-            let replayed = evaluate(admission, EvaluationBudget::new(used));
-            proptest::prop_assert_eq!(replayed.as_ref(), Ok(&first));
-            let limit = used - 1;
-            let refused = evaluate(admission, EvaluationBudget::new(limit));
-            proptest::prop_assert!(matches!(refused, Err(DecisionError::BudgetExhausted { limit: bound, used: needed }) if bound == limit && needed > limit), "{refused:?}");
+#[test]
+fn reorder_replays_with_exact_fuel() {
+    let fixture = corpus("reorder_decision.json");
+    let decision = admit_fixture(&fixture).unwrap();
+    let readmitted = admit_fixture(&fixture).unwrap();
+    assert_eq!(readmitted.binding(), decision.binding());
+    assert_eq!(readmitted.engine_tag(), ENGINE_TAG);
+    let event = value(&json!({"quantity":100,"unitCost":50}));
+    for on_hand in 0..=20 {
+        for reorder_point in 0..=20 {
+            let slice = value(
+                &json!({"sku":{"skuId":"sku-1","onHand":on_hand,"reorderPoint":reorder_point,"status":"active"}}),
+            );
+            let evaluate = |decision, budget| run(decision, slice.clone(), event.clone(), budget);
+            let first = evaluate(&decision, EvaluationBudget::default()).unwrap();
+            let limit = first
+                .units_used
+                .checked_sub(1)
+                .expect("positive fuel usage");
+            for admission in [&decision, &readmitted] {
+                assert_eq!(
+                    evaluate(admission, EvaluationBudget::new(first.units_used)).as_ref(),
+                    Ok(&first)
+                );
+                let refused = evaluate(admission, EvaluationBudget::new(limit));
+                assert!(
+                    matches!(refused, Err(DecisionError::BudgetExhausted { limit: bound, used: needed }) if bound == limit && needed > limit),
+                    "{refused:?}"
+                );
+            }
         }
     }
 }
@@ -300,7 +331,7 @@ fn outputs_beyond_f64_are_exact() {
     );
     assert_eq!(
         output.output.commands[0]["value"],
-        norn_ir::RuntimeValue::Number("9007199254740993".parse().unwrap())
+        RuntimeValue::Number("9007199254740993".parse().unwrap())
     );
 }
 
@@ -458,12 +489,12 @@ fn action_id(outcome: &Outcome) -> Option<String> {
         .first()?
         .get("actionId")?
     {
-        norn_ir::RuntimeValue::String(id) => Some(id.clone()),
-        norn_ir::RuntimeValue::Null
-        | norn_ir::RuntimeValue::Bool(_)
-        | norn_ir::RuntimeValue::Number(_)
-        | norn_ir::RuntimeValue::Array(_)
-        | norn_ir::RuntimeValue::Object(_) => None,
+        RuntimeValue::String(id) => Some(id.clone()),
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Number(_)
+        | RuntimeValue::Array(_)
+        | RuntimeValue::Object(_) => None,
     }
 }
 
@@ -829,7 +860,7 @@ fn numeric_defaults_come_from_source_text() {
         let output = run_default(&decision, Value::object::<&str>([])).unwrap();
         assert_eq!(
             output.output.commands[0]["value"],
-            norn_ir::RuntimeValue::from_json_text(number).unwrap()
+            RuntimeValue::from_json_text(number).unwrap()
         );
         assert!(matches!(
             admit(r#"{"commands":[{"actionId":"x","value":2}]}"#),
@@ -910,23 +941,19 @@ fn fold_rules(item: &Json, state: &Json, stages: &[Vec<(&str, &str)>]) -> FoldRu
 
 type FoldRules = (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>);
 
-fn folded(rules: &FoldRules, initial: Json, items: Json) -> Built<norn_ir::RuntimeValue> {
+fn folded(rules: &FoldRules, initial: Json, items: Json) -> Built<RuntimeValue> {
     let admitted = AdmittedDecision::admit(&rules.0, &rules.1, binding())?;
     fold_result(&admitted, initial, items)
 }
 
-fn fold_result(
-    decision: &AdmittedDecision,
-    initial: Json,
-    items: Json,
-) -> Built<norn_ir::RuntimeValue> {
-    let slice = value(&Json::Object(
-        [("items".into(), items), ("initial".into(), initial)]
-            .into_iter()
-            .collect(),
-    ));
-    let result = run(decision, slice, event(), EvaluationBudget::new(2_000_000))?;
-    Ok(result.output.commands[0]["state"].clone())
+fn fold_output(decision: &AdmittedDecision, initial: Json, items: Json) -> Outcome {
+    let fields = [("items".into(), items), ("initial".into(), initial)];
+    let slice = value(&Json::Object(fields.into_iter().collect()));
+    run(decision, slice, event(), EvaluationBudget::new(2_000_000))
+}
+
+fn fold_result(decision: &AdmittedDecision, initial: Json, items: Json) -> Built<RuntimeValue> {
+    Ok(fold_output(decision, initial, items)?.output.commands[0]["state"].clone())
 }
 
 /// a fold carries its accumulator in the exact spelling its schema
@@ -953,9 +980,9 @@ fn folds_keep_a_decomposed_accumulator_string_as_spelled() -> Built<()> {
         norn_ir::ZenExpression("{label: 'e\u{301}'}".into());
     for items in [json!([]), json!([{ "id": "a" }, { "id": "b" }])] {
         let state = folded(&rules, json!({ "label": "unused" }), items)?;
-        let label = norn_ir::RuntimeValue::String(decomposed.to_owned());
+        let label = RuntimeValue::String(decomposed.to_owned());
         let expected = BTreeMap::from([("label".to_owned(), label)]);
-        assert_eq!(state, norn_ir::RuntimeValue::Object(expected));
+        assert_eq!(state, RuntimeValue::Object(expected));
     }
     Ok(())
 }
@@ -982,7 +1009,7 @@ fn capacity_fold() -> FoldRules {
     )
 }
 
-fn assert_capacity(demand: i64, capacities: [i64; 2]) {
+fn assert_capacity(decision: &AdmittedDecision, demand: i64, capacities: [i64; 2]) {
     let [a, b] = capacities;
     let first = demand.min(a);
     let second = (demand - first).min(b);
@@ -993,27 +1020,35 @@ fn assert_capacity(demand: i64, capacities: [i64; 2]) {
         })
         .to_string(),
     );
-    let rules = capacity_fold();
     let mut items = [
         json!({"id":"a","capacity":a}),
         json!({"id":"b","capacity":b}),
     ];
     for _ in 0..2 {
         assert_eq!(
-            folded(&rules, initial.clone(), json!(items)).unwrap(),
-            norn_ir::RuntimeValue::Object(expected.clone()),
+            fold_result(decision, initial.clone(), json!(items)).unwrap(),
+            RuntimeValue::Object(expected.clone()),
         );
         items.reverse();
     }
 }
 
-proptest::proptest! {
-    #[test]
-    fn allocation_uses_sorted_capacity_and_preserves_residuals(demand in 0_i64..=30, a in 1_i64..=20, b in 1_i64..=20) {
-        for (demand, capacities) in [(7, [5, 5]), (4, [2, 3]), (demand, [a, b])] {
-            assert_capacity(demand, capacities);
-        }
-    }
+#[test]
+fn allocation_uses_sorted_capacity_and_preserves_residuals() {
+    let rules = capacity_fold();
+    let decision = AdmittedDecision::admit(&rules.0, &rules.1, binding()).unwrap();
+    assert_capacity(&decision, 7, [5, 5]);
+    assert_capacity(&decision, 4, [2, 3]);
+    #[cfg(not(target_arch = "wasm32"))]
+    generated(|tc| {
+        let demand = tc.draw(integers(0_i64..=30));
+        let capacity = || integers(1_i64..=20);
+        assert_capacity(
+            &decision,
+            demand,
+            [tc.draw(capacity()), tc.draw(capacity())],
+        );
+    });
 }
 
 #[test]
@@ -1426,7 +1461,7 @@ fn fold_order_is_numeric_with_identity_ties_and_independent_of_enumeration() {
         for _ in 0..2 {
             assert_eq!(
                 folded(&rules, json!({"total":0}), json!(items)).unwrap(),
-                norn_ir::RuntimeValue::Object(exact_record(&format!(r#"{{"total":{expected}}}"#))),
+                RuntimeValue::Object(exact_record(&format!(r#"{{"total":{expected}}}"#))),
             );
             items.reverse();
         }
@@ -1589,157 +1624,172 @@ fn numeric_result_boundary_refuses_an_invalid_profile_without_numeric_inputs() {
     assert!(isolate.run_standard("len(x)").is_err());
 }
 
-proptest::proptest! {
-    /// FOLD-SCALED: exact aligned add/subtract agree with signed integer arithmetic.
-    #[test]
-    fn scaled_add_subtract_match_integer_reference(
-        a in -1_000_000_i64..=1_000_000,
-        b in -1_000_000_i64..=1_000_000,
-        scale in 0_u32..=18,
-    ) {
-        use zen_engine::scaled::{Rounding, ScaledArithmetic};
-        let profile = ScaledArithmetic { scale, rounding: Rounding::Refuse };
-        for (op, expected) in [("Add", a + b), ("Subtract", a - b)] {
-            let result = profile.binary(op, a.into(), b.into()).unwrap();
-            proptest::prop_assert_eq!(profile.coefficient(result).unwrap(), i128::from(expected) * 10_i128.pow(scale));
-        }
-    }
-
-    /// FOLD-BOUNDS: local numeric policy preserves shared, sticky exhaustion.
-    #[test]
-    fn fold_meter_clones_preserve_sticky_exhaustion(limit in 0_u64..10_000, charge in 0_u64..20_000) {
-        use zen_engine::{meter::Meter, scaled::{Rounding, ScaledArithmetic}};
-        let meter = Meter::new(limit);
-        let local = meter.with_arithmetic(ScaledArithmetic { scale: 2, rounding: Rounding::Refuse });
-        let first = local.charge(charge);
-        proptest::prop_assert_eq!(first.is_ok(), charge <= limit);
-        if let Err(error) = first {
-            proptest::prop_assert_eq!(meter.charge(0), Err(error));
-            proptest::prop_assert_eq!(local.charge(1), Err(error));
-        } else {
-            proptest::prop_assert_eq!(meter.used(), charge);
-        }
-        proptest::prop_assert!(meter.arithmetic().is_none());
-    }
-}
-
+/// FOLD-SCALED: aligned and derived operations agree with signed integer arithmetic.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn full_width_meter_limit_accepts_exact_total_then_refuses_overflow() {
-    let meter = zen_engine::meter::Meter::new(u64::MAX);
-    assert!(meter.charge(u64::MAX).is_ok());
-    let refusal = meter.charge(1).unwrap_err();
-    assert_eq!(meter.charge(0), Err(refusal));
-    assert_eq!(meter.used(), u64::MAX);
+fn scaled_and_derived_arithmetic_matches_integer_reference() {
+    use zen_engine::scaled::{Rounding as Mode, ScaledArithmetic};
+
+    generated(|tc| {
+        let scale = tc.draw(integers(0_u32..=18));
+        let a = tc.draw(integers(-1_000_000_i64..=1_000_000));
+        let b = tc.draw(integers(-1_000_000_i64..=1_000_000));
+        let profile = ScaledArithmetic {
+            scale,
+            rounding: Mode::Refuse,
+        };
+        for (op, exact) in [("Add", a + b), ("Subtract", a - b)] {
+            let actual = profile.binary(op, a.into(), b.into()).unwrap();
+            assert_eq!(
+                profile.coefficient(actual).unwrap(),
+                i128::from(exact) * 10_i128.pow(scale)
+            );
+        }
+
+        let a = i128::from(tc.draw(gs::integers::<i32>()));
+        let b = i128::from(tc.draw(gs::integers::<i32>()));
+        let sa = tc.draw(integers(0_u32..=9));
+        let sb = tc.draw(integers(0_u32..=9));
+        let (left, right) = (
+            decimal_text(a, sa).parse().unwrap(),
+            decimal_text(b, sb).parse().unwrap(),
+        );
+        let scale = sa.max(sb);
+        let (x, y) = (a * 10_i128.pow(scale - sa), b * 10_i128.pow(scale - sb));
+        assert_eq!(
+            ScaledArithmetic::exact_compare(left, right).unwrap(),
+            x.cmp(&y)
+        );
+        for (op, expected, scale) in [
+            ("Add", x + y, scale),
+            ("Subtract", x - y, scale),
+            ("Multiply", a * b, sa + sb),
+        ] {
+            let result = ScaledArithmetic::exact_binary(op, left, right).unwrap();
+            assert_eq!((result.mantissa(), result.scale()), (expected, scale));
+        }
+    });
 }
 
-proptest::proptest! {
-    /// FOLD-METER-EXACT: full-width inputs agree with a wider mathematical sum.
-    #[test]
-    fn full_width_shared_meter_matches_budget(limit: u64, first: u64, second: u64) {
-        let meter = zen_engine::meter::Meter::new(limit);
-        let other = meter.clone();
-        let a = meter.charge(first);
-        proptest::prop_assert_eq!(a.is_ok(), first <= limit);
-        if let Err(error) = a {
-            proptest::prop_assert_eq!(other.charge(second), Err(error));
+/// FOLD-BOUNDS / FOLD-METER-EXACT: arithmetic policy shares sticky fuel exhaustion.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shared_meter_matches_budget() {
+    use zen_engine::{
+        meter::Meter,
+        scaled::{Rounding as Mode, ScaledArithmetic},
+    };
+
+    let check = |limit, first, second, numeric| {
+        let meter = Meter::new(limit);
+        let profile = ScaledArithmetic {
+            scale: 2,
+            rounding: Mode::Refuse,
+        };
+        let local = if numeric {
+            meter.with_arithmetic(profile)
         } else {
-            let b = other.charge(second);
-            proptest::prop_assert_eq!(b.is_ok(), u128::from(first) + u128::from(second) <= u128::from(limit));
-            if let Err(error) = b {
-                proptest::prop_assert_eq!(meter.charge(0), Err(error));
-                proptest::prop_assert_eq!(meter.used(), first);
+            meter.clone()
+        };
+        let result = local.charge(first);
+        assert_eq!(result.is_ok(), first <= limit);
+        if let Err(error) = result {
+            assert_eq!(meter.charge(second), Err(error));
+            assert_eq!(meter.charge(0), Err(error));
+            assert_eq!(local.charge(1), Err(error));
+        } else {
+            assert_eq!(meter.used(), first);
+            let sum = u128::from(first) + u128::from(second);
+            let result = meter.charge(second);
+            assert_eq!(result.is_ok(), sum <= u128::from(limit));
+            if let Err(error) = result {
+                assert_eq!(meter.charge(0), Err(error));
+                assert_eq!(meter.used(), first);
             } else {
-                proptest::prop_assert_eq!(u128::from(meter.used()), u128::from(first) + u128::from(second));
+                assert_eq!(u128::from(meter.used()), sum);
             }
         }
-    }
+        assert!(meter.arithmetic().is_none());
+    };
+    check(u64::MAX, u64::MAX, 1, false);
+    generated(|tc| {
+        let limit = tc.draw(gs::integers::<u64>().max_value(9_999));
+        let charge = tc.draw(gs::integers::<u64>().max_value(19_999));
+        check(limit, charge, 0, true);
+        let full_width = || tc.draw(gs::integers::<u64>());
+        check(full_width(), full_width(), full_width(), false);
+    });
 }
 
-proptest::proptest! {
-    /// FOLD-RESCALE: explicit quantization agrees with signed integer reference.
-    #[test]
-    fn rescale_matches_integer_reference(
-        n in -1_000_000_i64..=1_000_000,
-        source in 0_u32..=18,
-        target in 0_u32..=18,
-        mode in 0_u8..5,
-    ) {
-        use zen_engine::scaled::{Rounding, ScaledArithmetic};
-        let rounding = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][usize::from(mode)];
-        let factor = 10_u64.pow(source);
-        let text = if source == 0 { n.to_string() } else {
-            format!("{}{}.{:0width$}", if n < 0 { "-" } else { "" }, n.unsigned_abs() / factor, n.unsigned_abs() % factor, width = usize::try_from(source).unwrap())
-        };
-        let profile = ScaledArithmetic { scale: target, rounding };
-        let actual = profile.rescale(text.parse().unwrap());
-        let numerator = i128::from(n) * 10_i128.pow(target);
-        let denominator = i128::from(factor);
-        let q = numerator / denominator;
-        let remainder = numerator % denominator;
-        if rounding == Rounding::Refuse && remainder != 0 {
-            proptest::prop_assert!(actual.is_err());
-        } else {
-            let away = match rounding {
-                Rounding::Refuse | Rounding::TowardZero => false,
-                Rounding::HalfEven => 2 * remainder.abs() > denominator || (2 * remainder.abs() == denominator && q % 2 != 0),
-                Rounding::HalfAwayFromZero => 2 * remainder.abs() >= denominator,
-                Rounding::Floor => numerator < 0 && remainder != 0,
-            };
-            let expected = q + if away { numerator.signum() } else { 0 };
-            proptest::prop_assert_eq!(profile.coefficient(actual.unwrap()).unwrap(), expected);
-        }
+#[cfg(not(target_arch = "wasm32"))]
+fn decimal_text(coefficient: i128, scale: u32) -> String {
+    if scale == 0 {
+        return coefficient.to_string();
     }
+    let factor = 10_u128.pow(scale);
+    let (whole, fraction) = (
+        coefficient.unsigned_abs() / factor,
+        coefficient.unsigned_abs() % factor,
+    );
+    let sign = if coefficient < 0 { "-" } else { "" };
+    let width = usize::try_from(scale).unwrap();
+    format!("{sign}{whole}.{fraction:0width$}")
 }
 
-proptest::proptest! {
-    #[test]
-    fn derived_exact_operations_never_round(a in proptest::prelude::any::<i32>(), b in proptest::prelude::any::<i32>(), sa in 0_u32..=9, sb in 0_u32..=9) {
-        use zen_engine::scaled::ScaledArithmetic;
-        let text = |n: i32, scale: u32| {
-            let factor = 10_u64.pow(scale);
-            if scale == 0 { n.to_string() } else { format!("{}{}.{:0width$}", if n < 0 { "-" } else { "" }, u64::from(n.unsigned_abs()) / factor, u64::from(n.unsigned_abs()) % factor, width = usize::try_from(scale).unwrap()) }
-        };
-        let (left, right) = (text(a, sa).parse().unwrap(), text(b, sb).parse().unwrap());
-        let scale = sa.max(sb);
-        let aligned_a = i128::from(a) * 10_i128.pow(scale - sa);
-        let aligned_b = i128::from(b) * 10_i128.pow(scale - sb);
-        proptest::prop_assert_eq!(ScaledArithmetic::exact_compare(left, right).unwrap(), aligned_a.cmp(&aligned_b));
-        for op in ["Add", "Subtract", "Multiply"] {
-            let result = ScaledArithmetic::exact_binary(op, left, right).unwrap();
-            let expected = match op { "Add" => aligned_a + aligned_b, "Subtract" => aligned_a - aligned_b, _ => i128::from(a) * i128::from(b) };
-            proptest::prop_assert_eq!(result.mantissa(), expected);
-            proptest::prop_assert_eq!(result.scale(), if op == "Multiply" { sa + sb } else { scale });
-        }
-    }
+#[cfg(not(target_arch = "wasm32"))]
+fn rounded_ratio(n: i128, d: i128, mode: Rounding) -> Option<i128> {
+    let q = n / d;
+    let r = (n % d).abs();
+    let adjust = match mode {
+        Rounding::Refuse if r != 0 => return None,
+        Rounding::Refuse | Rounding::TowardZero => false,
+        Rounding::HalfEven => 2 * r > d || (2 * r == d && q % 2 != 0),
+        Rounding::HalfAwayFromZero => 2 * r >= d,
+        Rounding::Floor => r != 0 && n < 0,
+    };
+    Some(q + if adjust { n.signum() } else { 0 })
 }
 
-#[test]
-fn val_exact_runtime_preserves_predicates_intermediates_and_explicit_stores() {
-    use norn_expr::Expression;
-    use norn_ir::{PropertyType, Rounding, WholeNumber};
-    let site = |rounding| PropertyType::Decimal {
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
-
+fn scale_two_site(rounding: Option<Rounding>) -> PropertyType {
+    PropertyType::Decimal {
+        additivity: PropertyAdditivity::Undeclared {},
         scale: WholeNumber(2),
         rounding,
         unit: None,
         currency_source: None,
         per_unit: None,
         unit_source: Vec::new(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const ROUNDING_MODES: &[(Rounding, EngineRounding)] = &[
+    (Rounding::Refuse, EngineRounding::Refuse),
+    (Rounding::TowardZero, EngineRounding::TowardZero),
+    (Rounding::HalfEven, EngineRounding::HalfEven),
+    (Rounding::HalfAwayFromZero, EngineRounding::HalfAwayFromZero),
+    (Rounding::Floor, EngineRounding::Floor),
+];
+
+fn eval_exact(source: &str, site: Option<&PropertyType>) -> Result<Value, norn_expr::ExprError> {
+    let Ok(expression) = Expression::compile(source) else {
+        panic!("compile {source}")
     };
-    let run = |source: &str, site: Option<&PropertyType>| {
-        Expression::compile(source)
-            .unwrap()
-            .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), site)
-            .result
-            .map(|v| v.into_value())
-    };
+    expression
+        .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), site)
+        .result
+        .map(|value| value.into_value())
+}
+
+#[test]
+fn val_exact_runtime_preserves_predicates_intermediates_and_explicit_stores() {
     for source in [
         "1.25 * 0.1 > 0",
         "1.25 == 1.20 + 0.05",
         "'a' + 'b' == 'ab' and 1.25 * 0.1 > 0",
     ] {
-        assert_eq!(run(source, None).unwrap(), Value::Bool(true), "{source}");
+        let result = eval_exact(source, None).unwrap();
+        assert_eq!(result, Value::Bool(true), "{source}");
     }
     for (source, mode, expected) in [
         ("(1.25 * 0.1) * 100", Some(Rounding::HalfEven), "12.5"),
@@ -1747,131 +1797,110 @@ fn val_exact_runtime_preserves_predicates_intermediates_and_explicit_stores() {
         ("-1.005 / 1", Some(Rounding::HalfAwayFromZero), "-1.01"),
         ("1 / 2", None, "0.5"),
     ] {
-        assert_eq!(
-            run(source, Some(&site(mode))).unwrap(),
-            num(expected),
-            "{source}"
-        );
+        let result = eval_exact(source, Some(&scale_two_site(mode))).unwrap();
+        assert_eq!(result, num(expected), "{source}");
     }
+    let exact = scale_two_site(None);
+    let half_even = scale_two_site(Some(Rounding::HalfEven));
     for (source, site) in [
         ("1 / 3", None),
         ("1 / 0", None),
         ("round(1.005, 2)", None),
         ("1e-18 * 0.1", None),
         ("79228162514264337593543950335 + 1", None),
-        ("1 / 3", Some(site(None))),
-        ("1.005", Some(site(None))),
-        ("(1 / 3) * 3", Some(site(Some(Rounding::HalfEven)))),
+        ("1 / 3", Some(&exact)),
+        ("1.005", Some(&exact)),
+        ("(1 / 3) * 3", Some(&half_even)),
     ] {
-        assert!(run(source, site.as_ref()).is_err(), "{source}");
+        assert!(eval_exact(source, site).is_err(), "{source}");
     }
+    let input = Value::Null;
+    let budget = EvaluationBudget::default();
     let expression = Expression::compile("1 / 3").unwrap();
-    assert!(
-        expression
-            .evaluate(&Value::Null, EvaluationBudget::default())
-            .is_ok()
-    );
-    let budget_probe = norn_expr::Expression::compile("1.25 * 0.1 > 0").unwrap();
-    let legacy = budget_probe
-        .evaluate(&Value::Null, EvaluationBudget::default())
-        .unwrap();
-    assert!(
-        budget_probe
-            .evaluate_exact_metered(
-                &Value::Null,
-                EvaluationBudget::new(legacy.units_used()),
-                None
-            )
-            .result
-            .is_ok()
-    );
-    let failed = expression.evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), None);
+    assert!(expression.evaluate(&input, budget).is_ok());
+    let failed = expression.evaluate_exact_metered(&input, budget, None);
     assert!(failed.result.is_err() && failed.units_used > 0);
+    let probe = Expression::compile("1.25 * 0.1 > 0").unwrap();
+    let legacy = probe.evaluate(&input, budget).unwrap();
+    let replay =
+        probe.evaluate_exact_metered(&input, EvaluationBudget::new(legacy.units_used()), None);
+    assert!(replay.result.is_ok());
 }
 
-proptest::proptest! {
-    #[test]
-    fn val_exact_runtime_division_matches_signed_integer_reference(a in -10000_i32..10000, b in 1_i32..100, mode in 0..5_usize) {
-        use norn_ir::{PropertyType, Rounding, WholeNumber};
-        let rounding = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][mode];
-        let site = PropertyType::Decimal {
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
- scale: WholeNumber(2), rounding: Some(rounding), unit: None, currency_source: None, per_unit: None, unit_source: Vec::new(), };
-        let expression = norn_expr::Expression::compile(&format!("{a} / {b}")).unwrap();
-        let result = expression.evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), Some(&site)).result;
-        let numerator = a * 100;
-        if rounding == Rounding::Refuse && numerator % b != 0 { proptest::prop_assert!(result.is_err()); }
-        else {
-            let q = numerator / b; let r = (numerator % b).abs();
-            let increment = match rounding { Rounding::Refuse | Rounding::TowardZero => false, Rounding::HalfEven => 2*r > b || (2*r == b && q%2 != 0), Rounding::HalfAwayFromZero => 2*r >= b, Rounding::Floor => r != 0 && numerator < 0 };
-            let expected = q + if increment { a.signum() } else { 0 };
-            let text = format!("{}{}.{:02}", if expected < 0 { "-" } else { "" }, expected.abs()/100, expected.abs()%100);
-            proptest::prop_assert_eq!(result.unwrap().into_value(), Value::Number(text.parse().unwrap()));
-        }
-    }
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn division_and_rescale_match_integer_reference() {
+    use zen_engine::scaled::ScaledArithmetic;
+    generated(|tc| {
+        let n = i128::from(tc.draw(integers(-1_000_000_i64..=1_000_000)));
+        let source = tc.draw(integers(0_u32..=18));
+        let scale = tc.draw(integers(0_u32..=18));
+        let (mode, rounding) = tc.draw(gs::sampled_from(ROUNDING_MODES));
+        let profile = ScaledArithmetic { scale, rounding };
+        let actual = profile
+            .rescale(decimal_text(n, source).parse().unwrap())
+            .ok()
+            .map(|value| profile.coefficient(value).unwrap());
+        assert_eq!(
+            actual,
+            rounded_ratio(n * 10_i128.pow(scale), 10_i128.pow(source), mode)
+        );
+        let a = i128::from(tc.draw(integers(-10_000_i32..=9_999)));
+        let b = i128::from(tc.draw(integers(1_i32..=99)));
+        let actual = eval_exact(&format!("{a} / {b}"), Some(&scale_two_site(Some(mode)))).ok();
+        let expected = rounded_ratio(a * 100, b, mode).map(|n| num(&decimal_text(n, 2)));
+        assert_eq!(actual, expected);
+    });
 }
 
-proptest::proptest! {
-    #[test]
-    fn val_round_v1_canonical_modes_are_distinct(scale in 0_u64..=18, selected in 0_usize..5) {
-        use norn_ir::Rounding;
-        let mode = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][selected];
-        let environment = |rounding| norn_expr::ZenTypeEnv::input_only(
-            std::collections::BTreeMap::from([("amount".to_owned(), norn_expr::Type::Decimal { scale, unit: None, rounding, currency_source: None, per_unit: None, })]),
-            norn_expr::EnvOptions::default()).unwrap();
-        let omitted = environment(Rounding::effective(None));
-        let explicit = environment(Rounding::effective(Some(Rounding::Refuse)));
-        proptest::prop_assert_eq!(omitted.content_sha256().unwrap(), explicit.content_sha256().unwrap());
-        proptest::prop_assert_eq!(environment(mode).content_sha256().unwrap() == omitted.content_sha256().unwrap(), mode == Rounding::Refuse);
-    }
+#[cfg(not(target_arch = "wasm32"))]
+fn eval_typed(source: &str, input: &Value, env: &ZenTypeEnv, ty: &Type) -> Option<Value> {
+    Expression::compile(source)
+        .unwrap()
+        .evaluate_typed_metered(input, EvaluationBudget::default(), env, ty)
+        .result
+        .ok()
+        .map(|value| value.into_value())
 }
 
-proptest::proptest! {
-    #[test]
-    fn val_exact_typed_products_preserve_integer_reference(a in -1000_i32..1000, b in -1000_i32..1000) {
-        let env = norn_expr::ZenTypeEnv::input_only(std::collections::BTreeMap::from([("x".to_owned(), norn_expr::Type::Decimal { scale: 2, unit: None, rounding: norn_ir::Rounding::Refuse, currency_source: None, per_unit: None, })]), norn_expr::EnvOptions::default()).unwrap();
-        let context = Value::object([("input", Value::object([("x", Value::Number(format!("{}{}.{:02}", if a<0 {"-"} else {""}, a.abs()/100, a.abs()%100).parse().unwrap()))]))]);
-        let expression = norn_expr::Expression::compile(&format!("input.x * {b} > 0")).unwrap();
-        let value = expression.evaluate_typed_metered(&context, EvaluationBudget::default(), &env, &norn_expr::Type::Bool).result.unwrap().into_value();
-        proptest::prop_assert_eq!(value, Value::Bool(a*b>0));
-    }
-}
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn typed_exact_arithmetic_preserves_products_and_explicit_rounding() {
+    let x = Type::Decimal {
+        scale: 2,
+        unit: None,
+        rounding: Rounding::Refuse,
+        currency_source: None,
+        per_unit: None,
+    };
+    let fields = BTreeMap::from([("x".to_owned(), x)]);
+    let number_env = ZenTypeEnv::input_only(fields, EnvOptions::default()).unwrap();
+    let constant_env = ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).unwrap();
+    generated(|tc| {
+        let operand = || tc.draw(integers(-1_000_i32..=999));
+        let (a, b) = (operand(), operand());
+        let x = num(&decimal_text(i128::from(a), 2));
+        let input = Value::object([("input", Value::object([("x", x)]))]);
+        let result = eval_typed(
+            &format!("input.x * {b} > 0"),
+            &input,
+            &number_env,
+            &Type::Bool,
+        );
+        assert_eq!(result, Some(Value::Bool(a * b > 0)));
 
-proptest::proptest! {
-    #[test]
-    fn val_env_currency_source_changes_only_v2_pin(first in "[a-z]{1,12}", second in "[a-z]{1,12}") {
-        use norn_expr::env::TypeEnvVersion::V1;
-        let env = |property: &str| norn_expr::ZenTypeEnv::input_only(std::collections::BTreeMap::from([("money".to_owned(), norn_expr::Type::Decimal {
-            scale: 2, unit: None, rounding: norn_ir::Rounding::Refuse,
-            currency_source: Some(norn_ir::metric::DimensionPath { links: Vec::new(), property: norn_ir::PropertyId(property.to_owned()) }), per_unit: None, })]), norn_expr::EnvOptions::default()).unwrap();
-        let (first_env, second_env) = (env(&first), env(&second));
-        proptest::prop_assert_eq!(first_env.reference_at_version(V1).unwrap(), second_env.reference_at_version(V1).unwrap());
-        proptest::prop_assert_eq!(first_env.reference().unwrap() == second_env.reference().unwrap(), first == second);
-    }
-}
-
-proptest::proptest! {
-    #[test]
-    fn val_round_explicit_expression_matches_declared_rescale(a in -10000_i32..10000, selected in 0_usize..5, scale in 0_u32..=28) {
-        use norn_ir::Rounding;
-        let mode = [Rounding::Refuse, Rounding::TowardZero, Rounding::HalfEven, Rounding::HalfAwayFromZero, Rounding::Floor][selected];
+        let a = tc.draw(integers(-10_000_i32..=9_999));
+        let (mode, _) = tc.draw(gs::sampled_from(ROUNDING_MODES));
+        let scale = tc.draw(gs::integers::<u32>().max_value(28));
         let spelling = mode.canonical_field().unwrap_or("refuse");
-        let factor = 10_i128.pow(scale);
-        let coefficient = i128::from(a);
-        let text = if scale == 0 { a.to_string() } else { format!("{}{}.{:0width$}", if a<0 {"-"} else {""}, coefficient.abs()/factor, coefficient.abs()%factor, width=usize::try_from(scale).unwrap()) };
-        let number: norn_expr::Number = text.parse().unwrap();
-        let site = norn_ir::PropertyType::Decimal {
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
- scale:norn_ir::WholeNumber(2), rounding:Some(mode), unit:None, currency_source:None, per_unit:None,
- unit_source: Vec::new(),
- };
-        let expected = norn_expr::rescale_decimal(&site, &number);
-        let env = norn_expr::ZenTypeEnv::input_only(std::collections::BTreeMap::new(), norn_expr::EnvOptions::default()).unwrap();
-        let source = norn_expr::Expression::compile(&format!("round({}, 2, '{spelling}')", number.as_str())).unwrap();
-        let result = source.evaluate_typed_metered(&Value::Null, EvaluationBudget::default(), &env, &norn_expr::Type::Number).result;
-        proptest::prop_assert_eq!(result.is_ok(), expected.is_ok());
-        if let (Ok(actual), Ok(expected)) = (result, expected) { proptest::prop_assert_eq!(actual.into_value(), Value::Number(expected)); }
-    }
+        let number = decimal_text(i128::from(a), scale).parse().unwrap();
+        let expected = norn_expr::rescale_decimal(&scale_two_site(Some(mode)), &number)
+            .ok()
+            .map(Value::Number);
+        let source = format!("round({}, 2, '{spelling}')", number.as_str());
+        let actual = eval_typed(&source, &Value::Null, &constant_env, &Type::Number);
+        assert_eq!(actual, expected);
+    });
 }
 
 fn bounded_rate_rule(denominator: &str, output_currency: &str) -> Json {
@@ -1916,85 +1945,78 @@ fn val_rate_graph_uses_shared_exact_vm_and_refuses_mixed_currency_or_unit() {
         assert_eq!(assignment.fuel.semantics.len(), 64);
         assert_ne!(assignment.source.len(), 0);
     }
-    let slice = Value::object([
-        ("currency", Value::String("USD".into())),
-        ("rate", num("15")),
-        ("grams", num("20")),
-    ]);
-    let evaluated = run_default(&decision, slice).unwrap();
-    assert_eq!(
-        evaluated.output.commands[0].get("value"),
-        Some(&norn_ir::RuntimeValue::from_json_text("300").unwrap())
-    );
+    let evaluate = |rate, grams| {
+        run_default(
+            &decision,
+            Value::object([
+                ("currency", Value::from("USD")),
+                ("rate", rate),
+                ("grams", grams),
+            ]),
+        )
+    };
+    let assert_quote = |rate: i32, grams: i32| {
+        let result = evaluate(Value::from(i64::from(rate)), Value::from(i64::from(grams))).unwrap();
+        let expected = RuntimeValue::from_json_text((rate * grams).to_string()).unwrap();
+        assert_eq!(result.output.commands[0].get("value"), Some(&expected));
+    };
+    assert_quote(15, 20);
     for (unit, currency) in [("mg", "USD"), ("g", "EUR")] {
-        assert!(
-            AdmittedDecision::admit(
-                &rule(&bounded_rate_rule(unit, currency)),
-                &BTreeMap::new(),
-                binding()
-            )
-            .is_err()
+        let result = AdmittedDecision::admit(
+            &rule(&bounded_rate_rule(unit, currency)),
+            &BTreeMap::new(),
+            binding(),
         );
+        assert!(result.is_err());
     }
-    let inexact = Value::object([
-        ("currency", Value::String("USD".into())),
-        ("rate", num("1.005")),
-        ("grams", num("1")),
-    ]);
-    assert!(run_default(&decision, inexact).is_err());
+    assert!(evaluate(num("1.005"), num("1")).is_err());
+    #[cfg(not(target_arch = "wasm32"))]
+    generated(|tc| {
+        let rate = tc.draw(integers(-1_000_i32..=999));
+        let grams = tc.draw(integers(0_i32..=999));
+        assert_quote(rate, grams);
+    });
 }
 
-proptest::proptest! {
-    #[test]
-    fn val_rate_generated_exact_products_never_round(rate in -1000_i32..1000, grams in 0_i32..1000) {
-        let decision = admit_inline(&bounded_rate_rule("g","USD"));
-        let slice = Value::object([("currency",Value::String("USD".into())),("rate",num(&rate.to_string())),("grams",num(&grams.to_string()))]);
-        let evaluated = run_default(&decision, slice).unwrap();
-        let expected = norn_ir::RuntimeValue::from_json_text((rate*grams).to_string()).unwrap();
-        proptest::prop_assert_eq!(evaluated.output.commands[0].get("value"),Some(&expected));
-    }
+fn admit_generated_fold(fixture: &str, root: &str) -> AdmittedDecision {
+    let path = format!("crates/norn-decisions/tests/fixtures/{fixture}.json");
+    let rules = support::generated_rules(&path);
+    let helpers = rules
+        .iter()
+        .filter(|(_, rule)| rule.contract == Some(norn_ir::RuleContractV2::SubDecision))
+        .map(|(id, rule)| (id.clone(), rule.clone()))
+        .collect();
+    AdmittedDecision::admit(&rules[root], &helpers, binding()).unwrap()
 }
 
-proptest::proptest! {
-    #[test]
-    fn val_env_scalar_root_scale_and_shape_change_the_pin(first in 0_u8..=18, second in 0_u8..=18, first_array in proptest::bool::ANY, second_array in proptest::bool::ANY) {
-        let pin = |scale:u8,array:bool| {
-            let scalar = serde_json::json!({"type":"number","nornType":{"kind":"decimal","scale":scale}});
-            let schema = if array { serde_json::json!({"type":"array","items":scalar}) } else { scalar };
-            norn_expr::ZenTypeEnv::input_only(BTreeMap::new(),norn_expr::EnvOptions::default()).unwrap().bind_exact_schema("demo.root",&serde_json::from_value(schema).unwrap()).unwrap().reference().unwrap()
-        };
-        proptest::prop_assert_eq!(pin(first,first_array) == pin(second,second_array), first == second && first_array == second_array);
-    }
-}
-
-proptest::proptest! {
-    /// FOLD-AUTHORING-LINEAGE: generated typed folds preserve nested array elements.
-    #[test]
-    fn typed_authoring_ordered_fold_executes_the_declared_helper(
-        amounts in proptest::collection::vec(-1000_i64..=1000, 0..=32),
-    ) {
-        let rules = support::generated_rules("crates/norn-decisions/tests/fixtures/typed-ordered-fold.json");
-        let declared = rules["example.fold.total.rule"].clone();
-        let helpers = BTreeMap::from([("example.fold.step.rule".into(), rules["example.fold.step.rule"].clone())]);
-        let admitted = AdmittedDecision::admit(&declared, &helpers, binding()).unwrap();
+/// FOLD-AUTHORING-LINEAGE: generated typed folds preserve nested array elements.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn typed_authoring_ordered_fold_executes_the_declared_helper() {
+    let admitted = admit_generated_fold("typed-ordered-fold", "example.fold.total.rule");
+    generated(|tc| {
+        let amounts = tc.draw(gs::vecs(integers(-1000_i64..=1000)).max_size(32));
         let ids: Vec<_> = (0..amounts.len()).map(|n| format!("id{n:02}")).collect();
-        let items: Vec<_> = ids.iter().zip(&amounts).rev().map(|(id, n)| json!({"id":id,"amount":n})).collect();
-        let result = run(&admitted, value(&json!({"items":items,"initial":{"total":0,"count":0,"ids":[],"segments":[]}})), event(), EvaluationBudget::new(2_000_000)).unwrap();
-        let expected = value(&json!({"actionId":"total","state":{"total":amounts.iter().sum::<i64>(),"count":amounts.len(),"ids":ids,"segments":amounts.iter().map(|n| vec![n]).collect::<Vec<_>>()}}));
-        proptest::prop_assert_eq!(norn_ir::RuntimeValue::Object(result.output.commands[0].clone()), norn_decisions::value_to_runtime(&expected).unwrap());
-    }
+        let items: Vec<_> = ids
+            .iter()
+            .zip(&amounts)
+            .rev()
+            .map(|(id, n)| json!({"id":id,"amount":n}))
+            .collect();
+        let initial = json!({"total":0,"count":0,"ids":[],"segments":[]});
+        let result = fold_output(&admitted, initial, json!(items)).unwrap();
+        let segments: Vec<_> = amounts.iter().map(|n| [n]).collect();
+        let expected = json!({"actionId":"total","state":{"total":amounts.iter().sum::<i64>(), "count":amounts.len(), "ids":ids, "segments":segments}});
+        assert_eq!(
+            result.output.commands[0],
+            exact_record(&expected.to_string())
+        );
+    });
 }
 
 #[test]
 fn cp3_typed_declarations_preserve_sale_scrap_and_melt_allocations() {
-    let rules = support::generated_rules("crates/norn-decisions/tests/fixtures/jewelry-folds.json");
-    let helpers = rules
-        .iter()
-        .filter(|(_, r)| r.contract == Some(norn_ir::RuleContractV2::SubDecision))
-        .map(|(id, r)| (id.clone(), r.clone()))
-        .collect();
-    let admitted =
-        AdmittedDecision::admit(&rules["jewelry.fold.plan.rule"], &helpers, binding()).unwrap();
+    let admitted = admit_generated_fold("jewelry-folds", "jewelry.fold.plan.rule");
     let input = json!({
         "opening":{"resource_code":"a","quantity":100,"unit":"g","currency":null,"valuation_method":"fifo","gross_quantity":100,"purity":1000,"valuation_currency":"USD","book_value":1000},
         "scrap":{"resource_code":"b","gross":25,"purity":800,"value":180,"unit":"g","currency":"USD"},
@@ -2015,7 +2037,7 @@ fn cp3_typed_declarations_preserve_sale_scrap_and_melt_allocations() {
     };
     let result = evaluate(&input).unwrap();
     assert!(result.output.facts.is_empty() && result.output.timers.is_empty());
-    let plan = norn_ir::RuntimeValue::Object(result.output.commands[0].clone());
+    let plan = RuntimeValue::Object(result.output.commands[0].clone());
     for (path, expected) in [
         ("/complete", "true"),
         ("/needs_approval", "true"),
@@ -2042,7 +2064,7 @@ fn cp3_typed_declarations_preserve_sale_scrap_and_melt_allocations() {
     ] {
         assert_eq!(
             plan.pointer(path),
-            Some(&norn_ir::RuntimeValue::from_json_text(expected).unwrap()),
+            Some(&RuntimeValue::from_json_text(expected).unwrap()),
             "{path}"
         );
     }
@@ -2055,21 +2077,18 @@ fn cp3_typed_declarations_preserve_sale_scrap_and_melt_allocations() {
     let command = &evaluate(&boundary).unwrap().output.commands[0];
     assert_eq!(command["needs_approval"].as_bool(), Some(false));
     assert_eq!(command["complete"].as_bool(), Some(true));
+    let changed = |path, value| {
+        let mut sample = input.clone();
+        *sample.pointer_mut(path).unwrap() = value;
+        sample
+    };
     let mut missing_loss = input.clone();
     missing_loss["products"].as_array_mut().unwrap().remove(1);
-    assert_eq!(
-        evaluate(&missing_loss).unwrap().output.commands[0]["complete"].as_bool(),
-        Some(false)
-    );
-    let mut bad_unit = input.clone();
-    bad_unit["opening"]["unit"] = json!("kg");
-    assert!(evaluate(&bad_unit).is_err());
-    let mut bad_opening = input.clone();
-    bad_opening["opening"]["purity"] = json!(1100);
-    assert_eq!(
-        evaluate(&bad_opening).unwrap().output.commands[0]["complete"].as_bool(),
-        Some(false)
-    );
+    for sample in [missing_loss, changed("/opening/purity", json!(1100))] {
+        let result = evaluate(&sample).unwrap();
+        assert_eq!(result.output.commands[0]["complete"].as_bool(), Some(false));
+    }
+    assert!(evaluate(&changed("/opening/unit", json!("kg"))).is_err());
     let mut inexact_ratio = input.clone();
     inexact_ratio["opening"]["quantity"] = json!(2);
     inexact_ratio["opening"]["gross_quantity"] = json!(2);
@@ -2083,9 +2102,7 @@ fn cp3_typed_declarations_preserve_sale_scrap_and_melt_allocations() {
         {"resource_code":"b-loss","gross":1,"purity":1000,"kind":"loss","unit":"g","currency":"USD"}
     ]);
     assert!(evaluate(&inexact_ratio).is_err());
-    let mut bad_purity = input;
-    bad_purity["scrap"]["purity"] = json!(1100);
-    if let Ok(result) = evaluate(&bad_purity) {
+    if let Ok(result) = evaluate(&changed("/scrap/purity", json!(1100))) {
         assert_eq!(result.output.commands[0]["complete"].as_bool(), Some(false));
     }
 }
@@ -2093,27 +2110,10 @@ fn cp3_typed_declarations_preserve_sale_scrap_and_melt_allocations() {
 #[test]
 fn val_exact_decision_assignment_admits_and_evaluates_temporal_and_decimal_expressions()
 -> Result<(), Box<dyn std::error::Error>> {
-    use norn_ir::{PropertyAdditivity, PropertyType, Rounding, WholeNumber};
-
-    let decimal_site =
-        |scale: u64, rounding: Rounding| -> Result<Json, Box<dyn std::error::Error>> {
-            Ok(json!({
-                "type": "number",
-                "nornType": serde_json::to_value(PropertyType::Decimal {
-                    additivity: PropertyAdditivity::Undeclared {},
-                    scale: WholeNumber(scale),
-                    rounding: Some(rounding),
-                    unit: None,
-                    currency_source: None,
-                    per_unit: None,
-                    unit_source: Vec::new(),
-                })?
-            }))
-        };
-
+    let decimal_site = |mode| json!({"type":"number", "nornType":scale_two_site(Some(mode))});
     let slice = closed(&json!({
         "flag": { "type": "boolean" },
-        "hours": decimal_site(2, Rounding::Refuse)?,
+        "hours": decimal_site(Rounding::Refuse),
         "start_date": { "type": "string" },
         "end_date": { "type": "string" },
         "start_ts": { "type": "string" },
@@ -2128,7 +2128,7 @@ fn val_exact_decision_assignment_admits_and_evaluates_temporal_and_decimal_expre
     root["outputSchema"]["properties"]["commands"]["items"] = closed(&json!({
         "actionId": { "type": "string" },
         "valid": { "type": "boolean" },
-        "value": decimal_site(2, Rounding::HalfEven)?
+        "value": decimal_site(Rounding::HalfEven)
     }));
 
     let parsed_rule: norn_ir::RuleRoot = serde_json::from_value(root)?;
@@ -2158,14 +2158,12 @@ fn val_exact_decision_assignment_admits_and_evaluates_temporal_and_decimal_expre
                 .first()
                 .ok_or("expected one command")?;
             assert_eq!(
-                command
-                    .get("valid")
-                    .and_then(norn_ir::RuntimeValue::as_bool),
+                command.get("valid").and_then(RuntimeValue::as_bool),
                 Some(valid)
             );
             assert_eq!(
                 command.get("value"),
-                Some(&norn_ir::RuntimeValue::from_json_text(amount)?)
+                Some(&RuntimeValue::from_json_text(amount)?)
             );
         } else {
             assert!(outcome.is_err(), "zero divisor");
@@ -2325,7 +2323,7 @@ fn time_window_decision_truth_table() {
         assert_eq!(command["ends_at"].as_str(), Some(ends));
         assert_eq!(
             command["duration_seconds"],
-            norn_ir::RuntimeValue::from_json_text(seconds).unwrap()
+            RuntimeValue::from_json_text(seconds).unwrap()
         );
         assert_eq!(command["proper_interval"].as_bool(), Some(proper));
     }
@@ -2370,9 +2368,7 @@ fn edmonton_2025b_and_2026c_decision_evaluation_and_mismatch_refusal() -> Built<
         let output = evaluate_in(&decision, &slice, &event, budget, bundle)?;
         let command = output.output.commands.first().ok_or("missing command")?;
         assert_eq!(
-            command
-                .get("starts_at")
-                .and_then(norn_ir::RuntimeValue::as_str),
+            command.get("starts_at").and_then(RuntimeValue::as_str),
             Some(expected)
         );
         assert!(matches!(

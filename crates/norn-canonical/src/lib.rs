@@ -2259,7 +2259,11 @@ mod direct {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use norn_testkit::hegel::{
+        self, Hegel, Settings,
+        generators::{self as gs, Generator as _, PrintableGenerator},
+    };
 
     #[test]
     fn verbatim_meter_preserves_bytes_and_partial_budget_charges() {
@@ -2309,42 +2313,28 @@ mod tests {
         }
     }
 
-    fn arb_string() -> impl Strategy<Value = String> {
-        prop::collection::vec(any::<char>(), 0..8)
-            .prop_map(|characters| characters.into_iter().collect())
-    }
-
-    fn arb_number() -> impl Strategy<Value = String> {
-        prop::sample::select(vec![
-            "0".to_owned(),
-            "1".to_owned(),
-            "-1".to_owned(),
-            "1.25".to_owned(),
-            "10.0".to_owned(),
-            "0.0010".to_owned(),
-            "1e3".to_owned(),
-            "-2.50e-2".to_owned(),
-        ])
-    }
-
-    fn arb_json() -> impl Strategy<Value = JsonValue> {
-        let leaf = prop_oneof![
-            Just(JsonValue::Null),
-            any::<bool>().prop_map(JsonValue::Bool),
-            arb_number().prop_map(JsonValue::Number),
-            arb_string().prop_map(JsonValue::String),
+    #[cfg(not(target_arch = "wasm32"))]
+    fn json_values() -> impl PrintableGenerator<JsonValue> {
+        let leaf = hegel::one_of![
+            gs::just(JsonValue::Null),
+            gs::booleans().map(JsonValue::Bool),
+            gs::sampled_from(&["0", "1", "-1", "1.25", "10.0", "0.0010", "1e3", "-2.50e-2"])
+                .map(|number| JsonValue::Number(number.to_owned())),
+            gs::text().max_size(7).map(JsonValue::String),
         ];
-        leaf.prop_recursive(3, 32, 4, |inner| {
-            prop_oneof![
-                prop::collection::vec(inner.clone(), 0..4).prop_map(JsonValue::Array),
-                prop::collection::btree_map(arb_key(), inner, 0..4).prop_map(JsonValue::Object),
+        gs::recursive(leaf, |inner| {
+            let key = gs::text()
+                .alphabet("abcdefghijklmnopqrstuvwxyz")
+                .max_size(7);
+            hegel::one_of![
+                gs::vecs(inner.clone()).max_size(3).map(JsonValue::Array),
+                gs::btree_maps(key, inner)
+                    .max_size(3)
+                    .map(JsonValue::Object),
             ]
         })
-    }
-
-    fn arb_key() -> impl Strategy<Value = String> {
-        prop::collection::vec(b'a'..=b'z', 0..8)
-            .prop_map(|bytes| bytes.into_iter().map(char::from).collect())
+        .max_depth(3)
+        .max_leaves(32)
     }
 
     fn nested_array_json(depth: usize) -> String {
@@ -2389,33 +2379,46 @@ mod tests {
         );
     }
 
-    proptest! {
-        #[test]
-        fn parse_serialize_parse_is_stable(value in arb_json()) {
-            let bytes = serialize(&value);
-            prop_assert!(bytes.is_ok());
-            let bytes = bytes.unwrap_or_default();
-            let parsed = parse(&bytes);
-            prop_assert!(parsed.is_ok());
-            let parsed = parsed.unwrap_or(JsonValue::Null);
-            let roundtrip = serialize(&parsed);
-            prop_assert!(roundtrip.is_ok());
-            let roundtrip = roundtrip.unwrap_or_default();
-            prop_assert_eq!(&roundtrip, &bytes);
-            let reparsed = parse(&roundtrip);
-            prop_assert!(reparsed.is_ok());
-            prop_assert_eq!(reparsed.ok(), Some(parsed));
-        }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn parse_serialize_parse_is_stable() {
+        Hegel::new(|tc| {
+            let value = tc.draw(json_values());
+            let bytes = serialize(&value).expect("serialize generated JSON");
+            let parsed = parse(&bytes).expect("parse canonical JSON");
+            let roundtrip = serialize(&parsed).expect("serialize parsed JSON");
+            assert_eq!(roundtrip, bytes);
+            assert_eq!(parse(&roundtrip), Ok(parsed));
+        })
+        .settings(Settings::new().test_cases(256))
+        .run();
+    }
 
-        #[test]
-        fn norn1_hash_is_stable_across_key_order_permutations(
-            first in -100_000_i64..100_000_i64,
-            second in -100_000_i64..100_000_i64,
-        ) {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn norn1_hash_is_stable_across_key_order_permutations() {
+        Hegel::new(|tc| {
+            let integer = || gs::integers::<i64>().min_value(-100_000).max_value(99_999);
+            let first = tc.draw(integer());
+            let second = tc.draw(integer());
             let left = format!(r#"{{"b":{second},"a":{{"d":{first},"c":true}}}}"#);
             let right = format!(r#"{{"a":{{"c":true,"d":{first}}},"b":{second}}}"#);
-            prop_assert_eq!(HashProfile::Norn1.hash_json(left), HashProfile::Norn1.hash_json(right));
-        }
+            assert_eq!(
+                HashProfile::Norn1.hash_json(left),
+                HashProfile::Norn1.hash_json(right)
+            );
+            let value = tc.draw(gs::integers::<i64>());
+            let exact = |text| {
+                let raw = serde_json::value::RawValue::from_string(text).expect("raw");
+                canonical_json_exact_of(&raw).expect("exact commitment")
+            };
+            assert_eq!(
+                exact(format!(r#"{{"z":{value},"a":{{"y":1,"x":0}}}}"#)),
+                exact(format!(r#"{{"a":{{"x":0,"y":1}},"z":{value}}}"#))
+            );
+        })
+        .settings(Settings::new().test_cases(256))
+        .run();
     }
 
     #[test]
@@ -2732,17 +2735,6 @@ mod tests {
             serde_json::from_str(r#"{"a":1,"a":2}"#).expect("raw");
         assert!(canonical_json_exact_of(duplicate).is_err());
     }
-
-    proptest::proptest! {
-        #[test]
-        fn generated_commitments_ignore_member_order(value in proptest::prelude::any::<i64>()) {
-            let left: &serde_json::value::RawValue = &serde_json::value::RawValue::from_string(
-                format!(r#"{{"z":{value},"a":{{"y":1,"x":0}}}}"#)).expect("raw");
-            let right: &serde_json::value::RawValue = &serde_json::value::RawValue::from_string(
-                format!(r#"{{"a":{{"x":0,"y":1}},"z":{value}}}"#)).expect("raw");
-            proptest::prop_assert_eq!(canonical_json_exact_of(left).expect("left"), canonical_json_exact_of(right).expect("right"));
-        }
-    }
 }
 
 /// INGEST-CANONICAL-ONCE-1: the direct encoding agrees with the text path on
@@ -2753,7 +2745,11 @@ mod direct_equivalence {
     #![allow(clippy::unwrap_used, clippy::expect_used, reason = "equivalence test")]
     use std::collections::BTreeMap;
 
-    use proptest::prelude::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use norn_testkit::hegel::{
+        self, Hegel, Settings,
+        generators::{self as gs, Generator as _, PrintableGenerator},
+    };
     use serde::Serialize;
     use serde::ser::SerializeMap as _;
     use serde_json::Value;
@@ -2943,44 +2939,43 @@ mod direct_equivalence {
         Bytes
     }
 
-    fn arb_string() -> impl Strategy<Value = String> {
-        prop::collection::vec(
-            prop_oneof![
-                Just('a'),
-                Just('e'),
-                Just('\u{301}'),
-                Just('\u{e9}'),
-                Just('"'),
-                Just('\\'),
-                Just('\n'),
-                Just('\u{1}'),
-                Just('\u{1f}'),
-                Just('\u{7f}'),
-                Just('\u{2028}'),
-                Just('\u{1f600}'),
-                any::<char>(),
-            ],
-            0..6,
-        )
-        .prop_map(|chars| chars.into_iter().collect())
+    #[cfg(not(target_arch = "wasm32"))]
+    fn strings() -> impl PrintableGenerator<String> {
+        const EDGE_CASES: [char; 12] = [
+            'a', 'e', '\u{301}', 'é', '"', '\\', '\n', '\u{1}', '\u{1f}', '\u{7f}', '\u{2028}',
+            '😀',
+        ];
+        gs::vecs(hegel::one_of![
+            gs::sampled_from(&EDGE_CASES),
+            gs::characters()
+        ])
+        .max_size(5)
+        .map(|chars| chars.into_iter().collect())
     }
 
-    fn arb_value() -> impl Strategy<Value = Value> {
-        let leaf = prop_oneof![
-            Just(Value::Null),
-            any::<bool>().prop_map(Value::Bool),
-            any::<i64>().prop_map(Value::from),
-            any::<u64>().prop_map(Value::from),
-            any::<f64>().prop_map(Value::from),
-            arb_string().prop_map(Value::String),
+    #[cfg(not(target_arch = "wasm32"))]
+    fn json_values() -> impl PrintableGenerator<Value> {
+        let leaf = hegel::one_of![
+            gs::just(Value::Null),
+            gs::booleans().map(Value::Bool),
+            gs::integers::<i64>().map(Value::from),
+            gs::integers::<u64>().map(Value::from),
+            gs::floats::<f64>()
+                .allow_nan(true)
+                .allow_infinity(true)
+                .map(Value::from),
+            strings().map(Value::String),
         ];
-        leaf.prop_recursive(4, 48, 5, |inner| {
-            prop_oneof![
-                prop::collection::vec(inner.clone(), 0..5).prop_map(Value::Array),
-                prop::collection::btree_map(arb_string(), inner, 0..5)
-                    .prop_map(|map| Value::Object(map.into_iter().collect())),
+        gs::recursive(leaf, |inner| {
+            hegel::one_of![
+                gs::vecs(inner.clone()).max_size(4).map(Value::Array),
+                gs::btree_maps(strings(), inner)
+                    .max_size(4)
+                    .map(|map| Value::Object(map.into_iter().collect())),
             ]
         })
+        .max_depth(4)
+        .max_leaves(48)
     }
 
     /// The string writer as it was: NFC, then one character at a time.
@@ -3009,27 +3004,32 @@ mod direct_equivalence {
         output
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(2_000))]
-        #[test]
-        fn arbitrary_values_agree(value in arb_value()) {
-            prop_assert!(agrees(&value));
-        }
-
-        #[test]
-        fn strings_are_written_as_one_character_at_a_time(value in arb_string()) {
-            let mut output = String::new();
-            super::write_string(&value, &mut output);
-            prop_assert_eq!(output, write_string_by_character(&value));
-        }
-
-        #[test]
-        fn canonical_json_byte_len_agrees_with_canonical_json_of(value in arb_value()) {
-            prop_assert_eq!(
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn arbitrary_values_agree() {
+        Hegel::new(|tc| {
+            let value = tc.draw(json_values());
+            assert!(agrees(&value));
+            assert_eq!(
                 super::canonical_json_byte_len(&value),
                 super::canonical_json_of(&value).map(|bytes| bytes.len())
             );
-        }
+        })
+        .settings(Settings::new().test_cases(2_000))
+        .run();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn strings_are_written_as_one_character_at_a_time() {
+        Hegel::new(|tc| {
+            let value = tc.draw(strings());
+            let mut output = String::new();
+            super::write_string(&value, &mut output);
+            assert_eq!(output, write_string_by_character(&value));
+        })
+        .settings(Settings::new().test_cases(2_000))
+        .run();
     }
 
     #[test]

@@ -31,7 +31,7 @@ use norn_expr::{
 };
 use norn_ir::{
     InterfaceDef, InterfaceName, ObjectTypeName, PropertyType, PropertyTypeName,
-    ResourceLimitProfile, TextFormat, TimezonePolicy, UnitRef, UnitSystem,
+    ResourceLimitProfile, Rounding, TextFormat, TimezonePolicy, UnitRef, UnitSystem,
 };
 
 /// Pinned content hash of the retail fixture environment (no `self`/`input`
@@ -832,14 +832,27 @@ fn val_round_defaults_preserve_v1_pins_and_strict_legacy_decoding() {
         )
         .unwrap()
     };
-    let decimal = |rounding| Type::Decimal {
-        scale: 2,
+    let decimal = |scale, rounding| Type::Decimal {
+        scale,
         unit: None,
         rounding,
         currency_source: None,
         per_unit: None,
     };
-    let bytes = fields(decimal(norn_ir::Rounding::Refuse))
+    let modes = [
+        Rounding::TowardZero,
+        Rounding::HalfEven,
+        Rounding::HalfAwayFromZero,
+        Rounding::Floor,
+    ];
+    for scale in 0..=18 {
+        let hash = |mode| fields(decimal(scale, mode)).content_sha256().unwrap();
+        let omitted = hash(Rounding::effective(None));
+        assert_eq!(omitted, hash(Rounding::effective(Some(Rounding::Refuse))));
+        let hashes: BTreeSet<_> = modes.into_iter().map(hash).chain([omitted]).collect();
+        assert_eq!(hashes.len(), modes.len() + 1);
+    }
+    let bytes = fields(decimal(2, Rounding::Refuse))
         .canonical_json()
         .unwrap();
     let canonical: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -863,14 +876,7 @@ fn val_round_defaults_preserve_v1_pins_and_strict_legacy_decoding() {
         (decoded.kind.as_str(), decoded.scale, decoded.unit),
         ("decimal", 2, None)
     );
-    let mut hashes = BTreeSet::from([fields(decimal(norn_ir::Rounding::Refuse))
-        .content_sha256()
-        .unwrap()]);
-    for mode in [
-        norn_ir::Rounding::TowardZero,
-        norn_ir::Rounding::HalfEven,
-        norn_ir::Rounding::HalfAwayFromZero,
-    ] {
+    for mode in modes {
         let mut model = Model::retail();
         let property = model
             .object_types
@@ -888,9 +894,11 @@ fn val_round_defaults_preserve_v1_pins_and_strict_legacy_decoding() {
             per_unit: None,
             unit_source: Vec::new(),
         };
-        assert_eq!(field(&model.env(), "retail.Sku", "price").0, decimal(mode));
-        let env = fields(decimal(mode));
-        assert!(hashes.insert(env.content_sha256().unwrap()));
+        assert_eq!(
+            field(&model.env(), "retail.Sku", "price").0,
+            decimal(2, mode)
+        );
+        let env = fields(decimal(2, mode));
         assert_ne!(env.canonical_json().unwrap(), bytes);
         let value: serde_json::Value =
             serde_json::from_slice(&env.canonical_json().unwrap()).unwrap();
@@ -927,14 +935,27 @@ fn val_env_v2_binds_currency_sources_and_preserves_v1_projection() {
         )
         .unwrap()
     };
+    let assert_projection = |a: &str, b: &str| {
+        let (first, second) = (env(a), env(b));
+        let current = first.reference().unwrap();
+        assert_eq!(current.version, TYPE_ENV_VERSION);
+        assert_eq!(current == second.reference().unwrap(), a == b);
+        assert_eq!(
+            first.reference_at_version(V1).unwrap(),
+            second.reference_at_version(V1).unwrap()
+        );
+    };
+    assert_projection("currency", "settlement_currency");
+    #[cfg(not(target_arch = "wasm32"))]
+    norn_testkit::hegel::Hegel::new(|tc| {
+        use norn_testkit::hegel::generators::text;
+        const LOWERCASE: &str = "abcdefghijklmnopqrstuvwxyz";
+        let names = || text().alphabet(LOWERCASE).min_size(1).max_size(12);
+        assert_projection(&tc.draw(names()), &tc.draw(names()));
+    })
+    .settings(norn_testkit::hegel::Settings::new().test_cases(256))
+    .run();
     let first = env("currency");
-    let second = env("settlement_currency");
-    assert_eq!(first.reference().unwrap().version, TYPE_ENV_VERSION);
-    assert_ne!(first.reference().unwrap(), second.reference().unwrap());
-    assert_eq!(
-        first.reference_at_version(V1).unwrap(),
-        second.reference_at_version(V1).unwrap()
-    );
     let old = first.reference_at_version(V1).unwrap();
     assert_ne!(old.sha256, first.reference_at_version(V2).unwrap().sha256);
     let bytes: serde_json::Value =
@@ -1040,18 +1061,18 @@ fn val_env_scalar_and_array_roots_are_pinned_and_rates_refuse_v1() {
             .bind_exact_schema("demo.root", &serde_json::from_value(value).expect("schema"))
             .expect("exact root")
     };
-    let scalar = serde_json::json!({"type":"number","nornType":{"kind":"decimal","scale":2}});
-    let changed = serde_json::json!({"type":"number","nornType":{"kind":"decimal","scale":3}});
-    assert_ne!(
-        bind(scalar.clone()).reference().expect("scalar pin"),
-        bind(changed).reference().expect("changed pin")
-    );
-    assert_ne!(
-        bind(scalar.clone()).reference().expect("scalar pin"),
-        bind(serde_json::json!({"type":"array","items":scalar}))
-            .reference()
-            .expect("array pin")
-    );
+    let mut pins = BTreeSet::new();
+    for scale in 0..=18 {
+        let scalar =
+            serde_json::json!({"type":"number","nornType":{"kind":"decimal","scale":scale}});
+        for schema in [
+            scalar.clone(),
+            serde_json::json!({"type":"array","items":scalar}),
+        ] {
+            let pin = bind(schema).reference().expect("root pin");
+            assert!(pins.insert((pin.id, pin.version, pin.sha256)));
+        }
+    }
     let rate = serde_json::json!({"type":"number","nornType":{"kind":"decimal","scale":2,"currencySource":{"links":[],"property":"currency"},"perUnit":{"system":"ucum","code":"g"}}});
     for schema in [
         rate.clone(),
