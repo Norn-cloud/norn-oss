@@ -17,9 +17,13 @@
 
 use std::path::{Path, PathBuf};
 
+use super::approvals::{
+    APPROVAL_ID, assert_approval_waiting, assert_dispatched, assert_parked, assert_status, gate,
+    gate_asking, pending,
+};
 use super::step_cell::{
-    APPROVER, Cell, DERIVES_LOSS, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE,
-    admit_and_install, call, call_with, cell_on, melt_body, melt_store_on, not_executed,
+    APPROVER, Cell, DERIVES_LOSS, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE, call,
+    call_with, cell_on, melt_body, melt_store_on, not_executed,
 };
 use norn_api::timers::{DueWork, next_due, run_due};
 use norn_cell::engine::{
@@ -32,8 +36,6 @@ use norn_kernel::LogicalTime;
 use norn_testkit::hegel;
 use serde_json::{Value, json};
 
-const APPROVAL_ID: &str = "ops.melt_approval";
-
 fn file(path: &Path) -> NativeEngine {
     NativeEngine::open(path, StoreOptions::default()).unwrap()
 }
@@ -45,14 +47,6 @@ fn store(path: &Path) -> CellStore<NativeEngine> {
         DERIVES_LOSS,
         norn_api::action_admission::prepare_action_model,
     )
-}
-
-/// Install the approval gating the melt action, deciders `admin`.
-fn gate<E: SqlEngine>(cell: &Cell<E>) {
-    let body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
-        "action": MELT_ACTION, "decider": { "roles": ["admin"] },
-        "question": "Convert this melt?", "risk": "high" } });
-    admit_and_install(cell, body, None);
 }
 
 /// The melt object as the operator reads it: its status and document.
@@ -81,10 +75,8 @@ fn retry<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
 /// decision id.
 fn parked(path: &Path) -> String {
     let cell = cell_on(file(path), true);
-    gate(&cell);
-    let (status, parked) = retry(&cell);
-    assert_eq!(status, 202, "{parked}");
-    parked["decision"]["id"].as_str().unwrap().to_owned()
+    gate(&cell, None);
+    assert_parked(retry(&cell))
 }
 
 fn decide_with<E: SqlEngine>(cell: &Cell<E>, id: &str, key: &str) -> (u16, Value) {
@@ -99,8 +91,7 @@ fn approve<E: SqlEngine>(cell: &Cell<E>, id: &str) -> (u16, Value) {
 /// Where the approved call of `id` stands, read only: the approver's decide
 /// with another key answers `decision.resolved` with it, and runs nothing.
 fn standing<E: SqlEngine>(cell: &Cell<E>, id: &str) -> Value {
-    let (status, resolved) = decide_with(cell, id, "look-again");
-    assert_eq!(status, 409, "{resolved}");
+    let resolved = assert_status(decide_with(cell, id, "look-again"), 409);
     assert_eq!(resolved["code"], json!("decision.resolved"), "{resolved}");
     resolved["resolution"]["call"].clone()
 }
@@ -187,9 +178,7 @@ fn committed() -> Value {
 fn approved(path: &Path) -> String {
     let id = parked(path);
     let cell = cell_on(file(path), false);
-    let (status, decided) = approve(&cell, &id);
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
+    assert_approval_waiting(approve(&cell, &id));
     id
 }
 
@@ -230,8 +219,7 @@ fn reopened_approval_requires_the_requester_and_commits_once() {
                     assert_eq!(wake(&cell, NOW * 1000 + 1), DueWork::default());
                 }
                 Approver => {
-                    let (status, replayed) = approve(&cell, &id);
-                    assert_eq!(status, 200, "{replayed}");
+                    let replayed = assert_status(approve(&cell, &id), 200);
                     assert_eq!(replayed["outcome"], "replayed");
                     assert_eq!(
                         replayed["call"],
@@ -243,8 +231,7 @@ fn reopened_approval_requires_the_requester_and_commits_once() {
                     );
                 }
                 Requester => {
-                    let (status, receipt) = retry(&cell);
-                    assert_eq!(status, 200, "{receipt}");
+                    let receipt = assert_status(retry(&cell), 200);
                     assert_eq!(
                         receipt["outcome"],
                         if executed { "replayed" } else { "committed" }
@@ -289,15 +276,10 @@ fn a_requester_revoked_after_parking_never_gets_the_call_run() {
     let id = parked(&path);
     let mut cell = cell_on(file(&path), false);
     cell.principals = FixturePrincipals::new(REVOKED, std::sync::Arc::clone(&cell.caller));
-    let (status, decided) = approve(&cell, &id);
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    let (status, replayed) = approve(&cell, &id);
-    assert_eq!(status, 200, "{replayed}");
-    assert_eq!(replayed["call"], not_executed(), "{replayed}");
+    assert_approval_waiting(approve(&cell, &id));
+    assert_approval_waiting(approve(&cell, &id));
     assert_eq!(melt_as_approver(&cell), 404, "nothing ran on the old roles");
-    let (status, denied) = retry(&cell);
-    assert_eq!(status, 403, "{denied}");
+    assert_status(retry(&cell), 403);
     assert_eq!(melt_as_approver(&cell), 404);
     assert_eq!(standing(&cell, &id), not_executed());
 }
@@ -344,22 +326,18 @@ fn a_rivals_commit_cannot_be_attributed_to_the_original_approval() {
         let path = directory.path().join(format!("{rival_key}.sqlite"));
         let id = approved(&path);
         let cell = cell_on(file(&path), false);
-        let (status, other) = melt_call(&cell, "11", rival_key);
-        assert_eq!(status, 202, "{other}");
+        let other = assert_status(melt_call(&cell, "11", rival_key), 202);
         let other_id = other["decision"]["id"].as_str().unwrap();
         assert_ne!(other_id, id);
-        let (status, decided) = decide_with(&cell, other_id, "approve-other");
-        assert_eq!(status, 200, "{decided}");
-        let (status, created) = melt_call(&cell, "11", rival_key);
-        assert_eq!(status, 200, "{created}");
+        assert_status(decide_with(&cell, other_id, "approve-other"), 200);
+        assert_status(melt_call(&cell, "11", rival_key), 200);
 
         if rival_key == "operator-1" {
             let conflict = json!({ "committed": false, "code": "action.idempotency_conflict",
                 "state": "refused" });
             assert_eq!(standing(&cell, &id), conflict);
             let before = commit_count(&path);
-            let (status, replayed) = approve(&cell, &id);
-            assert_eq!(status, 200, "{replayed}");
+            let replayed = assert_status(approve(&cell, &id), 200);
             assert_eq!(replayed["call"], conflict, "{replayed}");
             assert_eq!(commit_count(&path), before);
             assert_eq!(melt(&cell).1["values"]["input_fine_g"], json!(11));
@@ -402,10 +380,7 @@ fn revise_gate_from<E: SqlEngine>(cell: &Cell<E>, revision: u64) {
     } else {
         format!("Convert this melt now ({revision})?")
     };
-    let body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
-        "action": MELT_ACTION, "decider": { "roles": ["admin"] },
-        "question": question, "risk": "high" } });
-    admit_and_install(cell, body, Some(revision));
+    gate_asking(cell, None, &question, Some(revision), &["admin"]);
 }
 
 /// APPROVAL-RECOVERY-UPGRADE: a cell whose approval was recorded
@@ -433,8 +408,7 @@ fn an_in_place_upgrade_backfills_approved_calls_as_a_restore_does() {
     revise_gate(&restored);
     for cell in [&upgraded, &restored] {
         assert_eq!(standing(cell, &id), not_executed());
-        let (status, again) = retry(cell);
-        assert_eq!(status, 202, "{again}");
+        let again = assert_status(retry(cell), 202);
         assert_ne!(again["decision"]["id"], json!(id), "{again}");
         assert_eq!(melt(cell).0, 404, "never under the old gate revision");
     }
@@ -444,13 +418,11 @@ fn an_in_place_upgrade_backfills_approved_calls_as_a_restore_does() {
 /// (its ask approved); the call's decision id.
 fn parked_step(path: &Path) -> String {
     let cell = cell_on(file(path), true);
-    gate(&cell);
-    let (status, opened) = start(&cell);
-    assert_eq!(status, 201, "{opened}");
+    gate(&cell, None);
+    assert_status(start(&cell), 201);
     let ask = pending_ids(&cell);
     assert_eq!(ask.len(), 1, "{ask:?}");
-    let (status, decided) = approve(&cell, &ask[0]);
-    assert_eq!(status, 200, "{decided}");
+    let decided = assert_status(approve(&cell, &ask[0]), 200);
     assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
     let approval = pending_ids(&cell);
     assert_eq!(approval.len(), 1, "{approval:?}");
@@ -461,9 +433,7 @@ fn parked_step(path: &Path) -> String {
 fn approved_step(path: &Path) -> String {
     let id = parked_step(path);
     let cell = cell_on(file(path), false);
-    let (status, decided) = approve(&cell, &id);
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
+    let decided = assert_approval_waiting(approve(&cell, &id));
     assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
     id
 }
@@ -476,9 +446,7 @@ fn start<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
 
 /// The decisions the approver may decide.
 fn pending_ids<E: SqlEngine>(cell: &Cell<E>) -> Vec<String> {
-    let query = format!("{SCOPE}&state=pending");
-    let (status, page) = call_with(cell, "GET", "/v1/decisions", &query, APPROVER, "");
-    assert_eq!(status, 200, "{page}");
+    let page = pending(cell, APPROVER);
     page["items"]
         .as_array()
         .unwrap()
@@ -487,10 +455,15 @@ fn pending_ids<E: SqlEngine>(cell: &Cell<E>) -> Vec<String> {
         .collect()
 }
 
+fn run_doc<E: SqlEngine>(cell: &Cell<E>) -> Value {
+    assert_status(
+        call_with(cell, "GET", "/v1/runs/melt-run", SCOPE, APPROVER, ""),
+        200,
+    )
+}
+
 fn run_state<E: SqlEngine>(cell: &Cell<E>) -> Value {
-    let (status, run) = call_with(cell, "GET", "/v1/runs/melt-run", SCOPE, APPROVER, "");
-    assert_eq!(status, 200, "{run}");
-    run["state"].clone()
+    run_doc(cell)["state"].clone()
 }
 
 /// APPROVAL-RECOVERY-STEP-BEFORE: a flow step's approved call waits for its
@@ -507,13 +480,10 @@ fn an_approved_step_call_runs_once_on_the_starters_retry() {
     assert_eq!(standing(&reopened, &id), not_executed());
     assert_eq!(next_due(&reopened.host).unwrap(), None);
     assert_eq!(wake(&reopened, NOW * 1000 + 1), DueWork::default());
-    let (status, replayed) = approve(&reopened, &id);
-    assert_eq!(status, 200, "{replayed}");
-    assert_eq!(replayed["call"], not_executed(), "{replayed}");
+    assert_approval_waiting(approve(&reopened, &id));
     assert_eq!(melt(&reopened).0, 404);
 
-    let (status, run) = start(&reopened);
-    assert_eq!(status, 200, "{run}");
+    let run = assert_status(start(&reopened), 200);
     assert_eq!(run["state"], json!("completed"), "{run}");
     assert_eq!(melt(&reopened).0, 200);
     assert_eq!(standing(&reopened, &id), committed());
@@ -571,11 +541,10 @@ fn assert_committed_outcome_delivery(delivery: OutcomeDelivery) {
         if let Some(at) = due {
             let woke = wake(&reopened, at);
             assert_eq!(woke.steps, 1, "{woke:?}");
-            assert!(woke.failed.is_empty(), "{woke:?}");
+            assert_eq!(woke.failed.len(), 0, "{woke:?}");
             assert_eq!(run_state(&reopened), json!("completed"));
         } else {
-            let (status, replayed) = approve(&reopened, &id);
-            assert_eq!(status, 200, "{replayed}");
+            let replayed = assert_status(approve(&reopened, &id), 200);
             assert_eq!(replayed["call"], committed(), "{replayed}");
             assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
         }
@@ -646,31 +615,30 @@ fn a_direct_call_with_a_steps_key_never_supplies_the_steps_outcome() {
     let pinned = format!("{SCOPE}&version={version}");
     let refused_every_way = || {
         for (query, input) in [(SCOPE, "12"), (pinned.as_str(), "12"), (SCOPE, "11")] {
-            let (status, refused) = call_with(
-                &cell,
-                "POST",
-                &format!("/v1/actions/{MELT_ACTION}"),
-                query,
-                OPERATOR,
-                &melt_body("melt-7", input, "10", &key),
+            let refused = assert_status(
+                call_with(
+                    &cell,
+                    "POST",
+                    &format!("/v1/actions/{MELT_ACTION}"),
+                    query,
+                    OPERATOR,
+                    &melt_body("melt-7", input, "10", &key),
+                ),
+                400,
             );
-            assert_eq!(status, 400, "{refused}");
             assert_eq!(refused["code"], json!("request.invalid"), "{refused}");
         }
     };
     refused_every_way();
     assert_eq!(pending_ids(&cell), vec![id.clone()], "nothing parked");
-    let (status, decided) = approve(&cell, &id);
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
+    assert_approval_waiting(approve(&cell, &id));
     refused_every_way();
     assert_eq!(melt(&cell).0, 404, "nothing committed");
     assert_eq!(standing(&cell, &id), not_executed());
     assert_eq!(wake(&cell, NOW * 1000 + 1), DueWork::default());
     assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
 
-    let (status, run) = start(&cell);
-    assert_eq!(status, 200, "{run}");
+    let run = assert_status(start(&cell), 200);
     assert_eq!(run["state"], json!("completed"), "{run}");
     assert_eq!(standing(&cell, &id), committed());
 }
@@ -679,8 +647,7 @@ fn a_direct_call_with_a_steps_key_never_supplies_the_steps_outcome() {
 /// ask's decision id.
 fn asked(path: &Path) -> String {
     let cell = cell_on(file(path), true);
-    let (status, opened) = start(&cell);
-    assert_eq!(status, 201, "{opened}");
+    assert_status(start(&cell), 201);
     let ask = pending_ids(&cell);
     assert_eq!(ask.len(), 1, "{ask:?}");
     ask[0].clone()
@@ -723,10 +690,19 @@ fn before_ownership(path: &Path) {
 
 /// The melt run's convert step as the approver reads it: its status.
 fn convert_status<E: SqlEngine>(cell: &Cell<E>) -> Value {
-    let (status, run) = call_with(cell, "GET", "/v1/runs/melt-run", SCOPE, APPROVER, "");
-    assert_eq!(status, 200, "{run}");
+    let run = run_doc(cell);
     assert_eq!(run["steps"][1]["id"], json!("convert"), "{run}");
     run["steps"][1]["status"].clone()
+}
+
+fn assert_unowned_outcome_rejected(path: &Path, recover: impl FnOnce(&Cell)) {
+    before_ownership(path);
+    let cell = cell_on(file(path), false);
+    let (_, before) = melt(&cell);
+    recover(&cell);
+    assert_ne!(run_state(&cell), json!("completed"));
+    assert_eq!(convert_status(&cell), json!("failed"));
+    assert_eq!(melt(&cell).1, before, "the action never ran again");
 }
 
 /// S5a: a record under a step's call key is the step's outcome only when
@@ -749,14 +725,9 @@ fn a_record_under_a_steps_key_its_attempt_never_committed_is_never_replayed_as_i
             continue;
         }
         tried += 1;
-        before_ownership(&path);
-        let cell = cell_on(file(&path), false);
-        let (_status, before) = melt(&cell);
-        let (status, run) = start(&cell);
-        assert_eq!(status, 200, "{run}");
-        assert_ne!(run_state(&cell), json!("completed"));
-        assert_eq!(convert_status(&cell), json!("failed"));
-        assert_eq!(melt(&cell).1, before, "the action never ran again");
+        assert_unowned_outcome_rejected(&path, |cell| {
+            assert_status(start(cell), 200);
+        });
     }
     assert!(
         tried > 0,
@@ -777,15 +748,11 @@ fn an_unowned_record_under_a_steps_key_is_never_its_recovered_outcome() {
             continue;
         }
         tried += 1;
-        before_ownership(&path);
-        let cell = cell_on(file(&path), false);
-        let (_status, before) = melt(&cell);
-        let due = next_due(&cell.host).unwrap().expect("the outcome is due");
-        let woke = wake(&cell, due.max(NOW * 1000));
-        assert_eq!(woke.steps, 1, "{woke:?}");
-        assert_ne!(run_state(&cell), json!("completed"));
-        assert_eq!(convert_status(&cell), json!("failed"));
-        assert_eq!(melt(&cell).1, before, "the action never ran again");
+        assert_unowned_outcome_rejected(&path, |cell| {
+            let due = next_due(&cell.host).unwrap().expect("the outcome is due");
+            let woke = wake(cell, due.max(NOW * 1000));
+            assert_eq!(woke.steps, 1, "{woke:?}");
+        });
     }
     assert!(
         tried > 0,
@@ -862,9 +829,7 @@ fn a_step_approval_from_before_attempts_is_consumed_by_its_own_runs_retry_only()
         without_attempt(&path);
         {
             let cell = cell_on(file(&path), false);
-            let (status, decided) = approve(&cell, &id);
-            assert_eq!(status, 200, "{decided}");
-            assert_eq!(decided["call"], not_executed(), "{decided}");
+            let decided = assert_approval_waiting(approve(&cell, &id));
             assert_eq!(decided["run"]["id"], json!("melt-run"), "{decided}");
         }
         if elsewhere {
@@ -876,8 +841,7 @@ fn a_step_approval_from_before_attempts_is_consumed_by_its_own_runs_retry_only()
                 .unwrap();
         }
         let cell = cell_on(file(&path), false);
-        let (status, run) = start(&cell);
-        assert_eq!(status, 200, "{run}");
+        let run = assert_status(start(&cell), 200);
         if elsewhere {
             assert_ne!(run["state"], json!("completed"), "{run}");
             assert_eq!(melt(&cell).0, 404, "never by another run's retry");
@@ -901,15 +865,13 @@ fn a_denied_try_of_an_approved_step_call_leaves_the_step_pending() {
     let id = approved_step(&path);
     let mut cell = cell_on(file(&path), false);
     cell.principals = FixturePrincipals::new(REVOKED, std::sync::Arc::clone(&cell.caller));
-    let (status, run) = start(&cell);
-    assert_eq!(status, 200, "{run}");
+    assert_status(start(&cell), 200);
     assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
     assert_eq!(standing(&cell, &id), not_executed());
     drop(cell);
 
     let cell = cell_on(file(&path), false);
-    let (status, run) = start(&cell);
-    assert_eq!(status, 200, "{run}");
+    let run = assert_status(start(&cell), 200);
     assert_eq!(run["state"], json!("completed"), "{run}");
 }
 
@@ -926,16 +888,13 @@ fn an_approved_step_call_never_runs_after_its_attempt_ended() {
     let (step, _key) = step_and_key(&path);
     {
         let cell = cell_on(file(&path), false);
-        let (status, decided) = approve(&cell, &id);
-        assert_eq!(status, 200, "{decided}");
-        assert_eq!(decided["call"], not_executed(), "{decided}");
+        assert_approval_waiting(approve(&cell, &id));
     }
     end_attempt(&path, &step);
     let cell = cell_on(file(&path), false);
     assert_eq!(standing(&cell, &id), attempt_ended());
     let _run = start(&cell);
-    let (status, replayed) = approve(&cell, &id);
-    assert_eq!(status, 200, "{replayed}");
+    let replayed = assert_status(approve(&cell, &id), 200);
     assert_eq!(replayed["call"], attempt_ended(), "{replayed}");
     assert_eq!(melt(&cell).0, 404);
     assert_eq!(standing(&cell, &id), attempt_ended());
@@ -969,15 +928,13 @@ fn a_requester_verified_from_another_role_table_never_consumes_the_approval() {
     let mut cell = cell_on(file(&path), false);
     cell.principals = FixturePrincipals::new(NAMES, std::sync::Arc::clone(&cell.caller))
         .with_role_table("fixtures/2");
-    let (status, denied) = retry(&cell);
-    assert_eq!(status, 403, "{denied}");
+    assert_status(retry(&cell), 403);
     assert_eq!(melt(&cell).0, 404, "nothing ran");
     assert_eq!(standing(&cell, &id), not_executed());
     drop(cell);
 
     let cell = cell_on(file(&path), false);
-    let (status, receipt) = retry(&cell);
-    assert_eq!(status, 200, "{receipt}");
+    assert_status(retry(&cell), 200);
     assert_eq!(standing(&cell, &id), committed());
 }
 
@@ -998,8 +955,7 @@ fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_c
     let cell = cell_on(file(&path), false);
     let raced = std::cell::Cell::new(false);
     let as_starter = |starter: &RunStarter, dispatch: Dispatch<'_>| {
-        let (status, decided) = approve(&cell, &id);
-        assert_eq!(status, 200, "{decided}");
+        assert_status(approve(&cell, &id), 200);
         raced.set(true);
         cell.caller.record(Some(Caller {
             subject_id: starter.subject.clone(),
@@ -1040,8 +996,7 @@ fn an_attempt_that_ended_before_the_decision_never_gets_its_call_run() {
     let (step, _key) = step_and_key(&path);
     end_attempt(&path, &step);
     let cell = cell_on(file(&path), false);
-    let (status, decided) = approve(&cell, &id);
-    assert_eq!(status, 200, "{decided}");
+    let decided = assert_status(approve(&cell, &id), 200);
     assert_eq!(decided["call"], attempt_ended(), "{decided}");
     let _run = start(&cell);
     assert_eq!(melt(&cell).0, 404);
@@ -1052,58 +1007,15 @@ fn an_attempt_that_ended_before_the_decision_never_gets_its_call_run() {
 /// after the approval is recorded and before its call dispatches as its
 /// requester: what the decide answers for the call.
 fn approve_dispatching<E: SqlEngine>(cell: &Cell<E>, id: &str, before: &dyn Fn()) -> Value {
-    use norn_api::refusal::Refusal;
-    use norn_cell::flow_run::RunStarter;
-    use norn_cell_do::policy::Caller;
-    let as_caller = |subject: &str, roles: &[String]| Caller {
-        subject_id: subject.to_owned(),
-        roles: roles.to_vec(),
-        actor_kind: "user",
-        role_table: norn_cell_do::principal::FIXTURE_ROLES,
-        accountable_person: Some(subject.to_owned()),
-    };
-    cell.caller
-        .record(Some(as_caller("approver@steps", &["admin".to_owned()])));
-    let scope = norn_api::scope::ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    };
-    let body = norn_api::decisions::DecideRequest {
-        choice: "approve".into(),
-        note: None,
-        idempotency_key: "race-1".into(),
-    };
-    let reads = |capability: norn_api::authz::ReadCapability, object_type: &str| {
-        norn_cell_do::policy::collection_access(
-            cell.host.scope(),
-            "approver@steps",
-            capability,
-            object_type,
-        )
-    };
-    let as_requester = |requester: &RunStarter,
-                        dispatch: &mut dyn FnMut() -> Result<(), Refusal>| {
-        before();
-        cell.caller
-            .record(Some(as_caller(&requester.subject, &requester.roles)));
-        Some(dispatch())
-    };
-    let decided = norn_api::decisions::decide(
-        &cell.host,
-        &norn_api::decisions::DecideCall {
-            scope: &scope,
-            actor: Some("approver@steps"),
-            id,
-            body: &body,
-            now: LogicalTime::from_millis(NOW * 1000),
-        },
-        &reads,
-        &cell.handles,
-        &as_requester,
-    )
-    .unwrap();
-    cell.caller.record(None);
-    serde_json::to_value(decided.call.expect("the approved call was dispatched")).unwrap()
+    let call = assert_dispatched(
+        cell,
+        id,
+        "race-1",
+        NOW * 1000,
+        Some(norn_cell_do::principal::FIXTURE_ROLES),
+        before,
+    );
+    serde_json::to_value(call).unwrap()
 }
 
 /// The approver approves `id` through the decide service, and the gate is
@@ -1134,8 +1046,7 @@ fn of_two_approvals_of_a_steps_call_the_later_commit_binds() {
     let mut seen = vec![first.clone()];
     let mut later = None;
     for revision in 2..=17 {
-        let (status, run) = start(&cell);
-        assert_eq!(status, 200, "{run}");
+        assert_status(start(&cell), 200);
         let parked: Vec<String> = pending_ids(&cell)
             .into_iter()
             .filter(|id| !seen.contains(id))
@@ -1150,11 +1061,8 @@ fn of_two_approvals_of_a_steps_call_the_later_commit_binds() {
         revise_gate_from(&cell, revision);
     }
     let later = later.expect("a revision whose call id sorts first");
-    let (status, decided) = decide_with(&cell, &later, "approve-later");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    let (status, run) = start(&cell);
-    assert_eq!(status, 200, "{run}");
+    assert_approval_waiting(decide_with(&cell, &later, "approve-later"));
+    let run = assert_status(start(&cell), 200);
     assert_eq!(run["state"], json!("completed"), "{run}");
     assert_eq!(standing(&cell, &later), committed());
 }
@@ -1174,28 +1082,26 @@ fn a_recorded_refusal_stays_final_when_the_call_commits_under_another_approval()
         "state": "refused" });
     assert_eq!(standing(&cell, &id), changed);
 
-    let (status, parked) = retry(&cell);
-    assert_eq!(status, 202, "{parked}");
-    let other = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let other = assert_parked(retry(&cell));
     assert_ne!(other, id);
-    let (status, decided) = decide_with(&cell, &other, "approve-other");
-    assert_eq!(status, 200, "{decided}");
-    let (status, receipt) = retry(&cell);
-    assert_eq!(status, 200, "{receipt}");
+    assert_status(decide_with(&cell, &other, "approve-other"), 200);
+    assert_status(retry(&cell), 200);
     assert_eq!(standing(&cell, &other), committed());
     assert_eq!(standing(&cell, &id), changed, "final");
 }
 
 /// Retire the gate (its first revision): the melt action is ungated.
 fn retire_gate<E: SqlEngine>(cell: &Cell<E>) {
-    let (status, retired) = call(
-        cell,
-        "POST",
-        &format!("/v1/definitions/{APPROVAL_ID}:retire"),
-        OPERATOR,
-        &json!({ "expectedVersion": 1 }).to_string(),
+    assert_status(
+        call(
+            cell,
+            "POST",
+            &format!("/v1/definitions/{APPROVAL_ID}:retire"),
+            OPERATOR,
+            &json!({ "expectedVersion": 1 }).to_string(),
+        ),
+        200,
     );
-    assert_eq!(status, 200, "{retired}");
 }
 
 /// S6c: whether an approved call committed is read from the ledger alone,
@@ -1213,8 +1119,7 @@ fn an_opened_file_and_its_restored_export_attribute_a_commit_alike() {
     {
         let cell = cell_on(file(&path), false);
         retire_gate(&cell);
-        let (status, receipt) = retry(&cell);
-        assert_eq!(status, 200, "{receipt}");
+        assert_status(retry(&cell), 200);
     }
     file(&path)
         .execute_batch(r#"DROP TABLE "_norn_approved_call""#)
@@ -1227,8 +1132,7 @@ fn an_opened_file_and_its_restored_export_attribute_a_commit_alike() {
     assert_eq!(standing(&restored, &id), standing(&opened, &id));
     for (cell, at) in [(&opened, &path), (&restored, &target)] {
         let before = commit_count(at);
-        let (status, replayed) = approve(cell, &id);
-        assert_eq!(status, 200, "{replayed}");
+        let replayed = assert_status(approve(cell, &id), 200);
         assert_eq!(replayed["call"], committed(), "{replayed}");
         assert_eq!(commit_count(at), before, "nothing ran");
     }

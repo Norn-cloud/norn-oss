@@ -21,18 +21,18 @@ use super::step_cell::{
 use norn_cell::engine::SqlEngine;
 use serde_json::{Value, json};
 
-const APPROVAL_ID: &str = "ops.melt_approval";
+pub(super) const APPROVAL_ID: &str = "ops.melt_approval";
 
 /// Install the approval gating the melt action, deciders `admin`, signed by
 /// the operator.
-fn gate<E: SqlEngine>(cell: &Cell<E>, expires_in_ms: Option<u64>) {
+pub(super) fn gate<E: SqlEngine>(cell: &Cell<E>, expires_in_ms: Option<u64>) {
     gate_asking(cell, expires_in_ms, "Convert this melt?", None, &["admin"]);
 }
 
 /// [`gate`], asking `question` of `deciders`, replacing revision `replaces`
 /// when given: installing it again with another question or other deciders
 /// is a new definitions version.
-fn gate_asking<E: SqlEngine>(
+pub(super) fn gate_asking<E: SqlEngine>(
     cell: &Cell<E>,
     expires_in_ms: Option<u64>,
     question: &str,
@@ -52,6 +52,25 @@ fn gate_asking<E: SqlEngine>(
     step_cell::admit_and_install(cell, body, replaces);
 }
 
+pub(super) fn assert_status((status, body): (u16, Value), expected: u16) -> Value {
+    assert_eq!(status, expected, "{body}");
+    body
+}
+
+fn decision_id(response: &Value) -> String {
+    response["decision"]["id"].as_str().unwrap().to_owned()
+}
+
+pub(super) fn assert_parked(response: (u16, Value)) -> String {
+    decision_id(&assert_status(response, 202))
+}
+
+pub(super) fn assert_approval_waiting(response: (u16, Value)) -> Value {
+    let decided = assert_status(response, 200);
+    assert_eq!(decided["call"], not_executed(), "{decided}");
+    decided
+}
+
 fn melt7(key: &str) -> String {
     melt_body("melt-7", "12", "10", key)
 }
@@ -66,11 +85,12 @@ fn convert<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>, body: &str) -> (u16
     )
 }
 
-fn pending(cell: &Cell, auth: Option<&str>) -> Value {
+pub(super) fn pending<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>) -> Value {
     let query = format!("{SCOPE}&state=pending");
-    let (status, page) = call_with(cell, "GET", "/v1/decisions", &query, auth, "");
-    assert_eq!(status, 200, "{page}");
-    page
+    assert_status(
+        call_with(cell, "GET", "/v1/decisions", &query, auth, ""),
+        200,
+    )
 }
 
 fn decide<E: SqlEngine>(
@@ -85,9 +105,7 @@ fn decide<E: SqlEngine>(
 /// The run's starter retries its start: the exact retry drives the run, and
 /// runs a step's approved call under the starter's own authority.
 fn restart(cell: &Cell, run: &str) -> Value {
-    let (status, run) = crate::step_cell::start_melt(cell, OPERATOR, run);
-    assert_eq!(status, 200, "{run}");
-    run
+    assert_status(crate::step_cell::start_melt(cell, OPERATOR, run), 200)
 }
 
 fn melt_status(cell: &Cell) -> u16 {
@@ -99,8 +117,7 @@ fn melt_status(cell: &Cell) -> u16 {
 #[test]
 fn a_caller_without_the_right_parks_nothing() {
     let ungated = cell();
-    let (status, denied) = convert(&ungated, MEMBER, &melt7("member-1"));
-    assert_eq!(status, 403, "{denied}");
+    let denied = assert_status(convert(&ungated, MEMBER, &melt7("member-1")), 403);
     let gated = cell();
     gate(&gated, None);
     let (status, refused) = convert(&gated, MEMBER, &melt7("member-1"));
@@ -118,18 +135,16 @@ fn an_approved_call_commits_on_its_requesters_retry() {
     let cell = cell();
     gate(&cell, None);
     let body = melt7("operator-1");
-    let (status, parked) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 202, "{parked}");
+    let parked = assert_status(convert(&cell, OPERATOR, &body), 202);
     assert_eq!(parked["outcome"], json!("pending"));
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let id = decision_id(&parked);
     assert_eq!(melt_status(&cell), 404, "a parked call commits nothing");
 
     let (status, again) = convert(&cell, OPERATOR, &body);
     assert_eq!((status, &again), (202, &parked));
 
     assert_eq!(pending(&cell, OPERATOR)["total"], json!(0));
-    let (status, own) = decide(&cell, OPERATOR, &id, "approve");
-    assert_eq!(status, 404, "{own}");
+    assert_status(decide(&cell, OPERATOR, &id, "approve"), 404);
     assert_eq!(pending(&cell, MEMBER)["total"], json!(0));
 
     let page = pending(&cell, APPROVER);
@@ -146,9 +161,7 @@ fn an_approved_call_commits_on_its_requesters_retry() {
         })
     );
 
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
+    assert_approval_waiting(decide(&cell, APPROVER, &id, "approve"));
     assert_eq!(
         melt_status(&cell),
         404,
@@ -156,12 +169,10 @@ fn an_approved_call_commits_on_its_requesters_retry() {
     );
     assert_eq!(pending(&cell, APPROVER)["total"], json!(0));
 
-    let (status, committed) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 200, "{committed}");
+    let committed = assert_status(convert(&cell, OPERATOR, &body), 200);
     assert_eq!(committed["outcome"], json!("committed"), "{committed}");
     assert_eq!(melt_status(&cell), 200);
-    let (status, replayed) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 200, "{replayed}");
+    let replayed = assert_status(convert(&cell, OPERATOR, &body), 200);
     assert_eq!(replayed["outcome"], json!("replayed"));
     assert_eq!(cell.caller.current(), None);
 }
@@ -173,9 +184,10 @@ fn requested<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>, id: Option<&str>)
         Some(id) => format!("{SCOPE}&id={id}"),
         None => SCOPE.to_owned(),
     };
-    let (status, page) = call_with(cell, "GET", "/v1/decisions:requested", &query, auth, "");
-    assert_eq!(status, 200, "{page}");
-    page
+    assert_status(
+        call_with(cell, "GET", "/v1/decisions:requested", &query, auth, ""),
+        200,
+    )
 }
 
 /// APPROVAL-REQUESTED-1: the requester reads their own parked call, exactly
@@ -187,9 +199,8 @@ fn requested<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>, id: Option<&str>)
 fn the_requester_reads_and_runs_their_approved_call() {
     let cell = cell();
     gate(&cell, None);
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-r1"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let parked = assert_status(convert(&cell, OPERATOR, &melt7("operator-r1")), 202);
+    let id = decision_id(&parked);
 
     let page = requested(&cell, OPERATOR, None);
     assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
@@ -212,9 +223,7 @@ fn the_requester_reads_and_runs_their_approved_call() {
         assert_eq!(requested(&cell, other, Some(&id))["items"], json!([]));
     }
 
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
+    assert_approval_waiting(decide(&cell, APPROVER, &id, "approve"));
     assert_eq!(requested(&cell, APPROVER, Some(&id))["items"], json!([]));
 
     let page = requested(&cell, OPERATOR, None);
@@ -229,8 +238,7 @@ fn the_requester_reads_and_runs_their_approved_call() {
         approved["call"]["encodedInput"].as_str().unwrap(),
         approved["call"]["idempotencyKey"]
     );
-    let (status, committed) = convert(&cell, OPERATOR, &retry);
-    assert_eq!(status, 200, "{committed}");
+    let committed = assert_status(convert(&cell, OPERATOR, &retry), 200);
     assert_eq!(committed["outcome"], json!("committed"));
     assert_eq!(melt_status(&cell), 200);
 
@@ -248,7 +256,7 @@ fn the_requester_reads_and_runs_their_approved_call() {
         OPERATOR,
         &melt_body("melt-8", "12", "10", "operator-r2"),
     );
-    let rejected_id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let rejected_id = decision_id(&parked);
     let (status, _) = decide(&cell, APPROVER, &rejected_id, "reject");
     assert_eq!(status, 200);
     assert_eq!(requested(&cell, OPERATOR, None)["items"], json!([]));
@@ -263,8 +271,10 @@ fn the_requester_reads_and_runs_their_approved_call() {
 
 /// The active definitions version.
 fn definitions_version(cell: &Cell) -> u64 {
-    let (status, catalog) = call_with(cell, "GET", "/v1/definitions", SCOPE, OPERATOR, "");
-    assert_eq!(status, 200, "{catalog}");
+    let catalog = assert_status(
+        call_with(cell, "GET", "/v1/definitions", SCOPE, OPERATOR, ""),
+        200,
+    );
     catalog["version"].as_u64().unwrap()
 }
 
@@ -286,26 +296,20 @@ fn an_approval_keeps_the_callers_definitions_pin() {
     let cell = cell();
     gate(&cell, None);
     let pinned = definitions_version(&cell);
-    let (status, parked) = convert_pinned(&cell, pinned, &melt7("operator-pin"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let parked = assert_status(convert_pinned(&cell, pinned, &melt7("operator-pin")), 202);
+    let id = decision_id(&parked);
     gate_asking(&cell, None, "Convert this melt now?", Some(1), &["admin"]);
     assert_ne!(definitions_version(&cell), pinned, "the catalog changed");
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    let (status, stale) = convert_pinned(&cell, pinned, &melt7("operator-pin"));
-    assert_eq!(status, 409, "{stale}");
+    assert_approval_waiting(decide(&cell, APPROVER, &id, "approve"));
+    let stale = assert_status(convert_pinned(&cell, pinned, &melt7("operator-pin")), 409);
     assert_eq!(stale["code"], json!("defs.stale"), "{stale}");
     assert_eq!(melt_status(&cell), 404, "nothing committed");
 
     let current = definitions_version(&cell);
-    let (status, retried) = convert_pinned(&cell, current, &melt7("operator-pin"));
-    assert_eq!(status, 202, "{retried}");
-    let fresh = retried["decision"]["id"].as_str().unwrap().to_owned();
+    let retried = assert_status(convert_pinned(&cell, current, &melt7("operator-pin")), 202);
+    let fresh = decision_id(&retried);
     assert_ne!(fresh, id, "a fresh decision");
-    let (status, unpinned) = convert(&cell, OPERATOR, &melt7("operator-pin"));
-    assert_eq!(status, 202, "{unpinned}");
+    let unpinned = assert_status(convert(&cell, OPERATOR, &melt7("operator-pin")), 202);
     assert_ne!(unpinned["decision"]["id"], json!(id), "{unpinned}");
     assert_eq!(
         melt_status(&cell),
@@ -316,24 +320,16 @@ fn an_approval_keeps_the_callers_definitions_pin() {
     assert_ne!(status, 200, "{stale}");
     assert_eq!(stale["code"], json!("defs.stale"), "{stale}");
     assert_eq!(melt_status(&cell), 404);
-    let (status, decided) = decide(&cell, APPROVER, &fresh, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    let (status, committed) = convert_pinned(&cell, current, &melt7("operator-pin"));
-    assert_eq!(status, 200, "{committed}");
+    assert_approval_waiting(decide(&cell, APPROVER, &fresh, "approve"));
+    assert_status(convert_pinned(&cell, current, &melt7("operator-pin")), 200);
     assert_eq!(melt_status(&cell), 200);
 
     let cell = step_cell::cell();
     gate(&cell, None);
     let pinned = definitions_version(&cell);
-    let (status, parked) = convert_pinned(&cell, pinned, &melt7("operator-pin"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    let (status, committed) = convert_pinned(&cell, pinned, &melt7("operator-pin"));
-    assert_eq!(status, 200, "{committed}");
+    let id = assert_parked(convert_pinned(&cell, pinned, &melt7("operator-pin")));
+    assert_approval_waiting(decide(&cell, APPROVER, &id, "approve"));
+    assert_status(convert_pinned(&cell, pinned, &melt7("operator-pin")), 200);
     assert_eq!(melt_status(&cell), 200);
 }
 
@@ -345,8 +341,7 @@ fn an_approval_binds_the_input() {
     gate(&cell, None);
     let (_, first) = convert(&cell, OPERATOR, &melt7("operator-2"));
     let other = melt_body("melt-7", "12", "11", "operator-2");
-    let (status, second) = convert(&cell, OPERATOR, &other);
-    assert_eq!(status, 202, "{second}");
+    let second = assert_status(convert(&cell, OPERATOR, &other), 202);
     assert_ne!(first["decision"]["id"], second["decision"]["id"]);
     assert_eq!(pending(&cell, APPROVER)["total"], json!(2));
 }
@@ -361,12 +356,10 @@ fn rejected_and_expired_calls_remain_uncommitted_on_retry() {
         let cell = cell();
         gate(&cell, expires);
         let body = melt7("operator-refused");
-        let (status, parked) = convert(&cell, OPERATOR, &body);
-        assert_eq!(status, 202, "{parked}");
+        let parked = assert_status(convert(&cell, OPERATOR, &body), 202);
         if expires.is_none() {
             let id = parked["decision"]["id"].as_str().unwrap();
-            let (status, rejected) = decide(&cell, APPROVER, id, "reject");
-            assert_eq!(status, 200, "{rejected}");
+            let rejected = assert_status(decide(&cell, APPROVER, id, "reject"), 200);
             assert_eq!(rejected.get("call"), None, "{rejected}");
         }
         for _ in 0..2 {
@@ -384,12 +377,10 @@ fn rejected_and_expired_calls_remain_uncommitted_on_retry() {
 /// Start the melt flow as the operator and approve its ask: its convert step
 /// calls the gated action as the operator, and parks.
 fn start_gated_run(cell: &Cell, run: &str) -> String {
-    let (status, opened) = crate::step_cell::start_melt(cell, OPERATOR, run);
-    assert_eq!(status, 201, "{opened}");
+    assert_status(crate::step_cell::start_melt(cell, OPERATOR, run), 201);
     let page = pending(cell, APPROVER);
     let ask = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let (status, decided) = decide(cell, APPROVER, &ask, "approve");
-    assert_eq!(status, 200, "{decided}");
+    let decided = assert_status(decide(cell, APPROVER, &ask, "approve"), 200);
     assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
     assert_eq!(melt_status(cell), 404, "the step's call parked");
     let page = pending(cell, APPROVER);
@@ -408,8 +399,7 @@ fn a_flow_step_parks_like_a_direct_call() {
     let cell = cell();
     gate(&cell, None);
     let approval = start_gated_run(&cell, "melt-run-a");
-    let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
-    assert_eq!(status, 200, "{decided}");
+    let decided = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
     assert_eq!(decided["run"]["id"], json!("melt-run-a"));
     assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
     assert_eq!(decided["call"], not_executed(), "{decided}");
@@ -431,8 +421,7 @@ fn a_rejected_step_call_fails_the_run() {
     let cell = cell();
     gate(&cell, None);
     let approval = start_gated_run(&cell, "melt-run-b");
-    let (status, decided) = decide(&cell, APPROVER, &approval, "reject");
-    assert_eq!(status, 200, "{decided}");
+    assert_status(decide(&cell, APPROVER, &approval, "reject"), 200);
     let (_, run) = call(&cell, "GET", "/v1/runs/melt-run-b", OPERATOR, "");
     assert_eq!(run["terminal"], json!(true), "{run}");
     assert_eq!(
@@ -452,9 +441,10 @@ fn an_mcp_tool_call_parks_like_http() {
     let cell = cell();
     gate(&cell, None);
     let rpc = |message: &Value| {
-        let (status, reply) = call(&cell, "POST", "/v1/mcp", OPERATOR, &message.to_string());
-        assert_eq!(status, 200, "{reply}");
-        reply
+        assert_status(
+            call(&cell, "POST", "/v1/mcp", OPERATOR, &message.to_string()),
+            200,
+        )
     };
     let tools =
         rpc(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"limit": 100}}));
@@ -594,9 +584,7 @@ fn assert_stale_step_retry(
     let approval = start_gated_run(&cell, run_id);
     change(&cell);
 
-    let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
+    let decided = assert_approval_waiting(decide(&cell, APPROVER, &approval, "approve"));
     assert_eq!(
         decided["run"]["state"], "awaiting_perform_convert",
         "{decided}"
@@ -647,20 +635,20 @@ fn a_replayed_approval_never_drives_a_step_past_a_retired_gate() {
     let cell = cell();
     gate(&cell, None);
     let approval = start_gated_run(&cell, "melt-run-retired");
-    let (status, retired) = call(
-        &cell,
-        "POST",
-        &format!("/v1/definitions/{APPROVAL_ID}:retire"),
-        OPERATOR,
-        &json!({ "expectedVersion": 1 }).to_string(),
+    assert_status(
+        call(
+            &cell,
+            "POST",
+            &format!("/v1/definitions/{APPROVAL_ID}:retire"),
+            OPERATOR,
+            &json!({ "expectedVersion": 1 }).to_string(),
+        ),
+        200,
     );
-    assert_eq!(status, 200, "{retired}");
     let stale = not_executed();
-    let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
-    assert_eq!(status, 200, "{decided}");
+    let decided = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
     assert_eq!(decided["call"], stale, "{decided}");
-    let (status, replayed) = decide(&cell, APPROVER, &approval, "approve");
-    assert_eq!(status, 200, "{replayed}");
+    let replayed = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
     assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
     assert_eq!(replayed["call"], stale, "{replayed}");
     assert_eq!(
@@ -678,14 +666,12 @@ fn a_replayed_approval_of_a_committed_step_replays() {
     let cell = cell();
     gate(&cell, None);
     let approval = start_gated_run(&cell, "melt-run-replay");
-    let (status, decided) = decide(&cell, APPROVER, &approval, "approve");
-    assert_eq!(status, 200, "{decided}");
+    assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
     assert_eq!(
         restart(&cell, "melt-run-replay")["state"],
         json!("completed")
     );
-    let (status, replayed) = decide(&cell, APPROVER, &approval, "approve");
-    assert_eq!(status, 200, "{replayed}");
+    let replayed = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
     assert_eq!(replayed["outcome"], json!("replayed"));
     assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
     assert_eq!(
@@ -696,6 +682,66 @@ fn a_replayed_approval_of_a_committed_step_replays() {
     assert_eq!(melt_status(&cell), 200);
 }
 
+pub(super) fn assert_dispatched<E: SqlEngine>(
+    cell: &Cell<E>,
+    id: &str,
+    key: &str,
+    now: u64,
+    role_table: Option<&'static str>,
+    before: impl Fn(),
+) -> norn_api::decisions::DecidedCall {
+    use norn_api::decisions::{DecideCall, DecideRequest, decide};
+    use norn_cell_do::{
+        policy::{Caller, collection_access},
+        principal::FIXTURE_ROLES,
+    };
+    let caller = |subject: &str, roles: Vec<String>, role_table| Caller {
+        subject_id: subject.to_owned(),
+        roles,
+        actor_kind: "user",
+        role_table,
+        accountable_person: Some(subject.to_owned()),
+    };
+    let approver = "approver@steps";
+    cell.caller
+        .record(Some(caller(approver, vec!["admin".into()], FIXTURE_ROLES)));
+    let scope = norn_api::scope::ScopeQuery {
+        org_id: Some("org_demo".into()),
+        environment_id: Some("dev".into()),
+    };
+    let body = DecideRequest {
+        choice: "approve".into(),
+        note: None,
+        idempotency_key: key.into(),
+    };
+    let result = decide(
+        &cell.host,
+        &DecideCall {
+            scope: &scope,
+            actor: Some(approver),
+            id,
+            body: &body,
+            now: norn_kernel::LogicalTime::from_millis(now),
+        },
+        &|capability, kind| collection_access(cell.host.scope(), approver, capability, kind),
+        &cell.handles,
+        &|requester, dispatch| {
+            before();
+            let table = role_table
+                .unwrap_or_else(|| Box::leak(requester.role_table.clone().into_boxed_str()));
+            cell.caller.record(Some(caller(
+                &requester.subject,
+                requester.roles.clone(),
+                table,
+            )));
+            Some(dispatch())
+        },
+    )
+    .unwrap();
+    cell.caller.record(None);
+    result.call.expect("the approved call was dispatched")
+}
+
 /// APPROVAL-REVISION-1, the race: a revision installed after the approval is
 /// recorded and before its call is dispatched (natively, between the two)
 /// is caught by the dispatch's own fence, inside its definitions epoch and
@@ -703,72 +749,17 @@ fn a_replayed_approval_of_a_committed_step_replays() {
 /// and no new approval parks.
 #[test]
 fn a_revision_racing_the_approved_dispatch_is_fenced() {
-    use norn_cell_do::policy::Caller;
     let cell = cell();
     gate(&cell, None);
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-race"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let parked = assert_status(convert(&cell, OPERATOR, &melt7("operator-race")), 202);
+    let id = decision_id(&parked);
 
-    let as_caller = |subject: &str, roles: &[String], table: &str| Caller {
-        subject_id: subject.to_owned(),
-        roles: roles.to_vec(),
-        actor_kind: "user",
-        role_table: Box::leak(table.to_owned().into_boxed_str()),
-        accountable_person: Some(subject.to_owned()),
-    };
-    cell.caller.record(Some(as_caller(
-        "approver@steps",
-        &["admin".to_owned()],
-        norn_cell_do::principal::FIXTURE_ROLES,
-    )));
-    let scope = norn_api::scope::ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    };
-    let body = norn_api::decisions::DecideRequest {
-        choice: "approve".into(),
-        note: None,
-        idempotency_key: "race-1".into(),
-    };
-    let reads = |capability: norn_api::authz::ReadCapability, object_type: &str| {
-        norn_cell_do::policy::collection_access(
-            cell.host.scope(),
-            "approver@steps",
-            capability,
-            object_type,
-        )
-    };
     let raced = std::cell::Cell::new(false);
-    let as_requester =
-        |requester: &norn_cell::flow_run::RunStarter,
-         dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
-            revise_at(&cell, step_cell::action_cell::OMITS_LOSS, NOW * 1000 + 10);
-            raced.set(true);
-            cell.caller.record(Some(as_caller(
-                &requester.subject,
-                &requester.roles,
-                &requester.role_table,
-            )));
-            Some(dispatch())
-        };
-    let decided = norn_api::decisions::decide(
-        &cell.host,
-        &norn_api::decisions::DecideCall {
-            scope: &scope,
-            actor: Some("approver@steps"),
-            id: &id,
-            body: &body,
-            now: norn_kernel::LogicalTime::from_millis(NOW * 1000 + 2),
-        },
-        &reads,
-        &cell.handles,
-        &as_requester,
-    )
-    .unwrap();
-    cell.caller.record(None);
+    let dispatched = assert_dispatched(&cell, &id, "race-1", NOW * 1000 + 2, None, || {
+        revise_at(&cell, step_cell::action_cell::OMITS_LOSS, NOW * 1000 + 10);
+        raced.set(true);
+    });
     assert!(raced.get());
-    let dispatched = decided.call.expect("the approved call was dispatched");
     assert_eq!(
         (dispatched.committed, dispatched.code.as_deref()),
         (false, Some("approval.definition_changed"))
@@ -789,87 +780,29 @@ fn a_revision_racing_the_approved_dispatch_is_fenced() {
 /// commit: the call stands committed, for the approver and the requester.
 #[test]
 fn a_refusal_racing_an_exact_commit_never_masks_it() {
-    use norn_cell_do::policy::Caller;
     let cell = cell();
     gate(&cell, None);
     let body = melt7("operator-mask");
-    let (status, parked) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let id = assert_parked(convert(&cell, OPERATOR, &body));
 
-    let as_caller = |subject: &str, roles: &[String], table: &str| Caller {
-        subject_id: subject.to_owned(),
-        roles: roles.to_vec(),
-        actor_kind: "user",
-        role_table: Box::leak(table.to_owned().into_boxed_str()),
-        accountable_person: Some(subject.to_owned()),
-    };
-    cell.caller.record(Some(as_caller(
-        "approver@steps",
-        &["admin".to_owned()],
-        norn_cell_do::principal::FIXTURE_ROLES,
-    )));
-    let scope = norn_api::scope::ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    };
-    let request = norn_api::decisions::DecideRequest {
-        choice: "approve".into(),
-        note: None,
-        idempotency_key: "mask-1".into(),
-    };
-    let reads = |capability: norn_api::authz::ReadCapability, object_type: &str| {
-        norn_cell_do::policy::collection_access(
-            cell.host.scope(),
-            "approver@steps",
-            capability,
-            object_type,
-        )
-    };
     let raced = std::cell::Cell::new(None);
-    let as_requester =
-        |requester: &norn_cell::flow_run::RunStarter,
-         dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
-            let (status, committed) = convert(&cell, OPERATOR, &body);
-            assert_eq!(status, 200, "{committed}");
-            revise_at(&cell, step_cell::action_cell::OMITS_LOSS, NOW * 1000 + 10);
-            raced.set(Some(cell.host.verified_head().unwrap().commits));
-            cell.caller.record(Some(as_caller(
-                &requester.subject,
-                &requester.roles,
-                &requester.role_table,
-            )));
-            Some(dispatch())
-        };
-    let decided = norn_api::decisions::decide(
-        &cell.host,
-        &norn_api::decisions::DecideCall {
-            scope: &scope,
-            actor: Some("approver@steps"),
-            id: &id,
-            body: &request,
-            now: norn_kernel::LogicalTime::from_millis(NOW * 1000 + 2),
-        },
-        &reads,
-        &cell.handles,
-        &as_requester,
-    )
-    .unwrap();
-    cell.caller.record(None);
+    let dispatched = assert_dispatched(&cell, &id, "mask-1", NOW * 1000 + 2, None, || {
+        assert_status(convert(&cell, OPERATOR, &body), 200);
+        revise_at(&cell, step_cell::action_cell::OMITS_LOSS, NOW * 1000 + 10);
+        raced.set(Some(cell.host.verified_head().unwrap().commits));
+    });
     let before = raced.get().expect("the race ran");
     assert_eq!(
         cell.host.verified_head().unwrap().commits,
         before,
         "no refusal was recorded over the commit"
     );
-    let standing = decided.call.expect("the approved call's state");
     assert_eq!(
-        (standing.committed, standing.state),
+        (dispatched.committed, dispatched.state),
         (true, norn_api::decisions::DecidedCallState::Committed)
     );
     assert_eq!(melt_status(&cell), 200);
-    let (status, replayed) = convert(&cell, OPERATOR, &body);
-    assert_eq!(status, 200, "{replayed}");
+    let replayed = assert_status(convert(&cell, OPERATOR, &body), 200);
     assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
 }
 
@@ -902,11 +835,8 @@ fn the_requesters_subject_under_another_kind_or_role_table_reads_nothing() {
     use norn_cell_do::policy::Caller;
     let cell = cell();
     gate(&cell, None);
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-kind"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
+    let id = assert_parked(convert(&cell, OPERATOR, &melt7("operator-kind")));
+    assert_status(decide(&cell, APPROVER, &id, "approve"), 200);
     let as_operator = |kind: &'static str, table: &'static str| Caller {
         subject_id: "operator@steps".to_owned(),
         roles: vec!["admin".to_owned()],
@@ -1011,9 +941,7 @@ fn another_requesters_id_loads_no_payload() {
     };
     let cell = step_cell::cell_on(engine, true);
     gate(&cell, None);
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-cost"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let id = assert_parked(convert(&cell, OPERATOR, &melt7("operator-cost")));
     let nowhere = format!("dec_{}", "0".repeat(32));
     let cost = |auth: Option<&str>, wanted: &str| {
         requested(&cell, auth, Some(wanted));
@@ -1034,8 +962,7 @@ fn another_requesters_id_loads_no_payload() {
         assert_eq!(items, 1, "{phase}");
         assert!(own.1 > 0, "{phase}: the control loads the call");
         if phase == "pending" {
-            let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-            assert_eq!(status, 200, "{decided}");
+            assert_status(decide(&cell, APPROVER, &id, "approve"), 200);
         }
     }
 }
@@ -1047,19 +974,18 @@ fn another_requesters_id_loads_no_payload() {
 fn a_call_past_its_deadline_is_not_listed() {
     let cell = cell();
     gate(&cell, Some(60_000));
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-late"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let id = assert_parked(convert(&cell, OPERATOR, &melt7("operator-late")));
     let read = |query: String, at: u64| {
-        let (status, page) = call_at(
-            &cell,
-            ("GET", "/v1/decisions:requested", &query),
-            OPERATOR,
-            "",
-            at,
-        );
-        assert_eq!(status, 200, "{page}");
-        page
+        assert_status(
+            call_at(
+                &cell,
+                ("GET", "/v1/decisions:requested", &query),
+                OPERATOR,
+                "",
+                at,
+            ),
+            200,
+        )
     };
     assert_eq!(
         read(SCOPE.to_owned(), NOW)["items"]
@@ -1084,17 +1010,11 @@ fn other_requesters_approved_calls_never_hide_yours() {
     gate(&cell, None);
     for n in 0..norn_api::decisions::MAX_DECISION_SCAN {
         let body = melt_body(&format!("melt-o{n}"), "12", "10", &format!("approver-{n}"));
-        let (status, parked) = convert(&cell, APPROVER, &body);
-        assert_eq!(status, 202, "{parked}");
-        let other = parked["decision"]["id"].as_str().unwrap().to_owned();
-        let (status, decided) = decide(&cell, OPERATOR, &other, "approve");
-        assert_eq!(status, 200, "{decided}");
+        let other = assert_parked(convert(&cell, APPROVER, &body));
+        assert_status(decide(&cell, OPERATOR, &other, "approve"), 200);
     }
-    let (status, parked) = convert(&cell, OPERATOR, &melt7("operator-mine"));
-    assert_eq!(status, 202, "{parked}");
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
+    let id = assert_parked(convert(&cell, OPERATOR, &melt7("operator-mine")));
+    assert_status(decide(&cell, APPROVER, &id, "approve"), 200);
     let page = requested(&cell, OPERATOR, None);
     assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
     assert_eq!(page["items"][0]["id"], json!(id));
@@ -1115,27 +1035,28 @@ fn a_decision_list_charges_every_parked_command_it_reads() {
     let half = scan / 2;
     for n in 0..half {
         let body = melt_body(&format!("melt-i{n}"), "12", "10", &format!("approver-i{n}"));
-        let (status, parked) = convert(&cell, APPROVER, &body);
-        assert_eq!(status, 202, "{parked}");
+        assert_status(convert(&cell, APPROVER, &body), 202);
     }
     for n in half..scan {
         let body = melt_body(&format!("melt-e{n}"), "12", "10", &format!("operator-e{n}"));
-        let (status, parked) = convert(&cell, OPERATOR, &body);
-        assert_eq!(status, 202, "{parked}");
+        assert_status(convert(&cell, OPERATOR, &body), 202);
     }
     let list = |at: u64| {
         let query = format!("{SCOPE}&state=pending&limit=200");
-        let (status, page) = call_at(&cell, ("GET", "/v1/decisions", &query), APPROVER, "", at);
-        assert_eq!(status, 200, "{page}");
-        page
+        assert_status(
+            call_at(&cell, ("GET", "/v1/decisions", &query), APPROVER, "", at),
+            200,
+        )
     };
     let page = list(NOW);
     assert_eq!(page["total"], json!(scan.saturating_sub(half)), "{page}");
     assert_eq!(page.get("totalCapped"), None, "{page}");
     let path = format!("/v1/actions/{MELT_ACTION}");
     let body = melt_body("melt-last", "12", "10", "operator-last");
-    let (status, parked) = call_at(&cell, ("POST", &path, SCOPE), OPERATOR, &body, NOW + 30);
-    assert_eq!(status, 202, "{parked}");
+    let parked = assert_status(
+        call_at(&cell, ("POST", &path, SCOPE), OPERATOR, &body, NOW + 30),
+        202,
+    );
     let newest = parked["decision"]["id"].clone();
     assert!(newest.is_string(), "{parked}");
     let page = list(NOW + 30);
@@ -1169,10 +1090,9 @@ fn an_approved_call_preserves_and_binds_trace_context() {
     })
     .to_string();
 
-    let (status, parked) = convert(&cell, OPERATOR, &traced_body);
-    assert_eq!(status, 202, "{parked}");
+    let parked = assert_status(convert(&cell, OPERATOR, &traced_body), 202);
     assert_eq!(parked["outcome"], json!("pending"));
-    let id = parked["decision"]["id"].as_str().unwrap().to_owned();
+    let id = decision_id(&parked);
     assert_eq!(melt_status(&cell), 404);
 
     let page = pending(&cell, APPROVER);
@@ -1183,9 +1103,7 @@ fn an_approved_call_preserves_and_binds_trace_context() {
     assert_eq!(req_page["items"].as_array().unwrap().len(), 1, "{req_page}");
     assert_eq!(req_page["items"][0]["call"]["trace"], trace, "{req_page}");
 
-    let (status, decided) = decide(&cell, APPROVER, &id, "approve");
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["call"], not_executed(), "{decided}");
+    assert_approval_waiting(decide(&cell, APPROVER, &id, "approve"));
     assert_eq!(melt_status(&cell), 404);
 
     let other_trace_body = json!({
@@ -1194,13 +1112,11 @@ fn an_approved_call_preserves_and_binds_trace_context() {
         "trace": { "traceId": "trc_approval_e2e_other" },
     })
     .to_string();
-    let (status, parked_other) = convert(&cell, OPERATOR, &other_trace_body);
-    assert_eq!(status, 202, "{parked_other}");
+    let parked_other = assert_status(convert(&cell, OPERATOR, &other_trace_body), 202);
     assert_ne!(parked_other["decision"]["id"], json!(id), "{parked_other}");
 
     let untrace_body = melt7("operator-traced-1");
-    let (status, parked_untraced) = convert(&cell, OPERATOR, &untrace_body);
-    assert_eq!(status, 202, "{parked_untraced}");
+    let parked_untraced = assert_status(convert(&cell, OPERATOR, &untrace_body), 202);
     assert_ne!(
         parked_untraced["decision"]["id"],
         json!(id),
@@ -1217,25 +1133,25 @@ fn an_approved_call_preserves_and_binds_trace_context() {
         approved_call["idempotencyKey"],
         approved_call["trace"],
     );
-    let (status, committed) = convert(&cell, OPERATOR, &retry);
-    assert_eq!(status, 200, "{committed}");
+    let committed = assert_status(convert(&cell, OPERATOR, &retry), 200);
     assert_eq!(committed["outcome"], json!("committed"), "{committed}");
     assert_eq!(committed["trace"], trace, "{committed}");
     assert_eq!(melt_status(&cell), 200);
 
-    let (status, replayed) = convert(&cell, OPERATOR, &retry);
-    assert_eq!(status, 200, "{replayed}");
+    let replayed = assert_status(convert(&cell, OPERATOR, &retry), 200);
     assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
     assert_eq!(replayed["trace"], trace, "{replayed}");
 
-    let (status, history) = call(
-        &cell,
-        "GET",
-        "/v1/objects/constitution.Melt/melt-7/history",
-        OPERATOR,
-        "",
+    let history = assert_status(
+        call(
+            &cell,
+            "GET",
+            "/v1/objects/constitution.Melt/melt-7/history",
+            OPERATOR,
+            "",
+        ),
+        200,
     );
-    assert_eq!(status, 200, "{history}");
     assert_eq!(
         history["versions"][0]["writer"]["kind"],
         json!("action"),

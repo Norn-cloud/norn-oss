@@ -100,6 +100,13 @@ fn patch(document: &mut Value, path: &str, value: Value) {
     }
 }
 
+fn patched(mut document: Value, edits: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+    for (path, value) in edits {
+        patch(&mut document, path, value);
+    }
+    document
+}
+
 fn array<'a>(document: &'a mut Value, path: &str) -> &'a mut Vec<Value> {
     document
         .pointer_mut(path)
@@ -298,11 +305,9 @@ fn admission_diagnostic_table() {
 fn erp_admission_refusals() -> Vec<String> {
     let mut rows = Vec::new();
     let schema = ERP.schema();
-    let mut payload = ERP.payload();
-    patch(
-        &mut payload,
-        "/maps/1/lifecycles/0/onDelete",
-        json!("cancelled"),
+    let payload = patched(
+        ERP.payload(),
+        [("/maps/1/lifecycles/0/onDelete", json!("cancelled"))],
     );
     assert_eq!(ERP.check(payload, &schema), []);
     let (mut mapping, pool) = ERP.set(ERP.payload(), &schema, models(), false);
@@ -347,17 +352,16 @@ fn erp_admission_refusals() -> Vec<String> {
         "ontology.lint.unmapped_required_member",
     ));
 
-    let mut payload = ERP.payload();
-    patch(
-        &mut payload,
-        "/maps/0/properties/1/value",
-        json!("input.visible"),
-    );
-    patch(
-        &mut payload,
-        "/extensions",
-        json!({ (norn_checker::mapping::lens::LENS_SLOT): {
-        "map":"customer","property":"display_name","sources":[{"visible":false}],"put":[["0","99"]] }}),
+    let payload = patched(
+        ERP.payload(),
+        [
+            ("/maps/0/properties/1/value", json!("input.visible")),
+            (
+                "/extensions",
+                json!({ (norn_checker::mapping::lens::LENS_SLOT): {
+            "map":"customer","property":"display_name","sources":[{"visible":false}],"put":[["0","99"]] }}),
+            ),
+        ],
     );
     let findings = ERP.check(payload, &schema);
     assert!(findings.iter().any(|d| d.message == "unknown put-back"));
@@ -644,18 +648,23 @@ fn pivot_refusals(compiled: &CompiledMapping) -> Vec<String> {
 
 fn guarded_delete_refusal() -> String {
     let variant = document("Item", &item("ITEM", "Item", Some("PARENT"), &[]));
-    let mut payload = FASHION.payload();
+    let payload = FASHION.payload();
     let selected = payload.pointer("/maps/1").expect("variant map").clone();
-    patch(&mut payload, "/maps", json!([selected]));
-    patch(
-        &mut payload,
-        "/maps/0/when",
-        json!("input['variant_of'] != null ? true : 'input.not_a_field' != 'input.not_a_field'"),
-    );
-    patch(
-        &mut payload,
-        "/maps/0/subject",
-        json!("input.variant_of != null ? input.item_code : null"),
+    let payload = patched(
+        payload,
+        [
+            ("/maps", json!([selected])),
+            (
+                "/maps/0/when",
+                json!(
+                    "input['variant_of'] != null ? true : 'input.not_a_field' != 'input.not_a_field'"
+                ),
+            ),
+            (
+                "/maps/0/subject",
+                json!("input.variant_of != null ? input.item_code : null"),
+            ),
+        ],
     );
     let guarded = FASHION.compile(payload, &FASHION.schema(), models());
     let template = document("Item", &item("PARENT", "Template", None, &[]));
@@ -948,8 +957,7 @@ fn source_and_lifecycle_runtime_model() {
             .expect_err("declared enum"),
         codes::INVALID_RECORD,
     );
-    let mut payload = ERP.payload();
-    patch(&mut payload, "/maps/0/subject", json!("''"));
+    let payload = patched(ERP.payload(), [("/maps/0/subject", json!("''"))]);
     let empty = ERP.compile(payload, &ERP.schema(), models());
     assert_code(
         &empty
@@ -958,11 +966,12 @@ fn source_and_lifecycle_runtime_model() {
         codes::INVALID_KEY_VALUE,
     );
 
-    let mut payload = ERP.payload();
-    patch(
-        &mut payload,
-        "/maps/1/lifecycles/0",
-        json!({"property":"status","state":"'cancelled'"}),
+    let payload = patched(
+        ERP.payload(),
+        [(
+            "/maps/1/lifecycles/0",
+            json!({"property":"status","state":"'cancelled'"}),
+        )],
     );
     let snapshot = ERP.compile(payload, &ERP.schema(), models());
     let records = snapshot
@@ -1053,16 +1062,12 @@ fn entitlement_and_vendor_refusals() {
     pool.push(person());
     macro_rules! cases {
         ($($label:literal: $member:literal => $value:tt, $code:expr;)*) => {{
-            let mut rows = Vec::new();
-            $({
-                let mut rule = entitlement();
-                *rule.pointer_mut($member).expect("entitlement member") = json!($value);
-                let mut payload = ERP.payload();
-                patch(&mut payload, "/entitlements", json!([rule]));
+            [$(($label, $member, json!($value), $code)),*].into_iter().map(|(label, member, value, code)| {
+                let rule = patched(entitlement(), [(member, value)]);
+                let payload = patched(ERP.payload(), [("/entitlements", json!([rule]))]);
                 let (mapping, pool) = ERP.set(payload, &source, pool.clone(), false);
-                rows.push(row($label, check_candidate(mapping, pool), $code));
-            })*
-            rows
+                row(label, check_candidate(mapping, pool), code)
+            }).collect::<Vec<_>>()
         }};
     }
     let mut rows = cases! {
@@ -1071,27 +1076,14 @@ fn entitlement_and_vendor_refusals() {
         "invalid entitlement grantee": "/grantee/objectType" => "party.Customer", codes::INVALID_ENTITLEMENT_GRANTEE;
         "invalid entitlement condition": "/condition" => {"kind":"ownerOnly","link":"missing"}, codes::INVALID_ENTITLEMENT_CONDITION;
         "incomplete entitlement snapshot": "/requiredSnapshot" => [], codes::INCOMPLETE_ENTITLEMENT_SNAPSHOT;
+        "invalid entitlement join": "/joins" => [{"alias":"record","dataset":"Customer","mode":"inner","on":[]}], codes::INVALID_ENTITLEMENT_JOIN;
     };
-    let mut payload = ERP.payload();
-    let mut map = entitlement();
-    patch(
-        &mut map,
-        "/joins",
-        json!([{"alias":"record","dataset":"Customer","mode":"inner","on":[]}]),
-    );
-    patch(&mut payload, "/entitlements", json!([map]));
-    let (mapping, pool) = ERP.set(payload, &source, pool, false);
-    rows.push(row(
-        "invalid entitlement join",
-        check_candidate(mapping, pool),
-        codes::INVALID_ENTITLEMENT_JOIN,
-    ));
-
-    let mut payload = ERP.payload();
-    patch(
-        &mut payload,
-        "/extensions",
-        json!({ (norn_checker::mapping::vendor::VENDOR_MAPPING_SLOT): {} }),
+    let payload = patched(
+        ERP.payload(),
+        [(
+            "/extensions",
+            json!({ (norn_checker::mapping::vendor::VENDOR_MAPPING_SLOT): {} }),
+        )],
     );
     let decoded = serde_json::from_value(payload).expect("mapping wire");
     let schema = decode_source_schema(&source).expect("source schema");
