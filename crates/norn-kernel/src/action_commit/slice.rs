@@ -35,49 +35,44 @@ fn reference_action(
         return false;
     };
     let patch = matches!(write_mode, UpsertWriteMode::Upsert);
-    if !authorizer.supports_action_reference_lineage(action)
-        || !matches!(
+    authorizer.supports_action_reference_lineage(action)
+        && matches!(
             write_mode,
             UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert
         )
-        || !action.commands.is_empty()
-        || action.synchronous_rule.is_some()
-        || (patch && !action.aggregates.is_empty())
-        || norn_expr::schema::first_slice_derivation_index(action).is_some()
-        || action.slice.is_empty()
-        || (patch
-            && (!action.create_links.is_empty()
-                || action.quantity_effect.is_some()
-                || !catalog.lifecycles(&target.object_type).is_empty()
-                || catalog
+        && action.commands.is_empty()
+        && action.synchronous_rule.is_none()
+        && (!patch || action.aggregates.is_empty())
+        && norn_expr::schema::first_slice_derivation_index(action).is_none()
+        && !action.slice.is_empty()
+        && (!patch
+            || (action.create_links.is_empty()
+                && action.quantity_effect.is_none()
+                && catalog.lifecycles(&target.object_type).is_empty()
+                && catalog
                     .ancestry(&target.object_type)
                     .iter()
-                    .any(|ty| ty.accounting_leg.is_some())
-                || patch_read_properties(catalog, action, target).is_none()))
-        || (!patch
-            && super::receipt::create_slice_property_reads(catalog, action, target).is_none())
-        || action.slice.iter().any(|entry| {
-            entry.optional
-                || match &entry.key {
+                    .all(|ty| ty.accounting_leg.is_none())
+                && patch_read_properties(catalog, action, target).is_some()))
+        && (patch || super::receipt::create_slice_property_reads(catalog, action, target).is_some())
+        && action.slice.iter().all(|entry| {
+            !entry.optional
+                && match &entry.key {
                     SliceKey::Property { from, property } => {
-                        from != "input"
-                            || (patch
-                                && (entry.object_type.as_str() != object_kind.as_str()
-                                    || property.as_str() != object_id_field.as_str()))
+                        from == "input"
+                            && (!patch
+                                || (entry.object_type.as_str() == object_kind.as_str()
+                                    && property.as_str() == object_id_field.as_str()))
                     }
-                    SliceKey::Predicate { .. } => patch,
+                    SliceKey::Predicate { .. } => !patch,
                     SliceKey::Link { .. }
                     | SliceKey::Parameter { .. }
                     | SliceKey::TriggerObject
                     | SliceKey::TriggerBefore
                     | SliceKey::TriggerAfter
-                    | SliceKey::TriggerChanges => true,
+                    | SliceKey::TriggerChanges => false,
                 }
         })
-    {
-        return false;
-    }
-    true
 }
 
 fn patch_read_properties(
