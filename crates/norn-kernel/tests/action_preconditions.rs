@@ -1,37 +1,36 @@
 #![allow(
     clippy::expect_used,
-    clippy::panic,
     clippy::indexing_slicing,
-    missing_docs,
-    reason = "integration-test fixture and assertion helpers"
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
 )]
 
-//! Pilot contracts: derive before reading/validating/writing, synchronous
-//! cross-object validation, CAS, and original-evidence replay.
-
-use crate::support::{Cell, demo_scope, main_turn, new_cell, put_commit, put_fact};
-use std::cell::RefCell;
-use std::convert::Infallible;
-
-use norn_ir::{ActionRoot, ObjectTypeDef};
+use crate::support::{
+    AllowAll, Cell, HookCell, add_link, demo_scope, fk, j, jv, main_turn, new_cell, put_commit,
+    put_fact, rec, scalar_schema,
+};
+use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue, SliceKey};
 use norn_kernel::cell_host::{BoundedFact, JsonObject};
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial,
     ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit,
-    CellHost, CommitError, CommitReceipt, DueTimer, FactEvent, FactExpectation, FactKey, FactState,
-    FactVersion, LinkKey, LinkReadTarget, LinkState, Observed, Performed, TypeCatalog,
-    commit_action,
+    CellHost, CommitError, CommitReceipt, DueTimer, FactEvent, FactKey, FactState, FactVersion,
+    LinkKey, Observed, Performed, TypeCatalog, commit_action,
 };
-use serde_json::json;
+use norn_testkit::expect_test::expect;
+use serde_json::{Value, json};
+use std::cell::{Cell as Counter, RefCell};
+use std::convert::Infallible;
 
-use super::support::AllowAll as Allow;
-
-fn object(value: serde_json::Value) -> JsonObject {
-    serde_json::from_value(value).expect("exact fixture object")
-}
+const SEASON: &str = "fashion.Season";
+const COLLECTION: &str = "fashion.Collection";
+const GUARD: &str = "len(slice.collections) == 0";
+const FAILED: &str = "action.precondition_failed";
+type ActionCommit = CellCommit<FactEvent, JsonObject, JsonObject>;
 
 fn types() -> Vec<ObjectTypeDef> {
-    serde_json::from_value(json!([
+    jv(json!([
         {"name": "fashion.Season", "properties": [
             {"id": "code", "type": {"kind": "text"}},
             {"id": "brand", "type": {"kind": "text"}},
@@ -45,11 +44,10 @@ fn types() -> Vec<ObjectTypeDef> {
             {"id": "label", "type": {"kind": "text"}}
         ]}
     ]))
-    .expect("typed entities")
 }
 
 fn action() -> ActionRoot {
-    serde_json::from_value(json!({
+    jv(json!({
         "actionId": "fashion.collection.create",
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true, "ledgered": true,
@@ -77,70 +75,62 @@ fn action() -> ActionRoot {
             "entityArtifactId": "fashion.Collection.entity", "entityArtifactVersion": "0.1.0",
             "writeMode": {"kind": "create_only"}
         }
-    })).expect("typed action")
+    }))
 }
 
-fn invocation(action: &ActionRoot) -> ActionCall<'_> {
+fn call<'a>(
+    action: &'a ActionRoot,
+    artifact: &'a str,
+    version: &'a str,
+    actor: &str,
+    id: &str,
+    now: u64,
+    input: Value,
+) -> ActionCall<'a> {
     ActionCall {
         action,
-        action_artifact_id: "fashion.collection.create.action",
-        action_version: "0.1.0",
+        action_artifact_id: artifact,
+        action_version: version,
         scope: demo_scope(),
-        actor: "fashion:manager".to_owned(),
+        actor: actor.to_owned(),
         approved_intent: None,
-        input: object(json!({"code": " c26 ", "season_code": " ss26 ", "brand": "NORN"})),
-        idempotency_key: "create-c26".to_owned(),
+        input: rec(input),
+        idempotency_key: id.to_owned(),
         object_type: None,
-        turn: main_turn("create-c26-turn".to_owned(), 1000),
+        turn: main_turn(format!("{id}-turn"), now),
         trace: None,
     }
 }
 
+fn invocation(action: &ActionRoot) -> ActionCall<'_> {
+    call(
+        action,
+        "fashion.collection.create.action",
+        "0.1.0",
+        "fashion:manager",
+        "create-c26",
+        1000,
+        json!({"code":" c26 ", "season_code":" ss26 ", "brand":"NORN"}),
+    )
+}
+
 fn put(cell: &mut Cell, key: FactKey, values: JsonObject) {
-    let expected = cell.load(&key).expect("current version").version;
-    cell.commit(put_commit(key, expected, values))
-        .expect("seed/update commit");
+    let expected = cell.load(&key).unwrap().version;
+    cell.commit(put_commit(key, expected, values)).unwrap();
 }
 
-fn season(active: bool, brand: &str) -> JsonObject {
-    object(json!({"code": "SS26", "brand": brand, "active": active, "notes": ""}))
+fn season(active: bool, brand: &str, notes: usize) -> JsonObject {
+    rec(json!({"code":"SS26", "brand":brand, "active":active, "notes":"n".repeat(notes)}))
 }
 
-fn cell() -> Cell {
-    let mut cell = new_cell();
-    put(
-        &mut cell,
-        FactKey::new("fashion.Season", "SS26"),
-        season(true, "NORN"),
-    );
-    cell
+fn seeded(values: JsonObject) -> Cell {
+    let mut host = new_cell();
+    put(&mut host, fk(SEASON, "SS26"), values);
+    host
 }
 
-fn assert_derived_evidence(record: &norn_kernel::ActionCallRecord) -> JsonObject {
-    let effective =
-        object(json!({"code":"C26", "season_code":"SS26", "brand":"NORN", "label":"C26"}));
-    assert_eq!(record.effective_input, Some(effective.clone()));
-    assert_eq!(
-        record
-            .derived_values
-            .iter()
-            .map(|step| (step.field.as_str(), step.value.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("code", Some("c26")),
-            ("code", Some("C26")),
-            ("season_code", Some("SS26")),
-            ("label", Some("C26"))
-        ],
-    );
-    assert_eq!(record.precondition_outcomes.len(), 3);
-    assert!(
-        record
-            .precondition_outcomes
-            .iter()
-            .all(|condition| condition.satisfied)
-    );
-    effective
+fn absent(host: &impl CellHost, ty: &str, key: &str) {
+    assert!(!host.load(&fk(ty, key)).expect("fact state").exists());
 }
 
 #[test]
@@ -148,194 +138,172 @@ fn derived_inputs_and_related_guards_commit_once_with_original_evidence() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let action = action();
-    let request = invocation(&action);
-    let season_key = FactKey::new("fashion.Season", "SS26");
-    let target = FactKey::new("fashion.Collection", "C26");
-    let receipt_key = FactKey::new(ACTION_CALL_TYPE, "fashion.collection.create/create-c26");
-    let mut first_outcome = None;
-
-    for (active, brand) in [
-        (true, "NORN"),
-        (true, "OTHER"),
-        (false, "NORN"),
-        (false, "OTHER"),
+    let call = invocation(&action);
+    let mut host = seeded(season(true, "NORN", 0));
+    let winner = commit_action(&mut host, &catalog, &call, &AllowAll).unwrap();
+    let ActionOutcome::Committed {
+        record, receipt, ..
+    } = &winner
+    else {
+        panic!("first delivery")
+    };
+    assert_eq!(receipt.written.len(), 2);
+    assert_eq!(record.input, call.input);
+    let effective = rec(json!({"code":"C26","season_code":"SS26","brand":"NORN","label":"C26"}));
+    assert_eq!(record.effective_input.as_ref(), Some(&effective));
+    let derived: Vec<_> = record
+        .derived_values
+        .iter()
+        .map(|step| (step.field.as_str(), step.value.as_str()))
+        .collect();
+    assert_eq!(
+        derived,
+        [
+            ("code", Some("c26")),
+            ("code", Some("C26")),
+            ("season_code", Some("SS26")),
+            ("label", Some("C26"))
+        ]
+    );
+    assert_eq!(record.precondition_outcomes.len(), 3);
+    assert!(
+        record
+            .precondition_outcomes
+            .iter()
+            .all(|guard| guard.satisfied)
+    );
+    assert_eq!(
+        host.load(&fk(COLLECTION, "C26")).unwrap().values,
+        Some(effective)
+    );
+    absent(&host, COLLECTION, " c26 ");
+    for (active, brand, guard) in [
+        (true, "OTHER", "slice.season.brand == input.brand"),
+        (false, "NORN", "slice.season.active"),
+        (false, "OTHER", "slice.season.brand == input.brand"),
     ] {
-        let mut cell = self::cell();
-        put(&mut cell, season_key.clone(), season(active, brand));
-        let before = cell.ledger().len();
-        let outcome = commit_action(&mut cell, &catalog, &request, &Allow);
-        if !active || brand != "NORN" {
-            let refusal = outcome.expect_err("the current season must satisfy both guards");
-            assert_eq!(refusal.code(), "action.precondition_failed");
-            let guard = if brand == "NORN" {
-                "slice.season.active"
-            } else {
-                "slice.season.brand == input.brand"
-            };
-            assert!(refusal.to_string().contains(guard));
-            assert_eq!(cell.ledger().len(), before);
-            for key in [&target, &receipt_key] {
-                assert!(!cell.load(key).expect("refused write").exists());
-            }
-            continue;
-        }
-
-        let committed = outcome.expect("matching active season");
-        first_outcome = Some(committed.clone());
-        let ActionOutcome::Committed {
-            record, receipt, ..
-        } = committed
-        else {
-            panic!("first delivery must commit")
+        let values = season(active, brand, 0);
+        let mut fresh = seeded(values.clone());
+        let refusal = commit_action(&mut fresh, &catalog, &call, &AllowAll).unwrap_err();
+        assert_eq!(refusal.code(), FAILED);
+        assert!(refusal.to_string().contains(guard));
+        assert_eq!(fresh.ledger().len(), 1);
+        absent(&fresh, COLLECTION, "C26");
+        absent(
+            &fresh,
+            ACTION_CALL_TYPE,
+            "fashion.collection.create/create-c26",
+        );
+        put(&mut host, fk(SEASON, "SS26"), values);
+        let before = host.ledger().len();
+        let replay = ActionOutcome::Replayed {
+            record: record.clone(),
         };
-        assert_eq!(receipt.written.len(), 2);
-        assert_eq!(record.input, request.input);
-        let effective = assert_derived_evidence(&record);
         assert_eq!(
-            cell.load(&target).expect("normalized identity").values,
-            Some(effective)
+            commit_action(&mut host, &catalog, &call, &AllowAll).unwrap(),
+            replay
         );
-        assert!(
-            !cell
-                .load(&FactKey::new("fashion.Collection", " c26 "))
-                .expect("raw identity")
-                .exists()
+        let mut changed = call.clone();
+        changed
+            .input
+            .insert("code".into(), RuntimeValue::from("C26"));
+        assert_eq!(
+            commit_action(&mut host, &catalog, &changed, &AllowAll)
+                .unwrap_err()
+                .code(),
+            "action.idempotency_conflict"
         );
-
-        for (active, brand) in [(true, "OTHER"), (false, "NORN"), (false, "OTHER")] {
-            put(&mut cell, season_key.clone(), season(active, brand));
-            let before = cell.ledger().len();
-            assert_eq!(
-                commit_action(&mut cell, &catalog, &request, &Allow).expect("original evidence"),
-                ActionOutcome::Replayed {
-                    record: record.clone()
-                },
-            );
-            let mut changed = request.clone();
-            changed
-                .input
-                .insert("code".to_owned(), norn_ir::RuntimeValue::from("C26"));
-            assert_eq!(
-                commit_action(&mut cell, &catalog, &changed, &Allow)
-                    .expect_err("equivalent normalized input does not match the original raw input")
-                    .code(),
-                "action.idempotency_conflict",
-            );
-            assert_eq!(cell.ledger().len(), before);
-        }
+        assert_eq!(host.ledger().len(), before);
     }
-    let mut independent = cell();
-    put(&mut independent, season_key, season(true, "NORN"));
+    let mut independent = seeded(season(true, "NORN", 0));
     assert_eq!(
-        first_outcome.expect("one admitting combination"),
-        commit_action(&mut independent, &catalog, &request, &Allow).expect("identical inputs"),
+        commit_action(&mut independent, &catalog, &call, &AllowAll).unwrap(),
+        winner
     );
 }
 
-#[test]
-fn rule_trigger_slice_keys_refuse_without_committing_an_action() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    for key in [
-        norn_ir::SliceKey::TriggerObject,
-        norn_ir::SliceKey::TriggerBefore,
-        norn_ir::SliceKey::TriggerAfter,
-        norn_ir::SliceKey::TriggerChanges,
-    ] {
-        let mut action = action();
-        action.slice.first_mut().expect("declared season").key = key;
-        let invocation = invocation(&action);
-        let mut cell = cell();
-        let before = cell.ledger().len();
-        let refusal = commit_action(&mut cell, &catalog, &invocation, &Allow)
-            .expect_err("actions have no rule trigger");
-        assert_eq!(refusal.code(), "action.slice_unavailable");
-        assert_eq!(cell.ledger().len(), before);
-        assert!(
-            cell.load(&FactKey::new("fashion.Collection", "C26"))
-                .expect("target remains absent")
-                .values
-                .is_none()
-        );
+#[derive(Default)]
+struct ReadPolicy {
+    hidden: bool,
+    deny_collection: bool,
+    type_attempts: Counter<usize>,
+    precision: Counter<bool>,
+    precision_after_read: bool,
+}
+
+impl ActionAuthorizer for ReadPolicy {
+    fn supports_reference_lineage(&self) -> bool {
+        self.precision.get()
     }
-}
-
-#[test]
-fn duplicate_aliases_cannot_materialize_more_than_the_slice_byte_budget() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut action = action();
-    let mut alias = action.slice.first().expect("declared season").clone();
-    alias.name = "season_alias".to_owned();
-    action.slice.push(alias);
-    let invocation = invocation(&action);
-    let mut cell = cell();
-    let mut large = season(true, "NORN");
-    large.insert(
-        "notes".to_owned(),
-        norn_ir::RuntimeValue::from("n".repeat(140_000)),
-    );
-    put(&mut cell, FactKey::new("fashion.Season", "SS26"), large);
-    let before = cell.ledger().len();
-    assert_eq!(
-        commit_action(&mut cell, &catalog, &invocation, &Allow)
-            .expect_err("each alias must consume bytes before cloning")
-            .code(),
-        "action.slice_unavailable"
-    );
-    assert_eq!(cell.ledger().len(), before);
-}
-
-struct HiddenRead;
-impl ActionAuthorizer for HiddenRead {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
-    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
+    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        self.precision.set(self.precision_after_read);
+        if self.hidden {
+            Err(ActionDenial::Invisible)
+        } else {
+            Ok(())
+        }
+    }
+    fn authorize_read_type(
+        &self,
+        request: &ActionReadTypeAuthzRequest<'_>,
+    ) -> Result<(), ActionDenial> {
+        if self.deny_collection && request.object_type.as_str() == COLLECTION {
+            self.type_attempts
+                .set(self.type_attempts.get().saturating_add(1));
+            return Err(ActionDenial::Invisible);
+        }
         Ok(())
     }
 }
 
 #[test]
-fn hidden_absent_and_oversized_slice_objects_have_the_same_opaque_refusal() {
+fn slice_refusals_are_atomic_and_opaque() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let action = action();
-    let invocation = invocation(&action);
-    let mut normal = cell();
-    let mut oversized = cell();
-    let mut absent = new_cell();
-    let mut large = season(true, "NORN");
-    large.insert(
-        "notes".to_owned(),
-        norn_ir::RuntimeValue::from("n".repeat(300_000)),
-    );
-    put(
-        &mut oversized,
-        FactKey::new("fashion.Season", "SS26"),
-        large,
-    );
-    for cell in [&mut normal, &mut oversized, &mut absent] {
-        let before = cell.ledger().len();
+    let policy = ReadPolicy {
+        hidden: true,
+        ..ReadPolicy::default()
+    };
+    for notes in [None, Some(0), Some(300_000)] {
+        let mut host = notes.map_or_else(new_cell, |size| seeded(season(true, "NORN", size)));
+        let before = host.ledger().len();
         let refused =
-            commit_action(cell, &catalog, &invocation, &HiddenRead).expect_err("hidden read");
+            commit_action(&mut host, &catalog, &invocation(&action), &policy).unwrap_err();
         assert_eq!(refused.code(), "action.target_not_found");
-        assert_eq!(refused.to_string(), "the target object was not found");
-        assert_eq!(cell.ledger().len(), before);
+        expect!["the target object was not found"].assert_eq(&refused.to_string());
+        assert_eq!(host.ledger().len(), before);
+    }
+    let mut aliased = action.clone();
+    let mut alias = aliased.slice[0].clone();
+    alias.name = "season_alias".into();
+    aliased.slice.push(alias);
+    let mut host = seeded(season(true, "NORN", 140_000));
+    let refused = commit_action(&mut host, &catalog, &invocation(&aliased), &AllowAll).unwrap_err();
+    assert_eq!(refused.code(), "action.slice_unavailable");
+    assert_eq!(host.ledger().len(), 1);
+    for key in [
+        SliceKey::TriggerObject,
+        SliceKey::TriggerBefore,
+        SliceKey::TriggerAfter,
+        SliceKey::TriggerChanges,
+    ] {
+        let mut trigger = action.clone();
+        trigger.slice[0].key = key;
+        let mut host = seeded(season(true, "NORN", 0));
+        let refused =
+            commit_action(&mut host, &catalog, &invocation(&trigger), &AllowAll).unwrap_err();
+        assert_eq!(refused.code(), "action.slice_unavailable");
+        assert_eq!(host.ledger().len(), 1);
+        absent(&host, COLLECTION, "C26");
     }
 }
 
-enum CommitRace {
-    RelatedFact,
-    Tombstone,
-    LinkSetTooLarge,
-    LinkSetWinner,
-}
-
-/// Simulates another cell writer committing after evaluation and before CAS.
 struct RacingCell {
     cell: RefCell<Cell>,
-    race: Option<CommitRace>,
     bounded_race: RefCell<Option<(FactKey, JsonObject)>>,
 }
 impl CellHost for RacingCell {
@@ -360,7 +328,7 @@ impl CellHost for RacingCell {
     }
     fn commit_action_references(
         &mut self,
-        _: CellCommit<FactEvent, JsonObject, JsonObject>,
+        _: ActionCommit,
         _: norn_kernel::action_commit::ActionReferenceReads,
         _: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
     ) -> Result<CommitReceipt, CommitError<Self::Error>> {
@@ -382,69 +350,10 @@ impl CellHost for RacingCell {
         }
         self.cell.borrow().load_bounded(key, max_bytes)
     }
-    fn load_link(&self, key: &LinkKey) -> Result<LinkState, Self::Error> {
+    fn load_link(&self, key: &LinkKey) -> Result<norn_kernel::LinkState, Self::Error> {
         self.cell.borrow().load_link(key)
     }
-    fn read_link_targets(
-        &self,
-        source: &FactKey,
-        link: &str,
-        max_targets: usize,
-        max_key_bytes: u64,
-    ) -> Result<Option<Vec<LinkReadTarget>>, Self::Error> {
-        self.cell
-            .borrow()
-            .read_link_targets(source, link, max_targets, max_key_bytes)
-    }
-    #[expect(
-        clippy::unwrap_in_result,
-        reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
-    )]
-    fn commit(
-        &mut self,
-        mut commit: CellCommit<FactEvent, JsonObject, JsonObject>,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        match self.race.take() {
-            Some(CommitRace::RelatedFact) => put(
-                self.cell.get_mut(),
-                FactKey::new("fashion.Season", "SS26"),
-                season(false, "OTHER"),
-            ),
-            Some(CommitRace::Tombstone) => {
-                let marker = norn_kernel::snapshot_observe::tombstone_key(&FactKey::new(
-                    "fashion.Season",
-                    "SS26",
-                ));
-                commit.reads.push(FactExpectation {
-                    key: marker.clone(),
-                    expected: FactVersion::ABSENT,
-                });
-                put(self.cell.get_mut(), marker, JsonObject::new());
-            }
-            Some(race @ (CommitRace::LinkSetTooLarge | CommitRace::LinkSetWinner)) => {
-                let read = commit
-                    .link_reads
-                    .first()
-                    .expect("complete prepared link read");
-                assert_eq!(
-                    read.targets,
-                    [],
-                    "initial snapshot was complete and bounded"
-                );
-                let refusal = CommitError::UnsupportedLinkRead {
-                    source_key: read.source.clone(),
-                    link: read.link.clone(),
-                };
-                if matches!(race, CommitRace::LinkSetWinner) {
-                    self.cell
-                        .get_mut()
-                        .commit(commit)
-                        .expect("same call won the race");
-                }
-                return Err(refusal);
-            }
-            None => {}
-        }
+    fn commit(&mut self, commit: ActionCommit) -> Result<CommitReceipt, CommitError<Self::Error>> {
         self.cell.get_mut().commit(commit)
     }
     fn perform(&mut self) -> Result<Option<Performed<Self::Input>>, Self::Error> {
@@ -461,358 +370,210 @@ impl CellHost for RacingCell {
     }
 }
 
-#[test]
-fn reference_precision_is_bound_to_the_read_mode_and_revocation_refuses_atomically() {
-    struct ChangingProof {
-        precision: std::cell::Cell<bool>,
-        after: bool,
-    }
-    impl ActionAuthorizer for ChangingProof {
-        fn supports_reference_lineage(&self) -> bool {
-            self.precision.get()
-        }
-        fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-        fn authorize_read_type(
-            &self,
-            _: &ActionReadTypeAuthzRequest<'_>,
-        ) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-        fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            self.precision.set(self.after);
-            Ok(())
-        }
-    }
+fn create_link_fixture(stored: bool) -> (Vec<ObjectTypeDef>, ActionRoot) {
     let mut types = types();
-    types[1].links.push(serde_json::from_value(json!({"id":"season","target":"fashion.Season","cardinality":{"to":"one","from":"many"}})).expect("link"));
-    let catalog = TypeCatalog::new(&types);
+    if !stored {
+        types[1]
+            .properties
+            .retain(|property| property.id.as_str() != "season_code");
+    }
+    types[1].links.push(j(
+        r#"{"id":"season","target":"fashion.Season","cardinality":{"to":"one","from":"many"}}"#,
+    ));
     let mut action = action();
     action.derive.clear();
     action.preconditions.clear();
-    action.create_links = vec![
-        serde_json::from_value(
-            json!({"link":"season","targetType":"fashion.Season","targetIdField":"season_code"}),
-        )
-        .expect("reference"),
-    ];
-    for (initial, after) in [(false, true), (true, false)] {
-        let mut host = RacingCell {
-            cell: RefCell::new(cell().with_types(types.clone())),
-            race: None,
-            bounded_race: RefCell::new(None),
-        };
-        let before = host.cell.borrow().ledger().len();
-        let mut call = invocation(&action);
-        call.input = object(
-            json!({"code":"C26","season_code":"SS26","brand":"NORN","label":"public input"}),
-        );
-        let authorizer = ChangingProof {
-            precision: std::cell::Cell::new(initial),
-            after,
-        };
-        let outcome = commit_action(&mut host, &catalog, &call, &authorizer);
-        if initial {
-            assert!(
-                matches!(outcome, Err(ActionRefusal::TargetNotFound)),
-                "{outcome:?}"
-            );
-            assert_eq!(host.cell.borrow().ledger().len(), before);
-        } else {
-            assert!(
-                matches!(outcome, Ok(ActionOutcome::Committed { .. })),
-                "{outcome:?}"
-            );
-            assert_eq!(host.cell.borrow().ledger().len(), before + 1);
-        }
-    }
+    action.create_links =
+        j(r#"[{"link":"season","targetType":"fashion.Season","targetIdField":"season_code"}]"#);
+    (types, action)
 }
 
 #[test]
-fn stale_related_version_and_tombstone_refuse_at_atomic_commit() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action();
-    let invocation = invocation(&action);
-    let season = FactKey::new("fashion.Season", "SS26");
-    let target = FactKey::new("fashion.Collection", "C26");
-    for race in [CommitRace::RelatedFact, CommitRace::Tombstone] {
-        let mut host = RacingCell {
-            cell: RefCell::new(cell()),
-            race: Some(race),
-            bounded_race: RefCell::new(None),
-        };
-        let before = host.cell.borrow().ledger().len();
-        let refusal = commit_action(&mut host, &catalog, &invocation, &Allow)
-            .expect_err("competing commit invalidates the authorized read");
-        assert_eq!(refusal.code(), "action.precondition_stale_read");
-        assert!(matches!(
-            refusal, ActionRefusal::StalePreconditionRead { key, link: None } if key == season
-        ));
-        assert_eq!(host.cell.borrow().ledger().len(), before + 1);
-        assert!(!host.load(&target).expect("target remains absent").exists());
-    }
-}
-
-#[test]
-fn target_alias_refuses_a_change_between_action_authorization_and_slice_read() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut action = action();
-    action.slice.push(
-        serde_json::from_value(json!({
-            "name": "self",
-            "objectType": "fashion.Collection",
-            "key": {"property": {"from": "input", "property": "code"}}
-        }))
-        .expect("target alias"),
-    );
-    let invocation = invocation(&action);
-    let target = FactKey::new("fashion.Collection", "C26");
-    let competing_values = object(json!({
-        "code": "C26", "season_code": "SS26", "brand": "OTHER", "label": "competing"
-    }));
-    let mut host = RacingCell {
-        cell: RefCell::new(cell()),
-        race: None,
-        bounded_race: RefCell::new(Some((target.clone(), competing_values.clone()))),
-    };
-    let before = host.cell.borrow().ledger().len();
-    let refusal = commit_action(&mut host, &catalog, &invocation, &Allow)
-        .expect_err("target changed after initial action authorization");
-    assert_eq!(refusal.code(), "action.precondition_stale_read");
-    let current = host.cell.borrow();
-    assert_eq!(current.ledger().len(), before + 1);
-    assert_eq!(
-        current.load(&target).expect("competing target").values,
-        Some(competing_values)
-    );
-    assert!(
-        !current
-            .load(&FactKey::new(
-                ACTION_CALL_TYPE,
-                format!("{}/{}", action.action_id, invocation.idempotency_key)
-            ))
-            .expect("no action receipt")
-            .exists()
-    );
-}
-
-#[test]
-fn commit_time_unbounded_link_reads_are_stale_and_still_replay_a_winner() {
-    let mut types = types();
-    types.first_mut().expect("season").links = serde_json::from_value(json!([{
-        "id":"collections", "target":"fashion.Collection",
-        "cardinality":{"to":"many", "from":"one"}
-    }]))
-    .expect("link declaration");
-    let catalog = TypeCatalog::new(&types);
-    let mut action = action();
-    action.slice.push(
-        serde_json::from_value(json!({
-            "name":"collections", "objectType":"fashion.Collection",
-            "key":{"link":{"from":"season", "link":"collections"}}
-        }))
-        .expect("link slice"),
-    );
-    action.preconditions.push(norn_ir::ZenExpression(
-        "len(slice.collections) == 0".to_owned(),
-    ));
-    let invocation = invocation(&action);
-    for race in [CommitRace::LinkSetTooLarge, CommitRace::LinkSetWinner] {
-        let winner = matches!(race, CommitRace::LinkSetWinner);
-        let mut host = RacingCell {
-            cell: RefCell::new(cell().with_types(types.clone())),
-            race: Some(race),
-            bounded_race: RefCell::new(None),
-        };
-        let before = host.cell.borrow().ledger().len();
-        let outcome = commit_action(&mut host, &catalog, &invocation, &Allow);
-        if winner {
-            assert!(matches!(outcome, Ok(ActionOutcome::Replayed { .. })));
-            assert_eq!(host.cell.borrow().ledger().len(), before + 1);
-        } else {
-            assert!(
-                matches!(outcome, Err(ActionRefusal::StalePreconditionRead { key, link: Some(link) })
-                if key == FactKey::new("fashion.Season", "SS26") && link == "collections")
-            );
-            assert_eq!(host.cell.borrow().ledger().len(), before);
-            assert!(
-                !host
-                    .load(&FactKey::new("fashion.Collection", "C26"))
-                    .expect("target")
-                    .exists()
-            );
-        }
-    }
-}
-
-struct DenyCollectionReads {
-    attempts: std::cell::Cell<usize>,
-}
-
-impl ActionAuthorizer for DenyCollectionReads {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize_read_type(
-        &self,
-        request: &ActionReadTypeAuthzRequest<'_>,
-    ) -> Result<(), ActionDenial> {
-        if request.object_type.as_str() == "fashion.Collection" {
-            self.attempts.set(self.attempts.get().saturating_add(1));
-            Err(ActionDenial::Invisible)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-fn optional_link_action() -> ActionRoot {
-    let mut document = serde_json::to_value(action()).expect("action JSON");
-    document["inputSchema"]["properties"]["optional_season"] = json!({"type":["string", "null"]});
-    document["slice"] = json!([
-        {"name":"season", "objectType":"fashion.Season", "optional":true,
-         "key":{"property":{"from":"input", "property":"optional_season"}}},
-        {"name":"collections", "objectType":"fashion.Collection",
-         "key":{"link":{"from":"season", "link":"collections"}}}
-    ]);
-    document["preconditions"] = json!(["len(slice.collections) == 0"]);
-    serde_json::from_value(document).expect("optional-source action")
-}
-
-#[test]
-fn omitted_optional_sources_skip_link_target_authorization_but_present_sources_do_not() {
-    let mut types = types();
-    types.first_mut().expect("season").links = serde_json::from_value(json!([{
-        "id":"collections", "target":"fashion.Collection",
-        "cardinality":{"to":"many", "from":"one"}
-    }]))
-    .expect("declared link");
-    types.last_mut().expect("collection").properties.push(
-        serde_json::from_value(json!({
-            "id":"optional_season", "type":{"kind":"text"}, "constraints":{"nullable":true}
-        }))
-        .expect("optional input property"),
-    );
-    let catalog = TypeCatalog::new(&types);
-    let action = optional_link_action();
-    for selector in [
-        None,
-        Some(norn_ir::RuntimeValue::Null),
-        Some(norn_ir::RuntimeValue::from("SS26")),
-    ] {
-        let present = selector
-            .as_ref()
-            .is_some_and(|value| value != &norn_ir::RuntimeValue::Null);
-        let mut invocation = invocation(&action);
-        if let Some(selector) = selector {
-            invocation
-                .input
-                .insert("optional_season".to_owned(), selector);
-        }
-        let authorizer = DenyCollectionReads {
-            attempts: std::cell::Cell::new(0),
-        };
-        let mut storage = cell();
-        let before = storage.ledger().len();
-        let result = commit_action(&mut storage, &catalog, &invocation, &authorizer);
-        if present {
-            assert_eq!(authorizer.attempts.get(), 1);
-            assert_eq!(
-                result
-                    .expect_err("present source still requires target collection access")
-                    .code(),
-                "action.target_not_found"
-            );
-            assert_eq!(storage.ledger().len(), before);
-        } else {
-            assert_eq!(
-                authorizer.attempts.get(),
-                0,
-                "an empty selection authorizes no target type"
-            );
-            let ActionOutcome::Committed { record, .. } =
-                result.expect("omitted source produces an empty list")
-            else {
-                panic!("first call commits");
-            };
-            assert_eq!(record.precondition_outcomes.len(), 1);
-            let outcome = record
-                .precondition_outcomes
-                .first()
-                .expect("empty-list condition");
-            assert_eq!(outcome.expression, "len(slice.collections) == 0");
-            assert!(outcome.satisfied);
-        }
-    }
-}
-
-#[test]
-fn create_link_consumes_only_fields_without_a_declared_scalar_property() {
+fn create_link_scalar_storage_and_reference_precision() {
     for stored in [false, true] {
-        let mut definitions = types();
-        if !stored {
-            definitions[1]
-                .properties
-                .retain(|property| property.id.as_str() != "season_code");
-        }
-        definitions[1].links.push(
-            serde_json::from_value(json!({
-                "id":"season", "target":"fashion.Season", "cardinality":{"to":"one","from":"many"}
-            }))
-            .expect("link"),
-        );
-        let catalog = TypeCatalog::new(&definitions);
-        let mut create = action();
-        create.derive.clear();
-        create.preconditions.clear();
-        create.create_links = vec![
-            serde_json::from_value(json!({
-                "link":"season", "targetType":"fashion.Season", "targetIdField":"season_code"
-            }))
-            .expect("binding"),
-        ];
-        let mut call = invocation(&create);
-        call.input = object(
-            json!({"code":"C26","season_code":"SS26","brand":"NORN","label":"public input"}),
-        );
-        let mut host = cell().with_types(definitions.clone());
-        let outcome = commit_action(&mut host, &catalog, &call, &Allow);
-        assert!(
-            matches!(outcome, Ok(ActionOutcome::Committed { .. })),
-            "{outcome:?}"
-        );
-        let target = FactKey::new("fashion.Collection", "C26");
-        let state = host.load(&target).expect("stored object");
+        let (types, action) = create_link_fixture(stored);
+        let catalog = TypeCatalog::new(&types);
+        let mut request = invocation(&action);
+        request.input =
+            rec(json!({"code":"C26","season_code":"SS26","brand":"NORN","label":"public input"}));
+        let mut host = seeded(season(true, "NORN", 0)).with_types(types.clone());
+        assert!(matches!(
+            commit_action(&mut host, &catalog, &request, &AllowAll),
+            Ok(ActionOutcome::Committed { .. })
+        ));
+        let target = fk(COLLECTION, "C26");
         assert_eq!(
-            state
+            host.load(&target)
+                .unwrap()
                 .values
-                .as_ref()
-                .expect("object values")
+                .unwrap()
                 .contains_key("season_code"),
             stored
         );
         assert!(
-            host.load_link(&LinkKey::new(
-                target,
-                "season",
-                FactKey::new("fashion.Season", "SS26")
-            ))
-            .expect("stored link")
-            .exists()
+            host.load_link(&LinkKey::new(target, "season", fk(SEASON, "SS26")))
+                .unwrap()
+                .exists()
         );
+        for initial in [false, true] {
+            let policy = ReadPolicy {
+                precision: Counter::new(initial),
+                precision_after_read: !initial,
+                ..ReadPolicy::default()
+            };
+            let mut host = RacingCell {
+                cell: RefCell::new(seeded(season(true, "NORN", 0)).with_types(types.clone())),
+                bounded_race: RefCell::new(None),
+            };
+            let outcome = commit_action(&mut host, &catalog, &request, &policy);
+            if initial {
+                assert!(matches!(outcome, Err(ActionRefusal::TargetNotFound)));
+            } else {
+                assert!(matches!(outcome, Ok(ActionOutcome::Committed { .. })));
+            }
+            assert_eq!(
+                host.cell.borrow().ledger().len(),
+                if initial { 1 } else { 2 }
+            );
+        }
     }
 }
 
-fn shift_guard_fixture() -> Result<(Vec<ObjectTypeDef>, ActionRoot), Box<dyn std::error::Error>> {
-    let definitions: Vec<ObjectTypeDef> = serde_json::from_value(json!([
+#[test]
+fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
+    let types = types();
+    let catalog = TypeCatalog::new(&types);
+    let mut action = action();
+    for tombstone in [false, true] {
+        let mut host = HookCell::on_commit_with_commit(
+            seeded(season(true, "NORN", 0)),
+            move |host, commit| {
+                let key = fk(SEASON, "SS26");
+                if tombstone {
+                    let marker = norn_kernel::snapshot_observe::tombstone_key(&key);
+                    let mut pinned = commit.clone();
+                    pinned.reads.push(norn_kernel::FactExpectation {
+                        key: marker.clone(),
+                        expected: FactVersion::ABSENT,
+                    });
+                    put(host, marker, JsonObject::new());
+                    host.commit(pinned)?;
+                    panic!("changed tombstone must invalidate the commit");
+                }
+                put(host, key, season(false, "OTHER", 0));
+                Ok(())
+            },
+        );
+        let refused =
+            commit_action(&mut host, &catalog, &invocation(&action), &AllowAll).unwrap_err();
+        assert_eq!(refused.code(), "action.precondition_stale_read");
+        assert!(
+            matches!(refused, ActionRefusal::StalePreconditionRead { key, link: None } if key == fk(SEASON, "SS26"))
+        );
+        assert_eq!(host.cell().ledger().len(), 2);
+        absent(&host, COLLECTION, "C26");
+    }
+    action.slice.push(j(r#"{"name":"self","objectType":"fashion.Collection","key":{"property":{"from":"input","property":"code"}}}"#));
+    let target = fk(COLLECTION, "C26");
+    let values =
+        rec(json!({"code":"C26","season_code":"SS26","brand":"OTHER","label":"competing"}));
+    let mut host = RacingCell {
+        cell: RefCell::new(seeded(season(true, "NORN", 0))),
+        bounded_race: RefCell::new(Some((target.clone(), values.clone()))),
+    };
+    let refused = commit_action(&mut host, &catalog, &invocation(&action), &AllowAll).unwrap_err();
+    assert_eq!(refused.code(), "action.precondition_stale_read");
+    assert_eq!(host.cell.borrow().ledger().len(), 2);
+    assert_eq!(host.load(&target).unwrap().values, Some(values));
+    absent(
+        &host,
+        ACTION_CALL_TYPE,
+        "fashion.collection.create/create-c26",
+    );
+}
+
+#[test]
+fn link_slices_check_bounded_snapshots_and_authorize_only_present_sources() {
+    let mut types = types();
+    types[0].links = j(
+        r#"[{"id":"collections","target":"fashion.Collection","cardinality":{"to":"many","from":"one"}}]"#,
+    );
+    types[1].properties.push(j(
+        r#"{"id":"optional_season","type":{"kind":"text"},"constraints":{"nullable":true}}"#,
+    ));
+    let catalog = TypeCatalog::new(&types);
+    let mut action = action();
+    let link = json!({"name":"collections","objectType":COLLECTION,"key":{"link":{"from":"season","link":"collections"}}});
+    action.slice.push(jv(link));
+    action
+        .preconditions
+        .push(norn_ir::ZenExpression(GUARD.into()));
+    for winner in [false, true] {
+        let mut host = HookCell::on_commit_with_commit(
+            seeded(season(true, "NORN", 0)).with_types(types.clone()),
+            move |cell, commit| {
+                let read = &commit.link_reads[0];
+                assert_eq!(read.targets, []);
+                if winner {
+                    assert!(cell.commit(commit.clone()).is_ok());
+                }
+                Err(CommitError::UnsupportedLinkRead {
+                    source_key: read.source.clone(),
+                    link: read.link.clone(),
+                })
+            },
+        );
+        let result = commit_action(&mut host, &catalog, &invocation(&action), &AllowAll);
+        if winner {
+            assert!(matches!(result, Ok(ActionOutcome::Replayed { .. })));
+        } else {
+            assert!(
+                matches!(result, Err(ActionRefusal::StalePreconditionRead { key, link: Some(link) })
+                if key == fk(SEASON, "SS26") && link == "collections")
+            );
+            absent(&host, COLLECTION, "C26");
+        }
+        assert_eq!(host.cell().ledger().len(), if winner { 2 } else { 1 });
+    }
+    let mut doc = serde_json::to_value(&action).unwrap();
+    doc["inputSchema"]["properties"]["optional_season"] = json!({"type":["string","null"]});
+    doc["slice"][0]["optional"] = json!(true);
+    doc["slice"][0]["key"]["property"]["property"] = json!("optional_season");
+    doc["preconditions"] = json!([GUARD]);
+    let action = jv(doc);
+    for (selector, present) in [
+        (None, false),
+        (Some(RuntimeValue::Null), false),
+        (Some(RuntimeValue::from("SS26")), true),
+    ] {
+        let mut call = invocation(&action);
+        if let Some(value) = selector {
+            call.input.insert("optional_season".into(), value);
+        }
+        let policy = ReadPolicy {
+            deny_collection: true,
+            ..ReadPolicy::default()
+        };
+        let mut host = seeded(season(true, "NORN", 0));
+        let result = commit_action(&mut host, &catalog, &call, &policy);
+        assert_eq!(policy.type_attempts.get(), usize::from(present));
+        if present {
+            assert_eq!(result.unwrap_err().code(), "action.target_not_found");
+            assert_eq!(host.ledger().len(), 1);
+        } else {
+            let ActionOutcome::Committed { record, .. } = result.unwrap() else {
+                panic!("empty link slice")
+            };
+            let [guard] = record.precondition_outcomes.as_slice() else {
+                panic!("one guard")
+            };
+            assert_eq!(guard.expression, GUARD);
+            assert!(guard.satisfied);
+        }
+    }
+}
+fn shift_guard_fixture() -> (Vec<ObjectTypeDef>, ActionRoot) {
+    let definitions: Vec<ObjectTypeDef> = jv(json!([
         {
             "name": "time.Shift",
             "properties": [
@@ -831,22 +592,19 @@ fn shift_guard_fixture() -> Result<(Vec<ObjectTypeDef>, ActionRoot), Box<dyn std
                 {"id": "extra_hours", "type": {"kind": "decimal", "scale": 2}}
             ]
         }
-    ]))?;
-    let guard_action: ActionRoot = serde_json::from_value(json!({
+    ]));
+    let mut input = scalar_schema(&[
+        ("code", "string"),
+        ("shift_code", "string"),
+        ("extra_hours", "number"),
+    ]);
+    input["properties"]["extra_hours"]["nornType"] = json!({"kind":"decimal","scale":2});
+    let guard_action: ActionRoot = jv(json!({
         "actionId": "time.shift_log.create",
         "scopeRequired": ["orgId", "environmentId"],
         "idempotent": true,
         "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "code": {"type": "string"},
-                "shift_code": {"type": "string"},
-                "extra_hours": {"type": "number", "nornType": {"kind": "decimal", "scale": 2}}
-            },
-            "required": ["code", "shift_code", "extra_hours"]
-        },
+        "inputSchema": input,
         "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
         "slice": [{
             "name": "shift",
@@ -865,616 +623,237 @@ fn shift_guard_fixture() -> Result<(Vec<ObjectTypeDef>, ActionRoot), Box<dyn std
             "entityArtifactVersion": "0.1.0",
             "writeMode": {"kind": "create_only"}
         }
-    }))?;
-    Ok((definitions, guard_action))
+    }));
+    (definitions, guard_action)
 }
 
 #[test]
-fn action_guard_admits_and_evaluates_exact_decimal_with_temporal_builtins()
--> Result<(), Box<dyn std::error::Error>> {
-    let (definitions, guard_action) = shift_guard_fixture()?;
-    let catalog = TypeCatalog::new(&definitions);
-
-    let seed_host =
-        |start_date: &str, end_date: &str| -> Result<Cell, Box<dyn std::error::Error>> {
-            let mut host = new_cell().with_types(definitions.clone());
-            let shift_key = FactKey::new("time.Shift", "SH1");
-            let expected = host.load(&shift_key)?.version;
-            let shift_values: JsonObject = serde_json::from_value(json!({
-                "code": "SH1",
-                "count": 1,
-                "hours": "8.50",
-                "start_date": start_date,
-                "end_date": end_date
-            }))?;
-            let mut commit = CellCommit::empty();
-            commit
-                .writes
-                .push(put_fact(shift_key, expected, shift_values));
-            host.commit(commit)
-                .map_err(|err| format!("seed shift commit: {err:?}"))?;
-            Ok(host)
-        };
-
-    let make_call = |idempotency_key: &str,
-                     extra_hours: &str|
-     -> Result<ActionCall<'_>, Box<dyn std::error::Error>> {
-        let input: JsonObject = serde_json::from_value(json!({
-            "code": "LOG1",
-            "shift_code": "SH1",
-            "extra_hours": extra_hours
-        }))?;
-        Ok(ActionCall {
-            action: &guard_action,
-            action_artifact_id: "time.shift_log.create.action",
-            action_version: "0.1.0",
-            scope: demo_scope(),
-            actor: "time:manager".to_owned(),
-            approved_intent: None,
-            input,
-            idempotency_key: idempotency_key.to_owned(),
-            object_type: None,
-            turn: main_turn(format!("{idempotency_key}-turn"), 1000),
-            trace: None,
-        })
-    };
-
-    for (id, start, end, extra_hours, expected) in [
-        ("log-ok", "2026-01-01", "2026-01-05", "2.50", None),
-        (
-            "log-bad-date",
-            "2026-01-05",
-            "2026-01-01",
-            "2.50",
-            Some("action.precondition_failed"),
-        ),
-        (
-            "log-bad-hours",
-            "2026-01-01",
-            "2026-01-05",
-            "16.00",
-            Some("action.precondition_failed"),
-        ),
-        (
-            "log-at-hours-cap",
-            "2026-01-01",
-            "2026-01-05",
-            "15.50",
-            None,
-        ),
+fn action_guard_admits_and_evaluates_exact_decimal_with_temporal_builtins() {
+    let (types, action) = shift_guard_fixture();
+    let catalog = TypeCatalog::new(&types);
+    for (start, end, hours, admits) in [
+        ("2026-01-01", "2026-01-05", "2.50", true),
+        ("2026-01-05", "2026-01-01", "2.50", false),
+        ("2026-01-01", "2026-01-05", "16.00", false),
+        ("2026-01-01", "2026-01-05", "15.50", true),
     ] {
-        let mut host = seed_host(start, end)?;
-        let request = make_call(id, extra_hours)?;
-        let before = host.ledger().len();
-        let outcome = commit_action(&mut host, &catalog, &request, &Allow);
-        match expected {
-            Some(code) => {
-                assert_eq!(outcome.expect_err(id).code(), code);
-                assert_eq!(host.ledger().len(), before);
-            }
-            None => assert!(
-                matches!(outcome, Ok(ActionOutcome::Committed { .. })),
-                "{outcome:?}"
-            ),
-        }
-    }
-
-    Ok(())
-}
-
-struct TimeMaterializeFixture {
-    object_types: Vec<ObjectTypeDef>,
-    interfaces: Vec<norn_ir::InterfaceDef>,
-    property_types: Vec<norn_ir::PropertyTypeDef>,
-    laws: Vec<norn_ir::ArtifactEnvelope>,
-    action: ActionRoot,
-}
-
-impl TimeMaterializeFixture {
-    fn load() -> Self {
-        let decode_object = |raw: &str| -> ObjectTypeDef {
-            let env: serde_json::Value = serde_json::from_str(raw).expect("entity json");
-            serde_json::from_value(env["payload"]["objectType"].clone()).expect("objectType")
-        };
-        let decode_property_types = |raw: &str| -> Vec<norn_ir::PropertyTypeDef> {
-            let env: serde_json::Value = serde_json::from_str(raw).expect("propertyTypes json");
-            serde_json::from_value(env["payload"]["propertyTypes"].clone()).expect("propertyTypes")
-        };
-        let decode_law = |raw: &str| -> norn_ir::ArtifactEnvelope {
-            serde_json::from_str(raw).expect("law envelope")
-        };
-        let object_types = vec![
-            decode_object(include_str!(
-                "../../../registry/packs/time/artifacts/time.Calendar.entity.json"
-            )),
-            decode_object(include_str!(
-                "../../../registry/packs/time/artifacts/time.WorkingWindow.entity.json"
-            )),
-            decode_object(include_str!(
-                "../../../registry/packs/time/artifacts/time.MaterializedWindow.entity.json"
-            )),
-        ];
-        let time_interval_env: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../registry/core/artifacts/core.TimeInterval.interface.json"
-        ))
-        .expect("TimeInterval json");
-        let interfaces = vec![
-            serde_json::from_value(time_interval_env["payload"]["interface"].clone())
-                .expect("TimeInterval"),
-        ];
-        let mut property_types = decode_property_types(include_str!(
-            "../../../registry/core/artifacts/core.time.json"
-        ));
-        property_types.extend(decode_property_types(include_str!(
-            "../../../registry/core/artifacts/core.value_types.entity.json"
-        )));
-        let laws = vec![
-            decode_law(include_str!(
-                "../../../registry/packs/time/artifacts/time.Calendar.tzdb_version_pinned.law.json"
-            )),
-            decode_law(include_str!(
-                "../../../registry/packs/time/artifacts/time.WorkingWindow.valid_local_window.law.json"
-            )),
-            decode_law(include_str!(
-                "../../../registry/packs/time/artifacts/time.MaterializedWindow.resolved_matches_bounds.law.json"
-            )),
-        ];
-        let action_env: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../registry/packs/time/artifacts/time.window.materialize_interval.action.json"
-        ))
-        .expect("materialize_interval json");
-        let action = serde_json::from_value(action_env["payload"].clone()).expect("ActionRoot");
-        Self {
-            object_types,
-            interfaces,
-            property_types,
-            laws,
-            action,
-        }
-    }
-
-    fn catalog(&self) -> TypeCatalog<'_> {
-        TypeCatalog::new(&self.object_types)
-            .with_interfaces(&self.interfaces)
-            .with_property_types(&self.property_types)
-            .with_governing_laws(&self.laws)
-    }
-
-    fn seeded_host(&self) -> Cell {
-        let mut host = new_cell()
-            .with_types(self.object_types.clone())
-            .with_interfaces(self.interfaces.clone())
-            .with_property_types(self.property_types.clone())
-            .with_governing_laws(self.laws.clone());
-        let mut seed = CellCommit::empty();
-        seed.writes.push(put_fact(
-            FactKey::new("time.Calendar", "cal-ny"),
-            FactVersion::ABSENT,
-            object(json!({
-                "id": "cal-ny",
-                "code": "US-NY",
-                "label": "New York",
-                "iana_timezone": "America/New_York",
-                "dst_policy": "reject",
-                "tzdb_version": "2025b",
-                "workweek_start": "monday"
+        let mut host = new_cell().with_types(types.clone());
+        put(
+            &mut host,
+            fk("time.Shift", "SH1"),
+            rec(json!({
+                "code":"SH1","count":1,"hours":"8.50","start_date":start,"end_date":end
             })),
-        ));
-        for (id, day, start, end, next_day) in [
-            ("ww-mon", "monday", "09:00", "17:00", None),
-            ("ww-fri-night", "friday", "22:00", "06:00", Some(1)),
-            ("ww-sun-night", "sunday", "22:00", "06:00", Some(1)),
-            ("ww-sat-day", "saturday", "08:00", "08:00", Some(1)),
-            ("ww-wed-night", "wednesday", "22:00", "06:00", Some(1)),
-            ("ww-thu-night", "thursday", "22:00", "06:00", Some(1)),
-            ("ww-sat-fold", "saturday", "22:00", "01:30", Some(1)),
-        ] {
-            push_working_window(
-                &mut seed,
-                id,
-                day,
-                start,
-                end,
-                next_day.map(|day| json!(day)),
-            );
-        }
-        host.commit(seed)
-            .expect("seed calendar and working windows");
-        host
-    }
-
-    fn edt_workday_call(&self, id: &str, calendar_date: &str) -> ActionCall<'_> {
-        self.call(
-            id,
-            "ww-mon",
-            calendar_date,
-            [
-                &format!("{calendar_date}T09:00:00"),
-                &format!("{calendar_date}T17:00:00"),
-            ],
-            [
-                &format!("{calendar_date}T13:00:00Z"),
-                &format!("{calendar_date}T21:00:00Z"),
-            ],
-        )
-    }
-
-    /// Materialize `window` on `calendar_date` with local `[start, end]` wall
-    /// timestamps and the claimed UTC `[starts_at, ends_at]`.
-    fn call(
-        &self,
-        id: &str,
-        window: &str,
-        calendar_date: &str,
-        [start_local_at, end_local_at]: [&str; 2],
-        [starts_at, ends_at]: [&str; 2],
-    ) -> ActionCall<'_> {
-        ActionCall {
-            action: &self.action,
-            action_artifact_id: "time.window.materialize_interval.action",
-            action_version: "0.2.0",
-            scope: demo_scope(),
-            actor: "time:scheduler".to_owned(),
-            approved_intent: None,
-            input: object(json!({
-                "id": id,
-                "calendar_id": "cal-ny",
-                "working_window_id": window,
-                "calendar_date": calendar_date,
-                "start_local_at": start_local_at,
-                "end_local_at": end_local_at,
-                "starts_at": starts_at,
-                "ends_at": ends_at,
-                "timezone": "America/New_York",
-                "dst_policy": "reject",
-                "tzdb_version": "2025b"
-            })),
-            idempotency_key: format!("materialize-{id}"),
-            object_type: None,
-            turn: main_turn(format!("turn-{id}"), 2000),
-            trace: None,
+        );
+        let request = call(
+            &action,
+            "time.shift_log.create.action",
+            "0.1.0",
+            "time:manager",
+            "log",
+            1000,
+            json!({"code":"LOG1","shift_code":"SH1","extra_hours":hours}),
+        );
+        let result = commit_action(&mut host, &catalog, &request, &AllowAll);
+        if admits {
+            assert!(matches!(result, Ok(ActionOutcome::Committed { .. })));
+        } else {
+            assert_eq!(result.unwrap_err().code(), FAILED);
+            assert_eq!(host.ledger().len(), 1);
         }
     }
 }
 
-fn push_working_window(
-    seed: &mut CellCommit<FactEvent, JsonObject, JsonObject>,
+macro_rules! artifact {
+    ($root:literal, $name:literal) => {
+        j::<Value>(include_str!(concat!(
+            "../../../registry/",
+            $root,
+            "/artifacts/",
+            $name,
+            ".json"
+        )))
+    };
+}
+
+fn working_window(
+    commit: &mut ActionCommit,
     id: &str,
-    weekday: &str,
-    start_local: &str,
-    end_local: &str,
-    end_day_offset: Option<serde_json::Value>,
+    day: &str,
+    start: &str,
+    end: &str,
+    offset: Option<Value>,
 ) {
-    let mut values = json!({
-        "id": id,
-        "weekday": weekday,
-        "start_local": start_local,
-        "end_local": end_local
-    });
-    if let Some(offset) = end_day_offset {
+    let mut values = json!({"id":id,"weekday":day,"start_local":start,"end_local":end});
+    if let Some(offset) = offset {
         values["end_day_offset"] = offset;
     }
-    seed.writes.push(put_fact(
-        FactKey::new("time.WorkingWindow", id),
+    let key = fk("time.WorkingWindow", id);
+    commit
+        .writes
+        .push(put_fact(key.clone(), FactVersion::ABSENT, rec(values)));
+    commit.links.push(add_link(
+        LinkKey::new(key, "calendar", fk("time.Calendar", "cal-ny")),
         FactVersion::ABSENT,
-        object(values),
+        JsonObject::new(),
     ));
-    seed.links.push(norn_kernel::LinkWrite {
-        key: LinkKey::new(
-            FactKey::new("time.WorkingWindow", id),
-            "calendar",
-            FactKey::new("time.Calendar", "cal-ny"),
-        ),
-        expected: FactVersion::ABSENT,
-        mutation: norn_kernel::LinkMutation::Add {
-            values: JsonObject::new(),
-        },
-    });
-}
-
-fn assert_window_links_exist(host: &Cell, window_id: &str, expected: bool) {
-    assert_materialized_links(host, window_id, "ww-mon", expected);
-}
-
-fn assert_materialized_links(host: &Cell, window_id: &str, working_window: &str, expected: bool) {
-    let key = FactKey::new("time.MaterializedWindow", window_id);
-    assert_eq!(
-        host.load(&key).expect("window target").exists(),
-        expected,
-        "{window_id}"
-    );
-    assert_eq!(
-        host.load_link(&LinkKey::new(
-            key.clone(),
-            "calendar",
-            FactKey::new("time.Calendar", "cal-ny"),
-        ))
-        .expect("calendar link")
-        .exists(),
-        expected,
-        "{window_id}"
-    );
-    assert_eq!(
-        host.load_link(&LinkKey::new(
-            key,
-            "working_window",
-            FactKey::new("time.WorkingWindow", working_window),
-        ))
-        .expect("working_window link")
-        .exists(),
-        expected,
-        "{window_id}"
-    );
 }
 
 #[test]
-fn time_window_materialize_interval_refuses_weekday_mismatch_without_writes_or_links() {
-    let fixture = TimeMaterializeFixture::load();
-    let catalog = fixture.catalog();
-    let mut host = fixture.seeded_host();
-
-    let before = host.ledger().len();
-    let tuesday_call = fixture.edt_workday_call("mw-tue", "2026-06-16");
-    let refusal = commit_action(&mut host, &catalog, &tuesday_call, &Allow)
-        .expect_err("tuesday date must fail monday working window weekday precondition");
-    assert_eq!(refusal.code(), "action.precondition_failed");
-    assert!(
-        refusal.to_string().contains("slice.working_window.weekday"),
-        "expected weekday precondition refusal, got: {refusal}"
-    );
-    assert_eq!(host.ledger().len(), before);
-    assert_window_links_exist(&host, "mw-tue", false);
-
-    let monday_call = fixture.edt_workday_call("mw-mon", "2026-06-15");
-    let committed = commit_action(&mut host, &catalog, &monday_call, &Allow)
-        .expect("monday date must commit cleanly");
-    assert!(matches!(committed, ActionOutcome::Committed { .. }));
-    assert_window_links_exist(&host, "mw-mon", true);
-}
-
-/// Materialize `window` and return the refusal code, or `None` when it committed
-/// with both outgoing links.
-fn materialize(
-    host: &mut Cell,
-    catalog: &TypeCatalog<'_>,
-    call: &ActionCall<'_>,
-    working_window: &str,
-) -> Option<&'static str> {
-    let Some(id) = call.idempotency_key.strip_prefix("materialize-") else {
-        panic!("fixture idempotency key: {}", call.idempotency_key);
-    };
-    let before = host.ledger().len();
-    match commit_action(host, catalog, call, &Allow) {
-        Ok(outcome) => {
-            assert!(matches!(outcome, ActionOutcome::Committed { .. }), "{id}");
-            assert_materialized_links(host, id, working_window, true);
-            None
-        }
-        Err(refusal) => {
-            assert_eq!(
-                host.ledger().len(),
-                before,
-                "{id}: a refusal writes nothing"
-            );
-            assert_materialized_links(host, id, working_window, false);
-            Some(refusal.code())
+fn civil_window_laws_and_materialization() {
+    let types = [
+        artifact!("packs/time", "time.Calendar.entity"),
+        artifact!("packs/time", "time.WorkingWindow.entity"),
+        artifact!("packs/time", "time.MaterializedWindow.entity"),
+    ]
+    .map(|doc| jv(doc["payload"]["objectType"].clone()));
+    let interfaces = [jv(
+        artifact!("core", "core.TimeInterval.interface")["payload"]["interface"].clone(),
+    )];
+    let props: Vec<_> = [
+        artifact!("core", "core.time"),
+        artifact!("core", "core.value_types.entity"),
+    ]
+    .into_iter()
+    .flat_map(|doc| jv::<Vec<_>>(doc["payload"]["propertyTypes"].clone()))
+    .collect();
+    let laws = [
+        artifact!("packs/time", "time.Calendar.tzdb_version_pinned.law"),
+        artifact!("packs/time", "time.WorkingWindow.valid_local_window.law"),
+        artifact!(
+            "packs/time",
+            "time.MaterializedWindow.resolved_matches_bounds.law"
+        ),
+    ]
+    .map(jv);
+    let action =
+        jv(artifact!("packs/time", "time.window.materialize_interval.action")["payload"].clone());
+    let catalog = TypeCatalog::new(&types)
+        .with_interfaces(&interfaces)
+        .with_property_types(&props)
+        .with_governing_laws(&laws);
+    let mut host = new_cell()
+        .with_types(types.to_vec())
+        .with_interfaces(interfaces.to_vec())
+        .with_property_types(props.clone())
+        .with_governing_laws(laws.to_vec());
+    let mut seed = ActionCommit::empty();
+    seed.writes.push(put_fact(
+        fk("time.Calendar", "cal-ny"),
+        FactVersion::ABSENT,
+        rec(json!({
+            "id":"cal-ny","code":"US-NY","label":"New York","iana_timezone":"America/New_York",
+            "dst_policy":"reject","tzdb_version":"2025b","workweek_start":"monday"
+        })),
+    ));
+    for (id, day, start, end, offset) in [
+        ("mon", "monday", "09:00", "17:00", None),
+        ("fri", "friday", "22:00", "06:00", Some(1)),
+        ("sun", "sunday", "22:00", "06:00", Some(1)),
+        ("sat", "saturday", "08:00", "08:00", Some(1)),
+        ("wed", "wednesday", "22:00", "06:00", Some(1)),
+        ("thu", "thursday", "22:00", "06:00", Some(1)),
+        ("fold", "saturday", "22:00", "01:30", Some(1)),
+    ] {
+        working_window(&mut seed, id, day, start, end, offset.map(|x| json!(x)));
+    }
+    host.commit(seed).unwrap();
+    for (start, end, offset, admits) in [
+        ("08:00", "08:00", json!(0), false),
+        ("09:00", "17:00", json!(-1), false),
+        ("22:00", "06:00", json!(2), false),
+        ("22:00", "06:00", Value::Null, false),
+        ("08:00", "08:00", json!(1), true),
+    ] {
+        let mut write = ActionCommit::empty();
+        working_window(&mut write, "tue", "tuesday", start, end, Some(offset));
+        let result = host.commit(write);
+        if admits {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.unwrap_err().code(), "core.laws.violated");
         }
     }
-}
-
-/// A refused materialization: `action.precondition_failed`, no writes, no links.
-const REFUSED: Option<&str> = Some("action.precondition_failed");
-
-/// `(id, window, calendar_date, local [start, end], claimed UTC [starts_at, ends_at],
-/// expected refusal)`: `None` commits with both links.
-type MaterializeRow = (
-    &'static str,
-    &'static str,
-    &'static str,
-    [&'static str; 2],
-    [&'static str; 2],
-    Option<&'static str>,
-);
-
-/// Overnight windows and their `end_day_offset` civil-date binding.
-fn overnight_materialize_rows() -> Vec<MaterializeRow> {
-    vec![
-        (
-            "mw-fri-night",
-            "ww-fri-night",
-            "2026-06-12",
-            ["2026-06-12T22:00:00", "2026-06-13T06:00:00"],
-            ["2026-06-13T02:00:00Z", "2026-06-13T10:00:00Z"],
-            None,
-        ),
-        (
-            "mw-fri-night-same-date",
-            "ww-fri-night",
-            "2026-06-12",
-            ["2026-06-12T22:00:00", "2026-06-12T06:00:00"],
-            ["2026-06-13T02:00:00Z", "2026-06-12T10:00:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-fri-night-two-days",
-            "ww-fri-night",
-            "2026-06-12",
-            ["2026-06-12T22:00:00", "2026-06-14T06:00:00"],
-            ["2026-06-13T02:00:00Z", "2026-06-14T10:00:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-mon-stretched",
-            "ww-mon",
-            "2026-06-15",
-            ["2026-06-15T09:00:00", "2026-06-16T17:00:00"],
-            ["2026-06-15T13:00:00Z", "2026-06-16T21:00:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-sun-night",
-            "ww-sun-night",
-            "2026-06-14",
-            ["2026-06-14T22:00:00", "2026-06-15T06:00:00"],
-            ["2026-06-15T02:00:00Z", "2026-06-15T10:00:00Z"],
-            None,
-        ),
-        (
-            "mw-sun-night-monday",
-            "ww-sun-night",
-            "2026-06-15",
-            ["2026-06-15T22:00:00", "2026-06-16T06:00:00"],
-            ["2026-06-16T02:00:00Z", "2026-06-16T10:00:00Z"],
-            REFUSED,
-        ),
-    ]
-}
-
-/// DST gaps and folds, year ends and leap days.
-fn civil_calendar_materialize_rows() -> Vec<MaterializeRow> {
-    vec![
-        (
-            "mw-sat-spring",
-            "ww-sat-day",
-            "2026-03-07",
-            ["2026-03-07T08:00:00", "2026-03-08T08:00:00"],
-            ["2026-03-07T13:00:00Z", "2026-03-08T12:00:00Z"],
-            None,
-        ),
-        (
-            "mw-sat-spring-24h",
-            "ww-sat-day",
-            "2026-03-07",
-            ["2026-03-07T08:00:00", "2026-03-08T08:00:00"],
-            ["2026-03-07T13:00:00Z", "2026-03-08T13:00:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-sat-fall",
-            "ww-sat-day",
-            "2026-10-31",
-            ["2026-10-31T08:00:00", "2026-11-01T08:00:00"],
-            ["2026-10-31T12:00:00Z", "2026-11-01T13:00:00Z"],
-            None,
-        ),
-        (
-            "mw-sat-fall-24h",
-            "ww-sat-day",
-            "2026-10-31",
-            ["2026-10-31T08:00:00", "2026-11-01T08:00:00"],
-            ["2026-10-31T12:00:00Z", "2026-11-01T12:00:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-new-year",
-            "ww-thu-night",
-            "2026-12-31",
-            ["2026-12-31T22:00:00", "2027-01-01T06:00:00"],
-            ["2027-01-01T03:00:00Z", "2027-01-01T11:00:00Z"],
-            None,
-        ),
-        (
-            "mw-leap-day",
-            "ww-wed-night",
-            "2024-02-28",
-            ["2024-02-28T22:00:00", "2024-02-29T06:00:00"],
-            ["2024-02-29T03:00:00Z", "2024-02-29T11:00:00Z"],
-            None,
-        ),
-        (
-            "mw-skips-leap-day",
-            "ww-wed-night",
-            "2024-02-28",
-            ["2024-02-28T22:00:00", "2024-03-01T06:00:00"],
-            ["2024-02-29T03:00:00Z", "2024-03-01T11:00:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-common-year",
-            "ww-sat-day",
-            "2026-02-28",
-            ["2026-02-28T08:00:00", "2026-03-01T08:00:00"],
-            ["2026-02-28T13:00:00Z", "2026-03-01T13:00:00Z"],
-            None,
-        ),
-        (
-            "mw-no-such-date",
-            "ww-sat-day",
-            "2026-02-28",
-            ["2026-02-28T08:00:00", "2026-02-29T08:00:00"],
-            ["2026-02-28T13:00:00Z", "2026-03-01T13:00:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-fold-edt",
-            "ww-sat-fold",
-            "2026-10-31",
-            ["2026-10-31T22:00:00", "2026-11-01T01:30:00"],
-            ["2026-11-01T02:00:00Z", "2026-11-01T05:30:00Z"],
-            REFUSED,
-        ),
-        (
-            "mw-fold-est",
-            "ww-sat-fold",
-            "2026-10-31",
-            ["2026-10-31T22:00:00", "2026-11-01T01:30:00"],
-            ["2026-11-01T02:00:00Z", "2026-11-01T06:30:00Z"],
-            REFUSED,
-        ),
-    ]
-}
-
-#[test]
-fn time_window_materialize_interval_resolves_civil_dates_offsets_and_dst() {
-    let fixture = TimeMaterializeFixture::load();
-    let catalog = fixture.catalog();
-    let mut host = fixture.seeded_host();
-
-    for (id, window, calendar_date, local, utc, expected) in overnight_materialize_rows()
-        .into_iter()
-        .chain(civil_calendar_materialize_rows())
-    {
-        let call = fixture.call(id, window, calendar_date, local, utc);
-        assert_eq!(
-            materialize(&mut host, &catalog, &call, window),
+    for (index, row) in WINDOWS.lines().enumerate() {
+        let parts: Vec<_> = row.split_ascii_whitespace().collect();
+        let &[
+            window,
+            date,
+            local_start,
+            local_end,
+            utc_start,
+            utc_end,
             expected,
-            "{id}"
+        ] = parts.as_slice()
+        else {
+            panic!("{row}")
+        };
+        let id = format!("mw-{index}");
+        let request = call(
+            &action,
+            "time.window.materialize_interval.action",
+            "0.2.0",
+            "time:scheduler",
+            &id,
+            2000,
+            json!({
+                "id":id,"calendar_id":"cal-ny","working_window_id":window,"calendar_date":date,
+                "start_local_at":format!("{local_start}:00"),"end_local_at":format!("{local_end}:00"),
+                "starts_at":format!("{utc_start}:00Z"),"ends_at":format!("{utc_end}:00Z"),
+                "timezone":"America/New_York","dst_policy":"reject","tzdb_version":"2025b"
+            }),
         );
+        let before = host.ledger().len();
+        let result = commit_action(&mut host, &catalog, &request, &AllowAll);
+        let admits = expected == "commit";
+        if admits {
+            assert!(
+                matches!(result, Ok(ActionOutcome::Committed { .. })),
+                "{row}"
+            );
+        } else {
+            let refused = result.unwrap_err();
+            assert_eq!(refused.code(), FAILED, "{row}");
+            if expected == "weekday" {
+                assert!(refused.to_string().contains("slice.working_window.weekday"));
+            }
+            assert_eq!(host.ledger().len(), before, "{row}");
+        }
+        let key = fk("time.MaterializedWindow", &id);
+        assert_eq!(host.load(&key).unwrap().exists(), admits, "{row}");
+        for (role, target) in [
+            ("calendar", fk("time.Calendar", "cal-ny")),
+            ("working_window", fk("time.WorkingWindow", window)),
+        ] {
+            assert_eq!(
+                host.load_link(&LinkKey::new(key.clone(), role, target))
+                    .unwrap()
+                    .exists(),
+                admits,
+                "{row}"
+            );
+        }
     }
 }
 
-#[test]
-fn time_working_window_law_refuses_empty_or_out_of_range_end_day_offset() {
-    let fixture = TimeMaterializeFixture::load();
-    let mut host = fixture.seeded_host();
-    let refused = |host: &mut Cell, id: &str, start: &str, end: &str, offset: serde_json::Value| {
-        let mut seed = CellCommit::empty();
-        push_working_window(&mut seed, id, "tuesday", start, end, Some(offset));
-        let error = host
-            .commit(seed)
-            .expect_err("window must be refused by its law");
-        assert_eq!(error.code(), "core.laws.violated", "{id}: {error}");
-    };
-    refused(&mut host, "ww-empty", "08:00", "08:00", json!(0));
-    refused(&mut host, "ww-prev-day", "09:00", "17:00", json!(-1));
-    refused(&mut host, "ww-two-days", "22:00", "06:00", json!(2));
-    refused(
-        &mut host,
-        "ww-null",
-        "22:00",
-        "06:00",
-        serde_json::Value::Null,
-    );
-
-    let mut seed = CellCommit::empty();
-    push_working_window(
-        &mut seed,
-        "ww-tue-day",
-        "tuesday",
-        "08:00",
-        "08:00",
-        Some(json!(1)),
-    );
-    host.commit(seed)
-        .expect("equal endpoints with offset 1 cover one civil day");
-}
+/// Window, civil date, local bounds, UTC bounds, and expected outcome.
+const WINDOWS: &str =
+    "fri 2026-06-12 2026-06-12T22:00 2026-06-13T06:00 2026-06-13T02:00 2026-06-13T10:00 commit
+fri 2026-06-12 2026-06-12T22:00 2026-06-12T06:00 2026-06-13T02:00 2026-06-12T10:00 refuse
+fri 2026-06-12 2026-06-12T22:00 2026-06-14T06:00 2026-06-13T02:00 2026-06-14T10:00 refuse
+mon 2026-06-15 2026-06-15T09:00 2026-06-16T17:00 2026-06-15T13:00 2026-06-16T21:00 refuse
+sun 2026-06-14 2026-06-14T22:00 2026-06-15T06:00 2026-06-15T02:00 2026-06-15T10:00 commit
+sun 2026-06-15 2026-06-15T22:00 2026-06-16T06:00 2026-06-16T02:00 2026-06-16T10:00 refuse
+sat 2026-03-07 2026-03-07T08:00 2026-03-08T08:00 2026-03-07T13:00 2026-03-08T12:00 commit
+sat 2026-03-07 2026-03-07T08:00 2026-03-08T08:00 2026-03-07T13:00 2026-03-08T13:00 refuse
+sat 2026-10-31 2026-10-31T08:00 2026-11-01T08:00 2026-10-31T12:00 2026-11-01T13:00 commit
+sat 2026-10-31 2026-10-31T08:00 2026-11-01T08:00 2026-10-31T12:00 2026-11-01T12:00 refuse
+thu 2026-12-31 2026-12-31T22:00 2027-01-01T06:00 2027-01-01T03:00 2027-01-01T11:00 commit
+wed 2024-02-28 2024-02-28T22:00 2024-02-29T06:00 2024-02-29T03:00 2024-02-29T11:00 commit
+wed 2024-02-28 2024-02-28T22:00 2024-03-01T06:00 2024-02-29T03:00 2024-03-01T11:00 refuse
+sat 2026-02-28 2026-02-28T08:00 2026-03-01T08:00 2026-02-28T13:00 2026-03-01T13:00 commit
+sat 2026-02-28 2026-02-28T08:00 2026-02-29T08:00 2026-02-28T13:00 2026-03-01T13:00 refuse
+fold 2026-10-31 2026-10-31T22:00 2026-11-01T01:30 2026-11-01T02:00 2026-11-01T05:30 refuse
+fold 2026-10-31 2026-10-31T22:00 2026-11-01T01:30 2026-11-01T02:00 2026-11-01T06:30 refuse
+mon 2026-06-15 2026-06-15T09:00 2026-06-15T17:00 2026-06-15T13:00 2026-06-15T21:00 commit
+mon 2026-06-16 2026-06-16T09:00 2026-06-16T17:00 2026-06-16T13:00 2026-06-16T21:00 weekday";
