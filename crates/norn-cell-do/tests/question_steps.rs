@@ -997,35 +997,9 @@ impl QuestionCell {
     }
 
     fn sync_erpnext_with(&self, config_json: &str, now_ms: u64, advance_keyset: bool) {
-        let doc: Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                root().join("fixtures/connectors/rest/erpnext.responses.json"),
-            )
-            .expect("responses"),
-        )
-        .expect("json");
-        let pages: BTreeMap<String, (u16, Value)> = doc["pages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                let mut body = p["body"].clone();
-                if advance_keyset
-                    && let Some(rows) = body.get_mut("data").and_then(Value::as_array_mut)
-                {
-                    for row in rows {
-                        if let Some(modified) = row.get("modified").and_then(Value::as_str) {
-                            let bumped = modified.replacen("2026-", "2027-", 1);
-                            row["modified"] = json!(bumped);
-                        }
-                    }
-                }
-                (
-                    p["dataset"].as_str().unwrap().to_owned(),
-                    (u16::try_from(p["status"].as_u64().unwrap()).unwrap(), body),
-                )
-            })
-            .collect();
+        let pages = crate::source_freshness::tests::erpnext_pages(
+            advance_keyset.then_some(("2026-", "2027-")),
+        );
         crate::source_freshness::tests::sync_erpnext_host(
             &self.host,
             &self.scope,

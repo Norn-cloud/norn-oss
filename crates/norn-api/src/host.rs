@@ -833,11 +833,9 @@ impl<E: SqlEngine> DevHost<E> {
                 .join("; "),
             crate::kernel_set::KernelRefusal::Invalid(detail) => detail,
         })?;
-        let serving = serves_actions(self.cell().map_err(|r| r.explanation)?.store().model());
-        let model = reopen_model(&admitted.canonical_set, serving).map_err(|r| r.explanation)?;
         let installed = self
-            .install_definitions(
-                model,
+            .install_definitions_with(
+                None,
                 InstalledDefinitionInput {
                     canonical_set: admitted.canonical_set,
                     registry: vec![],
@@ -850,6 +848,8 @@ impl<E: SqlEngine> DevHost<E> {
                     layout: None,
                 },
                 Some(active.version),
+                |_| Ok(()),
+                &[],
             )
             .map_err(|r| format!("{}: {}", r.code, r.message))?;
         Ok(installed.version)
@@ -1013,7 +1013,7 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: Option<u64>,
         check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
     ) -> Result<InstalledDefinitionSet, Refusal> {
-        self.install_definitions_with(candidate_model, input, expected_version, check, &[])
+        self.install_definitions_with(Some(candidate_model), input, expected_version, check, &[])
     }
 
     /// [`Self::install_definitions`], with every `riding` retained revision
@@ -1029,12 +1029,18 @@ impl<E: SqlEngine> DevHost<E> {
         expected_version: Option<u64>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
     ) -> Result<InstalledDefinitionSet, Refusal> {
-        self.install_definitions_with(candidate_model, input, expected_version, |_| Ok(()), riding)
+        self.install_definitions_with(
+            Some(candidate_model),
+            input,
+            expected_version,
+            |_| Ok(()),
+            riding,
+        )
     }
 
     fn install_definitions_with(
         &self,
-        candidate_model: Model,
+        candidate_model: Option<Model>,
         input: InstalledDefinitionInput,
         expected_version: Option<u64>,
         check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
@@ -1043,11 +1049,13 @@ impl<E: SqlEngine> DevHost<E> {
         let _epoch = self.definition_write()?;
         let mut cell = self.cell()?;
         check(cell.store())?;
-        check_reopens(
-            &candidate_model,
-            &input.canonical_set,
-            serves_actions(cell.store().model()),
-        )?;
+        let serving = serves_actions(cell.store().model());
+        let candidate_model = if let Some(model) = candidate_model {
+            check_reopens(&model, &input.canonical_set, serving)?;
+            model
+        } else {
+            reopen_model(&input.canonical_set, serving)?
+        };
         let installed = if riding.is_empty() {
             cell.install_definitions(candidate_model, input, expected_version)
         } else {

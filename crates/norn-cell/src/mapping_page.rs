@@ -688,9 +688,8 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
         source_fence: crate::source_cursor::SourceReportFence<'_>,
     ) -> Result<(), CellError> {
         let model = self.store().model();
-        let catalog = TypeCatalog::new(model.object_types())
-            .with_interfaces(model.interfaces())
-            .with_property_types(model.property_types())
+        let catalog = model
+            .type_catalog()
             .with_governing_laws(model.law_artifacts());
         let turn = DecisionTurn {
             id: page.id.0.clone(),

@@ -923,7 +923,20 @@ impl norn_api::analytics_routes::Transport for ThreeAndOne {
 /// installs them for a CSV of `sku` and `qty`; `marked` marks the source
 /// field `sku`.
 fn items_host(marked: bool) -> DevHost<norn_cell::engine::NativeEngine> {
-    let host = host().with_authorizer(UploadsOnly);
+    install_items(host(), marked)
+}
+
+fn items_revision_host() -> DevHost<norn_cell::engine::NativeEngine> {
+    let host = host_with(&[]);
+    norn_api::sources::ensure_upload_records(&host, EXTRACTED_AT_MS).expect("sources pack");
+    install_items(host, false)
+}
+
+fn install_items(
+    host: DevHost<norn_cell::engine::NativeEngine>,
+    marked: bool,
+) -> DevHost<norn_cell::engine::NativeEngine> {
+    let host = host.with_authorizer(UploadsOnly);
     let table = norn_api::uploads::parse_csv("sku,qty\nA,1\nB,2\n").expect("csv");
     let request: norn_api::uploads::LoadRequest =
         serde_json::from_value(json!({"typeName": "Items"})).expect("request");
@@ -1186,7 +1199,7 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
         }
     }
     const EDITS: u64 = 12;
-    let host = items_host(false);
+    let host = items_revision_host();
     let (version, pin) = items_mapping_pin(&host);
     let pins = std::sync::Mutex::new(BTreeMap::from([(version, pin)]));
     let done = AtomicBool::new(false);
@@ -1310,7 +1323,7 @@ enum LoadStep {
 }
 
 fn assert_load_sequence(steps: &[LoadStep]) {
-    let host = items_host(false);
+    let host = items_revision_host();
     let engine = ThreeAndOne::default();
     let mut bound = BTreeMap::new();
     let mut commits = 0_usize;

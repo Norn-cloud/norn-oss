@@ -14,9 +14,9 @@ use crate::entity_artifacts::{Decoded, decode_v2};
 /// Indexed `EntityIR` v2 definitions across `base` and `artifacts`, retaining
 /// the defining [`ArtifactEnvelope`] (and its [`norn_ir::ScopeRef`]) for each name.
 struct EntityIndex<'a> {
-    object_types: BTreeMap<String, (&'a ArtifactEnvelope, ObjectTypeDef)>,
-    interfaces: BTreeMap<String, (&'a ArtifactEnvelope, InterfaceDef)>,
-    property_types: BTreeMap<String, (&'a ArtifactEnvelope, PropertyTypeDef)>,
+    object_types: BTreeMap<String, (&'a ArtifactEnvelope, &'a ObjectTypeDef)>,
+    interfaces: BTreeMap<String, (&'a ArtifactEnvelope, &'a InterfaceDef)>,
+    property_types: BTreeMap<String, (&'a ArtifactEnvelope, &'a PropertyTypeDef)>,
 }
 
 fn inherited_edge_finding(
@@ -38,31 +38,28 @@ fn inherited_edge_finding(
 }
 
 impl<'a> EntityIndex<'a> {
-    fn build(artifacts: &'a [ArtifactEnvelope], base: &'a [ArtifactEnvelope]) -> Self {
+    fn build(roots: impl Iterator<Item = (&'a ArtifactEnvelope, &'a EntityRoot)>) -> Self {
         let mut index = Self {
             object_types: BTreeMap::new(),
             interfaces: BTreeMap::new(),
             property_types: BTreeMap::new(),
         };
-        for artifact in base.iter().chain(artifacts) {
-            let Decoded::Root(root) = decode_v2(artifact) else {
-                continue;
-            };
-            match *root {
+        for (artifact, root) in roots {
+            match root {
                 EntityRoot::V2(root) => {
                     index
                         .object_types
                         .entry(root.object_type.name.0.clone())
-                        .or_insert((artifact, root.object_type));
+                        .or_insert((artifact, &root.object_type));
                 }
                 EntityRoot::V2Interface(root) => {
                     index
                         .interfaces
                         .entry(root.interface.name.0.clone())
-                        .or_insert((artifact, root.interface));
+                        .or_insert((artifact, &root.interface));
                 }
                 EntityRoot::V2PropertyTypes(root) => {
-                    for def in root.property_types {
+                    for def in &root.property_types {
                         index
                             .property_types
                             .entry(def.name.0.clone())
@@ -395,11 +392,13 @@ impl<'a> EntityIndex<'a> {
         }
     }
 
-    fn check_artifact(&self, artifact: &ArtifactEnvelope, out: &mut Vec<Diagnostic>) {
-        let Decoded::Root(root) = decode_v2(artifact) else {
-            return;
-        };
-        match *root {
+    fn check_artifact(
+        &self,
+        artifact: &ArtifactEnvelope,
+        root: &EntityRoot,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        match root {
             EntityRoot::V2(root) => self.check_object_type(artifact, &root.object_type, out),
             EntityRoot::V2Interface(root) => self.check_interface(artifact, &root.interface, out),
             EntityRoot::V2Extension(root) => {
@@ -428,10 +427,31 @@ pub(crate) fn check_entity_reference_scopes(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
-    let index = EntityIndex::build(artifacts, base);
+    fn decode(artifact: &ArtifactEnvelope) -> Option<(&ArtifactEnvelope, Box<EntityRoot>)> {
+        match decode_v2(artifact) {
+            Decoded::Root(root) => Some((artifact, root)),
+            Decoded::NotV2 | Decoded::Invalid => None,
+        }
+    }
+    let artifacts: Vec<_> = artifacts.iter().filter_map(decode).collect();
+    let base: Vec<_> = base.iter().filter_map(decode).collect();
+    check_decoded_entity_reference_scopes(
+        artifacts
+            .iter()
+            .map(|(artifact, root)| (*artifact, root.as_ref())),
+        base.iter()
+            .map(|(artifact, root)| (*artifact, root.as_ref())),
+    )
+}
+
+pub(crate) fn check_decoded_entity_reference_scopes<'a>(
+    artifacts: impl Iterator<Item = (&'a ArtifactEnvelope, &'a EntityRoot)> + Clone,
+    base: impl Iterator<Item = (&'a ArtifactEnvelope, &'a EntityRoot)> + Clone,
+) -> Vec<Diagnostic> {
+    let index = EntityIndex::build(base.clone().chain(artifacts.clone()));
     let mut out = Vec::new();
-    for artifact in artifacts.iter().chain(base) {
-        index.check_artifact(artifact, &mut out);
+    for (artifact, root) in artifacts.chain(base) {
+        index.check_artifact(artifact, root, &mut out);
     }
     out
 }

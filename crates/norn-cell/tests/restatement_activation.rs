@@ -8,6 +8,7 @@
     reason = "native restatement scenarios"
 )]
 
+use super::common::{SeededStore, open_unsynced_store};
 use super::query_support::*;
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
@@ -18,7 +19,7 @@ use norn_cell::{
         restatement::{RESTATEMENT_TYPE, RestatementSlice, RestatementView},
     },
 };
-use norn_checker::metric::compute::QuestionPlan;
+use norn_checker::metric::compute::{QuestionPlan, certificate};
 use norn_ir::{ActionRoot, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -29,6 +30,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::OnceLock,
 };
 const SCOPE: &str = "org_demo/dev";
 const ID: &str = "scrap-yield";
@@ -376,9 +378,7 @@ impl ActionAuthorizer for Authority {
     }
 }
 fn governed(path: &Path, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
-    let store =
-        CellStore::open(path, model.clone(), StoreOptions::default()).expect("action store");
-    governed_on(store, model, transition, key, allow)
+    governed_on(open(path, model), model, transition, key, allow)
 }
 fn governed_on(store: CellStore, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
     let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
@@ -429,7 +429,7 @@ fn activate(path: &Path, model: &Model, key: &str) {
     ));
 }
 fn open(path: &Path, model: &Model) -> CellStore {
-    CellStore::open(path, model.clone(), StoreOptions::default()).expect("reopen")
+    open_unsynced_store(path, model.clone())
 }
 fn view(store: &CellStore, context: &QueryContext) -> RestatementView {
     store
@@ -708,31 +708,33 @@ fn missing_incomplete_and_stale_candidates_never_replace_the_complete_output() {
     assert!(view(&store, &context).stale);
 }
 fn generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool)>) {
+    static INITIAL: OnceLock<(SeededStore, (QuestionPlan, QueryContext))> = OnceLock::new();
+    let (seed, (plan, context)) = INITIAL.get_or_init(|| {
+        SeededStore::capture_with(|path| {
+            let (mut store, plan, context, model) = setup(path);
+            for result in certificate::question(&plan).algebraic {
+                assert_eq!(result, certificate::Algebraic::ProvedAlgebraic);
+            }
+            let point = cutoff(&store, &context);
+            stage(&mut store, &plan, &context, point);
+            drop(store);
+            activate(path, &model, "initial");
+            (open(path, &model), (plan, context))
+        })
+    });
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
-    let (mut store, plan, mut context, model) = setup(&path);
-    assert!(
-        norn_checker::metric::compute::certificate::question(&plan)
-            .algebraic
-            .iter()
-            .all(|result| *result
-                == norn_checker::metric::compute::certificate::Algebraic::ProvedAlgebraic)
-    );
-    let point = cutoff(&store, &context);
-    stage(&mut store, &plan, &context, point);
-    drop(store);
-    activate(&path, &model, "initial");
-    let mut store = open(&path, &model);
+    let mut store = seed.open_unsynced(&path);
+    let model = store.model().clone();
+    let mut context = context.clone();
     let original_version = store
         .read()
         .version(MAIN_WORLD, RESTATEMENT_TYPE, ID)
         .expect("version");
     let original = serde_json::to_vec(&view(&store, &context)).expect("original");
-    for (index, (recovered, day, deleted, redeliver, restart)) in changes.into_iter().enumerate() {
+    for (index, (recovered, day, deleted, redeliver, restart)) in (0_u64..).zip(changes) {
         let at = CLOCK
-            .checked_add(
-                u64::try_from(index.checked_add(1).expect("bounded index")).expect("bounded"),
-            )
+            .checked_add(index.checked_add(1).expect("bounded index"))
             .expect("bounded clock");
         let batch = CommitBatch {
             world: MAIN_WORLD.into(),
@@ -787,14 +789,14 @@ fn generated_restatement_sequence(changes: Vec<(i64, u8, bool, bool, bool)>) {
             .resume_restatement(ID, context.clone())
             .expect("durable build");
         let prepared = store
-            .prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true))
+            .prepare_restatement(build, requests(plan, &context, point), |_| Ok(true))
             .expect("generated IVM equals recompute");
         store.stage_restatement(prepared).expect("stage");
         assert_eq!(view(&store, &context).generation, old);
         drop(store);
         activate(&path, &model, &format!("generation/{index}"));
         store = open(&path, &model);
-        assert_same_slice(&store, &plan, &context, point);
+        assert_same_slice(&store, plan, &context, point);
         assert_eq!(
             serde_json::to_vec(
                 &store

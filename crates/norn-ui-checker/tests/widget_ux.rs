@@ -670,14 +670,11 @@ fn child_action_derivations_require_display_controls_in_create_and_edit_grids() 
                     "label": { "en": property }, "control": "display"
                 }),
             );
-            let form = find_by_mut(
-                ux_mut(&mut widget),
-                "/pages/0/root/children",
-                "nodeId",
-                &format!("{mode}-order-form-node"),
+            push_ptr(
+                ordered_grid_mut(ux_mut(&mut widget), mode),
+                "/component/fieldIds",
+                json!(field_id),
             );
-            let grid = find_by_mut(form, "/children", "nodeId", &format!("{mode}-order-grid"));
-            push_ptr(grid, "/component/fieldIds", json!(field_id));
         }
     }
     assert_clean(&findings_with_support(widget.clone(), support.clone(), &[]));
@@ -769,135 +766,119 @@ fn ordered_rows_lifecycle_controls_and_defaults() {
     }
 }
 
-#[test]
-fn ordered_rows_coverage_and_condition_refusals() {
-    let cases: &[SupportRefusalCase] = &[
-        (
-            |w, _| {
-                arr_mut(ux_mut(w), "/fields")
-                    .retain(|f| f.at("fieldId") != "create-parent-customer");
-            },
-            "/forms/",
-            "required parent property \"customer_number\"",
-        ),
-        (
-            |w, _| {
-                let form = find_by_mut(
-                    ux_mut(w),
-                    "/pages/0/root/children",
-                    "nodeId",
-                    "create-order-form-node",
-                );
-                set_key(
-                    find_by_mut(form, "/children", "nodeId", "create-order-grid"),
-                    "/component",
-                    "fieldIds",
-                    j(r#"["create-item-code"]"#),
-                );
-                arr_mut(ux_mut(w), "/fields").retain(|f| f.at("fieldId") != "create-item-quantity");
-            },
-            "/component/fieldIds",
-            "required child property \"quantity\"",
-        ),
-        (
-            |w, _| {
-                set_key(
-                    ux_mut(w),
-                    "/actionBindings/1/inputMapping",
-                    "parent",
-                    json!("input.draft.parent.order_number"),
-                );
-            },
-            "/actionBindings/1/inputMapping/parent",
-            "ZEN mapping",
-        ),
-        (
-            |w, _| {
-                set_key(
-                    find_by_mut(ux_mut(w), "/fields", "fieldId", "edit-item-note"),
-                    "/readOnlyWhen/inputs",
-                    "rowGridId",
-                    json!("create-order-grid"),
-                );
-            },
-            "/readOnlyWhen/inputs/rowGridId",
-            "exact enclosing ChildGrid",
-        ),
-    ];
-    for &(mutate, pointer, message) in cases {
-        let mut w = ordered_rows_widget();
-        let mut s = ordered_rows_support();
-        mutate(&mut w, &mut s);
-        assert_issue(&findings_with_support(w, s, &[]), pointer, message);
-    }
+fn ordered_grid_mut<'a>(ux: &'a mut Value, mode: &str) -> &'a mut Value {
+    let form = find_by_mut(
+        ux,
+        "/pages/0/root/children",
+        "nodeId",
+        &format!("{mode}-order-form-node"),
+    );
+    find_by_mut(form, "/children", "nodeId", &format!("{mode}-order-grid"))
 }
 
+const ORDERED_ROWS_REFUSALS: &[SupportRefusalCase] = &[
+    (
+        |w, _| {
+            arr_mut(ux_mut(w), "/fields").retain(|f| f.at("fieldId") != "create-parent-customer");
+        },
+        "/forms/",
+        "required parent property \"customer_number\"",
+    ),
+    (
+        |w, _| {
+            let ux = ux_mut(w);
+            set_key(
+                ordered_grid_mut(ux, "create"),
+                "/component",
+                "fieldIds",
+                json!(["create-item-code"]),
+            );
+            arr_mut(ux, "/fields").retain(|f| f.at("fieldId") != "create-item-quantity");
+        },
+        "/component/fieldIds",
+        "required child property \"quantity\"",
+    ),
+    (
+        |w, _| {
+            apply_edits(
+                ux_mut(w),
+                &[
+                    r#"set /actionBindings/1/inputMapping parent = "input.draft.parent.order_number""#,
+                ],
+            );
+        },
+        "/actionBindings/1/inputMapping/parent",
+        "ZEN mapping",
+    ),
+    (
+        |w, _| {
+            let field = find_by_mut(ux_mut(w), "/fields", "fieldId", "edit-item-note");
+            set_key(
+                field,
+                "/readOnlyWhen/inputs",
+                "rowGridId",
+                json!("create-order-grid"),
+            );
+        },
+        "/readOnlyWhen/inputs/rowGridId",
+        "exact enclosing ChildGrid",
+    ),
+    (
+        |w, _| {
+            set_key(
+                ordered_grid_mut(ux_mut(w), "edit"),
+                "/component",
+                "orderingKey",
+                json!("rank"),
+            );
+        },
+        "component/orderingKey",
+        "must match the owned collection",
+    ),
+    (
+        |w, _| {
+            set_key(
+                ordered_grid_mut(ux_mut(w), "edit"),
+                "/component",
+                "maxRows",
+                json!(4),
+            );
+        },
+        "component/maxRows",
+        "must be positive and no greater",
+    ),
+    (
+        |w, support| {
+            apply_edits(
+                support.get_mut(1).req("child"),
+                &[
+                    r#"push /payload/objectType/properties = {"id":"computed_quantity","type":{"kind":"integer"},"computed":"self.quantity * 2"}"#,
+                ],
+            );
+            let field = find_by_mut(ux_mut(w), "/fields", "fieldId", "edit-item-quantity");
+            apply_edits(
+                field,
+                &[
+                    r#"set . readOnlyWhen = {"expression":"input.row.computed_quantity > 0","inputs":{"rowGridId":"edit-order-grid"}}"#,
+                ],
+            );
+        },
+        "/readOnlyWhen",
+        "computed_quantity",
+    ),
+];
+
 #[test]
-fn ordered_rows_bounds_and_computed_child_refusals() {
-    let cases: &[SupportRefusalCase] = &[
-        (
-            |w, _| {
-                let form = find_by_mut(
-                    ux_mut(w),
-                    "/pages/0/root/children",
-                    "nodeId",
-                    "edit-order-form-node",
-                );
-                set_key(
-                    find_by_mut(form, "/children", "nodeId", "edit-order-grid"),
-                    "/component",
-                    "orderingKey",
-                    json!("rank"),
-                );
-            },
-            "component/orderingKey",
-            "must match the owned collection",
-        ),
-        (
-            |w, _| {
-                let form = find_by_mut(
-                    ux_mut(w),
-                    "/pages/0/root/children",
-                    "nodeId",
-                    "edit-order-form-node",
-                );
-                set_key(
-                    find_by_mut(form, "/children", "nodeId", "edit-order-grid"),
-                    "/component",
-                    "maxRows",
-                    json!(4),
-                );
-            },
-            "component/maxRows",
-            "must be positive and no greater",
-        ),
-        (
-            |w, s| {
-                push_ptr(
-                    s.get_mut(1).req("child"),
-                    "/payload/objectType/properties",
-                    j(
-                        r#"{"id":"computed_quantity","type":{"kind":"integer"},"computed":"self.quantity * 2"}"#,
-                    ),
-                );
-                set_key(
-                    find_by_mut(ux_mut(w), "/fields", "fieldId", "edit-item-quantity"),
-                    "",
-                    "readOnlyWhen",
-                    j(
-                        r#"{"expression":"input.row.computed_quantity > 0","inputs":{"rowGridId":"edit-order-grid"}}"#,
-                    ),
-                );
-            },
-            "/readOnlyWhen",
-            "computed_quantity",
-        ),
-    ];
-    for &(mutate, pointer, message) in cases {
-        let mut w = ordered_rows_widget();
-        let mut s = ordered_rows_support();
-        mutate(&mut w, &mut s);
-        assert_issue(&findings_with_support(w, s, &[]), pointer, message);
+fn ordered_rows_coverage_conditions_and_bounds() {
+    for &(edit, pointer, message) in ORDERED_ROWS_REFUSALS {
+        let mut widget = ordered_rows_widget();
+        let mut support = ordered_rows_support();
+        edit(&mut widget, &mut support);
+        assert_issue(
+            &findings_with_support(widget, support, &[]),
+            pointer,
+            message,
+        );
     }
 }
 
@@ -1253,44 +1234,29 @@ fn base_widget_ux_refusal_matrices() {
 
 #[test]
 fn footer_and_toolbar_placement_invariants() {
-    let mut toolbar_sel = widget_with_toolbar_action();
-    set_key(
-        ux_mut(&mut toolbar_sel),
-        "/actionBindings/1/inputs",
-        "selectionBindingId",
-        json!("orders"),
-    );
-    assert_issue(
-        &widget_findings(toolbar_sel),
-        "/actionBindings/1",
-        "selection",
-    );
-
-    let mut repeat_submit = widget_with_secondary_footer_action();
-    set_key(
-        ux_mut(&mut repeat_submit),
-        "/actionPlacements/1",
-        "bindingId",
-        json!("approve"),
-    );
-    assert_issue(
-        &widget_findings(repeat_submit),
-        "/pages/0/root/children/2/children/2/component/placementId",
-        "own submit action as a secondary footer action",
-    );
-
-    let mut footer_opens = widget_with_secondary_footer_action();
-    set_key(
-        ux_mut(&mut footer_opens),
-        "/actionPlacements/1",
-        "formId",
-        json!("approve-form"),
-    );
-    assert_issue(
-        &widget_findings(footer_opens),
-        "/actionPlacements/1/formId",
-        "must use the form's submit action binding",
-    );
+    for (mut value, edit, pointer, message) in [
+        (
+            widget_with_toolbar_action(),
+            r#"set /actionBindings/1/inputs selectionBindingId = "orders""#,
+            "/actionBindings/1",
+            "selection",
+        ),
+        (
+            widget_with_secondary_footer_action(),
+            r#"set /actionPlacements/1 bindingId = "approve""#,
+            "/pages/0/root/children/2/children/2/component/placementId",
+            "own submit action as a secondary footer action",
+        ),
+        (
+            widget_with_secondary_footer_action(),
+            r#"set /actionPlacements/1 formId = "approve-form""#,
+            "/actionPlacements/1/formId",
+            "must use the form's submit action binding",
+        ),
+    ] {
+        apply_edits(ux_mut(&mut value), &[edit]);
+        assert_issue(&widget_findings(value), pointer, message);
+    }
 }
 
 // ============================================================================
@@ -1401,6 +1367,16 @@ fn record_query_dependency_cycles_and_acyclicity() {
 
 #[test]
 fn nullable_filter_literals_require_an_operand_for_every_ordered_operator() {
+    const FILTER: &str = "/dataBindings/0/query/filters/0";
+    const VALUE: &str = "/dataBindings/0/query/filters/0/value";
+    let widget = widget_with(|ux| {
+        set_key(
+            ux,
+            "/dataBindings/0/query/filters/0/property",
+            "propertyId",
+            json!("optional_note"),
+        );
+    });
     for (type_raw, nonnull) in [
         (r#"{"kind":"text"}"#, json!("note")),
         (r#"{"kind":"integer"}"#, json!(42)),
@@ -1417,66 +1393,28 @@ fn nullable_filter_literals_require_an_operand_for_every_ordered_operator() {
             "type",
             j(type_raw),
         );
-        let mut value = widget_with(|ux| {
-            set_key(
-                ux,
-                "/dataBindings/0/query/filters/0/property",
-                "propertyId",
-                json!("optional_note"),
-            );
-        });
-        let fptr = "/dataBindings/0/query/filters/0";
+        let check = |op, operand: Value| {
+            let mut value = widget.clone();
+            let filter = ptr_mut(ux_mut(&mut value), FILTER);
+            filter.set("operator", json!(op));
+            filter.set("value", json!({ "kind": "literal", "value": operand }));
+            findings_with_support(value, support.clone(), &[])
+        };
         for op in ["lt", "lte", "gt", "gte"] {
-            set_key(ux_mut(&mut value), fptr, "operator", json!(op));
-            set_key(
-                ux_mut(&mut value),
-                fptr,
-                "value",
-                j(r#"{"kind":"literal","value":null}"#),
-            );
-            let found = findings_with_support(value.clone(), support.clone(), &[]);
-            assert_issue(
-                &found,
-                "/dataBindings/0/query/filters/0/value",
-                "cannot be null",
-            );
+            let found = check(op, Value::Null);
+            assert_issue(&found, VALUE, "cannot be null");
             assert_eq!(found.len(), 1);
-            set_key(
-                ux_mut(&mut value),
-                fptr,
-                "value",
-                json!({ "kind": "literal", "value": nonnull }),
-            );
-            assert_clean(&findings_with_support(value.clone(), support.clone(), &[]));
+            assert_clean(&check(op, nonnull.clone()));
         }
-        for op in ["eq", "neq", "in"] {
-            let operand = if op == "in" {
-                json!([null, nonnull])
-            } else {
-                Value::Null
-            };
-            set_key(ux_mut(&mut value), fptr, "operator", json!(op));
-            set_key(
-                ux_mut(&mut value),
-                fptr,
-                "value",
-                json!({ "kind": "literal", "value": operand }),
-            );
-            assert_clean(&findings_with_support(value.clone(), support.clone(), &[]));
+        for (op, operand) in [
+            ("eq", Value::Null),
+            ("neq", Value::Null),
+            ("in", json!([null, nonnull])),
+        ] {
+            assert_clean(&check(op, operand));
         }
         if nonnull == json!(42) {
-            set_key(ux_mut(&mut value), fptr, "operator", json!("gt"));
-            set_key(
-                ux_mut(&mut value),
-                fptr,
-                "value",
-                j(r#"{"kind":"literal","value":1.5}"#),
-            );
-            assert_issue(
-                &findings_with_support(value, support, &[]),
-                "/dataBindings/0/query/filters/0/value",
-                "integer",
-            );
+            assert_issue(&check("gt", json!(1.5)), VALUE, "integer");
         }
     }
 }
@@ -1636,175 +1574,130 @@ type WidgetCodeCase = (
     &'static [&'static str],
     &'static [&'static str],
 );
-type IntegerProofCase = (
-    &'static str,
-    Option<(&'static str, &'static str)>,
-    Option<&'static str>,
-);
-const INTEGER_PROOF_CASES: &[IntegerProofCase] = &[
-    ("42", None, None),
-    ("input.record.revision", None, None),
-    ("1.5", None, Some("integer")),
-    ("input.record.revision + 1", None, Some("integer")),
-    ("3 / 2", None, Some("integer")),
+type IntegerExpressionCase = (&'static str, Option<&'static str>);
+type IntegerSchemaCases = (&'static str, &'static str, &'static [IntegerExpressionCase]);
+const INTEGER_PROOF_CASES: &[IntegerSchemaCases] = &[
     (
-        "{source: 'ui', count: 42}",
-        Some(("count", r#"{"type":"integer"}"#)),
-        None,
+        "expectedVersion",
+        "",
+        &[
+            ("42", None),
+            ("input.record.revision", None),
+            ("1.5", Some("integer")),
+            ("input.record.revision + 1", Some("integer")),
+            ("3 / 2", Some("integer")),
+        ],
     ),
     (
-        "({source: 'ui', count: (input.record.revision)})",
-        Some(("count", r#"{"type":"integer"}"#)),
-        None,
+        "count",
+        r#"{"type":"integer"}"#,
+        &[
+            ("{source: 'ui', count: 42}", None),
+            ("({source: 'ui', count: (input.record.revision)})", None),
+            ("{source: 'ui', count: 1.5}", Some("integer")),
+            (r#"{source: "ui", count: 1.5}"#, Some("integer")),
+            ("{source: 'ui', count: 1 + 1}", Some("integer")),
+            (
+                "{source: 'ui', count: input.record.revision + 1}",
+                Some("integer"),
+            ),
+        ],
     ),
     (
-        "{source: 'ui', count: 1.5}",
-        Some(("count", r#"{"type":"integer"}"#)),
-        Some("integer"),
+        "samples",
+        r#"{"type":"array","items":{"type":"integer"}}"#,
+        &[
+            (
+                "{source: 'ui', samples: [(1), input.record.revision, 2]}",
+                None,
+            ),
+            ("{source: 'ui', samples: [42.0]}", None),
+            ("{source: 'ui', samples: [1, 1.5]}", Some("integer")),
+            (
+                "{source: 'ui', samples: [1, input.record.revision + 1]}",
+                Some("integer"),
+            ),
+        ],
     ),
     (
-        r#"{source: "ui", count: 1.5}"#,
-        Some(("count", r#"{"type":"integer"}"#)),
-        Some("integer"),
+        "samples",
+        r#"{"type":"array","items":{"type":["integer","null"]}}"#,
+        &[(
+            "{source: 'ui', samples: [1, null, input.record.revision]}",
+            Some("may be null"),
+        )],
     ),
     (
-        "{source: 'ui', count: 1 + 1}",
-        Some(("count", r#"{"type":"integer"}"#)),
-        Some("integer"),
+        "rows",
+        r#"{"type":"array","items":{"type":"object","properties":{"count":{"type":["integer","null"]}},"required":["count"],"additionalProperties":false}}"#,
+        &[
+            ("{source: 'ui', rows: [{count: 1}, {count: null}]}", None),
+            (
+                "{source: 'ui', rows: [{count: 1}, {count: null}, {count: 1.5}]}",
+                Some("integer"),
+            ),
+        ],
     ),
     (
-        "{source: 'ui', count: input.record.revision + 1}",
-        Some(("count", r#"{"type":"integer"}"#)),
-        Some("integer"),
+        "rows",
+        r#"{"type":"array","items":{"type":"object","properties":{"counts":{"type":"array","items":{"type":"integer"}}},"required":["counts"],"additionalProperties":false}}"#,
+        &[
+            (
+                "{source: 'ui', rows: [{counts: [1, input.record.revision]}, {counts: [(2), 3]}]}",
+                None,
+            ),
+            (
+                "{source: 'ui', rows: [{counts: [1]}, {counts: [2, 1.5]}]}",
+                Some("integer"),
+            ),
+            (
+                "{source: 'ui', rows: [{counts: [1]}, {counts: [input.record.revision + 1]}]}",
+                Some("integer"),
+            ),
+        ],
     ),
     (
-        "{source: 'ui', samples: [(1), input.record.revision, 2]}",
-        Some(("samples", r#"{"type":"array","items":{"type":"integer"}}"#)),
-        None,
-    ),
-    (
-        "{source: 'ui', samples: [42.0]}",
-        Some(("samples", r#"{"type":"array","items":{"type":"integer"}}"#)),
-        None,
-    ),
-    (
-        "{source: 'ui', samples: [1, 1.5]}",
-        Some(("samples", r#"{"type":"array","items":{"type":"integer"}}"#)),
-        Some("integer"),
-    ),
-    (
-        "{source: 'ui', samples: [1, input.record.revision + 1]}",
-        Some(("samples", r#"{"type":"array","items":{"type":"integer"}}"#)),
-        Some("integer"),
-    ),
-    (
-        "{source: 'ui', samples: [1, null, input.record.revision]}",
-        Some((
-            "samples",
-            r#"{"type":"array","items":{"type":["integer","null"]}}"#,
-        )),
-        Some("may be null"),
-    ),
-    (
-        "{source: 'ui', rows: [{count: 1}, {count: null}]}",
-        Some((
-            "rows",
-            r#"{"type":"array","items":{"type":"object","properties":{"count":{"type":["integer","null"]}},"required":["count"],"additionalProperties":false}}"#,
-        )),
-        None,
-    ),
-    (
-        "{source: 'ui', rows: [{count: 1}, {count: null}, {count: 1.5}]}",
-        Some((
-            "rows",
-            r#"{"type":"array","items":{"type":"object","properties":{"count":{"type":["integer","null"]}},"required":["count"],"additionalProperties":false}}"#,
-        )),
-        Some("integer"),
-    ),
-    (
-        "{source: 'ui', rows: [{counts: [1, input.record.revision]}, {counts: [(2), 3]}]}",
-        Some((
-            "rows",
-            r#"{"type":"array","items":{"type":"object","properties":{"counts":{"type":"array","items":{"type":"integer"}}},"required":["counts"],"additionalProperties":false}}"#,
-        )),
-        None,
-    ),
-    (
-        "{source: 'ui', rows: [{counts: [1]}, {counts: [2, 1.5]}]}",
-        Some((
-            "rows",
-            r#"{"type":"array","items":{"type":"object","properties":{"counts":{"type":"array","items":{"type":"integer"}}},"required":["counts"],"additionalProperties":false}}"#,
-        )),
-        Some("integer"),
-    ),
-    (
-        "{source: 'ui', rows: [{counts: [1]}, {counts: [input.record.revision + 1]}]}",
-        Some((
-            "rows",
-            r#"{"type":"array","items":{"type":"object","properties":{"counts":{"type":"array","items":{"type":"integer"}}},"required":["counts"],"additionalProperties":false}}"#,
-        )),
-        Some("integer"),
-    ),
-    (
-        "{source: 'ui', matrix: [[1, 2], [input.record.revision, 3]]}",
-        Some((
-            "matrix",
-            r#"{"type":"array","items":{"type":"array","items":{"type":"integer"}}}"#,
-        )),
-        None,
-    ),
-    (
-        "{source: 'ui', matrix: [[1], [2, 1.5]]}",
-        Some((
-            "matrix",
-            r#"{"type":"array","items":{"type":"array","items":{"type":"integer"}}}"#,
-        )),
-        Some("integer"),
+        "matrix",
+        r#"{"type":"array","items":{"type":"array","items":{"type":"integer"}}}"#,
+        &[
+            (
+                "{source: 'ui', matrix: [[1, 2], [input.record.revision, 3]]}",
+                None,
+            ),
+            ("{source: 'ui', matrix: [[1], [2, 1.5]]}", Some("integer")),
+        ],
     ),
 ];
 
-/// Integer action inputs admit only a declared integer source or an integral literal, and every
-/// constructed object, array, row, and matrix member keeps that proof after type joining.
+/// Integer proof survives typed members and collections only when every
+/// expression preserves the integral declaration.
 #[test]
 fn integer_action_inputs_require_an_integral_proof() {
-    for &(expression, metadata, expected) in INTEGER_PROOF_CASES {
-        let (found, pointer) = match metadata {
-            None => (
-                widget_findings(widget_with(|ux| {
-                    set_key(
-                        ux,
-                        "/actionBindings/0/inputMapping",
-                        "expectedVersion",
-                        json!(expression),
-                    );
-                })),
-                "/actionBindings/0/inputMapping/expectedVersion",
-            ),
-            Some((member, schema_raw)) => {
-                let value = widget_with(|ux| {
-                    set_key(
-                        ux,
-                        "/actionBindings/0/inputMapping",
-                        "metadata",
-                        json!(expression),
-                    );
-                });
-                let mut support = support_artifacts();
-                set_key(
-                    support.get_mut(2).req("action"),
-                    "/payload/inputSchema/properties/metadata/properties",
-                    member,
-                    j(schema_raw),
-                );
-                (
-                    findings_with_support(value, support, &[]),
-                    "/actionBindings/0/inputMapping/metadata",
-                )
-            }
+    const MAPPING: &str = "/actionBindings/0/inputMapping";
+    for &(member, schema, expressions) in INTEGER_PROOF_CASES {
+        let mut support = support_artifacts();
+        let input = if schema.is_empty() {
+            "expectedVersion"
+        } else {
+            set_key(
+                support.get_mut(2).req("action"),
+                "/payload/inputSchema/properties/metadata/properties",
+                member,
+                j(schema),
+            );
+            "metadata"
         };
-        match expected {
-            None => assert_clean(&found),
-            Some(message) => assert_issue(&found, pointer, message),
+        for &(expression, expected) in expressions {
+            let value = widget_with(|ux| set_key(ux, MAPPING, input, json!(expression)));
+            let found = if schema.is_empty() {
+                widget_findings(value)
+            } else {
+                findings_with_support(value, support.clone(), &[])
+            };
+            match expected {
+                Some(message) => assert_issue(&found, &format!("{MAPPING}/{input}"), message),
+                None => assert_clean(&found),
+            }
         }
     }
 }
@@ -4093,34 +3986,46 @@ fn sorted_diagnostic_keys(
     keys
 }
 
+/// Artifact-set admission and refusal diagnostics agree across all 24 orders.
+#[test]
+fn artifact_set_checking_is_permutation_invariant() {
+    let clean = [
+        order_entity(),
+        customer_entity(),
+        action_artifact(),
+        widget(),
+    ];
+    let mut broken = clean.clone();
+    *broken.last_mut().req("widget") =
+        widget_with(|ux| del_key(ux, "/actionBindings/0/inputMapping", "orderId"));
+    let expected = sorted_diagnostic_keys(&broken, &[0, 1, 2, 3]);
+    assert_ne!(expected, []);
+    for first in 0..4 {
+        for second in 0..3 {
+            for third in 0..2 {
+                let mut remaining = vec![0, 1, 2, 3];
+                let order = [
+                    remaining.remove(first),
+                    remaining.remove(second),
+                    remaining.remove(third),
+                    remaining.remove(0),
+                ];
+                assert!(
+                    sorted_diagnostic_keys(&clean, &order).is_empty(),
+                    "{order:?}"
+                );
+                assert_eq!(
+                    sorted_diagnostic_keys(&broken, &order),
+                    expected,
+                    "{order:?}"
+                );
+            }
+        }
+    }
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(32))]
-
-    /// Structural determinism: artifact-set admission and refusal diagnostics are invariant
-    /// under every permutation of the artifact slice.
-    #[test]
-    fn prop_artifact_set_checking_is_permutation_invariant(
-        a in 0_usize..4,
-        b in 0_usize..3,
-        c in 0_usize..2,
-    ) {
-        let mut remaining = vec![0_usize, 1, 2, 3];
-        let order = [
-            remaining.remove(a),
-            remaining.remove(b),
-            remaining.remove(c),
-            remaining.remove(0),
-        ];
-        let clean_set = [order_entity(), customer_entity(), action_artifact(), widget()];
-        proptest::prop_assert_eq!(sorted_diagnostic_keys(&clean_set, &order), Vec::new());
-
-        let broken_widget = widget_with(|ux| del_key(ux, "/actionBindings/0/inputMapping", "orderId"));
-        let broken_set = [order_entity(), customer_entity(), action_artifact(), broken_widget];
-        let baseline = sorted_diagnostic_keys(&broken_set, &[0, 1, 2, 3]);
-        proptest::prop_assert!(!baseline.is_empty());
-        proptest::prop_assert_eq!(sorted_diagnostic_keys(&broken_set, &order), baseline);
-    }
-
     /// Monotonicity / refusal boundary: list page bounds admit iff `0 < size <= maxSize`,
     /// and traversal bounds admit iff `0 < size <= maxSize <= maxRows`.
     #[test]

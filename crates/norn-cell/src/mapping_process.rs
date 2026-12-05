@@ -45,9 +45,8 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             return Err(CellError::MappingBundleMismatch);
         }
         let model = self.store().model();
-        let catalog = TypeCatalog::new(model.object_types())
-            .with_interfaces(model.interfaces())
-            .with_property_types(model.property_types())
+        let catalog = model
+            .type_catalog()
             .with_governing_laws(model.law_artifacts());
         let turn = DecisionTurn {
             id: observation_id.to_owned(),

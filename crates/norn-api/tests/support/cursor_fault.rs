@@ -130,7 +130,7 @@ pub(crate) fn faultable_host(
     let fail_cursor_write = Arc::new(AtomicBool::new(false));
     let fail_ledger_write = Arc::new(AtomicBool::new(false));
     let inner = match path {
-        Some(path) => NativeEngine::open(path, StoreOptions::default()),
+        Some(path) => NativeEngine::open_unsynced(path, StoreOptions::default()),
         None => NativeEngine::open_in_memory(),
     }
     .map_err(|error| error.to_string())?;

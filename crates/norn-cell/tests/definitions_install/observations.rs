@@ -15,7 +15,7 @@ fn purity_quality_host(path: &Path) -> QualityCell {
     quality_cell(
         ERROR
             .get_or_init(|| SeededStore::capture(|path| install_purity_store(path, "error")))
-            .open(path),
+            .open_unsynced(path),
     )
 }
 
@@ -24,7 +24,7 @@ fn warning_quality_host(path: &Path) -> QualityCell {
     quality_cell(
         WARNING
             .get_or_init(|| SeededStore::capture(|path| install_purity_store(path, "warning")))
-            .open(path),
+            .open_unsynced(path),
     )
 }
 
@@ -2236,10 +2236,7 @@ fn assert_law_recovery(
         capture_purity(&mut cell, &format!("delivery-{delivery}"), purity);
         let model = cell.store().model().clone();
         drop(cell);
-        cell = QualityCell::open(path, model, StoreOptions::default(), SCOPE, |_| {
-            BTreeMap::new()
-        })
-        .expect("restart");
+        cell = quality_cell(open_unsynced_store(path, model));
         let id = assert_quarantined(&cell, severity);
         if let Some(prior) = previous.replace(id.clone()) {
             assert_eq!(prior, id);
