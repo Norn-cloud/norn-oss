@@ -17,87 +17,83 @@ fn identity<'a>(instance: &'a str, step: &'a str) -> FlowStepIdentity<'a> {
 }
 
 #[test]
-fn persisted_keys_retain_the_version_one_encoding() {
+fn persisted_keys_and_component_framing() {
+    let attempt = |s: &FlowStepIdentity<'_>, n| s.attempt_key(n).expect("key");
+    let op = |s: &FlowStepIdentity<'_>| s.operation_key().expect("key");
     let step = identity("run", "charge");
     assert_eq!(
-        step.attempt_key(0).expect("key").0,
+        attempt(&step, 0).0,
         "flow-attempt:d3f593d10af0d6af9ec828637045c52c7137042cc35a845172f077403ed50e15"
     );
     assert_eq!(
-        step.operation_key().expect("key").0,
+        op(&step).0,
         "flow-operation:897f14ae62ab4734acf38ac72358e00126d48ce577f75fdb2284a7c1c698c3e3"
     );
-}
-
-#[test]
-fn keys_frame_components_and_separate_provider_operation_from_attempt() {
-    let left = identity("a:b", "c");
-    let right = identity("a", "b:c");
-    assert_ne!(
-        left.attempt_key(0).expect("key"),
-        right.attempt_key(0).expect("key")
-    );
-    assert_ne!(
-        left.attempt_key(0).expect("key"),
-        left.attempt_key(1).expect("key")
-    );
-    assert_ne!(
-        left.operation_key().expect("key"),
-        left.attempt_key(0).expect("key")
-    );
-    assert_eq!(
-        left.operation_key().expect("key"),
-        left.operation_key().expect("key")
-    );
-    for changed in [
-        FlowStepIdentity {
-            scope: "other/dev",
-            ..left
-        },
-        FlowStepIdentity {
-            world: "fork",
-            ..left
-        },
-        FlowStepIdentity {
-            flow: "test.other",
-            ..left
-        },
-        FlowStepIdentity {
-            version: "2",
-            ..left
-        },
-        FlowStepIdentity {
-            instance: "other",
-            ..left
-        },
-        FlowStepIdentity {
-            step: "other",
-            ..left
-        },
-    ] {
-        assert_ne!(
-            left.attempt_key(0).expect("key"),
-            changed.attempt_key(0).expect("key")
-        );
-        assert_ne!(
-            left.operation_key().expect("key"),
-            changed.operation_key().expect("key")
-        );
+    let (left, right) = (identity("a:b", "c"), identity("a", "b:c"));
+    assert_ne!(attempt(&left, 0), attempt(&right, 0));
+    assert_ne!(attempt(&left, 0), attempt(&left, 1));
+    assert_ne!(op(&left), attempt(&left, 0));
+    assert_eq!(op(&left), op(&left));
+    let variants: [fn(&mut FlowStepIdentity<'static>); 6] = [
+        |s| s.scope = "other/dev",
+        |s| s.world = "fork",
+        |s| s.flow = "test.other",
+        |s| s.version = "2",
+        |s| s.instance = "other",
+        |s| s.step = "other",
+    ];
+    for mutate in variants {
+        let mut changed = left;
+        mutate(&mut changed);
+        assert_ne!(attempt(&left, 0), attempt(&changed, 0));
+        assert_ne!(op(&left), op(&changed));
     }
 }
 
 #[test]
 fn virtual_time_boundary_ties_backwards_clock_and_overflow() {
-    let timers = [
-        TimerDeadline { due: 10, id: "b" },
-        TimerDeadline { due: 10, id: "a" },
-    ];
+    let mk = |due, id| TimerDeadline { due, id };
+    let timers = [mk(10, "b"), mk(10, "a")];
     assert_eq!(next_due(&timers, 9, 0), None);
     assert_eq!(next_due(&timers, 10, 0).map(|t| t.id), Some("a"));
     assert_eq!(next_due(&timers, 0, 10).map(|t| t.id), Some("a"));
     assert_eq!(next_due(&[], u64::MAX, 0), None);
     assert_eq!(deadline(0, 10, 0), Some(10));
     assert_eq!(deadline(0, u64::MAX, 1), None);
+    let dues = [0_u64, 1, 2, u64::MAX - 1, u64::MAX];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (sample, floor) in [
+        (0, 0),
+        (0, 1),
+        (2, 1),
+        (1, 2),
+        (u64::MAX - 1, 0),
+        (0, u64::MAX),
+    ] {
+        let now = effective_now(sample, floor);
+        for (da, db, dc) in dues.into_iter().flat_map(|a| {
+            dues.into_iter()
+                .flat_map(move |b| dues.into_iter().map(move |c| (a, b, c)))
+        }) {
+            let base = [mk(da, "a"), mk(db, "b"), mk(dc, "c")];
+            let selected = next_due(&base, sample, floor).copied();
+            for perm in perms.map(|p| p.map(|i| base[i])) {
+                assert_eq!(selected, next_due(&perm, sample, floor).copied());
+            }
+            for t in base.into_iter().filter(|t| t.due <= now) {
+                let chosen = selected.expect("eligible timer must be selected");
+                assert!((chosen.due, chosen.id) <= (t.due, t.id));
+            }
+            assert!(selected.is_none_or(|chosen| chosen.due <= now));
+        }
+    }
 }
 
 proptest! {

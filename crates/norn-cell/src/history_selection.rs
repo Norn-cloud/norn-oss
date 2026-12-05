@@ -1,5 +1,91 @@
 //! ASOF-KNOWLEDGE-1: select the newest incarnation eligible at a knowledge cutoff.
+
+#![deny(clippy::default_numeric_fallback)]
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn select_known_spec(
+        cutoff: u64,
+        selected: Option<u64>,
+        version: u64,
+        recorded_at: u64,
+    ) -> Option<u64> {
+        if recorded_at <= cutoff {
+            match selected {
+                Some(prior) => if prior >= version { Some(prior) } else { Some(version) },
+                None => Some(version),
+            }
+        } else {
+            selected
+        }
+    }
+
+    spec fn receipt_last_spec(first: u64, count: u64, result: Option<u64>) -> bool {
+        let wide = first as int - 1 + count as int;
+        match result {
+            Some(last) => first >= 1 && wide <= u64::MAX as int && last as int == wide,
+            None => first == 0 || wide > u64::MAX as int,
+        }
+    }
+
+    spec fn next_known_spec(
+        old_frontier: u64,
+        old_clock: u64,
+        new_frontier: u64,
+        new_clock: u64,
+    ) -> bool {
+        new_frontier >= old_frontier
+            && new_frontier as int <= old_frontier as int + 1
+            && new_clock >= old_clock
+    }
+
+    spec fn next_visible_spec(
+        old_frontier: u64,
+        old_clock: u64,
+        next_frontier: Option<u64>,
+        new_frontier: u64,
+        new_clock: u64,
+    ) -> bool {
+        new_clock >= old_clock
+            && (new_frontier == old_frontier
+                || match next_frontier {
+                    Some(expected) => expected > old_frontier && new_frontier == expected,
+                    None => false,
+                })
+    }
+
+    proof fn selection_commutes_and_future_knowledge_preserves_old_answers(
+        cutoff: u64,
+        a: u64,
+        a_at: u64,
+        b: u64,
+        b_at: u64,
+    )
+        ensures
+            ({
+                let old = select_known_spec(cutoff, None, a, a_at);
+                let forward = select_known_spec(cutoff, old, b, b_at);
+                let reverse = select_known_spec(
+                    cutoff,
+                    select_known_spec(cutoff, None, b, b_at),
+                    a,
+                    a_at,
+                );
+                forward == reverse
+                    && (a_at > cutoff ==> old is None)
+                    && (a_at <= cutoff ==> old == Some(a))
+                    && (b_at > cutoff ==> forward == old)
+            }),
+    {}
+}
+
 /// Selection is independent of arrival order; future knowledge cannot replace it.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == select_known_spec(cutoff, selected, version, recorded_at),
+))]
 pub(crate) const fn select_known_version(
     cutoff: u64,
     selected: Option<u64>,
@@ -17,14 +103,20 @@ pub(crate) const fn select_known_version(
 }
 
 /// ASOF-KNOWLEDGE-1: event-free commits retain the preceding ledger sequence.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    receipt_last_spec(first, count, r),
+))]
 pub(crate) const fn receipt_last_sequence(first: u64, count: u64) -> Option<u64> {
-    match first.checked_sub(1) {
+    match first.checked_sub(1_u64) {
         Some(prior) => prior.checked_add(count),
         None => None,
     }
 }
 
 /// RESTATE-HISTORY-1: a private generation advances at most one source receipt.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == next_known_spec(old_frontier, old_clock, new_frontier, new_clock),
+))]
 pub(crate) const fn next_known_slice(
     old_frontier: u64,
     old_clock: u64,
@@ -32,7 +124,7 @@ pub(crate) const fn next_known_slice(
     new_clock: u64,
 ) -> bool {
     match new_frontier.checked_sub(old_frontier) {
-        Some(delta) => delta <= 1 && new_clock >= old_clock,
+        Some(delta) => delta <= 1_u64 && new_clock >= old_clock,
         None => false,
     }
 }
@@ -42,6 +134,9 @@ pub(crate) const fn next_known_slice(
 /// next visible frontier `next_frontier` (normally `old_frontier + 1`, or the
 /// closing commit `end` of an atomic install+backfill span
 /// `(old_frontier + 1)..=end`).
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == next_visible_spec(old_frontier, old_clock, next_frontier, new_frontier, new_clock),
+))]
 pub(crate) const fn next_visible_slice(
     old_frontier: u64,
     old_clock: u64,

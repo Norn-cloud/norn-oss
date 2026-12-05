@@ -1,9 +1,9 @@
 //! The wire encoding of [`Role`] (`super::concept_role::ConceptRole`).
 //!
-//! `concept_role.rs` is also compiled on its own by a standalone Kani
-//! harness, where no derive macro crate exists. Its encoding is therefore
-//! derived here, on a private mirror with the same name and variants, and
-//! the role delegates to it. The exhaustive conversions below keep the two
+//! `concept_role.rs` is kept free of derive-macro crate dependencies so
+//! standalone verification tools can compile it directly. Its encoding is
+//! therefore derived here, on a private mirror with the same name and variants,
+//! and the role delegates to it. The exhaustive conversions below keep the two
 //! in step: a variant added to one without the other does not compile.
 
 use std::borrow::Cow;
@@ -73,44 +73,7 @@ impl JsonSchema for Role {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
     use super::Role;
-
-    /// an item compiled out under `cfg(kani)` breaks every Kani
-    /// harness that depends on the crate, before the model checker starts.
-    /// The crates those harnesses build never condition source on the
-    /// absence of that cfg.
-    #[test]
-    fn no_source_is_compiled_out_under_cfg_kani() -> std::io::Result<()> {
-        let needle = concat!("not(", "kani)");
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut pending: Vec<PathBuf> = ["norn-ir", "norn-expr", "norn-checker"]
-            .iter()
-            .map(|name| crates.join(name).join("src"))
-            .collect();
-        let mut scanned = 0_usize;
-        let mut offenders = Vec::new();
-        while let Some(directory) = pending.pop() {
-            for entry in std::fs::read_dir(directory)? {
-                let path = entry?.path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
-                    scanned = scanned.saturating_add(1);
-                    if std::fs::read_to_string(&path)?.contains(needle) {
-                        offenders.push(path);
-                    }
-                }
-            }
-        }
-        assert!(scanned > 0, "no source was scanned");
-        assert!(
-            offenders.is_empty(),
-            "compiled out under cfg(kani): {offenders:?}"
-        );
-        Ok(())
-    }
 
     #[test]
     fn the_role_keeps_its_snake_case_wire_spelling() -> Result<(), serde_json::Error> {

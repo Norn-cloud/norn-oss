@@ -176,8 +176,8 @@ These sampled properties supplement the named boundary scenarios; no exhaustive
 proof is claimed. Production fold execution and scaled arithmetic are covered
 by these sampled properties and the separately scoped engine harnesses below.
 The serialized graph evaluator uses heap-backed dynamic values and host graph
-loading, so a bounded Kani model of that path is not supplied here. The arithmetic
-and atomic-meter harnesses cover only the engine methods and bounds listed below.
+loading, so a standalone proof of that path is not supplied here. The arithmetic
+and meter proofs cover only the engine methods and scopes listed below.
 
 ## Engine proof correspondence
 
@@ -188,17 +188,19 @@ clones, including local arithmetic-policy clones. Concurrent calls to the public
 meter are outside this profile and its exact-charge guarantee; callers sharing
 a meter outside the ordered evaluator must serialize those calls.
 
-Kani harnesses under this directory call the production scaled arithmetic and
-Meter methods. They cover i8 numerator/divisor combinations with all four
-rounding modes, full-width i128 division boundaries, all u32 profile scales
-with i8 integer inputs, bounded binary operations, selected intermediate/range
-overflows, and two sequential charges over full-width u64 values.
-Decimal conversion harnesses use an unwind bound of 40 with unwinding checks.
-These scopes do not establish all decimal operations at every input magnitude.
-Kani assumes sequential atomic execution; concurrent interleavings are unqualified
-([tool limitation](https://model-checking.github.io/kani/rust-feature-support/intrinsics.html)).
+Inline Verus contracts in `vendor/zen/core/expression/src/meter_core.rs` prove
+the sequential charge transition (`charge_step`) and two-charge mathematical
+budget/sticky-refusal theorem over all `u64` values, paired with boundary unit
+tests over the shared atomic `Meter` in `vendor/zen/core/expression/src/meter.rs`.
+Unbounded proofs of the production scaled-arithmetic and rounding core live in
+`verification/exact-arith-v1/QuotientProof.lean` and
+`verification/exact-arith-v1/ScaledProof.lean` (Aeneas-extracted from
+`vendor/zen/core/expression/src/scaled.rs`), paired with exhaustive `i8 × i8`
+rounding/binary/rescale and boundary unit tests in
+`vendor/zen/core/expression/src/scaled.rs`.
+Concurrent atomic interleavings remain unqualified.
 No application law or generated-obligation qualification is inferred from these
-engine harnesses. Results must be recorded against the exact engine source head.
+engine proofs. Results must be recorded against the exact engine source head.
 
 The full-width meter witness first accepts u64::MAX exactly, then refuses an
 additional unit and every later charge. The diagnostic total saturates at
@@ -223,10 +225,11 @@ scale-2 half-even site produces 12.50. Scale-2 refuse rejects the first product.
 Destination rounding must not quantize each intermediate multiply to 12.00.
 
 Correspondence: generated coefficients and source/target scales 0..18 compare
-rescale against an independent signed-integer reference. Production Kani
-harnesses check all modes for i8 coefficients and scales 0..4, plus invalid u32
-targets and full-width decimal overflow witnesses. Evidence is bounded for Kani
-and sampled for proptest; neither claims arbitrary-precision symbolic execution.
+rescale against an independent signed-integer reference. Exhaustive unit tests
+in `vendor/zen/core/expression/src/scaled.rs` check all five rounding modes for
+`i8` coefficients and scales 0..4, plus invalid `u32` targets and full-width
+decimal overflow witnesses; `verification/exact-arith-v1/ScaledProof.lean`
+proves the extracted `rescale` core over all inputs.
 
 FOLD-AUTHORING: `Norn.orderedFold(step, {items, initial}, policy)` inside a
 plain decision callback compiles to one ordered-fold call with a pinned helper.

@@ -365,13 +365,16 @@ fn rounded_quotient(
     }
 }
 
-#[cfg(kani)]
-#[path = "../../../../../verification/ordered-fold-v1/scaled_kani.rs"]
-mod proof;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    const ALL_ROUNDINGS: [Rounding; 5] = [
+        Rounding::Refuse,
+        Rounding::TowardZero,
+        Rounding::HalfEven,
+        Rounding::HalfAwayFromZero,
+        Rounding::Floor,
+    ];
     fn calculate(op: &str, a: &str, b: &str, rounding: Rounding) -> Result<String, &'static str> {
         ScaledArithmetic { scale: 2, rounding }
             .binary(op, a.parse().unwrap(), b.parse().unwrap())
@@ -585,5 +588,275 @@ mod tests {
             assert!(ScaledArithmetic::exact_binary(op, a, b).is_err());
         }
         assert!(ScaledArithmetic::exact_binary("Divide", Decimal::ONE, Decimal::ONE).is_err());
+    }
+
+    #[test]
+    fn rounding_obeys_nearest_and_tie_laws_exhaustively() {
+        for rounding in ALL_ROUNDINGS {
+            let profile = ScaledArithmetic { scale: 0, rounding };
+            for n in i8::MIN..=i8::MAX {
+                let n = i128::from(n);
+                for d in i8::MIN..=i8::MAX {
+                    let d = i128::from(d);
+                    let result = profile.quotient(n, d);
+                    if d == 0 || (rounding == Rounding::Refuse && n % d != 0) {
+                        assert!(result.is_err());
+                        continue;
+                    }
+                    let actual = result.unwrap();
+                    match rounding {
+                        Rounding::Refuse | Rounding::TowardZero => assert_eq!(actual, n / d),
+                        Rounding::Floor => {
+                            let (n, d) = if d < 0 { (-n, -d) } else { (n, d) };
+                            assert!(actual * d <= n && n < (actual + 1) * d);
+                        }
+                        Rounding::HalfEven | Rounding::HalfAwayFromZero => {
+                            let error = (n - actual * d).abs();
+                            assert!(2 * error <= d.abs());
+                            if 2 * error == d.abs() {
+                                if rounding == Rounding::HalfEven {
+                                    assert_eq!(actual % 2, 0);
+                                } else {
+                                    assert_eq!(actual.abs(), (n / d).abs() + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_width_quotient_and_scale_validation_boundaries() {
+        let wide_ns = [
+            i128::MIN,
+            i128::MIN + 1,
+            i128::MIN / 2,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            i128::MAX / 2,
+            i128::MAX - 1,
+            i128::MAX,
+        ];
+        for rounding in ALL_ROUNDINGS {
+            let profile = ScaledArithmetic { scale: 0, rounding };
+            for n in wide_ns {
+                for d in [0_i128, 1, -1] {
+                    let result = profile.quotient(n, d);
+                    if d == 0 || (n == i128::MIN && d == -1) {
+                        assert!(result.is_err());
+                    } else {
+                        assert_eq!(result.unwrap(), if d == 1 { n } else { -n });
+                    }
+                }
+            }
+        }
+        let scales: Vec<u32> = (0..=20).chain([28, 38, 39, u32::MAX]).collect();
+        for &scale in &scales {
+            for rounding in ALL_ROUNDINGS {
+                let profile = ScaledArithmetic { scale, rounding };
+                for n in i8::MIN..=i8::MAX {
+                    let n = i128::from(n);
+                    let result = profile.coefficient(Decimal::from_i128_with_scale(n, 0));
+                    if scale > 18 {
+                        assert!(result.is_err());
+                    } else {
+                        assert_eq!(result.unwrap(), n * 10_i128.pow(scale));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_binary_ops_and_overflow_refusals() {
+        let profile = ScaledArithmetic {
+            scale: 0,
+            rounding: Rounding::Refuse,
+        };
+        for a in i8::MIN..=i8::MAX {
+            let a = i128::from(a);
+            let da = Decimal::from_i128_with_scale(a, 0);
+            for b in i8::MIN..=i8::MAX {
+                let b = i128::from(b);
+                let db = Decimal::from_i128_with_scale(b, 0);
+                for (op, name) in [
+                    (0_u8, "Add"),
+                    (1, "Subtract"),
+                    (2, "Multiply"),
+                    (3, "Divide"),
+                ] {
+                    let result = profile.binary(name, da, db);
+                    if op == 3 && (b == 0 || a % b != 0) {
+                        assert!(result.is_err());
+                    } else {
+                        let expected = match op {
+                            0 => a + b,
+                            1 => a - b,
+                            2 => a * b,
+                            _ => a / b,
+                        };
+                        assert_eq!(profile.coefficient(result.unwrap()).unwrap(), expected);
+                    }
+                }
+            }
+        }
+        let huge = Decimal::from_i128_with_scale(100_000_000_000_000_000_000, 0);
+        for rounding in ALL_ROUNDINGS {
+            for (scale, op, a, b) in [
+                (0_u32, "Multiply", huge, huge),
+                (18, "Divide", huge, Decimal::ONE),
+                (0, "Add", Decimal::MAX, Decimal::ONE),
+                (0, "Subtract", Decimal::MIN, Decimal::ONE),
+            ] {
+                assert!(ScaledArithmetic { scale, rounding }
+                    .binary(op, a, b)
+                    .is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_rescale_exhaustive_and_invalid_boundaries() {
+        for rounding in ALL_ROUNDINGS {
+            for target in 0_u32..5 {
+                let profile = ScaledArithmetic {
+                    scale: target,
+                    rounding,
+                };
+                let scale_factor = 10_i128.pow(target);
+                for source in 0_u32..5 {
+                    let denominator = 10_i128.pow(source);
+                    for n in i8::MIN..=i8::MAX {
+                        let n = i128::from(n);
+                        let result = profile.rescale(Decimal::from_i128_with_scale(n, source));
+                        let numerator = n * scale_factor;
+                        let q = numerator / denominator;
+                        let remainder = numerator % denominator;
+                        if rounding == Rounding::Refuse && remainder != 0 {
+                            assert!(result.is_err());
+                            continue;
+                        }
+                        let actual = profile.coefficient(result.unwrap()).unwrap();
+                        match rounding {
+                            Rounding::Refuse | Rounding::TowardZero => assert_eq!(actual, q),
+                            Rounding::Floor => assert!(
+                                actual * denominator <= numerator
+                                    && numerator < (actual + 1) * denominator
+                            ),
+                            Rounding::HalfEven | Rounding::HalfAwayFromZero => {
+                                let error = (numerator - actual * denominator).abs();
+                                assert!(2 * error <= denominator);
+                                if 2 * error == denominator {
+                                    if rounding == Rounding::HalfEven {
+                                        assert_eq!(actual % 2, 0);
+                                    } else {
+                                        assert_eq!(actual.abs(), q.abs() + 1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for target in [19_u32, 20, 28, 39, u32::MAX] {
+                assert!(ScaledArithmetic {
+                    scale: target,
+                    rounding
+                }
+                .rescale(Decimal::ZERO)
+                .is_err());
+            }
+            let max_scale = ScaledArithmetic {
+                scale: 18,
+                rounding,
+            };
+            assert!(max_scale.rescale(Decimal::MAX).is_err());
+            assert!(max_scale.rescale(Decimal::MIN).is_err());
+        }
+    }
+
+    #[test]
+    fn derived_scales_exact_division_and_rounding_site_laws() {
+        let scales: Vec<u32> = (0..=20).chain([28, u32::MAX - 1, u32::MAX]).collect();
+        for &a in &scales {
+            for &b in &scales {
+                for multiply in [false, true] {
+                    let op = if multiply { "Multiply" } else { "Add" };
+                    let expected = if multiply {
+                        u64::from(a) + u64::from(b)
+                    } else {
+                        u64::from(a.max(b))
+                    };
+                    assert_eq!(
+                        ScaledArithmetic::exact_result_scale(op, a, b)
+                            .ok()
+                            .map(u64::from),
+                        (expected <= 18).then_some(expected)
+                    );
+                }
+                assert_eq!(
+                    ScaledArithmetic::exact_result_scale("Add", a, b),
+                    ScaledArithmetic::exact_result_scale("Subtract", a, b)
+                );
+            }
+        }
+        let site = ScaledArithmetic {
+            scale: 0,
+            rounding: Rounding::TowardZero,
+        };
+        for a in i8::MIN..=i8::MAX {
+            let a = i16::from(a);
+            let result = site.divide(Decimal::from(a), Decimal::from(2)).unwrap();
+            assert_eq!(result.mantissa(), i128::from(a / 2));
+            assert_eq!(result.scale(), 0);
+        }
+        assert!(site.divide(Decimal::ONE, Decimal::ZERO).is_err());
+        assert!(ScaledArithmetic { scale: 19, ..site }
+            .divide(Decimal::ZERO, Decimal::ONE)
+            .is_err());
+
+        let modes = [
+            None,
+            Some(Rounding::Refuse),
+            Some(Rounding::TowardZero),
+            Some(Rounding::HalfEven),
+            Some(Rounding::HalfAwayFromZero),
+            Some(Rounding::Floor),
+        ];
+        for scale in [0_u32, 1, 2, 17, 18, 19, 28, u32::MAX] {
+            for declared in modes {
+                for inherited_mode in modes {
+                    let inherited =
+                        inherited_mode.map(|rounding| ScaledArithmetic { scale: 2, rounding });
+                    for exact in [false, true] {
+                        let result =
+                            ScaledArithmetic::rounding_site(scale, declared, inherited, exact);
+                        if let Some(resolved) = result.as_ref().ok().and_then(|s| *s) {
+                            assert!(scale <= 18);
+                            assert_eq!(resolved.scale, scale);
+                            assert_eq!(
+                                Some(resolved.rounding),
+                                declared.or_else(|| inherited.map(|s| s.rounding))
+                            );
+                        }
+                        assert_eq!(
+                            matches!(result, Ok(None)),
+                            declared.is_none() && inherited.is_none() && !exact
+                        );
+                        assert_eq!(
+                            result.is_err(),
+                            (declared.is_none() && inherited.is_none() && exact)
+                                || (scale > 18
+                                    && (declared.is_some() || inherited.is_some() || exact))
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -68,6 +68,7 @@
 mod isolate;
 
 pub mod meter;
+mod meter_core;
 
 pub mod compiler;
 mod exports;
