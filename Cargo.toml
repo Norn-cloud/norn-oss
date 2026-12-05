@@ -51,6 +51,9 @@ default-members = [
   "vendor/zen/core/template",
   "vendor/zen/core/expression"
 ]
+# `crates/norn-cell-rivet` is the canonical hosted actor runtime; it lives in
+# its own Cargo workspace solely for SQLite VFS (`libsqlite3-sys`) dependency
+# isolation from `norn-cell`'s native SQLite build.
 exclude = ["crates/norn-cell-rivet", "crates/norn-skeleton-guard", "third_party/ascent/ascent", "third_party/ascent/ascent_macro"]
 resolver = "2"
 

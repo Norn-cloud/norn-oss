@@ -1,8 +1,11 @@
 # norn-cell
 
-`norn-cell` is the implemented ring 1 cell store over host-provided `SqlEngine`.
-The default `native` feature selects rusqlite and native export/restore support;
-the Rust Durable Object host supplies its own SQL adapter. Hosts own durability.
+`norn-cell` is the implemented ring 1 cell store over a host-provided
+`SqlEngine`. The default `native` feature selects rusqlite and native
+export/restore support; hosted runtimes supply their own SQL engine adapter,
+with Rivet (`norn-cell-rivet`) as the canonical hosted actor adapter and
+`norn-cell-do` providing shared hosted dispatch alongside the legacy Durable
+Object adapter. Hosts own durability.
 Its dependency boundary is in `boundary.json` and enforced by `norn-skeleton-guard`.
 
 ## Modules beyond the store
