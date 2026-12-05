@@ -1,27 +1,38 @@
+//! Correspondence to verification/definition-catalog-v1/SPEC.md.
 #![allow(
     clippy::expect_used,
-    clippy::panic,
     clippy::indexing_slicing,
+    clippy::panic,
     missing_docs,
-    reason = "integration-test crate"
+    reason = "catalog assertions"
 )]
 
-//! Correspondence to verification/definition-catalog-v1/SPEC.md.
-use crate::ir_fixture as ir;
+use crate::{
+    checker_fixture::{assert_code, check_set},
+    ir_fixture as ir,
+};
 use norn_checker::definition_catalog::project;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, resolve_artifact_set};
 use norn_ir::definition_catalog::{
-    ArtifactKey, DefinitionCatalog, DependencyVia, DependsOnRow, LawBinding, MapRule, Member,
-    MemberRef, TypeKind, WriteVia,
+    DefinitionCatalog, DependencyVia, LawBinding, MapRule, Member, MemberRef, TypeKind, WriteVia,
 };
-use norn_ir::mapping::GapReason;
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_testkit::{expect_test::expect, hegel};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+const ORDER: &str = "ir/legacy-core/commerce.SalesOrder.entity.json";
+const INVOICE: &str = "ir/commerce-sales-order-submit-invoice.action.json";
+const ORDER_ID: &str = "commerce.SalesOrder.entity";
+const INVOICE_ID: &str = "commerce.sales_order.submit_invoice.action";
+
 fn read_json(path: &str) -> Value {
-    crate::core_preservation_fixtures::read_json(&std::path::Path::new(ROOT).join(path))
+    crate::core_preservation_fixtures::read_json(
+        &crate::core_preservation_fixtures::repo_root()
+            .join("fixtures")
+            .join(path),
+    )
 }
 
 fn envelope(value: Value) -> ArtifactEnvelope {
@@ -37,68 +48,61 @@ fn admitted_catalog(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> DefinitionCatalog {
-    let findings = crate::checker_fixture::check_set(artifacts, base);
-    assert_eq!(findings, [], "{findings:?}");
+    assert_eq!(check_set(artifacts, base), []);
     catalog(artifacts, base)
 }
 
 fn sales_order() -> ArtifactEnvelope {
-    envelope(read_json(
-        "fixtures/ir/legacy-core/commerce.SalesOrder.entity.json",
-    ))
+    envelope(read_json(ORDER))
 }
-
 fn submit_invoice() -> ArtifactEnvelope {
-    envelope(read_json(
-        "fixtures/ir/commerce-sales-order-submit-invoice.action.json",
-    ))
+    envelope(read_json(INVOICE))
 }
 
-fn order_member(member: Member) -> MemberRef {
-    MemberRef {
-        artifact_id: "commerce.SalesOrder.entity".to_owned(),
-        version: "0.1.0".to_owned(),
-        member,
-    }
+fn pin(at: &MemberRef) -> String {
+    format!("{}@{} {}", at.artifact_id, at.version, at.member.id())
 }
 
-fn invoice_transition() -> MemberRef {
-    order_member(Member::Transition {
-        type_name: "commerce.SalesOrder".to_owned(),
-        lifecycle: "status".to_owned(),
-        transition: "invoice".to_owned(),
-    })
+fn writes(catalog: &DefinitionCatalog) -> String {
+    let mut rows: Vec<_> = catalog
+        .writes
+        .iter()
+        .map(|row| {
+            assert!(catalog.contains(&row.target), "{row:?}");
+            format!(
+                "{} {:?} {}",
+                row.writer.artifact_id,
+                row.via,
+                pin(&row.target)
+            )
+        })
+        .collect();
+    rows.sort();
+    rows.join("\n")
 }
 
 #[test]
 fn types_properties_links_and_transitions_bind_their_declaring_artifact() {
     let catalog = catalog(&[sales_order()], &[]);
-
-    let artifact = catalog
-        .artifact("commerce.SalesOrder.entity", "0.1.0")
-        .expect("the artifact is pinned");
+    let artifact = catalog.artifact(ORDER_ID, "0.1.0").expect("order pin");
     assert!(artifact.candidate);
     assert_eq!(artifact.sha256.len(), 64);
     assert!(artifact.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()));
-
-    let order_type = &catalog.types[0];
+    let order = &catalog.types[0];
     assert_eq!(
-        order_type.at,
-        order_member(Member::Type {
-            type_name: "commerce.SalesOrder".to_owned()
-        })
+        pin(&order.at),
+        "commerce.SalesOrder.entity@0.1.0 type:commerce.SalesOrder"
     );
-    assert_eq!(order_type.kind, TypeKind::ObjectType);
-    assert_eq!(order_type.implements, ["core.Order"]);
-
+    assert_eq!(order.kind, TypeKind::ObjectType);
+    assert_eq!(order.implements, ["core.Order"]);
     let status = catalog
         .properties
         .iter()
         .find(|row| row.at.member.id() == "property:commerce.SalesOrder#status")
-        .expect("status is a property row");
-    let machine = status.lifecycle.as_ref().expect("status owns a lifecycle");
+        .expect("status");
+    let lifecycle = status.lifecycle.as_ref().expect("lifecycle");
     assert_eq!(
-        machine.states,
+        lifecycle.states,
         [
             "draft",
             "submitted",
@@ -109,28 +113,34 @@ fn types_properties_links_and_transitions_bind_their_declaring_artifact() {
             "cancelled"
         ]
     );
-    assert_eq!(machine.initial, ["draft"]);
+    assert_eq!(lifecycle.initial, ["draft"]);
     assert!(!status.computed);
-    assert!(catalog.contains(&order_member(Member::State {
-        type_name: "commerce.SalesOrder".to_owned(),
-        lifecycle: "status".to_owned(),
-        state: "invoiced".to_owned(),
-    })));
-    assert!(!catalog.contains(&order_member(Member::State {
-        type_name: "commerce.SalesOrder".to_owned(),
-        lifecycle: "status".to_owned(),
-        state: "shipped".to_owned(),
-    })));
-
+    for (state, present) in [("invoiced", true), ("shipped", false)] {
+        assert_eq!(
+            catalog.contains(&MemberRef {
+                artifact_id: ORDER_ID.into(),
+                version: "0.1.0".into(),
+                member: Member::State {
+                    type_name: "commerce.SalesOrder".into(),
+                    lifecycle: "status".into(),
+                    state: state.into()
+                }
+            }),
+            present,
+            "{state}"
+        );
+    }
     let invoice = catalog
         .transitions
         .iter()
-        .find(|row| row.at == invoice_transition())
-        .expect("invoice is a transition row");
+        .find(|row| {
+            pin(&row.at)
+                == "commerce.SalesOrder.entity@0.1.0 transition:commerce.SalesOrder#status/invoice"
+        })
+        .expect("invoice transition");
     assert_eq!(invoice.from, ["approved"]);
     assert_eq!(invoice.to, "invoiced");
     assert_eq!(catalog.transitions.len(), 7);
-
     assert!(
         catalog
             .links
@@ -141,87 +151,78 @@ fn types_properties_links_and_transitions_bind_their_declaring_artifact() {
 }
 
 #[test]
-fn an_action_effect_is_an_authored_write_of_the_pinned_transition() {
-    let catalog = catalog(&[sales_order(), submit_invoice()], &[]);
-    let writes: Vec<_> = catalog
-        .writes
-        .iter()
-        .map(|row| (row.writer.artifact_id.as_str(), &row.target, row.via))
-        .collect();
-    assert_eq!(
-        writes,
-        [(
-            "commerce.sales_order.submit_invoice.action",
-            &invoice_transition(),
-            WriteVia::FireTransition
-        )]
+fn authored_writes_dependencies_and_installed_members() {
+    let mut action = read_json(INVOICE);
+    action["dependencies"] = json!([ir::dependency(ORDER_ID, "entity", "0.1.0")]);
+    let pack = envelope(
+        ir::Envelope::draft(
+            "commerce.invoicing.pack",
+            "business_pack",
+            "commerce",
+            "Invoicing",
+            "0.1.0",
+        )
+        .scoped(ir::demo_scope())
+        .payload(json!({
+            "packId":"commerce.invoicing", "packVersion":"0.1.0", "packKind":"composition",
+            "artifacts":[{"artifactId":INVOICE_ID,"kind":"action","version":"0.1.0"}]
+        })),
     );
-    assert!(catalog.contains(&catalog.writes[0].target));
+    for (projected, candidate, direct_pin) in [
+        (
+            catalog(&[sales_order(), submit_invoice()], &[]),
+            true,
+            false,
+        ),
+        (catalog(&[envelope(action)], &[sales_order()]), false, true),
+        (
+            catalog(&[pack], &[submit_invoice(), sales_order()]),
+            false,
+            false,
+        ),
+    ] {
+        expect!["commerce.sales_order.submit_invoice.action FireTransition commerce.SalesOrder.entity@0.1.0 transition:commerce.SalesOrder#status/invoice"]
+            .assert_eq(&writes(&projected));
+        assert_eq!(
+            projected
+                .artifact(ORDER_ID, "0.1.0")
+                .expect("order pin")
+                .candidate,
+            candidate
+        );
+        if direct_pin {
+            assert_eq!(projected.depends_on.len(), 1);
+            let dependency = &projected.depends_on[0];
+            assert_eq!(dependency.from.artifact_id, INVOICE_ID);
+            assert_eq!(dependency.from.version, "0.1.0");
+            assert_eq!(dependency.to.artifact_id, ORDER_ID);
+            assert_eq!(dependency.to.version, "0.1.0");
+            assert_eq!(dependency.via, DependencyVia::Dependency);
+        }
+    }
 }
 
 #[test]
-fn a_decide_graph_writes_only_the_declared_members_its_schema_admits() {
+fn decide_graph_writes_only_declared_members_from_candidate_and_installed_types() {
     let order = envelope(read_json(
-        "fixtures/ir/entity-v2/artifact-set/commerce-purchase-order.entity.json",
+        "ir/entity-v2/artifact-set/commerce-purchase-order.entity.json",
     ));
     let rule = envelope(read_json(
-        "fixtures/rule-ir-v2/valid/purchase-order-approval.rule.json",
+        "rule-ir-v2/valid/purchase-order-approval.rule.json",
     ));
-    let catalog = catalog(&[order, rule], &[]);
-    let mut writes: Vec<(String, WriteVia)> = catalog
-        .writes
-        .iter()
-        .map(|row| (row.target.member.id(), row.via))
-        .collect();
-    writes.sort();
-    assert_eq!(
-        writes,
-        [
-            (
-                "transition:commerce.PurchaseOrder#status/approve".to_owned(),
-                WriteVia::FactTransition
-            ),
-            (
-                "transition:commerce.PurchaseOrder#status/submit".to_owned(),
-                WriteVia::FactTransition
-            ),
-            (
-                "type:commerce.PurchaseOrder".to_owned(),
-                WriteVia::FactObject
-            ),
-        ]
-    );
-}
-
-#[test]
-fn dependencies_resolve_to_exact_versions_including_the_base() {
-    let mut action = read_json("fixtures/ir/commerce-sales-order-submit-invoice.action.json");
-    action["dependencies"] = json!([ir::dependency(
-        "commerce.SalesOrder.entity",
-        "entity",
-        "0.1.0"
-    )]);
-    let catalog = catalog(&[envelope(action)], &[sales_order()]);
-
-    assert_eq!(
-        catalog.depends_on,
-        [DependsOnRow {
-            from: ArtifactKey {
-                artifact_id: "commerce.sales_order.submit_invoice.action".to_owned(),
-                version: "0.1.0".to_owned(),
-            },
-            to: ArtifactKey {
-                artifact_id: "commerce.SalesOrder.entity".to_owned(),
-                version: "0.1.0".to_owned(),
-            },
-            via: DependencyVia::Dependency,
-        }]
-    );
-    let base = catalog
-        .artifact("commerce.SalesOrder.entity", "0.1.0")
-        .expect("the referenced base artifact is pinned");
-    assert!(!base.candidate);
-    assert!(catalog.contains(&invoice_transition()));
+    for projected in [
+        catalog(&[order.clone(), rule.clone()], &[]),
+        catalog(std::slice::from_ref(&rule), &[order]),
+    ] {
+        for row in &projected.writes {
+            assert_eq!(row.writer.artifact_id, rule.artifact_id);
+        }
+        let targets = writes(&projected).replace(&format!("{} ", rule.artifact_id), "");
+        expect![[r"
+            FactObject commerce.PurchaseOrder.entity@0.1.0 type:commerce.PurchaseOrder
+            FactTransition commerce.PurchaseOrder.entity@0.1.0 transition:commerce.PurchaseOrder#status/approve
+            FactTransition commerce.PurchaseOrder.entity@0.1.0 transition:commerce.PurchaseOrder#status/submit"]].assert_eq(&targets);
+    }
 }
 
 fn example_mapping() -> ArtifactEnvelope {
@@ -262,84 +263,62 @@ fn example_mapping() -> ArtifactEnvelope {
 
 #[test]
 fn a_mapping_observes_members_and_declares_gaps() {
-    let mapping = example_mapping();
-    let catalog = catalog(&[sales_order(), mapping], &[]);
-    let mut rows: Vec<(String, MapRule)> = catalog
+    let catalog = catalog(&[sales_order(), example_mapping()], &[]);
+    let mut rows: Vec<_> = catalog
         .mappings
         .iter()
         .map(|row| {
             assert_eq!(row.map.member.id(), "map:sales_order");
             assert_eq!(row.dataset, "Sales Order");
-            assert_eq!(row.target.artifact_id, "commerce.SalesOrder.entity");
-            (row.target.member.id(), row.rule.clone())
+            format!("{} {:?}", pin(&row.target), row.rule)
         })
         .collect();
     rows.sort();
-    assert_eq!(
-        rows,
-        [
-            (
-                "link:commerce.SalesOrder#amended_from".to_owned(),
-                MapRule::Gap {
-                    reason: GapReason::Deferred
-                }
-            ),
-            (
-                "link:commerce.SalesOrder#counterparty".to_owned(),
-                MapRule::Link {}
-            ),
-            (
-                "property:commerce.SalesOrder#status".to_owned(),
-                MapRule::Lifecycle {}
-            ),
-            (
-                "property:commerce.SalesOrder#total_amount".to_owned(),
-                MapRule::Property {}
-            ),
-            ("type:commerce.SalesOrder".to_owned(), MapRule::Object {}),
-        ]
-    );
+    expect![[r"
+        commerce.SalesOrder.entity@0.1.0 link:commerce.SalesOrder#amended_from Gap { reason: Deferred }
+        commerce.SalesOrder.entity@0.1.0 link:commerce.SalesOrder#counterparty Link
+        commerce.SalesOrder.entity@0.1.0 property:commerce.SalesOrder#status Lifecycle
+        commerce.SalesOrder.entity@0.1.0 property:commerce.SalesOrder#total_amount Property
+        commerce.SalesOrder.entity@0.1.0 type:commerce.SalesOrder Object"]].assert_eq(&rows.join("\n"));
     assert_eq!(catalog.writes, []);
+}
+
+fn law_fixtures(name: &str) -> Vec<Value> {
+    serde_json::from_value(read_json(&format!("law-ir/{name}.json"))).expect("artifact list")
 }
 
 #[test]
 fn laws_bind_their_subject_and_response() {
-    let mut artifacts: Vec<ArtifactEnvelope> = Vec::new();
-    for path in ["fixtures/law-ir/entities.json", "fixtures/law-ir/laws.json"] {
-        let Value::Array(values) = read_json(path) else {
-            panic!("{path} is a list of artifacts");
-        };
-        artifacts.extend(values.into_iter().map(envelope));
+    let artifacts: Vec<_> = law_fixtures("entities")
+        .into_iter()
+        .chain(law_fixtures("laws"))
+        .map(envelope)
+        .collect();
+    let projected = catalog(&artifacts, &[]);
+    assert_eq!(projected.laws.len(), 5);
+    for row in &projected.laws {
+        if row.at.artifact_id == "erpnext.invariant_identity.law" {
+            assert!(projected.contains(&row.subject));
+            assert_eq!(
+                pin(&row.subject),
+                "erpnext.PurchaseOrder.entity@0.1.0 type:erpnext.PurchaseOrder"
+            );
+            assert_eq!(
+                row.binds,
+                Some(LawBinding::Invariant {
+                    owner: row.subject.clone(),
+                    invariant: "amount_frozen".into()
+                })
+            );
+        } else {
+            assert!(row.binds.is_none(), "{row:?}");
+        }
     }
-    let catalog = catalog(&artifacts, &[]);
-    assert_eq!(catalog.laws.len(), 5);
-    let identity = catalog
-        .laws
-        .iter()
-        .find(|row| row.at.artifact_id == "erpnext.invariant_identity.law")
-        .expect("the invariant law is a row");
-    let purchase_order = MemberRef {
-        artifact_id: "erpnext.PurchaseOrder.entity".to_owned(),
-        version: "0.1.0".to_owned(),
-        member: Member::Type {
-            type_name: "erpnext.PurchaseOrder".to_owned(),
-        },
-    };
-    assert_eq!(identity.subject, purchase_order);
-    assert!(catalog.contains(&identity.subject));
-    assert_eq!(
-        identity.binds,
-        Some(LawBinding::Invariant {
-            owner: purchase_order,
-            invariant: "amount_frozen".to_owned(),
-        })
-    );
     assert!(
-        catalog
+        projected
             .laws
             .iter()
-            .filter(|row| row.at.artifact_id != "erpnext.invariant_identity.law")
-            .all(|row| row.binds.is_none())
+            .any(|row| row.at.artifact_id == "erpnext.invariant_identity.law")
     );
 }
 
@@ -355,7 +334,12 @@ fn the_projection_is_deterministic_and_order_independent() {
 }
 
 fn entity(id: &str, payload: &Value) -> ArtifactEnvelope {
-    envelope(ir::Envelope::draft(id, "entity", "shop", id, "1.0.0").payload(payload.clone()))
+    let namespace = if id.starts_with("test.") {
+        "test"
+    } else {
+        "shop"
+    };
+    envelope(ir::Envelope::draft(id, "entity", namespace, id, "1.0.0").payload(payload.clone()))
 }
 
 fn toy_mapping(maps: &Value) -> ArtifactEnvelope {
@@ -368,7 +352,7 @@ fn toy_mapping(maps: &Value) -> ArtifactEnvelope {
 }
 
 #[test]
-fn extension_members_bind_to_the_extension_that_declares_them() {
+fn mapping_members_preserve_empty_maps_and_extension_ownership() {
     let order = entity(
         "shop.Order.entity",
         &ir::entity(ir::object_type(
@@ -379,54 +363,40 @@ fn extension_members_bind_to_the_extension_that_declares_them() {
     let extension = entity(
         "acme.Order.extension",
         &ir::entity_extension(json!({
-            "namespace": "acme", "target": "shop.Order",
-            "properties": [ir::primitive_property("acme_tier", "text")]
+            "namespace":"acme", "target":"shop.Order", "properties":[ir::primitive_property("acme_tier", "text")]
         })),
     );
-    let mapping = toy_mapping(&json!([{
-        "id": "order", "source": { "dataset": "orders" },
-        "target": { "entity": "shop.Order.entity", "interface": "shop.Order.entity" },
-        "subject": "input.id", "sourceRecord": "input.id",
-        "properties": [{ "property": "acme_tier", "value": "input.tier" }]
-    }]));
-    let catalog = catalog(&[order, extension, mapping], &[]);
-    let tier = catalog
+    let mut map = json!({
+        "id":"order", "source":{"dataset":"orders"}, "target":{"entity":"shop.Order.entity","interface":"shop.Order.entity"},
+        "subject":"input.id", "sourceRecord":"input.id"
+    });
+    let empty = catalog(&[order.clone(), toy_mapping(&json!([map]))], &[]);
+    assert!(empty.contains(&MemberRef {
+        artifact_id: "shop.orders.mapping".into(),
+        version: "1.0.0".into(),
+        member: Member::ObjectMap {
+            map: "order".into()
+        }
+    }));
+    map["properties"] = json!([{"property":"acme_tier","value":"input.tier"}]);
+    let projected = catalog(&[order, extension, toy_mapping(&json!([map]))], &[]);
+    let tier = projected
         .mappings
         .iter()
         .find(|row| row.rule == MapRule::Property {})
-        .expect("the extension property is mapped");
+        .expect("extension property");
     assert_eq!(tier.target.artifact_id, "acme.Order.extension");
-    assert!(catalog.contains(&tier.target));
+    assert!(projected.contains(&tier.target));
+    assert_facets(&projected);
+}
+
+fn assert_facets(catalog: &DefinitionCatalog) {
     assert!(
         catalog
             .facets
             .iter()
             .all(|row| catalog.contains(&row.concept) && catalog.contains(&row.member))
     );
-}
-
-#[test]
-fn a_map_with_no_member_rules_is_still_a_member() {
-    let order = entity(
-        "shop.Order.entity",
-        &ir::entity(ir::object_type(
-            "shop.Order",
-            json!([ir::primitive_property("id", "text")]),
-        )),
-    );
-    let mapping = toy_mapping(&json!([{
-        "id": "order", "source": { "dataset": "orders" },
-        "target": { "entity": "shop.Order.entity", "interface": "shop.Order.entity" },
-        "subject": "input.id", "sourceRecord": "input.id"
-    }]));
-    let catalog = catalog(&[order, mapping], &[]);
-    assert!(catalog.contains(&MemberRef {
-        artifact_id: "shop.orders.mapping".to_owned(),
-        version: "1.0.0".to_owned(),
-        member: Member::ObjectMap {
-            map: "order".to_owned()
-        },
-    }));
 }
 
 fn order_row_fixture() -> [ArtifactEnvelope; 2] {
@@ -505,86 +475,48 @@ fn edit_order_rows(action_id: &str, object_kind: &str) -> ArtifactEnvelope {
 
 #[test]
 fn row_mutations_project_installed_and_local_child_types_through_inheritance() {
-    for inherited in [false, true] {
+    for (action, subject) in [
+        ("shop.edit_order", "shop.Order"),
+        ("shop.edit_rush", "shop.RushOrder"),
+    ] {
         for installed_child in [false, true] {
             let [parent, child] = order_row_fixture();
-            let mut candidates = vec![parent];
-            let mut base = Vec::new();
-            if installed_child {
-                base.push(child);
+            let (mut candidates, base) = if installed_child {
+                (vec![parent], vec![child])
             } else {
-                candidates.push(child);
-            }
-            let (action, subject, expected) = if inherited {
+                (vec![parent, child], vec![])
+            };
+            if subject == "shop.RushOrder" {
                 candidates.push(entity(
                     "shop.RushOrder.entity",
-                    &ir::entity(json!({
-                        "name": "shop.RushOrder", "extends": "shop.Order", "properties": []
-                    })),
+                    &ir::entity(json!({"name":subject,"extends":"shop.Order","properties":[]})),
                 ));
-                (
-                    "shop.edit_rush",
-                    "shop.RushOrder",
-                    [
-                        "shop.OrderLine.entity type:shop.OrderLine",
-                        "shop.RushOrder.entity type:shop.RushOrder",
-                    ],
-                )
-            } else {
-                (
-                    "shop.edit_order",
-                    "shop.Order",
-                    [
-                        "shop.Order.entity type:shop.Order",
-                        "shop.OrderLine.entity type:shop.OrderLine",
-                    ],
-                )
-            };
+            }
             candidates.push(edit_order_rows(action, subject));
-            let catalog = admitted_catalog(&candidates, &base);
-            let line = catalog
-                .artifact("shop.OrderLine.entity", "1.0.0")
-                .expect("child type is projected");
-            assert_eq!(line.candidate, !installed_child);
-            let targets: Vec<_> = catalog
+            let projected = admitted_catalog(&candidates, &base);
+            assert_eq!(
+                projected
+                    .artifact("shop.OrderLine.entity", "1.0.0")
+                    .expect("child")
+                    .candidate,
+                !installed_child
+            );
+            let actual: Vec<_> = projected
                 .writes
                 .iter()
                 .map(|row| {
                     assert_eq!(row.via, WriteVia::MutateRows);
-                    format!("{} {}", row.target.artifact_id, row.target.member.id())
+                    pin(&row.target)
                 })
                 .collect();
-            assert_eq!(targets, expected);
+            let mut expected = [
+                format!("{subject}.entity@1.0.0 type:{subject}"),
+                "shop.OrderLine.entity@1.0.0 type:shop.OrderLine".into(),
+            ];
+            expected.sort();
+            assert_eq!(actual, expected);
         }
     }
-}
-
-#[test]
-fn installed_dependencies_of_installed_artifacts_are_projected() {
-    let pack = envelope(
-        ir::Envelope::draft(
-            "commerce.invoicing.pack",
-            "business_pack",
-            "commerce",
-            "Invoicing",
-            "0.1.0",
-        )
-        .scoped(ir::demo_scope())
-        .payload(json!({
-            "packId": "commerce.invoicing", "packVersion": "0.1.0", "packKind": "composition",
-            "artifacts": [{
-                "artifactId": "commerce.sales_order.submit_invoice.action",
-                "kind": "action", "version": "0.1.0"
-            }]
-        })),
-    );
-    let catalog = catalog(&[pack], &[submit_invoice(), sales_order()]);
-    let order = catalog
-        .artifact("commerce.SalesOrder.entity", "0.1.0")
-        .expect("the action's installed entity is pinned");
-    assert!(!order.candidate);
-    assert!(catalog.contains(&catalog.writes[0].target));
-    assert_eq!(catalog.writes[0].target, invoice_transition());
 }
 
 fn request_types() -> [ArtifactEnvelope; 2] {
@@ -608,10 +540,7 @@ fn request_types() -> [ArtifactEnvelope; 2] {
 #[test]
 fn a_law_on_an_inherited_transition_binds_the_declaring_supertype() {
     let [parent, child] = request_types();
-    let Value::Array(laws) = read_json("fixtures/law-ir/laws.json") else {
-        panic!("laws.json is a list");
-    };
-    let mut law = laws[0].clone();
+    let mut law = law_fixtures("laws").remove(0);
     law["dependencies"] = json!([ir::dependency("shop.RushRequest.entity", "entity", "1.0.0")]);
     law["payload"]["scope"]["objectTypes"] = json!(["shop.RushRequest"]);
     law["payload"]["subject"] = json!("shop.RushRequest");
@@ -628,14 +557,6 @@ fn a_law_on_an_inherited_transition_binds_the_declaring_supertype() {
     assert!(catalog.contains(target));
 }
 
-fn request_member(member: Member) -> MemberRef {
-    MemberRef {
-        artifact_id: "shop.Request.entity".to_owned(),
-        version: "1.0.0".to_owned(),
-        member,
-    }
-}
-
 #[test]
 fn writes_and_mappings_of_inherited_members_bind_the_declaring_supertype() {
     let [parent, child] = request_types();
@@ -646,24 +567,19 @@ fn writes_and_mappings_of_inherited_members_bind_the_declaring_supertype() {
     let mut child = serde_json::to_value(child).expect("child");
     child["payload"]["objectType"]["implements"] = json!(["shop.RequestScope"]);
     let child = envelope(child);
-    let action = envelope(ir::Envelope::draft("shop.approve_rush.action", "action", "shop", "approve", "1.0.0").payload(json!({
-            "actionId": "shop.approve_rush", "scopeRequired": ["orgId"], "idempotent": false,
-            "ledgered": false, "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
-            "outputSchema": ir::empty_schema(),
-            "writes": [{ "entityKind": "shop.RushRequest", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition", "objectIdField": "id",
-                "objectKind": "shop.RushRequest", "entityArtifactId": "shop.RushRequest.entity",
-                "entityArtifactVersion": "1.0.0", "lifecycle": "status", "transition": "approve"
-            }
-        })));
+    let action = approve_action(
+        "shop.approve_rush.action",
+        "shop.RushRequest",
+        "shop.RushRequest.entity",
+        "1.0.0",
+    );
     let mapping = toy_mapping(&json!([{
         "id": "rush", "source": { "dataset": "requests" },
         "target": { "entity": "shop.RushRequest.entity", "interface": "shop.RequestScope.interface" },
         "subject": "input.id", "sourceRecord": "input.id",
         "lifecycles": [{ "property": "status", "state": "\"open\"" }]
     }]));
-    let mut source = read_json("fixtures/ir/synthetic-contact.source_schema.json");
+    let mut source = read_json("ir/synthetic-contact.source_schema.json");
     source["artifactId"] = json!("shop.source");
     source["scope"] = json!({});
     source["payload"]["datasets"][0]["id"] = json!("requests");
@@ -689,33 +605,27 @@ fn writes_and_mappings_of_inherited_members_bind_the_declaring_supertype() {
     let artifacts = [parent, child, action, envelope(mapping), source, contract];
     let catalog = admitted_catalog(&artifacts, &[]);
     assert_eq!(
-        catalog.writes[0].target,
-        request_member(Member::Transition {
-            type_name: "shop.Request".to_owned(),
-            lifecycle: "status".to_owned(),
-            transition: "approve".to_owned(),
-        })
+        pin(&catalog.writes[0].target),
+        "shop.Request.entity@1.0.0 transition:shop.Request#status/approve"
     );
-    let targets: Vec<&MemberRef> = catalog.mappings.iter().map(|row| &row.target).collect();
-    assert_eq!(targets.len(), 2);
-    assert!(targets.contains(&&request_member(Member::Property {
-        type_name: "shop.Request".to_owned(),
-        property: "status".to_owned(),
-    })));
-    assert!(targets.iter().all(|target| catalog.contains(target)));
+    assert_eq!(catalog.mappings.len(), 2);
+    assert!(catalog.mappings.iter().any(|row| pin(&row.target) == "shop.Request.entity@1.0.0 property:shop.Request#status"));
+    assert!(
+        catalog
+            .mappings
+            .iter()
+            .all(|row| catalog.contains(&row.target))
+    );
 }
 
 #[test]
 fn a_law_on_an_action_binds_its_pinned_version() {
     let action = |version: &str| {
-        let mut action = read_json("fixtures/ir/commerce-sales-order-submit-invoice.action.json");
+        let mut action = read_json(INVOICE);
         action["version"] = json!(version);
         envelope(action)
     };
-    let Value::Array(laws) = read_json("fixtures/law-ir/laws.json") else {
-        panic!("laws.json is a list");
-    };
-    let mut law = laws[0].clone();
+    let mut law = law_fixtures("laws").remove(0);
     law["payload"]["subject"] = json!("commerce.SalesOrder");
     law["payload"]["response"] =
         json!({ "kind": "action", "artifactId": "commerce.sales_order.submit_invoice.action" });
@@ -736,7 +646,7 @@ fn a_law_on_an_action_binds_its_pinned_version() {
 
 fn approve_action(id: &str, object_kind: &str, entity: &str, version: &str) -> ArtifactEnvelope {
     envelope(ir::Envelope::draft(id, "action", "shop", "approve", "1.0.0").payload(json!({
-            "actionId": "shop.approve", "scopeRequired": ["orgId"], "idempotent": false,
+            "actionId": id.strip_suffix(".action").expect("action id"), "scopeRequired": ["orgId"], "idempotent": false,
             "ledgered": false, "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
             "outputSchema": ir::empty_schema(),
             "writes": [{ "entityKind": object_kind, "change": "modified" }],
@@ -749,7 +659,7 @@ fn approve_action(id: &str, object_kind: &str, entity: &str, version: &str) -> A
 }
 
 #[test]
-fn an_installed_supertype_reached_only_by_name_is_projected() {
+fn installed_supertype_pins_follow_admission_with_ambiguous_versions() {
     let [parent, child] = request_types();
     let action = approve_action(
         "shop.approve.action",
@@ -757,185 +667,116 @@ fn an_installed_supertype_reached_only_by_name_is_projected() {
         "shop.RushRequest.entity",
         "1.0.0",
     );
-    let catalog = admitted_catalog(&[child, action], &[parent]);
-    let parent = catalog
-        .artifact("shop.Request.entity", "1.0.0")
-        .expect("the installed supertype is pinned");
-    assert!(!parent.candidate);
-    assert_eq!(catalog.writes.len(), 1);
-    assert_eq!(catalog.writes[0].target.artifact_id, "shop.Request.entity");
-    assert!(catalog.contains(&catalog.writes[0].target));
-}
-
-#[test]
-fn two_installed_versions_of_one_type_bind_only_what_admission_binds() {
-    let [parent, child] = request_types();
-    let mut newer_child = serde_json::to_value(&child).expect("envelope encodes");
-    newer_child["version"] = json!("2.0.0");
-    let base = [envelope(newer_child), child, parent];
+    let projected = admitted_catalog(
+        &[child.clone(), action.clone()],
+        std::slice::from_ref(&parent),
+    );
+    assert!(
+        !projected
+            .artifact("shop.Request.entity", "1.0.0")
+            .expect("supertype pin")
+            .candidate
+    );
+    expect!["shop.approve.action FireTransition shop.Request.entity@1.0.0 transition:shop.Request#status/approve"].assert_eq(&writes(&projected));
+    let newer = ArtifactEnvelope {
+        version: "2.0.0".into(),
+        ..child.clone()
+    };
+    let base = [newer, child, parent];
     let effective = ScopedView::uniform(&base, &BTreeSet::new()).into_catalog();
     assert!(matches!(
         effective.object_type("shop.RushRequest.entity"),
         Some(Err(_))
     ));
-    let action = approve_action(
-        "shop.approve.action",
-        "shop.RushRequest",
-        "shop.RushRequest.entity",
-        "1.0.0",
-    );
-    let catalog = catalog(&[action], &base);
-    assert_eq!(catalog.writes, []);
-}
-
-#[test]
-fn a_decide_graph_writes_an_installed_type_it_names() {
-    let order = envelope(read_json(
-        "fixtures/ir/entity-v2/artifact-set/commerce-purchase-order.entity.json",
-    ));
-    let rule = envelope(read_json(
-        "fixtures/rule-ir-v2/valid/purchase-order-approval.rule.json",
-    ));
-    let catalog = catalog(&[rule], &[order]);
-    let mut writes: Vec<(String, String, WriteVia)> = catalog
-        .writes
-        .iter()
-        .map(|row| {
-            (
-                row.target.artifact_id.clone(),
-                row.target.member.id(),
-                row.via,
-            )
-        })
-        .collect();
-    writes.sort();
-    assert_eq!(
-        writes,
-        [
-            (
-                "commerce.PurchaseOrder.entity".to_owned(),
-                "transition:commerce.PurchaseOrder#status/approve".to_owned(),
-                WriteVia::FactTransition
-            ),
-            (
-                "commerce.PurchaseOrder.entity".to_owned(),
-                "transition:commerce.PurchaseOrder#status/submit".to_owned(),
-                WriteVia::FactTransition
-            ),
-            (
-                "commerce.PurchaseOrder.entity".to_owned(),
-                "type:commerce.PurchaseOrder".to_owned(),
-                WriteVia::FactObject
-            ),
-        ]
-    );
-    assert!(
-        catalog
-            .writes
-            .iter()
-            .all(|row| catalog.contains(&row.target))
-    );
+    assert_eq!(catalog(&[action], &base).writes, []);
 }
 
 fn case_artifact(entry: &Value) -> ArtifactEnvelope {
-    let (fixture, overrides) = match entry {
-        Value::String(path) => (path.as_str(), None),
-        Value::Object(object) => (
-            object["fixture"].as_str().expect("fixture path"),
-            object.get("patch").and_then(Value::as_object),
-        ),
-        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_)) => {
-            panic!("unexpected case artifact {other}")
-        }
-    };
-    let mut value = read_json(&format!("fixtures/{fixture}"));
-    for (key, member) in overrides.into_iter().flatten() {
+    let mut value = read_json(
+        entry
+            .as_str()
+            .or_else(|| entry["fixture"].as_str())
+            .expect("fixture path"),
+    );
+    for (key, member) in entry
+        .get("patch")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
         value[key] = member.clone();
     }
     envelope(value)
 }
 
 fn admitted_write_types(writer: &ArtifactEnvelope) -> BTreeSet<String> {
-    let payload = serde_json::to_value(writer.payload.to_json_value()).expect("payload encodes");
-    let strings = |value: &Value| -> Vec<String> {
-        value.as_array().map_or_default(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        })
-    };
+    let payload = json!(writer.payload.to_json_value());
     if payload.get("effectProgram").is_some() {
         payload["writes"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|write| write["entityKind"].as_str().map(str::to_owned))
+            .filter_map(|row| row["entityKind"].as_str().map(str::to_owned))
             .collect()
     } else {
-        strings(&payload["outputSchema"]["properties"]["facts"]["items"]["properties"]["objectType"]["enum"])
+        payload
+            .pointer("/outputSchema/properties/facts/items/properties/objectType/enum")
+            .and_then(Value::as_array)
             .into_iter()
+            .flatten()
+            .filter_map(|row| row.as_str().map(str::to_owned))
             .collect()
     }
 }
 
 #[test]
 fn over_every_admitted_fixture_set_the_catalog_writes_what_admission_admits() {
-    let dir = format!("{ROOT}/fixtures/ir/artifact-set");
-    let mut checked = 0;
-    let mut paths: Vec<_> = std::fs::read_dir(&dir)
-        .expect("case directory")
-        .map(|entry| entry.expect("entry").path())
+    let dir = crate::core_preservation_fixtures::repo_root().join("fixtures/ir/artifact-set");
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .expect("cases")
+        .map(|entry| entry.expect("case").path())
         .filter(|path| path.to_string_lossy().ends_with(".case.json"))
         .collect();
     paths.sort();
+    let mut checked = 0usize;
     for path in paths {
-        let case: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("case reads"))
-                .expect("case parses");
+        let case = crate::core_preservation_fixtures::read_json(&path);
         if case["expect"]
             .as_array()
-            .is_none_or(|expect| !expect.is_empty())
+            .is_none_or(|rows| !rows.is_empty())
             || case.get("tenant").is_some()
         {
             continue;
         }
-        let load = |key: &str| -> Vec<ArtifactEnvelope> {
+        let load = |key| {
             case[key]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(case_artifact)
-                .collect()
+                .collect::<Vec<_>>()
         };
         let (artifacts, base) = (load("artifacts"), load("base"));
-        let registry: BTreeSet<PropertyTypeName> = case["registry"]
+        let registry = case["registry"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|name| PropertyTypeName(name.as_str().expect("registry name").to_owned()))
+            .map(|name| PropertyTypeName(name.as_str().expect("registry name").into()))
             .collect();
-        let findings = check_artifact_set(
-            &artifacts,
-            &EntityArtifactSetContext {
-                registry: &registry,
-                base: &base,
-                tenant: None,
-            },
-        );
-        assert_eq!(
-            findings,
-            [],
-            "{} is admitted: {:?}",
-            path.display(),
-            findings
-                .iter()
-                .map(|finding| finding.code.as_str())
-                .collect::<Vec<_>>()
-        );
-        let catalog = project(&artifacts, &base, &registry).expect("catalog projects");
-        for writer in artifacts.iter().chain(&base) {
-            let written: BTreeSet<String> = catalog
+        let context = EntityArtifactSetContext {
+            base: &base,
+            registry: &registry,
+            tenant: None,
+        };
+        assert_eq!(check_artifact_set(&artifacts, &context), [], "{path:?}");
+        let projected = project(&artifacts, &base, &registry).expect("catalog");
+        for writer in artifacts.iter().chain(&base).filter(|writer| {
+            matches!(
+                writer.kind(),
+                norn_ir::ArtifactKind::Action | norn_ir::ArtifactKind::Rule
+            )
+        }) {
+            let written: BTreeSet<_> = projected
                 .writes
                 .iter()
                 .filter(|row| row.writer.artifact_id == writer.artifact_id)
@@ -943,91 +784,49 @@ fn over_every_admitted_fixture_set_the_catalog_writes_what_admission_admits() {
                     Member::Type { type_name }
                     | Member::Property { type_name, .. }
                     | Member::Transition { type_name, .. } => Some(type_name.clone()),
-                    Member::Artifact {}
-                    | Member::Link { .. }
-                    | Member::State { .. }
-                    | Member::ObjectMap { .. }
-                    | Member::Law { .. } => None,
+                    _ => None,
                 })
                 .collect();
-            let is_writer = matches!(
-                writer.kind(),
-                norn_ir::ArtifactKind::Action | norn_ir::ArtifactKind::Rule
-            );
-            if !is_writer || (written.is_empty() && admitted_write_types(writer).is_empty()) {
-                continue;
-            }
-            assert_eq!(
-                written,
-                admitted_write_types(writer),
-                "{}: {}",
-                path.display(),
-                writer.artifact_id
-            );
-            assert!(
-                catalog
-                    .writes
-                    .iter()
-                    .all(|row| catalog.contains(&row.target))
-            );
-            checked += 1;
+            let admitted = admitted_write_types(writer);
+            assert_eq!(written, admitted, "{path:?}: {}", writer.artifact_id);
+            checked = checked.saturating_add(usize::from(!admitted.is_empty()));
         }
+        assert!(
+            projected
+                .writes
+                .iter()
+                .all(|row| projected.contains(&row.target)),
+            "{path:?}"
+        );
     }
-    assert!(
-        checked >= 3,
-        "the admitted fixture sets exercise writers ({checked})"
-    );
+    assert!(checked >= 3, "admitted writers: {checked}");
 }
+
 #[test]
 fn entity_projection_preserves_identity_declarations_and_order() {
-    let artifact: ArtifactEnvelope = serde_json::from_value(
-        ir::Envelope::draft(
-            "commerce.SalesOrder.entity",
-            "entity",
-            "commerce",
-            "SalesOrder",
-            "0.1.0",
-        )
-        .payload(ir::entity(ir::object_type(
-            "commerce.SalesOrder",
-            json!([ir::primitive_property("order_number", "text")]),
-        ))),
-    )
-    .expect("fixture");
-    let context = norn_checker::EntityArtifactSetContext {
-        registry: &BTreeSet::new(),
-        base: &[],
-        tenant: None,
-    };
-    assert_eq!(
-        norn_checker::check_artifact_set(std::slice::from_ref(&artifact), &context),
-        []
+    let artifact = envelope(
+        ir::Envelope::draft(ORDER_ID, "entity", "commerce", "SalesOrder", "0.1.0").payload(
+            ir::entity(ir::object_type(
+                "commerce.SalesOrder",
+                json!([ir::primitive_property("order_number", "text")]),
+            )),
+        ),
     );
-    let catalog =
-        project(std::slice::from_ref(&artifact), &[], &BTreeSet::new()).expect("projection");
-    let at = |member| MemberRef {
-        artifact_id: artifact.artifact_id.clone(),
-        version: artifact.version.clone(),
-        member,
-    };
-    assert!(catalog.contains(&at(Member::Type {
-        type_name: "commerce.SalesOrder".into()
-    })));
+    let projected = admitted_catalog(std::slice::from_ref(&artifact), &[]);
     assert_eq!(
-        catalog
+        pin(&projected.types[0].at),
+        "commerce.SalesOrder.entity@0.1.0 type:commerce.SalesOrder"
+    );
+    assert!(projected.contains(&projected.types[0].at));
+    assert_eq!(
+        projected
             .properties
             .iter()
-            .map(|row| row.at.clone())
+            .map(|row| pin(&row.at))
             .collect::<Vec<_>>(),
-        [at(Member::Property {
-            type_name: "commerce.SalesOrder".into(),
-            property: "order_number".into()
-        })]
+        ["commerce.SalesOrder.entity@0.1.0 property:commerce.SalesOrder#order_number"]
     );
-    assert_eq!(
-        catalog,
-        project(&[artifact], &[], &BTreeSet::new()).expect("repeat")
-    );
+    assert_eq!(projected, catalog(&[artifact], &[]));
 }
 
 #[test]
@@ -1068,75 +867,62 @@ fn mapping_projection_uses_only_the_pinned_version_of_an_ambiguous_installed_typ
 
 #[test]
 fn local_lifecycle_states_keep_inherited_property_ownership() {
-    let mut parent: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../fixtures/ir/legacy-core/commerce.SalesOrder.entity.json"
-    ))
-    .expect("fixture");
-    parent["payload"]["objectType"]["implements"] = serde_json::json!([]);
-    parent["payload"]["objectType"]["properties"]
+    let mut parent = read_json(ORDER);
+    let object = &mut parent["payload"]["objectType"];
+    for field in ["implements", "identity", "links"] {
+        object[field] = json!([]);
+    }
+    object["properties"]
         .as_array_mut()
         .expect("properties")
         .retain(|p| p["id"] == "status");
-    parent["payload"]["objectType"]["identity"] = serde_json::json!([]);
-    parent["payload"]["objectType"]["links"] = serde_json::json!([]);
     let mut child = parent.clone();
-    child["artifactId"] = "commerce.Child.entity".into();
-    child["payload"]["objectType"]["name"] = "commerce.Child".into();
-    child["payload"]["objectType"]["extends"] = serde_json::json!("commerce.SalesOrder");
-    child["payload"]["objectType"]["properties"] = serde_json::json!([]);
-    parent["payload"]["objectType"]["lifecycles"] = serde_json::json!([]);
-    let artifacts = [parent, child].map(|value| serde_json::from_value(value).expect("envelope"));
-    let registry = BTreeSet::new();
-    let context = norn_checker::EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let findings = norn_checker::check_artifact_set(&artifacts, &context);
-    assert_eq!(findings, [], "{findings:?}");
-    let catalog = project(&artifacts, &[], &BTreeSet::new()).expect("projection");
-    let state = MemberRef {
+    child["artifactId"] = json!("commerce.Child.entity");
+    let object = &mut child["payload"]["objectType"];
+    object["name"] = json!("commerce.Child");
+    object["extends"] = json!("commerce.SalesOrder");
+    object["properties"] = json!([]);
+    parent["payload"]["objectType"]["lifecycles"] = json!([]);
+    let projected = admitted_catalog(&[parent, child].map(envelope), &[]);
+    assert!(projected.contains(&MemberRef {
         artifact_id: "commerce.Child.entity".into(),
         version: "0.1.0".into(),
         member: Member::State {
             type_name: "commerce.Child".into(),
             lifecycle: "status".into(),
-            state: "draft".into(),
-        },
-    };
-    assert!(catalog.contains(&state));
+            state: "draft".into()
+        }
+    }));
     assert!(
-        !catalog
+        projected
             .properties
             .iter()
-            .any(|row| row.at.artifact_id == state.artifact_id)
+            .all(|row| row.at.artifact_id != "commerce.Child.entity")
     );
     assert!(
-        catalog
+        projected
             .properties
             .iter()
             .any(|row| row.at.member.id() == "property:commerce.SalesOrder#status")
     );
 }
 
+fn assert_projection_write_refused(template: &Value, payload: Value) {
+    let mut forged = template.clone();
+    forged["payload"] = payload;
+    assert_code(
+        &norn_checker::check_artifact_json(&forged),
+        "core.graph.catalog_write",
+    );
+}
+
 #[test]
 fn graph_catalog_retains_semantics_and_refuses_projection_writes() {
-    let Value::Array(entities) = read_json("fixtures/law-ir/entities.json") else {
-        panic!("entities")
-    };
-    let Value::Array(laws) = read_json("fixtures/law-ir/laws.json") else {
-        panic!("laws")
-    };
-    let artifacts = [envelope(entities[0].clone()), envelope(laws[0].clone())];
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let findings = check_artifact_set(&artifacts, &context);
-    assert_eq!(findings, [], "{findings:?}");
-    let retained = project(&[], &artifacts, &registry).expect("retained catalog");
+    let wire = law_fixtures("entities").remove(0);
+    let law = law_fixtures("laws").remove(0);
+    let artifacts = [envelope(wire.clone()), envelope(law)];
+    assert_eq!(check_set(&artifacts, &[]), []);
+    let retained = catalog(&[], &artifacts);
     for artifact in &artifacts {
         let row = retained
             .artifact(&artifact.artifact_id, &artifact.version)
@@ -1153,53 +939,36 @@ fn graph_catalog_retains_semantics_and_refuses_projection_writes() {
     assert_eq!(
         law.at.member,
         Member::Law {
-            law: laws[0]["payload"]["id"].as_str().expect("law id").into()
+            law: "erpnext.no_unpaid_ship".into()
         }
     );
     let transition = &retained.transitions[0];
-    let source = &entities[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0];
-    assert_eq!(
-        serde_json::to_value(&transition.from).expect("states"),
-        source["from"]
-    );
+    let source = &wire["payload"]["objectType"]["lifecycles"][0]["transitions"][0];
+    assert_eq!(json!(transition.from), source["from"]);
     assert_eq!(transition.to, source["to"].as_str().expect("state"));
     assert_eq!(transition.guards, []);
-    assert!(
-        retained
-            .facets
-            .iter()
-            .all(|row| retained.contains(&row.concept) && retained.contains(&row.member))
-    );
-    for payload in [
-        serde_json::to_value(law).expect("law row"),
-        serde_json::to_value(transition).expect("transition row"),
-        serde_json::to_value(&retained).expect("catalog"),
-    ] {
-        let mut forged = entities[0].clone();
-        forged["payload"] = payload;
-        assert!(
-            norn_checker::check_artifact_json(&forged)
-                .iter()
-                .any(|d| d.code.as_str() == "core.graph.catalog_write")
-        );
+    assert_facets(&retained);
+    for payload in [json!(law), json!(transition), json!(retained)] {
+        assert_projection_write_refused(&wire, payload);
     }
-    assert_eq!(
-        project(&[], &artifacts, &registry).expect("unchanged definitions"),
-        retained
-    );
+    assert_eq!(catalog(&[], &artifacts), retained);
 }
 
-proptest::proptest! {
-    #[test]
-    fn graph_catalog_edits_never_become_transition_definitions(target in "[a-z]{1,20}") {
-        let [parent, child] = request_types();
-        let retained = catalog(&[parent.clone(), child], &[]);
-        let mut row = retained.transitions[0].clone();
-        row.to = target;
-        let mut forged = serde_json::to_value(&parent).expect("envelope");
-        forged["payload"] = serde_json::to_value(row).expect("edited projection");
-        proptest::prop_assert!(norn_checker::check_artifact_json(&forged).iter().any(|d| d.code.as_str() == "core.graph.catalog_write"));
-    }
+#[test]
+fn graph_catalog_edits_never_become_transition_definitions() {
+    let [parent, child] = request_types();
+    let projected = catalog(&[parent.clone(), child], &[]);
+    hegel::Hegel::new(|tc| {
+        let mut row = projected.transitions[0].clone();
+        row.to = tc.draw(
+            hegel::generators::text()
+                .alphabet("abcdefghijklmnopqrstuvwxyz")
+                .min_size(1)
+                .max_size(20),
+        );
+        assert_projection_write_refused(&json!(parent), json!(row));
+    })
+    .run();
 }
 
 #[test]
@@ -1229,15 +998,8 @@ fn graph_catalog_roles_follow_declarations_not_lifecycle_shape() {
     let mut specialized = serde_json::to_value(parent).expect("envelope");
     specialized["payload"]["objectType"]["implements"] = json!(["shop.Marker"]);
     let artifacts = [envelope(specialized), marker];
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    assert_eq!(check_artifact_set(&artifacts, &context), []);
     assert!(
-        catalog(&artifacts, &[])
+        admitted_catalog(&artifacts, &[])
             .types
             .iter()
             .all(|row| row.role == norn_ir::ConceptRole::Happening)
@@ -1279,40 +1041,25 @@ fn defined_concept_wire_distinguishes_malformed_and_unsupported_semantics() {
     }
 }
 
-fn artifact(id: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(
-        ir::Envelope::draft(id, "entity", "test", id, "1.0.0").payload(payload.clone()),
-    )
-    .expect("fixture")
-}
-
 fn check_ref_lifecycle(hops: usize) {
     let values = ir::enum_type(&["open", "closed"]);
     let types: Vec<_> = (0..hops).map(|i| json!({ "name": format!("test.state{i}"),
         "type": if i == 0 { values.clone() } else { json!({ "kind": "ref", "name": format!("test.state{}", i.saturating_sub(1)) }) } })).collect();
     let artifacts = [
-        artifact(
+        entity(
             "test.types.entity",
             &json!({ "entityVersion": "2.0", "propertyTypes": types }),
         ),
-        artifact(
+        entity(
             "test.Order.entity",
             &ir::entity(json!({ "name": "test.Order",
             "properties": [{ "id": "status", "type": { "kind": "ref", "name": format!("test.state{}", hops.saturating_sub(1)) } }],
             "lifecycles": [ir::lifecycle("status", &["open"], &["closed"], json!([ir::transition("finish", &["open"], "closed")]))] })),
         ),
     ];
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    let findings = check_artifact_set(&artifacts, &context);
-    assert_eq!(findings, [], "hops {hops}: {findings:?}");
-    let catalog = project(&artifacts, &[], &registry).expect("projection");
+    let projected = admitted_catalog(&artifacts, &[]);
     assert_eq!(
-        json!(catalog.properties),
+        json!(projected.properties),
         json!([{
             "at": { "artifactId": "test.Order.entity", "version": "1.0.0",
                 "member": { "kind": "property", "typeName": "test.Order", "property": "status" } },
@@ -1321,11 +1068,7 @@ fn check_ref_lifecycle(hops: usize) {
         }]),
         "hops {hops}"
     );
-    assert_eq!(
-        catalog,
-        project(&artifacts, &[], &registry).expect("repeat"),
-        "hops {hops}"
-    );
+    assert_eq!(projected, catalog(&artifacts, &[]), "hops {hops}");
 }
 
 #[test]
@@ -1335,43 +1078,8 @@ fn enum_alias_chains_preserve_lifecycle_metadata() {
     }
 }
 
-fn interface_lifecycle_finish_action() -> ArtifactEnvelope {
-    envelope(
-        ir::Envelope::draft(
-            "test.task.finish.action",
-            "action",
-            "test",
-            "finish",
-            "1.0.0",
-        )
-        .depending_on(json!([ir::dependency(
-            "test.Task.entity",
-            "entity",
-            "1.0.0"
-        )]))
-        .payload(json!({
-            "actionId": "test.task.finish",
-            "scopeRequired": ["orgId"],
-            "idempotent": false,
-            "ledgered": false,
-            "inputSchema": ir::closed_schema(json!({ "code": { "type": "string" } }), &["code"]),
-            "outputSchema": ir::empty_schema(),
-            "writes": [{ "entityKind": "test.Task", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectIdField": "code",
-                "objectKind": "test.Task",
-                "entityArtifactId": "test.Task.entity",
-                "entityArtifactVersion": "1.0.0",
-                "lifecycle": "status",
-                "transition": "finish"
-            }
-        })),
-    )
-}
-
 fn interface_lifecycle_catalog_fixtures() -> Vec<ArtifactEnvelope> {
-    let parent_iface = artifact(
+    let parent_iface = entity(
         "test.a.ParentContract.interface",
         &ir::interface(json!({
             "name": "test.a.ParentContract",
@@ -1379,7 +1087,7 @@ fn interface_lifecycle_catalog_fixtures() -> Vec<ArtifactEnvelope> {
             "lifecycles": [ir::lifecycle("status", &["open"], &["done"], json!([ir::transition("finish", &["open"], "done")]))]
         })),
     );
-    let child_iface = artifact(
+    let child_iface = entity(
         "test.z.ChildContract.interface",
         &ir::interface(json!({
             "name": "test.z.ChildContract",
@@ -1392,7 +1100,7 @@ fn interface_lifecycle_catalog_fixtures() -> Vec<ArtifactEnvelope> {
                 }]))]
         })),
     );
-    let obj = artifact(
+    let obj = entity(
         "test.Task.entity",
         &ir::entity(json!({
             "name": "test.Task",
@@ -1409,63 +1117,44 @@ fn interface_lifecycle_catalog_fixtures() -> Vec<ArtifactEnvelope> {
             "identity": [ir::object_type("primary", json!(["code"]))]
         })),
     );
-    vec![
-        parent_iface,
-        child_iface,
-        obj,
-        interface_lifecycle_finish_action(),
-    ]
+    let mut action = json!(approve_action(
+        "test.task.finish.action",
+        "test.Task",
+        "test.Task.entity",
+        "1.0.0"
+    ));
+    action["namespace"] = json!("test");
+    action["name"] = json!("finish");
+    action["dependencies"] = json!([ir::dependency("test.Task.entity", "entity", "1.0.0")]);
+    action["payload"]["inputSchema"] =
+        ir::closed_schema(json!({"code":{"type":"string"}}), &["code"]);
+    action["payload"]["effectProgram"]["objectIdField"] = json!("code");
+    action["payload"]["effectProgram"]["transition"] = json!("finish");
+    vec![parent_iface, child_iface, obj, envelope(action)]
 }
 
 #[test]
 fn interface_lifecycles_project_and_pin_narrowing_child_transitions() {
-    let fixtures = interface_lifecycle_catalog_fixtures();
-    let catalog = admitted_catalog(&fixtures, &[]);
-
-    let parent_status = catalog
+    let projected = admitted_catalog(&interface_lifecycle_catalog_fixtures(), &[]);
+    let parent = projected
         .properties
         .iter()
         .find(|row| row.at.member.id() == "property:test.a.ParentContract#status")
-        .expect("parent interface status property row");
+        .expect("parent status");
     assert_eq!(
-        parent_status
-            .lifecycle
-            .as_ref()
-            .expect("parent status lifecycle")
-            .states,
+        parent.lifecycle.as_ref().expect("lifecycle").states,
         ["open", "done"]
     );
-
-    let child_open_state = MemberRef {
-        artifact_id: "test.z.ChildContract.interface".to_owned(),
-        version: "1.0.0".to_owned(),
+    assert!(projected.contains(&MemberRef {
+        artifact_id: "test.z.ChildContract.interface".into(),
+        version: "1.0.0".into(),
         member: Member::State {
-            type_name: "test.z.ChildContract".to_owned(),
-            lifecycle: "status".to_owned(),
-            state: "open".to_owned(),
-        },
-    };
-    assert!(
-        catalog.contains(&child_open_state),
-        "child interface emits state rows for inherited lifecycle property"
-    );
-
-    let child_transition = MemberRef {
-        artifact_id: "test.z.ChildContract.interface".to_owned(),
-        version: "1.0.0".to_owned(),
-        member: Member::Transition {
-            type_name: "test.z.ChildContract".to_owned(),
-            lifecycle: "status".to_owned(),
-            transition: "finish".to_owned(),
-        },
-    };
-    assert!(
-        catalog.writes.iter().any(|row| {
-            row.writer.artifact_id == "test.task.finish.action"
-                && row.target == child_transition
-                && row.via == WriteVia::FireTransition
-        }),
-        "action write pins narrowing child interface transition: {:?}",
-        catalog.writes
-    );
+            type_name: "test.z.ChildContract".into(),
+            lifecycle: "status".into(),
+            state: "open".into()
+        }
+    }));
+    assert!(projected.writes.iter().any(|row| row.writer.artifact_id == "test.task.finish.action"
+        && pin(&row.target) == "test.z.ChildContract.interface@1.0.0 transition:test.z.ChildContract#status/finish"
+        && row.via == WriteVia::FireTransition));
 }
