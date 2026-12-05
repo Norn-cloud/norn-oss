@@ -57,6 +57,16 @@ export const ApprovalReply = Norn.type({
   role: "thing",
   description: "Signed approval decision received over a messaging channel, anchored to L1 core.Evidence with separation of duties.",
   implements: ["core.Evidence"],
+  distinctFrom: [
+    {
+      target: "gov.Attestation",
+      reason: "Records a signed external messaging-channel approval receipt with inbound channel provenance and requester/approver separation rather than an internal governance attestation.",
+    },
+    {
+      target: "gov.PolicyException",
+      reason: "Records a signed external messaging-channel approval receipt with inbound channel provenance rather than a time-bounded internal governance policy exception.",
+    },
+  ],
   properties: Schema.Struct({
     reply_id: Schema.String,
     issuer: Schema.String,

@@ -207,6 +207,12 @@ export interface OwnedChildCollectionDecl {
   readonly maxRows: number
 }
 
+/** Auditable waiver declaring why an object type is intentionally distinct from another (`STRUCT-FP-1`). */
+export interface DistinctFromWaiverDecl {
+  readonly target: string
+  readonly reason: string
+}
+
 export interface ObjectTypeDef extends TypeMetaBase {
   readonly immutable?: boolean
   readonly pathEquations?: ReadonlyArray<PathEquation>
@@ -215,6 +221,7 @@ export interface ObjectTypeDef extends TypeMetaBase {
   readonly _tag: "ObjectType"
   readonly extends?: string
   readonly implements: ReadonlyArray<string>
+  readonly distinctFrom?: ReadonlyArray<DistinctFromWaiverDecl>
   readonly links: ReadonlyArray<LinkDecl>
   readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionDecl>
   readonly identity: ReadonlyArray<KeyDecl>
@@ -275,6 +282,7 @@ export type ObjectTypeMeta = TypeMetaBase & {
   readonly norms?: ReadonlyArray<DeonticRule>
   readonly extends?: string | ObjectTypeDef
   readonly implements?: ReadonlyArray<string | InterfaceDef>
+  readonly distinctFrom?: ReadonlyArray<{ readonly target: string | ObjectTypeDef; readonly reason: string }>
   readonly links?: ReadonlyArray<LinkDecl>
   readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionDecl>
   readonly identity?: ReadonlyArray<KeyDecl>
@@ -282,13 +290,18 @@ export type ObjectTypeMeta = TypeMetaBase & {
 } & At
 
 export function objectType(meta: ObjectTypeMeta): ObjectTypeDef {
-  const { at, extends: supertype, implements: implemented = [], links = [], ownedCollections = [], identity = [], lifecycles = [], ...rest } = meta
+  const { at, extends: supertype, implements: implemented = [], distinctFrom = [], links = [], ownedCollections = [], identity = [], lifecycles = [], ...rest } = meta
+  const waivers = distinctFrom.map((w) => ({
+    target: typeof w.target === "string" ? w.target : w.target.name,
+    reason: w.reason,
+  }))
   return located(
     {
       _tag: "ObjectType" as const,
       ...rest,
       ...(supertype === undefined ? {} : { extends: typeof supertype === "string" ? supertype : supertype.name }),
       implements: implemented.map((i) => (typeof i === "string" ? i : i.name)),
+      ...(waivers.length > 0 ? { distinctFrom: waivers } : {}),
       links: [...links],
       ...(ownedCollections.length > 0 ? { ownedCollections: [...ownedCollections] } : {}),
       identity: [...identity],
@@ -433,6 +446,7 @@ export function lowerEntity(def: EntityDef, options: EnvelopeOptions): EntityBui
             description: def.description,
             extends: def.extends,
             implements: omitEmpty(def.implements),
+            distinctFrom: omitEmpty(def.distinctFrom ?? []),
             properties: omitEmpty(def.properties.map((p) => propertyJson(p, true))),
             links: omitEmpty(
               def.links.map((l) => ({

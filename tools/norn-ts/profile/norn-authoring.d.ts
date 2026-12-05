@@ -384,6 +384,13 @@ declare module "@norn/authoring" {
       readonly maxRows: number
     }
 
+    interface DistinctFromWaiverSpec {
+      /** Qualified name (or local type definition) of the object type this type is declared distinct from. */
+      readonly target: TypeDefinition<unknown, any> | string
+      /** Non-empty, human-reviewable rationale explaining why the two types are intentionally separate. */
+      readonly reason: string
+    }
+
     interface TypeMeta<
       S extends Schema.Top,
       E extends TypeDefinition<unknown, any> | string | undefined = undefined,
@@ -393,6 +400,7 @@ declare module "@norn/authoring" {
       /** The one supertype, declared locally or named from the installed registry. */
       readonly extends?: E
       readonly implements?: I
+      readonly distinctFrom?: ReadonlyArray<DistinctFromWaiverSpec>
       readonly pathEquations?: ReadonlyArray<import("../src/builder/entity.ts").PathEquation>
       readonly links?: L
       readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionSpec>
