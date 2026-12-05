@@ -267,6 +267,14 @@ export const RegisterConstraint = Norn.action({
         ctx.input.non_compensatory === true,
       { root: "context" },
     ),
+    Norn.expression(
+      Schema.Struct({ input: RegisterConstraintInput }),
+      (ctx) =>
+        ctx.input.lower_bound === null ||
+        ctx.input.upper_bound === null ||
+        (ctx.input.lower_bound ?? 0) <= (ctx.input.upper_bound ?? 0),
+      { root: "context" },
+    ),
   ],
   writes: [{ type: Constraint, change: "created" }],
   createLinks: [{ link: "goal", targetType: Goal, targetIdField: "goal_id" }],
