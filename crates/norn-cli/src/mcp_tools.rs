@@ -690,7 +690,8 @@ pub(crate) fn call_tool(
         | Command::Version { .. }
         | Command::Dev(_)
         | Command::Perform(_)
-        | Command::Pack(_) => Err(Refusal::invalid("backend unavailable")),
+        | Command::Pack(_)
+        | Command::Optimize(_) => Err(Refusal::invalid("backend unavailable")),
     }
 }
 

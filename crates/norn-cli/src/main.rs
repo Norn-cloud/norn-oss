@@ -15,6 +15,7 @@ mod explore_mcp;
 mod local;
 mod mcp;
 mod mcp_tools;
+mod optimize;
 mod pack_lock;
 mod red_team;
 mod remote;
@@ -174,6 +175,8 @@ pub(crate) enum Command {
     },
     /// Print generated core IR and checker `OpenAPI` components.
     Openapi,
+    /// Solve a governed LP, MILP, lexicographic, `CVaR`, or decision-economics optimization problem.
+    Optimize(optimize::OptimizeArgs),
     /// Print the HOST-TREE-1 source-tree digest of a directory.
     #[command(
         long_about = "Print the HOST-TREE-1 source-tree digest of a directory (FUNCTION-HOST-1's implementation.digest for a built-in crate). Every regular file below the directory counts, except entries whose name starts with '.' and directories named 'target'. Symlinks and non-UTF-8 names refuse. Run it on a clean checkout."
@@ -400,6 +403,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
                 .map(|document| (document, true))
                 .map_err(|error| error.to_string()),
         ),
+        Command::Optimize(args) => optimize::execute(&args),
         Command::Eval {
             defs,
             org,
