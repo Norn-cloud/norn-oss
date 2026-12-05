@@ -54,7 +54,7 @@ const PIVOT_SINGULAR_TOL: f64 = 1e-12;
 /// Convert a `usize` to `f64` without `as` casts, working identically on
 /// 32-bit (`wasm32`) and 64-bit targets.
 pub(super) fn usize_to_f64(value: usize) -> f64 {
-    let mut rem = value;
+    let mut rem = u64::try_from(value).unwrap_or(u64::MAX);
     let mut acc = 0.0_f64;
     let mut scale = 1.0_f64;
     while rem > 0 {
