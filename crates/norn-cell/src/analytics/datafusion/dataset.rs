@@ -37,10 +37,7 @@ pub(super) fn load(
             "the file is not the recorded upload",
         ));
     }
-    let dir = tempfile::Builder::new()
-        .prefix("load")
-        .tempdir_in(tenant.staging())
-        .map_err(|error| engine_error(error.to_string()))?;
+    let dir = catalog::ScopedDir::new_in(&tenant.staging(), "load")?;
     let caps = Caps::of(engine.memory);
     let staged = staging::stage(request, &[], file, dir.path(), bytes, caps)?;
     let (data, held) = (

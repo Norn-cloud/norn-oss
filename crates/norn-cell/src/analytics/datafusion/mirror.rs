@@ -260,7 +260,7 @@ fn staged_rows(table: &TableSchema, rows: &[&MirrorRow]) -> Outcome<Vec<SegmentR
 
 /// Check the batch against the catalog: it continues the frontier and is of
 /// the mirror's generation (model, every table's schema, the link set).
-fn check_batch(tx: &rusqlite::Connection, request: &SyncRequest) -> Outcome<()> {
+fn check_batch(tx: &catalog::CatalogTx<'_>, request: &SyncRequest) -> Outcome<()> {
     let current = catalog::frontier(tx, &request.world)?;
     if current != request.after || request.through < request.after {
         return Err(refusal(

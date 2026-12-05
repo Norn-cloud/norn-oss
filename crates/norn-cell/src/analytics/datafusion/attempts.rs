@@ -158,12 +158,7 @@ pub(super) fn begin<'e>(
 ) -> Outcome<(Lease<'e>, std::fs::File)> {
     make_room(engine, tenant)?;
     let scratch = engine.private(tenant)?.join("scratch");
-    let dir = tempfile::Builder::new()
-        .prefix("a")
-        .rand_bytes(31)
-        .tempdir_in(&scratch)
-        .map_err(|error| engine_error(error.to_string()))?
-        .keep();
+    let dir = super::catalog::create_private_temp_dir(&scratch, "a")?;
     let token = dir
         .file_name()
         .and_then(|name| name.to_str())

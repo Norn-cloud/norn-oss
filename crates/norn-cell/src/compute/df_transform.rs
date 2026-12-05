@@ -80,6 +80,7 @@ impl<E: SqlEngine> CellStore<E> {
 
 /// Drive `future` on a current-thread runtime on a thread of its own, so a
 /// caller already inside a runtime never nests one.
+#[cfg(feature = "native")]
 fn block_on<F>(future: F) -> Result<F::Output, CellError>
 where
     F: std::future::Future + Send,
@@ -99,6 +100,20 @@ where
             .join()
             .map_err(|_panicked| CellError::Engine("a transform failed".to_owned()))?
     })
+}
+
+/// Drive `future` synchronously when built without `native`.
+#[cfg(not(feature = "native"))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "matches the native block_on fallible signature"
+)]
+fn block_on<F>(future: F) -> Result<F::Output, CellError>
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    Ok(futures::executor::block_on(future))
 }
 
 /// A single-threaded session with no files, no spill and a bounded pool.

@@ -39,16 +39,23 @@ pub fn compose_views(
     sql: &str,
     limits: ComposeLimits,
 ) -> Result<ComposeReceipt, ComposeRefusal> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .map_err(|err| {
-            ComposeRefusal::new(
-                COMPOSE_INVALID_INPUT,
-                format!("failed to initialize compose runtime: {err}"),
-                "Retry the compose request or call `compose_views_async` inside an existing runtime.",
-            )
-        })?;
-    runtime.block_on(compose_views_async(inputs, sql, limits))
+    #[cfg(feature = "native")]
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .map_err(|err| {
+                ComposeRefusal::new(
+                    COMPOSE_INVALID_INPUT,
+                    format!("failed to initialize compose runtime: {err}"),
+                    "Retry the compose request or call `compose_views_async` inside an existing runtime.",
+                )
+            })?;
+        runtime.block_on(compose_views_async(inputs, sql, limits))
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        futures::executor::block_on(compose_views_async(inputs, sql, limits))
+    }
 }
 
 /// Execute a governed read-only SQL query across multiple pinned

@@ -214,10 +214,7 @@ mod tests {
 
     #[test]
     fn a_name_resolving_to_an_internal_address_is_refused_unless_listed() {
-        let (listed, api) = (
-            vec!["metrics.internal.example".to_owned()],
-            "api.example.com",
-        );
+        let (listed, api) = (vec!["metrics.internal.example".into()], "api.example.com");
         for ip in ["127.0.0.1", "10.0.0.7", "169.254.169.254", "::1", "fd00::1"] {
             let res = vec![at("93.184.216.34"), at(ip)];
             assert!(checked(api, res.clone(), &listed).is_err(), "{ip}");
@@ -225,13 +222,12 @@ mod tests {
                 assert_eq!(checked(host, res.clone(), &listed), Ok(res.clone()));
             }
         }
-        let pub_addrs = vec![at("93.184.216.34"), at("2606:2800:220:1::1")];
-        assert_eq!(checked(api, pub_addrs.clone(), &[]), Ok(pub_addrs));
-        assert!(checked(api, Vec::new(), &listed).is_err());
-        assert!(Outbound::new("{}").is_ok());
-        assert!(Outbound::new(r#"{"NORN_SOURCE_ALLOWED_HOSTS":"a.example, b"}"#).is_ok());
-        let bad = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#;
-        assert!(Outbound::new(bad).is_err());
+        let p = vec![at("93.184.216.34"), at("2606:2800:220:1::1")];
+        assert!(checked(api, p.clone(), &[]) == Ok(p) && checked(api, vec![], &listed).is_err());
+        let ok_cfg = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"a.example, b"}"#;
+        let bad_cfg = r#"{"NORN_SOURCE_ALLOWED_HOSTS":"https://a.example:8443/x"}"#;
+        assert!(Outbound::new("{}").is_ok() && Outbound::new(ok_cfg).is_ok());
+        assert!(Outbound::new(bad_cfg).is_err());
     }
 
     #[tokio::test]
@@ -241,17 +237,15 @@ mod tests {
         let served = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let _read = s.read(&mut [0_u8; 1024]).unwrap();
-            let resp = b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
-            s.write_all(resp).unwrap();
+            let rsp = b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
+            s.write_all(rsp).unwrap();
         });
         let url = format!("http://localhost:{port}/");
-        let unlisted = pinned_client(Vec::new()).unwrap();
-        assert!(unlisted.get(&url).send().await.is_err());
-        let listed = pinned_client(vec!["localhost".to_owned()]).unwrap();
-        assert_eq!(
-            listed.get(&url).send().await.unwrap().status().as_u16(),
-            204
-        );
+        let c0 = pinned_client(vec![]).unwrap();
+        assert!(c0.get(&url).send().await.is_err());
+        let c1 = pinned_client(vec!["localhost".into()]).unwrap();
+        let st = c1.get(&url).send().await.unwrap().status().as_u16();
+        assert_eq!(st, 204);
         served.join().unwrap();
     }
 }
