@@ -58,7 +58,6 @@ fn model(with_optional_property: bool) -> Model {
         })
         .clone()
 }
-
 fn model_from_json(definitions: Vec<Json>) -> Model {
     let defs: Vec<norn_ir::entity_v2::object::ObjectTypeDef> = definitions
         .into_iter()
@@ -66,49 +65,31 @@ fn model_from_json(definitions: Vec<Json>) -> Model {
         .collect();
     Model::from_definitions(&defs, &[]).expect("model projects")
 }
-
 fn item_type(properties: Vec<Json>) -> Json {
     json!({"name":ITEM,"properties":Json::Array(properties)})
 }
-
 fn item_fields(extra: usize) -> impl Iterator<Item = Json> {
-    std::iter::once(text_property("name")).chain(
-        (0..extra).map(|i| json!({"id":format!("field_{i}"),"type":{"kind":"text"},"constraints":{"nullable":true}})),
-    )
+    std::iter::once(text_property("name")).chain((0..extra).map(|i| json!({"id":format!("field_{i}"),"type":{"kind":"text"},"constraints":{"nullable":true}})))
 }
-
 fn admission_receipt(checker_version: &str, expr_profile: &str) -> (String, String) {
-    let v = Value::from_json(json!({
-        "format":"norn-checker/receipt@1",
-        "checker":{"name":"norn-checker","version":checker_version},
-        "artifactSet":{"artifacts":[],"base":[],"sha256":"0".repeat(64)},
-        "limitProfile":{"id":"norn.limits","version":1,"sha256":"0".repeat(64)},
-        "exprProfile":expr_profile,
-        "diagnostics":{"count":0,"errors":0,"sha256":"0".repeat(64)},
-        "admitted":true
-    }))
-    .expect("receipt");
+    let v = Value::from_json(json!({"format":"norn-checker/receipt@1","checker":{"name":"norn-checker","version":checker_version},"artifactSet":{"artifacts":[],"base":[],"sha256":"0".repeat(64)},"limitProfile":{"id":"norn.limits","version":1,"sha256":"0".repeat(64)},"exprProfile":expr_profile,"diagnostics":{"count":0,"errors":0,"sha256":"0".repeat(64)},"admitted":true})).expect("receipt");
     let receipt = String::from_utf8(v.canonical_json().expect("canon")).expect("utf8");
     let digest = norn_checker::admission_receipt_sha256(&receipt).expect("hash");
     (receipt, digest)
 }
-
 fn integer_property(id: &str, default: Option<i64>) -> Json {
-    let mut property = json!({"id": id, "type": {"kind": "integer"}});
-    if let Some(value) = default {
-        property["default"] = json!(value.to_string());
+    let mut p = json!({"id": id, "type": {"kind": "integer"}});
+    if let Some(v) = default {
+        p["default"] = json!(v.to_string());
     }
-    property
+    p
 }
-
 fn text_property(id: &str) -> Json {
     json!({"id": id, "type": {"kind": "text"}})
 }
-
 fn invariant(id: &str, expression: &str, message: &str) -> Json {
     json!([{"id": id, "expression": expression, "message": message}])
 }
-
 fn non_negative_total() -> Json {
     invariant(
         "non_negative_total",
@@ -209,40 +190,39 @@ fn batch(write: FactWriteRow, logical_time: u64) -> CommitBatch {
 }
 
 fn seed_batch(
-    store: &mut CellStore,
+    s: &mut CellStore,
     at: u64,
     world: &str,
     writes: Vec<FactWriteRow>,
     links: Vec<LinkChange>,
 ) {
-    store
-        .commit(&CommitBatch {
-            world: world.into(),
-            scope: SCOPE.into(),
-            logical_time: at,
-            writes,
-            links,
-            ..CommitBatch::default()
-        })
-        .expect("fixture batch");
+    let b = CommitBatch {
+        world: world.into(),
+        scope: SCOPE.into(),
+        logical_time: at,
+        writes,
+        links,
+        ..CommitBatch::default()
+    };
+    s.commit(&b).expect("fixture batch");
 }
 
 trait StoreExt {
     fn try_inst(
         &mut self,
-        model: &Model,
+        m: &Model,
         label: &str,
         at: u64,
-        expected: Option<u64>,
+        exp: Option<u64>,
     ) -> Result<InstalledDefinitionSet, CellError>;
     fn inst(
         &mut self,
-        model: &Model,
+        m: &Model,
         label: &str,
         at: u64,
-        expected: Option<u64>,
+        exp: Option<u64>,
     ) -> InstalledDefinitionSet {
-        self.try_inst(model, label, at, expected).expect("install")
+        self.try_inst(m, label, at, exp).expect("install")
     }
     fn defs(&self, version: Option<u64>) -> Option<InstalledDefinitionSet>;
     fn put_at(&mut self, write: FactWriteRow, at: u64) -> CommitOutcome;
@@ -256,21 +236,21 @@ impl<E: SqlEngine> StoreExt for CellStore<E> {
         m: &Model,
         label: &str,
         at: u64,
-        expected: Option<u64>,
+        exp: Option<u64>,
     ) -> Result<InstalledDefinitionSet, CellError> {
-        self.install_definitions(m.clone(), install_input(label, at, m), expected, SCOPE)
+        self.install_definitions(m.clone(), install_input(label, at, m), exp, SCOPE)
     }
-    fn defs(&self, version: Option<u64>) -> Option<InstalledDefinitionSet> {
-        self.read().installed_definitions(version).expect("defs")
+    fn defs(&self, v: Option<u64>) -> Option<InstalledDefinitionSet> {
+        self.read().installed_definitions(v).expect("defs")
     }
-    fn put_at(&mut self, write: FactWriteRow, at: u64) -> CommitOutcome {
-        self.commit(&batch(write, at)).expect("commit")
+    fn put_at(&mut self, w: FactWriteRow, at: u64) -> CommitOutcome {
+        self.commit(&batch(w, at)).expect("commit")
     }
     fn ledger_ok(&self) -> LedgerHead {
         self.read().verify_ledger().expect("ledger")
     }
-    fn obj(&self, world: &str, ty: &str, key: &str) -> Option<norn_cell::ObjectRecord> {
-        self.read().object(world, ty, key).expect("read")
+    fn obj(&self, w: &str, ty: &str, k: &str) -> Option<norn_cell::ObjectRecord> {
+        self.read().object(w, ty, k).expect("read")
     }
 }
 
@@ -290,20 +270,22 @@ fn seeded(model: &Model, label: &str) -> CellStore {
 
 fn check_and_install<E: SqlEngine>(
     store: &mut CellStore<E>,
-    candidate: &Model,
-    version: u64,
+    cand: &Model,
+    ver: u64,
     at: u64,
 ) -> Result<InstalledDefinitionSet, CellError> {
     let (head, active) = (store.ledger_ok(), store.defs(None));
-    let input = install_input("candidate", at, candidate);
-    let checked = store.check_definitions_in_scope(candidate, &input, Some(version), SCOPE);
+    let inp = install_input("candidate", at, cand);
+    let checked = store.check_definitions_in_scope(cand, &inp, Some(ver), SCOPE);
     assert_eq!(
         (store.ledger_ok(), store.defs(None)),
         (head.clone(), active.clone())
     );
-    let installed = store.install_definitions(candidate.clone(), input, Some(version), SCOPE);
+    let installed = store.install_definitions(cand.clone(), inp, Some(ver), SCOPE);
     match (&checked, &installed) {
         (Ok(p), Ok(a)) => {
+            let next_v = ver.checked_add(1).expect("test version");
+            let next_c = head.commits.checked_add(1).expect("test commit");
             assert_eq!(
                 (
                     p,
@@ -311,12 +293,7 @@ fn check_and_install<E: SqlEngine>(
                     store.defs(None).as_ref(),
                     store.ledger_ok().commits
                 ),
-                (
-                    a,
-                    version.checked_add(1).expect("test version"),
-                    Some(a),
-                    head.commits.checked_add(1).expect("test commit")
-                )
+                (a, next_v, Some(a), next_c)
             );
         }
         (Err(p), Err(a)) => {
@@ -432,13 +409,11 @@ impl InstallHistory {
                 .expect("v")
                 .expect("proven");
             let prev = idx.checked_sub(1).map(|i| self.versions[i].version);
+            let pv = Value::from_json(json!(prev)).expect("p");
+            let iv = Value::from_json(json!(inst.version)).expect("v");
             assert_eq!(
-                proof.get("previousVersion"),
-                Some(&Value::from_json(json!(prev)).expect("p"))
-            );
-            assert_eq!(
-                ev.event.get("version"),
-                Some(&Value::from_json(json!(inst.version)).expect("v"))
+                (proof.get("previousVersion"), ev.event.get("version")),
+                (Some(&pv), Some(&iv))
             );
             assert_eq!(proof.get("version"), ev.event.get("version"));
             assert_eq!(
@@ -562,21 +537,15 @@ impl InstallHistory {
         let inst = store
             .install_definitions(cand, input, Some(ver), SCOPE)
             .expect("install");
+        let next_v = ver.checked_add(1).expect("test version");
+        let next_c = self.head.commits.checked_add(1).expect("test commit");
         assert_eq!(
-            (
-                inst.version,
-                inst.commit_seq,
-                inst.receipt_sha256.as_str(),
-                &inst.layout,
-                inst.layout_revision
-            ),
-            (
-                ver.checked_add(1).expect("test version"),
-                self.head.commits.checked_add(1).expect("test commit"),
-                rcpt.as_str(),
-                &self.layout,
-                self.layout_revision
-            )
+            (inst.version, inst.commit_seq, inst.layout_revision),
+            (next_v, next_c, self.layout_revision)
+        );
+        assert_eq!(
+            (inst.receipt_sha256.as_str(), &inst.layout),
+            (rcpt.as_str(), &self.layout)
         );
         self.versions.push(inst);
         self.with_note = with_note;
@@ -823,26 +792,23 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
 
 #[test]
 fn backfilled_values_preserve_defaults_and_rowid_aliases() {
-    let rec = json!({"id":"zz_record","type":{"kind":"record","members":[{"id":"amount","type":{"kind":"decimal","scale":2}}]},"constraints":{"nullable":true},"default":{"amount":"1.25"}});
-    let ts = json!({"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"},"default":"2024-02-29T12:30:00+02:30"});
+    let extra_cols = [
+        json!({"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"},"default":"2024-02-29T12:30:00+02:30"}),
+        json!({"id":"zz_record","type":{"kind":"record","members":[{"id":"amount","type":{"kind":"decimal","scale":2}}]},"constraints":{"nullable":true},"default":{"amount":"1.25"}}),
+        json!({"id":"tag","type":{"kind":"text"},"default":"backfilled"}),
+        json!({"id":"enabled","type":{"kind":"boolean"},"default":true}),
+    ];
     for extra in [0, 110] {
         let orig = model_from_json(vec![item_type(item_fields(extra).collect())]);
         let cand = model_from_json(vec![item_type(
-            item_fields(extra)
-                .chain([
-                    ts.clone(),
-                    rec.clone(),
-                    json!({"id":"tag","type":{"kind":"text"},"default":"backfilled"}),
-                    json!({"id":"enabled","type":{"kind":"boolean"},"default":true}),
-                ])
-                .collect(),
+            item_fields(extra).chain(extra_cols.clone()).collect(),
         )]);
         let tbl = cand.schema().object_table(ITEM).expect("t");
         let mut s = seeded(&orig, "before");
         s.put_at(put("original", None), 2);
         check_and_install(&mut s, &cand, 1, 3).expect("ok");
         let row = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
-        for (id, val) in [
+        let exp = [
             ("occurred_at", Value::from("2024-02-29T10:00:00Z")),
             (
                 "zz_record",
@@ -850,22 +816,20 @@ fn backfilled_values_preserve_defaults_and_rowid_aliases() {
             ),
             ("tag", Value::from("backfilled")),
             ("enabled", Value::Bool(true)),
-        ] {
+        ];
+        for (id, val) in exp {
+            let col = tbl
+                .columns
+                .iter()
+                .find(|c| c.property.as_str() == id)
+                .expect("c");
             assert_eq!(
-                tbl.columns
-                    .iter()
-                    .find(|c| c.property.as_str() == id)
-                    .expect("c")
-                    .column
-                    .is_none(),
-                extra > 0
+                (col.column.is_none(), row.values.get(id)),
+                (extra > 0, Some(&val))
             );
-            assert_eq!(row.values.get(id), Some(&val));
         }
-        s.put_at(
-            json_fact(ITEM, "item-1", json!({"name":"original","enabled":false})),
-            4,
-        );
+        let upd = json_fact(ITEM, "item-1", json!({"name":"original","enabled":false}));
+        s.put_at(upd, 4);
         assert_eq!(
             s.obj(MAIN_WORLD, ITEM, "item-1")
                 .expect("r")
@@ -903,36 +867,18 @@ fn backfilled_values_preserve_defaults_and_rowid_aliases() {
 fn additivity_only_changes_skip_scanning_stored_values() {
     let add_m = |int: bool, scale: u64, add: bool| {
         let mut snap = model(false).definitions_snapshot();
-        let additivity = if add {
-            PropertyAdditivity::Additive {}
+        let a = if add {
+            json!({"kind":"additive"})
         } else {
-            PropertyAdditivity::Undeclared {}
+            json!({"kind":"undeclared"})
         };
-        let property_type = if int {
-            PropertyType::Integer { additivity }
+        let ty = if int {
+            json!({"kind":"integer","additivity":a})
         } else {
-            PropertyType::Decimal {
-                scale: WholeNumber(scale),
-                additivity,
-                rounding: None,
-                unit: None,
-                currency_source: None,
-                per_unit: None,
-                unit_source: vec![],
-            }
+            json!({"kind":"decimal","scale":scale,"additivity":a})
         };
-        snap.object_types[0].properties.push(norn_ir::Property {
-            id: PropertyId("amount".into()),
-            property_type,
-            protected: false,
-            origin: None,
-            immutable_after_create: false,
-            description: None,
-            constraints: PropertyConstraints::default(),
-            default: None,
-            markings: vec![],
-            computed: None,
-        });
+        let prop = serde_json::from_value(json!({"id":"amount","type":ty})).expect("prop");
+        snap.object_types[0].properties.push(prop);
         Model::from_snapshot(&snap).expect("m")
     };
     for (int, scale, ok) in [(true, 3, true), (false, 3, true), (false, 2, false)] {
@@ -1121,50 +1067,32 @@ fn historical_identity_survives_type_removal_and_reparenting() {
                 delete_row("defs.Child", "same"),
                 at.checked_add(1).expect("test clock"),
             );
+            let load_ev = |s: &CellStore, kind| {
+                let mut bud = DecodeBudget::new(&lim);
+                s.read()
+                    .fact_evidence_known_at_with_budget(MAIN_WORLD, kind, "same", cut, &mut bud)
+            };
             for (idx, parent) in (0_u64..).zip([None, Some(new_r)]) {
                 let cand = mk(parent);
-                s.inst(
-                    &cand,
-                    "id-next",
-                    at.checked_add(idx)
-                        .and_then(|v| v.checked_add(2))
-                        .expect("test clock"),
-                    Some(idx.checked_add(1).expect("test version")),
-                );
+                let ts = at
+                    .checked_add(idx)
+                    .and_then(|v| v.checked_add(2))
+                    .expect("t");
+                s.inst(&cand, "id-next", ts, Some(idx.checked_add(1).expect("v")));
                 drop(s);
                 s = CellStore::open(&path, cand, StoreOptions::default()).expect("reopen");
                 for kind in ["defs.Child", old_r] {
-                    let HistoricalEvidence::Found(p) = s
-                        .read()
-                        .fact_evidence_known_at_with_budget(
-                            MAIN_WORLD,
-                            kind,
-                            "same",
-                            cut,
-                            &mut DecodeBudget::new(&lim),
-                        )
-                        .expect("ok")
-                    else {
+                    let HistoricalEvidence::Found(p) = load_ev(&s, kind).expect("ok") else {
                         panic!("lost")
                     };
-                    assert_eq!(
-                        (p.snapshot().root_type.as_str(), p.snapshot().version),
-                        (old_r, 1)
-                    );
+                    let snap = p.snapshot();
+                    assert_eq!((snap.root_type.as_str(), snap.version), (old_r, 1));
                 }
             }
-            rusqlite::Connection::open(&path).expect("c").execute("UPDATE _norn_fact_values SET root_type='defs.Child' WHERE object_type='defs.Child' AND version=1", []).expect("u");
-            assert!(
-                s.read()
-                    .fact_evidence_known_at_with_budget(
-                        MAIN_WORLD,
-                        "defs.Child",
-                        "same",
-                        cut,
-                        &mut DecodeBudget::new(&lim)
-                    )
-                    .is_err()
-            );
+            let raw = rusqlite::Connection::open(&path).expect("c");
+            let sql = "UPDATE _norn_fact_values SET root_type='defs.Child' WHERE object_type='defs.Child' AND version=1";
+            raw.execute(sql, []).expect("u");
+            assert!(load_ev(&s, "defs.Child").is_err());
         }
     }
 }
@@ -1227,4 +1155,42 @@ fn subtype_composite_keys_track_concrete_rows() {
             ));
         }
     }
+}
+#[test]
+fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties() {
+    let from_raw = |s: &str| {
+        let d: Vec<norn_ir::entity_v2::object::ObjectTypeDef> = serde_json::from_str(s).expect("d");
+        Model::from_definitions(&d, &[]).expect("model")
+    };
+    let orig = from_raw(
+        r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"app.Policy","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"body","type":{"kind":"text"}}],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
+    );
+    let extended = from_raw(
+        r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[{"id":"body","type":{"kind":"text"}}],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
+    );
+    let removed = from_raw(
+        r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
+    );
+    let mut s = seeded(&orig, "ext-v1");
+    let rows = vec![
+        json_fact("app.Owner", "o-1", json!({"name":"Legal"})),
+        json_fact("app.Policy", "p-1", json!({"id":"POL-1","title":"Retention","body":"Keep 7y"})),
+        json_fact("app.Policy", "p-2", json!({"id":"POL-2","title":"Access","body":"Least priv"})),
+    ];
+    seed_batch(&mut s, 2, MAIN_WORLD, rows, vec![add_link("app.Policy", "owner", "p-1", "o-1")]);
+    let err = check_and_install(&mut s, &removed, 1, 3).expect_err("genuine removal must refuse");
+    assert!(matches!(&err, CellError::DefinitionMigrationRefused(m) if m.contains("removing property `app.Policy.body` would orphan stored values")), "{err}");
+    check_and_install(&mut s, &extended, 1, 4).expect("adding extends must migrate cleanly");
+    for ty in ["app.Policy", "gov.Norm"] {
+        let p = s.obj(MAIN_WORLD, ty, "p-1").expect("p-1 readable");
+        let g = |k| p.values.get(k).and_then(Value::as_str);
+        assert_eq!((p.object_type.as_str(), p.version), ("app.Policy", 1));
+        assert_eq!((g("id"), g("title"), g("body"), g("norm_kind")), (Some("POL-1"), Some("Retention"), Some("Keep 7y"), Some("policy")));
+    }
+    assert!(s.read().link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1").expect("link").is_some());
+    let set = FactChange::Set { object_type: ObjectTypeName("app.Policy".into()), key: "p-1".into(), property: PropertyId("body".into()), value: Value::from("Keep 10y") };
+    s.commit(&CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: 5, facts: vec![set], ..CommitBatch::default() }).expect("update");
+    assert_eq!(s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated").version, 2);
+    s.put_at(delete_row("app.Policy", "p-2"), 6);
+    assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
 }

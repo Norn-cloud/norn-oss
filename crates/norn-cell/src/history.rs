@@ -11,6 +11,7 @@ use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::export_journal::ConsumedInput;
+use crate::reactive::BudgetedRead;
 use crate::read::{LedgerEntry, LedgerHead, ObjectRecord, StoreReader, to_i64, to_u64};
 use crate::system::{FACT_VALUES, GENESIS_HASH, RECEIPT, RUN, STORE_FORMAT};
 use crate::{CellStore, CommitOutcome, Model, Receipt};
@@ -344,8 +345,8 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
     ) -> Result<FactSnapshot, CellError> {
         let root = self.root_type_or_self(object_type)?;
         let mut rows = self.conn.query(
-            &format!("SELECT \"snapshot\", \"hash\", \"commit_seq\", \"root_type\" FROM \"{FACT_VALUES}\" WHERE \"world\" = ?1 AND (\"root_type\" = ?2 OR \"object_type\" = ?2) AND \"id\" = ?3 AND \"version\" = ?4 LIMIT 2"),
-            params![world, root, key, to_i64(version, "fact version")?],
+            &format!("SELECT \"snapshot\", \"hash\", \"commit_seq\", \"root_type\" FROM \"{FACT_VALUES}\" WHERE \"world\" = ?1 AND (\"root_type\" = ?2 OR \"object_type\" = ?2 OR \"root_type\" = ?5 OR \"object_type\" = ?5) AND \"id\" = ?3 AND \"version\" = ?4 LIMIT 2"),
+            params![world, root, key, to_i64(version, "fact version")?, object_type],
         )?;
         if rows.len() > 1 {
             return Err(unproven_snapshot());
@@ -810,9 +811,14 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         key: &str,
         version: u64,
     ) -> Result<String, CellError> {
-        Ok(self
-            .proven_snapshot(world, object_type, key, version)?
-            .scope)
+        let root = self.root_type_or_self(object_type)?;
+        match self.proven_snapshot(world, root, key, version) {
+            Ok(s) => Ok(s.scope),
+            Err(e) if root == object_type => Err(e),
+            Err(_) => Ok(self
+                .proven_snapshot(world, object_type, key, version)?
+                .scope),
+        }
     }
 
     /// Read one exact historical version only after verifying its immutable proof.
@@ -851,17 +857,13 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         budget: &mut crate::reactive::DecodeBudget,
     ) -> Result<crate::reactive::BudgetedRead, CellError> {
         let root = self.root_type_or_self(object_type)?;
-        let length: Option<i64> = self.conn.query_optional(&format!("SELECT octet_length(f.snapshot)+octet_length(f.hash)+octet_length(r.receipt)+octet_length(r.receipt_hash)+COALESCE(octet_length(r.world),0)+COALESCE(octet_length(r.idempotency_key),0)+COALESCE(octet_length(r.request_hash),0)+128 FROM \"{FACT_VALUES}\" f JOIN \"{RECEIPT}\" r ON r.commit_seq=f.commit_seq WHERE f.world=?1 AND (f.root_type=?2 OR f.object_type=?2) AND f.id=?3 AND f.version=?4"), params![world, root, key, to_i64(version, "fact version")?], |row| row.get(0))?;
+        let length: Option<i64> = self.conn.query_optional(&format!("SELECT octet_length(f.snapshot)+octet_length(f.hash)+octet_length(r.receipt)+octet_length(r.receipt_hash)+COALESCE(octet_length(r.world),0)+COALESCE(octet_length(r.idempotency_key),0)+COALESCE(octet_length(r.request_hash),0)+128 FROM \"{FACT_VALUES}\" f JOIN \"{RECEIPT}\" r ON r.commit_seq=f.commit_seq WHERE f.world=?1 AND (f.root_type=?2 OR f.object_type=?2 OR f.root_type=?5 OR f.object_type=?5) AND f.id=?3 AND f.version=?4"), params![world, root, key, to_i64(version, "fact version")?, object_type], |row| row.get(0))?;
         let length = length.ok_or_else(unproven_event)?;
         if !budget.charge_rows(2) || !budget.charge(to_u64(length, "historical snapshot bytes")?) {
             return Ok(crate::reactive::BudgetedRead::Exhausted);
         }
-        Ok(
-            match self.object_at_version(world, object_type, key, version)? {
-                Some(record) => crate::reactive::BudgetedRead::Found(record),
-                None => crate::reactive::BudgetedRead::Missing,
-            },
-        )
+        let rec = self.object_at_version(world, object_type, key, version)?;
+        Ok(rec.map_or(BudgetedRead::Missing, BudgetedRead::Found))
     }
 
     /// METRIC-SNAPSHOT-ASOF-1: every stored version of one object, oldest
@@ -879,10 +881,9 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         budget: &mut crate::reactive::DecodeBudget,
     ) -> Result<Option<Vec<ObjectRecord>>, CellError> {
         self.check_history("version history")?;
-        if let Some(commit) = through
-            && commit > 0
-            && let Some(receipt) = self.receipt_at(commit)?
-            && receipt.body.is_incomplete_atomic_frontier()
+        if through.is_some_and(|c| c > 0)
+            && let Some(r) = self.receipt_at(through.unwrap_or(0))?
+            && r.body.is_incomplete_atomic_frontier()
         {
             return Err(CellError::HistoricalValueUnproven(
                 "historical cutoff falls inside an incomplete atomic definition-install backfill"
@@ -890,12 +891,11 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
             ));
         }
         let root = self.root_type_or_self(object_type)?;
-        let through = through.map_or(Ok(crate::engine::MAX_SAFE_INTEGER), |commit| {
-            to_i64(commit, "commit frontier")
-        })?;
+        let max = crate::engine::MAX_SAFE_INTEGER;
+        let through = through.map_or(Ok(max), |c| to_i64(c, "commit frontier"))?;
         let rows = self.conn.query(
-            &format!("SELECT \"version\" FROM \"{FACT_VALUES}\" WHERE \"world\" = ?1 AND (\"root_type\" = ?2 OR \"object_type\" = ?2) AND \"id\" = ?3 AND \"commit_seq\" <= ?4 ORDER BY \"version\" LIMIT 4097"),
-            params![world, root, key, through],
+            &format!("SELECT \"version\" FROM \"{FACT_VALUES}\" WHERE \"world\" = ?1 AND (\"root_type\" = ?2 OR \"object_type\" = ?2 OR \"root_type\" = ?5 OR \"object_type\" = ?5) AND \"id\" = ?3 AND \"commit_seq\" <= ?4 ORDER BY \"version\" LIMIT 4097"),
+            params![world, root, key, through, object_type],
         )?;
         if rows.len() > 4096 {
             return Ok(None);

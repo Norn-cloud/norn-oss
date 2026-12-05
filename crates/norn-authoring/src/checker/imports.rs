@@ -175,13 +175,11 @@ impl FileWalk<'_> {
 }
 
 /// Local TypeScript source modules imported or re-exported by `sf`.
-pub(super) fn local_imports(
+pub(crate) fn local_imports(
     program: &'static Program,
     sf: P<SourceFile>,
 ) -> Vec<(P<Node>, P<SourceFile>)> {
-    let ctx = Context::default();
-    let mut checker = program.get_type_checker_for_file_exclusive(&ctx, sf);
-    let mut out = Vec::new();
+    let mut specifiers = Vec::new();
     for &stmt in sf.statements.nodes() {
         let specifier = if stmt.kind() == Kind::ImportDeclaration {
             Some(stmt.as_import_declaration().module_specifier)
@@ -193,6 +191,20 @@ pub(super) fn local_imports(
         let Some(specifier) = specifier else {
             continue;
         };
+        if specifier.kind() == Kind::StringLiteral {
+            let text = specifier.text();
+            if text.starts_with("./") || text.starts_with("../") {
+                specifiers.push(specifier);
+            }
+        }
+    }
+    if specifiers.is_empty() {
+        return Vec::new();
+    }
+    let ctx = Context::default();
+    let mut checker = program.get_type_checker_for_file_exclusive(&ctx, sf);
+    let mut out = Vec::new();
+    for specifier in specifiers {
         let Some(target) = checker
             .get_symbol_at_location_exported(specifier)
             .and_then(|sym| sym.declarations().first().copied())

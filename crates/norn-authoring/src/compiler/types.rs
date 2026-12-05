@@ -274,30 +274,28 @@ pub(crate) fn build_envelope_checked(
         .map_err(|err| CompileError::new("NORN-FLOW-LITERAL", err.to_string(), node))
 }
 
-/// Checks local import closure module count, source bytes, AST node count, and nesting depth.
+/// Checks `source`'s transitive local import closure for module count,
+/// source bytes, AST node count, and nesting depth without charging unrelated
+/// modules loaded into the same [`Program`].
 pub(crate) fn check_closure(
     program: &'static Program,
     source: P<SourceFile>,
     limits: CompilerLimits,
 ) -> Result<(), CompileError> {
-    let local: Vec<P<SourceFile>> = program
-        .get_source_files()
-        .iter()
-        .copied()
-        .filter(|sf| {
-            !sf.is_declaration_file() && !program.is_source_file_from_external_library(*sf)
-        })
-        .collect();
-    if local.len() > limits.max_modules {
-        return Err(CompileError::new(
-            "NORN-FLOW-UNBOUNDED",
-            "import closure exceeds compiler module bound",
-            source.as_node(),
-        ));
-    }
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(source);
+    queue.push_back(source);
     let mut bytes: usize = 0;
     let mut nodes: usize = 0;
-    for sf in local {
+    while let Some(sf) = queue.pop_front() {
+        if visited.len() > limits.max_modules {
+            return Err(CompileError::new(
+                "NORN-FLOW-UNBOUNDED",
+                "import closure exceeds compiler module bound",
+                source.as_node(),
+            ));
+        }
         bytes = bytes.saturating_add(sf.text().len());
         if bytes > limits.max_source_bytes {
             return Err(CompileError::new(
@@ -307,6 +305,18 @@ pub(crate) fn check_closure(
             ));
         }
         count_ast_nodes(sf.as_node(), 0, &mut nodes, limits)?;
+        for (_, target) in crate::checker::imports::local_imports(program, sf) {
+            if visited.insert(target) {
+                if visited.len() > limits.max_modules {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-UNBOUNDED",
+                        "import closure exceeds compiler module bound",
+                        source.as_node(),
+                    ));
+                }
+                queue.push_back(target);
+            }
+        }
     }
     Ok(())
 }

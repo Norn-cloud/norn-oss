@@ -25,6 +25,9 @@ pub(super) fn reconcile_object_columns<E: SqlEngine>(
     mode: MigrationMode,
 ) -> Result<(), CellError> {
     for old in &previous.schema().object_tables {
+        if super::reparent::is_reparented_root(previous, candidate, old.object_type.as_str()) {
+            continue;
+        }
         let Some(new) = candidate.schema().object_table(old.object_type.as_str()) else {
             continue;
         };

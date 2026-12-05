@@ -2,7 +2,7 @@ mod admitted;
 mod calls;
 pub(crate) mod cfg;
 mod expressions;
-mod imports;
+pub(crate) mod imports;
 pub(crate) mod resolve;
 mod statements;
 

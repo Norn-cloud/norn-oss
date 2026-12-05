@@ -15,7 +15,6 @@ use std::time::Duration;
 use serde_json::Value;
 use tsrs_ast::{Kind, Node, SourceFile, Symbol, SymbolFlags, get_source_file_of_node};
 use tsrs_checker::Checker;
-use tsrs_compiler::Program;
 use tsrs_core::{LanguageVariant, P, ScriptTarget};
 use tsrs_scanner::Scanner;
 
@@ -29,7 +28,7 @@ use super::flow_source_map::{
     Step, TaggedErrorDecl,
 };
 use super::types::{
-    CompileError, CompilerInstant, CompilerLimits, SchemaBudget, check_closure, source_location_of,
+    CompileError, CompilerInstant, CompilerLimits, SchemaBudget, source_location_of,
 };
 use super::value_schema::{BudgetExceeded, ExpansionBudget, ValueSchema};
 
@@ -77,7 +76,6 @@ pub(crate) struct SyntaxConfig<'a> {
     pub(crate) intrinsics_module: &'a str,
     pub(crate) effect_dist_prefix: Option<&'a str>,
     pub(crate) vfs: &'a BoundedVfs,
-    pub(crate) program: &'static Program,
     pub(crate) source: P<SourceFile>,
     pub(crate) started: CompilerInstant,
     pub(crate) limits: CompilerLimits,
@@ -102,7 +100,6 @@ pub(crate) struct SyntaxCompiler<'a> {
     pub(crate) intrinsics_module: &'a str,
     pub(crate) effect_dist_prefix: Option<&'a str>,
     pub(crate) vfs: &'a BoundedVfs,
-    pub(crate) program: &'static Program,
     pub(crate) source: P<SourceFile>,
     pub(crate) started: CompilerInstant,
     pub(crate) limits: CompilerLimits,
@@ -129,7 +126,6 @@ impl<'a> SyntaxCompiler<'a> {
             intrinsics_module: config.intrinsics_module,
             effect_dist_prefix: config.effect_dist_prefix,
             vfs: config.vfs,
-            program: config.program,
             source: config.source,
             started: config.started,
             limits: config.limits,
@@ -340,7 +336,6 @@ impl<'a> SyntaxCompiler<'a> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<FlowDef, CompileError> {
-        check_closure(self.program, self.source, self.limits)?;
         let expr = self.resolve_default_flow_expr(checker)?;
         let args = expr.as_call_expression().arguments().nodes();
         let (Some(&meta_arg), Some(&body_arg)) = (args.first(), args.get(1)) else {

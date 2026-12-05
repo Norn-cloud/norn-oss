@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tsrs_ast::{Kind, Node, NodeFlags, is_const_type_reference};
 use tsrs_checker::Checker;
-use tsrs_compiler::Program;
 use tsrs_core::P;
 
 use crate::checker::resolve::resolve_symbol;
@@ -287,7 +286,6 @@ pub(crate) struct DefCompilerConfig<'a> {
     pub(crate) intrinsics_module: &'a str,
     pub(crate) effect_dist_prefix: Option<&'a str>,
     pub(crate) vfs: &'a BoundedVfs,
-    pub(crate) program: &'static Program,
     pub(crate) started: CompilerInstant,
     pub(crate) limits: CompilerLimits,
     pub(crate) tool_root: &'a str,
@@ -299,7 +297,6 @@ pub(crate) struct DefinitionCompiler<'a> {
     pub(crate) intrinsics_module: &'a str,
     pub(crate) effect_dist_prefix: Option<&'a str>,
     pub(crate) vfs: &'a BoundedVfs,
-    pub(crate) program: &'static Program,
     pub(crate) started: CompilerInstant,
     pub(crate) limits: CompilerLimits,
     pub(crate) tool_root: &'a str,
@@ -323,7 +320,6 @@ impl<'a> DefinitionCompiler<'a> {
             intrinsics_module: config.intrinsics_module,
             effect_dist_prefix: config.effect_dist_prefix,
             vfs: config.vfs,
-            program: config.program,
             started: config.started,
             limits: config.limits,
             tool_root: config.tool_root,

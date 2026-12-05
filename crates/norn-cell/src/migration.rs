@@ -2,9 +2,11 @@
 //! install. The shared preflight uses reads only; the commit applies its
 //! already checked plan inside the definition transaction.
 
+mod candidate_links;
 mod column_defaults;
 mod identity_indexes;
 pub(crate) mod path_equations;
+mod reparent;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::Write as _;
@@ -38,6 +40,7 @@ use crate::model::Model;
 use crate::read::StoreReader;
 use crate::system::{LINK_VERSIONS, META};
 
+use candidate_links::CandidateLinks;
 use column_defaults::{
     declared_default, reconcile_link_columns, reconcile_object_columns, sql_literal,
 };
@@ -210,6 +213,13 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         check_candidate_live_values(engine, previous, candidate, &candidate_catalog)?;
     }
 
+    reparent::preflight_reparented_roots(
+        engine,
+        previous,
+        candidate,
+        previous_catalog.as_ref(),
+        &candidate_catalog,
+    )?;
     check_new_acyclic_roles(
         engine,
         previous,
@@ -305,75 +315,6 @@ fn law_input_changed(
             _ => true,
         },
     )
-}
-
-/// A subject's live link targets as the migration candidate will hold them:
-/// the stored links (a link type the candidate adds has none yet), each
-/// target's values overlaid with the candidate's materialized defaults.
-struct CandidateLinks<'r, 'c, E: SqlEngine> {
-    links: crate::link_laws::CurrentLinks<'r, 'c, E>,
-    engine: &'r E,
-    previous: &'r Model,
-    candidate: &'r Model,
-    catalog: &'r EffectiveCatalog,
-}
-
-impl<E: SqlEngine> CandidateLinks<'_, '_, E> {
-    fn overlay(
-        &self,
-        mut target: norn_kernel::governing_laws::LinkedTarget,
-    ) -> Result<
-        norn_kernel::governing_laws::LinkedTarget,
-        norn_kernel::governing_laws::LawEvaluationError,
-    > {
-        overlay_candidate_object_values(
-            self.engine,
-            self.previous,
-            self.candidate,
-            self.catalog,
-            self.links.world,
-            &target.key.key,
-            target.key.object_type.as_str(),
-            &mut target.values,
-        )
-        .map_err(|error| {
-            norn_kernel::governing_laws::LawEvaluationError::Unsupported(format!(
-                "a linked object's candidate values cannot be read: {error}"
-            ))
-        })?;
-        Ok(target)
-    }
-}
-
-impl<E: SqlEngine> norn_kernel::governing_laws::LinkTargets for CandidateLinks<'_, '_, E> {
-    fn target(
-        &mut self,
-        link: &str,
-    ) -> Result<
-        Option<norn_kernel::governing_laws::LinkedTarget>,
-        norn_kernel::governing_laws::LawEvaluationError,
-    > {
-        match self.links.target(link)? {
-            Some(target) => self.overlay(target).map(Some),
-            None => Ok(None),
-        }
-    }
-
-    fn sources(
-        &mut self,
-        role: &str,
-        source: &ObjectTypeName,
-        link: &str,
-    ) -> Result<
-        Vec<norn_kernel::governing_laws::LinkedTarget>,
-        norn_kernel::governing_laws::LawEvaluationError,
-    > {
-        self.links
-            .sources(role, source, link)?
-            .into_iter()
-            .map(|target| self.overlay(target))
-            .collect()
-    }
 }
 
 /// HOST-INSTALL-LIVE-1: evaluate the candidate's governing laws on every
@@ -680,6 +621,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
         &plan.candidate_catalog,
         MigrationMode::Apply,
     )?;
+    reparent::apply_reparented_roots(engine, previous, candidate, &plan.candidate_catalog)?;
 
     for table in &candidate.schema().object_tables {
         for statement in table.statements.iter().skip(1) {
@@ -812,8 +754,8 @@ fn validate_candidate_invariants<E: SqlEngine>(
         }
 
         let root =
-            candidate.tables(name)?.first().copied().ok_or_else(|| {
-                refused(format!("candidate root table for `{name}` is unavailable"))
+            previous.tables(name)?.first().copied().ok_or_else(|| {
+                refused(format!("installed root table for `{name}` is unavailable"))
             })?;
         affected
             .entry(root.table.clone())
@@ -1236,17 +1178,19 @@ fn check_effective_storage_owners(previous: &Model, candidate: &Model) -> Result
         if !candidate.has_type(name) {
             continue;
         }
-        for old_column in previous.columns(name)? {
-            let property = old_column.column.property.as_str();
-            let Ok(new_column) = candidate.column(name, property) else {
-                continue;
-            };
-            if old_column.table.table != new_column.table.table
-                || old_column.column.column != new_column.column.column
-            {
-                return Err(refused(format!(
-                    "effective property `{name}.{property}` changes physical storage owner or encoding"
-                )));
+        if !reparent::is_reparented_root(previous, candidate, name) {
+            for old_column in previous.columns(name)? {
+                let property = old_column.column.property.as_str();
+                let Ok(new_column) = candidate.column(name, property) else {
+                    continue;
+                };
+                if old_column.table.table != new_column.table.table
+                    || old_column.column.column != new_column.column.column
+                {
+                    return Err(refused(format!(
+                        "effective property `{name}.{property}` changes physical storage owner or encoding"
+                    )));
+                }
             }
         }
         for old_link_table in &previous.schema().link_tables {
@@ -1328,7 +1272,7 @@ fn check_candidate_live_values<E: SqlEngine>(
         {
             continue;
         }
-        let root = candidate
+        let root = previous
             .tables(table.object_type.as_str())?
             .first()
             .copied()
@@ -1358,7 +1302,7 @@ fn check_candidate_live_values<E: SqlEngine>(
         {
             continue;
         }
-        let root = candidate
+        let root = previous
             .tables(table.source.as_str())?
             .first()
             .copied()
@@ -2489,7 +2433,7 @@ fn check_tightened_object_values<E: SqlEngine>(
         else {
             continue;
         };
-        let root = candidate
+        let root = previous
             .tables(table.object_type.as_str())?
             .first()
             .copied()
@@ -2540,7 +2484,7 @@ fn check_tightened_link_values<E: SqlEngine>(
         else {
             continue;
         };
-        let root = candidate
+        let root = previous
             .tables(table.source.as_str())?
             .first()
             .copied()
@@ -2927,6 +2871,9 @@ fn ensure_added_overflow_columns<E: SqlEngine>(
     candidate: &Model,
 ) -> Result<(), CellError> {
     for table in &candidate.schema().object_tables {
+        if reparent::is_reparented_root(previous, candidate, table.object_type.as_str()) {
+            continue;
+        }
         if let Some(old) = previous.schema().object_table(table.object_type.as_str())
             && !old.has_overflow
             && table.has_overflow
@@ -2961,6 +2908,9 @@ fn drop_removed_overflow_columns<E: SqlEngine>(
     candidate: &Model,
 ) -> Result<(), CellError> {
     for old in &previous.schema().object_tables {
+        if reparent::is_reparented_root(previous, candidate, old.object_type.as_str()) {
+            continue;
+        }
         if let Some(new) = candidate.schema().object_table(old.object_type.as_str())
             && old.has_overflow
             && !new.has_overflow
@@ -3038,14 +2988,17 @@ fn check_removed_properties<E: SqlEngine>(
     candidate: &Model,
 ) -> Result<(), CellError> {
     for old in &previous.schema().object_tables {
-        let Some(new) = candidate.schema().object_table(old.object_type.as_str()) else {
+        if candidate
+            .schema()
+            .object_table(old.object_type.as_str())
+            .is_none()
+        {
             continue;
-        };
+        }
         for column in &old.columns {
-            if !new
-                .columns
-                .iter()
-                .any(|candidate| candidate.property == column.property)
+            if candidate
+                .column(old.object_type.as_str(), column.property.as_str())
+                .is_err()
                 && property_has_value(engine, &old.table, &old.columns, column)?
             {
                 return Err(refused(format!(
@@ -3095,6 +3048,9 @@ fn check_compatible_layouts(previous: &Model, candidate: &Model) -> Result<(), C
             continue;
         };
         if old.parent != new.parent {
+            if old.parent.is_none() && new.parent.is_some() {
+                continue;
+            }
             return Err(refused(format!(
                 "object type `{}` changes its parent-table layout",
                 old.object_type.as_str()
@@ -3190,6 +3146,9 @@ fn object_and_link_statements<'a>(
 ) -> Vec<(&'a [String], &'a [String], &'a str)> {
     let mut out = Vec::new();
     for old in &previous.schema().object_tables {
+        if reparent::is_reparented_root(previous, candidate, old.object_type.as_str()) {
+            continue;
+        }
         if let Some(new) = candidate.schema().object_table(old.object_type.as_str()) {
             out.push((
                 old.statements.as_slice(),

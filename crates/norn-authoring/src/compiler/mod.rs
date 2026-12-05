@@ -331,13 +331,22 @@ fn compile_one_flow_file(
     expansion: &mut ExpansionBudget,
 ) -> FlowCompileOutcome {
     let raw_program = program.raw_program();
+    if let Err(err) = check_closure(raw_program, sf, limits) {
+        return FlowCompileOutcome::Err {
+            diagnostics: vec![err.into_diagnostic()],
+        };
+    }
+    expansion.begin_module(ExpansionLimits {
+        work: limits.max_expansion_work,
+        output_bytes: limits.max_output_bytes,
+        millis: Some(limits.max_millis),
+    });
     let ctx = Context::default();
     let mut checker = raw_program.get_type_checker_for_file_exclusive(&ctx, sf);
     let mut lowering = SyntaxCompiler::new(&SyntaxConfig {
         intrinsics_module: profile_checker.profile().intrinsics_module.as_str(),
         effect_dist_prefix: program.effect_dist_prefix(),
         vfs: program.vfs(),
-        program: raw_program,
         source: sf,
         started,
         limits,
@@ -496,7 +505,6 @@ fn compile_one_definitions_file(
         intrinsics_module: profile_checker.profile().intrinsics_module.as_str(),
         effect_dist_prefix: program.effect_dist_prefix(),
         vfs: program.vfs(),
-        program: raw_program,
         started,
         limits,
         tool_root: &opts.tool_root,
@@ -592,7 +600,6 @@ pub fn compile_questions_program(
         intrinsics_module: &profile_checker.profile().intrinsics_module,
         effect_dist_prefix: program.effect_dist_prefix(),
         vfs: program.vfs(),
-        program: raw_program,
         started,
         limits,
         tool_root: "/",
@@ -662,7 +669,6 @@ pub fn compile_dashboards_program(
         intrinsics_module: &profile_checker.profile().intrinsics_module,
         effect_dist_prefix: program.effect_dist_prefix(),
         vfs: program.vfs(),
-        program: raw_program,
         started,
         limits,
         tool_root: "/",
@@ -731,7 +737,6 @@ pub fn compile_value_schemas_program(
         intrinsics_module: &profile_checker.profile().intrinsics_module,
         effect_dist_prefix: program.effect_dist_prefix(),
         vfs: program.vfs(),
-        program: raw_program,
         started,
         limits,
         tool_root: "/",

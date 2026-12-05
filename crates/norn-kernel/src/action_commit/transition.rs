@@ -139,7 +139,7 @@ where
             crate::principal_inputs::resolve::<H::Error>(rule, call, authorizer, &target)?;
     }
     check_action_record_size::<H::Error>(call.action, &record, limits)?;
-    let (mut changes, decision_links) = match rule {
+    let (writer_changes, decision_links) = match rule {
         Some(rule) => writer_output(
             host,
             catalog,
@@ -149,12 +149,19 @@ where
             authorizer,
             &mut slice,
             &target,
-            WriterTarget::Existing,
+            WriterTarget::Existing {
+                primary_lifecycle: lifecycle,
+            },
             record.principal_inputs.as_ref(),
             limits,
         )?,
         None => (Vec::new(), Vec::new()),
     };
+    let (coordinated_transitions, mut changes): (Vec<_>, Vec<_>) =
+        writer_changes.into_iter().partition(|change| {
+            matches!(change, FactChange::Transition { .. })
+                && crate::decision_commit::fact_key(change) == target
+        });
     let receipt = match accept_receipt {
         Some(declaration) => {
             let accepted =
@@ -192,6 +199,7 @@ where
         transition: transition.clone(),
     };
     changes.push(change);
+    changes.extend(coordinated_transitions);
     commit_effect(
         host,
         catalog,
@@ -224,10 +232,11 @@ pub(super) type WriterChanges = (Vec<FactChange>, Vec<norn_ir::LinkChange>);
 
 /// How the writer may touch the action's primary target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WriterTarget {
-    /// The target exists and the action transitions it; the writer never
-    /// transitions it itself.
-    Existing,
+pub(super) enum WriterTarget<'a> {
+    /// The target exists and the action transitions `primary_lifecycle` on it;
+    /// the writer may transition distinct lifecycles of the target atomically,
+    /// never `primary_lifecycle` itself.
+    Existing { primary_lifecycle: &'a PropertyId },
     /// CREATE-WRITER-1: this commit creates the target in its initial state;
     /// the writer may only initialize its fields with `set` changes, which
     /// are authorized with the rest of its proposed state.
@@ -252,7 +261,7 @@ pub(super) fn writer_output<H>(
     authorizer: &dyn ActionAuthorizer,
     slice: &mut LoadedActionSlice,
     target: &FactKey,
-    mode: WriterTarget,
+    mode: WriterTarget<'_>,
     principal: Option<&crate::principal_inputs::ActionPrincipalInputs>,
     limits: &EnvelopeLimits,
 ) -> Result<WriterChanges, ActionRefusal<H::Error>>
@@ -277,7 +286,10 @@ where
         let primary = key == *target;
         let primary_refused = primary
             && match mode {
-                WriterTarget::Existing => matches!(change, FactChange::Transition { .. }),
+                WriterTarget::Existing { primary_lifecycle } => matches!(
+                    change,
+                    FactChange::Transition { lifecycle, .. } if lifecycle == primary_lifecycle
+                ),
                 WriterTarget::Created => !matches!(change, FactChange::Set { .. }),
             };
         if key.object_type.as_str().starts_with("norn.")
@@ -328,4 +340,39 @@ where
         }
     }
     Ok((output.facts, output.links))
+}
+
+pub(super) fn action_record_with_transition(
+    record: ActionCallRecord,
+    events: &[FactEvent],
+) -> ActionCallRecord {
+    events
+        .iter()
+        .find_map(|event| match event {
+            FactEvent::Transitioned {
+                key,
+                transition,
+                from,
+                to,
+                ..
+            } if *key == record.object
+                && (record.transition.is_empty() || transition.as_str() == record.transition) =>
+            {
+                Some(ActionCallRecord {
+                    from: from.clone(),
+                    to: to.clone(),
+                    ..record.clone()
+                })
+            }
+            FactEvent::Transitioned { .. }
+            | FactEvent::CommandEnqueued { .. }
+            | FactEvent::NamingSeriesAllocated { .. }
+            | FactEvent::NamingSeriesCounterSeeded { .. }
+            | FactEvent::Created { .. }
+            | FactEvent::Set { .. }
+            | FactEvent::Modified { .. }
+            | FactEvent::Deleted { .. }
+            | FactEvent::InvariantRefused { .. } => None,
+        })
+        .unwrap_or(record)
 }
