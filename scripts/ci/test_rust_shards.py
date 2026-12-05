@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import collections
-import hashlib
 import re
 import unittest
 from pathlib import Path
@@ -33,40 +32,53 @@ shards = _sibling("rust_shards")
 MOON = Path(__file__).resolve().parents[2] / "moon.yml"
 
 
-def partition(arguments):
-    spec = arguments[arguments.index("--partition") + 1] if "--partition" in arguments else None
-    if spec is None:
-        return None
-    match = re.fullmatch(r"hash:(\d+)/(\d+)", spec)
-    assert match is not None
-    return int(match.group(1)), int(match.group(2))
-
-
-def selects(arguments, test):
-    chosen = partition(arguments)
-    if chosen is None:
-        return True
-    index, total = chosen
-    bucket = int.from_bytes(hashlib.sha256(test.encode()).digest()[:8], "big") % total + 1
-    return bucket == index
+def selected_packages(arguments):
+    packages = []
+    index = 0
+    while index < len(arguments):
+        if arguments[index] in {"-p", "--package"} and index + 1 < len(arguments):
+            packages.append(arguments[index + 1])
+            index += 2
+        else:
+            index += 1
+    return packages
 
 
 class ShardTests(unittest.TestCase):
-    def test_every_shard_partitions_the_same_total(self):
-        found = [partition(shards.selection(name, [])) for name in shards.shards()]
-        self.assertEqual(sorted(index for index, _ in found), list(range(1, shards.PARTS + 1)))
-        self.assertEqual({total for _, total in found}, {shards.PARTS})
-
-    def test_shards_select_every_fake_test_exactly_once(self):
-        tests = [f"norn-crate-{crate}::suite::case_{case}" for crate in range(12) for case in range(97)]
+    def test_shards_partition_every_workspace_package_exactly_once(self):
+        workspace = shards.workspace_packages()
         counts = collections.Counter(
-            test for name in shards.shards() for test in tests if selects(shards.selection(name, []), test))
-        self.assertEqual(set(counts), set(tests))
+            pkg
+            for name in shards.shards()
+            for pkg in selected_packages(shards.selection(name, ["--workspace"]))
+        )
+        self.assertEqual(set(counts), set(workspace))
         self.assertEqual(set(counts.values()), {1})
+
+    def test_rest_1_keeps_runnable_status_crates(self):
+        rest_1 = set(selected_packages(shards.selection("rest-1", ["--workspace"])))
+        self.assertIn("norn-cell", rest_1)
+        self.assertIn("norn-ir", rest_1)
+
+    def test_rest_2_takes_heavy_non_runnable_status_crates(self):
+        rest_2 = set(selected_packages(shards.selection("rest-2", ["--workspace"])))
+        for crate in ("norn-checker", "norn-cell-do", "norn-kernel", "norn-api"):
+            self.assertIn(crate, rest_2)
+
+    def test_narrowed_scope_omits_empty_shard(self):
+        workspace = shards.workspace_packages()
+        scope = ["--workspace"]
+        for pkg in workspace:
+            if pkg != "norn-checker":
+                scope.extend(("--exclude", pkg))
+        self.assertEqual(shards.selection("rest-1", scope), [])
+        rest_2 = shards.selection("rest-2", scope)
+        self.assertEqual(selected_packages(rest_2), ["norn-checker"])
+        self.assertIn("--locked", rest_2)
+        self.assertIn("--ignore-default-filter", rest_2)
 
     def test_all_selects_everything_and_keeps_the_scope(self):
         arguments = shards.selection("all", ["--workspace", "--exclude", "norn-cli"])
-        self.assertIsNone(partition(arguments))
         self.assertEqual(arguments[:3], ["--workspace", "--exclude", "norn-cli"])
         self.assertIn("--locked", arguments)
         self.assertIn("--ignore-default-filter", arguments)

@@ -14,6 +14,10 @@ export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${
 ensure_nextest
 for shard in "$@"; do
   selection_text=$(python3 scripts/ci/rust_shards.py "$shard" "${scope[@]}")
+  if [[ -z $selection_text ]]; then
+    echo "::notice::nextest shard $shard has no packages in scope; skipping"
+    continue
+  fi
   mapfile -t selection <<< "$selection_text"
   "${nextest[@]}" run --no-fail-fast "${empty_shard[@]}" "${selection[@]}"
 done
