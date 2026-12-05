@@ -1,0 +1,29 @@
+{
+  "name": "@norn/ui",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@9a74c82",
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@tsconfig/strictest": "2.0.8",
+    "@types/bun": "1.4.2",
+    "happy-dom": "20.0.11",
+    "oxlint": "1.30.0",
+    "typescript": "6.0.3"
+  },
+  "overrides": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82"
+  }
+}

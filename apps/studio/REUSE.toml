@@ -1,0 +1,16 @@
+version = 1
+
+[[annotations]]
+path = [
+  ".gitignore", ".oxlintrc.json", "REUSE.toml", "bun.lock", "index.html",
+  "package.json", "public/favicon-*.png", "scripts/local-cell.ts", "src/app/**",
+  "src/index.css", "src/lib/**", "src/ui/**", "test/app/**", "test/local-cell.test.ts",
+  "test/type-lock.test.ts", "tsconfig*.json", "vite.config.ts", "worker/**"
+]
+SPDX-FileCopyrightText = "2026 Norn contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "src/components/ui/shadcn.css"
+SPDX-FileCopyrightText = "2023 shadcn"
+SPDX-License-Identifier = "MIT"

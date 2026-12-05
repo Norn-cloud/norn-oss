@@ -1,0 +1,230 @@
+{
+  "irVersion": "0.1",
+  "artifactId": "commerce.submit_order.widget",
+  "kind": "widget",
+  "namespace": "commerce",
+  "name": "commerce.submit_order.widget",
+  "version": "0.1.0",
+  "lifecycle": "draft",
+  "scope": {
+    "orgId": "org_demo",
+    "environmentId": "dev"
+  },
+  "dependencies": [
+    {
+      "artifactId": "commerce.submit_purchase_order.action",
+      "kind": "action",
+      "version": "0.1.0",
+      "required": true
+    }
+  ],
+  "provenance": {
+    "source": "authoring_sdk"
+  },
+  "payload": {
+    "widgetVersion": "0.1",
+    "widgetId": "commerce.submit_order.widget",
+    "dataDependencies": [],
+    "viewStates": [
+      {
+        "stateId": "ready",
+        "kind": "ready"
+      }
+    ],
+    "actionBindings": [],
+    "permissions": [],
+    "ux": {
+      "uxVersion": "0.1",
+      "catalog": [
+        {
+          "entryId": "SubmitOrder",
+          "label": {
+            "en": "Submit order"
+          },
+          "trust": "contract_checked",
+          "framework": "effect-ui",
+          "events": [
+            {
+              "eventId": "ClickedSubmit"
+            }
+          ]
+        }
+      ],
+      "pages": [
+        {
+          "pageId": "SubmitOrder",
+          "name": "Submit order",
+          "contextParams": [],
+          "root": {
+            "nodeId": "view",
+            "semanticId": "view",
+            "component": {
+              "kind": "catalog",
+              "entry": {
+                "entryId": "SubmitOrder"
+              }
+            },
+            "children": []
+          },
+          "machine": {
+            "machineVersion": "0.1",
+            "initialStateId": "Open",
+            "fields": [],
+            "events": [
+              {
+                "eventId": "ClickedSubmit",
+                "source": {
+                  "kind": "user",
+                  "nodeId": "view",
+                  "emits": "ClickedSubmit"
+                }
+              },
+              {
+                "eventId": "accepted",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "accepted"
+                }
+              },
+              {
+                "eventId": "refused",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "refused"
+                }
+              },
+              {
+                "eventId": "pending_approval",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "pending_approval"
+                }
+              },
+              {
+                "eventId": "network_failure",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "network_failure"
+                }
+              },
+              {
+                "eventId": "not_served",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "not_served"
+                }
+              },
+              {
+                "eventId": "timeout",
+                "source": {
+                  "kind": "outcome",
+                  "outcome": "timeout"
+                }
+              }
+            ],
+            "states": [
+              {
+                "stateId": "Open",
+                "role": "idle"
+              },
+              {
+                "stateId": "Submitting",
+                "role": "pending",
+                "awaits": {
+                  "kind": "action",
+                  "bindingId": "invoke"
+                },
+                "deadlineMs": 15000
+              },
+              {
+                "stateId": "Done",
+                "role": "terminal"
+              }
+            ],
+            "transitions": [
+              {
+                "transitionId": "Open--ClickedSubmit",
+                "from": "Open",
+                "on": "ClickedSubmit",
+                "target": "Submitting",
+                "effects": [
+                  {
+                    "kind": "start",
+                    "call": {
+                      "kind": "action",
+                      "bindingId": "invoke"
+                    }
+                  }
+                ]
+              },
+              {
+                "transitionId": "Submitting--accepted",
+                "from": "Submitting",
+                "on": "accepted",
+                "target": "Done"
+              },
+              {
+                "transitionId": "Submitting--refused",
+                "from": "Submitting",
+                "on": "refused",
+                "target": "Open"
+              },
+              {
+                "transitionId": "Submitting--pending_approval",
+                "from": "Submitting",
+                "on": "pending_approval",
+                "target": "Open"
+              },
+              {
+                "transitionId": "Submitting--network_failure",
+                "from": "Submitting",
+                "on": "network_failure",
+                "target": "Open"
+              },
+              {
+                "transitionId": "Submitting--not_served",
+                "from": "Submitting",
+                "on": "not_served",
+                "target": "Open"
+              },
+              {
+                "transitionId": "Submitting--timeout",
+                "from": "Submitting",
+                "on": "timeout",
+                "target": "Open"
+              }
+            ],
+            "lifecycle": {
+              "objectType": "commerce.PurchaseOrder",
+              "property": "status",
+              "syncs": [
+                {
+                  "transitionId": "Submitting--accepted",
+                  "lifecycleTransition": "submit"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "dataBindings": [],
+      "fields": [],
+      "forms": [],
+      "navigationItems": [],
+      "overrides": [],
+      "actionBindings": [
+        {
+          "bindingId": "invoke",
+          "action": {
+            "id": "commerce.submit_purchase_order.action",
+            "version": "0.1.0"
+          },
+          "inputMapping": {},
+          "inputs": {},
+          "requiredCapability": "commerce.submit"
+        }
+      ],
+      "actionPlacements": []
+    }
+  }
+}
