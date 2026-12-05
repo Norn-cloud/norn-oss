@@ -159,16 +159,27 @@ impl Authorizer for Policy {
     }
 }
 
-#[expect(clippy::expect_used, reason = "reopen SQLite under its active installed model")]
+#[expect(
+    clippy::expect_used,
+    reason = "reopen SQLite under its active installed model"
+)]
 fn reopen_store(db: &std::path::Path) -> CellStore<NativeEngine> {
     let eng = NativeEngine::open(db, StoreOptions::default()).expect("open fixture database");
-    let act = CellStore::read_active_definitions(&eng).expect("read active definitions").expect("fixture has active definitions");
-    let arts = norn_api::kernel_set::retained_artifacts(&act.canonical_set).expect("read retained artifacts");
-    let m = norn_api::kernel_set::serving_model_installed(&arts, &act.model_hash).expect("build serving model");
+    let act = CellStore::read_active_definitions(&eng)
+        .expect("read active definitions")
+        .expect("fixture has active definitions");
+    let arts = norn_api::kernel_set::retained_artifacts(&act.canonical_set)
+        .expect("read retained artifacts");
+    let m = norn_api::kernel_set::serving_model_installed(&arts, &act.model_hash)
+        .expect("build serving model");
     CellStore::from_engine(eng, m).expect("reopen fixture store")
 }
 
-#[expect(clippy::unwrap_used, clippy::indexing_slicing, reason = "edit the pinned guard fixture schema")]
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "edit the pinned guard fixture schema"
+)]
 fn make_meas(arts: &mut [Value], rt: &str) {
     let props = arts[0]["payload"]["objectType"]["properties"]
         .as_array_mut()
@@ -415,7 +426,11 @@ fn hides(c: &Cell, g: &str, run: &str, a: Option<&str>) {
     let (st, l) = c.get(&format!("/v1/objects/{g}"), a);
     assert!(
         st == 200
-            && l.get("records").and_then(Value::as_array).is_some_and(|records| records.iter().all(|record| record.get("id").and_then(Value::as_str) != Some(run)))
+            && l.get("records")
+                .and_then(Value::as_array)
+                .is_some_and(|records| records
+                    .iter()
+                    .all(|record| record.get("id").and_then(Value::as_str) != Some(run)))
     );
 }
 fn pt(c: &Cell, ty: &str, run: &str, a: Option<&str>, e: u16) {
@@ -430,15 +445,26 @@ fn pt(c: &Cell, ty: &str, run: &str, a: Option<&str>, e: u16) {
 fn qrows(c: &Cell, id: &str, a: Option<&str>, e: usize) {
     let (st, ans) = c.get(&format!("/v1/questions/{id}/answer"), a);
     assert_eq!(
-        (st, ans.get("rows").and_then(Value::as_object).map(serde_json::Map::len)),
+        (
+            st,
+            ans.get("rows")
+                .and_then(Value::as_object)
+                .map(serde_json::Map::len)
+        ),
         (200, Some(e))
     );
 }
 fn gfail(cell: &Cell, run: &str, actor: Option<&str>, state: &str, failure: &Value) {
     let (status, run_doc) = cell.start(GFLOW, run, actor);
-    assert_eq!((status, run_doc.get("state").and_then(Value::as_str)), (201, Some(state)));
+    assert_eq!(
+        (status, run_doc.get("state").and_then(Value::as_str)),
+        (201, Some(state))
+    );
     let (status, row) = cell.get(&format!("/v1/objects/{GRUN}/{run}"), actor);
-    assert_eq!((status, row.pointer("/values/slots/failure"), cell.melt()), (200, Some(failure), 404));
+    assert_eq!(
+        (status, row.pointer("/values/slots/failure"), cell.melt()),
+        (200, Some(failure), 404)
+    );
 }
 fn approve(c: &Cell, ap: Option<&str>, now: u64, strict: bool) -> (String, Value) {
     let (_, pg) = c.call_at(
@@ -452,7 +478,11 @@ fn approve(c: &Cell, ap: Option<&str>, now: u64, strict: bool) -> (String, Value
     if strict {
         assert_eq!(pg.get("total").and_then(Value::as_u64), Some(1));
     }
-    let Some(id) = pg.pointer("/items/0/id").and_then(Value::as_str).map(str::to_owned) else {
+    let Some(id) = pg
+        .pointer("/items/0/id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
         unreachable!("pending fixture decision has an ID");
     };
     let (st, dec) = c.call_at(
