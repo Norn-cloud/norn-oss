@@ -102,28 +102,13 @@ fn payout_create_action() -> ArtifactEnvelope {
         "hr.payout.create.action",
         "Create payout",
         &json!({
-            "actionId": "hr.payout.create",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
-            "inputSchema": ir::closed_schema(json!({
-                    "id": { "type": "string" },
-                    "amount": { "type": "integer" },
-                    "late_minutes": { "type": "integer" },
-                    "created_by": { "type": "string" }
-                }), &["id", "amount", "late_minutes", "created_by"]),
-            "outputSchema": ir::empty_schema(),
+            "actionId": "hr.payout.create", "scopeRequired": ["orgId", "environmentId"],
+            "idempotent": true, "ledgered": true, "outputSchema": ir::empty_schema(),
+            "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" }, "amount": { "type": "integer" }, "late_minutes": { "type": "integer" }, "created_by": { "type": "string" } }), &["id", "amount", "late_minutes", "created_by"]),
             "derive": [{ "field": "created_by", "expression": "actor.subjectId", "inputRequired": false }],
             "preconditions": ["input.amount > 0"],
             "writes": [{ "entityKind": "hr.Payout", "change": "created" }],
-            "effectProgram": {
-                "kind": "upsert_input_object",
-                "objectKind": "hr.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "hr.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
-                "writeMode": { "kind": "create_only" }
-            }
+            "effectProgram": { "kind": "upsert_input_object", "objectKind": "hr.Payout", "objectIdField": "id", "entityArtifactId": "hr.Payout.entity", "entityArtifactVersion": "1.0.0", "writeMode": { "kind": "create_only" } }
         }),
     )
 }
@@ -189,93 +174,59 @@ fn order_create_action() -> ArtifactEnvelope {
         "hr.order.create.action",
         "Create order",
         &json!({
-            "actionId": "hr.order.create",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
+            "actionId": "hr.order.create", "scopeRequired": ["orgId", "environmentId"],
+            "idempotent": true, "ledgered": true,
             "inputSchema": ir::closed_schema(json!({ "id": { "type": "string" } }), &["id"]),
             "outputSchema": ir::empty_schema(),
             "writes": [{ "entityKind": "hr.Order", "change": "created" }],
-            "effectProgram": {
-                "kind": "upsert_input_object",
-                "objectKind": "hr.Order",
-                "objectIdField": "id",
-                "entityArtifactId": "hr.Order.entity",
-                "entityArtifactVersion": "1.0.0",
-                "writeMode": { "kind": "create_only" }
-            }
+            "effectProgram": { "kind": "upsert_input_object", "objectKind": "hr.Order", "objectIdField": "id", "entityArtifactId": "hr.Order.entity", "entityArtifactVersion": "1.0.0", "writeMode": { "kind": "create_only" } }
         }),
     )
 }
 
 fn law_honesty_fixtures() -> Vec<norn_ir::ArtifactEnvelope> {
-    let enforced = law_envelope(
-        "hr.Payslip.exact_net",
-        "hr.Payslip",
-        "entity",
-        "hr.Payslip",
-        "always",
-        &json!({}),
-    );
-    let eventually = law_envelope(
-        "hr.Payout.eventually_settled",
-        "hr.Payout",
-        "entity",
-        "hr.Payout",
-        "eventually",
-        &json!({}),
-    );
-    let with_exception = law_envelope(
-        "hr.Shift.max_span",
-        "hr.Shift",
-        "entity",
-        "hr.Shift",
-        "always",
-        &json!({
-            "exceptions": [{
-                "id": "ramadan",
-                "overrides": "hr.Shift.max_span",
-                "condition": "self.is_ramadan == true",
-                "rationale": "Seasonal rule",
-                "source": { "artifactId": "hr.Shift.max_span.law", "pointer": "/payload/exceptions/0" }
-            }]
-        }),
-    );
-    let invariant_with_exception = law_envelope(
-        "hr.Shift.inv_with_exception",
-        "hr.Shift",
-        "entity",
-        "hr.Shift",
-        "always",
-        &json!({
-            "response": {
-                "kind": "invariant",
-                "objectType": "hr.Shift",
-                "invariantId": "non_negative"
-            },
-            "exceptions": [{
-                "id": "ramadan",
-                "overrides": "hr.Shift.inv_with_exception",
-                "condition": "self.is_ramadan == true",
-                "rationale": "Seasonal rule",
-                "source": { "artifactId": "hr.Shift.inv_with_exception.law", "pointer": "/payload/exceptions/0" }
-            }]
-        }),
-    );
-    let app_root = law_envelope(
-        "hr.App.cross_entity",
-        "hr.Payslip",
-        "app",
-        "hr",
-        "always",
-        &json!({}),
-    );
+    let exc = |id: &str| json!([{ "id": "ramadan", "overrides": id, "condition": "self.is_ramadan == true", "rationale": "Seasonal rule", "source": { "artifactId": format!("{id}.law"), "pointer": "/payload/exceptions/0" } }]);
     vec![
-        enforced,
-        eventually,
-        with_exception,
-        invariant_with_exception,
-        app_root,
+        law_envelope(
+            "hr.Payslip.exact_net",
+            "hr.Payslip",
+            "entity",
+            "hr.Payslip",
+            "always",
+            &json!({}),
+        ),
+        law_envelope(
+            "hr.Payout.eventually_settled",
+            "hr.Payout",
+            "entity",
+            "hr.Payout",
+            "eventually",
+            &json!({}),
+        ),
+        law_envelope(
+            "hr.Shift.max_span",
+            "hr.Shift",
+            "entity",
+            "hr.Shift",
+            "always",
+            &json!({ "exceptions": exc("hr.Shift.max_span") }),
+        ),
+        law_envelope(
+            "hr.Shift.inv_with_exception",
+            "hr.Shift",
+            "entity",
+            "hr.Shift",
+            "always",
+            &json!({ "response": { "kind": "invariant", "objectType": "hr.Shift", "invariantId": "non_negative" }, "exceptions": exc("hr.Shift.inv_with_exception") }),
+        ),
+        law_envelope(
+            "hr.App.cross_entity",
+            "hr.Payslip",
+            "app",
+            "hr",
+            "always",
+            &json!({}),
+        ),
     ]
 }
 
@@ -284,55 +235,33 @@ fn law_honesty_distinguishes_enforced_from_declared_only() {
     let statuses = classify_law_honesty(&law_honesty_fixtures());
     assert_eq!(statuses.len(), 5);
     let by_id = |id: &str| statuses.iter().find(|s| s.law_id == id).expect("status");
-
-    assert_eq!(
-        by_id("hr.Payslip.exact_net").enforcement,
-        LawEnforcementStatus::Enforced
-    );
     assert_eq!(by_id("hr.Payslip.exact_net").proof, LawProofStatus::Unknown);
-    assert_eq!(by_id("hr.Payslip.exact_net").reason, None);
-
-    assert_eq!(
-        by_id("hr.Payout.eventually_settled").enforcement,
-        LawEnforcementStatus::DeclaredOnly
-    );
-    assert!(
-        by_id("hr.Payout.eventually_settled")
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("temporal")
-    );
-
-    assert_eq!(
-        by_id("hr.Shift.max_span").enforcement,
-        LawEnforcementStatus::Enforced
-    );
-    assert_eq!(by_id("hr.Shift.max_span").reason, None);
-
-    assert_eq!(
-        by_id("hr.Shift.inv_with_exception").enforcement,
-        LawEnforcementStatus::DeclaredOnly
-    );
-    assert!(
-        by_id("hr.Shift.inv_with_exception")
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("exception")
-    );
-
-    assert_eq!(
-        by_id("hr.App.cross_entity").enforcement,
-        LawEnforcementStatus::DeclaredOnly
-    );
-    assert!(
-        by_id("hr.App.cross_entity")
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("single-entity")
-    );
+    for (id, status, needle) in [
+        ("hr.Payslip.exact_net", LawEnforcementStatus::Enforced, None),
+        (
+            "hr.Payout.eventually_settled",
+            LawEnforcementStatus::DeclaredOnly,
+            Some("temporal"),
+        ),
+        ("hr.Shift.max_span", LawEnforcementStatus::Enforced, None),
+        (
+            "hr.Shift.inv_with_exception",
+            LawEnforcementStatus::DeclaredOnly,
+            Some("exception"),
+        ),
+        (
+            "hr.App.cross_entity",
+            LawEnforcementStatus::DeclaredOnly,
+            Some("single-entity"),
+        ),
+    ] {
+        let entry = by_id(id);
+        assert_eq!(entry.enforcement, status, "{id}");
+        match needle {
+            None => assert_eq!(entry.reason, None, "{id}"),
+            Some(part) => assert!(entry.reason.as_deref().unwrap().contains(part), "{id}"),
+        }
+    }
 }
 
 #[test]
@@ -427,18 +356,8 @@ fn red_team_handles_multi_lifecycle_fact_trigger_and_non_identity_sod_fail_close
         "hr.order.policy",
         "Order policy",
         &json!({
-            "accessVersion": "0.1",
-            "policyId": "hr.order.policy",
-            "rules": [{
-                "ruleId": "creator_submit_bogus_sod",
-                "actions": ["hr.order.create", "hr.order.submit"],
-                "resourceType": "hr.Order",
-                "scope": { "dimensions": ["org", "environment"] },
-                "allOf": [
-                    { "role": { "anyOf": ["clerk"] } },
-                    { "resource": { "name": "created_by", "op": "ne", "value": { "principalAttribute": "department" } } }
-                ]
-            }]
+            "accessVersion": "0.1", "policyId": "hr.order.policy",
+            "rules": [{ "ruleId": "creator_submit_bogus_sod", "actions": ["hr.order.create", "hr.order.submit"], "resourceType": "hr.Order", "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["clerk"] } }, { "resource": { "name": "created_by", "op": "ne", "value": { "principalAttribute": "department" } } }] }]
         }),
     );
 
@@ -465,18 +384,7 @@ fn red_team_handles_multi_lifecycle_fact_trigger_and_non_identity_sod_fail_close
 
 #[test]
 fn red_team_counts_only_protected_fields_as_sod() {
-    let clerk_rule = |rule_id: &str, actions: Value, field: &str| {
-        json!({
-            "ruleId": rule_id,
-            "actions": actions,
-            "resourceType": "hr.Order",
-            "scope": { "dimensions": ["org", "environment"] },
-            "allOf": [
-                { "role": { "anyOf": ["clerk"] } },
-                { "resource": { "name": field, "op": "ne", "value": { "principalAttribute": "id" } } }
-            ]
-        })
-    };
+    let clerk_rule = |rule_id: &str, actions: Value, field: &str| json!({ "ruleId": rule_id, "actions": actions, "resourceType": "hr.Order", "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["clerk"] } }, { "resource": { "name": field, "op": "ne", "value": { "principalAttribute": "id" } } }] });
     for (label, policy_id, title, rules, self_ratifiable) in [
         (
             "unprotected `requester` ne principal.id must not suppress self_ratifiable",
@@ -494,18 +402,8 @@ fn red_team_counts_only_protected_fields_as_sod() {
             "hr.order.protected_sod",
             "Protected SoD policy",
             json!([
-                {
-                    "ruleId": "clerk_create",
-                    "actions": ["hr.order.create"],
-                    "resourceType": "hr.Order",
-                    "scope": { "dimensions": ["org", "environment"] },
-                    "allOf": [{ "role": { "anyOf": ["clerk"] } }]
-                },
-                clerk_rule(
-                    "clerk_submit_with_protected_sod",
-                    json!(["hr.order.submit"]),
-                    "created_by"
-                )
+                { "ruleId": "clerk_create", "actions": ["hr.order.create"], "resourceType": "hr.Order", "scope": { "dimensions": ["org", "environment"] }, "allOf": [{ "role": { "anyOf": ["clerk"] } }] },
+                clerk_rule("clerk_submit_with_protected_sod", json!(["hr.order.submit"]), "created_by")
             ]),
             false,
         ),

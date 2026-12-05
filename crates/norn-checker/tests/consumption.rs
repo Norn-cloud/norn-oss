@@ -19,17 +19,10 @@ fn envelope(
     payload: &Value,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     Ok(serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": id,
-        "kind": kind,
-        "namespace": "shop",
-        "name": id,
-        "version": "0.1.0",
-        "lifecycle": "draft",
+        "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": "shop", "name": id,
+        "version": "0.1.0", "lifecycle": "draft",
         "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": deps,
-        "provenance": { "source": "authoring_sdk" },
-        "payload": payload
+        "dependencies": deps, "provenance": { "source": "authoring_sdk" }, "payload": payload
     }))?)
 }
 
@@ -39,10 +32,8 @@ fn iface(
     extends: &[&str],
     deps: &Value,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
-    let mut body = json!({
-        "name": name,
-        "properties": [{ "id": "id", "type": { "kind": "text" } }]
-    });
+    let mut body =
+        json!({ "name": name, "properties": [{ "id": "id", "type": { "kind": "text" } }] });
     if let Some(map) = body.as_object_mut() {
         if let Some(mode) = consumption {
             map.insert("consumption".to_owned(), json!(mode));
@@ -79,9 +70,7 @@ fn object(
         );
     }
     let mut body = json!({
-        "name": name,
-        "properties": props,
-        "identity": [{ "name": "primary", "properties": ["id"] }]
+        "name": name, "properties": props, "identity": [{ "name": "primary", "properties": ["id"] }]
     });
     if let Some(map) = body.as_object_mut() {
         if let Some(mode) = consumption {
@@ -121,42 +110,25 @@ fn fire_action_with_effects(
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     let entity_id = format!("{object_kind}.entity");
     let mut payload = json!({
-        "actionId": id,
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "ledgerCategory": "shop",
-        "inputSchema": {
-            "type": "object",
-            "properties": { "targetId": { "type": "string" } },
-            "required": ["targetId"],
-            "additionalProperties": false
-        },
+        "actionId": id, "scopeRequired": ["orgId", "environmentId"], "idempotent": true,
+        "ledgered": true, "ledgerCategory": "shop",
+        "inputSchema": { "type": "object", "properties": { "targetId": { "type": "string" } }, "required": ["targetId"], "additionalProperties": false },
         "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
         "writes": [{ "entityKind": object_kind, "change": "modified" }],
-        "effectProgram": {
-            "kind": "fire_transition",
-            "objectIdField": "targetId",
-            "objectKind": object_kind,
-            "entityArtifactId": entity_id,
-            "entityArtifactVersion": "0.1.0",
-            "lifecycle": "status",
-            "transition": transition
-        }
+        "effectProgram": { "kind": "fire_transition", "objectIdField": "targetId", "objectKind": object_kind, "entityArtifactId": entity_id, "entityArtifactVersion": "0.1.0", "lifecycle": "status", "transition": transition }
     });
     if let (Some(map), Some(effects)) = (payload.as_object_mut(), ui_effects) {
         map.insert("uiEffects".to_owned(), effects);
     }
-    envelope(
-        "action",
-        id,
-        &json!([{ "artifactId": entity_id, "version": "0.1.0", "kind": "entity", "required": true }]),
-        &payload,
-    )
+    envelope("action", id, &dep(&entity_id), &payload)
 }
 
 fn dep(id: &str) -> Value {
     json!([{ "artifactId": id, "version": "0.1.0", "kind": "entity", "required": true }])
+}
+
+fn status_lc(initial: &[&str], terminal: &[&str], transitions: &Value) -> Value {
+    json!([{ "property": "status", "initial": initial, "terminal": terminal, "transitions": transitions }])
 }
 
 fn run(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
@@ -174,33 +146,26 @@ fn run(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
 
 #[test]
 fn valid_affine_and_linear_objects_admit_cleanly() -> TestResult {
-    let lc = json!([{
-        "property": "status",
-        "initial": ["open"],
-        "terminal": ["redeemed", "expired"],
-        "transitions": [
+    let lc = status_lc(
+        &["open"],
+        &["redeemed", "expired"],
+        &json!([
             { "id": "redeem", "from": ["open"], "to": "redeemed" },
             { "id": "expire", "from": ["open"], "to": "expired", "trigger": { "kind": "timer", "millis": "60000" } }
-        ]
-    }]);
+        ]),
+    );
+    let states = ["open", "redeemed", "expired"];
+    let empty = json!([]);
     let voucher = object(
         "shop.Voucher",
         Some("affine"),
         None,
         &[],
-        &["open", "redeemed", "expired"],
+        &states,
         &lc,
-        &json!([]),
+        &empty,
     )?;
-    let hold = object(
-        "shop.Hold",
-        Some("linear"),
-        None,
-        &[],
-        &["open", "redeemed", "expired"],
-        &lc,
-        &json!([]),
-    )?;
+    let hold = object("shop.Hold", Some("linear"), None, &[], &states, &lc, &empty)?;
     let action = fire_action("shop.redeem_hold.action", "shop.Hold", "redeem")?;
     let registry = BTreeSet::new();
     let ctx = EntityArtifactSetContext {
@@ -222,12 +187,13 @@ fn valid_affine_and_linear_objects_admit_cleanly() -> TestResult {
 
 #[test]
 fn inheritance_weakening_and_implicit_inheritance_enforced() -> TestResult {
+    let lin_dep = dep("shop.LinearContract.interface");
     let lin_iface = iface("shop.LinearContract", Some("linear"), &[], &json!([]))?;
     let weak_iface = iface(
         "shop.WeakChild",
         Some("affine"),
         &["shop.LinearContract"],
-        &dep("shop.LinearContract.interface"),
+        &lin_dep,
     )?;
     let weak_obj = object(
         "shop.WeakHold",
@@ -235,13 +201,12 @@ fn inheritance_weakening_and_implicit_inheritance_enforced() -> TestResult {
         None,
         &["shop.LinearContract"],
         &["open", "done"],
-        &json!([{
-            "property": "status",
-            "initial": ["open"],
-            "terminal": ["done"],
-            "transitions": [{ "id": "finish", "from": ["open"], "to": "done" }]
-        }]),
-        &dep("shop.LinearContract.interface"),
+        &status_lc(
+            &["open"],
+            &["done"],
+            &json!([{ "id": "finish", "from": ["open"], "to": "done" }]),
+        ),
+        &lin_dep,
     )?;
     let inherited_no_terminal = object(
         "shop.InheritedNoTerminal",
@@ -250,7 +215,7 @@ fn inheritance_weakening_and_implicit_inheritance_enforced() -> TestResult {
         &["shop.LinearContract"],
         &[],
         &json!([]),
-        &dep("shop.LinearContract.interface"),
+        &lin_dep,
     )?;
     let found = run(&[lin_iface, weak_iface, weak_obj, inherited_no_terminal]);
     assert!(
@@ -266,14 +231,15 @@ fn inheritance_weakening_and_implicit_inheritance_enforced() -> TestResult {
 
 #[test]
 fn missing_terminal_resurrection_and_linear_stranding_refused() -> TestResult {
+    let empty = json!([]);
     let no_term = object(
         "shop.NoTerm",
         Some("affine"),
         None,
         &[],
         &[],
-        &json!([]),
-        &json!([]),
+        &empty,
+        &empty,
     )?;
     let resurrect = object(
         "shop.Resurrect",
@@ -281,16 +247,12 @@ fn missing_terminal_resurrection_and_linear_stranding_refused() -> TestResult {
         None,
         &[],
         &["open", "done"],
-        &json!([{
-            "property": "status",
-            "initial": ["open"],
-            "terminal": ["done"],
-            "transitions": [
-                { "id": "close", "from": ["open"], "to": "done" },
-                { "id": "reopen", "from": ["done"], "to": "open" }
-            ]
-        }]),
-        &json!([]),
+        &status_lc(
+            &["open"],
+            &["done"],
+            &json!([{ "id": "close", "from": ["open"], "to": "done" }, { "id": "reopen", "from": ["done"], "to": "open" }]),
+        ),
+        &empty,
     )?;
     let graph_stranded = object(
         "shop.StrandedCycle",
@@ -298,23 +260,26 @@ fn missing_terminal_resurrection_and_linear_stranding_refused() -> TestResult {
         None,
         &[],
         &["open", "loop_a", "loop_b", "done"],
-        &json!([{
-            "property": "status",
-            "initial": ["open"],
-            "terminal": ["done"],
-            "transitions": [
+        &status_lc(
+            &["open"],
+            &["done"],
+            &json!([
                 { "id": "finish", "from": ["open"], "to": "done" },
                 { "id": "enter_loop", "from": ["open"], "to": "loop_a" },
                 { "id": "ping", "from": ["loop_a"], "to": "loop_b" },
                 { "id": "pong", "from": ["loop_b"], "to": "loop_a" }
-            ]
-        }]),
-        &json!([]),
+            ]),
+        ),
+        &empty,
     )?;
     let found = run(&[no_term, resurrect, graph_stranded]);
-    assert!(found.iter().any(|c| c == codes::MISSING_TERMINAL));
-    assert!(found.iter().any(|c| c == codes::TERMINAL_RESURRECTION));
-    assert!(found.iter().any(|c| c == codes::STRANDED_STATE));
+    for expected in [
+        codes::MISSING_TERMINAL,
+        codes::TERMINAL_RESURRECTION,
+        codes::STRANDED_STATE,
+    ] {
+        assert!(found.iter().any(|c| c == expected));
+    }
 
     let unwired_hold = object(
         "shop.UnwiredHold",
@@ -322,20 +287,22 @@ fn missing_terminal_resurrection_and_linear_stranding_refused() -> TestResult {
         None,
         &[],
         &["open", "review", "settled"],
-        &json!([{
-            "property": "status",
-            "initial": ["open"],
-            "terminal": ["settled"],
-            "transitions": [
+        &status_lc(
+            &["open"],
+            &["settled"],
+            &json!([
                 { "id": "to_review", "from": ["open"], "to": "review" },
                 { "id": "settle", "from": ["review"], "to": "settled" }
-            ]
-        }]),
-        &json!([]),
+            ]),
+        ),
+        &empty,
     )?;
     let partial_action = fire_action("shop.to_review.action", "shop.UnwiredHold", "to_review")?;
-    let partial_found = run(&[unwired_hold, partial_action]);
-    assert!(partial_found.iter().any(|c| c == codes::STRANDED_STATE));
+    assert!(
+        run(&[unwired_hold, partial_action])
+            .iter()
+            .any(|c| c == codes::STRANDED_STATE)
+    );
     Ok(())
 }
 
@@ -343,10 +310,9 @@ fn missing_terminal_resurrection_and_linear_stranding_refused() -> TestResult {
 fn consumption_and_semantic_anchors_wire_contract() -> TestResult {
     assert!(ConsumptionMode::Unrestricted < ConsumptionMode::Affine);
     assert!(ConsumptionMode::Affine < ConsumptionMode::Linear);
-    let obj: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "shop.DefaultItem",
-        "properties": [{ "id": "id", "type": { "kind": "text" } }]
-    }))?;
+    let obj: ObjectTypeDef = serde_json::from_value(
+        json!({ "name": "shop.DefaultItem", "properties": [{ "id": "id", "type": { "kind": "text" } }] }),
+    )?;
     assert!(obj.consumption.is_unrestricted());
     assert!(serde_json::to_value(&obj)?.get("consumption").is_none());
     let lin: InterfaceDef =
@@ -364,19 +330,12 @@ fn consumption_and_semantic_anchors_wire_contract() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> TestResult {
+fn assert_named_enum_inheritance(empty: &Value) -> TestResult {
     let pt = envelope(
         "entity",
         "shop.types.entity",
-        &json!([]),
-        &json!({
-            "entityVersion": "2.0",
-            "propertyTypes": [{
-                "name": "shop.status_enum",
-                "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }
-            }]
-        }),
+        empty,
+        &json!({ "entityVersion": "2.0", "propertyTypes": [{ "name": "shop.status_enum", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] } }] }),
     )?;
     let parent = envelope(
         "entity",
@@ -385,19 +344,10 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
         &json!({
             "entityVersion": "2.0",
             "objectType": {
-                "name": "shop.RefParent",
-                "consumption": "affine",
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "status", "type": { "kind": "ref", "name": "shop.status_enum" }, "default": "open" }
-                ],
+                "name": "shop.RefParent", "consumption": "affine",
+                "properties": [{ "id": "id", "type": { "kind": "text" } }, { "id": "status", "type": { "kind": "ref", "name": "shop.status_enum" }, "default": "open" }],
                 "identity": [{ "name": "primary", "properties": ["id"] }],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["open"],
-                    "terminal": ["done"],
-                    "transitions": [{ "id": "close", "from": ["open"], "to": "done" }]
-                }]
+                "lifecycles": [{ "property": "status", "initial": ["open"], "terminal": ["done"], "transitions": [{ "id": "close", "from": ["open"], "to": "done" }] }]
             }
         }),
     )?;
@@ -407,7 +357,7 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
         Some("shop.RefParent"),
         &[],
         &[],
-        &json!([]),
+        empty,
         &dep("shop.RefParent.entity"),
     )?;
     let inherited_codes = run(&[pt, parent, child]);
@@ -417,6 +367,13 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
             .any(|c| c.starts_with("consumption.")),
         "named enum inherited lifecycle failed: {inherited_codes:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> TestResult {
+    let empty = json!([]);
+    assert_named_enum_inheritance(&empty)?;
 
     let staged = object(
         "shop.StagedVoucher",
@@ -424,36 +381,36 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
         None,
         &[],
         &["open", "pending", "redeemed"],
-        &json!([{
-            "property": "status",
-            "initial": ["open"],
-            "terminal": ["redeemed"],
-            "transitions": [
+        &status_lc(
+            &["open"],
+            &["redeemed"],
+            &json!([
                 { "id": "stage", "from": ["open"], "to": "pending" },
                 { "id": "redeem", "from": ["open", "pending"], "to": "redeemed" }
-            ]
-        }]),
-        &json!([]),
+            ]),
+        ),
+        &empty,
     )?;
-    let bad_consume = fire_action_with_effects(
+    let irrev = json!({ "effectsVersion": "0.1", "irreversible": true });
+    let bad = fire_action_with_effects(
         "shop.bad_consume.action",
         "shop.StagedVoucher",
         "stage",
-        Some(json!({ "effectsVersion": "0.1", "irreversible": true })),
+        Some(irrev.clone()),
     )?;
-    let good_consume = fire_action_with_effects(
+    let good = fire_action_with_effects(
         "shop.good_consume.action",
         "shop.StagedVoucher",
         "redeem",
-        Some(json!({ "effectsVersion": "0.1", "irreversible": true })),
+        Some(irrev),
     )?;
     assert!(
-        run(&[staged.clone(), bad_consume])
+        run(&[staged.clone(), bad])
             .iter()
             .any(|c| c == codes::NON_TERMINAL_CONSUMPTION)
     );
     assert!(
-        !run(&[staged, good_consume])
+        !run(&[staged, good])
             .iter()
             .any(|c| c == codes::NON_TERMINAL_CONSUMPTION)
     );
@@ -461,12 +418,11 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
     let two_lc = envelope(
         "entity",
         "shop.TwoLc.entity",
-        &json!([]),
+        &empty,
         &json!({
             "entityVersion": "2.0",
             "objectType": {
-                "name": "shop.TwoLc",
-                "consumption": "linear",
+                "name": "shop.TwoLc", "consumption": "linear",
                 "properties": [
                     { "id": "id", "type": { "kind": "text" } },
                     { "id": "status", "type": { "kind": "enum", "values": [{ "value": "open" }, { "value": "done" }] }, "default": "open" },
@@ -488,16 +444,15 @@ fn named_enum_inheritance_consuming_destination_multi_lc_and_fact_mode() -> Test
         None,
         &[],
         &["open", "review", "done"],
-        &json!([{
-            "property": "status",
-            "initial": ["open"],
-            "terminal": ["done"],
-            "transitions": [
+        &status_lc(
+            &["open"],
+            &["done"],
+            &json!([
                 { "id": "start", "from": ["open"], "to": "review" },
                 { "id": "finish", "from": ["review"], "to": "done", "mode": "fact" }
-            ]
-        }]),
-        &json!([]),
+            ]),
+        ),
+        &empty,
     )?;
     let start_act = fire_action("shop.start_fact.action", "shop.FactUnwired", "start")?;
     assert!(

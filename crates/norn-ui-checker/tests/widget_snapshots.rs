@@ -23,17 +23,10 @@ fn read_json(path: &Path) -> Result<Value, String> {
 
 fn widget_artifact(payload: &Value) -> Result<ArtifactEnvelope, serde_json::Error> {
     serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "retail.widget.test",
-        "kind": ArtifactKind::Widget,
-        "namespace": "retail",
-        "name": "Test Widget",
-        "version": "0.1.0",
-        "lifecycle": "draft",
+        "irVersion": "0.1", "artifactId": "retail.widget.test", "kind": ArtifactKind::Widget,
+        "namespace": "retail", "name": "Test Widget", "version": "0.1.0", "lifecycle": "draft",
         "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [],
-        "provenance": { "source": "authoring_sdk" },
-        "payload": payload,
+        "dependencies": [], "provenance": { "source": "authoring_sdk" }, "payload": payload
     }))
 }
 
@@ -86,19 +79,10 @@ fn invalid_widget_fixtures_match_declared_code_pointer_and_snapshot() {
 #[test]
 fn rejects_relation_traversal_widget_dependency_without_relation_kind() {
     let artifact = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.stock.overview",
-        "dataDependencies": [{
-            "dependencyId": "locationEdge",
-            "objectKind": "retail.StockPosition",
-            "query": { "kind": "relation_traversal" }
-        }],
-        "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-        "actionBindings": [],
-        "permissions": [{
-            "permission": "retail.inventory.read",
-            "reason": "show scoped inventory data"
-        }]
+        "widgetVersion": "0.1", "widgetId": "retail.stock.overview",
+        "dataDependencies": [{ "dependencyId": "locationEdge", "objectKind": "retail.StockPosition", "query": { "kind": "relation_traversal" } }],
+        "viewStates": [{ "stateId": "ready", "kind": "ready" }], "actionBindings": [],
+        "permissions": [{ "permission": "retail.inventory.read", "reason": "show scoped inventory data" }]
     }))
     .expect("widget envelope should decode");
 
@@ -113,17 +97,9 @@ fn rejects_relation_traversal_widget_dependency_without_relation_kind() {
 #[test]
 fn rejects_widget_action_binding_without_dependency() {
     let artifact = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.replenishment.proposal",
-        "dataDependencies": [],
-        "viewStates": [{ "stateId": "preview", "kind": "preview" }],
-        "actionBindings": [{
-            "bindingId": "approve",
-            "actionId": "retail.replenishment.approve",
-            "label": "Approve",
-            "inputMapping": {},
-            "requiredPermissions": ["retail.replenishment.approve"]
-        }],
+        "widgetVersion": "0.1", "widgetId": "retail.replenishment.proposal",
+        "dataDependencies": [], "viewStates": [{ "stateId": "preview", "kind": "preview" }],
+        "actionBindings": [{ "bindingId": "approve", "actionId": "retail.replenishment.approve", "label": "Approve", "inputMapping": {}, "requiredPermissions": ["retail.replenishment.approve"] }],
         "permissions": []
     }))
     .expect("widget envelope should decode");
@@ -174,25 +150,16 @@ fn explain_admits_valid_widget_and_refuses_invalid_widget() {
     base_artifacts.extend(laws);
 
     let valid_widget = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.widget.valid",
-        "dataDependencies": [],
-        "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-        "actionBindings": [],
-        "permissions": []
+        "widgetVersion": "0.1", "widgetId": "retail.widget.valid",
+        "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
+        "actionBindings": [], "permissions": []
     }))
     .expect("valid widget");
     let invalid_widget = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.widget.invalid",
-        "dataDependencies": [{
-            "dependencyId": "edge",
-            "objectKind": "retail.StockPosition",
-            "query": { "kind": "relation_traversal" }
-        }],
+        "widgetVersion": "0.1", "widgetId": "retail.widget.invalid",
+        "dataDependencies": [{ "dependencyId": "edge", "objectKind": "retail.StockPosition", "query": { "kind": "relation_traversal" } }],
         "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-        "actionBindings": [],
-        "permissions": []
+        "actionBindings": [], "permissions": []
     }))
     .expect("invalid widget");
 

@@ -105,29 +105,34 @@ fn l1_total_non_dismissal_only_while_a_call_is_pending() {
         },
     ));
     assert_refuses(&found, LAYER, "cannot be dismissed at all");
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &refuse,
-        &json!(["approving"]),
-        |_| {},
-    ));
-    assert_admits(&found, LAYER);
+    assert_admits(
+        &layer_codes(layered(
+            "ui-sdk:dialog",
+            &refuse,
+            &json!(["approving"]),
+            |_| {},
+        )),
+        LAYER,
+    );
     let found = layer_codes(layered("ui-sdk:dialog", &refuse, &json!([]), |_| {}));
     assert_refuses(&found, LAYER, "whenever it is open");
 }
 
 #[test]
 fn l1_an_accidental_dismissal_lock_needs_pending_a_question_or_cancel() {
+    let empty = json!({});
+    assert_admits(
+        &layer_codes(layered(
+            "ui-sdk:alert-dialog",
+            &empty,
+            &json!(["confirming"]),
+            |_| {},
+        )),
+        LAYER,
+    );
     let found = layer_codes(layered(
         "ui-sdk:alert-dialog",
-        &json!({}),
-        &json!(["confirming"]),
-        |_| {},
-    ));
-    assert_admits(&found, LAYER);
-    let found = layer_codes(layered(
-        "ui-sdk:alert-dialog",
-        &json!({}),
+        &empty,
         &json!(["confirming"]),
         |m| {
             without(m, "confirm-cancel");
@@ -140,21 +145,24 @@ fn l1_an_accidental_dismissal_lock_needs_pending_a_question_or_cancel() {
         &json!(["confirming"]),
         |m| {
             without(m, "confirm-cancel");
-            m.at_mut("transitions").as_array_mut().req("transitions").push(json!({
-            "transitionId": "confirm-ask", "from": "confirming", "on": "confirm-ask", "target": "browsing"
-        }));
+            push_transition(
+                m,
+                json!({ "transitionId": "confirm-ask", "from": "confirming", "on": "confirm-ask", "target": "browsing" }),
+            );
         },
     ));
     assert_admits(&found, LAYER);
     let found = layer_codes(layered(
         "ui-sdk:alert-dialog",
-        &json!({}),
+        &empty,
         &json!(["failed"]),
         |_| {},
     ));
     assert_refuses(&found, LAYER, "`failed`");
-    let found = layer_codes(layered("ui-sdk:dialog", &json!({}), &json!([]), |_| {}));
-    assert_admits(&found, LAYER);
+    assert_admits(
+        &layer_codes(layered("ui-sdk:dialog", &empty, &json!([]), |_| {})),
+        LAYER,
+    );
 }
 
 fn push_transition(machine: &mut Value, transition: Value) {
@@ -231,27 +239,22 @@ fn l1_a_control_that_starts_the_call_is_not_cancel() {
         ))
     };
     let start = json!([{ "kind": "start", "call": { "kind": "action", "bindingId": "approve" } }]);
-    assert_refuses(
-        &confirm_only(
+    for (transition, part) in [
+        (
             json!({ "transitionId": "confirm", "from": "confirming", "on": "confirm-cancel", "target": "approving", "effects": start }),
+            "locks out an outside press or swipe",
         ),
-        LAYER,
-        "locks out an outside press or swipe",
-    );
-    assert_refuses(
-        &confirm_only(
+        (
             json!({ "transitionId": "confirm", "from": "confirming", "on": "confirm-cancel", "target": "browsing", "effects": start }),
+            "`confirming`",
         ),
-        LAYER,
-        "`confirming`",
-    );
-    assert_refuses(
-        &confirm_only(
+        (
             json!({ "transitionId": "confirm", "from": "confirming", "on": "confirm-cancel", "target": "approving" }),
+            "`confirming`",
         ),
-        LAYER,
-        "`confirming`",
-    );
+    ] {
+        assert_refuses(&confirm_only(transition), LAYER, part);
+    }
 }
 
 /// A layer held in `confirming` with no Cancel, whose own `onOpenChange` (raised as
@@ -372,108 +375,55 @@ fn l1_a_computed_dismissible_needs_a_way_out_on_both_callbacks() {
 
 #[test]
 fn l1_held_in_is_the_one_source_of_whether_a_layer_is_open() {
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "open": "true" }),
-        &json!([]),
-        |_| {},
-    ));
-    assert_refuses(&found, LAYER, "sets `open`");
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "dismissible": "false", "open": "true" }),
-        &json!(["approving"]),
-        |_| {},
-    ));
-    assert_refuses(&found, LAYER, "sets `open`");
-    let found = layer_codes(layered(
-        "ui-sdk:alert-dialog",
-        &json!({ "open": "input.fields.lastCode == 'locked'" }),
-        &json!(["confirming"]),
-        |_| {},
-    ));
-    assert_refuses(&found, LAYER, "sets `open`");
-    for entry in ["ui-sdk:select", "ui-sdk:popover"] {
+    let cases = json!([
+        ["ui-sdk:dialog", { "open": "true" }, [], "sets `open`"],
+        ["ui-sdk:dialog", { "dismissible": "false", "open": "true" }, ["approving"], "sets `open`"],
+        ["ui-sdk:alert-dialog", { "open": "input.fields.lastCode == 'locked'" }, ["confirming"], "sets `open`"],
+        ["ui-sdk:select", { "open": "true" }, [], "sets `open`"],
+        ["ui-sdk:popover", { "open": "true" }, [], "sets `open`"],
+        ["ui-sdk:collapsible", { "open": "true" }, [], null],
+        ["ui-sdk:dialog", { "dismissible": "false", "defaultOpen": "true" }, ["approving"], "sets `defaultOpen`"],
+        ["ui-sdk:dialog", { "defaultOpen": "true" }, ["confirming"], "sets `defaultOpen`"],
+        ["ui-sdk:dialog", { "dismissible": "false", "defaultOpen": "false" }, ["approving"], null],
+        ["ui-sdk:dialog", { "defaultOpen": "true" }, [], null]
+    ]);
+    for row in cases.as_array().req("cases") {
         let found = layer_codes(layered(
-            entry,
-            &json!({ "open": "true" }),
-            &json!([]),
+            row[0].as_str().req("entry"),
+            &row[1],
+            &row[2],
             |_| {},
         ));
-        assert_refuses(&found, LAYER, "sets `open`");
+        match row[3].as_str() {
+            Some(part) => assert_refuses(&found, LAYER, part),
+            None => assert_admits(&found, LAYER),
+        }
     }
-    let found = layer_codes(layered(
-        "ui-sdk:collapsible",
-        &json!({ "open": "true" }),
-        &json!([]),
-        |_| {},
-    ));
-    assert_admits(&found, LAYER);
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "dismissible": "false", "defaultOpen": "true" }),
-        &json!(["approving"]),
-        |_| {},
-    ));
-    assert_refuses(&found, LAYER, "sets `defaultOpen`");
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "defaultOpen": "true" }),
-        &json!(["confirming"]),
-        |_| {},
-    ));
-    assert_refuses(&found, LAYER, "sets `defaultOpen`");
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "dismissible": "false", "defaultOpen": "false" }),
-        &json!(["approving"]),
-        |_| {},
-    ));
-    assert_admits(&found, LAYER);
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "defaultOpen": "true" }),
-        &json!([]),
-        |_| {},
-    ));
-    assert_admits(&found, LAYER);
 }
 
 #[test]
 fn ui_sdk_nodes_are_checked_against_the_pinned_catalog() {
-    let found = layer_codes(layered(
-        "ui-sdk:no-such-primitive",
-        &json!({}),
-        &json!([]),
-        |_| {},
-    ));
-    assert_refuses(
-        &found,
-        "widget.catalog.unknown_entry",
-        "ui-sdk:no-such-primitive",
-    );
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "modal": "\"sideways\"" }),
-        &json!([]),
-        |_| {},
-    ));
-    assert_refuses(&found, "widget.catalog.invalid_prop", "modal");
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "onOpenChange": "true" }),
-        &json!([]),
-        |_| {},
-    ));
-    assert_refuses(&found, "widget.catalog.unknown_prop", "onOpenChange");
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "modal": "\"trap-focus\"" }),
-        &json!([]),
-        |_| {},
-    ));
-    assert_admits(&found, "widget.catalog.invalid_prop");
-    let mut widget = layered("ui-sdk:dialog", &json!({}), &json!([]), |_| {});
+    let empty = json!([]);
+    let cases = json!([
+        ["ui-sdk:no-such-primitive", {}, "widget.catalog.unknown_entry", "ui-sdk:no-such-primitive"],
+        ["ui-sdk:dialog", { "modal": "\"sideways\"" }, "widget.catalog.invalid_prop", "modal"],
+        ["ui-sdk:dialog", { "onOpenChange": "true" }, "widget.catalog.unknown_prop", "onOpenChange"],
+        ["ui-sdk:dialog", { "modal": "\"trap-focus\"" }, "widget.catalog.invalid_prop", null]
+    ]);
+    for row in cases.as_array().req("cases") {
+        let found = layer_codes(layered(
+            row[0].as_str().req("entry"),
+            &row[1],
+            &empty,
+            |_| {},
+        ));
+        let code = row[2].as_str().req("code");
+        match row[3].as_str() {
+            Some(msg) => assert_refuses(&found, code, msg),
+            None => assert_admits(&found, code),
+        }
+    }
+    let mut widget = layered("ui-sdk:dialog", &json!({}), &empty, |_| {});
     widget.at_mut("payload").at_mut("ux").set(
         "catalog",
         json!([{ "entryId": "ui-sdk:dialog", "label": { "en": "Mine" }, "trust": "native" }]),
@@ -492,18 +442,19 @@ fn behaviours_are_the_generated_foundation_behaviours_of_the_component() {
         widget["payload"]["ux"]["pages"][0]["root"]["children"][3]["behaviors"] = behaviors;
         layer_codes(widget)
     };
+    let code = "widget.view.behavior_unfit";
     assert_admits(
         &with_behaviors(json!(["popups/modal", "popups/dismissal"])),
-        "widget.view.behavior_unfit",
+        code,
     );
     assert_refuses(
         &with_behaviors(json!(["selection/selection-model"])),
-        "widget.view.behavior_unfit",
+        code,
         "built from",
     );
     assert_refuses(
         &with_behaviors(json!(["focus_scope"])),
-        "widget.view.behavior_unfit",
+        code,
         "not a foundation behaviour",
     );
 }
@@ -512,7 +463,7 @@ const NOTIFICATION: &str = "widget.layer.notification_intrusive";
 
 fn toast(props: &Value, held_in: &Value) -> Vec<(String, String, String)> {
     let mut widget = machine_widget(approve_machine());
-    widget
+    let children = widget
         .at_mut("payload")
         .at_mut("ux")
         .at_mut("pages")
@@ -520,46 +471,28 @@ fn toast(props: &Value, held_in: &Value) -> Vec<(String, String, String)> {
         .at_mut("root")
         .at_mut("children")
         .as_array_mut()
-        .req("children")
-        .push(json!({
-        "nodeId": "status-toast",
-        "component": { "kind": "catalog", "entry": { "entryId": "ui-sdk:toast" }, "props": props, "heldIn": held_in },
-        "children": []
-    }));
+        .req("children");
+    children.push(json!({ "nodeId": "status-toast", "component": { "kind": "catalog", "entry": { "entryId": "ui-sdk:toast" }, "props": props, "heldIn": held_in }, "children": [] }));
     layer_codes(widget)
 }
 
 #[test]
 fn l3_notifications_never_hold_the_page() {
-    assert_admits(
-        &toast(
-            &json!({ "priority": "\"polite\"", "duration": "5000" }),
-            &json!([]),
-        ),
-        NOTIFICATION,
-    );
-    assert_admits(&toast(&json!({}), &json!([])), NOTIFICATION);
-    assert_admits(
-        &toast(&json!({ "priority": "\"assertive\"" }), &json!([])),
-        NOTIFICATION,
-    );
-    assert_admits(
-        &toast(&json!({ "type": "\"error\"" }), &json!([])),
-        NOTIFICATION,
-    );
-    assert_refuses(
-        &toast(
-            &json!({ "type": "\"loading\"", "dismissible": "false" }),
-            &json!([]),
-        ),
-        NOTIFICATION,
-        "neither expires nor can be dismissed",
-    );
-    assert_refuses(
-        &toast(&json!({}), &json!(["browsing"])),
-        NOTIFICATION,
-        "held open",
-    );
+    let cases = json!([
+        [{ "priority": "\"polite\"", "duration": "5000" }, [], null],
+        [{}, [], null],
+        [{ "priority": "\"assertive\"" }, [], null],
+        [{ "type": "\"error\"" }, [], null],
+        [{ "type": "\"loading\"", "dismissible": "false" }, [], "neither expires nor can be dismissed"],
+        [{}, ["browsing"], "held open"]
+    ]);
+    for row in cases.as_array().req("cases") {
+        let found = toast(&row[0], &row[1]);
+        match row[2].as_str() {
+            Some(part) => assert_refuses(&found, NOTIFICATION, part),
+            None => assert_admits(&found, NOTIFICATION),
+        }
+    }
     let mut widget = machine_widget(approve_machine());
     widget["payload"]["ux"]["pages"][0]["root"]["behaviors"] =
         json!(["platform/announce", "popups/modal"]);

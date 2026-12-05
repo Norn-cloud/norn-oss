@@ -63,31 +63,18 @@ fn widget() -> Value {
         "widget",
         WIDGET_ID,
         &json!({
-            "widgetVersion": "0.1", "widgetId": WIDGET_ID,
-            "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-            "actionBindings": [], "permissions": [],
+            "widgetVersion": "0.1", "widgetId": WIDGET_ID, "dataDependencies": [],
+            "viewStates": [{ "stateId": "ready", "kind": "ready" }], "actionBindings": [], "permissions": [],
             "ux": {
                 "uxVersion": "0.1",
                 "pages": [page("main", "Main", &node("root", &section("main", "Main"), &json!([invoke_node()])))],
                 "dataBindings": [], "fields": [], "forms": [], "navigationItems": [], "overrides": [],
-                "actionBindings": [{
-                    "bindingId": "invoke", "action": { "id": ACTION_ID, "version": "0.1.0" },
-                    "inputMapping": {}, "inputs": {}, "requiredCapability": "test.invoke"
-                }],
-                "actionPlacements": [{
-                    "placementId": "invoke", "bindingId": "invoke", "label": { "en": "Invoke" },
-                    "location": "toolbar", "order": 1, "selectionInputMapping": {},
-                    "confirmation": { "severity": "safe", "strength": "none" }
-                }]
+                "actionBindings": [{ "bindingId": "invoke", "action": { "id": ACTION_ID, "version": "0.1.0" }, "inputMapping": {}, "inputs": {}, "requiredCapability": "test.invoke" }],
+                "actionPlacements": [{ "placementId": "invoke", "bindingId": "invoke", "label": { "en": "Invoke" }, "location": "toolbar", "order": 1, "selectionInputMapping": {}, "confirmation": { "severity": "safe", "strength": "none" } }]
             }
         }),
     );
-    value.set(
-        "dependencies",
-        json!([{
-            "artifactId": ACTION_ID, "kind": "action", "version": "0.1.0", "required": true
-        }]),
-    );
+    value.set("dependencies", json!([{ "artifactId": ACTION_ID, "kind": "action", "version": "0.1.0", "required": true }]));
     value
 }
 
@@ -282,22 +269,8 @@ fn two_page_app(widget: &mut Value) {
             )
         ]),
     );
-    ux.set(
-        "app",
-        json!({
-            "appId": "demo", "entryPageId": "main",
-            "pageRefs": [{ "pageId": "main" }, { "pageId": "other" }],
-            "routes": [], "navigationItemIds": []
-        }),
-    );
-    ux.set(
-        "navigationItems",
-        json!([{
-            "itemId": "go_other", "label": { "en": "Other" },
-            "destination": { "kind": "page", "pageId": "other", "parameters": {} },
-            "requiredCapability": "test.nav"
-        }]),
-    );
+    ux.set("app", json!({ "appId": "demo", "entryPageId": "main", "pageRefs": [{ "pageId": "main" }, { "pageId": "other" }], "routes": [], "navigationItemIds": [] }));
+    ux.set("navigationItems", json!([{ "itemId": "go_other", "label": { "en": "Other" }, "destination": { "kind": "page", "pageId": "other", "parameters": {} }, "requiredCapability": "test.nav" }]));
 }
 
 #[test]
@@ -483,25 +456,17 @@ fn composing_host(baseline: &Value, overrides: &Value) -> Value {
         "widget",
         "test.host",
         &json!({
-            "widgetVersion": "0.1", "widgetId": "test.host",
-            "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-            "actionBindings": [], "permissions": [],
+            "widgetVersion": "0.1", "widgetId": "test.host", "dataDependencies": [],
+            "viewStates": [{ "stateId": "ready", "kind": "ready" }], "actionBindings": [], "permissions": [],
             "ux": {
                 "uxVersion": "0.1",
-                "pages": [page("host", "Host", &node(
-                    "host_root",
-                    &json!({ "kind": "composition",
-                        "widget": { "id": BASELINE_ID, "version": "0.1.0" }, "pageId": "main" }),
-                    &json!([])
-                ))],
+                "pages": [page("host", "Host", &node("host_root", &json!({ "kind": "composition", "widget": { "id": BASELINE_ID, "version": "0.1.0" }, "pageId": "main" }), &json!([])))],
                 "dataBindings": [], "fields": [], "forms": [], "navigationItems": [],
                 "overrides": overrides, "actionBindings": [], "actionPlacements": []
             }
         }),
     );
-    host.set("dependencies", json!([{
-        "artifactId": baseline.at("artifactId"), "kind": "widget", "version": "0.1.0", "required": true
-    }]));
+    host.set("dependencies", json!([{ "artifactId": baseline.at("artifactId"), "kind": "widget", "version": "0.1.0", "required": true }]));
     host
 }
 

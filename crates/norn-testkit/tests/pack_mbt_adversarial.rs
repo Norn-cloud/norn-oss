@@ -1658,123 +1658,102 @@ fn observed_sqlite_cell_records_subtype_hold_on_ancestor_addressed_link() -> Res
     Ok(())
 }
 
+fn active_envelope(
+    id: &str,
+    kind: &str,
+    ns: &str,
+    name: &str,
+    payload: &serde_json::Value,
+) -> serde_json::Value {
+    json!({
+        "irVersion": "0.1", "artifactId": id, "version": "1.0.0", "kind": kind,
+        "namespace": ns, "name": name, "lifecycle": "active",
+        "scope": {}, "dependencies": [], "provenance": {"source": "system"}, "payload": payload
+    })
+}
+
+fn entity_env(ns: &str, name: &str, object_type: &serde_json::Value) -> serde_json::Value {
+    active_envelope(
+        &format!("{ns}.{name}.entity"),
+        "entity",
+        ns,
+        name,
+        &json!({"entityVersion": "2.0", "objectType": object_type}),
+    )
+}
+
 fn inherited_immutability_raw_envelopes() -> Vec<serde_json::Value> {
     vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.ImmParent.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "ImmParent", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.ImmParent",
-                    "immutable": true,
-                    "properties": [
-                        {"id": "imm_id", "type": {"kind": "text"}},
-                        {"id": "memo", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
-                    ],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["closed"],
-                        "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.ImmChild.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "ImmChild", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.ImmChild",
-                    "extends": "inh.ImmParent",
-                    "properties": [{"id": "tag", "type": {"kind": "text"}}]
-                }
-            }
-        }),
+        entity_env(
+            "inh",
+            "ImmParent",
+            &json!({
+                "name": "inh.ImmParent", "immutable": true,
+                "properties": [
+                    {"id": "imm_id", "type": {"kind": "text"}},
+                    {"id": "memo", "type": {"kind": "text"}},
+                    {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
+                ],
+                "lifecycles": [{"property": "status", "initial": ["open"], "terminal": ["closed"], "transitions": [{"id": "close", "from": ["open"], "to": "closed"}]}]
+            }),
+        ),
+        entity_env(
+            "inh",
+            "ImmChild",
+            &json!({
+                "name": "inh.ImmChild", "extends": "inh.ImmParent",
+                "properties": [{"id": "tag", "type": {"kind": "text"}}]
+            }),
+        ),
     ]
 }
 
 fn inherited_links_and_immutability_pack() -> Result<AdmittedPack, String> {
     let mut raw = vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.Account.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "Account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.Account",
-                    "properties": [
-                        {"id": "account_id", "type": {"kind": "text"}},
-                        {"id": "active", "type": {"kind": "boolean"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.BaseOrder.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "BaseOrder", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.BaseOrder",
-                    "properties": [
-                        {"id": "order_id", "type": {"kind": "text"}},
-                        {"id": "audit_note", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "done"}]}}
-                    ],
-                    "links": [{
-                        "id": "account",
-                        "target": "inh.Account",
-                        "cardinality": {"from": "many", "to": "one", "required": true}
-                    }],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["done"],
-                        "transitions": [{"id": "complete", "from": ["open"], "to": "done"}]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.SpecialOrder.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "inh", "name": "SpecialOrder", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "inh.SpecialOrder",
-                    "extends": "inh.BaseOrder",
-                    "properties": [
-                        {"id": "priority", "type": {"kind": "text"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "inh.BaseOrder.audit_note.law", "version": "1.0.0",
-            "kind": "law", "namespace": "inh", "name": "Base order audit note", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "inh.BaseOrder.audit_note",
-                "owner": "inh",
-                "severity": "error",
+        entity_env(
+            "inh",
+            "Account",
+            &json!({
+                "name": "inh.Account",
+                "properties": [{"id": "account_id", "type": {"kind": "text"}}, {"id": "active", "type": {"kind": "boolean"}}]
+            }),
+        ),
+        entity_env(
+            "inh",
+            "BaseOrder",
+            &json!({
+                "name": "inh.BaseOrder",
+                "properties": [
+                    {"id": "order_id", "type": {"kind": "text"}},
+                    {"id": "audit_note", "type": {"kind": "text"}},
+                    {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "done"}]}}
+                ],
+                "links": [{"id": "account", "target": "inh.Account", "cardinality": {"from": "many", "to": "one", "required": true}}],
+                "lifecycles": [{"property": "status", "initial": ["open"], "terminal": ["done"], "transitions": [{"id": "complete", "from": ["open"], "to": "done"}]}]
+            }),
+        ),
+        entity_env(
+            "inh",
+            "SpecialOrder",
+            &json!({
+                "name": "inh.SpecialOrder", "extends": "inh.BaseOrder",
+                "properties": [{"id": "priority", "type": {"kind": "text"}}]
+            }),
+        ),
+        active_envelope(
+            "inh.BaseOrder.audit_note.law",
+            "law",
+            "inh",
+            "Base order audit note",
+            &json!({
+                "lawVersion": "0.1", "id": "inh.BaseOrder.audit_note", "owner": "inh", "severity": "error",
                 "rationale": "Base orders and subtypes must carry a non-empty audit note.",
                 "provenance": {"source": "authoring_sdk"},
                 "scope": {"root": {"kind": "entity", "id": "inh.BaseOrder"}, "objectTypes": ["inh.BaseOrder"]},
-                "subject": "inh.BaseOrder",
-                "modality": {"kind": "always"},
+                "subject": "inh.BaseOrder", "modality": {"kind": "always"},
                 "response": {"kind": "predicate", "expression": "self.audit_note != ''"}
-            }
-        }),
+            }),
+        ),
     ];
     raw.extend(inherited_immutability_raw_envelopes());
     let envelopes: Vec<ArtifactEnvelope> = raw
@@ -1815,117 +1794,64 @@ fn inherited_required_links_laws_and_immutability_pass_mbt_dst_and_gaps() -> Res
 
 fn shadow_link_dst_entities() -> Vec<serde_json::Value> {
     vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Account.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "shd", "name": "Account", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "shd.Account",
-                    "properties": [
-                        {"id": "account_id", "type": {"kind": "text"}},
-                        {"id": "tier", "type": {"kind": "text"}}
-                    ]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Order.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "shd", "name": "Order", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "shd.Order",
-                    "properties": [
-                        {"id": "order_id", "type": {"kind": "text"}},
-                        {"id": "note", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "done"}]}}
-                    ],
-                    "links": [{
-                        "id": "account",
-                        "target": "shd.Account",
-                        "cardinality": {"from": "many", "to": "one", "required": true}
-                    }],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["done"],
-                        "transitions": [{"id": "complete", "from": ["open"], "to": "done"}]
-                    }]
-                }
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Locked.entity", "version": "1.0.0",
-            "kind": "entity", "namespace": "shd", "name": "Locked", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "shd.Locked",
-                    "immutable": true,
-                    "properties": [
-                        {"id": "locked_id", "type": {"kind": "text"}},
-                        {"id": "ready", "type": {"kind": "boolean"}},
-                        {"id": "memo", "type": {"kind": "text"}},
-                        {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
-                    ],
-                    "lifecycles": [{
-                        "property": "status",
-                        "initial": ["open"],
-                        "terminal": ["closed"],
-                        "immutable": ["open", "closed"],
-                        "transitions": [
-                            {"id": "reopen", "from": ["closed"], "to": "open"}
-                        ]
-                    }]
-                }
-            }
-        }),
+        entity_env(
+            "shd",
+            "Account",
+            &json!({
+                "name": "shd.Account",
+                "properties": [{"id": "account_id", "type": {"kind": "text"}}, {"id": "tier", "type": {"kind": "text"}}]
+            }),
+        ),
+        entity_env(
+            "shd",
+            "Order",
+            &json!({
+                "name": "shd.Order",
+                "properties": [
+                    {"id": "order_id", "type": {"kind": "text"}},
+                    {"id": "note", "type": {"kind": "text"}},
+                    {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "done"}]}}
+                ],
+                "links": [{"id": "account", "target": "shd.Account", "cardinality": {"from": "many", "to": "one", "required": true}}],
+                "lifecycles": [{"property": "status", "initial": ["open"], "terminal": ["done"], "transitions": [{"id": "complete", "from": ["open"], "to": "done"}]}]
+            }),
+        ),
+        entity_env(
+            "shd",
+            "Locked",
+            &json!({
+                "name": "shd.Locked", "immutable": true,
+                "properties": [
+                    {"id": "locked_id", "type": {"kind": "text"}},
+                    {"id": "ready", "type": {"kind": "boolean"}},
+                    {"id": "memo", "type": {"kind": "text"}},
+                    {"id": "status", "default": "open", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "closed"}]}}
+                ],
+                "lifecycles": [{"property": "status", "initial": ["open"], "terminal": ["closed"], "immutable": ["open", "closed"], "transitions": [{"id": "reopen", "from": ["closed"], "to": "open"}]}]
+            }),
+        ),
     ]
 }
 
 fn shadow_link_dst_pack() -> Result<AdmittedPack, String> {
     let mut raw = shadow_link_dst_entities();
-    raw.extend(vec![
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Order.has_account_id.law", "version": "1.0.0",
-            "kind": "law", "namespace": "shd", "name": "Open order has linked account id", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "shd.Order.has_account_id",
-                "owner": "shd",
-                "severity": "error",
-                "rationale": "Open orders must link to an account with a non-empty account_id.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "shd.Order"}, "objectTypes": ["shd.Order"]},
-                "subject": "shd.Order",
-                "condition": "self.status == 'open'",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.account.account_id != ''"}
-            }
-        }),
-        json!({
-            "irVersion": "0.1", "artifactId": "shd.Order.enterprise_done.law", "version": "1.0.0",
-            "kind": "law", "namespace": "shd", "name": "Done order requires enterprise tier", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {
-                "lawVersion": "0.1",
-                "id": "shd.Order.enterprise_done",
-                "owner": "shd",
-                "severity": "error",
-                "rationale": "Completed orders require an enterprise-tier linked account.",
-                "provenance": {"source": "authoring_sdk"},
-                "scope": {"root": {"kind": "entity", "id": "shd.Order"}, "objectTypes": ["shd.Order"]},
-                "subject": "shd.Order",
-                "condition": "self.status == 'done'",
-                "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.account.tier == 'enterprise'"}
-            }
-        }),
+    raw.extend([
+        active_envelope("shd.Order.has_account_id.law", "law", "shd", "Open order has linked account id", &json!({
+            "lawVersion": "0.1", "id": "shd.Order.has_account_id", "owner": "shd", "severity": "error",
+            "rationale": "Open orders must link to an account with a non-empty account_id.",
+            "provenance": {"source": "authoring_sdk"},
+            "scope": {"root": {"kind": "entity", "id": "shd.Order"}, "objectTypes": ["shd.Order"]},
+            "subject": "shd.Order", "condition": "self.status == 'open'", "modality": {"kind": "always"},
+            "response": {"kind": "predicate", "expression": "self.account.account_id != ''"}
+        })),
+        active_envelope("shd.Order.enterprise_done.law", "law", "shd", "Done order requires enterprise tier", &json!({
+            "lawVersion": "0.1", "id": "shd.Order.enterprise_done", "owner": "shd", "severity": "error",
+            "rationale": "Completed orders require an enterprise-tier linked account.",
+            "provenance": {"source": "authoring_sdk"},
+            "scope": {"root": {"kind": "entity", "id": "shd.Order"}, "objectTypes": ["shd.Order"]},
+            "subject": "shd.Order", "condition": "self.status == 'done'", "modality": {"kind": "always"},
+            "response": {"kind": "predicate", "expression": "self.account.tier == 'enterprise'"}
+        })),
     ]);
     let envelopes: Vec<ArtifactEnvelope> = raw
         .into_iter()

@@ -53,52 +53,41 @@ pub(crate) fn load_pack_values(pack: &str) -> Vec<Value> {
 pub(crate) fn core_base_values() -> Vec<Value> {
     let core = repo_root().join("registry/core/artifacts");
     let rea = repo_root().join("registry/packs/rea/artifacts");
-    let mut values: Vec<Value> = [
-        (&rea, "core.Agent.interface.json"),
-        (&rea, "core.AgentRole.interface.json"),
-        (&rea, "core.Resource.interface.json"),
-        (&rea, "core.Commitment.interface.json"),
-        (&rea, "core.Hold.interface.json"),
-        (&rea, "core.EconomicEvent.interface.json"),
-        (&rea, "core.LedgerEffect.interface.json"),
-        (&rea, "core.Claim.interface.json"),
-        (&rea, "core.HoldableResource.interface.json"),
-        (&rea, "core.ValuedEvent.interface.json"),
-        (&rea, "core.ValuedLedgerEffect.interface.json"),
-        (&rea, "core.ReversibleEvent.interface.json"),
-        (
-            &rea,
-            "core.EconomicEvent.reversal_matches_original.law.json",
-        ),
-        (&rea, "core.Hold.measure_matches_resource.law.json"),
-        (
-            &rea,
-            "core.HoldableResource.open_holds_within_quantity.law.json",
-        ),
-        (
-            &rea,
-            "core.ReversibleEvent.no_reversal_of_reversal.law.json",
-        ),
-        (
-            &rea,
-            "core.ReversibleEvent.reversal_flag_requires_link.law.json",
-        ),
-        (&rea, "core.ValuedEvent.effects_balance.law.json"),
-        (
-            &rea,
-            "core.ValuedLedgerEffect.currency_matches_event.law.json",
-        ),
-        (&rea, "rea.profile.json"),
-        (&core, "core.TimeInterval.interface.json"),
-        (&core, "core.value_types.entity.json"),
-        (&core, "std.value_types.entity.json"),
-        (&core, "core.units.json"),
-        (&core, "core.time.json"),
-        (&core, "core.profile.json"),
-    ]
-    .iter()
-    .map(|(dir, name)| read_json(&dir.join(name)))
-    .collect();
+    let rea_files = [
+        "core.Agent.interface.json",
+        "core.AgentRole.interface.json",
+        "core.Resource.interface.json",
+        "core.Commitment.interface.json",
+        "core.Hold.interface.json",
+        "core.EconomicEvent.interface.json",
+        "core.LedgerEffect.interface.json",
+        "core.Claim.interface.json",
+        "core.HoldableResource.interface.json",
+        "core.ValuedEvent.interface.json",
+        "core.ValuedLedgerEffect.interface.json",
+        "core.ReversibleEvent.interface.json",
+        "core.EconomicEvent.reversal_matches_original.law.json",
+        "core.Hold.measure_matches_resource.law.json",
+        "core.HoldableResource.open_holds_within_quantity.law.json",
+        "core.ReversibleEvent.no_reversal_of_reversal.law.json",
+        "core.ReversibleEvent.reversal_flag_requires_link.law.json",
+        "core.ValuedEvent.effects_balance.law.json",
+        "core.ValuedLedgerEffect.currency_matches_event.law.json",
+        "rea.profile.json",
+    ];
+    let core_files = [
+        "core.TimeInterval.interface.json",
+        "core.value_types.entity.json",
+        "std.value_types.entity.json",
+        "core.units.json",
+        "core.time.json",
+        "core.profile.json",
+    ];
+    let mut values: Vec<Value> = rea_files
+        .iter()
+        .map(|name| read_json(&rea.join(name)))
+        .chain(core_files.iter().map(|name| read_json(&core.join(name))))
+        .collect();
     values.push(read_json(
         &repo_root().join("registry/privacy/artifacts/privacy.markings.entity.json"),
     ));
@@ -113,15 +102,7 @@ pub(crate) fn core_base_values() -> Vec<Value> {
         .active()
         .payload(json!({
             "entityVersion": "2.0",
-            "markings": [
-                {
-                    "id": "pii.personal",
-                    "label": "Personal PII",
-                    "severity": "high",
-                    "category": "pii.personal",
-                    "mask": { "kind": "redacted" }
-                }
-            ]
+            "markings": [{ "id": "pii.personal", "label": "Personal PII", "severity": "high", "category": "pii.personal", "mask": { "kind": "redacted" } }]
         })),
     );
     values
@@ -165,31 +146,13 @@ pub(crate) fn core_predicate_law(
 ) -> Value {
     ir::Envelope::draft(artifact_id, "law", "core", law_id, "0.1.0")
         .active()
-        .depending_on(json!([
-            {
-                "artifactId": dep_artifact_id,
-                "kind": "entity",
-                "version": "0.2.0",
-                "required": true
-            }
-        ]))
+        .depending_on(json!([{ "artifactId": dep_artifact_id, "kind": "entity", "version": "0.2.0", "required": true }]))
         .payload(json!({
-            "lawVersion": "0.1",
-            "id": law_id,
-            "owner": "core",
-            "severity": "error",
-            "rationale": "Test constitutional core law",
-            "provenance": { "source": "system" },
-            "scope": {
-                "root": { "kind": "pack", "id": "core" },
-                "objectTypes": [subject]
-            },
-            "subject": subject,
-            "modality": { "kind": "always" },
-            "response": {
-                "kind": "predicate",
-                "expression": expression
-            }
+            "lawVersion": "0.1", "id": law_id, "owner": "core", "severity": "error",
+            "rationale": "Test constitutional core law", "provenance": { "source": "system" },
+            "scope": { "root": { "kind": "pack", "id": "core" }, "objectTypes": [subject] },
+            "subject": subject, "modality": { "kind": "always" },
+            "response": { "kind": "predicate", "expression": expression }
         }))
 }
 
@@ -202,32 +165,21 @@ pub(crate) fn deontic_rule_json(
     law_modality: &str,
     defeated_by: &[&str],
 ) -> Value {
+    let owner = if law_id.starts_with("core.") {
+        "core"
+    } else {
+        "acme"
+    };
     json!({
         "law": {
-            "lawVersion": "0.1",
-            "id": law_id,
-            "owner": if law_id.starts_with("core.") { "core" } else { "acme" },
-            "severity": "error",
-            "rationale": "Normative precedence regression test rule",
-            "provenance": { "source": "system" },
-            "scope": {
-                "root": { "kind": "company", "id": "acme" },
-                "objectTypes": [subject]
-            },
-            "subject": subject,
-            "modality": { "kind": law_modality },
-            "response": {
-                "kind": "predicate",
-                "expression": "self.paid"
-            }
+            "lawVersion": "0.1", "id": law_id, "owner": owner, "severity": "error",
+            "rationale": "Normative precedence regression test rule", "provenance": { "source": "system" },
+            "scope": { "root": { "kind": "company", "id": "acme" }, "objectTypes": [subject] },
+            "subject": subject, "modality": { "kind": law_modality },
+            "response": { "kind": "predicate", "expression": "self.paid" }
         },
-        "modality": modality,
-        "authorityId": "authority.test",
-        "authorityVersion": "1.0.0",
-        "source": {
-            "artifactId": artifact_id,
-            "pointer": format!("/payload/extensions/norn.normative~11.0.0/{index}")
-        },
+        "modality": modality, "authorityId": "authority.test", "authorityVersion": "1.0.0",
+        "source": { "artifactId": artifact_id, "pointer": format!("/payload/extensions/norn.normative~11.0.0/{index}") },
         "defeatedBy": defeated_by
     })
 }
@@ -242,16 +194,20 @@ pub(crate) fn boolean_entity_envelope(
         .active()
         .payload(json!({
             "entityVersion": "2.0",
-            "objectType": {
-                "name": object_name,
-                "properties": [
-                    ir::primitive_property("paid", "boolean")
-                ]
-            },
-            "extensions": {
-                "norn.normative/1.0.0": rules
-            }
+            "objectType": { "name": object_name, "properties": [ir::primitive_property("paid", "boolean")] },
+            "extensions": { "norn.normative/1.0.0": rules }
         }))
+}
+
+fn single_expr_graph(name: &str, key: &str, expr: &str) -> Value {
+    json!({
+        "nodes": [
+            { "id": "in", "name": "Input", "type": "inputNode", "position": { "x": 0, "y": 0 } },
+            { "id": "expr", "name": name, "type": "expressionNode", "position": { "x": 100, "y": 0 }, "content": { "expressions": [{ "id": "e1", "key": key, "value": expr }] } },
+            { "id": "out", "name": "Output", "type": "outputNode", "position": { "x": 200, "y": 0 } }
+        ],
+        "edges": [{ "id": "e_in", "sourceId": "in", "targetId": "expr" }, { "id": "e_out", "sourceId": "expr", "targetId": "out" }]
+    })
 }
 
 #[allow(clippy::indexing_slicing, reason = "test fixture JSON mutation")]
@@ -276,46 +232,12 @@ pub(crate) fn sync_links_rule(
     rule["payload"]["outputSchema"] = json!({
         "type": "object",
         "properties": {
-            "links": {
-                "type": "array",
-                "items": ir::closed_schema(json!({
-                        "op": { "type": "string", "enum": ["add"] },
-                        "sourceType": { "type": "string", "enum": ["compute.QuotaHold"] },
-                        "sourceKey": { "type": "string" },
-                        "link": { "type": "string", "enum": ["resource"] },
-                        "targetType": { "type": "string", "enum": ["compute.TokenPool"] },
-                        "targetKey": { "type": "string" }
-                    }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
-            }
+            "links": { "type": "array", "items": ir::closed_schema(json!({ "op": { "type": "string", "enum": ["add"] }, "sourceType": { "type": "string", "enum": ["compute.QuotaHold"] }, "sourceKey": { "type": "string" }, "link": { "type": "string", "enum": ["resource"] }, "targetType": { "type": "string", "enum": ["compute.TokenPool"] }, "targetKey": { "type": "string" } }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"]) }
         },
         "required": if required_links { json!(["links"]) } else { json!([]) },
         "additionalProperties": false
     });
-    rule["payload"]["graph"] = json!({
-        "nodes": [
-            { "id": "in", "name": "Input", "type": "inputNode", "position": { "x": 0, "y": 0 } },
-            {
-                "id": "expr",
-                "name": "Emit links",
-                "type": "expressionNode",
-                "position": { "x": 100, "y": 0 },
-                "content": {
-                    "expressions": [
-                        {
-                            "id": "e1",
-                            "key": "links",
-                            "value": links_expr
-                        }
-                    ]
-                }
-            },
-            { "id": "out", "name": "Output", "type": "outputNode", "position": { "x": 200, "y": 0 } }
-        ],
-        "edges": [
-            { "id": "e_in", "sourceId": "in", "targetId": "expr" },
-            { "id": "e_out", "sourceId": "expr", "targetId": "out" }
-        ]
-    });
+    rule["payload"]["graph"] = single_expr_graph("Emit links", "links", links_expr);
     rule
 }
 
@@ -328,16 +250,10 @@ pub(crate) fn custom_widened_hold_interface() -> Value {
     custom_iface["name"] = json!("CustomHold");
     custom_iface["payload"]["interface"]["name"] = json!("acme.CustomHold");
     custom_iface["payload"]["interface"]["extends"] = json!(["core.Hold"]);
-    custom_iface["payload"]["interface"]["properties"] = json!([]);
-    custom_iface["payload"]["interface"]["invariants"] = json!([]);
-    custom_iface["payload"]["interface"]["lifecycles"] = json!([]);
-    custom_iface["payload"]["interface"]["links"] = json!([
-        {
-            "id": "resource",
-            "target": "core.Resource",
-            "cardinality": { "to": "many", "from": "many", "required": false }
-        }
-    ]);
+    for field in ["properties", "invariants", "lifecycles"] {
+        custom_iface["payload"]["interface"][field] = json!([]);
+    }
+    custom_iface["payload"]["interface"]["links"] = json!([{ "id": "resource", "target": "core.Resource", "cardinality": { "to": "many", "from": "many", "required": false } }]);
     custom_iface
 }
 
@@ -355,45 +271,14 @@ pub(crate) fn zero_hold_literal_rule() -> Value {
     )]);
     rule["payload"]["ruleId"] = json!("compute.rule.zero_hold");
     rule["payload"]["outputSchema"] = ir::closed_schema(
-        json!({
-            "facts": {
-                "type": "array",
-                "items": ir::closed_schema(json!({
-                        "op": { "type": "string", "enum": ["set"] },
-                        "objectType": { "type": "string", "enum": ["compute.QuotaHold"] },
-                        "key": { "type": "string" },
-                        "property": { "type": "string", "enum": ["quantity"] },
-                        "value": { "type": "number" }
-                    }), &["op", "objectType", "key", "property", "value"])
-            }
-        }),
+        json!({ "facts": { "type": "array", "items": ir::closed_schema(json!({ "op": { "type": "string", "enum": ["set"] }, "objectType": { "type": "string", "enum": ["compute.QuotaHold"] }, "key": { "type": "string" }, "property": { "type": "string", "enum": ["quantity"] }, "value": { "type": "number" } }), &["op", "objectType", "key", "property", "value"]) } }),
         &["facts"],
     );
-    rule["payload"]["graph"] = json!({
-        "nodes": [
-            { "id": "in", "name": "Input", "type": "inputNode", "position": { "x": 0, "y": 0 } },
-            {
-                "id": "expr",
-                "name": "Emit zero quantity",
-                "type": "expressionNode",
-                "position": { "x": 100, "y": 0 },
-                "content": {
-                    "expressions": [
-                        {
-                            "id": "e1",
-                            "key": "facts",
-                            "value": "[{ op: 'set', objectType: 'compute.QuotaHold', key: 'h1', property: 'quantity', value: 0 }]"
-                        }
-                    ]
-                }
-            },
-            { "id": "out", "name": "Output", "type": "outputNode", "position": { "x": 200, "y": 0 } }
-        ],
-        "edges": [
-            { "id": "e_in", "sourceId": "in", "targetId": "expr" },
-            { "id": "e_out", "sourceId": "expr", "targetId": "out" }
-        ]
-    });
+    rule["payload"]["graph"] = single_expr_graph(
+        "Emit zero quantity",
+        "facts",
+        "[{ op: 'set', objectType: 'compute.QuotaHold', key: 'h1', property: 'quantity', value: 0 }]",
+    );
     rule
 }
 
@@ -414,20 +299,13 @@ pub(crate) fn pack_with_place_sync_rule(
     place["dependencies"]
         .as_array_mut()
         .expect("dependencies array")
-        .push(json!({
-            "artifactId": rule_artifact_id,
-            "kind": "rule",
-            "version": "0.1.0",
-            "required": true
-        }));
+        .push(json!({ "artifactId": rule_artifact_id, "kind": "rule", "version": "0.1.0", "required": true }));
     place["payload"]["createLinks"]
         .as_array_mut()
         .expect("createLinks array")
         .retain(|binding| binding["link"] != "resource");
-    place["payload"]["synchronousRule"] = json!({
-        "artifactId": rule_artifact_id,
-        "version": "0.1.0"
-    });
+    place["payload"]["synchronousRule"] =
+        json!({ "artifactId": rule_artifact_id, "version": "0.1.0" });
     pack.push(rule);
     pack
 }
@@ -455,43 +333,21 @@ pub(crate) fn profile_pin(profile_id: &str, members: &[Value], laws: &[&str]) ->
     let digest = profile_digest(profile_id, "0.1.0", &pinned, &laws).expect("pin digest");
     let members: Vec<Value> = pinned
         .iter()
-        .map(|member| {
-            json!({
-                "artifactId": member.artifact_id,
-                "version": member.version,
-                "digest": member.digest,
-            })
-        })
+        .map(|m| json!({ "artifactId": m.artifact_id, "version": m.version, "digest": m.digest }))
         .collect();
     let artifacts: Vec<Value> = envelopes
         .iter()
-        .map(|artifact| {
-            json!({
-                "artifactId": artifact.artifact_id,
-                "kind": serde_json::to_value(artifact.kind()).expect("kind"),
-                "version": artifact.version,
-            })
-        })
+        .map(|a| json!({ "artifactId": a.artifact_id, "kind": serde_json::to_value(a.kind()).expect("kind"), "version": a.version }))
         .collect();
     json!({
-        "irVersion": "0.1",
-        "artifactId": format!("{profile_id}.profile"),
-        "kind": "business_pack",
-        "namespace": profile_id.split('.').next().expect("namespace"),
-        "name": "Test profile pin",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
+        "irVersion": "0.1", "artifactId": format!("{profile_id}.profile"), "kind": "business_pack",
+        "namespace": profile_id.split('.').next().expect("namespace"), "name": "Test profile pin",
+        "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": [],
         "provenance": { "source": "system" },
         "payload": {
-            "packId": profile_id,
-            "packVersion": "0.1.0",
-            "packKind": "composition",
+            "packId": profile_id, "packVersion": "0.1.0", "packKind": "composition",
             "artifacts": artifacts,
-            "extensions": {
-                PROFILE_SLOT: { "members": members, "laws": laws, "digest": digest }
-            }
+            "extensions": { PROFILE_SLOT: { "members": members, "laws": laws, "digest": digest } }
         }
     })
 }

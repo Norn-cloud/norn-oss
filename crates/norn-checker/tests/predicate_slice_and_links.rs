@@ -24,6 +24,7 @@ fn envelope(
 }
 
 fn entity_artifacts() -> TestResult<Vec<ArtifactEnvelope>> {
+    let empty = json!([]);
     let agent = envelope(
         "entity",
         "schedule.Agent.entity",
@@ -31,20 +32,17 @@ fn entity_artifacts() -> TestResult<Vec<ArtifactEnvelope>> {
             "schedule.Agent",
             json!([ir::primitive_property("agent_id", "text")]),
         )),
-        &json!([]),
+        &empty,
     )?;
     let plan = envelope(
         "entity",
         "schedule.Plan.entity",
         &ir::entity(json!({
             "name": "schedule.Plan",
-            "properties": [
-                ir::primitive_property("plan_id", "text"),
-                {"id": "status", "type": ir::enum_type(&["draft", "committed"]), "default": "draft"}
-            ],
+            "properties": [ir::primitive_property("plan_id", "text"), {"id": "status", "type": ir::enum_type(&["draft", "committed"]), "default": "draft"}],
             "lifecycles": [ir::lifecycle("status", &["draft"], &["committed"], json!([ir::transition("commit_plan", &["draft"], "committed")]))]
         })),
-        &json!([]),
+        &empty,
     )?;
     let commitment = envelope(
         "entity",
@@ -58,11 +56,9 @@ fn entity_artifacts() -> TestResult<Vec<ArtifactEnvelope>> {
                 {"id": "ends_at", "type": {"kind": "timestamp", "timezone": "utc"}},
                 {"id": "derived_label", "type": {"kind": "text"}, "computed": "self.agent_id"}
             ],
-            "links": [
-                ir::link("for_agent", "schedule.Agent", "one", "many")
-            ]
+            "links": [ir::link("for_agent", "schedule.Agent", "one", "many")]
         })),
-        &json!([]),
+        &empty,
     )?;
     Ok(vec![agent, plan, commitment])
 }
@@ -71,20 +67,7 @@ fn rule_artifact(rule_links_schema: Option<Value>) -> TestResult<ArtifactEnvelop
     let mut output_props = serde_json::Map::from_iter([
         (
             "facts".to_owned(),
-            json!({
-                "type": "array",
-                "items": ir::closed_schema(json!({
-                        "op": {"type": "string", "enum": ["create"]},
-                        "objectType": {"type": "string", "enum": ["schedule.Commitment"]},
-                        "key": {"type": "string"},
-                        "values": ir::closed_schema(json!({
-                                "commitment_id": {"type": "string"},
-                                "agent_id": {"type": "string"},
-                                "starts_at": {"type": "string"},
-                                "ends_at": {"type": "string"}
-                            }), &["commitment_id", "agent_id", "starts_at", "ends_at"])
-                    }), &["op", "objectType", "key", "values"])
-            }),
+            json!({ "type": "array", "items": ir::closed_schema(json!({ "op": {"type": "string", "enum": ["create"]}, "objectType": {"type": "string", "enum": ["schedule.Commitment"]}, "key": {"type": "string"}, "values": ir::closed_schema(json!({ "commitment_id": {"type": "string"}, "agent_id": {"type": "string"}, "starts_at": {"type": "string"}, "ends_at": {"type": "string"} }), &["commitment_id", "agent_id", "starts_at", "ends_at"]) }), &["op", "objectType", "key", "values"]) }),
         ),
         (
             "commands".to_owned(),
@@ -104,20 +87,10 @@ fn rule_artifact(rule_links_schema: Option<Value>) -> TestResult<ArtifactEnvelop
         "rule",
         "schedule.batch.rule",
         &json!({
-            "ruleId": "schedule.batch",
-            "ruleVersion": "2.0",
-            "contract": "decide",
+            "ruleId": "schedule.batch", "ruleVersion": "2.0", "contract": "decide",
             "scopeRequired": ["orgId", "environmentId"],
-            "inputSchema": ir::closed_schema(json!({
-                    "slice": ir::empty_schema(),
-                    "event": ir::empty_schema()
-                }), &["slice", "event"]),
-            "outputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": output_props,
-                "required": required
-            },
+            "inputSchema": ir::closed_schema(json!({ "slice": ir::empty_schema(), "event": ir::empty_schema() }), &["slice", "event"]),
+            "outputSchema": { "type": "object", "additionalProperties": false, "properties": output_props, "required": required },
             "graph": {
                 "contentType": "application/vnd.gorules.decision",
                 "nodes": [
@@ -125,10 +98,7 @@ fn rule_artifact(rule_links_schema: Option<Value>) -> TestResult<ArtifactEnvelop
                     {"id": "decision", "name": "decision", "type": "decisionTableNode", "content": {"hitPolicy": "first", "inputs": [{"id": "condition", "name": "condition", "type": "expression"}], "outputs": [{"id": "out_facts", "name": "facts", "field": "facts"}, {"id": "out_commands", "name": "commands", "field": "commands"}, {"id": "out_timers", "name": "timers", "field": "timers"}], "rules": [{"_id": "row_0", "condition": "", "out_facts": "[]", "out_commands": "[]", "out_timers": "[]"}]}},
                     {"id": "out", "name": "output", "type": "outputNode"}
                 ],
-                "edges": [
-                    {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
-                    {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
-                ]
+                "edges": [{"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"}, {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}]
             }
         }),
         &json!([]),
@@ -145,42 +115,15 @@ fn base_artifacts(
         "action",
         "schedule.plan.commit.action",
         &json!({
-            "actionId": "schedule.plan.commit",
-            "title": "Commit Plan",
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true,
-            "ledgered": true,
-            "inputSchema": ir::closed_schema(json!({
-                    "plan_id": {"type": "string"},
-                    "agent_id": {"type": "string"},
-                    "window_start": {"type": "string"},
-                    "window_end": {"type": "string"},
-                    "count_limit": {"type": "integer"}
-                }), &["plan_id", "agent_id", "window_start", "window_end", "count_limit"]),
+            "actionId": "schedule.plan.commit", "title": "Commit Plan",
+            "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true,
+            "inputSchema": ir::closed_schema(json!({ "plan_id": {"type": "string"}, "agent_id": {"type": "string"}, "window_start": {"type": "string"}, "window_end": {"type": "string"}, "count_limit": {"type": "integer"} }), &["plan_id", "agent_id", "window_start", "window_end", "count_limit"]),
             "outputSchema": ir::empty_schema(),
-            "slice": [
-                {
-                    "name": "agent",
-                    "objectType": "schedule.Agent",
-                    "key": {"property": {"from": "input", "property": "agent_id"}}
-                },
-                slice_entry
-            ],
+            "slice": [{ "name": "agent", "objectType": "schedule.Agent", "key": {"property": {"from": "input", "property": "agent_id"}} }, slice_entry],
             "preconditions": ["len(slice.existing) >= 0"],
-            "writes": [
-                {"entityKind": "schedule.Plan", "change": "modified"},
-                {"entityKind": "schedule.Commitment", "change": "created"}
-            ],
+            "writes": [{"entityKind": "schedule.Plan", "change": "modified"}, {"entityKind": "schedule.Commitment", "change": "created"}],
             "synchronousRule": {"artifactId": "schedule.batch.rule", "version": "1.0.0"},
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectKind": "schedule.Plan",
-                "objectIdField": "plan_id",
-                "entityArtifactId": "schedule.Plan.entity",
-                "entityArtifactVersion": "1.0.0",
-                "lifecycle": "status",
-                "transition": "commit_plan"
-            }
+            "effectProgram": { "kind": "fire_transition", "objectKind": "schedule.Plan", "objectIdField": "plan_id", "entityArtifactId": "schedule.Plan.entity", "entityArtifactVersion": "1.0.0", "lifecycle": "status", "transition": "commit_plan" }
         }),
         &json!([ir::dependency("schedule.batch.rule", "rule", "1.0.0")]),
     )?);
@@ -193,35 +136,15 @@ fn check(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
 
 fn valid_predicate_slice() -> Value {
     json!({
-        "name": "existing",
-        "objectType": "schedule.Commitment",
-        "key": {
-            "predicate": {
-                "filter": {"agent_id": "agent_id"},
-                "window": {
-                    "property": "starts_at",
-                    "start": "window_start",
-                    "end": "window_end",
-                    "startInclusive": true,
-                    "endInclusive": false
-                },
-                "maxItems": 25
-            }
-        }
+        "name": "existing", "objectType": "schedule.Commitment",
+        "key": { "predicate": { "filter": {"agent_id": "agent_id"}, "window": { "property": "starts_at", "start": "window_start", "end": "window_end", "startInclusive": true, "endInclusive": false }, "maxItems": 25 } }
     })
 }
 
 fn valid_links_schema() -> Value {
     json!({
         "type": "array",
-        "items": ir::closed_schema(json!({
-                "op": {"type": "string", "enum": ["add"]},
-                "sourceType": {"type": "string", "enum": ["schedule.Commitment"]},
-                "sourceKey": {"type": "string"},
-                "link": {"type": "string", "enum": ["for_agent"]},
-                "targetType": {"type": "string", "enum": ["schedule.Agent"]},
-                "targetKey": {"type": "string"}
-            }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
+        "items": ir::closed_schema(json!({ "op": {"type": "string", "enum": ["add"]}, "sourceType": {"type": "string", "enum": ["schedule.Commitment"]}, "sourceKey": {"type": "string"}, "link": {"type": "string", "enum": ["for_agent"]}, "targetType": {"type": "string", "enum": ["schedule.Agent"]}, "targetKey": {"type": "string"} }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
     })
 }
 
@@ -236,46 +159,31 @@ fn admits_valid_predicate_slice_and_checked_decision_links() -> TestResult {
 #[test]
 fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_slices() -> TestResult
 {
-    let computed = json!({
-        "name": "existing",
-        "objectType": "schedule.Commitment",
-        "key": {"predicate": {"filter": {"derived_label": "agent_id"}}}
-    });
-    assert!(
-        !check(&base_artifacts(&computed, None)?).is_empty(),
-        "computed property must fail closed"
-    );
-
-    let mismatch = json!({
-        "name": "existing",
-        "objectType": "schedule.Commitment",
-        "key": {"predicate": {"filter": {"agent_id": "count_limit"}}}
-    });
-    assert!(
-        !check(&base_artifacts(&mismatch, None)?).is_empty(),
-        "type mismatch must fail closed"
-    );
-
-    let optional = json!({
-        "name": "existing",
-        "objectType": "schedule.Commitment",
-        "optional": true,
-        "key": {"predicate": {"filter": {"agent_id": "agent_id"}}}
-    });
-    assert!(
-        !check(&base_artifacts(&optional, None)?).is_empty(),
-        "optional predicate slice must fail closed"
-    );
-
-    for bad_cap in [0_u32, 1001_u32] {
-        let capped = json!({
-            "name": "existing",
-            "objectType": "schedule.Commitment",
-            "key": {"predicate": {"filter": {"agent_id": "agent_id"}, "maxItems": bad_cap}}
-        });
+    for (label, slice) in [
+        (
+            "computed property",
+            json!({ "name": "existing", "objectType": "schedule.Commitment", "key": {"predicate": {"filter": {"derived_label": "agent_id"}}} }),
+        ),
+        (
+            "type mismatch",
+            json!({ "name": "existing", "objectType": "schedule.Commitment", "key": {"predicate": {"filter": {"agent_id": "count_limit"}}} }),
+        ),
+        (
+            "optional predicate slice",
+            json!({ "name": "existing", "objectType": "schedule.Commitment", "optional": true, "key": {"predicate": {"filter": {"agent_id": "agent_id"}}} }),
+        ),
+        (
+            "maxItems=0",
+            json!({ "name": "existing", "objectType": "schedule.Commitment", "key": {"predicate": {"filter": {"agent_id": "agent_id"}, "maxItems": 0}} }),
+        ),
+        (
+            "maxItems=1001",
+            json!({ "name": "existing", "objectType": "schedule.Commitment", "key": {"predicate": {"filter": {"agent_id": "agent_id"}, "maxItems": 1001}} }),
+        ),
+    ] {
         assert!(
-            !check(&base_artifacts(&capped, None)?).is_empty(),
-            "maxItems={bad_cap} must fail closed"
+            !check(&base_artifacts(&slice, None)?).is_empty(),
+            "{label} must fail closed"
         );
     }
     Ok(())
@@ -315,19 +223,11 @@ fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
         &valid_predicate_slice(),
         Some(json!({
             "type": "array",
-            "items": ir::closed_schema(json!({
-                    "op": {"type": "string", "enum": ["add", "remove"]},
-                    "sourceType": {"type": "string", "enum": ["schedule.Agent"]},
-                    "sourceKey": {"type": "string"},
-                    "link": {"type": "string", "enum": ["preferred_plan"]},
-                    "targetType": {"type": "string", "enum": ["schedule.Plan"]},
-                    "targetKey": {"type": "string"}
-                }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
+            "items": ir::closed_schema(json!({ "op": {"type": "string", "enum": ["add", "remove"]}, "sourceType": {"type": "string", "enum": ["schedule.Agent"]}, "sourceKey": {"type": "string"}, "link": {"type": "string", "enum": ["preferred_plan"]}, "targetType": {"type": "string", "enum": ["schedule.Plan"]}, "targetKey": {"type": "string"} }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
         })),
     )?;
-    let agent_payload = serde_json::to_value(artifacts[0].payload.to_json_value())?;
+    let mut payload = serde_json::to_value(artifacts[0].payload.to_json_value())?;
     let mut agent_json = serde_json::to_value(&artifacts[0])?;
-    let mut payload = agent_payload;
     payload["objectType"]["links"] =
         json!([ir::link("preferred_plan", "schedule.Plan", "one", "many")]);
     agent_json["payload"] = payload;
@@ -362,34 +262,27 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         let mut artifacts = base_artifacts(&valid_slice, Some(links))?;
         let mut commitment_json = serde_json::to_value(&artifacts[2])?;
         commitment_json["payload"]["objectType"]["links"] = json!([{
-            "id": "for_agent",
-            "target": "schedule.Agent",
-            "cardinality": {"to": "one", "from": "many"},
-            "properties": [
-                ir::primitive_property("role", "text"),
-                {"id": "tag", "type": {"kind": "text"}, "computed": "self.role"}
-            ]
+            "id": "for_agent", "target": "schedule.Agent", "cardinality": {"to": "one", "from": "many"},
+            "properties": [ir::primitive_property("role", "text"), {"id": "tag", "type": {"kind": "text"}, "computed": "self.role"}]
         }]);
         artifacts[2] = serde_json::from_value(commitment_json)?;
         Ok(artifacts)
     };
 
-    let ok_artifacts = with_link_props(ir::closed_schema(
+    let ok_findings = check(&with_link_props(ir::closed_schema(
         json!({"role": {"type": "string"}}),
         &["role"],
-    ))?;
-    let ok_findings = check(&ok_artifacts);
+    ))?);
     assert_eq!(
         ok_findings,
         [],
         "valid link values schema should pass: {ok_findings:?}"
     );
 
-    let computed_artifacts = with_link_props(ir::closed_schema(
+    let computed_findings = check(&with_link_props(ir::closed_schema(
         json!({"tag": {"type": "string"}}),
         &["tag"],
-    ))?;
-    let computed_findings = check(&computed_artifacts);
+    ))?);
     assert!(
         computed_findings
             .iter()
@@ -397,11 +290,10 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "computed link property in values must fail closed; got {computed_findings:?}"
     );
 
-    let mismatch_artifacts = with_link_props(ir::closed_schema(
+    let mismatch_findings = check(&with_link_props(ir::closed_schema(
         json!({"role": {"type": "integer"}}),
         &["role"],
-    ))?;
-    let mismatch_findings = check(&mismatch_artifacts);
+    ))?);
     assert!(
         mismatch_findings
             .iter()
@@ -426,59 +318,34 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
     ];
 
     for (field_name, field_schema) in non_scalar_inputs {
-        let filter_slice = json!({
-            "name": "existing",
-            "objectType": "schedule.Commitment",
-            "key": {"predicate": {"filter": {"agent_id": field_name}}}
-        });
-        let mut filter_artifacts = base_artifacts(&filter_slice, None)?;
-        let action_idx = filter_artifacts.len() - 1;
-        let mut action_json = serde_json::to_value(&filter_artifacts[action_idx])?;
-        action_json["payload"]["inputSchema"]["properties"][field_name] = field_schema.clone();
-        action_json["payload"]["inputSchema"]["required"]
-            .as_array_mut()
-            .ok_or("required array")?
-            .push(json!(field_name));
-        filter_artifacts[action_idx] = serde_json::from_value(action_json)?;
-        let findings = check(&filter_artifacts);
-        assert!(
-            findings
-                .iter()
-                .any(|d| d.message.contains("cannot be compared with property")),
-            "non-scalar filter input {field_name} must fail closed; got {findings:?}"
-        );
-
-        let window_slice = json!({
-            "name": "existing",
-            "objectType": "schedule.Commitment",
-            "key": {
-                "predicate": {
-                    "window": {
-                        "property": "starts_at",
-                        "start": field_name,
-                        "end": "window_end",
-                        "startInclusive": true,
-                        "endInclusive": false
-                    }
-                }
-            }
-        });
-        let mut window_artifacts = base_artifacts(&window_slice, None)?;
-        let action_idx = window_artifacts.len() - 1;
-        let mut action_json = serde_json::to_value(&window_artifacts[action_idx])?;
-        action_json["payload"]["inputSchema"]["properties"][field_name] = field_schema;
-        action_json["payload"]["inputSchema"]["required"]
-            .as_array_mut()
-            .ok_or("required array")?
-            .push(json!(field_name));
-        window_artifacts[action_idx] = serde_json::from_value(action_json)?;
-        let findings = check(&window_artifacts);
-        assert!(
-            findings
-                .iter()
-                .any(|d| d.message.contains("cannot be compared with property")),
-            "non-scalar window input {field_name} must fail closed; got {findings:?}"
-        );
+        let slices = [
+            (
+                "filter",
+                json!({ "name": "existing", "objectType": "schedule.Commitment", "key": {"predicate": {"filter": {"agent_id": field_name}}} }),
+            ),
+            (
+                "window",
+                json!({ "name": "existing", "objectType": "schedule.Commitment", "key": { "predicate": { "window": { "property": "starts_at", "start": field_name, "end": "window_end", "startInclusive": true, "endInclusive": false } } } }),
+            ),
+        ];
+        for (kind, slice) in slices {
+            let mut artifacts = base_artifacts(&slice, None)?;
+            let action_idx = artifacts.len() - 1;
+            let mut action_json = serde_json::to_value(&artifacts[action_idx])?;
+            action_json["payload"]["inputSchema"]["properties"][field_name] = field_schema.clone();
+            action_json["payload"]["inputSchema"]["required"]
+                .as_array_mut()
+                .ok_or("required array")?
+                .push(json!(field_name));
+            artifacts[action_idx] = serde_json::from_value(action_json)?;
+            let findings = check(&artifacts);
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.message.contains("cannot be compared with property")),
+                "non-scalar {kind} input {field_name} must fail closed; got {findings:?}"
+            );
+        }
     }
     Ok(())
 }

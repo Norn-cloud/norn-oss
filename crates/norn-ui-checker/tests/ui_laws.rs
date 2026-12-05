@@ -67,36 +67,18 @@ fn widget() -> Value {
         "widget",
         WIDGET_ID,
         &json!({
-            "widgetVersion": "0.1", "widgetId": WIDGET_ID,
-            "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-            "actionBindings": [], "permissions": [],
+            "widgetVersion": "0.1", "widgetId": WIDGET_ID, "dataDependencies": [],
+            "viewStates": [{ "stateId": "ready", "kind": "ready" }], "actionBindings": [], "permissions": [],
             "ux": {
-                "uxVersion": "0.1", "pages": [{
-                    "pageId": "main", "name": "Main", "contextParams": [],
-                    "root": node("root", &json!({ "kind": "section", "section": {
-                        "sectionId": "main", "kind": "section", "label": { "en": "Main" },
-                        "fields": [], "order": 1
-                    }}), &json!([node("invoke", &json!({ "kind": "action", "placementId": "invoke" }), &json!([]))]))
-                }],
+                "uxVersion": "0.1",
+                "pages": [{ "pageId": "main", "name": "Main", "contextParams": [], "root": node("root", &json!({ "kind": "section", "section": { "sectionId": "main", "kind": "section", "label": { "en": "Main" }, "fields": [], "order": 1 } }), &json!([node("invoke", &json!({ "kind": "action", "placementId": "invoke" }), &json!([]))])) }],
                 "dataBindings": [], "fields": [], "forms": [], "navigationItems": [], "overrides": [],
-                "actionBindings": [{
-                    "bindingId": "invoke", "action": { "id": ACTION_ID, "version": "0.1.0" },
-                    "inputMapping": {}, "inputs": {}, "requiredCapability": "test.invoke"
-                }],
-                "actionPlacements": [{
-                    "placementId": "invoke", "bindingId": "invoke", "label": { "en": "Invoke" },
-                    "location": "toolbar", "order": 1, "selectionInputMapping": {},
-                    "confirmation": confirmation("none")
-                }]
+                "actionBindings": [{ "bindingId": "invoke", "action": { "id": ACTION_ID, "version": "0.1.0" }, "inputMapping": {}, "inputs": {}, "requiredCapability": "test.invoke" }],
+                "actionPlacements": [{ "placementId": "invoke", "bindingId": "invoke", "label": { "en": "Invoke" }, "location": "toolbar", "order": 1, "selectionInputMapping": {}, "confirmation": confirmation("none") }]
             }
         }),
     );
-    value.set(
-        "dependencies",
-        json!([{
-            "artifactId": ACTION_ID, "kind": "action", "version": "0.1.0", "required": true
-        }]),
-    );
+    value.set("dependencies", json!([{ "artifactId": ACTION_ID, "kind": "action", "version": "0.1.0", "required": true }]));
     value
 }
 
@@ -279,27 +261,18 @@ fn currencies_and_shell_codes_match_exactly() {
 }
 
 fn dialog(widget: &mut Value, blocking: bool, binding: Option<&str>, methods: &Value) {
-    widget
+    let root = widget
         .at_mut("payload")
         .at_mut("ux")
         .at_mut("pages")
         .at_mut(0)
-        .at_mut("root")
-        .set(
-            "component",
-            json!({
-                "kind": "dialog", "blocking": blocking, "dismissalMethods": methods
-            }),
-        );
+        .at_mut("root");
+    root.set(
+        "component",
+        json!({ "kind": "dialog", "blocking": blocking, "dismissalMethods": methods }),
+    );
     if let Some(binding) = binding {
-        widget
-            .at_mut("payload")
-            .at_mut("ux")
-            .at_mut("pages")
-            .at_mut(0)
-            .at_mut("root")
-            .at_mut("component")
-            .set("bindingId", json!(binding));
+        root.at_mut("component").set("bindingId", json!(binding));
     }
 }
 
@@ -366,10 +339,7 @@ fn with_form(mut widget: Value) -> Value {
     ux.at_mut("actionPlacements")
         .at_mut(0)
         .set("formId", json!("input"));
-    ux.set("forms", json!([{
-        "formId": "input", "mode": "action_input", "inputNames": [], "submitBindingId": "invoke",
-        "submit": { "label": { "en": "Submit" }, "confirmation": confirmation("none") }
-    }]));
+    ux.set("forms", json!([{ "formId": "input", "mode": "action_input", "inputNames": [], "submitBindingId": "invoke", "submit": { "label": { "en": "Submit" }, "confirmation": confirmation("none") } }]));
     ux.at_mut("pages")
         .at_mut(0)
         .at_mut("root")
@@ -447,20 +417,14 @@ fn baseline() -> Value {
     baseline
         .at_mut("payload")
         .set("widgetId", json!("test.baseline"));
-    baseline
+    let root = baseline
         .at_mut("payload")
         .at_mut("ux")
         .at_mut("pages")
         .at_mut(0)
-        .at_mut("root")
-        .set("nodeId", json!("baseline-root"));
-    baseline
-        .at_mut("payload")
-        .at_mut("ux")
-        .at_mut("pages")
-        .at_mut(0)
-        .at_mut("root")
-        .set("semanticId", json!("baseline-root"));
+        .at_mut("root");
+    root.set("nodeId", json!("baseline-root"));
+    root.set("semanticId", json!("baseline-root"));
     baseline
 }
 
@@ -520,24 +484,16 @@ fn transition_entity() -> Value {
         "entity",
         "test.Record.entity",
         &json!({
-            "entityVersion": "2.0", "objectType": {
-                "name": "test.Record", "properties": [
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "test.Record",
+                "properties": [
                     { "id": "id", "type": { "kind": "text" } },
                     { "id": "business_key", "type": { "kind": "text" } },
-                    { "id": "status", "type": { "kind": "enum", "values": [
-                        { "value": "draft" }, { "value": "review" }, { "value": "done" }
-                    ] }, "default": "draft" }
-                ], "identity": [
-                    { "name": "primary", "properties": ["id"] },
-                    { "name": "business", "properties": ["business_key"] }
+                    { "id": "status", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "review" }, { "value": "done" }] }, "default": "draft" }
                 ],
-                "lifecycles": [{
-                    "property": "status", "initial": ["draft"], "terminal": ["done"],
-                    "transitions": [
-                        { "id": "review_enter", "from": ["draft"], "to": "review" },
-                        { "id": "finish", "from": ["draft", "review"], "to": "done" }
-                    ]
-                }]
+                "identity": [{ "name": "primary", "properties": ["id"] }, { "name": "business", "properties": ["business_key"] }],
+                "lifecycles": [{ "property": "status", "initial": ["draft"], "terminal": ["done"], "transitions": [{ "id": "review_enter", "from": ["draft"], "to": "review" }, { "id": "finish", "from": ["draft", "review"], "to": "done" }] }]
             }
         }),
     )
@@ -545,33 +501,19 @@ fn transition_entity() -> Value {
 
 fn transition_action() -> Value {
     let mut action = action();
-    action.at_mut("payload").set(
-        "inputSchema",
-        json!({
-            "type": "object", "properties": { "id": { "type": "string" } },
-            "required": ["id"], "additionalProperties": false
-        }),
-    );
-    action.at_mut("payload").set(
+    let payload = action.at_mut("payload");
+    payload.set("inputSchema", json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }));
+    payload.set(
         "writes",
         json!([{ "entityKind": "test.Record", "change": "modified" }]),
     );
-    action.at_mut("payload").set(
-        "effectProgram",
-        json!({
-            "kind": "fire_transition", "objectIdField": "id", "objectKind": "test.Record",
-            "entityArtifactId": "test.Record.entity", "entityArtifactVersion": "0.1.0",
-            "lifecycle": "status", "transition": "finish"
-        }),
-    );
+    payload.set("effectProgram", json!({ "kind": "fire_transition", "objectIdField": "id", "objectKind": "test.Record", "entityArtifactId": "test.Record.entity", "entityArtifactVersion": "0.1.0", "lifecycle": "status", "transition": "finish" }));
     action
 }
 
 fn transition_widget() -> Value {
     let mut widget = widget();
-    widget.at_mut("dependencies").as_array_mut().req("dependencies").push(json!({
-        "artifactId": "test.Record.entity", "kind": "entity", "version": "0.1.0", "required": true
-    }));
+    widget.at_mut("dependencies").as_array_mut().req("dependencies").push(json!({ "artifactId": "test.Record.entity", "kind": "entity", "version": "0.1.0", "required": true }));
     let ux = widget.at_mut("payload").at_mut("ux");
     ux.at_mut("pages").at_mut(0).at_mut("root").set(
         "component",
@@ -580,10 +522,7 @@ fn transition_widget() -> Value {
     ux.at_mut("actionPlacements")
         .at_mut(0)
         .set("location", json!("detail"));
-    ux.set("dataBindings", json!([{
-        "bindingId": "record", "object": { "id": "test.Record.entity", "version": "0.1.0" },
-        "query": { "kind": "object_detail", "key": [{ "propertyId": "id", "value": { "kind": "literal", "value": "1" } }] }
-    }]));
+    ux.set("dataBindings", json!([{ "bindingId": "record", "object": { "id": "test.Record.entity", "version": "0.1.0" }, "query": { "kind": "object_detail", "key": [{ "propertyId": "id", "value": { "kind": "literal", "value": "1" } }] } }]));
     ux.at_mut("actionBindings")
         .at_mut(0)
         .set("inputMapping", json!({ "id": "input.recordKey" }));
@@ -596,15 +535,7 @@ fn transition_widget() -> Value {
 fn transition_context_widget() -> Value {
     let mut widget = transition_widget();
     let ux = widget.at_mut("payload").at_mut("ux");
-    ux.at_mut("pages").at_mut(0).set(
-        "contextParams",
-        json!([{
-            "paramId": "runtimeId",
-            "type": "text",
-            "required": true,
-            "runtimeKeyOf": { "id": "test.Record.entity", "version": "0.1.0" }
-        }]),
-    );
+    ux.at_mut("pages").at_mut(0).set("contextParams", json!([{ "paramId": "runtimeId", "type": "text", "required": true, "runtimeKeyOf": { "id": "test.Record.entity", "version": "0.1.0" } }]));
     ux.at_mut("actionBindings")
         .at_mut(0)
         .at_mut("inputs")
@@ -619,82 +550,15 @@ fn transition_context_widget() -> Value {
 fn transition_form_widget(location: &str) -> Value {
     let mut widget = transition_widget();
     let ux = widget.at_mut("payload").at_mut("ux");
-    ux.set(
-        "forms",
-        json!([{
-            "formId": "transition-form",
-            "mode": "action_input",
-            "inputNames": [],
-            "dataBindingId": "record",
-            "submitBindingId": "invoke",
-            "submit": {
-                "label": { "en": "Submit transition" },
-                "confirmation": { "severity": "safe", "strength": "none" }
-            }
-        }]),
-    );
-    ux.set(
-        "actionPlacements",
-        json!([{
-            "placementId": "open-transition-form",
-            "bindingId": "invoke",
-            "label": { "en": "Open transition form" },
-            "formId": "transition-form",
-            "location": location,
-            "order": 1,
-            "selectionBindingId": "record",
-            "selectionInputMapping": {},
-            "confirmation": { "severity": "safe", "strength": "none" }
-        }]),
-    );
-    ux.at_mut("dataBindings").at_mut(0).set(
-        "query",
-        json!({
-            "kind": "object_list",
-            "filters": [],
-            "sort": [],
-            "page": { "size": 10, "maxSize": 10 }
-        }),
-    );
+    ux.set("forms", json!([{ "formId": "transition-form", "mode": "action_input", "inputNames": [], "dataBindingId": "record", "submitBindingId": "invoke", "submit": { "label": { "en": "Submit transition" }, "confirmation": { "severity": "safe", "strength": "none" } } }]));
+    ux.set("actionPlacements", json!([{ "placementId": "open-transition-form", "bindingId": "invoke", "label": { "en": "Open transition form" }, "formId": "transition-form", "location": location, "order": 1, "selectionBindingId": "record", "selectionInputMapping": {}, "confirmation": { "severity": "safe", "strength": "none" } }]));
+    ux.at_mut("dataBindings").at_mut(0).set("query", json!({ "kind": "object_list", "filters": [], "sort": [], "page": { "size": 10, "maxSize": 10 } }));
     let root = ux.at_mut("pages").at_mut(0).at_mut("root");
-    root.set(
-        "component",
-        json!({
-            "kind": "section",
-            "section": {
-                "sectionId": "transition-section",
-                "kind": "section",
-                "label": { "en": "Transition" },
-                "fields": [],
-                "order": 1
-            }
-        }),
-    );
-    root.set(
-        "children",
-        json!([
-            {
-                "nodeId": "transition-list-node",
-                "semanticId": "transition-list",
-                "component": {
-                    "kind": "list",
-                    "dataBindingId": "record",
-                    "fields": [],
-                    "selection": if location == "selection" { "single" } else { "none" }
-                },
-                "children": [node(
-                    "open-transition-form-node",
-                    &json!({ "kind": "action", "placementId": "open-transition-form" }),
-                    &json!([])
-                )]
-            },
-            node(
-                "transition-form-node",
-                &json!({ "kind": "form", "formId": "transition-form" }),
-                &json!([])
-            )
-        ]),
-    );
+    root.set("component", json!({ "kind": "section", "section": { "sectionId": "transition-section", "kind": "section", "label": { "en": "Transition" }, "fields": [], "order": 1 } }));
+    root.set("children", json!([
+        { "nodeId": "transition-list-node", "semanticId": "transition-list", "component": { "kind": "list", "dataBindingId": "record", "fields": [], "selection": if location == "selection" { "single" } else { "none" } }, "children": [node("open-transition-form-node", &json!({ "kind": "action", "placementId": "open-transition-form" }), &json!([]))] },
+        node("transition-form-node", &json!({ "kind": "form", "formId": "transition-form" }), &json!([]))
+    ]));
     widget
 }
 
@@ -753,58 +617,48 @@ fn lifecycle_conditions_and_authoritative_runtime_targets_are_admitted() {
 
 #[test]
 fn lifecycle_target_rejects_context_parameter_even_when_its_runtime_key_marker_matches() {
-    let widget = transition_context_widget();
-    assert_exact(
-        &findings_with(widget, vec![transition_action(), transition_entity()], &[]),
-        ACTION_PATH,
-        "UI law: runtime-key context parameters are not supported for transitions yet",
-    );
-
-    let mut wrong_type = transition_context_widget();
-    wrong_type["payload"]["ux"]["pages"][0]["contextParams"][0]["type"] = json!("integer");
-    assert_exact(
-        &findings_with(
-            wrong_type,
-            vec![transition_action(), transition_entity()],
-            &[],
+    type ContextCase<'a> = (fn(&mut Value), &'a str, &'a str);
+    const NOT_SUPPORTED: &str =
+        "UI law: runtime-key context parameters are not supported for transitions yet";
+    const REQ_TEXT: &str = "runtimeKeyOf requires a required text context parameter";
+    let cases: [ContextCase<'_>; 5] = [
+        (|_| {}, ACTION_PATH, NOT_SUPPORTED),
+        (
+            |w| w["payload"]["ux"]["pages"][0]["contextParams"][0]["type"] = json!("integer"),
+            "/payload/ux/pages/0/contextParams/0/runtimeKeyOf",
+            REQ_TEXT,
         ),
-        "/payload/ux/pages/0/contextParams/0/runtimeKeyOf",
-        "runtimeKeyOf requires a required text context parameter",
-    );
-
-    let mut optional = transition_context_widget();
-    optional["payload"]["ux"]["pages"][0]["contextParams"][0]["required"] = json!(false);
-    assert_exact(
-        &findings_with(
-            optional,
-            vec![transition_action(), transition_entity()],
-            &[],
+        (
+            |w| w["payload"]["ux"]["pages"][0]["contextParams"][0]["required"] = json!(false),
+            "/payload/ux/pages/0/contextParams/0/runtimeKeyOf",
+            REQ_TEXT,
         ),
-        "/payload/ux/pages/0/contextParams/0/runtimeKeyOf",
-        "runtimeKeyOf requires a required text context parameter",
-    );
-
-    let mut unknown = transition_context_widget();
-    unknown["payload"]["ux"]["actionBindings"][0]["inputMapping"]["id"] =
-        json!("input.context.missing");
-    assert_exact(
-        &findings_with(unknown, vec![transition_action(), transition_entity()], &[]),
-        ACTION_PATH,
-        "UI law: runtime-key context parameters are not supported for transitions yet",
-    );
-
-    let mut wrong_entity = transition_context_widget();
-    wrong_entity["payload"]["ux"]["pages"][0]["contextParams"][0]["runtimeKeyOf"]["id"] =
-        json!("crm.Customer.entity");
-    assert_exact(
-        &findings_with(
-            wrong_entity,
-            vec![transition_action(), transition_entity()],
-            &[],
+        (
+            |w| {
+                w["payload"]["ux"]["actionBindings"][0]["inputMapping"]["id"] =
+                    json!("input.context.missing");
+            },
+            ACTION_PATH,
+            NOT_SUPPORTED,
         ),
-        ACTION_PATH,
-        "UI law: runtime-key context parameters are not supported for transitions yet",
-    );
+        (
+            |w| {
+                w["payload"]["ux"]["pages"][0]["contextParams"][0]["runtimeKeyOf"]["id"] =
+                    json!("crm.Customer.entity");
+            },
+            ACTION_PATH,
+            NOT_SUPPORTED,
+        ),
+    ];
+    for (mutate, pointer, message) in cases {
+        let mut widget = transition_context_widget();
+        mutate(&mut widget);
+        assert_exact(
+            &findings_with(widget, vec![transition_action(), transition_entity()], &[]),
+            pointer,
+            message,
+        );
+    }
 }
 
 #[test]

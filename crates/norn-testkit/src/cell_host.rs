@@ -862,14 +862,11 @@ pub const LAW_THING: &str = "law.Thing";
 /// and is also addressed through its base type ([`law_alias`]).
 pub const LAW_CHILD: &str = "law.Child";
 
-/// The law machine's object types: its model ([`MemoryCell::with_types`]).
-/// Hosts with a store model declare the same types (with the `v` property).
-#[must_use]
-pub fn law_object_types() -> Vec<ObjectTypeDef> {
-    let link = |id: &str, to: Multiplicity| Link {
+fn stub_link(id: &str, target: &str, to: Multiplicity) -> Link {
+    Link {
         id: LinkId(id.to_owned()),
         description: None,
-        target: ObjectTypeName(LAW_THING.to_owned()),
+        target: ObjectTypeName(target.to_owned()),
         cardinality: LinkCardinality {
             to,
             from: Multiplicity::Many,
@@ -878,8 +875,11 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
         inverse: None,
         acyclic: false,
         properties: Vec::new(),
-    };
-    let object_type = |name: &str, extends: Option<&str>, links: Vec<Link>| ObjectTypeDef {
+    }
+}
+
+fn stub_object_type(name: &str, extends: Option<&str>, links: Vec<Link>) -> ObjectTypeDef {
+    ObjectTypeDef {
         immutable: false,
         role: None,
         name: ObjectTypeName(name.to_owned()),
@@ -897,17 +897,23 @@ pub fn law_object_types() -> Vec<ObjectTypeDef> {
         accounting_leg: None,
         distinct_from: Vec::new(),
         consumption: ConsumptionMode::Unrestricted,
-    };
+    }
+}
+
+/// The law machine's object types: its model ([`MemoryCell::with_types`]).
+/// Hosts with a store model declare the same types (with the `v` property).
+#[must_use]
+pub fn law_object_types() -> Vec<ObjectTypeDef> {
     vec![
-        object_type(
+        stub_object_type(
             LAW_THING,
             None,
             vec![
-                link(LAW_LINK, Multiplicity::Many),
-                link(LAW_OWNER, Multiplicity::One),
+                stub_link(LAW_LINK, LAW_THING, Multiplicity::Many),
+                stub_link(LAW_OWNER, LAW_THING, Multiplicity::One),
             ],
         ),
-        object_type(LAW_CHILD, Some(LAW_THING), Vec::new()),
+        stub_object_type(LAW_CHILD, Some(LAW_THING), Vec::new()),
     ]
 }
 
@@ -3399,48 +3405,16 @@ pub const OVERRIDE_CHILD: &str = "override.Child";
 /// `override.Child`.
 #[must_use]
 pub fn override_object_types() -> Vec<ObjectTypeDef> {
-    let owner = |target: &str, to: Multiplicity| Link {
-        id: LinkId(LAW_OWNER.to_owned()),
-        description: None,
-        target: ObjectTypeName(target.to_owned()),
-        cardinality: LinkCardinality {
-            to,
-            from: Multiplicity::Many,
-            required: false,
-        },
-        inverse: None,
-        acyclic: false,
-        properties: Vec::new(),
-    };
-    let object_type = |name: &str, extends: Option<&str>, link: Link| ObjectTypeDef {
-        immutable: false,
-        role: None,
-        name: ObjectTypeName(name.to_owned()),
-        description: None,
-        status: ResourceStatus::default(),
-        extends: extends.map(|name| ObjectTypeName(name.to_owned())),
-        implements: Vec::new(),
-        markings: Vec::new(),
-        properties: Vec::new(),
-        links: vec![link],
-        owned_collections: Vec::new(),
-        identity: Vec::new(),
-        invariants: Vec::new(),
-        lifecycles: Vec::new(),
-        accounting_leg: None,
-        distinct_from: Vec::new(),
-        consumption: ConsumptionMode::Unrestricted,
-    };
     vec![
-        object_type(
+        stub_object_type(
             OVERRIDE_BASE,
             None,
-            owner(OVERRIDE_BASE, Multiplicity::Many),
+            vec![stub_link(LAW_OWNER, OVERRIDE_BASE, Multiplicity::Many)],
         ),
-        object_type(
+        stub_object_type(
             OVERRIDE_CHILD,
             Some(OVERRIDE_BASE),
-            owner(OVERRIDE_CHILD, Multiplicity::One),
+            vec![stub_link(LAW_OWNER, OVERRIDE_CHILD, Multiplicity::One)],
         ),
     ]
 }

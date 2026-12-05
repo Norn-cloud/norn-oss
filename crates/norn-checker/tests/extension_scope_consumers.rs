@@ -92,16 +92,11 @@ fn law(id: &str, scope: &Value) -> Built {
         scope,
         &sku_dependency(),
         &json!({
-            "lawVersion": "0.1",
-            "id": id,
-            "owner": "retail",
-            "provenance": { "source": "authoring_sdk" },
+            "lawVersion": "0.1", "id": id, "owner": "retail", "provenance": { "source": "authoring_sdk" },
             "scope": { "root": { "kind": "company", "id": "org_a" }, "objectTypes": ["retail.Sku"] },
-            "subject": "retail.Sku",
-            "modality": { "kind": "always" },
+            "subject": "retail.Sku", "modality": { "kind": "always" },
             "response": { "kind": "predicate", "expression": "self.acme__secret_amount >= 0" },
-            "severity": "error",
-            "rationale": "secret amount non-negative"
+            "severity": "error", "rationale": "secret amount non-negative"
         }),
     )
 }
@@ -113,14 +108,11 @@ fn model(id: &str, scope: &Value) -> Built {
         scope,
         &json!([]),
         &json!({
-            "modelId": id,
-            "title": "Secret model",
-            "version": "1.0.0",
+            "modelId": id, "title": "Secret model", "version": "1.0.0",
             "input": { "kind": "objectType", "objectType": "retail.Sku" },
             "features": ["acme__secret_amount"],
             "outputs": [{ "id": "score", "type": { "kind": "decimal", "scale": 2 }, "nullable": false }],
-            "trust": "opaque",
-            "method": { "label": "linear" }
+            "trust": "opaque", "method": { "label": "linear" }
         }),
     )
 }
@@ -132,24 +124,14 @@ fn view(id: &str, scope: &Value) -> Built {
         scope,
         &sku_dependency(),
         &json!({
-            "viewVersion": "0.1",
-            "viewId": id,
+            "viewVersion": "0.1", "viewId": id,
             "inputs": [{ "alias": "skus", "kind": "entity", "artifactId": "retail.Sku.entity", "version": "1.0.0" }],
-            "outputSchema": {},
-            "maintenance": "recompute_on_read",
+            "outputSchema": {}, "maintenance": "recompute_on_read",
             "calc": {
-                "kind": "relational",
-                "output": "proj",
+                "kind": "relational", "output": "proj",
                 "nodes": {
                     "scan": { "op": "scan", "input": "skus" },
-                    "proj": {
-                        "op": "project",
-                        "input": "scan",
-                        "columns": [
-                            { "name": "id", "expression": "input.id" },
-                            { "name": "secret", "expression": "input.acme__secret_amount" }
-                        ]
-                    }
+                    "proj": { "op": "project", "input": "scan", "columns": [{ "name": "id", "expression": "input.id" }, { "name": "secret", "expression": "input.acme__secret_amount" }] }
                 }
             }
         }),
@@ -162,13 +144,7 @@ fn labels(id: &str, scope: &Value) -> Built {
         "labels",
         scope,
         &json!([]),
-        &json!({
-            "labelsVersion": "0.1",
-            "entries": [{
-                "target": { "kind": "property", "objectType": "retail.Sku", "property": "acme__secret_tag" },
-                "label": { "en": "Secret tag" }
-            }]
-        }),
+        &json!({ "labelsVersion": "0.1", "entries": [{ "target": { "kind": "property", "objectType": "retail.Sku", "property": "acme__secret_tag" }, "label": { "en": "Secret tag" } }] }),
     )
 }
 
@@ -188,11 +164,9 @@ fn mapping(id: &str, scope: &Value) -> Built {
             "source": { "schemaId": "erp.source_schema", "version": "1.0.0", "sha256": source_hash },
             "interfaces": ["retail.CatalogItem.interface"],
             "maps": [{
-                "id": "sku",
-                "source": { "dataset": "Item" },
+                "id": "sku", "source": { "dataset": "Item" },
                 "target": { "entity": "retail.MappedSku.entity", "interface": "retail.CatalogItem.interface" },
-                "subject": "input.name",
-                "sourceRecord": "input.name",
+                "subject": "input.name", "sourceRecord": "input.name",
                 "properties": [
                     { "property": "sku_code", "value": "input.name" },
                     { "property": "title", "value": "input.item_name" },
@@ -232,36 +206,12 @@ fn mapping_source_schema() -> Result<ArtifactEnvelope, Box<dyn std::error::Error
             "source": { "system": "ERPNext", "instance": "erp.example.test", "version": "15.0.0" },
             "observedAt": "2026-09-30T10:00:00Z",
             "adapter": { "name": "norn.importers.frappe", "version": "0.1.0" },
-            "rawMetadata": {
-                "uri": "evidence://frappe/erp.example.test/meta/items.json",
-                "sha256": "91442427d8192f8908dc1d972b02508709de5bd3b700cb4faa76eeda0a3d5c7b"
-            },
+            "rawMetadata": { "uri": "evidence://frappe/erp.example.test/meta/items.json", "sha256": "91442427d8192f8908dc1d972b02508709de5bd3b700cb4faa76eeda0a3d5c7b" },
             "datasets": [{ "id": "Item", "nativeName": "Item", "namespace": "Stock", "kind": "document" }],
             "fields": [
-                {
-                    "dataset": "Item",
-                    "name": "name",
-                    "ordinal": 0,
-                    "nativeType": "Data",
-                    "typeCandidate": { "type": "string", "origin": "declared" },
-                    "required": true
-                },
-                {
-                    "dataset": "Item",
-                    "name": "item_name",
-                    "ordinal": 1,
-                    "nativeType": "Data",
-                    "typeCandidate": { "type": "string", "origin": "declared" },
-                    "required": true
-                },
-                {
-                    "dataset": "Item",
-                    "name": "secret_tag",
-                    "ordinal": 2,
-                    "nativeType": "Data",
-                    "typeCandidate": { "type": "string", "origin": "declared" },
-                    "required": false
-                }
+                { "dataset": "Item", "name": "name", "ordinal": 0, "nativeType": "Data", "typeCandidate": { "type": "string", "origin": "declared" }, "required": true },
+                { "dataset": "Item", "name": "item_name", "ordinal": 1, "nativeType": "Data", "typeCandidate": { "type": "string", "origin": "declared" }, "required": true },
+                { "dataset": "Item", "name": "secret_tag", "ordinal": 2, "nativeType": "Data", "typeCandidate": { "type": "string", "origin": "declared" }, "required": false }
             ]
         }),
     )
@@ -270,11 +220,12 @@ fn mapping_source_schema() -> Result<ArtifactEnvelope, Box<dyn std::error::Error
 fn mapping_entities(
     ext_scope: &Value,
 ) -> Result<(ArtifactEnvelope, ArtifactEnvelope, ArtifactEnvelope), Box<dyn std::error::Error>> {
+    let (global, empty) = (json!({}), json!([]));
     let iface = envelope(
         "retail.CatalogItem.interface",
         "entity",
-        &json!({}),
-        &json!([]),
+        &global,
+        &empty,
         &ir::interface(ir::object_type(
             "retail.CatalogItem",
             json!([ir::primitive_property("sku_code", "text")]),
@@ -283,15 +234,11 @@ fn mapping_entities(
     let sku_impl = envelope(
         "retail.MappedSku.entity",
         "entity",
-        &json!({}),
-        &json!([]),
+        &global,
+        &empty,
         &ir::entity(json!({
-            "name": "retail.MappedSku",
-            "implements": ["retail.CatalogItem"],
-            "properties": [
-                ir::primitive_property("sku_code", "text"),
-                ir::primitive_property("title", "text")
-            ],
+            "name": "retail.MappedSku", "implements": ["retail.CatalogItem"],
+            "properties": [ir::primitive_property("sku_code", "text"), ir::primitive_property("title", "text")],
             "identity": [ir::object_type("primary", json!(["sku_code"]))]
         })),
     )?;
@@ -299,15 +246,10 @@ fn mapping_entities(
         "acme.MappedSkuExt.entity",
         "entity",
         ext_scope,
-        &json!([]),
+        &empty,
         &ir::entity_extension(json!({
-            "namespace": "acme",
-            "target": "retail.MappedSku",
-            "properties": [{
-                "id": "acme__secret_tag",
-                "type": { "kind": "text" },
-                "constraints": { "nullable": true }
-            }]
+            "namespace": "acme", "target": "retail.MappedSku",
+            "properties": [{ "id": "acme__secret_tag", "type": { "kind": "text" }, "constraints": { "nullable": true } }]
         })),
     )?;
     Ok((iface, sku_impl, mapped_ext))
@@ -329,11 +271,9 @@ fn a_scoped_view_derives_catalog_environment_and_metrics_from_its_scope_alone() 
             &json!({ "tenantId": "tenant_a" }),
             &json!([]),
             &ir::entity_extension(json!({
-                "namespace": "acme",
-                "target": "retail.Sku",
+                "namespace": "acme", "target": "retail.Sku",
                 "properties": [
-                    { "id": "acme__secret_amount", "type": { "kind": "decimal", "scale": 2, "additivity": { "kind": "additive" } },
-                      "constraints": { "nullable": false }, "default": "0.00" },
+                    { "id": "acme__secret_amount", "type": { "kind": "decimal", "scale": 2, "additivity": { "kind": "additive" } }, "constraints": { "nullable": false }, "default": "0.00" },
                     { "id": "acme__seen_on", "type": { "kind": "date" }, "constraints": { "nullable": true } }
                 ]
             })),
@@ -386,9 +326,7 @@ fn a_scoped_view_derives_catalog_environment_and_metrics_from_its_scope_alone() 
     let flow_map: FlowSourceMap = serde_json::from_value(json!({
         "format": "norn-flow-source-map/1",
         "flows": [{
-            "flowId": "sku-flow",
-            "flowVersion": "1.0.0",
-            "sourcePath": "flows/sku.ts",
+            "flowId": "sku-flow", "flowVersion": "1.0.0", "sourcePath": "flows/sku.ts",
             "artifactRefs": [{ "artifactId": "retail.Sku.entity", "version": "1.0.0", "sha256": ArtifactRef::of(&sku)?.sha256 }],
             "steps": [{ "id": "s1", "kind": "perform", "artifactIds": ["retail.Sku.entity"], "stateIds": ["draft"], "decisionRowIds": [] }],
             "edges": []
@@ -400,10 +338,8 @@ fn a_scoped_view_derives_catalog_environment_and_metrics_from_its_scope_alone() 
 
 #[test]
 fn defined_concepts_refuse_out_of_scope_transitive_dependencies_and_extensions() -> TestResult {
-    let global = json!({});
-    let tenant_a = json!({ "tenantId": "tenant_a" });
-    let sku = base_sku(&global)?;
-    let partner = partner_entity(&global)?;
+    let (global, tenant_a) = (json!({}), json!({ "tenantId": "tenant_a" }));
+    let (sku, partner) = (base_sku(&global)?, partner_entity(&global)?);
     let ext_a = sku_extension("acme.SkuExt.entity", &tenant_a)?;
     let bounds = serde_json::to_value(ResourceLimitProfile::norn_limits_v1())?;
 
@@ -411,18 +347,11 @@ fn defined_concepts_refuse_out_of_scope_transitive_dependencies_and_extensions()
         "retail.SecretConcept.dc",
         "defined_concept",
         &global,
-        &json!([ir::dependency("retail.Sku.entity", "entity", "1.0.0")]),
+        &sku_dependency(),
         &json!({
-            "id": "retail.SecretConcept",
-            "version": "1.0.0",
-            "base": {
-                "artifactId": "retail.Sku.entity",
-                "version": "1.0.0",
-                "member": { "kind": "type", "typeName": "retail.Sku" }
-            },
-            "predicate": "self.acme__secret_amount >= 0",
-            "dependencies": [],
-            "bounds": bounds
+            "id": "retail.SecretConcept", "version": "1.0.0",
+            "base": { "artifactId": "retail.Sku.entity", "version": "1.0.0", "member": { "kind": "type", "typeName": "retail.Sku" } },
+            "predicate": "self.acme__secret_amount >= 0", "dependencies": [], "bounds": bounds
         }),
     )?;
     let findings = check_set(&[dc_reading_ext], &[sku, partner, ext_a]);
@@ -437,22 +366,18 @@ fn defined_concepts_refuse_out_of_scope_transitive_dependencies_and_extensions()
         "entity",
         &tenant_a,
         &json!([]),
-        &ir::entity(json!({
-            "name": "retail.LeafAlpha",
-            "properties": [ir::primitive_property("code", "text")],
-            "identity": [ir::object_type("primary", json!(["code"]))]
-        })),
+        &ir::entity(
+            json!({ "name": "retail.LeafAlpha", "properties": [ir::primitive_property("code", "text")], "identity": [ir::object_type("primary", json!(["code"]))] }),
+        ),
     )?;
     let mid_global = envelope(
         "retail.MidGlobal.entity",
         "entity",
         &global,
         &json!([ir::dependency("retail.LeafAlpha.entity", "entity", "1.0.0")]),
-        &ir::entity(json!({
-            "name": "retail.MidGlobal",
-            "properties": [ir::primitive_property("code", "text")],
-            "identity": [ir::object_type("primary", json!(["code"]))]
-        })),
+        &ir::entity(
+            json!({ "name": "retail.MidGlobal", "properties": [ir::primitive_property("code", "text")], "identity": [ir::object_type("primary", json!(["code"]))] }),
+        ),
     )?;
     let dc_mid = envelope(
         "retail.MidConcept.dc",
@@ -460,16 +385,9 @@ fn defined_concepts_refuse_out_of_scope_transitive_dependencies_and_extensions()
         &global,
         &json!([ir::dependency("retail.MidGlobal.entity", "entity", "1.0.0")]),
         &json!({
-            "id": "retail.MidConcept",
-            "version": "1.0.0",
-            "base": {
-                "artifactId": "retail.MidGlobal.entity",
-                "version": "1.0.0",
-                "member": { "kind": "type", "typeName": "retail.MidGlobal" }
-            },
-            "predicate": "self.code == 'x'",
-            "dependencies": [],
-            "bounds": bounds
+            "id": "retail.MidConcept", "version": "1.0.0",
+            "base": { "artifactId": "retail.MidGlobal.entity", "version": "1.0.0", "member": { "kind": "type", "typeName": "retail.MidGlobal" } },
+            "predicate": "self.code == 'x'", "dependencies": [], "bounds": bounds
         }),
     )?;
     let dc_findings = check_set(&[dc_mid], &[leaf_a, mid_global]);
@@ -549,12 +467,13 @@ fn receipts_commit_to_each_scope_and_still_verify_whole_set_receipts() -> TestRe
 
 #[test]
 fn link_targets_are_checked_in_the_shared_type_and_interface_name_space() -> TestResult {
+    let (global, empty) = (json!({}), json!([]));
     let interface = |scope: &Value| {
         envelope(
             "retail.Secret.interface",
             "entity",
             scope,
-            &json!([]),
+            &empty,
             &ir::interface(ir::object_type(
                 "retail.Secret",
                 json!([ir::primitive_property("code", "text")]),
@@ -566,36 +485,29 @@ fn link_targets_are_checked_in_the_shared_type_and_interface_name_space() -> Tes
         envelope(
             "retail.Holder.entity",
             "entity",
-            &json!({}),
-            &json!([]),
-            &ir::entity(json!({
-                "name": "retail.Holder",
-                "properties": [ir::primitive_property("code", "text")],
-                "identity": [ir::object_type("primary", json!(["code"]))],
-                "links": link("secret")
-            })),
+            &global,
+            &empty,
+            &ir::entity(
+                json!({ "name": "retail.Holder", "properties": [ir::primitive_property("code", "text")], "identity": [ir::object_type("primary", json!(["code"]))], "links": link("secret") }),
+            ),
         )?,
         envelope(
             "acme.SkuSecret.entity",
             "entity",
-            &json!({}),
-            &json!([]),
-            &ir::entity_extension(json!({
-                "namespace": "acme",
-                "target": "retail.Sku",
-                "links": link("acme__secret")
-            })),
+            &global,
+            &empty,
+            &ir::entity_extension(
+                json!({ "namespace": "acme", "target": "retail.Sku", "links": link("acme__secret") }),
+            ),
         )?,
         envelope(
             "retail.Holding.interface",
             "entity",
-            &json!({}),
-            &json!([]),
-            &ir::interface(json!({
-                "name": "retail.Holding",
-                "properties": [],
-                "links": link("secret")
-            })),
+            &global,
+            &empty,
+            &ir::interface(
+                json!({ "name": "retail.Holding", "properties": [], "links": link("secret") }),
+            ),
         )?,
     ];
     for (scope, refused) in [
@@ -603,8 +515,8 @@ fn link_targets_are_checked_in_the_shared_type_and_interface_name_space() -> Tes
         (json!({}), false),
     ] {
         let base = [
-            base_sku(&json!({}))?,
-            partner_entity(&json!({}))?,
+            base_sku(&global)?,
+            partner_entity(&global)?,
             interface(&scope)?,
         ];
         for holder in &holders {
