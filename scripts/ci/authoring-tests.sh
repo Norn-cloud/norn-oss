@@ -13,9 +13,12 @@ run_authoring_tests() (
   shopt -s nullglob
   tests=(test/*.test.ts)
   (( ${#tests[@]} )) || { echo "no authoring tests discovered" >&2; exit 1; }
-  # Workers take the next file as they finish, so a slow file doesn't strand a
-  # fixed shard's remaining files on one worker.
-  bun test --parallel=4 --timeout 60000 --reporter=junit --reporter-outfile="$upstream/authoring.xml" "${tests[@]}"
+  # Start the long files early, especially the docs file that builds Rust tests.
+  # Workers take the next file as they finish.
+  printf '%s\n' '{"version":1,"files":{"test/runnable-docs.test.ts":100000,"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000}}' \
+    > "$upstream/authoring-timings.json"
+  bun test --parallel=4 --timings="$upstream/authoring-timings.json" --timeout 60000 \
+    --reporter=junit --reporter-outfile="$upstream/authoring.xml" "${tests[@]}"
   python3 - "$upstream/authoring.xml" "${tests[@]}" <<'PYTHON'
 import collections
 import sys
