@@ -104,6 +104,7 @@ pub mod restore;
 pub mod retained;
 mod scrub;
 pub use scrub::ScrubStatus;
+pub mod sealed_fields;
 pub mod snapshot;
 pub mod source_agreement;
 pub mod source_cursor;
@@ -112,6 +113,8 @@ pub mod store;
 pub mod system;
 #[cfg(test)]
 extern crate self as norn_cell;
+#[cfg(test)]
+mod agent_capability_tests;
 #[cfg(test)]
 #[allow(
     dead_code,
@@ -166,6 +169,10 @@ pub use read::{
 };
 #[cfg(feature = "native")]
 pub use restore::{HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, UnprovenEntry};
+pub use sealed_fields::{
+    SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
+    SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,
+};
 pub use store::{
     CellStore, CommitBatch, CommitOutcome, CommitPoint, Consumption, DefinitionInstallRecord,
     DefinitionReadmission, EffectRow, FactWriteRow, GuardedError, InstalledDefinitionInput,
