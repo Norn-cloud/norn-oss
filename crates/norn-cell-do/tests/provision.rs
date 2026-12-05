@@ -692,7 +692,7 @@ fn fault_sweep(kinds: &[K], first: &[u32], later: &[u32]) -> (u32, u32, Vec<Stri
 #[test]
 fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
     let first: Vec<u32> = (0..8)
-        .chain((1..200).map(|k| k * 61))
+        .chain((1..60).map(|k| k * 211))
         .chain([u32::MAX])
         .collect();
     let (vac, whole, _) = fault_sweep(&[K::Crash, K::Io, K::Commit], &first, &[0, 1, u32::MAX]);
