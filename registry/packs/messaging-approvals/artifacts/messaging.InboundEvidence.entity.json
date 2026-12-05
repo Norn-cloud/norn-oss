@@ -1,0 +1,130 @@
+{
+  "artifactId": "messaging.InboundEvidence.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Messaging inbound evidence",
+  "namespace": "messaging",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Immutable observed messaging channel evidence anchored to L1 core.Observation (role: happening).",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "observation_id"
+          ]
+        }
+      ],
+      "implements": [
+        "core.Observation",
+        "messaging.InboundRecord"
+      ],
+      "name": "messaging.InboundEvidence",
+      "properties": [
+        {
+          "id": "observation_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_system",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_record",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "phenomenon_time",
+          "type": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "result_time",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "knowledge_frontier",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "issuer",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_version",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "digest",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "accepted_at",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "channel_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "message_ts",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "sender_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "body_text",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.InboundEvidence.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

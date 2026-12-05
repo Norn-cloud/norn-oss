@@ -1,0 +1,118 @@
+{
+  "artifactId": "stripe.charges.mapping",
+  "dependencies": [
+    {
+      "artifactId": "stripe.source",
+      "kind": "source_schema",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "stripe.ChargeRecord.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "stripe.ChargeObservation.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "mapping",
+  "lifecycle": "active",
+  "name": "Stripe charges to L1 core.Observation",
+  "namespace": "stripe",
+  "payload": {
+    "extensions": {
+      "norn.mapping.generic/1.0.0": {
+        "parity": "unqualified"
+      }
+    },
+    "format": "norn.mapping/1",
+    "interfaces": [
+      "stripe.ChargeRecord.interface"
+    ],
+    "maps": [
+      {
+        "gaps": [
+          {
+            "member": "phenomenon_time",
+            "note": "Stripe charge JSON emits unix integer created rather than an interval object.",
+            "reason": "not_in_source"
+          },
+          {
+            "member": "knowledge_frontier",
+            "note": "Assigned by the local cell ledger upon commit.",
+            "reason": "derived_elsewhere"
+          }
+        ],
+        "id": "charge",
+        "properties": [
+          {
+            "property": "observation_id",
+            "value": "input.id"
+          },
+          {
+            "property": "source_system",
+            "value": "'stripe'"
+          },
+          {
+            "property": "source_record",
+            "value": "input.id"
+          },
+          {
+            "property": "charge_id",
+            "value": "input.id"
+          },
+          {
+            "property": "amount_cents",
+            "value": "input.amount"
+          },
+          {
+            "property": "currency",
+            "value": "input.currency"
+          },
+          {
+            "property": "status",
+            "value": "input.status"
+          },
+          {
+            "property": "customer_ref",
+            "value": "input.customer"
+          },
+          {
+            "property": "paid",
+            "value": "input.paid"
+          },
+          {
+            "property": "result_time",
+            "value": "input.created"
+          }
+        ],
+        "source": {
+          "dataset": "Charge"
+        },
+        "sourceRecord": "input.id",
+        "subject": "input.id",
+        "target": {
+          "entity": "stripe.ChargeObservation.entity",
+          "interface": "stripe.ChargeRecord.interface"
+        }
+      }
+    ],
+    "source": {
+      "schemaId": "stripe.source",
+      "sha256": "0ac483597052778c83edbb807e470dc071107bdbfc6e9e080a206a0eb016e6a1",
+      "version": "0.1.0"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.charges.mapping.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

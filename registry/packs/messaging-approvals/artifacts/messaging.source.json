@@ -1,0 +1,140 @@
+{
+  "artifactId": "messaging.source",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "source_schema",
+  "lifecycle": "active",
+  "name": "Messaging channel history observed schema",
+  "namespace": "messaging",
+  "payload": {
+    "adapter": {
+      "name": "norn-messaging-pull",
+      "version": "1"
+    },
+    "constraints": [
+      {
+        "dataset": "ChannelMessage",
+        "fields": [
+          "id"
+        ],
+        "id": "message_pk",
+        "kind": "primary_key",
+        "origin": "declared"
+      }
+    ],
+    "datasets": [
+      {
+        "id": "ChannelMessage",
+        "kind": "document",
+        "nativeName": "messages"
+      }
+    ],
+    "fields": [
+      {
+        "dataset": "ChannelMessage",
+        "name": "id",
+        "nativeType": "string",
+        "ordinal": 0,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChannelMessage",
+        "name": "issuer",
+        "nativeType": "string",
+        "ordinal": 1,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChannelMessage",
+        "name": "ts",
+        "nativeType": "string",
+        "ordinal": 2,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChannelMessage",
+        "name": "digest",
+        "nativeType": "string",
+        "ordinal": 3,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChannelMessage",
+        "name": "accepted_at",
+        "nativeType": "integer",
+        "ordinal": 4,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "integer"
+        }
+      },
+      {
+        "dataset": "ChannelMessage",
+        "name": "channel",
+        "nativeType": "string",
+        "ordinal": 5,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChannelMessage",
+        "name": "user",
+        "nativeType": "string",
+        "ordinal": 6,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChannelMessage",
+        "name": "text",
+        "nativeType": "string",
+        "ordinal": 7,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      }
+    ],
+    "format": "norn.source-schema/1",
+    "observedAt": "2026-11-04T00:00:00Z",
+    "rawMetadata": {
+      "sha256": "eaa3682abd75a7e1ad530e4deb9a8d3bb9871d18cb96155217a60894ec3f4ee2",
+      "uri": "registry/packs/messaging-approvals/synthetic.json"
+    },
+    "source": {
+      "instance": "emulate",
+      "system": "slack",
+      "version": "web-api/1"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.source.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

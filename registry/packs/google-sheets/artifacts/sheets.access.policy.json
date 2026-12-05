@@ -1,0 +1,46 @@
+{
+  "artifactId": "sheets.access.policy",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "policy",
+  "lifecycle": "active",
+  "name": "Google Sheets tabular sync authorization policy",
+  "namespace": "sheets",
+  "payload": {
+    "accessVersion": "0.1",
+    "policyId": "sheets.access",
+    "rules": [
+      {
+        "actions": [
+          "sheets.range.append"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "OpsEditor",
+                "DataSteward",
+                "admin",
+                "owner"
+              ]
+            }
+          }
+        ],
+        "resourceType": "sheets.RangeSync",
+        "ruleId": "sheets_appender",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.access.policy.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

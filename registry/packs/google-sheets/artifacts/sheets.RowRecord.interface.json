@@ -1,0 +1,73 @@
+{
+  "artifactId": "sheets.RowRecord.interface",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Google Sheets row observation contract",
+  "namespace": "sheets",
+  "payload": {
+    "entityVersion": "2.0",
+    "interface": {
+      "description": "Mapping target interface for observed Google Sheets tabular rows.",
+      "name": "sheets.RowRecord",
+      "properties": [
+        {
+          "id": "observation_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_system",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_record",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "spreadsheet_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "sheet_range",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "row_index",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "row_key",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "cells_json",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.RowRecord.interface.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

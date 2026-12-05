@@ -1,0 +1,168 @@
+{
+  "artifactId": "stripe.refund.request.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Request Stripe refund",
+  "namespace": "stripe",
+  "payload": {
+    "access": {
+      "artifactId": "stripe.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "stripe.refund.request",
+    "createLinks": [
+      {
+        "link": "provider",
+        "targetIdField": "provider_id",
+        "targetType": "stripe.Counterparty"
+      },
+      {
+        "link": "receiver",
+        "targetIdField": "receiver_id",
+        "targetType": "stripe.Counterparty"
+      }
+    ],
+    "effectProgram": {
+      "entityArtifactId": "stripe.RefundRequest.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "refund_request_id",
+      "objectKind": "stripe.RefundRequest",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "amount_cents": {
+          "type": "integer"
+        },
+        "approver_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "charge_id": {
+          "type": "string"
+        },
+        "currency": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_at": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        },
+        "quantity": {
+          "nornType": {
+            "kind": "decimal",
+            "scale": 6
+          },
+          "type": "number"
+        },
+        "reason": {
+          "enum": [
+            "duplicate",
+            "fraudulent",
+            "requested_by_customer"
+          ],
+          "type": "string"
+        },
+        "receiver_id": {
+          "type": "string"
+        },
+        "refund_request_id": {
+          "type": "string"
+        },
+        "requester_id": {
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "refund_request_id",
+        "charge_id",
+        "reason",
+        "due_at",
+        "quantity",
+        "unit",
+        "currency",
+        "amount_cents",
+        "requester_id",
+        "approver_id",
+        "provider_id",
+        "receiver_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "refund_request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "refund_request_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "(input.amount_cents > 0) and ((input.approver_id == null) or (input.approver_id != input.requester_id))"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "slice": [
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "provider_id"
+          }
+        },
+        "name": "provider",
+        "objectType": "stripe.Counterparty"
+      },
+      {
+        "key": {
+          "property": {
+            "from": "input",
+            "property": "receiver_id"
+          }
+        },
+        "name": "receiver",
+        "objectType": "stripe.Counterparty"
+      }
+    ],
+    "title": "Request Stripe refund",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "stripe.RefundRequest"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.refund.request.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

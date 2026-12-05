@@ -1,0 +1,127 @@
+{
+  "artifactId": "messaging.inbound.mapping",
+  "dependencies": [
+    {
+      "artifactId": "messaging.source",
+      "kind": "source_schema",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "messaging.InboundRecord.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "messaging.InboundEvidence.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
+  "irVersion": "0.1",
+  "kind": "mapping",
+  "lifecycle": "active",
+  "name": "Messaging channel messages to L1 core.Observation + core.Evidence",
+  "namespace": "messaging",
+  "payload": {
+    "extensions": {
+      "norn.mapping.generic/1.0.0": {
+        "parity": "unqualified"
+      }
+    },
+    "format": "norn.mapping/1",
+    "interfaces": [
+      "messaging.InboundRecord.interface"
+    ],
+    "maps": [
+      {
+        "gaps": [
+          {
+            "member": "phenomenon_time",
+            "note": "Slack message ts is mapped to source_version and message_ts.",
+            "reason": "not_in_source"
+          },
+          {
+            "member": "result_time",
+            "note": "Captured as accepted_at on receipt.",
+            "reason": "derived_elsewhere"
+          },
+          {
+            "member": "knowledge_frontier",
+            "note": "Assigned by the local cell ledger upon commit.",
+            "reason": "derived_elsewhere"
+          }
+        ],
+        "id": "channel_message",
+        "properties": [
+          {
+            "property": "observation_id",
+            "value": "input.id"
+          },
+          {
+            "property": "source_system",
+            "value": "'slack'"
+          },
+          {
+            "property": "source_record",
+            "value": "input.ts"
+          },
+          {
+            "property": "issuer",
+            "value": "input.issuer"
+          },
+          {
+            "property": "source_version",
+            "value": "input.ts"
+          },
+          {
+            "property": "digest",
+            "value": "input.digest"
+          },
+          {
+            "property": "accepted_at",
+            "value": "input.accepted_at"
+          },
+          {
+            "property": "channel_id",
+            "value": "input.channel"
+          },
+          {
+            "property": "message_ts",
+            "value": "input.ts"
+          },
+          {
+            "property": "sender_id",
+            "value": "input.user"
+          },
+          {
+            "property": "body_text",
+            "value": "input.text"
+          }
+        ],
+        "source": {
+          "dataset": "ChannelMessage"
+        },
+        "sourceRecord": "input.ts",
+        "subject": "input.id",
+        "target": {
+          "entity": "messaging.InboundEvidence.entity",
+          "interface": "messaging.InboundRecord.interface"
+        }
+      }
+    ],
+    "source": {
+      "schemaId": "messaging.source",
+      "sha256": "9c321f14969bbb1be140a6262a7263a7aae9556195b1e5ff5eec42011f12c66a",
+      "version": "0.1.0"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.inbound.mapping.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

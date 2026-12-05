@@ -1,0 +1,68 @@
+{
+  "artifactId": "stripe.refund.refuse.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Refuse Stripe refund request",
+  "namespace": "stripe",
+  "payload": {
+    "access": {
+      "artifactId": "stripe.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "stripe.refund.refuse",
+    "effectProgram": {
+      "entityArtifactId": "stripe.RefundRequest.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "fire_transition",
+      "lifecycle": "refund_status",
+      "objectIdField": "refund_request_id",
+      "objectKind": "stripe.RefundRequest",
+      "transition": "refuse"
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "refund_request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "refund_request_id"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "refund_request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "refund_request_id"
+      ],
+      "type": "object"
+    },
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Refuse Stripe refund request",
+    "writes": [
+      {
+        "change": "modified",
+        "entityKind": "stripe.RefundRequest"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.refund.refuse.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

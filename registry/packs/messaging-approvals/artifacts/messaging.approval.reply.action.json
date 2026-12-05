@@ -1,0 +1,120 @@
+{
+  "artifactId": "messaging.approval.reply.action",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "action",
+  "lifecycle": "active",
+  "name": "Record independent messaging approval reply",
+  "namespace": "messaging",
+  "payload": {
+    "access": {
+      "artifactId": "messaging.access.policy",
+      "version": "0.1.0"
+    },
+    "actionId": "messaging.approval.reply",
+    "effectProgram": {
+      "entityArtifactId": "messaging.ApprovalReply.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "reply_id",
+      "objectKind": "messaging.ApprovalReply",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
+    "idempotent": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accepted_at": {
+          "type": "integer"
+        },
+        "approver_id": {
+          "type": "string"
+        },
+        "channel_id": {
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "pending",
+            "approved",
+            "rejected"
+          ],
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "issuer": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reply_id": {
+          "type": "string"
+        },
+        "requester_id": {
+          "type": "string"
+        },
+        "source_version": {
+          "type": "string"
+        },
+        "subject_ref": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply_id",
+        "issuer",
+        "source_version",
+        "digest",
+        "accepted_at",
+        "subject_ref",
+        "channel_id",
+        "requester_id",
+        "approver_id",
+        "decision",
+        "rationale"
+      ],
+      "type": "object"
+    },
+    "ledgered": true,
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "reply_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply_id"
+      ],
+      "type": "object"
+    },
+    "preconditions": [
+      "input.approver_id != input.requester_id"
+    ],
+    "scopeRequired": [
+      "orgId",
+      "environmentId"
+    ],
+    "title": "Record independent messaging approval reply",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "messaging.ApprovalReply"
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.approval.reply.action.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

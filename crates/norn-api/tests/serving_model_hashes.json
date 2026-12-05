@@ -26,6 +26,10 @@
     "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
     "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
   },
+  "registry/packs/google-sheets/artifacts": {
+    "model": "19aceed1bc8e7261c3d03e39c30d06c1333f5ec48fbb85bc14a7b523b9801593",
+    "ddl": "b8ef00ee344e9b4f989b9dd268802fce2b235db0800fdd5aca6939df17cec234"
+  },
   "registry/packs/live/artifacts": {
     "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
     "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
@@ -33,6 +37,10 @@
   "registry/packs/locale-ar/artifacts": {
     "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
     "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
+  },
+  "registry/packs/messaging-approvals/artifacts": {
+    "model": "56eda52521ffee8fa608e72d7e5a55214c5e99998cc0c7fed5b630da4cbf6c87",
+    "ddl": "f6901c69b6ed29f14451fa39f719b6e7b9e3e2ab7ab8f909667cc26f3361b6ee"
   },
   "registry/packs/ml/artifacts": {
     "model": "653a013f6147d322b15729ba47b8b89a031573cb480629e5d9c5fbeeddac4d1a",
@@ -51,6 +59,9 @@
   },
   "registry/packs/sources/artifacts": {
     "error": "model: ddl projection: property `source.Connection.last_sync_started_at` refs `iso8601.timestamp`, which is not in the input"
+  },
+  "registry/packs/stripe/artifacts": {
+    "error": "model: ddl projection: property `stripe.ChargeObservation.currency` refs `core.code`, which is not in the input"
   },
   "registry/packs/time/artifacts": {
     "error": "model: ddl projection: property `time.Calendar.code` refs `core.code`, which is not in the input"

@@ -1,0 +1,73 @@
+{
+  "artifactId": "stripe.access.policy",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "policy",
+  "lifecycle": "active",
+  "name": "Stripe treasury and refund authorization policy",
+  "namespace": "stripe",
+  "payload": {
+    "accessVersion": "0.1",
+    "policyId": "stripe.access",
+    "rules": [
+      {
+        "actions": [
+          "stripe.refund.request",
+          "stripe.refund.approve",
+          "stripe.refund.issue",
+          "stripe.refund.refuse"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "TreasuryApprover",
+                "FinanceAdmin",
+                "admin",
+                "owner"
+              ]
+            }
+          }
+        ],
+        "resourceType": "stripe.RefundRequest",
+        "ruleId": "refund_steward",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      },
+      {
+        "actions": [
+          "stripe.payout.initiate"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "TreasuryApprover",
+                "admin",
+                "owner"
+              ]
+            }
+          }
+        ],
+        "resourceType": "stripe.PayoutEvent",
+        "ruleId": "payout_operator",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.access.policy.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

@@ -1,0 +1,112 @@
+{
+  "artifactId": "sheets.RowObservation.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Google Sheets row observation",
+  "namespace": "sheets",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Immutable observed Google Sheets row anchored to L1 core.Observation.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "observation_id"
+          ]
+        }
+      ],
+      "implements": [
+        "core.Observation",
+        "sheets.RowRecord"
+      ],
+      "name": "sheets.RowObservation",
+      "properties": [
+        {
+          "id": "observation_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_system",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "source_record",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "phenomenon_time",
+          "type": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "result_time",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "knowledge_frontier",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "spreadsheet_id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "sheet_range",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "row_index",
+          "type": {
+            "kind": "integer"
+          }
+        },
+        {
+          "id": "row_key",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "cells_json",
+          "type": {
+            "kind": "text"
+          }
+        }
+      ],
+      "role": "happening"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/google-sheets/artifacts/sheets.RowObservation.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

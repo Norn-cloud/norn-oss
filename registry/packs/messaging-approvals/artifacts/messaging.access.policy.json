@@ -1,0 +1,47 @@
+{
+  "artifactId": "messaging.access.policy",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "policy",
+  "lifecycle": "active",
+  "name": "Messaging approval channel authorization policy",
+  "namespace": "messaging",
+  "payload": {
+    "accessVersion": "0.1",
+    "policyId": "messaging.access",
+    "rules": [
+      {
+        "actions": [
+          "messaging.approval.prompt",
+          "messaging.approval.reply"
+        ],
+        "allOf": [
+          {
+            "role": {
+              "anyOf": [
+                "Approver",
+                "OpsReviewer",
+                "admin",
+                "owner"
+              ]
+            }
+          }
+        ],
+        "resourceType": "messaging.ApprovalReply",
+        "ruleId": "approval_channel_steward",
+        "scope": {
+          "dimensions": [
+            "org",
+            "environment"
+          ]
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/messaging-approvals/artifacts/messaging.access.policy.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}
