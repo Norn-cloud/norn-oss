@@ -27,7 +27,8 @@ fn post(
     body: &Value,
 ) -> Result<(u16, Value), Box<dyn std::error::Error>> {
     let raw = body.to_string();
-    let resp = server::handle(host, principals, &http_request("POST", path, query, auth, 0, &raw));
+    let req = http_request("POST", path, query, auth, 0, &raw);
+    let resp = server::handle(host, principals, &req);
     Ok((resp.status, serde_json::from_str(&resp.body)?))
 }
 
@@ -48,11 +49,23 @@ fn http_and_mcp_optimize_route_solves_and_enforces_contracts()
     let (status, doc) = post(&host, &principals, "/v1/optimize", SCOPE, ADMIN, &milp)?;
     assert_eq!(status, 200, "{doc}");
     assert_eq!(doc.get("status").and_then(Value::as_str), Some("optimal"));
-    assert_eq!(doc.pointer("/receiptSha256").and_then(Value::as_str).map(str::len), Some(64));
-    assert_eq!(doc.pointer("/economicsPolicy/criticalFractile").and_then(Value::as_f64), Some(0.9));
+    assert_eq!(
+        doc.pointer("/receiptSha256")
+            .and_then(Value::as_str)
+            .map(str::len),
+        Some(64)
+    );
+    assert_eq!(
+        doc.pointer("/economicsPolicy/criticalFractile")
+            .and_then(Value::as_f64),
+        Some(0.9)
+    );
 
     let bad = json!({"kind": "lp", "unknownKey": 1});
-    assert_eq!(post(&host, &principals, "/v1/optimize", SCOPE, ADMIN, &bad)?.0, 400);
+    assert_eq!(
+        post(&host, &principals, "/v1/optimize", SCOPE, ADMIN, &bad)?.0,
+        400
+    );
 
     let risk = json!({"kind": "economics", "decisionId": "unsafe.default"});
     let (risk_status, risk_doc) = post(&host, &principals, "/v1/optimize", SCOPE, ADMIN, &risk)?;
@@ -61,9 +74,15 @@ fn http_and_mcp_optimize_route_solves_and_enforces_contracts()
         risk_doc.get("code").and_then(Value::as_str),
         Some("optimize.economics.undeclared_asymmetric_risk")
     );
-    assert_eq!(post(&host, &principals, "/v1/optimize", SCOPE, None, &milp)?.0, 403);
+    assert_eq!(
+        post(&host, &principals, "/v1/optimize", SCOPE, None, &milp)?.0,
+        403
+    );
     let other = "orgId=org_other&environmentId=dev";
-    assert_eq!(post(&host, &principals, "/v1/optimize", other, ADMIN, &milp)?.0, 403);
+    assert_eq!(
+        post(&host, &principals, "/v1/optimize", other, ADMIN, &milp)?.0,
+        403
+    );
 
     let mcp_req = json!({
         "jsonrpc": "2.0", "id": 9, "method": "tools/call",
@@ -72,7 +91,9 @@ fn http_and_mcp_optimize_route_solves_and_enforces_contracts()
     let (mcp_status, mcp_doc) = post(&host, &principals, MCP_PATH, SCOPE, ADMIN, &mcp_req)?;
     assert_eq!(mcp_status, 200, "{mcp_doc}");
     assert_eq!(
-        mcp_doc.pointer("/result/structuredContent/status").and_then(Value::as_str),
+        mcp_doc
+            .pointer("/result/structuredContent/status")
+            .and_then(Value::as_str),
         Some("optimal")
     );
     Ok(())
@@ -96,7 +117,10 @@ fn http_compose_route_enforces_authz_validation_and_semantics()
         r#""rows":[{{"week":1,"actual_minor":350}}]}}]}}"#,
     ),))?;
     let path = "/v1/questions:compose";
-    assert_eq!(post(&host, &principals, path, SCOPE, None, &payload)?.0, 403);
+    assert_eq!(
+        post(&host, &principals, path, SCOPE, None, &payload)?.0,
+        403
+    );
     let bad = json!({"sql": "SELECT 1", "inputs": [], "extra": true});
     assert_eq!(post(&host, &principals, path, SCOPE, ADMIN, &bad)?.0, 400);
 
@@ -110,7 +134,10 @@ fn http_compose_route_enforces_authz_validation_and_semantics()
     #[cfg(not(feature = "datafusion"))]
     {
         assert_eq!(status, 501, "{doc}");
-        assert_eq!(doc.get("code").and_then(Value::as_str), Some("compose.engine.unavailable"));
+        assert_eq!(
+            doc.get("code").and_then(Value::as_str),
+            Some("compose.engine.unavailable")
+        );
     }
     Ok(())
 }

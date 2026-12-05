@@ -205,36 +205,42 @@ fn create_action(
     })
 }
 
-fn funnel_entity_and_law() -> [Value; 2] {
-    let entity = json!({
-        "artifactId": "funnel.Application.entity", "dependencies": [], "irVersion": "0.1",
-        "kind": "entity", "lifecycle": "active", "name": "Application", "namespace": "funnel",
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "funnel.Application", "identity": [{ "name": "primary", "properties": ["id"] }],
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "applicant_name", "type": { "kind": "text" } },
-                    { "id": "stage", "default": "started", "type": { "kind": "enum", "values": [
-                        { "value": "started" }, { "value": "in_review" }, { "value": "stalled" },
-                        { "value": "assisted" }, { "value": "completed" }
-                    ] } },
-                    { "id": "score", "type": { "kind": "integer" } }
-                ],
-                "lifecycles": [{
-                    "property": "stage", "initial": ["started"], "terminal": ["completed"],
-                    "transitions": [
-                        { "id": "begin_review", "from": ["started"], "to": "in_review" },
-                        { "id": "mark_stalled", "from": ["started", "in_review"], "to": "stalled" },
-                        { "id": "offer_assistance", "from": ["in_review", "stalled"], "to": "assisted" },
-                        { "id": "complete", "from": ["in_review", "assisted"], "to": "completed" }
-                    ]
-                }]
-            }
-        },
+fn entity_doc(id: &str, name: &str, ns: &str, object_type: Value) -> Value {
+    json!({
+        "artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": "entity",
+        "lifecycle": "active", "name": name, "namespace": ns,
+        "payload": { "entityVersion": "2.0", "objectType": object_type },
         "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    });
+    })
+}
+
+fn funnel_entity_and_law() -> [Value; 2] {
+    let entity = entity_doc(
+        "funnel.Application.entity",
+        "Application",
+        "funnel",
+        json!({
+            "name": "funnel.Application", "identity": [{ "name": "primary", "properties": ["id"] }],
+            "properties": [
+                { "id": "id", "type": { "kind": "text" } },
+                { "id": "applicant_name", "type": { "kind": "text" } },
+                { "id": "stage", "default": "started", "type": { "kind": "enum", "values": [
+                    { "value": "started" }, { "value": "in_review" }, { "value": "stalled" },
+                    { "value": "assisted" }, { "value": "completed" }
+                ] } },
+                { "id": "score", "type": { "kind": "integer" } }
+            ],
+            "lifecycles": [{
+                "property": "stage", "initial": ["started"], "terminal": ["completed"],
+                "transitions": [
+                    { "id": "begin_review", "from": ["started"], "to": "in_review" },
+                    { "id": "mark_stalled", "from": ["started", "in_review"], "to": "stalled" },
+                    { "id": "offer_assistance", "from": ["in_review", "stalled"], "to": "assisted" },
+                    { "id": "complete", "from": ["in_review", "assisted"], "to": "completed" }
+                ]
+            }]
+        }),
+    );
     let law = json!({
         "artifactId": "funnel.assist_score_cap.law",
         "dependencies": [{ "artifactId": "funnel.Application.entity", "kind": "entity", "required": true, "version": "1.0.0" }],
@@ -255,87 +261,110 @@ fn funnel_entity_and_law() -> [Value; 2] {
 
 /// Synthetic Domain 1: Application Funnel.
 fn funnel_artifacts() -> Vec<Value> {
-    let policy_id = "funnel.application.access.policy";
-    let access = json!({ "artifactId": policy_id, "version": "1.0.0" });
+    let pid = "funnel.application.access.policy";
+    let acc = json!({ "artifactId": pid, "version": "1.0.0" });
     let [entity, law] = funnel_entity_and_law();
+    let ent = ("funnel.Application", "funnel.Application.entity");
     let create = create_action(
-        ("funnel.application.create.action", "funnel.application.create", "Create application", "funnel"),
-        ("funnel.Application", "funnel.Application.entity"),
+        (
+            "funnel.application.create.action",
+            "funnel.application.create",
+            "Create application",
+            "funnel",
+        ),
+        ent,
         &["id", "applicant_name", "score"],
         json!({ "id": { "type": "string" }, "applicant_name": { "type": "string" }, "score": { "type": "integer" } }),
-        &access,
+        &acc,
     );
-    let mark_stalled = transition_action(
-        ("funnel.application.mark_stalled.action", "funnel.application.mark_stalled", "Mark stalled", "funnel"),
-        ("funnel.Application", "funnel.Application.entity", "stage", "mark_stalled"),
-        &access,
+    let tr = |id, aid, title, t| {
+        transition_action((id, aid, title, "funnel"), (ent.0, ent.1, "stage", t), &acc)
+    };
+    let stalled = tr(
+        "funnel.application.mark_stalled.action",
+        "funnel.application.mark_stalled",
+        "Mark stalled",
+        "mark_stalled",
     );
-    let offer_assistance = transition_action(
-        ("funnel.application.offer_assistance.action", "funnel.application.offer_assistance", "Offer assistance", "funnel"),
-        ("funnel.Application", "funnel.Application.entity", "stage", "offer_assistance"),
-        &access,
+    let assist = tr(
+        "funnel.application.offer_assistance.action",
+        "funnel.application.offer_assistance",
+        "Offer assistance",
+        "offer_assistance",
     );
-    let policy = policy_artifact(
-        policy_id, "funnel", "funnel.Application",
-        &["funnel.application.create", "funnel.application.mark_stalled", "funnel.application.offer_assistance"],
-    );
-    vec![entity, law, create, mark_stalled, offer_assistance, policy]
+    let acts = [
+        "funnel.application.create",
+        "funnel.application.mark_stalled",
+        "funnel.application.offer_assistance",
+    ];
+    let policy = policy_artifact(pid, "funnel", "funnel.Application", &acts);
+    vec![entity, law, create, stalled, assist, policy]
 }
 
 /// Synthetic Domain 2 (unrelated domain proving genericity): Equipment Fleet Tickets.
 fn fleet_artifacts() -> Vec<Value> {
-    let policy_id = "fleet.ticket.access.policy";
-    let access = json!({ "artifactId": policy_id, "version": "1.0.0" });
-    let entity = json!({
-        "artifactId": "fleet.Ticket.entity", "dependencies": [], "irVersion": "0.1",
-        "kind": "entity", "lifecycle": "active", "name": "Fleet ticket", "namespace": "fleet",
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "fleet.Ticket", "identity": [{ "name": "primary", "properties": ["id"] }],
-                "properties": [
-                    { "id": "id", "type": { "kind": "text" } },
-                    { "id": "asset_code", "type": { "kind": "text" } },
-                    { "id": "status", "default": "open", "type": { "kind": "enum", "values": [
-                        { "value": "open" }, { "value": "waiting_parts" },
-                        { "value": "escalated" }, { "value": "closed" }
-                    ] } },
-                    { "id": "downtime_hours", "type": { "kind": "integer" } }
-                ],
-                "lifecycles": [{
-                    "property": "status", "initial": ["open"], "terminal": ["closed"],
-                    "transitions": [
-                        { "id": "wait_parts", "from": ["open"], "to": "waiting_parts" },
-                        { "id": "escalate", "from": ["open", "waiting_parts"], "to": "escalated" },
-                        { "id": "close", "from": ["open", "waiting_parts", "escalated"], "to": "closed" }
-                    ]
-                }]
-            }
-        },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    });
+    let pid = "fleet.ticket.access.policy";
+    let acc = json!({ "artifactId": pid, "version": "1.0.0" });
+    let entity = entity_doc(
+        "fleet.Ticket.entity",
+        "Fleet ticket",
+        "fleet",
+        json!({
+            "name": "fleet.Ticket", "identity": [{ "name": "primary", "properties": ["id"] }],
+            "properties": [
+                { "id": "id", "type": { "kind": "text" } },
+                { "id": "asset_code", "type": { "kind": "text" } },
+                { "id": "status", "default": "open", "type": { "kind": "enum", "values": [
+                    { "value": "open" }, { "value": "waiting_parts" },
+                    { "value": "escalated" }, { "value": "closed" }
+                ] } },
+                { "id": "downtime_hours", "type": { "kind": "integer" } }
+            ],
+            "lifecycles": [{
+                "property": "status", "initial": ["open"], "terminal": ["closed"],
+                "transitions": [
+                    { "id": "wait_parts", "from": ["open"], "to": "waiting_parts" },
+                    { "id": "escalate", "from": ["open", "waiting_parts"], "to": "escalated" },
+                    { "id": "close", "from": ["open", "waiting_parts", "escalated"], "to": "closed" }
+                ]
+            }]
+        }),
+    );
+    let ent = ("fleet.Ticket", "fleet.Ticket.entity");
     let create = create_action(
-        ("fleet.ticket.create.action", "fleet.ticket.create", "Create ticket", "fleet"),
-        ("fleet.Ticket", "fleet.Ticket.entity"),
+        (
+            "fleet.ticket.create.action",
+            "fleet.ticket.create",
+            "Create ticket",
+            "fleet",
+        ),
+        ent,
         &["id", "asset_code", "downtime_hours"],
         json!({ "id": { "type": "string" }, "asset_code": { "type": "string" }, "downtime_hours": { "type": "integer" } }),
-        &access,
+        &acc,
     );
-    let wait_parts = transition_action(
-        ("fleet.ticket.wait_parts.action", "fleet.ticket.wait_parts", "Mark waiting parts", "fleet"),
-        ("fleet.Ticket", "fleet.Ticket.entity", "status", "wait_parts"),
-        &access,
+    let tr = |id, aid, title, t| {
+        transition_action((id, aid, title, "fleet"), (ent.0, ent.1, "status", t), &acc)
+    };
+    let wait = tr(
+        "fleet.ticket.wait_parts.action",
+        "fleet.ticket.wait_parts",
+        "Mark waiting parts",
+        "wait_parts",
     );
-    let escalate = transition_action(
-        ("fleet.ticket.escalate.action", "fleet.ticket.escalate", "Escalate ticket", "fleet"),
-        ("fleet.Ticket", "fleet.Ticket.entity", "status", "escalate"),
-        &access,
+    let esc = tr(
+        "fleet.ticket.escalate.action",
+        "fleet.ticket.escalate",
+        "Escalate ticket",
+        "escalate",
     );
-    let policy = policy_artifact(
-        policy_id, "fleet", "fleet.Ticket",
-        &["fleet.ticket.create", "fleet.ticket.wait_parts", "fleet.ticket.escalate"],
-    );
-    vec![entity, create, wait_parts, escalate, policy]
+    let acts = [
+        "fleet.ticket.create",
+        "fleet.ticket.wait_parts",
+        "fleet.ticket.escalate",
+    ];
+    let policy = policy_artifact(pid, "fleet", "fleet.Ticket", &acts);
+    vec![entity, create, wait, esc, policy]
 }
 
 fn seed_funnel_applications(cell: &mut Cell, entries: &[(&str, &str, i64)], stall: &[&str]) {
