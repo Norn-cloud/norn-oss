@@ -1,7 +1,7 @@
 //! SAVED VIEWS: end-to-end integration tests over real provisioned
 //! tenant cells (`Tenant<NativeEngine>`) on two unrelated domains:
 //!
-//! 1. **Application Funnel (`funnel.Application`)**: issue 's scenario
+//! 1. **Application Funnel (`funnel.Application`)**: issue's scenario
 //!    ("Applications needing help" view, server-admitted Space/description/
 //!    filter/sort/columns, CAS version conflict and confirmed-revision
 //!    overwrite, record-drawer `/v1/actions` narrowing, retire & undo).
@@ -37,29 +37,35 @@ fn user(role: &str) -> String {
     )
 }
 
-fn ptr<'a>(value: &'a Value, pointer: &str) -> TestResult<&'a Value> {
-    value
-        .pointer(pointer)
-        .ok_or_else(|| format!("missing pointer {pointer} in {value}").into())
+fn ptr<'a>(v: &'a Value, p: &str) -> TestResult<&'a Value> {
+    v.pointer(p)
+        .ok_or_else(|| format!("missing {p} in {v}").into())
 }
 
-fn ptr_u64(value: &Value, pointer: &str) -> TestResult<u64> {
-    ptr(value, pointer)?
+fn ptr_u64(v: &Value, p: &str) -> TestResult<u64> {
+    ptr(v, p)?
         .as_u64()
-        .ok_or_else(|| format!("expected u64 at {pointer} in {value}").into())
+        .ok_or_else(|| format!("u64 {p} in {v}").into())
 }
 
-fn ptr_str<'a>(value: &'a Value, pointer: &str) -> TestResult<&'a str> {
-    ptr(value, pointer)?
+fn ptr_str<'a>(v: &'a Value, p: &str) -> TestResult<&'a str> {
+    ptr(v, p)?
         .as_str()
-        .ok_or_else(|| format!("expected str at {pointer} in {value}").into())
+        .ok_or_else(|| format!("str {p} in {v}").into())
 }
 
-fn ptr_array<'a>(value: &'a Value, pointer: &str) -> TestResult<&'a [Value]> {
-    ptr(value, pointer)?
+fn ptr_arr<'a>(v: &'a Value, p: &str) -> TestResult<&'a [Value]> {
+    ptr(v, p)?
         .as_array()
         .map(Vec::as_slice)
-        .ok_or_else(|| format!("expected array at {pointer} in {value}").into())
+        .ok_or_else(|| format!("arr {p} in {v}").into())
+}
+
+fn diag_ptrs(v: &Value) -> TestResult<Vec<&str>> {
+    Ok(ptr_arr(v, "/diagnostics")?
+        .iter()
+        .filter_map(|d| d.pointer("/span/pointer").and_then(Value::as_str))
+        .collect())
 }
 
 struct Cell {
@@ -69,43 +75,60 @@ struct Cell {
 }
 
 impl Cell {
-    fn call_query(
+    fn call(
         &mut self,
         method: &str,
         path: &str,
-        extra_query: &str,
+        extra: &str,
         auth: Option<&str>,
         body: &str,
     ) -> Response {
-        let query = if extra_query.is_empty() {
+        let q = if extra.is_empty() {
             QUERY.to_owned()
         } else {
-            format!("{QUERY}&{extra_query}")
+            format!("{QUERY}&{extra}")
         };
         self.tenant.handle(
             &self.tokens,
-            &http_request(method, path, &query, auth, self.now, body),
+            &http_request(method, path, &q, auth, self.now, body),
         )
     }
 
     fn post(&mut self, path: &str, role: &str, body: &Value) -> (u16, Value) {
-        let resp = self.call_query("POST", path, "", Some(&user(role)), &body.to_string());
-        let val = serde_json::from_str(&resp.body).unwrap_or_else(|_| json!({ "raw": resp.body }));
-        (resp.status, val)
-    }
-
-    fn get(&mut self, path: &str, extra_query: &str, role: &str) -> (u16, Value) {
-        let resp = self.call_query("GET", path, extra_query, Some(&user(role)), "");
-        let val = serde_json::from_str(&resp.body).unwrap_or_else(|_| json!({ "raw": resp.body }));
-        (resp.status, val)
-    }
-
-    fn action(&mut self, action_id: &str, role: &str, input: &Value, key: &str) -> (u16, Value) {
-        self.post(
-            &format!("/v1/actions/{action_id}"),
-            role,
-            &json!({ "input": input, "idempotencyKey": key }),
+        let r = self.call("POST", path, "", Some(&user(role)), &body.to_string());
+        (
+            r.status,
+            serde_json::from_str(&r.body).unwrap_or_else(|_| json!({ "raw": r.body })),
         )
+    }
+
+    fn get(&mut self, path: &str, extra: &str, role: &str) -> (u16, Value) {
+        let r = self.call("GET", path, extra, Some(&user(role)), "");
+        (
+            r.status,
+            serde_json::from_str(&r.body).unwrap_or_else(|_| json!({ "raw": r.body })),
+        )
+    }
+
+    fn action(&mut self, id: &str, role: &str, input: &Value, key: &str) -> (u16, Value) {
+        let body = json!({ "input": input, "idempotencyKey": key });
+        self.post(&format!("/v1/actions/{id}"), role, &body)
+    }
+
+    fn admit_view(&mut self, id: &str, payload: &Value) -> (u16, Value) {
+        self.post(
+            "/v1/definitions:admit",
+            "admin",
+            &json!({ "kind": "view", "id": id, "payload": payload }),
+        )
+    }
+
+    fn install_view(&mut self, id: &str, payload: &Value, ver: Option<u64>) -> (u16, Value) {
+        let mut body = json!({ "kind": "view", "id": id, "payload": payload });
+        if let (Some(v), Some(obj)) = (ver, body.as_object_mut()) {
+            obj.insert("expectedVersion".to_owned(), json!(v));
+        }
+        self.post("/v1/definitions:install", "admin", &body)
     }
 }
 
@@ -130,141 +153,47 @@ fn provenance() -> Value {
     json!({ "source": "authoring_sdk", "sourcePath": "tests/views.rs" })
 }
 
-fn policy_artifact(id: &str, namespace: &str, resource: &str, actions: &[&str]) -> Value {
-    let policy_id = id.trim_end_matches(".policy");
-    let mut all_actions: Vec<&str> = actions.to_vec();
-    all_actions.push("norn.read");
-    json!({
-        "artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": "policy",
-        "lifecycle": "active", "name": format!("{namespace} access"), "namespace": namespace,
-        "payload": {
-            "accessVersion": "0.1", "policyId": policy_id,
-            "rules": [{
-                "ruleId": "operators", "actions": all_actions, "resourceType": resource,
-                "scope": { "dimensions": ["org", "environment"] },
-                "allOf": [{ "role": { "anyOf": ["admin", "member"] } }]
-            }]
-        },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    })
+fn policy_artifact(id: &str, ns: &str, res: &str, actions: &[&str]) -> Value {
+    let pid = id.trim_end_matches(".policy");
+    let mut acts = actions.to_vec();
+    acts.push("norn.read");
+    json!({"artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "active", "name": format!("{ns} access"), "namespace": ns, "payload": {"accessVersion": "0.1", "policyId": pid, "rules": [{"ruleId": "operators", "actions": acts, "resourceType": res, "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["admin", "member"]}}]}]}, "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"})
 }
 
 fn transition_action(
-    (artifact_id, action_id, title, namespace): (&str, &str, &str, &str),
-    (entity_kind, entity_artifact, lifecycle, transition): (&str, &str, &str, &str),
-    access: &Value,
+    (id, aid, title, ns): (&str, &str, &str, &str),
+    (kind, ent, lc, tr): (&str, &str, &str, &str),
+    acc: &Value,
 ) -> Value {
-    json!({
-        "artifactId": artifact_id,
-        "dependencies": [{ "artifactId": entity_artifact, "kind": "entity", "required": true, "version": "1.0.0" }],
-        "irVersion": "0.1", "kind": "action", "lifecycle": "active",
-        "name": title, "namespace": namespace,
-        "payload": {
-            "actionId": action_id, "title": title,
-            "access": access, "idempotent": true, "ledgered": true,
-            "scopeRequired": ["orgId", "environmentId"],
-            "inputSchema": {
-                "type": "object", "additionalProperties": false,
-                "required": ["id"], "properties": { "id": { "type": "string" } }
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": {} },
-            "writes": [{ "entityKind": entity_kind, "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition", "objectKind": entity_kind,
-                "objectIdField": "id", "entityArtifactId": entity_artifact,
-                "entityArtifactVersion": "1.0.0", "lifecycle": lifecycle, "transition": transition
-            }
-        },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    })
+    json!({"artifactId": id, "dependencies": [{"artifactId": ent, "kind": "entity", "required": true, "version": "1.0.0"}], "irVersion": "0.1", "kind": "action", "lifecycle": "active", "name": title, "namespace": ns, "payload": {"actionId": aid, "title": title, "access": acc, "idempotent": true, "ledgered": true, "scopeRequired": ["orgId", "environmentId"], "inputSchema": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"type": "string"}}}, "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}}, "writes": [{"entityKind": kind, "change": "modified"}], "effectProgram": {"kind": "fire_transition", "objectKind": kind, "objectIdField": "id", "entityArtifactId": ent, "entityArtifactVersion": "1.0.0", "lifecycle": lc, "transition": tr}}, "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"})
 }
 
 fn create_action(
-    (id, action_id, title, ns): (&str, &str, &str, &str),
-    (kind, entity_id): (&str, &str),
-    required: &[&str],
-    props: Value,
-    access: &Value,
+    (id, aid, title, ns): (&str, &str, &str, &str),
+    (kind, ent): (&str, &str),
+    req: &[&str],
+    props: &Value,
+    acc: &Value,
 ) -> Value {
-    json!({
-        "artifactId": id,
-        "dependencies": [{ "artifactId": entity_id, "kind": "entity", "required": true, "version": "1.0.0" }],
-        "irVersion": "0.1", "kind": "action", "lifecycle": "active", "name": title, "namespace": ns,
-        "payload": {
-            "actionId": action_id, "title": title, "access": access, "idempotent": true,
-            "ledgered": true, "scopeRequired": ["orgId", "environmentId"],
-            "inputSchema": { "type": "object", "additionalProperties": false, "required": required, "properties": props },
-            "outputSchema": { "type": "object", "additionalProperties": false, "required": ["id"], "properties": { "id": { "type": "string" } } },
-            "writes": [{ "entityKind": kind, "change": "created" }],
-            "effectProgram": {
-                "kind": "upsert_input_object", "objectKind": kind, "objectIdField": "id",
-                "entityArtifactId": entity_id, "entityArtifactVersion": "1.0.0", "writeMode": { "kind": "create_only" }
-            }
-        },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    })
+    json!({"artifactId": id, "dependencies": [{"artifactId": ent, "kind": "entity", "required": true, "version": "1.0.0"}], "irVersion": "0.1", "kind": "action", "lifecycle": "active", "name": title, "namespace": ns, "payload": {"actionId": aid, "title": title, "access": acc, "idempotent": true, "ledgered": true, "scopeRequired": ["orgId", "environmentId"], "inputSchema": {"type": "object", "additionalProperties": false, "required": req, "properties": props}, "outputSchema": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"type": "string"}}}, "writes": [{"entityKind": kind, "change": "created"}], "effectProgram": {"kind": "upsert_input_object", "objectKind": kind, "objectIdField": "id", "entityArtifactId": ent, "entityArtifactVersion": "1.0.0", "writeMode": {"kind": "create_only"}}}, "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"})
 }
 
-fn entity_doc(id: &str, name: &str, ns: &str, object_type: Value) -> Value {
-    json!({
-        "artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": "entity",
-        "lifecycle": "active", "name": name, "namespace": ns,
-        "payload": { "entityVersion": "2.0", "objectType": object_type },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    })
+fn entity_doc(id: &str, name: &str, ns: &str, ot: &Value) -> Value {
+    json!({"artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": "entity", "lifecycle": "active", "name": name, "namespace": ns, "payload": {"entityVersion": "2.0", "objectType": ot}, "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"})
 }
 
-fn funnel_entity_and_law() -> [Value; 2] {
-    let entity = entity_doc(
-        "funnel.Application.entity",
-        "Application",
-        "funnel",
-        json!({
-            "name": "funnel.Application", "identity": [{ "name": "primary", "properties": ["id"] }],
-            "properties": [
-                { "id": "id", "type": { "kind": "text" } },
-                { "id": "applicant_name", "type": { "kind": "text" } },
-                { "id": "stage", "default": "started", "type": { "kind": "enum", "values": [
-                    { "value": "started" }, { "value": "in_review" }, { "value": "stalled" },
-                    { "value": "assisted" }, { "value": "completed" }
-                ] } },
-                { "id": "score", "type": { "kind": "integer" } }
-            ],
-            "lifecycles": [{
-                "property": "stage", "initial": ["started"], "terminal": ["completed"],
-                "transitions": [
-                    { "id": "begin_review", "from": ["started"], "to": "in_review" },
-                    { "id": "mark_stalled", "from": ["started", "in_review"], "to": "stalled" },
-                    { "id": "offer_assistance", "from": ["in_review", "stalled"], "to": "assisted" },
-                    { "id": "complete", "from": ["in_review", "assisted"], "to": "completed" }
-                ]
-            }]
-        }),
-    );
-    let law = json!({
-        "artifactId": "funnel.assist_score_cap.law",
-        "dependencies": [{ "artifactId": "funnel.Application.entity", "kind": "entity", "required": true, "version": "1.0.0" }],
-        "irVersion": "0.1", "kind": "law", "lifecycle": "active",
-        "name": "Only applications below score 80 may receive assistance", "namespace": "funnel",
-        "payload": {
-            "id": "funnel.assist_score_cap", "lawVersion": "0.1", "modality": { "kind": "always" },
-            "owner": "funnel", "provenance": provenance(),
-            "rationale": "High-scoring applications (>= 80) do not qualify for assisted triage.",
-            "response": { "kind": "predicate", "expression": "self.stage != 'assisted' or self.score < 80" },
-            "scope": { "objectTypes": ["funnel.Application"], "root": { "id": "funnel.Application", "kind": "entity" } },
-            "severity": "error", "subject": "funnel.Application"
-        },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    });
-    [entity, law]
-}
-
-/// Synthetic Domain 1: Application Funnel.
-fn funnel_artifacts() -> Vec<Value> {
+fn funnel_artifacts() -> TestResult<Vec<Value>> {
     let pid = "funnel.application.access.policy";
     let acc = json!({ "artifactId": pid, "version": "1.0.0" });
-    let [entity, law] = funnel_entity_and_law();
+    let ot: Value = serde_json::from_str(
+        r#"{"name":"funnel.Application","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"applicant_name","type":{"kind":"text"}},{"id":"stage","default":"started","type":{"kind":"enum","values":[{"value":"started"},{"value":"in_review"},{"value":"stalled"},{"value":"assisted"},{"value":"completed"}]}},{"id":"score","type":{"kind":"integer"}}],"lifecycles":[{"property":"stage","initial":["started"],"terminal":["completed"],"transitions":[{"id":"begin_review","from":["started"],"to":"in_review"},{"id":"mark_stalled","from":["started","in_review"],"to":"stalled"},{"id":"offer_assistance","from":["in_review","stalled"],"to":"assisted"},{"id":"complete","from":["in_review","assisted"],"to":"completed"}]}]}"#,
+    )?;
+    let entity = entity_doc("funnel.Application.entity", "Application", "funnel", &ot);
+    let law: Value = serde_json::from_str(
+        r#"{"artifactId":"funnel.assist_score_cap.law","dependencies":[{"artifactId":"funnel.Application.entity","kind":"entity","required":true,"version":"1.0.0"}],"irVersion":"0.1","kind":"law","lifecycle":"active","name":"Only applications below score 80 may receive assistance","namespace":"funnel","payload":{"id":"funnel.assist_score_cap","lawVersion":"0.1","modality":{"kind":"always"},"owner":"funnel","provenance":{"source":"authoring_sdk","sourcePath":"tests/views.rs"},"rationale":"High-scoring applications (>= 80) do not qualify for assisted triage.","response":{"kind":"predicate","expression":"self.stage != 'assisted' or self.score < 80"},"scope":{"objectTypes":["funnel.Application"],"root":{"id":"funnel.Application","kind":"entity"}},"severity":"error","subject":"funnel.Application"},"provenance":{"source":"authoring_sdk","sourcePath":"tests/views.rs"},"scope":{"orgId":"org_a","environmentId":"prod"},"version":"1.0.0"}"#,
+    )?;
     let ent = ("funnel.Application", "funnel.Application.entity");
+    let props = json!({"id": {"type": "string"}, "applicant_name": {"type": "string"}, "score": {"type": "integer"}});
     let create = create_action(
         (
             "funnel.application.create.action",
@@ -274,19 +203,19 @@ fn funnel_artifacts() -> Vec<Value> {
         ),
         ent,
         &["id", "applicant_name", "score"],
-        json!({ "id": { "type": "string" }, "applicant_name": { "type": "string" }, "score": { "type": "integer" } }),
+        &props,
         &acc,
     );
-    let tr = |id, aid, title, t| {
-        transition_action((id, aid, title, "funnel"), (ent.0, ent.1, "stage", t), &acc)
+    let tr = |id, aid, t, tr| {
+        transition_action((id, aid, t, "funnel"), (ent.0, ent.1, "stage", tr), &acc)
     };
-    let stalled = tr(
+    let st = tr(
         "funnel.application.mark_stalled.action",
         "funnel.application.mark_stalled",
         "Mark stalled",
         "mark_stalled",
     );
-    let assist = tr(
+    let asst = tr(
         "funnel.application.offer_assistance.action",
         "funnel.application.offer_assistance",
         "Offer assistance",
@@ -297,40 +226,25 @@ fn funnel_artifacts() -> Vec<Value> {
         "funnel.application.mark_stalled",
         "funnel.application.offer_assistance",
     ];
-    let policy = policy_artifact(pid, "funnel", "funnel.Application", &acts);
-    vec![entity, law, create, stalled, assist, policy]
+    Ok(vec![
+        entity,
+        law,
+        create,
+        st,
+        asst,
+        policy_artifact(pid, "funnel", "funnel.Application", &acts),
+    ])
 }
 
-/// Synthetic Domain 2 (unrelated domain proving genericity): Equipment Fleet Tickets.
-fn fleet_artifacts() -> Vec<Value> {
+fn fleet_artifacts() -> TestResult<Vec<Value>> {
     let pid = "fleet.ticket.access.policy";
     let acc = json!({ "artifactId": pid, "version": "1.0.0" });
-    let entity = entity_doc(
-        "fleet.Ticket.entity",
-        "Fleet ticket",
-        "fleet",
-        json!({
-            "name": "fleet.Ticket", "identity": [{ "name": "primary", "properties": ["id"] }],
-            "properties": [
-                { "id": "id", "type": { "kind": "text" } },
-                { "id": "asset_code", "type": { "kind": "text" } },
-                { "id": "status", "default": "open", "type": { "kind": "enum", "values": [
-                    { "value": "open" }, { "value": "waiting_parts" },
-                    { "value": "escalated" }, { "value": "closed" }
-                ] } },
-                { "id": "downtime_hours", "type": { "kind": "integer" } }
-            ],
-            "lifecycles": [{
-                "property": "status", "initial": ["open"], "terminal": ["closed"],
-                "transitions": [
-                    { "id": "wait_parts", "from": ["open"], "to": "waiting_parts" },
-                    { "id": "escalate", "from": ["open", "waiting_parts"], "to": "escalated" },
-                    { "id": "close", "from": ["open", "waiting_parts", "escalated"], "to": "closed" }
-                ]
-            }]
-        }),
-    );
+    let ot: Value = serde_json::from_str(
+        r#"{"name":"fleet.Ticket","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"asset_code","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"waiting_parts"},{"value":"escalated"},{"value":"closed"}]}},{"id":"downtime_hours","type":{"kind":"integer"}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"wait_parts","from":["open"],"to":"waiting_parts"},{"id":"escalate","from":["open","waiting_parts"],"to":"escalated"},{"id":"close","from":["open","waiting_parts","escalated"],"to":"closed"}]}]}"#,
+    )?;
+    let entity = entity_doc("fleet.Ticket.entity", "Fleet ticket", "fleet", &ot);
     let ent = ("fleet.Ticket", "fleet.Ticket.entity");
+    let props = json!({"id": {"type": "string"}, "asset_code": {"type": "string"}, "downtime_hours": {"type": "integer"}});
     let create = create_action(
         (
             "fleet.ticket.create.action",
@@ -340,11 +254,11 @@ fn fleet_artifacts() -> Vec<Value> {
         ),
         ent,
         &["id", "asset_code", "downtime_hours"],
-        json!({ "id": { "type": "string" }, "asset_code": { "type": "string" }, "downtime_hours": { "type": "integer" } }),
+        &props,
         &acc,
     );
-    let tr = |id, aid, title, t| {
-        transition_action((id, aid, title, "fleet"), (ent.0, ent.1, "status", t), &acc)
+    let tr = |id, aid, t, tr| {
+        transition_action((id, aid, t, "fleet"), (ent.0, ent.1, "status", tr), &acc)
     };
     let wait = tr(
         "fleet.ticket.wait_parts.action",
@@ -363,123 +277,95 @@ fn fleet_artifacts() -> Vec<Value> {
         "fleet.ticket.wait_parts",
         "fleet.ticket.escalate",
     ];
-    let policy = policy_artifact(pid, "fleet", "fleet.Ticket", &acts);
-    vec![entity, create, wait, esc, policy]
+    Ok(vec![
+        entity,
+        create,
+        wait,
+        esc,
+        policy_artifact(pid, "fleet", "fleet.Ticket", &acts),
+    ])
 }
 
-fn seed_funnel_applications(cell: &mut Cell, entries: &[(&str, &str, i64)], stall: &[&str]) {
+fn seed_funnel(cell: &mut Cell, entries: &[(&str, &str, i64)], stall: &[&str]) {
     for (id, name, score) in entries {
-        let (st, resp) = cell.action(
+        let inp = json!({ "id": id, "applicant_name": name, "score": score });
+        let (st, r) = cell.action(
             "funnel.application.create",
             "admin",
-            &json!({ "id": id, "applicant_name": name, "score": score }),
+            &inp,
             &format!("create-{id}"),
         );
-        assert_eq!(st, 200, "{resp}");
+        assert_eq!(st, 200, "{r}");
     }
     for id in stall {
-        let (st, resp) = cell.action(
+        let (st, r) = cell.action(
             "funnel.application.mark_stalled",
             "admin",
             &json!({ "id": id }),
             &format!("stall-{id}"),
         );
-        assert_eq!(st, 200, "{resp}");
+        assert_eq!(st, 200, "{r}");
     }
 }
 
-fn assert_retire_and_undo(
-    cell: &mut Cell,
-    kind: &str,
-    id: &str,
-    payload: &Value,
-    expected_version: u64,
-) -> TestResult {
-    let (status, retired) = cell.post(
+fn assert_retire_and_undo(cell: &mut Cell, id: &str, payload: &Value, expected: u64) -> TestResult {
+    let (st, ret) = cell.post(
         &format!("/v1/definitions/{id}:retire"),
         "admin",
-        &json!({ "expectedVersion": expected_version }),
+        &json!({ "expectedVersion": expected }),
     );
-    assert_eq!(status, 200, "{retired}");
-    let retired_version = ptr_u64(&retired, "/version")?;
-    let (status, restored) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": kind, "id": id, "payload": payload, "expectedVersion": retired_version }),
-    );
-    assert_eq!(status, 200, "{restored}");
-    assert_eq!(
-        ptr_u64(&restored, "/version")?,
-        retired_version.saturating_add(1)
-    );
+    assert_eq!(st, 200, "{ret}");
+    let rv = ptr_u64(&ret, "/version")?;
+    let (st, res) = cell.install_view(id, payload, Some(rv));
+    assert_eq!(st, 200, "{res}");
+    assert_eq!(ptr_u64(&res, "/version")?, rv.saturating_add(1));
     Ok(())
 }
 
-fn assert_drawer_actions_narrow_on_transition(cell: &mut Cell, id: &str) -> TestResult {
-    let (status, actions_before) = cell.get(
-        "/v1/actions",
-        &format!("objectKind=funnel.Application&objectId={id}"),
-        "admin",
-    );
-    assert_eq!(status, 200, "{actions_before}");
-    assert!(
-        ptr_array(&actions_before, "/items")?.iter().any(|a| {
+fn assert_drawer_narrows(cell: &mut Cell, id: &str) -> TestResult {
+    let q = format!("objectKind=funnel.Application&objectId={id}");
+    let has_offer = |v: &Value| -> TestResult<bool> {
+        Ok(ptr_arr(v, "/items")?.iter().any(|a| {
             a.get("actionId").and_then(Value::as_str) == Some("funnel.application.offer_assistance")
-        }),
-        "stalled row should offer offer_assistance via /v1/actions: {actions_before}"
+        }))
+    };
+    let (st, before) = cell.get("/v1/actions", &q, "admin");
+    assert_eq!(st, 200, "{before}");
+    assert!(
+        has_offer(&before)?,
+        "stalled row should offer offer_assistance: {before}"
     );
-    let (status, assisted) = cell.action(
+    let (st, assisted) = cell.action(
         "funnel.application.offer_assistance",
         "admin",
         &json!({ "id": id }),
         &format!("assist-{id}"),
     );
-    assert_eq!(status, 200, "{assisted}");
-    let (status, single) = cell.get(&format!("/v1/objects/funnel.Application/{id}"), "", "admin");
-    assert_eq!(status, 200, "{single}");
+    assert_eq!(st, 200, "{assisted}");
+    let (st, single) = cell.get(&format!("/v1/objects/funnel.Application/{id}"), "", "admin");
+    assert_eq!(st, 200, "{single}");
     assert_eq!(ptr_str(&single, "/values/stage")?, "assisted");
     assert!(single.get("offers").is_none(), "{single}");
-    let (status, actions_after) = cell.get(
-        "/v1/actions",
-        &format!("objectKind=funnel.Application&objectId={id}"),
-        "admin",
-    );
-    assert_eq!(status, 200, "{actions_after}");
+    let (st, after) = cell.get("/v1/actions", &q, "admin");
+    assert_eq!(st, 200, "{after}");
     assert!(
-        !ptr_array(&actions_after, "/items")?.iter().any(|a| {
-            a.get("actionId").and_then(Value::as_str) == Some("funnel.application.offer_assistance")
-        }),
-        "assisted row should no longer be offered offer_assistance: {actions_after}"
+        !has_offer(&after)?,
+        "assisted row should no longer offer offer_assistance: {after}"
     );
     Ok(())
 }
 
-fn assert_cas_overwrite(
-    cell: &mut Cell,
-    view_id: &str,
-    v1: u64,
-    updated_payload: &Value,
-) -> TestResult<u64> {
-    let (status, conflict) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": updated_payload }),
-    );
-    assert_eq!(status, 409, "{conflict}");
+fn assert_cas_overwrite(cell: &mut Cell, id: &str, v1: u64, updated: &Value) -> TestResult<u64> {
+    let (st, conflict) = cell.install_view(id, updated, None);
+    assert_eq!(st, 409, "{conflict}");
     assert_eq!(ptr_str(&conflict, "/code")?, "definition.version_conflict");
-
-    let (status, current) = cell.get(&format!("/v1/definitions/{view_id}"), "", "admin");
-    assert_eq!(status, 200, "{current}");
-    let current_version = ptr_u64(&current, "/version")?;
-    assert_eq!(current_version, v1);
-
-    let (status, overwritten) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": updated_payload, "expectedVersion": current_version }),
-    );
-    assert_eq!(status, 200, "{overwritten}");
-    let v2 = ptr_u64(&overwritten, "/version")?;
+    let (st, cur) = cell.get(&format!("/v1/definitions/{id}"), "", "admin");
+    assert_eq!(st, 200, "{cur}");
+    let cv = ptr_u64(&cur, "/version")?;
+    assert_eq!(cv, v1);
+    let (st, over) = cell.install_view(id, updated, Some(cv));
+    assert_eq!(st, 200, "{over}");
+    let v2 = ptr_u64(&over, "/version")?;
     assert_eq!(v2, v1.saturating_add(1));
     Ok(v2)
 }
@@ -487,65 +373,38 @@ fn assert_cas_overwrite(
 #[test]
 fn saved_view_admits_space_columns_cas_overwrite_and_retire_undo() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let mut cell = provisioned(&dir.path().join("funnel.sqlite"), &funnel_artifacts())?;
+    let mut cell = provisioned(&dir.path().join("funnel.sqlite"), &funnel_artifacts()?)?;
 
-    let bad_view = json!({
-        "kind": "view",
-        "id": "studio.view.funnel_application.bad",
-        "payload": {
-            "title": "Bad columns view",
-            "objectType": "funnel.Application",
-            "columns": ["score", "score"],
-            "rowActions": ["funnel.application.offer_assistance"]
-        }
-    });
-    let (status, admitted) = cell.post("/v1/definitions:admit", "admin", &bad_view);
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(ptr(&admitted, "/admitted")?, &json!(false));
-    let pointers: Vec<&str> = ptr_array(&admitted, "/diagnostics")?
-        .iter()
-        .filter_map(|d| d.pointer("/span/pointer").and_then(Value::as_str))
-        .collect();
-    assert!(pointers.contains(&"/columns/1"), "{admitted}");
-    assert!(pointers.contains(&"/rowActions"), "{admitted}");
-
-    let view_payload = json!({
-        "title": "Applications needing help",
-        "description": "Stalled applications whose score is below 60.",
-        "space": "Operations",
-        "objectType": "funnel.Application",
-        "filter": { "all": [
-            { "property": "stage", "op": "eq", "value": "stalled" },
-            { "property": "score", "op": "lt", "value": "60" }
-        ] },
-        "sort": "score:asc",
-        "columns": ["score", "applicant_name", "stage"]
-    });
-    let view_id = "studio.view.funnel_application.needing_help";
-    let (status, admitted) = cell.post(
-        "/v1/definitions:admit",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": view_payload }),
+    let bad = json!({"title": "Bad columns view", "objectType": "funnel.Application", "columns": ["score", "score"], "rowActions": ["funnel.application.offer_assistance"]});
+    let (st, adm) = cell.admit_view("studio.view.funnel_application.bad", &bad);
+    assert_eq!(st, 200, "{adm}");
+    assert_eq!(ptr(&adm, "/admitted")?, &json!(false));
+    let ptrs = diag_ptrs(&adm)?;
+    assert!(
+        ptrs.contains(&"/columns/1") && ptrs.contains(&"/rowActions"),
+        "{adm}"
     );
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(ptr(&admitted, "/admitted")?, &json!(true));
-    assert!(ptr_str(&admitted, "/restatement")?.contains("Operations"));
 
-    let (status, installed) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": view_payload }),
-    );
-    assert_eq!(status, 200, "{installed}");
-    let v1 = ptr_u64(&installed, "/version")?;
+    let payload: Value = serde_json::from_str(
+        r#"{"title":"Applications needing help","description":"Stalled applications whose score is below 60.","space":"Operations","objectType":"funnel.Application","filter":{"all":[{"property":"stage","op":"eq","value":"stalled"},{"property":"score","op":"lt","value":"60"}]},"sort":"score:asc","columns":["score","applicant_name","stage"]}"#,
+    )?;
+    let vid = "studio.view.funnel_application.needing_help";
+    let (st, adm) = cell.admit_view(vid, &payload);
+    assert_eq!(st, 200, "{adm}");
+    assert_eq!(ptr(&adm, "/admitted")?, &json!(true));
+    assert!(ptr_str(&adm, "/restatement")?.contains("Operations"));
 
-    let mut updated_payload = view_payload;
-    if let Some(obj) = updated_payload.as_object_mut() {
+    let (st, inst) = cell.install_view(vid, &payload, None);
+    assert_eq!(st, 200, "{inst}");
+    let v1 = ptr_u64(&inst, "/version")?;
+
+    let mut updated = payload;
+    if let Some(obj) = updated.as_object_mut() {
         obj.insert("description".to_owned(), json!("Confirmed CAS update."));
     }
-    let v2 = assert_cas_overwrite(&mut cell, view_id, v1, &updated_payload)?;
+    let v2 = assert_cas_overwrite(&mut cell, vid, v1, &updated)?;
 
-    seed_funnel_applications(
+    seed_funnel(
         &mut cell,
         &[
             ("app-1", "Ada", 42),
@@ -554,50 +413,34 @@ fn saved_view_admits_space_columns_cas_overwrite_and_retire_undo() -> TestResult
         ],
         &["app-1", "app-2"],
     );
-
     let qs = form_urlencoded::Serializer::new(String::new())
-        .append_pair(
-            "filter",
-            r#"{"all":[{"property":"stage","op":"eq","value":"stalled"},{"property":"score","op":"lt","value":"60"}]}"#,
-        )
+        .append_pair("filter", r#"{"all":[{"property":"stage","op":"eq","value":"stalled"},{"property":"score","op":"lt","value":"60"}]}"#)
         .append_pair("sort", "score:asc")
         .finish();
-    let (status, page) = cell.get("/v1/objects/funnel.Application", &qs, "admin");
-    assert_eq!(status, 200, "{page}");
-    assert_eq!(ptr_array(&page, "/records")?.len(), 1, "{page}");
+    let (st, page) = cell.get("/v1/objects/funnel.Application", &qs, "admin");
+    assert_eq!(st, 200, "{page}");
+    assert_eq!(ptr_arr(&page, "/records")?.len(), 1, "{page}");
     assert_eq!(ptr_str(&page, "/records/0/id")?, "app-1");
     assert!(ptr(&page, "/records/0")?.get("offers").is_none(), "{page}");
 
-    assert_drawer_actions_narrow_on_transition(&mut cell, "app-1")?;
-    assert_retire_and_undo(&mut cell, "view", view_id, &updated_payload, v2)
+    assert_drawer_narrows(&mut cell, "app-1")?;
+    assert_retire_and_undo(&mut cell, vid, &updated, v2)
 }
 
 #[test]
 fn unrelated_fleet_domain_views_work_identically() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let mut cell = provisioned(&dir.path().join("fleet.sqlite"), &fleet_artifacts())?;
+    let mut cell = provisioned(&dir.path().join("fleet.sqlite"), &fleet_artifacts()?)?;
 
-    let view_payload = json!({
-        "title": "Urgent fleet tickets",
-        "space": "Fleet Ops",
-        "objectType": "fleet.Ticket",
-        "filter": { "all": [
-            { "property": "status", "op": "eq", "value": "waiting_parts" },
-            { "property": "downtime_hours", "op": "gt", "value": "24" }
-        ] },
-        "sort": "downtime_hours:desc",
-        "columns": ["downtime_hours", "asset_code", "status"]
-    });
-    let view_id = "studio.view.fleet_ticket.urgent";
-    let (st, inst) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": view_payload }),
-    );
+    let payload: Value = serde_json::from_str(
+        r#"{"title":"Urgent fleet tickets","space":"Fleet Ops","objectType":"fleet.Ticket","filter":{"all":[{"property":"status","op":"eq","value":"waiting_parts"},{"property":"downtime_hours","op":"gt","value":"24"}]},"sort":"downtime_hours:desc","columns":["downtime_hours","asset_code","status"]}"#,
+    )?;
+    let vid = "studio.view.fleet_ticket.urgent";
+    let (st, inst) = cell.install_view(vid, &payload, None);
     assert_eq!(st, 200, "{inst}");
     let v1 = ptr_u64(&inst, "/version")?;
 
-    let (st, read) = cell.get(&format!("/v1/definitions/{view_id}"), "", "admin");
+    let (st, read) = cell.get(&format!("/v1/definitions/{vid}"), "", "admin");
     assert_eq!(st, 200, "{read}");
     assert_eq!(
         ptr(&read, "/payload/columns")?,
@@ -606,10 +449,11 @@ fn unrelated_fleet_domain_views_work_identically() -> TestResult {
     assert_eq!(ptr_str(&read, "/payload/space")?, "Fleet Ops");
 
     for (id, asset, hours) in [("tkt-1", "CRANE-07", 36), ("tkt-2", "PUMP-12", 8)] {
+        let inp = json!({ "id": id, "asset_code": asset, "downtime_hours": hours });
         let (st, r) = cell.action(
             "fleet.ticket.create",
             "admin",
-            &json!({ "id": id, "asset_code": asset, "downtime_hours": hours }),
+            &inp,
             &format!("create-{id}"),
         );
         assert_eq!(st, 200, "{r}");
@@ -631,27 +475,19 @@ fn unrelated_fleet_domain_views_work_identically() -> TestResult {
     assert_eq!(ptr_str(&page, "/records/0/id")?, "tkt-1");
     assert!(ptr(&page, "/records/0")?.get("offers").is_none(), "{page}");
 
-    let (st, escalated) = cell.action(
+    let (st, esc) = cell.action(
         "fleet.ticket.escalate",
         "admin",
         &json!({ "id": "tkt-1" }),
         "escalate-tkt-1",
     );
-    assert_eq!(st, 200, "{escalated}");
-
+    assert_eq!(st, 200, "{esc}");
     let (st, obj) = cell.get("/v1/objects/fleet.Ticket/tkt-1", "", "admin");
     assert_eq!(st, 200, "{obj}");
     assert_eq!(ptr_str(&obj, "/values/status")?, "escalated");
     assert!(obj.get("offers").is_none(), "{obj}");
 
-    assert_retire_and_undo(&mut cell, "view", view_id, &view_payload, v1)
-}
-
-fn diagnostic_pointers(value: &Value) -> TestResult<Vec<&str>> {
-    Ok(ptr_array(value, "/diagnostics")?
-        .iter()
-        .filter_map(|d| d.pointer("/span/pointer").and_then(Value::as_str))
-        .collect())
+    assert_retire_and_undo(&mut cell, vid, &payload, v1)
 }
 
 fn seeded_legacy_views_cell(legacy_views: &[(&str, &str, &Value)]) -> TestResult<Cell> {
@@ -668,7 +504,7 @@ fn seeded_legacy_views_cell(legacy_views: &[(&str, &str, &Value)]) -> TestResult
             .store
             .read()
             .installed_definitions(None)?
-            .ok_or("missing installed definitions")?;
+            .ok_or("missing defs")?;
         let canonical = String::from_utf8(
             norn_ir::RuntimeValue::from_json_text(serde_json::to_vec(payload)?)?
                 .canonical_json()?,
@@ -709,7 +545,7 @@ fn seeded_legacy_views_cell(legacy_views: &[(&str, &str, &Value)]) -> TestResult
     let tenant = Tenant::seeded(cell_scope.clone(), &DEMO_GRANTS, opened.store, None)?
         .with_receipt_handles(Some(&HANDLE_KEY))?;
     let tokens = TokenPrincipals::new(ISSUER, &jwks(), cell_scope, tenant.caller(), NOW)
-        .map_err(|refusal| format!("{refusal:?}"))?;
+        .map_err(|r| format!("{r:?}"))?;
     Ok(Cell {
         tenant,
         tokens,
@@ -721,89 +557,42 @@ fn seeded_legacy_views_cell(legacy_views: &[(&str, &str, &Value)]) -> TestResult
 fn legacy_duplicate_column_view_retires_restores_and_edits_while_new_writes_refuse() -> TestResult {
     use norn_cell_do::analytics;
 
-    let view_id = "studio.view.legacy_dupes";
-    let legacy_payload = json!({
-        "title": "Legacy duplicate columns",
-        "objectType": analytics::TYPE,
-        "columns": ["metal", "metal", "input"]
-    });
-    let mut cell =
-        seeded_legacy_views_cell(&[(view_id, "Legacy duplicate columns", &legacy_payload)])?;
+    let vid = "studio.view.legacy_dupes";
+    let legacy = json!({"title": "Legacy duplicate columns", "objectType": analytics::TYPE, "columns": ["metal", "metal", "input"]});
+    let mut cell = seeded_legacy_views_cell(&[(vid, "Legacy duplicate columns", &legacy)])?;
+    assert_retire_and_undo(&mut cell, vid, &legacy, 1)?;
 
-    assert_retire_and_undo(&mut cell, "view", view_id, &legacy_payload, 1)?;
-
-    let mut renamed_payload = legacy_payload.clone();
-    if let Some(obj) = renamed_payload.as_object_mut() {
+    let mut renamed = legacy.clone();
+    if let Some(obj) = renamed.as_object_mut() {
         obj.insert(
             "title".to_owned(),
             json!("Legacy duplicate columns (renamed)"),
         );
         obj.insert("space".to_owned(), json!("Operations"));
     }
-    let (status, admitted) = cell.post(
-        "/v1/definitions:admit",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": renamed_payload }),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(ptr(&admitted, "/admitted")?, &json!(true));
-    let (status, installed) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": renamed_payload, "expectedVersion": 3 }),
-    );
-    assert_eq!(status, 200, "{installed}");
-    assert_eq!(ptr_u64(&installed, "/version")?, 4);
+    let (st, adm) = cell.admit_view(vid, &renamed);
+    assert_eq!(st, 200, "{adm}");
+    assert_eq!(ptr(&adm, "/admitted")?, &json!(true));
+    let (st, inst) = cell.install_view(vid, &renamed, Some(3));
+    assert_eq!(st, 200, "{inst}");
+    assert_eq!(ptr_u64(&inst, "/version")?, 4);
 
-    let bad_edit = json!({
-        "title": "Legacy duplicate columns (changed cols)",
-        "objectType": analytics::TYPE,
-        "columns": ["metal", "metal", "loss"]
-    });
-    let (status, refused) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": bad_edit, "expectedVersion": 4 }),
-    );
-    assert_eq!(status, 422, "{refused}");
-    assert!(
-        diagnostic_pointers(&refused)?.contains(&"/columns/1"),
-        "{refused}"
-    );
+    let bad = json!({"title": "Legacy duplicate columns (changed cols)", "objectType": analytics::TYPE, "columns": ["metal", "metal", "loss"]});
+    let (st, refd) = cell.install_view(vid, &bad, Some(4));
+    assert_eq!(st, 422, "{refd}");
+    assert!(diag_ptrs(&refd)?.contains(&"/columns/1"), "{refd}");
 
-    let clean_edit = json!({
-        "title": "Legacy duplicate columns (cleaned)",
-        "objectType": analytics::TYPE,
-        "columns": ["metal", "input"]
-    });
-    let (status, cleaned) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": clean_edit, "expectedVersion": 4 }),
-    );
-    assert_eq!(status, 200, "{cleaned}");
-    assert_eq!(ptr_u64(&cleaned, "/version")?, 5);
-    let (status, re_refused) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": legacy_payload, "expectedVersion": 5 }),
-    );
-    assert_eq!(status, 422, "{re_refused}");
-    assert!(
-        diagnostic_pointers(&re_refused)?.contains(&"/columns/1"),
-        "{re_refused}"
-    );
+    let clean = json!({"title": "Legacy duplicate columns (cleaned)", "objectType": analytics::TYPE, "columns": ["metal", "input"]});
+    let (st, cln) = cell.install_view(vid, &clean, Some(4));
+    assert_eq!(st, 200, "{cln}");
+    assert_eq!(ptr_u64(&cln, "/version")?, 5);
+    let (st, re_ref) = cell.install_view(vid, &legacy, Some(5));
+    assert_eq!(st, 422, "{re_ref}");
+    assert!(diag_ptrs(&re_ref)?.contains(&"/columns/1"), "{re_ref}");
 
-    let (status, fresh_refused) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": "studio.view.fresh_dupes", "payload": legacy_payload }),
-    );
-    assert_eq!(status, 422, "{fresh_refused}");
-    assert!(
-        diagnostic_pointers(&fresh_refused)?.contains(&"/columns/1"),
-        "{fresh_refused}"
-    );
+    let (st, fresh) = cell.install_view("studio.view.fresh_dupes", &legacy, None);
+    assert_eq!(st, 422, "{fresh}");
+    assert!(diag_ptrs(&fresh)?.contains(&"/columns/1"), "{fresh}");
     Ok(())
 }
 
@@ -812,62 +601,29 @@ fn legacy_over_column_limit_view_retires_restores_and_edits_while_new_writes_ref
 {
     use norn_cell_do::analytics;
 
-    let view_id = "studio.view.legacy_many";
-    let sixty_five: Vec<&str> = vec!["metal"; 65];
-    let legacy_payload = json!({
-        "title": "Legacy wide columns",
-        "objectType": analytics::TYPE,
-        "columns": sixty_five
-    });
-    let mut cell = seeded_legacy_views_cell(&[(view_id, "Legacy wide columns", &legacy_payload)])?;
+    let vid = "studio.view.legacy_many";
+    let legacy = json!({"title": "Legacy wide columns", "objectType": analytics::TYPE, "columns": vec!["metal"; 65]});
+    let mut cell = seeded_legacy_views_cell(&[(vid, "Legacy wide columns", &legacy)])?;
+    assert_retire_and_undo(&mut cell, vid, &legacy, 1)?;
 
-    assert_retire_and_undo(&mut cell, "view", view_id, &legacy_payload, 1)?;
-
-    let mut renamed_payload = legacy_payload.clone();
-    if let Some(obj) = renamed_payload.as_object_mut() {
+    let mut renamed = legacy.clone();
+    if let Some(obj) = renamed.as_object_mut() {
         obj.insert("title".to_owned(), json!("Legacy wide columns (renamed)"));
     }
-    let (status, admitted) = cell.post(
-        "/v1/definitions:admit",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": renamed_payload }),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    assert_eq!(ptr(&admitted, "/admitted")?, &json!(true));
-    let (status, installed) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": renamed_payload, "expectedVersion": 3 }),
-    );
-    assert_eq!(status, 200, "{installed}");
-    assert_eq!(ptr_u64(&installed, "/version")?, 4);
+    let (st, adm) = cell.admit_view(vid, &renamed);
+    assert_eq!(st, 200, "{adm}");
+    assert_eq!(ptr(&adm, "/admitted")?, &json!(true));
+    let (st, inst) = cell.install_view(vid, &renamed, Some(3));
+    assert_eq!(st, 200, "{inst}");
+    assert_eq!(ptr_u64(&inst, "/version")?, 4);
 
-    let sixty_six: Vec<&str> = vec!["metal"; 66];
-    let wider_edit = json!({
-        "title": "Legacy wide columns (wider)",
-        "objectType": analytics::TYPE,
-        "columns": sixty_six
-    });
-    let (status, refused) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": view_id, "payload": wider_edit, "expectedVersion": 4 }),
-    );
-    assert_eq!(status, 422, "{refused}");
-    assert!(
-        diagnostic_pointers(&refused)?.contains(&"/columns"),
-        "{refused}"
-    );
+    let wider = json!({"title": "Legacy wide columns (wider)", "objectType": analytics::TYPE, "columns": vec!["metal"; 66]});
+    let (st, refd) = cell.install_view(vid, &wider, Some(4));
+    assert_eq!(st, 422, "{refd}");
+    assert!(diag_ptrs(&refd)?.contains(&"/columns"), "{refd}");
 
-    let (status, fresh_refused) = cell.post(
-        "/v1/definitions:install",
-        "admin",
-        &json!({ "kind": "view", "id": "studio.view.fresh_many", "payload": legacy_payload }),
-    );
-    assert_eq!(status, 422, "{fresh_refused}");
-    assert!(
-        diagnostic_pointers(&fresh_refused)?.contains(&"/columns"),
-        "{fresh_refused}"
-    );
+    let (st, fresh) = cell.install_view("studio.view.fresh_many", &legacy, None);
+    assert_eq!(st, 422, "{fresh}");
+    assert!(diag_ptrs(&fresh)?.contains(&"/columns"), "{fresh}");
     Ok(())
 }

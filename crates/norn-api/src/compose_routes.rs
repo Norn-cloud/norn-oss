@@ -24,6 +24,10 @@ pub const COMPOSE_PATH: &str = "/v1/questions:compose";
 /// Refusal code when the build does not include the `DataFusion` compose engine.
 pub const COMPOSE_ENGINE_UNAVAILABLE: &str = "compose.engine.unavailable";
 
+/// Whether this build compiles the in-process `DataFusion` compose engine.
+pub const COMPOSE_ENGINE_AVAILABLE: bool =
+    cfg!(all(feature = "datafusion", not(target_arch = "wasm32")));
+
 /// Hard upper bound on input views per HTTP compose request.
 pub const MAX_HTTP_COMPOSE_VIEWS: usize = 32;
 

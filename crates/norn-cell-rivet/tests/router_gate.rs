@@ -247,15 +247,13 @@ async fn cell_zero_profile_refuses_bad_and_admits_verified_cloud_principals() {
     let cz = format!("/v1/me?orgId={c}&environmentId=prod");
     let czs = cz.as_str();
     let rec = Some((c, "service", "cloud.reconciler", "api_key"));
+    let other_org = Some(("org_a", "service", "cloud.reconciler", "api_key"));
     for (path, claims) in [
         (czs, None),
         (czs, Some((c, "user", "owner", "password"))),
         (czs, Some((c, "user", "admin", "password"))),
         (czs, Some((c, "service", "cloud.admin", "api_key"))),
-        (
-            czs,
-            Some(("org_a", "service", "cloud.reconciler", "api_key")),
-        ),
+        (czs, other_org),
         ("/v1/me?orgId=org_a&environmentId=prod", rec),
         ("/v1/me", rec),
     ] {
@@ -269,18 +267,13 @@ async fn cell_zero_profile_refuses_bad_and_admits_verified_cloud_principals() {
         ("user", "cloud.viewer", "password"),
     ] {
         let (before, auth) = (h.hits(), jwt(&s, c, kind, role, amr, 10));
-        assert_eq!(
-            h.send(&cz, Some(&auth), None).await.status().as_u16(),
-            503,
-            "{role}"
-        );
+        let st = h.send(&cz, Some(&auth), None).await.status().as_u16();
+        assert_eq!(st, 503, "{role}");
         assert!(h.hits() > before, "{role}");
     }
     let bad = host(HostProfile::Standard, true, "dev").await;
     let tok = token("org_a");
     let res = refusal(bad.send(ME_DEV, Some(&tok), None).await).await;
-    assert_eq!(
-        (res, bad.hits(), bad.fetches()),
-        ((503, "host.unavailable".into()), 0, 0)
-    );
+    let got = (res, bad.hits(), bad.fetches());
+    assert_eq!(got, ((503, "host.unavailable".into()), 0, 0));
 }
