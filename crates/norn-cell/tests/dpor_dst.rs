@@ -8,16 +8,20 @@ use norn_cell::{CellStore, LedgerHead, Model, SqliteCell, StoreOptions};
 use norn_ir::ObjectTypeDef;
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommandId, Effect, FactExpectation, FactKey, FactMutation,
-    FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LinkKey, LinkMutation,
-    LinkReadExpectation, LinkWrite, LogicalTime, Timer, TimerId,
+    CellCommit, CellHost, Command, CommandId, CommitModel, Effect, FactExpectation, FactKey,
+    FactMutation, FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey, LinkKey,
+    LinkMutation, LinkReadExpectation, LinkWrite, LogicalTime, Timer, TimerId,
 };
-use norn_testkit::dpor::{DporExplorer, DporStep, Footprint, footprint_of_commit};
+use norn_testkit::dpor::{
+    DporExplorer, DporStep, Footprint, footprint_of_commit, footprint_of_commit_with_model,
+};
 use serde_json::{Value, json};
 
 const SCOPE: &str = "org_dpor/dev";
 const ACCOUNT: &str = "dst.Account";
 const NOTE: &str = "dst.Note";
+const BASE: &str = "dst.Base";
+const CHILD: &str = "dst.Child";
 
 type Host = SqliteCell<Value, String, String, NativeEngine>;
 type Batch = CellCommit<Value, String, String>;
@@ -43,13 +47,28 @@ fn model() -> Model {
                 {"id": "status", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "locked"}]}, "default": "open"}
             ],
             "links": [
-                {"id": "peer", "target": ACCOUNT, "cardinality": {"to": "many", "from": "many"}}
+                {"id": "peer", "target": ACCOUNT, "cardinality": {"to": "many", "from": "many"}},
+                {"id": "parent", "target": ACCOUNT, "cardinality": {"to": "one", "from": "many"}},
+                {"id": "sole", "target": ACCOUNT, "cardinality": {"to": "many", "from": "one"}}
             ]
         },
         {
             "name": NOTE,
             "properties": [
                 {"id": "tag", "type": {"kind": "text"}}
+            ]
+        },
+        {
+            "name": BASE,
+            "properties": [
+                {"id": "label", "type": {"kind": "text"}}
+            ]
+        },
+        {
+            "name": CHILD,
+            "extends": BASE,
+            "properties": [
+                {"id": "extra", "type": {"kind": "text"}}
             ]
         }
     ])));
@@ -447,4 +466,318 @@ fn dpor_sleep_sets_prune_redundant_readers_and_detect_link_and_idempotency_races
             .conflicts(&footprint_of_commit(&cmd("c2", "idem-2")))
     );
     assert!(Footprint::global_barrier().conflicts(&Footprint::empty()));
+}
+
+#[test]
+fn dpor_resolves_inherited_object_identity_races() {
+    let seed = [Batch {
+        writes: vec![FactWrite {
+            key: FactKey::new(CHILD, "shared"),
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put {
+                values: checked(serde_json::from_value(
+                    json!({"label": "v1", "extra": "init"}),
+                )),
+            },
+        }],
+        ..Batch::empty()
+    }];
+    let child_write = Batch {
+        writes: vec![FactWrite {
+            key: FactKey::new(CHILD, "shared"),
+            expected: FactVersion(1),
+            mutation: FactMutation::Put {
+                values: checked(serde_json::from_value(
+                    json!({"label": "v2", "extra": "updated"}),
+                )),
+            },
+        }],
+        ..Batch::empty()
+    };
+    let base_read = Batch {
+        reads: vec![FactExpectation {
+            key: FactKey::new(BASE, "shared"),
+            expected: FactVersion(1),
+        }],
+        writes: vec![note_write("seen", FactVersion::ABSENT, "base-v1")],
+        ..Batch::empty()
+    };
+
+    let conservative = vec![
+        vec![DporStep::from_commit(child_write.clone())],
+        vec![DporStep::from_commit(base_read.clone())],
+    ];
+    let cons_report = DporExplorer::new(16).explore(&conservative, |schedule| {
+        let (cell, verdicts, _dir) = execute_schedule(&seed, &conservative, schedule);
+        let note_exists = checked(cell.load(&FactKey::new(NOTE, "seen"))).exists();
+        let conflicts = verdicts
+            .iter()
+            .filter(|v| matches!(v, Err("commit.conflict")))
+            .count();
+        (note_exists, conflicts)
+    });
+    assert_eq!(cons_report.traces_explored, 2);
+    assert!(!cons_report.truncated);
+    assert_eq!(
+        cons_report.outcomes.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([(true, 0), (false, 1)])
+    );
+
+    let cell_model = model();
+    let catalog = cell_model.type_catalog();
+    let commit_model = CommitModel::new(&catalog);
+    let modeled = vec![
+        vec![DporStep::from_commit_with_model(
+            commit_model,
+            child_write.clone(),
+        )],
+        vec![DporStep::from_commit_with_model(
+            commit_model,
+            base_read.clone(),
+        )],
+    ];
+    let mod_report = DporExplorer::new(16).explore(&modeled, |schedule| {
+        let (cell, verdicts, _dir) = execute_schedule(&seed, &modeled, schedule);
+        let note_exists = checked(cell.load(&FactKey::new(NOTE, "seen"))).exists();
+        let conflicts = verdicts
+            .iter()
+            .filter(|v| matches!(v, Err("commit.conflict")))
+            .count();
+        (note_exists, conflicts)
+    });
+    assert_eq!(mod_report.traces_explored, 2);
+    assert!(!mod_report.truncated);
+    assert_eq!(
+        mod_report.outcomes.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([(true, 0), (false, 1)])
+    );
+
+    let unrelated_note = Batch {
+        writes: vec![note_write("shared", FactVersion::ABSENT, "unrelated")],
+        ..Batch::empty()
+    };
+    assert!(
+        footprint_of_commit_with_model(commit_model, &child_write)
+            .conflicts(&footprint_of_commit_with_model(commit_model, &base_read))
+    );
+    assert!(
+        !footprint_of_commit_with_model(commit_model, &child_write).conflicts(
+            &footprint_of_commit_with_model(commit_model, &unrelated_note)
+        )
+    );
+}
+
+#[test]
+fn dpor_detects_link_add_endpoint_read_races() {
+    let seed = [commit_account("b", FactVersion::ABSENT, 10)];
+    let create_a = commit_account("a", FactVersion::ABSENT, 20);
+    let add_link = Batch {
+        links: vec![LinkWrite {
+            key: LinkKey::new(
+                FactKey::new(ACCOUNT, "a"),
+                "peer",
+                FactKey::new(ACCOUNT, "b"),
+            ),
+            expected: FactVersion::ABSENT,
+            mutation: LinkMutation::Add {
+                values: JsonObject::new(),
+            },
+        }],
+        ..Batch::empty()
+    };
+    let actors = vec![
+        vec![DporStep::from_commit(create_a)],
+        vec![DporStep::from_commit(add_link)],
+    ];
+
+    let report = DporExplorer::new(16).explore(&actors, |schedule| {
+        let (_cell, verdicts, _dir) = execute_schedule(&seed, &actors, schedule);
+        verdicts
+            .into_iter()
+            .map(Result::err)
+            .collect::<Vec<Option<&'static str>>>()
+    });
+    assert_eq!(report.traces_explored, 2);
+    assert!(!report.truncated);
+    assert!(report.races_detected > 0);
+    assert_eq!(
+        report.outcomes.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([vec![None, None], vec![Some("commit.dangling_link"), None]])
+    );
+}
+
+#[test]
+fn dpor_explores_both_orders_of_unguarded_to_one_and_from_one_link_adds() {
+    let seed = [
+        commit_account("a", FactVersion::ABSENT, 1),
+        commit_account("b", FactVersion::ABSENT, 2),
+        commit_account("c", FactVersion::ABSENT, 3),
+    ];
+    let add_link = |src: &str, rel: &str, dst: &str| Batch {
+        links: vec![LinkWrite {
+            key: LinkKey::new(FactKey::new(ACCOUNT, src), rel, FactKey::new(ACCOUNT, dst)),
+            expected: FactVersion::ABSENT,
+            mutation: LinkMutation::Add {
+                values: JsonObject::new(),
+            },
+        }],
+        ..Batch::empty()
+    };
+    let remove_link = |src: &str, rel: &str, dst: &str| Batch {
+        links: vec![LinkWrite {
+            key: LinkKey::new(FactKey::new(ACCOUNT, src), rel, FactKey::new(ACCOUNT, dst)),
+            expected: FactVersion(1),
+            mutation: LinkMutation::Remove,
+        }],
+        ..Batch::empty()
+    };
+
+    let to_one_actors = vec![
+        vec![DporStep::from_commit(add_link("a", "parent", "b"))],
+        vec![DporStep::from_commit(add_link("a", "parent", "c"))],
+    ];
+    let to_one_report = DporExplorer::new(16).explore(&to_one_actors, |schedule| {
+        let (_cell, verdicts, _dir) = execute_schedule(&seed, &to_one_actors, schedule);
+        let winner = schedule.first().map_or(usize::MAX, |&(actor, _)| actor);
+        let errors: Vec<&'static str> = verdicts.into_iter().filter_map(Result::err).collect();
+        (winner, errors)
+    });
+    assert_eq!(to_one_report.traces_explored, 2);
+    assert!(!to_one_report.truncated);
+    assert_eq!(
+        to_one_report.outcomes.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            (0, vec!["commit.link_cardinality"]),
+            (1, vec!["commit.link_cardinality"]),
+        ])
+    );
+
+    assert!(
+        footprint_of_commit(&remove_link("a", "parent", "b"))
+            .conflicts(&footprint_of_commit(&add_link("a", "parent", "c")))
+    );
+
+    let from_one_actors = vec![
+        vec![DporStep::from_commit(add_link("a", "sole", "c"))],
+        vec![DporStep::from_commit(add_link("b", "sole", "c"))],
+    ];
+    let from_one_report = DporExplorer::new(16).explore(&from_one_actors, |schedule| {
+        let (_cell, verdicts, _dir) = execute_schedule(&seed, &from_one_actors, schedule);
+        let winner = schedule.first().map_or(usize::MAX, |&(actor, _)| actor);
+        let errors: Vec<&'static str> = verdicts.into_iter().filter_map(Result::err).collect();
+        (winner, errors)
+    });
+    assert_eq!(from_one_report.traces_explored, 2);
+    assert!(!from_one_report.truncated);
+    assert_eq!(
+        from_one_report
+            .outcomes
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            (0, vec!["commit.link_cardinality"]),
+            (1, vec!["commit.link_cardinality"]),
+        ])
+    );
+}
+
+#[test]
+fn dpor_explores_all_four_classes_for_multi_step_source_sequence() {
+    let actors = vec![
+        vec![DporStep::new(Footprint::empty().with_write_fact("x"), "A0")],
+        vec![
+            DporStep::new(Footprint::empty().with_read_fact("y"), "B0"),
+            DporStep::new(Footprint::empty().with_read_fact("x"), "B1"),
+        ],
+        vec![DporStep::new(Footprint::empty().with_read_fact("x"), "C0")],
+    ];
+
+    let dep_class = |schedule: &[(usize, usize)]| {
+        let pos = |target: (usize, usize)| {
+            schedule
+                .iter()
+                .position(|&ev| ev == target)
+                .unwrap_or(usize::MAX)
+        };
+        let a0 = pos((0, 0));
+        let b1 = pos((1, 1));
+        let c0 = pos((2, 0));
+        (a0 < b1, a0 < c0)
+    };
+
+    let mut exhaustive_classes = BTreeSet::new();
+    let mut stack = vec![(Vec::<(usize, usize)>::new(), [0_usize; 3])];
+    let lens = [1_usize, 2_usize, 1_usize];
+    while let Some((prefix, pc)) = stack.pop() {
+        if prefix.len() == 4 {
+            exhaustive_classes.insert(dep_class(&prefix));
+            continue;
+        }
+        for actor in 0..3 {
+            let step = pc.get(actor).copied().unwrap_or(0);
+            let limit = lens.get(actor).copied().unwrap_or(0);
+            if step < limit {
+                let mut next_prefix = prefix.clone();
+                next_prefix.push((actor, step));
+                let mut next_pc = pc;
+                if let Some(slot) = next_pc.get_mut(actor) {
+                    *slot = step.saturating_add(1);
+                }
+                stack.push((next_prefix, next_pc));
+            }
+        }
+    }
+    assert_eq!(exhaustive_classes.len(), 4);
+
+    let report =
+        DporExplorer::new(32).explore(&actors, |schedule| (dep_class(schedule), schedule.to_vec()));
+    assert_eq!(report.total_naive_interleavings, 12);
+    assert_eq!(report.traces_explored, 4);
+    assert!(!report.truncated);
+    let dpor_classes: BTreeSet<(bool, bool)> = report.outcomes.iter().map(|&(c, _)| c).collect();
+    assert_eq!(dpor_classes, exhaustive_classes);
+    assert!(
+        report
+            .outcomes
+            .iter()
+            .any(|(class, _)| *class == (true, false))
+    );
+}
+
+#[test]
+fn dpor_reports_truncation_only_when_work_remains_and_computes_exact_u128_binomial() {
+    let single = vec![vec![DporStep::new(Footprint::empty(), 0_usize)]];
+    let single_report = DporExplorer::new(1).explore(&single, |_| ());
+    assert_eq!(single_report.traces_explored, 1);
+    assert!(!single_report.truncated);
+
+    let two_races = vec![
+        vec![DporStep::new(
+            Footprint::empty().with_write_fact("x"),
+            0_usize,
+        )],
+        vec![DporStep::new(
+            Footprint::empty().with_write_fact("x"),
+            1_usize,
+        )],
+    ];
+    let capped = DporExplorer::new(1).explore(&two_races, |_| ());
+    assert_eq!(capped.traces_explored, 1);
+    assert!(capped.truncated);
+
+    let exact_cap = DporExplorer::new(2).explore(&two_races, |_| ());
+    assert_eq!(exact_cap.traces_explored, 2);
+    assert!(!exact_cap.truncated);
+
+    let wide = vec![
+        vec![DporStep::new(Footprint::empty(), 0_usize); 65],
+        vec![DporStep::new(Footprint::empty(), 1_usize); 61],
+    ];
+    let wide_report = DporExplorer::new(1).explore(&wide, |_| ());
+    assert_eq!(
+        wide_report.total_naive_interleavings,
+        5_666_455_265_885_590_046_948_855_593_854_781_050_u128
+    );
+    assert_eq!(wide_report.traces_explored, 1);
+    assert!(!wide_report.truncated);
 }

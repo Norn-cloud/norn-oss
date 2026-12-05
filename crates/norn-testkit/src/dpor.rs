@@ -1,38 +1,49 @@
 //! Flanagan-Godefroid Source-DPOR scheduler over `CellCommit` read/write footprints.
 //!
 //! Uses Mazurkiewicz trace independence (`Footprint::conflicts`) with vector-clock
-//! happens-before race detection, backtrack sets, and sleep sets to explore one
-//! representative execution per equivalence class while keeping exploration bounded
-//! and strictly deterministic.
+//! happens-before race detection, source backtrack sets, and sleep sets to explore
+//! one representative execution per equivalence class while remaining bounded and
+//! strictly deterministic.
 
 use std::collections::BTreeSet;
 
-use norn_kernel::{CellCommit, Consumed, Effect, FactKey, LinkKey};
+use norn_kernel::{CellCommit, CommitModel, Consumed, Effect, FactKey};
 
 /// Default world key used when extracting a [`Footprint`] from a [`CellCommit`].
 pub const MAIN_WORLD_KEY: &str = "main";
 
-/// `(world, object_type, object_id)` key for object-level conflict tracking.
-pub type FactFootprintKey = (String, String, String);
+/// Object identity within a world: `(canonical_root_type, object_id)`.
+///
+/// With a [`CommitModel`], `canonical_root_type` is `Some(root_type)` matching
+/// [`CommitModel::canonical`]; without model hierarchy info it is `None` so
+/// subtypes and supertypes sharing `object_id` conservatively conflict.
+pub type ObjectIdentity = (Option<String>, String);
 
-/// `(world, link_key)` key for point link conflict tracking.
-pub type LinkFootprintKey = (String, LinkKey);
+/// `(world, object_identity)` key for object-level conflict tracking.
+pub type FactFootprintKey = (String, ObjectIdentity);
 
-/// `(world, source_key, link_name)` key for adjacency-set phantom read tracking.
-pub type LinkAdjacencyKey = (String, FactKey, String);
+/// `(world, source_identity, link_name, target_identity)` key for point link conflict tracking.
+pub type LinkFootprintKey = (String, ObjectIdentity, String, ObjectIdentity);
+
+/// `(world, endpoint_identity, link_name)` key for directional link adjacency tracking.
+pub type LinkAdjacencyKey = (String, ObjectIdentity, String);
 
 /// Read/write resource footprint of a single scheduled step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Footprint {
-    /// Object keys read without mutating (e.g. `FactExpectation`).
+    /// Object keys read without mutating (e.g. `FactExpectation` and link endpoint checks).
     pub read_facts: BTreeSet<FactFootprintKey>,
     /// Object keys mutated (e.g. `FactWrite` / `FactMutation`).
     pub write_facts: BTreeSet<FactFootprintKey>,
     /// Point links read (members of `LinkReadExpectation`).
     pub read_links: BTreeSet<LinkFootprintKey>,
-    /// Link adjacency sets guarded against phantom adds/removes.
+    /// Outgoing link adjacency sets guarded against phantom adds/removes.
     pub read_link_adjacencies: BTreeSet<LinkAdjacencyKey>,
-    /// Links mutated (`LinkWrite` / `LinkMutation`).
+    /// Outgoing link adjacency slots mutated (`to: one`, required, and adjacency reads).
+    pub write_link_adjacencies: BTreeSet<LinkAdjacencyKey>,
+    /// Incoming link adjacency slots mutated (`from: one` cardinality checks).
+    pub write_link_incoming: BTreeSet<LinkAdjacencyKey>,
+    /// Point links mutated (`LinkWrite` / `LinkMutation`).
     pub write_links: BTreeSet<LinkFootprintKey>,
     /// Timers read/observed without mutating.
     pub read_timers: BTreeSet<String>,
@@ -64,127 +75,198 @@ impl Footprint {
         }
     }
 
-    /// Records an idempotency key on this footprint.
+    /// Records a conservative object read in [`MAIN_WORLD_KEY`].
     #[must_use]
-    pub fn with_idempotency_key(mut self, key: impl Into<String>) -> Self {
-        self.idempotency_keys.insert(key.into());
+    pub fn with_read_fact(mut self, object_id: impl Into<String>) -> Self {
+        self.read_facts
+            .insert((MAIN_WORLD_KEY.to_owned(), (None, object_id.into())));
         self
     }
 
-    /// Records a timer write/consume on this footprint.
+    /// Records a conservative object write in [`MAIN_WORLD_KEY`].
     #[must_use]
-    pub fn with_write_timer(mut self, timer_id: impl Into<String>) -> Self {
-        self.write_timers.insert(timer_id.into());
+    pub fn with_write_fact(mut self, object_id: impl Into<String>) -> Self {
+        self.write_facts
+            .insert((MAIN_WORLD_KEY.to_owned(), (None, object_id.into())));
         self
     }
 
     /// Returns `true` iff `self` and `other` are dependent (cannot safely commute).
     #[must_use]
     pub fn conflicts(&self, other: &Self) -> bool {
-        if self.global_barrier || other.global_barrier {
-            return true;
-        }
-        rw_conflict(
-            &self.read_facts,
-            &self.write_facts,
-            &other.read_facts,
-            &other.write_facts,
-        ) || rw_conflict(
-            &self.read_links,
-            &self.write_links,
-            &other.read_links,
-            &other.write_links,
-        ) || adjacency_conflict(&self.read_link_adjacencies, &other.write_links)
-            || adjacency_conflict(&other.read_link_adjacencies, &self.write_links)
-            || rw_conflict(
-                &self.read_timers,
-                &self.write_timers,
-                &other.read_timers,
-                &other.write_timers,
+        let (a, b) = (self, other);
+        let feq = |x: &FactFootprintKey, y: &FactFootprintKey| x.0 == y.0 && id_eq(&x.1, &y.1);
+        let leq = |x: &LinkFootprintKey, y: &LinkFootprintKey| {
+            x.0 == y.0 && x.2 == y.2 && id_eq(&x.1, &y.1) && id_eq(&x.3, &y.3)
+        };
+        let aeq = |x: &LinkAdjacencyKey, y: &LinkAdjacencyKey| {
+            x.0 == y.0 && x.2 == y.2 && id_eq(&x.1, &y.1)
+        };
+        a.global_barrier
+            || b.global_barrier
+            || rw_by(
+                (&a.read_facts, &a.write_facts),
+                (&b.read_facts, &b.write_facts),
+                feq,
             )
-            || rw_conflict(
-                &self.read_commands,
-                &self.write_commands,
-                &other.read_commands,
-                &other.write_commands,
+            || rw_by(
+                (&a.read_links, &a.write_links),
+                (&b.read_links, &b.write_links),
+                leq,
             )
-            || !self.idempotency_keys.is_disjoint(&other.idempotency_keys)
+            || rw_by(
+                (&a.read_link_adjacencies, &a.write_link_adjacencies),
+                (&b.read_link_adjacencies, &b.write_link_adjacencies),
+                aeq,
+            )
+            || overlap_by(&a.write_link_incoming, &b.write_link_incoming, aeq)
+            || adj_write_links(&a.read_link_adjacencies, &b.write_links)
+            || adj_write_links(&b.read_link_adjacencies, &a.write_links)
+            || rw_exact(
+                (&a.read_timers, &a.write_timers),
+                (&b.read_timers, &b.write_timers),
+            )
+            || rw_exact(
+                (&a.read_commands, &a.write_commands),
+                (&b.read_commands, &b.write_commands),
+            )
+            || !a.idempotency_keys.is_disjoint(&b.idempotency_keys)
     }
 }
 
-fn rw_conflict<K: Ord>(
-    a_read: &BTreeSet<K>,
-    a_write: &BTreeSet<K>,
-    b_read: &BTreeSet<K>,
-    b_write: &BTreeSet<K>,
-) -> bool {
-    !a_write.is_disjoint(b_write) || !a_read.is_disjoint(b_write) || !a_write.is_disjoint(b_read)
+fn id_eq(a: &ObjectIdentity, b: &ObjectIdentity) -> bool {
+    a.1 == b.1 && (a.0.is_none() || b.0.is_none() || a.0 == b.0)
 }
 
-fn adjacency_conflict(
-    adjacencies: &BTreeSet<LinkAdjacencyKey>,
-    writes: &BTreeSet<LinkFootprintKey>,
+fn overlap_by<K: Ord>(a: &BTreeSet<K>, b: &BTreeSet<K>, eq: impl Fn(&K, &K) -> bool) -> bool {
+    !a.is_empty()
+        && !b.is_empty()
+        && (!a.is_disjoint(b) || a.iter().any(|x| b.iter().any(|y| eq(x, y))))
+}
+
+fn rw_by<K: Ord>(
+    a: (&BTreeSet<K>, &BTreeSet<K>),
+    b: (&BTreeSet<K>, &BTreeSet<K>),
+    eq: impl Fn(&K, &K) -> bool,
 ) -> bool {
-    if adjacencies.is_empty() || writes.is_empty() {
-        return false;
-    }
-    writes.iter().any(|(world, link_key)| {
-        adjacencies.iter().any(|(adj_world, source, link)| {
-            adj_world == world && *source == link_key.source && *link == link_key.link
+    overlap_by(a.1, b.1, &eq) || overlap_by(a.0, b.1, &eq) || overlap_by(a.1, b.0, &eq)
+}
+
+fn rw_exact<K: Ord>(a: (&BTreeSet<K>, &BTreeSet<K>), b: (&BTreeSet<K>, &BTreeSet<K>)) -> bool {
+    !a.1.is_disjoint(b.1) || !a.0.is_disjoint(b.1) || !a.1.is_disjoint(b.0)
+}
+
+fn adj_write_links(adj: &BTreeSet<LinkAdjacencyKey>, writes: &BTreeSet<LinkFootprintKey>) -> bool {
+    !adj.is_empty()
+        && !writes.is_empty()
+        && writes.iter().any(|(w, src, l, _)| {
+            adj.iter()
+                .any(|(aw, asrc, al)| aw == w && al == l && id_eq(asrc, src))
         })
-    })
 }
 
-fn fact_key(world: &str, key: &FactKey) -> FactFootprintKey {
-    (
-        world.to_owned(),
-        key.object_type.as_str().to_owned(),
-        key.key.clone(),
+fn obj_id(model: Option<CommitModel<'_, '_>>, key: &FactKey) -> ObjectIdentity {
+    model.map_or_else(
+        || (None, key.key.clone()),
+        |m| {
+            let c = m.canonical(key);
+            (Some(c.object_type.as_str().to_owned()), c.key)
+        },
     )
 }
 
-/// Extracts the read/write [`Footprint`] of `commit` in [`MAIN_WORLD_KEY`].
+/// Extracts the conservative read/write [`Footprint`] of `commit` in [`MAIN_WORLD_KEY`].
 #[must_use]
 pub fn footprint_of_commit<E, C, O>(commit: &CellCommit<E, C, O>) -> Footprint {
-    footprint_of_commit_in_world(MAIN_WORLD_KEY, commit)
+    extract_footprint(MAIN_WORLD_KEY, None, commit)
 }
 
-/// Extracts the read/write [`Footprint`] of `commit` scoped to `world`.
+/// Extracts the conservative read/write [`Footprint`] of `commit` scoped to `world`.
 #[must_use]
 pub fn footprint_of_commit_in_world<E, C, O>(
     world: &str,
     commit: &CellCommit<E, C, O>,
 ) -> Footprint {
+    extract_footprint(world, None, commit)
+}
+
+/// Extracts a model-aware canonical [`Footprint`] of `commit` in [`MAIN_WORLD_KEY`].
+#[must_use]
+pub fn footprint_of_commit_with_model<E, C, O>(
+    model: CommitModel<'_, '_>,
+    commit: &CellCommit<E, C, O>,
+) -> Footprint {
+    extract_footprint(MAIN_WORLD_KEY, Some(model), commit)
+}
+
+/// Extracts a model-aware canonical [`Footprint`] of `commit` scoped to `world`.
+#[must_use]
+pub fn footprint_of_commit_in_world_with_model<E, C, O>(
+    world: &str,
+    model: CommitModel<'_, '_>,
+    commit: &CellCommit<E, C, O>,
+) -> Footprint {
+    extract_footprint(world, Some(model), commit)
+}
+
+fn extract_footprint<E, C, O>(
+    world: &str,
+    model: Option<CommitModel<'_, '_>>,
+    commit: &CellCommit<E, C, O>,
+) -> Footprint {
     let mut fp = Footprint::empty();
     for read in &commit.reads {
-        fp.read_facts.insert(fact_key(world, &read.key));
+        fp.read_facts
+            .insert((world.to_owned(), obj_id(model, &read.key)));
     }
     for write in &commit.writes {
-        fp.write_facts.insert(fact_key(world, &write.key));
+        fp.write_facts
+            .insert((world.to_owned(), obj_id(model, &write.key)));
     }
-    for link_read in &commit.link_reads {
+    for lr in &commit.link_reads {
         fp.read_link_adjacencies.insert((
             world.to_owned(),
-            link_read.source.clone(),
-            link_read.link.clone(),
+            obj_id(model, &lr.source),
+            lr.link.clone(),
         ));
-        for target in &link_read.targets {
-            fp.read_links.insert((world.to_owned(), target.key.clone()));
+        for target in &lr.targets {
+            fp.read_links.insert((
+                world.to_owned(),
+                obj_id(model, &target.key.source),
+                target.key.link.clone(),
+                obj_id(model, &target.key.target),
+            ));
         }
     }
-    for link_write in &commit.links {
-        fp.write_links
-            .insert((world.to_owned(), link_write.key.clone()));
+    for lw in &commit.links {
+        let (src, dst) = (obj_id(model, &lw.key.source), obj_id(model, &lw.key.target));
+        fp.read_facts.insert((world.to_owned(), src.clone()));
+        fp.read_facts.insert((world.to_owned(), dst.clone()));
+        fp.write_links.insert((
+            world.to_owned(),
+            src.clone(),
+            lw.key.link.clone(),
+            dst.clone(),
+        ));
+        fp.write_link_adjacencies
+            .insert((world.to_owned(), src, lw.key.link.clone()));
+        fp.write_link_incoming
+            .insert((world.to_owned(), dst, lw.key.link.clone()));
+        if model.is_some_and(|m| {
+            m.link(&lw.key.source.object_type, &lw.key.link)
+                .is_some_and(|l| l.acyclic)
+        }) {
+            fp.global_barrier = true;
+        }
     }
     if !commit.predicate_reads.is_empty() {
         fp.global_barrier = true;
     }
     for effect in &commit.effects {
         match effect {
-            Effect::Perform(command) => {
-                fp.write_commands.insert(command.id.0.clone());
-                fp.idempotency_keys
-                    .insert(command.idempotency_key.0.clone());
+            Effect::Perform(cmd) => {
+                fp.write_commands.insert(cmd.id.0.clone());
+                fp.idempotency_keys.insert(cmd.idempotency_key.0.clone());
             }
             Effect::Schedule(timer) => {
                 fp.write_timers.insert(timer.id.0.clone());
@@ -194,18 +276,17 @@ pub fn footprint_of_commit_in_world<E, C, O>(
             }
         }
     }
-    if let Some(consumed) = &commit.consumes {
-        match consumed {
-            Consumed::Timer { id, .. } => {
-                fp.write_timers.insert(id.0.clone());
-            }
-            Consumed::Result { command, .. } => {
-                fp.write_commands.insert(command.0.clone());
-            }
-            Consumed::Observation { id } => {
-                fp.idempotency_keys.insert(format!("obs:{}", id.0));
-            }
+    match &commit.consumes {
+        Some(Consumed::Timer { id, .. }) => {
+            fp.write_timers.insert(id.0.clone());
         }
+        Some(Consumed::Result { command, .. }) => {
+            fp.write_commands.insert(command.0.clone());
+        }
+        Some(Consumed::Observation { id }) => {
+            fp.idempotency_keys.insert(format!("obs:{}", id.0));
+        }
+        None => {}
     }
     fp
 }
@@ -228,12 +309,20 @@ impl<S> DporStep<S> {
 }
 
 impl<E, C, O> DporStep<CellCommit<E, C, O>> {
-    /// Builds a step whose [`Footprint`] is derived directly from `commit`.
+    /// Builds a step whose conservative [`Footprint`] is derived from `commit`.
     #[must_use]
     pub fn from_commit(commit: CellCommit<E, C, O>) -> Self {
-        let footprint = footprint_of_commit(&commit);
         Self {
-            footprint,
+            footprint: footprint_of_commit(&commit),
+            payload: commit,
+        }
+    }
+
+    /// Builds a step whose model-aware canonical [`Footprint`] is derived from `commit`.
+    #[must_use]
+    pub fn from_commit_with_model(model: CommitModel<'_, '_>, commit: CellCommit<E, C, O>) -> Self {
+        Self {
+            footprint: footprint_of_commit_with_model(model, &commit),
             payload: commit,
         }
     }
@@ -250,7 +339,7 @@ pub struct DporReport<T> {
     pub races_detected: usize,
     /// Total new backtrack entries added due to detected races.
     pub backtrack_points: usize,
-    /// True if exploration stopped early at `max_traces`.
+    /// True if exploration stopped early at `max_traces` with remaining work.
     pub truncated: bool,
     /// Outcomes returned by the caller callback, one per explored trace.
     pub outcomes: Vec<T>,
@@ -335,15 +424,10 @@ struct SearchState<'a, T> {
 }
 
 impl<'a, T> SearchState<'a, T> {
-    fn next_footprint<S>(
-        &self,
-        actors: &'a [Vec<DporStep<S>>],
-        actor: usize,
-    ) -> Option<&'a Footprint> {
-        let step_idx = *self.pc.get(actor)?;
+    fn next_fp<S>(&self, actors: &'a [Vec<DporStep<S>>], actor: usize) -> Option<&'a Footprint> {
         actors
-            .get(actor)
-            .and_then(|steps| steps.get(step_idx))
+            .get(actor)?
+            .get(*self.pc.get(actor)?)
             .map(|step| &step.footprint)
     }
 
@@ -355,78 +439,69 @@ impl<'a, T> SearchState<'a, T> {
             .map_or_else(|| vec![0_usize; actor_count], |ev| ev.clock.clone())
     }
 
-    fn detect_races<S>(&mut self, actors: &'a [Vec<DporStep<S>>]) {
-        let actor_count = actors.len();
-        let trace_len = self.trace.len();
-        for p in 0..actor_count {
-            let Some(fp_p) = self.next_footprint(actors, p) else {
+    fn happens_before(&self, earlier_idx: usize, later_idx: usize) -> bool {
+        let (Some(earlier), Some(later)) = (self.trace.get(earlier_idx), self.trace.get(later_idx))
+        else {
+            return false;
+        };
+        later.clock.get(earlier.actor).copied().unwrap_or(0) >= earlier_idx.saturating_add(1)
+    }
+
+    fn race_initials(&self, first: usize, second: usize) -> BTreeSet<usize> {
+        let mut v_indices: Vec<usize> = (first.saturating_add(1)..second)
+            .filter(|&j| !self.happens_before(first, j))
+            .collect();
+        v_indices.push(second);
+        let mut initials = BTreeSet::new();
+        for (pos, &idx) in v_indices.iter().enumerate() {
+            let has_pred = v_indices
+                .get(..pos)
+                .is_some_and(|pre| pre.iter().any(|&prev| self.happens_before(prev, idx)));
+            if !has_pred && let Some(ev) = self.trace.get(idx) {
+                initials.insert(ev.actor);
+            }
+        }
+        initials
+    }
+
+    fn detect_races_on_trace(&mut self) {
+        for k in 0..self.trace.len() {
+            let Some(ev_k) = self.trace.get(k) else {
                 continue;
             };
-            let p_clock = self.actor_last_clock(p, actor_count);
-            for i in (0..trace_len).rev() {
+            let (actor_k, fp_k) = (ev_k.actor, ev_k.footprint);
+            for i in (0..k).rev() {
                 let Some(ev_i) = self.trace.get(i) else {
                     continue;
                 };
-                if ev_i.actor == p || !ev_i.footprint.conflicts(fp_p) {
+                if ev_i.actor == actor_k || !ev_i.footprint.conflicts(fp_k) {
                     continue;
                 }
-                let ev_pos = i.saturating_add(1);
-                if p_clock.get(ev_i.actor).copied().unwrap_or(0) >= ev_pos {
-                    continue;
-                }
-                let shadowed = self.trace.get(ev_pos..trace_len).is_some_and(|later| {
-                    later.iter().any(|ev_m| {
-                        ev_m.clock.get(ev_i.actor).copied().unwrap_or(0) >= ev_pos
-                            && ev_m.footprint.conflicts(fp_p)
-                    })
-                });
-                if shadowed {
+                if (i.saturating_add(1)..k)
+                    .any(|m| self.happens_before(i, m) && self.happens_before(m, k))
+                {
                     continue;
                 }
                 self.races_detected = self.races_detected.saturating_add(1);
-                let mut initials = BTreeSet::new();
-                initials.insert(p);
-                if let Some(later) = self.trace.get(ev_pos..trace_len) {
-                    for (offset, ev_j) in later.iter().enumerate() {
-                        let j_pos = ev_pos.saturating_add(offset).saturating_add(1);
-                        if p_clock.get(ev_j.actor).copied().unwrap_or(0) >= j_pos {
-                            initials.insert(ev_j.actor);
-                        }
-                    }
-                }
+                let initials = self.race_initials(i, k);
                 if let Some(frame_i) = self.frames.get_mut(i)
                     && initials.is_disjoint(&frame_i.backtrack)
+                    && initials.is_disjoint(&frame_i.sleep)
+                    && let Some(&actor_id) = initials.iter().next()
+                    && frame_i.backtrack.insert(actor_id)
                 {
-                    let chosen = initials
-                        .iter()
-                        .copied()
-                        .find(|cand| !frame_i.sleep.contains(cand))
-                        .or_else(|| initials.iter().copied().next());
-                    if let Some(actor_id) = chosen {
-                        let sleeping = frame_i.sleep.contains(&actor_id);
-                        if frame_i.backtrack.insert(actor_id) && !sleeping {
-                            self.backtrack_points = self.backtrack_points.saturating_add(1);
-                        }
-                    }
+                    self.backtrack_points = self.backtrack_points.saturating_add(1);
                 }
             }
         }
     }
 
-    fn push_event(
-        &mut self,
-        actor: usize,
-        step: usize,
-        footprint: &'a Footprint,
-        actor_count: usize,
-    ) {
-        let mut clock = self.actor_last_clock(actor, actor_count);
+    fn push_event(&mut self, actor: usize, step: usize, footprint: &'a Footprint, n: usize) {
+        let mut clock = self.actor_last_clock(actor, n);
         for prev in &self.trace {
             if prev.footprint.conflicts(footprint) {
                 for (dst, src) in clock.iter_mut().zip(&prev.clock) {
-                    if *src > *dst {
-                        *dst = *src;
-                    }
+                    *dst = (*dst).max(*src);
                 }
             }
         }
@@ -448,58 +523,50 @@ impl<'a, T> SearchState<'a, T> {
         depth: usize,
         run_trace: &mut impl FnMut(&[(usize, usize)]) -> T,
     ) {
-        if self.traces_explored >= self.max_traces {
-            self.truncated = true;
-            return;
-        }
-        self.detect_races(actors);
         let enabled: Vec<usize> = (0..actors.len())
-            .filter(|&p| self.next_footprint(actors, p).is_some())
+            .filter(|&p| self.next_fp(actors, p).is_some())
             .collect();
         if enabled.is_empty() {
-            let schedule: Vec<(usize, usize)> =
+            if self.traces_explored >= self.max_traces {
+                self.truncated = true;
+                return;
+            }
+            self.detect_races_on_trace();
+            let sched: Vec<(usize, usize)> =
                 self.trace.iter().map(|ev| (ev.actor, ev.step)).collect();
-            let outcome = run_trace(&schedule);
-            self.outcomes.push(outcome);
+            self.outcomes.push(run_trace(&sched));
             self.traces_explored = self.traces_explored.saturating_add(1);
             return;
         }
-        let first = self
+        let Some(first) = self
             .frames
             .get(depth)
-            .and_then(|frame| enabled.iter().copied().find(|p| !frame.sleep.contains(p)));
-        let Some(first_actor) = first else {
+            .and_then(|f| enabled.iter().copied().find(|p| !f.sleep.contains(p)))
+        else {
             return;
         };
         if let Some(frame) = self.frames.get_mut(depth) {
-            frame.backtrack.insert(first_actor);
+            frame.backtrack.insert(first);
         }
-        loop {
+        while let Some(p) = self.frames.get(depth).and_then(|f| {
+            f.backtrack.iter().copied().find(|p| {
+                !f.done.contains(p) && !f.sleep.contains(p) && self.next_fp(actors, *p).is_some()
+            })
+        }) {
             if self.traces_explored >= self.max_traces {
                 self.truncated = true;
                 break;
             }
-            let next_actor = self.frames.get(depth).and_then(|frame| {
-                frame.backtrack.iter().copied().find(|p| {
-                    !frame.done.contains(p)
-                        && !frame.sleep.contains(p)
-                        && self.next_footprint(actors, *p).is_some()
-                })
-            });
-            let Some(p) = next_actor else {
-                break;
-            };
-            let Some(fp_p) = self.next_footprint(actors, p) else {
+            let Some(fp_p) = self.next_fp(actors, p) else {
                 break;
             };
             let step_idx = self.pc.get(p).copied().unwrap_or(0);
-            let child_sleep: BTreeSet<usize> = self.frames.get(depth).map_or_default(|frame| {
-                frame
-                    .sleep
+            let child_sleep: BTreeSet<usize> = self.frames.get(depth).map_or_default(|f| {
+                f.sleep
                     .iter()
                     .copied()
                     .filter(|&q| {
-                        self.next_footprint(actors, q)
+                        self.next_fp(actors, q)
                             .is_some_and(|fp_q| !fp_p.conflicts(fp_q))
                     })
                     .collect()
@@ -509,9 +576,8 @@ impl<'a, T> SearchState<'a, T> {
                 *slot = slot.saturating_add(1);
             }
             self.frames.push(Frame {
-                backtrack: BTreeSet::new(),
-                done: BTreeSet::new(),
                 sleep: child_sleep,
+                ..Frame::default()
             });
             self.explore_depth(actors, depth.saturating_add(1), run_trace);
             self.frames.pop();
@@ -528,8 +594,7 @@ impl<'a, T> SearchState<'a, T> {
 }
 
 fn naive_interleavings(lengths: &[usize]) -> u128 {
-    let mut total: u128 = 1;
-    let mut prefix: u128 = 0;
+    let (mut total, mut prefix) = (1_u128, 0_u128);
     for &len in lengths {
         let len_u128 = u128::try_from(len).unwrap_or(u128::MAX);
         prefix = prefix.saturating_add(len_u128);
@@ -538,18 +603,36 @@ fn naive_interleavings(lengths: &[usize]) -> u128 {
     total
 }
 
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let Some(rem) = a.checked_rem(b) else {
+            break;
+        };
+        (a, b) = (b, rem);
+    }
+    a
+}
+
 fn binomial_u128(n: u128, k: u128) -> u128 {
     let k = k.min(n.saturating_sub(k));
-    let mut acc: u128 = 1;
-    let mut i: u128 = 0;
+    let (mut acc, mut i) = (1_u128, 0_u128);
     while i < k {
-        let num = n.saturating_sub(i);
-        let den = i.saturating_add(1);
-        acc = acc
-            .checked_mul(num)
-            .and_then(|v| v.checked_div(den))
-            .unwrap_or(u128::MAX);
-        i = den;
+        let (raw_num, raw_den) = (n.saturating_sub(i), i.saturating_add(1));
+        let g1 = gcd_u128(raw_num, raw_den);
+        let (num, den1) = (
+            raw_num.checked_div(g1).unwrap_or(raw_num),
+            raw_den.checked_div(g1).unwrap_or(raw_den),
+        );
+        let g2 = gcd_u128(acc, den1);
+        let (acc_div, den) = (
+            acc.checked_div(g2).unwrap_or(acc),
+            den1.checked_div(g2).unwrap_or(den1),
+        );
+        let Some(next) = acc_div.checked_mul(num) else {
+            return u128::MAX;
+        };
+        acc = next.checked_div(den).unwrap_or(u128::MAX);
+        i = raw_den;
     }
     acc
 }
