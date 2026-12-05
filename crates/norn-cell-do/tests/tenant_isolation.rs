@@ -1,31 +1,4 @@
-//! TENANT-ISOLATION-1 (the audit found no cross-tenant suite): a
-//! principal of tenant A addressing tenant B gets exactly what a scope with no
-//! cell answers, and no data, on every route the cell serves.
-//!
-//! The suite is table-driven over the host's own route list: [`probes`]
-//! matches [`Route`] exhaustively, so a route added without a row does not
-//! compile, and every row must name its route ([`Route::of`]). MCP tools are
-//! rows too, checked against the catalog the cell lists to its owner.
-//!
-//! Every request goes through [`Tenant::serve`], the dispatch the Durable
-//! Object binding calls (source and upload routes, then the engine routes,
-//! then the cell), with the analytics engine (olapd) enabled. Each
-//! answer is compared with the same request at a vacant cell of B's scope:
-//!
-//! - the same status and the same bytes;
-//! - the same work: the storage statements the request ran (an outsider's
-//!   request reads nothing at B, as nothing exists to read at a vacant
-//!   scope), so no timing shape tells the two apart;
-//! - the same token verifications, and no storage statement at all;
-//! - no engine call (olapd is never asked for an outsider), no continuation
-//!   or sync left for the host, and no deadline moved;
-//! - none of B's identifiers or data in the body.
-//!
-//! Inside A's own cell, a member naming B's scope, or B's decision and run
-//! ids, is answered exactly as one naming a scope or ids that exist nowhere.
-//! The live path (`apps/norn-cell-do/subscribe.mjs`) re-asks these same GET
-//! routes as the subscriber; its side is pinned in
-//! `packages/norn-demo-ui/test/live-host.test.ts`.
+//! TENANT-ISOLATION-1: live cells, vacant cells and the storage-free gate agree for outsiders.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -59,13 +32,17 @@ use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::seed;
 use norn_cell_do::server::{Response, Route};
 use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Gate, Served, Tenant};
+use norn_testkit::{expect_test::expect, hegel::generators::integers};
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];
-/// An item only tenant B holds.
+
+const A: &str = "org_a";
+const ROLES: [&str; 4] = ["owner", "admin", "member", "viewer"];
+const ITEMS: &str = "/v1/objects/canon.Item";
+const REQUESTED: &str = "/v1/decisions:requested";
 const B_ITEM: &str = "B-ONLY-ITEM-7";
 
-/// The native engine, counting every storage call a request makes.
 struct Counting {
     inner: NativeEngine,
     calls: Rc<Cell<u64>>,
@@ -138,8 +115,6 @@ fn user(org: &str, role: &str) -> String {
     signed(key(), "user", org, role)
 }
 
-/// The host's token resolver, counting every verification a request asks
-/// for (S2: a foreign token is verified as often at B as at a vacant scope).
 struct Counted {
     inner: TokenPrincipals,
     resolves: Cell<u64>,
@@ -158,8 +133,6 @@ impl PrincipalResolver for Counted {
     }
 }
 
-/// One scope's cell as the deployed host serves it: its tenant, token
-/// resolver and source/upload routes, with the analytics engine enabled.
 struct Host {
     tenant: Tenant<Counting>,
     tokens: Counted,
@@ -167,20 +140,18 @@ struct Host {
     calls: Rc<Cell<u64>>,
 }
 
-/// What one request answered, and what it cost.
 #[derive(Debug, PartialEq, Eq)]
 struct Answer {
     response: Response,
-    /// Storage calls the request made.
+
     calls: u64,
-    /// Whether it asked the analytics engine (olapd) anything.
+
     engine: bool,
-    /// Token verifications the request asked for.
+
     resolves: u64,
-    /// Whether it left work for the host to continue: a fetch to make and
-    /// resume, or a sync to run.
+
     continued: bool,
-    /// Whether the cell's next deadline moved: an alarm the host would arm.
+
     scheduled: bool,
 }
 
@@ -191,8 +162,7 @@ fn connect() -> Connect {
         "NORN_S3_ACCESS_KEY_ID": "key-id",
         "NORN_S3_SECRET_ACCESS_KEY": "secret",
     });
-    Connect::new(&scope("org_a", "prod"), "[]", &vars.to_string())
-        .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"))
+    Connect::new(&scope("org_a", "prod"), "[]", &vars.to_string()).unwrap()
 }
 
 fn host(tenant: Tenant<Counting>, calls: Rc<Cell<u64>>) -> Host {
@@ -224,8 +194,6 @@ fn host(tenant: Tenant<Counting>, calls: Rc<Cell<u64>>) -> Host {
     }
 }
 
-/// The seeded cell of `scope`, with its demo rows and, when `own` names
-/// one, an item only this tenant holds.
 fn seeded(scope: &CellScope, own: Option<&str>) -> Host {
     let calls = Rc::new(Cell::new(0));
     let mut store = seed::provision(Counting::new(&calls), scope).unwrap();
@@ -257,7 +225,6 @@ fn seeded(scope: &CellScope, own: Option<&str>) -> Host {
     host(tenant, calls)
 }
 
-/// A scope with no cell: what B would be had it never been provisioned.
 fn vacant(scope: &CellScope) -> Host {
     let calls = Rc::new(Cell::new(0));
     let opened = Rc::clone(&calls);
@@ -270,6 +237,29 @@ fn vacant(scope: &CellScope) -> Host {
     .unwrap();
     assert!(!tenant.is_provisioned());
     host(tenant, calls)
+}
+
+impl Host {
+    fn at(&mut self, role: &str, method: &str, path: &str, body: &Value, status: u16) -> Value {
+        let scope = self.tenant.scope();
+        let (at, auth) = (query(scope), user(&scope.org_id, role));
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        let answer = send(self, method, path, &at, Some(&auth), &body);
+        assert_eq!(
+            answer.response.status, status,
+            "{method} {path}: {}",
+            answer.response.body
+        );
+        json_of(&answer.response)
+    }
+
+    fn get(&mut self, role: &str, path: &str, status: u16) -> Value {
+        self.at(role, "GET", path, &Value::Null, status)
+    }
 }
 
 fn send(
@@ -312,9 +302,6 @@ fn send(
     }
 }
 
-/// `body` with each incident id (`inc-<clock>-<sequence>`, INCIDENT-1)
-/// replaced by a marker: an id is fresh per internal refusal whatever the
-/// scope, so it names the request, never the tenant.
 fn without_incident_ids(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
@@ -329,131 +316,98 @@ fn without_incident_ids(body: &str) -> String {
     out
 }
 
-/// B: the seeded demo cell, with one run waiting on its ask, and what
-/// identifies its data.
 fn tenant_b() -> (Host, Ids) {
     let scope = seed::demo_scope();
     let mut b = seeded(&scope, Some(B_ITEM));
-    let at = query(&scope);
-    let owner = user(&scope.org_id, "owner");
-    let artifacts: Vec<Value> = serde_json::from_str::<Vec<Value>>(include_str!(
+    let mut artifacts: Vec<Value> = serde_json::from_str(include_str!(
         "../../../tools/norn-ts/fixtures/flows/ask.ir.json"
     ))
-    .unwrap()
-    .into_iter()
-    .map(|mut artifact| {
-        artifact["scope"] = json!({ "orgId": scope.org_id, "environmentId": scope.environment_id });
-        artifact
-    })
-    .collect();
-    let mut body = json!({ "kind": "flow", "id": "ops.approve_refund", "payload": {
-        "flow": { "id": "ops.approve_refund", "version": "1.0.0", "title": "Approve a refund" },
-        "artifacts": artifacts } });
-    let admitted = send(
-        &mut b,
-        "POST",
-        "/v1/definitions:admit",
-        &at,
-        Some(&owner),
-        &body.to_string(),
-    );
-    assert_eq!(admitted.response.status, 200, "{}", admitted.response.body);
-    body["signoff"] =
-        json!({ "restatementSha256": json_of(&admitted.response)["restatementSha256"] });
-    let installed = send(
-        &mut b,
-        "POST",
-        "/v1/definitions:install",
-        &at,
-        Some(&owner),
-        &body.to_string(),
-    );
-    assert_eq!(
-        installed.response.status, 200,
-        "{}",
-        installed.response.body
-    );
-    let admin = user(&scope.org_id, "admin");
-    let started = send(
-        &mut b,
+    .unwrap();
+    for artifact in &mut artifacts {
+        artifact["scope"] = json!({"orgId": scope.org_id,"environmentId":scope.environment_id});
+    }
+    let definition = "ops.approve_refund";
+    let run = "refund-b-7";
+    let mut body = json!({"kind":"flow","id":definition,"payload":{
+        "flow":{"id":definition,"version":"1.0.0","title":"Approve a refund"},"artifacts":artifacts}});
+    let admitted = b.at("owner", "POST", "/v1/definitions:admit", &body, 200);
+    body["signoff"] = json!({"restatementSha256":admitted["restatementSha256"]});
+    b.at("owner", "POST", "/v1/definitions:install", &body, 200);
+    b.at(
+        "admin",
         "POST",
         "/v1/runs",
-        &at,
-        Some(&admin),
-        &json!({ "flow": "ops.approve_refund", "runId": "refund-b-7" }).to_string(),
+        &json!({"flow":definition,"runId":run}),
+        201,
     );
-    assert_eq!(started.response.status, 201, "{}", started.response.body);
-    let page = send(
+    let at = format!("{}&state=pending", query(&scope));
+    let decisions = send(
         &mut b,
         "GET",
         "/v1/decisions",
-        &format!("{at}&state=pending"),
-        Some(&admin),
+        &at,
+        Some(&user(&scope.org_id, "admin")),
         "",
     );
-    assert_eq!(page.response.status, 200, "{}", page.response.body);
-    let decision = json_of(&page.response)["items"][0]["id"]
+    assert_eq!(decisions.response.status, 200);
+    let decision = json_of(&decisions.response)["items"][0]["id"]
         .as_str()
         .unwrap()
-        .to_owned();
-    let items = send(
-        &mut b,
-        "GET",
-        "/v1/objects/canon.Item",
-        &at,
-        Some(&owner),
-        "",
-    );
-    assert_eq!(items.response.status, 200, "{}", items.response.body);
-    let records = json_of(&items.response)["records"].clone();
+        .into();
+    let items = b.get("owner", ITEMS, 200);
     assert!(
-        records
+        items["records"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|record| record["id"] == B_ITEM),
-        "{records}"
+            .any(|record| record["id"] == B_ITEM)
     );
-    let object = B_ITEM.to_owned();
-    let ids = Ids {
-        scope,
-        kind: "canon.Item".into(),
-        object,
-        decision,
-        run: "refund-b-7".into(),
-        definition: "ops.approve_refund".into(),
-        action: "canon.rename".into(),
-        question: "on_hand".into(),
-        transform: "ops.daily".into(),
-        row: "row-1".into(),
-        guard: "guard-b-1".into(),
-        upload: "upload-b-1".into(),
-        connection: "acme.main".into(),
-    };
-    (b, ids)
+    (
+        b,
+        Ids {
+            scope,
+            kind: "canon.Item",
+            object: B_ITEM.into(),
+            decision,
+            run: run.into(),
+            definition,
+            question: "on_hand",
+        },
+    )
 }
 
-/// What a request names: a scope and the identifiers in its path and body.
+const ACTION: &str = "canon.rename";
+const TRANSFORM: &str = "ops.daily";
+
 #[derive(Clone, Debug)]
 struct Ids {
     scope: CellScope,
-    kind: String,
+    kind: &'static str,
     object: String,
     decision: String,
     run: String,
-    definition: String,
-    action: String,
-    question: String,
-    transform: String,
-    row: String,
-    guard: String,
-    upload: String,
-    connection: String,
+    definition: &'static str,
+    question: &'static str,
 }
 
 impl Ids {
-    /// The same shape of request, naming only what exists nowhere: each id
-    /// replaced by one of the same length.
+    fn names(&self) -> [&str; 7] {
+        let (row, guard, upload, connection) = if !self.scope.org_id.starts_with('z') {
+            ("row-1", "guard-b-1", "upload-b-1", "acme.main")
+        } else {
+            ("zzzzz", "zzzzzzzzz", "zzzzzzzzzz", "zzzzzzzzz")
+        };
+        [
+            &self.object,
+            &self.decision,
+            &self.run,
+            row,
+            guard,
+            upload,
+            connection,
+        ]
+    }
+
     fn nowhere(&self) -> Self {
         let blank = |id: &str| "z".repeat(id.len());
         Self {
@@ -461,167 +415,81 @@ impl Ids {
                 &blank(&self.scope.org_id),
                 &blank(&self.scope.environment_id),
             ),
-            kind: self.kind.clone(),
             object: blank(&self.object),
             decision: blank(&self.decision),
             run: blank(&self.run),
-            definition: self.definition.clone(),
-            action: self.action.clone(),
-            question: self.question.clone(),
-            transform: self.transform.clone(),
-            row: blank(&self.row),
-            guard: blank(&self.guard),
-            upload: blank(&self.upload),
-            connection: blank(&self.connection),
+            ..self.clone()
         }
     }
 
-    /// Every identifier this names that is the tenant's own.
-    fn private(&self) -> Vec<&str> {
-        vec![
-            &self.object,
-            &self.decision,
-            &self.run,
-            &self.guard,
-            &self.upload,
-        ]
-    }
-
-    /// `text` with every identifier of `self` replaced by a marker (the
-    /// scope's parts are short words a refusal's prose may hold, so they
-    /// stay: an answer that echoes a scope fails the comparison).
-    fn normalized(&self, text: &str) -> String {
-        let mut out = text.to_owned();
-        for id in [
-            &self.object,
-            &self.decision,
-            &self.run,
-            &self.row,
-            &self.guard,
-            &self.upload,
-            &self.connection,
-        ] {
-            out = out.replace(id.as_str(), "<id>");
-        }
-        out
+    fn normalized(&self, body: &str) -> String {
+        self.names()
+            .into_iter()
+            .fold(body.to_owned(), |body, id| body.replace(id, "<id>"))
     }
 }
 
-/// One request row: method, path, body.
 type Probe = (&'static str, String, String);
 
-/// The rows of `route`: its own method, with the body it takes. Exhaustive
-/// over [`Route`]: a route without a row does not compile.
 fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
-    let (kind, object, action) = (&ids.kind, &ids.object, &ids.action);
-    let (definition, transform, upload) = (&ids.definition, &ids.transform, &ids.upload);
-    let get = |path: String| vec![("GET", path, String::new())];
-    let post = |path: String, body: Value| vec![("POST", path, body.to_string())];
-    let raw = |m, p: &str, b: &str| vec![(m, p.to_owned(), b.to_owned())];
-    match route {
-        Route::Access => get("/v1/access".into()),
-        Route::ActionCatalog => get("/v1/actions".into()),
-        Route::Provision => post("/v1/cell:provision".into(), json!({})),
-        Route::DefinitionsPlan => raw("POST", "/v1/cell/definitions:plan", r#"{"artifacts":[]}"#),
-        Route::DefinitionsApply => raw(
-            "POST",
-            "/v1/cell/definitions:apply",
-            r#"{"artifacts":[],"expectedVersion":1}"#,
-        ),
-        Route::Action => post(
-            format!("/v1/actions/{action}"),
-            json!({"input": {"id": object}}),
-        ),
-        Route::DefinitionsCatalog => get("/v1/definitions".into()),
-        Route::DefinitionsAdmit => raw("POST", "/v1/definitions:admit", "{}"),
-        Route::DefinitionsInstall => raw("POST", "/v1/definitions:install", "{}"),
-        Route::DefinitionsStageBegin => raw("POST", "/v1/definitions:stage", "{}"),
-        Route::DefinitionsStagePart => raw("PUT", "/v1/definitions:stage/stg-1/parts/0", "{}"),
-        Route::DefinitionsStageGet => get("/v1/definitions:stage/stg-1".into()),
-        Route::DefinitionsStageAbort => raw("DELETE", "/v1/definitions:stage/stg-1:abort", ""),
-        Route::DefinitionsStageAdmit => raw("POST", "/v1/definitions:stage/stg-1:admit", "{}"),
-        Route::DefinitionsStageInstall => raw("POST", "/v1/definitions:stage/stg-1:install", "{}"),
-        Route::DefinitionsList => get("/v1/definitions:list".into()),
-        Route::Definition => get(format!("/v1/definitions/{definition}")),
-        Route::DefinitionRetire => post(format!("/v1/definitions/{definition}:retire"), json!({})),
-        Route::Objects => get(format!("/v1/objects/{kind}")),
-        Route::ObjectProfile => get(format!("/v1/objects/{kind}:profile")),
-        Route::ObjectFacets => get(format!("/v1/objects/{kind}:facets")),
-        Route::Object => get(format!("/v1/objects/{kind}/{object}")),
-        Route::ObjectLinks => get(format!("/v1/objects/{kind}/{object}/links")),
-        Route::ObjectLineage => get(format!("/v1/objects/{kind}/{object}/lineage")),
-        Route::ObjectFindings => get(format!("/v1/objects/{kind}/{object}/findings")),
-        Route::ObjectHistory => get(format!("/v1/objects/{kind}/{object}/history")),
-        Route::GuardPrompt => post("/v1/guard:prompt".into(), json!({"prompt": object})),
-        Route::GuardRestore => post(format!("/v1/guard/{}:restore", ids.guard), json!({})),
-        Route::ObjectReveal => post(format!("/v1/objects/{kind}/{object}/reveal"), json!({})),
-        Route::ObjectsQuarantined => get(format!("/v1/objects/{kind}:quarantined")),
-        Route::QuestionAnswer => get(format!("/v1/questions/{}/answer", ids.question)),
-        Route::QuestionTrace => get(format!("/v1/questions/{}/trace", ids.question)),
-        Route::QuestionsEvaluate => post("/v1/questions:evaluate".into(), json!({})),
-        Route::QuestionsTrace => post("/v1/questions:trace".into(), json!({})),
-        Route::SourceSync => post(format!("/v1/sources/{}:sync", ids.connection), json!({})),
-        Route::UploadBegin => post("/v1/uploads:begin".into(), json!({"name": "rows.csv"})),
-        Route::UploadRead => post("/v1/uploads:read".into(), json!({"upload": upload})),
-        Route::UploadComplete => post(format!("/v1/uploads/{upload}:complete"), json!({})),
-        Route::UploadLoad => post(format!("/v1/uploads/{upload}:load"), json!({})),
-        Route::UploadDefine => post(format!("/v1/uploads/{upload}:define"), json!({})),
-        Route::ObservationsLoad => post("/v1/observations:load".into(), json!({})),
-        Route::Mcp => mcp_probes(ids),
-        Route::QuestionsMetrics => get("/v1/questions:metrics".into()),
-        Route::RunStart => post(
-            "/v1/runs".into(),
-            json!({"flow": definition, "runId": format!("{}-x", ids.run)}),
-        ),
-        Route::Run => get(format!("/v1/runs/{}", ids.run)),
-        Route::QuestionsCatalog => get("/v1/questions:catalog".into()),
-        Route::Decisions => get("/v1/decisions".into()),
-        Route::DecisionsRequested => get("/v1/decisions:requested".into()),
-        Route::Decide => post(
-            format!("/v1/decisions/{}:decide", ids.decision),
-            json!({"choice": "approve", "idempotencyKey": "k-1"}),
-        ),
-        Route::TransformRows => get(format!("/v1/transforms/{transform}/rows")),
-        Route::TransformRowLineage => get(format!(
-            "/v1/transforms/{transform}/rows/{}/lineage",
-            ids.row
-        )),
-        Route::TransformPlan => get(format!("/v1/transforms/{transform}/plan")),
-        Route::ObjectExport => get(format!("/v1/objects/{kind}:export")),
-        Route::DatasetLoad => post("/v1/datasets:load".into(), json!({"upload": upload})),
-        Route::DatasetLineage => get(format!("/v1/datasets/{kind}/rows/1:lineage")),
-        Route::TransformsCompile => post("/v1/transforms:compile".into(), json!({})),
-        Route::TransformRefresh => post(format!("/v1/transforms/{transform}:refresh"), json!({})),
-        Route::Inbox => get("/v1/inbox".into()),
-        Route::ScenarioFork => post("/v1/scenarios:fork".into(), json!({"name": "what-if"})),
-        Route::Scenarios => get("/v1/scenarios".into()),
-        Route::Scenario => get("/v1/scenarios/scn-1".into()),
-        Route::ScenarioDiff => get("/v1/scenarios/scn-1:diff".into()),
-        Route::ScenarioPropose => post("/v1/scenarios/scn-1:propose".into(), json!({})),
-        Route::ScenarioDiscard => post("/v1/scenarios/scn-1:discard".into(), json!({})),
-        Route::ScenarioActionCatalog => get("/v1/scenarios/scn-1/actions".into()),
-        Route::ScenarioAction => post(
-            format!("/v1/scenarios/scn-1/actions/{action}"),
-            json!({"input": {"id": object}, "idempotencyKey": "k-1"}),
-        ),
-        Route::ScenarioObjects => get(format!("/v1/scenarios/scn-1/objects/{kind}")),
-        Route::ScenarioObject => get(format!("/v1/scenarios/scn-1/objects/{kind}/{object}")),
-        Route::ScenarioAnswer => get(format!(
-            "/v1/scenarios/scn-1/questions/{}/answer",
-            ids.question
-        )),
+    use Route::*;
+    if route == Mcp {
+        return mcp_probes(ids);
     }
+    let (method, template) = route.signature();
+    let [object, decision, run, row, guard, upload, connection] = ids.names();
+    let id = match route {
+        Definition | DefinitionRetire => ids.definition,
+        Decide => decision,
+        Run => run,
+        GuardRestore => guard,
+        SourceSync => connection,
+        UploadComplete | UploadDefine | UploadLoad => upload,
+        _ => object,
+    };
+    let mut path = template.to_owned();
+    for (field, value) in [
+        ("type", ids.kind),
+        ("id", id),
+        ("actionId", ACTION),
+        ("question", ids.question),
+        ("stageId", "stg-1"),
+        ("index", "0"),
+        ("transform", TRANSFORM),
+        ("row", if route == DatasetLineage { "1" } else { row }),
+        ("scenarioId", "scn-1"),
+    ] {
+        path = path.replace(&format!("{{{field}}}"), value);
+    }
+    let body = match route {
+        DefinitionsPlan => json!({"artifacts":[]}),
+        DefinitionsApply => json!({"artifacts":[],"expectedVersion":1}),
+        Action => json!({"input":{"id":object}}),
+        GuardPrompt => json!({"prompt":object}),
+        UploadBegin => json!({"name":"rows.csv"}),
+        UploadRead | DatasetLoad => json!({"upload":upload}),
+        RunStart => json!({"flow":ids.definition,"runId":format!("{run}-x")}),
+        Decide => json!({"choice":"approve","idempotencyKey":"k-1"}),
+        ScenarioFork => json!({"name":"what-if"}),
+        ScenarioAction => json!({"input":{"id":object},"idempotencyKey":"k-1"}),
+        _ => json!({}),
+    };
+    let body = if ["GET", "DELETE"].contains(&method) {
+        String::new()
+    } else {
+        body.to_string()
+    };
+    vec![(method, path, body)]
 }
 
-/// The MCP tools and the arguments each row calls it with.
 fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
     let Ids {
         kind,
         object,
         question,
-        action,
         ..
     } = ids;
+    let action = ACTION;
     let target = json!({"type": kind, "id": object});
     vec![
         ("norn_catalog", json!({})),
@@ -687,8 +555,6 @@ fn mcp_probes(ids: &Ids) -> Vec<Probe> {
     rows
 }
 
-/// Every row of the suite: each route's own rows, the same paths with the
-/// other method, and the tenant-level paths outside [`Route`].
 fn rows(ids: &Ids) -> Vec<Probe> {
     let mut rows = Vec::new();
     for route in Route::ALL {
@@ -701,7 +567,7 @@ fn rows(ids: &Ids) -> Vec<Probe> {
     rows.push((
         "POST",
         ACCESS_DECIDE_PATH.to_owned(),
-        json!({"checks": [{"action": "connector.run", "resource": {"type": "connector", "id": ids.connection}}]})
+        json!({"checks": [{"action": "connector.run", "resource": {"type": "connector", "id": ids.names()[6]}}]})
             .to_string(),
     ));
     rows.push(("GET", ACCESS_DECIDE_PATH.to_owned(), String::new()));
@@ -712,30 +578,22 @@ fn rows(ids: &Ids) -> Vec<Probe> {
 #[test]
 fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
     let (mut host, ids) = tenant_b();
-    let mut covered = BTreeSet::new();
     for route in Route::ALL {
         let cases = probes(*route, &ids);
-        assert!(!cases.is_empty(), "{route:?} has no row");
+        assert!(!cases.is_empty());
         for (method, path, _) in cases {
+            assert!(!path.contains('{'), "unfilled route template: {path}");
             assert_eq!(Route::of(&path), Some(*route), "{method} {path}");
-            assert_eq!(method, route.signature().0, "{route:?}");
+            assert_eq!(method, route.signature().0);
         }
-        covered.insert(*route);
     }
-    assert_eq!(covered.len(), Route::ALL.len());
-
-    let owner = user(&ids.scope.org_id, "owner");
-    let listed = send(
-        &mut host,
+    let list = host.at(
+        "owner",
         "POST",
         "/v1/mcp",
-        &query(&ids.scope),
-        Some(&owner),
-        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"limit": 100}})
-            .to_string(),
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"limit":100}}),
+        200,
     );
-    assert_eq!(listed.response.status, 200, "{}", listed.response.body);
-    let list = json_of(&listed.response);
     let names = list["result"]["tools"].as_array().unwrap();
     let tools: BTreeSet<_> = mcp_tools(&ids).into_iter().map(|(name, _)| name).collect();
     assert_ne!(names.len(), 0, "the owner sees at least one tool");
@@ -747,29 +605,22 @@ fn isolation_matrix_covers_the_dispatch_routes_and_the_tools_an_owner_sees() {
     }
 }
 
-/// The principals of another tenant, and of nobody, as B's host sees them.
 fn outsiders() -> &'static [Option<String>] {
     static OUTSIDERS: std::sync::OnceLock<Vec<Option<String>>> = std::sync::OnceLock::new();
-    OUTSIDERS
-        .get_or_init(|| {
-            let forged = SigningKey::from_bytes(&[9; 32]);
-            let b = seed::demo_scope().org_id;
-            vec![
-                None,
-                Some(user("org_a", "owner")),
-                Some(user("org_a", "admin")),
-                Some(user("org_a", "member")),
-                Some(user("org_a", "viewer")),
-                Some(signed(key(), "service", "org_a", "owner")),
-                Some(signed(&forged, "user", &b, "owner")),
-                Some("Bearer nonsense".to_owned()),
-            ]
-        })
-        .as_slice()
+    OUTSIDERS.get_or_init(|| {
+        let b = seed::demo_scope().org_id;
+        let forged = SigningKey::from_bytes(&[9; 32]);
+        let mut tokens = vec![None];
+        tokens.extend(ROLES.map(|role| Some(user(A, role))));
+        tokens.extend([
+            Some(signed(key(), "service", A, "owner")),
+            Some(signed(&forged, "user", &b, "owner")),
+            Some("Bearer nonsense".into()),
+        ]);
+        tokens
+    })
 }
 
-/// Compare every request with the vacant-cell oracle. The full answer
-/// includes token checks, storage calls, engine work and scheduling.
 fn assert_outsider_matrix(
     host: &mut Host,
     vacant: &mut Host,
@@ -783,18 +634,18 @@ fn assert_outsider_matrix(
             for outsider in outsiders() {
                 let served = send(host, method, &path, query, outsider.as_deref(), &body);
                 let absent = send(vacant, method, &path, query, outsider.as_deref(), &body);
-                assert_eq!(served, absent, "{method} {path}?{query} as {outsider:?}");
-                assert_eq!(served.calls, 0, "{method} {path}?{query}");
-                assert!(
-                    !served.engine && !served.continued && !served.scheduled,
-                    "{method} {path}?{query}"
+                assert_eq!(served, absent, "{method} {path}?{query}");
+                assert_eq!(
+                    (
+                        served.calls,
+                        served.engine,
+                        served.continued,
+                        served.scheduled
+                    ),
+                    (0, false, false, false)
                 );
-                for &id in private {
-                    assert!(
-                        !served.response.body.contains(id),
-                        "{method} {path}?{query}: {id} in {}",
-                        served.response.body
-                    );
+                for id in private {
+                    assert!(!served.response.body.contains(id), "{method} {path}: {id}");
                 }
                 compared += 1;
             }
@@ -803,158 +654,111 @@ fn assert_outsider_matrix(
     compared
 }
 
-/// A's principals at B, on every row and query: exactly a vacant scope's
-/// answer, at the same cost, with no engine call and none of B's data.
 #[test]
 fn another_tenants_principal_at_b_learns_nothing() {
     let (mut b, ids) = tenant_b();
     let mut nowhere = vacant(&ids.scope);
-    let at_b = query(&ids.scope);
+    let at = query(&ids.scope);
     let queries = [
-        at_b.clone(),
-        query(&scope("org_a", "prod")),
+        at.clone(),
+        query(&scope(A, "prod")),
         String::new(),
-        format!("{at_b}&state=pending"),
-        format!("{at_b}&limit=zz"),
+        format!("{at}&state=pending"),
+        format!("{at}&limit=zz"),
     ];
     let owner = user(&ids.scope.org_id, "owner");
-    let own = send(
-        &mut b,
-        "GET",
-        "/v1/objects/canon.Item",
-        &at_b,
-        Some(&owner),
-        "",
-    );
+    let own = send(&mut b, "GET", ITEMS, &at, Some(&owner), "");
     assert_eq!(own.response.status, 200);
-    let compared = assert_outsider_matrix(&mut b, &mut nowhere, &ids, &queries, &ids.private());
-    assert!(compared > 4000, "{compared}");
+    let [object, decision, run, _, guard, upload, _] = ids.names();
+    assert!(
+        assert_outsider_matrix(
+            &mut b,
+            &mut nowhere,
+            &ids,
+            &queries,
+            &[object, decision, run, guard, upload]
+        ) > 4000
+    );
     assert_eq!(
+        send(&mut b, "GET", ITEMS, &at, Some(&owner), "").response,
+        own.response
+    );
+    assert!(
         send(
             &mut b,
             "GET",
-            "/v1/objects/canon.Item",
-            &at_b,
+            "/v1/objects/canon.Item:profile",
+            &at,
             Some(&owner),
             ""
         )
-        .response,
-        own.response
+        .engine
     );
-    let profiled = send(
-        &mut b,
-        "GET",
-        "/v1/objects/canon.Item:profile",
-        &at_b,
-        Some(&owner),
-        "",
-    );
-    assert!(profiled.engine, "{:?}", profiled.response);
 }
 
-/// Inside A's own cell, A's members naming B's scope and ids are answered as
-/// if naming a scope and ids that exist nowhere: the same status, the same
-/// bytes up to the names themselves, at the same cost.
 #[test]
 fn a_member_naming_another_tenant_in_its_own_cell_learns_nothing() {
-    let (_, b_ids) = tenant_b();
-    let scope_a = scope("org_a", "prod");
+    let (_, ids) = tenant_b();
+    let scope_a = scope(A, "prod");
     let mut a = seeded(&scope_a, None);
-    let warm = send(
-        &mut a,
-        "GET",
-        "/v1/definitions",
-        &query(&scope_a),
-        Some(&user("org_a", "owner")),
-        "",
-    );
-    assert_eq!(warm.response.status, 200, "{}", warm.response.body);
-    let elsewhere = b_ids.nowhere();
-    let named_rows = rows(&b_ids);
-    let absent_rows = rows(&elsewhere);
+    a.get("owner", "/v1/definitions", 200);
+    let absent = ids.nowhere();
+    let named_rows = rows(&ids);
+    let absent_rows = rows(&absent);
     assert_eq!(named_rows.len(), absent_rows.len());
-    let named_scope = query(&b_ids.scope);
-    let absent_scope = query(&elsewhere.scope);
-    let at_a = query(&scope_a);
     let mut compared = 0;
-    for role in ["owner", "admin", "member", "viewer"] {
-        let member = user("org_a", role);
-        for ((method, path, body), (_, absent_path, absent_body)) in
+    for role in ROLES {
+        let member = user(A, role);
+        for ((method, path, body), (_, other_path, other_body)) in
             named_rows.iter().zip(&absent_rows)
         {
-            let to_b = send(&mut a, method, path, &named_scope, Some(&member), body);
-            let to_none = send(
-                &mut a,
-                method,
-                absent_path,
-                &absent_scope,
-                Some(&member),
-                absent_body,
-            );
-            assert_eq!(
-                (
-                    to_b.response.status,
-                    b_ids.normalized(&to_b.response.body),
-                    to_b.calls,
-                    to_b.engine
-                ),
-                (
-                    to_none.response.status,
-                    elsewhere.normalized(&to_none.response.body),
-                    to_none.calls,
-                    to_none.engine
-                ),
-                "{role}: {method} {path}"
-            );
-            assert!(
-                !(200..300).contains(&to_b.response.status),
-                "{role}: {method} {path}: {}",
-                to_b.response.body
-            );
-            compared += 1;
-        }
-        for ((method, path, body), (_, absent_path, absent_body)) in
-            named_rows.iter().zip(&absent_rows)
-        {
-            let read = *method == "GET" || path.ends_with(":decide");
-            let names_an_id = path != absent_path || body != absent_body;
-            if !read || !names_an_id || Route::of(path).is_none() {
-                continue;
+            let at_a = query(&scope_a);
+            let across = [(query(&ids.scope), query(&absent.scope), true)];
+            let within = [(at_a.clone(), at_a, false)];
+            let has_named_read = (*method == "GET" || path.ends_with(":decide"))
+                && (path != other_path || body != other_body)
+                && Route::of(path).is_some();
+            for (named_at, empty_at, other_scope) in across
+                .into_iter()
+                .chain(within.into_iter().filter(|_| has_named_read))
+            {
+                let named = send(&mut a, method, path, &named_at, Some(&member), body);
+                let empty = send(
+                    &mut a,
+                    method,
+                    other_path,
+                    &empty_at,
+                    Some(&member),
+                    other_body,
+                );
+                assert_eq!(
+                    (
+                        named.response.status,
+                        ids.normalized(&named.response.body),
+                        named.calls
+                    ),
+                    (
+                        empty.response.status,
+                        absent.normalized(&empty.response.body),
+                        empty.calls
+                    ),
+                    "{role}: {method} {path}?{named_at}",
+                );
+                if other_scope {
+                    assert_eq!(named.engine, empty.engine);
+                    assert!(!(200..300).contains(&named.response.status));
+                } else {
+                    for id in [&ids.decision, &ids.run] {
+                        assert!(!named.response.body.contains(id));
+                    }
+                }
+                compared += 1;
             }
-            let b_id = send(&mut a, method, path, &at_a, Some(&member), body);
-            let no_id = send(
-                &mut a,
-                method,
-                absent_path,
-                &at_a,
-                Some(&member),
-                absent_body,
-            );
-            assert_eq!(
-                (
-                    b_id.response.status,
-                    b_ids.normalized(&b_id.response.body),
-                    b_id.calls,
-                ),
-                (
-                    no_id.response.status,
-                    elsewhere.normalized(&no_id.response.body),
-                    no_id.calls,
-                ),
-                "{role}: {method} {path} under A's scope"
-            );
-            for id in [&b_ids.decision, &b_ids.run] {
-                assert!(!b_id.response.body.contains(id.as_str()), "{role}: {path}");
-            }
-            compared += 1;
         }
     }
-    assert!(compared > 400, "{compared}");
+    assert!(compared > 400);
 }
 
-/// The analytics cell as the deployed host builds it (its K1 rows, its
-/// published metrics), with a loaded dataset recorded: a cell whose live
-/// runtimes would shape an answer if any reached an outsider.
 fn analytics_b() -> Host {
     let scope = analytics::analytics_scope();
     let calls = Rc::new(Cell::new(0));
@@ -1016,68 +820,44 @@ fn analytics_b() -> Host {
     host(tenant, calls)
 }
 
-/// S8: at a cell that publishes metrics and holds a loaded dataset, the owner
-/// sees both (the fixture is live), and every outsider is answered as at a
-/// vacant scope, with no storage, engine call, continuation or alarm.
 #[test]
 fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
     let mut b = analytics_b();
     let scope = analytics::analytics_scope();
     let mut nowhere = vacant(&scope);
-    let at_b = query(&scope);
+    let metrics = b.get("owner", "/v1/questions:metrics", 200);
+    assert!(!metrics["metrics"].as_array().unwrap().is_empty());
+    let at = query(&scope);
     let owner = user(&scope.org_id, "owner");
-    let metrics = send(
-        &mut b,
-        "GET",
-        "/v1/questions:metrics",
-        &at_b,
-        Some(&owner),
-        "",
-    );
-    assert_eq!(metrics.response.status, 200, "{}", metrics.response.body);
-    let listed = json_of(&metrics.response)["metrics"].clone();
-    assert_ne!(listed.as_array().unwrap().len(), 0, "{listed}");
     let grid = send(
         &mut b,
         "GET",
         &format!("/v1/objects/{}", analytics::TYPE),
-        &at_b,
+        &at,
         Some(&owner),
         "",
     );
-    assert!(
-        grid.engine,
-        "the dataset is not loaded: {:?}",
-        grid.response
-    );
+    assert!(grid.engine);
     let ids = Ids {
         scope,
-        kind: analytics::TYPE.into(),
+        kind: analytics::TYPE,
         object: "k1-row-1".into(),
         decision: "decision-b-1".into(),
         run: "run-b-1".into(),
-        definition: "demo.metrics".into(),
-        action: "canon.rename".into(),
-        question: analytics::QUESTION.into(),
-        transform: "ops.daily".into(),
-        row: "row-1".into(),
-        guard: "guard-b-1".into(),
-        upload: "upload-b-1".into(),
-        connection: "acme.main".into(),
+        definition: "demo.metrics",
+        question: analytics::QUESTION,
     };
-    let compared = assert_outsider_matrix(
-        &mut b,
-        &mut nowhere,
-        &ids,
-        &[at_b, String::new()],
-        &["b-dataset", &"ab".repeat(32)],
+    assert!(
+        assert_outsider_matrix(
+            &mut b,
+            &mut nowhere,
+            &ids,
+            &[at, String::new()],
+            &["b-dataset", &"ab".repeat(32)]
+        ) > 1000
     );
-    assert!(compared > 1000, "{compared}");
 }
 
-/// S1: the storage-free gate the Worker asks before it opens a cell answers
-/// every outsider exactly as the cell does (and a vacant scope does), and
-/// lets a member through.
 #[test]
 fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
     let (mut b, ids) = tenant_b();
@@ -1087,300 +867,201 @@ fn the_storage_free_gate_answers_outsiders_as_the_cell_does() {
             .unwrap(),
         resolves: Cell::new(0),
     };
-    let at_b = query(&ids.scope);
+    let at = query(&ids.scope);
     let mut compared = 0;
     for (method, path, body) in rows(&ids) {
         for outsider in outsiders() {
-            let request = http_request(method, &path, &at_b, outsider.as_deref(), NOW, &body);
+            let req = http_request(method, &path, &at, outsider.as_deref(), NOW, &body);
             tokens.resolves.set(0);
-            let gated = gate
-                .outsider::<Counting>(&tokens, &request)
-                .unwrap_or_else(|| panic!("{method} {path}: an outsider passed the gate"));
-            let served = send(&mut b, method, &path, &at_b, outsider.as_deref(), &body);
-            assert_eq!(
-                (
-                    gated.status,
-                    without_incident_ids(&gated.body),
-                    tokens.resolves.get()
-                ),
-                (
-                    served.response.status,
-                    served.response.body,
-                    served.resolves
-                ),
-                "{method} {path} as {outsider:?}"
-            );
+            let gated = gate.outsider::<Counting>(&tokens, &req).unwrap();
+            let served = send(&mut b, method, &path, &at, outsider.as_deref(), &body);
+            assert_eq!(gated.status, served.response.status, "{method} {path}");
+            assert_eq!(without_incident_ids(&gated.body), served.response.body);
+            assert_eq!(tokens.resolves.get(), served.resolves);
             compared += 1;
         }
     }
-    assert!(compared > 500, "{compared}");
+    assert!(compared > 500);
     let owner = user(&ids.scope.org_id, "owner");
-    let request = http_request(
-        "GET",
-        "/v1/objects/canon.Item",
-        &at_b,
-        Some(&owner),
-        NOW,
-        "",
+    assert!(
+        gate.outsider::<Counting>(
+            &tokens,
+            &http_request("GET", ITEMS, &at, Some(&owner), NOW, "")
+        )
+        .is_none()
     );
-    assert!(gate.outsider::<Counting>(&tokens, &request).is_none());
 }
 
-/// A hosted cell of `scope`, provisioned as the deployed host provisions one
-/// (the trusted base and the tenant's own set): a cell an action can park on.
 fn provisioned(scope: &CellScope) -> Host {
     let mut cell = vacant(scope);
-    let set: Vec<Value> = serde_json::from_str::<Vec<Value>>(include_str!(
+    let set: Vec<Value> = serde_json::from_str(include_str!(
         "../../../fixtures/demo/explorer/three-systems.definitions.json"
     ))
-    .unwrap()
-    .into_iter()
-    .filter(|artifact| !norn_api::kernel_set::is_reserved(artifact["artifactId"].as_str().unwrap()))
-    .collect();
-    let body = json!({ "baseSha256": norn_cell_do::base::trusted_base().unwrap().sha256(),
-        "artifacts": set });
-    let provisioned = send(
-        &mut cell,
+    .unwrap();
+    let artifacts: Vec<_> = set
+        .into_iter()
+        .filter(|value| !norn_api::kernel_set::is_reserved(value["artifactId"].as_str().unwrap()))
+        .collect();
+    let body = json!({"baseSha256":norn_cell_do::base::trusted_base().unwrap().sha256(),"artifacts":artifacts});
+    cell.at(
+        "owner",
         "POST",
         norn_api::provision::PROVISION_PATH,
-        &query(scope),
-        Some(&user(&scope.org_id, "owner")),
-        &body.to_string(),
-    );
-    assert_eq!(
-        provisioned.response.status, 200,
-        "{}",
-        provisioned.response.body
+        &body,
+        200,
     );
     cell
 }
 
-/// B with one direct parked call: the batches pack applied with an approval
-/// (deciders `owner`) gating its record action, and B's member calls it.
-/// Its decision id.
-fn park_direct_call(b: &mut Host, scope: &CellScope) -> String {
+fn park_direct_call(b: &mut Host) -> String {
     const RECORD: &str = "lab.batch.record";
-    let at = query(scope);
-    let owner = user(&scope.org_id, "owner");
     let artifacts: Vec<Value> = [
         include_str!("../../../fixtures/packs/batches/artifacts/lab.Batch.entity.json"),
         include_str!("../../../fixtures/packs/batches/artifacts/lab.batch.access.policy.json"),
         include_str!("../../../fixtures/packs/batches/artifacts/lab.batch.mass_conserved.law.json"),
         include_str!("../../../fixtures/packs/batches/artifacts/lab.batch.record.action.json"),
     ]
-    .iter()
+    .into_iter()
     .map(|text| serde_json::from_str(text).unwrap())
     .collect();
-    let mut gate = json!({ "kind": "approval", "id": "lab.batch.record_approval", "payload": {
-        "action": RECORD, "decider": { "roles": ["owner"] },
-        "question": "Record this batch?", "risk": "high" } });
-    let change = |gate: &Value, expected: Option<u64>| {
-        let mut body = json!({ "artifacts": artifacts, "approvals": [gate] });
-        if let Some(version) = expected {
-            body["expectedVersion"] = json!(version);
-        }
-        body.to_string()
-    };
-    let planned = send(
-        b,
+    let mut change = json!({"artifacts":artifacts,"approvals":[{"kind":"approval","id":"lab.batch.record_approval","payload":{
+        "action":RECORD,"decider":{"roles":["owner"]},"question":"Record this batch?","risk":"high"}}]});
+    let planned = b.at(
+        "owner",
         "POST",
         norn_api::cell_definitions::PLAN_PATH,
-        &at,
-        Some(&owner),
-        &change(&gate, None),
+        &change,
+        200,
     );
-    assert_eq!(planned.response.status, 200, "{}", planned.response.body);
-    let plan = json_of(&planned.response);
-    gate["signoff"] = json!({ "restatementSha256": plan["approvals"][0]["restatementSha256"] });
-    let catalog = send(b, "GET", "/v1/definitions", &at, Some(&owner), "");
-    let version = json_of(&catalog.response)["version"].as_u64().unwrap();
-    let applied = send(
-        b,
+    change["approvals"][0]["signoff"] =
+        json!({"restatementSha256": planned["approvals"][0]["restatementSha256"]});
+    change["expectedVersion"] = b.get("owner", "/v1/definitions", 200)["version"].clone();
+    b.at(
+        "owner",
         "POST",
         norn_api::cell_definitions::APPLY_PATH,
-        &at,
-        Some(&owner),
-        &change(&gate, Some(version)),
+        &change,
+        200,
     );
-    assert_eq!(applied.response.status, 200, "{}", applied.response.body);
-    let call = json!({ "input": { "id": "b-parked-1", "material": "copper", "input_g": "100.000",
-        "output_g": "98.000", "loss_g": "2.000", "loss_reason": null },
-        "idempotencyKey": "b-parked-1" });
-    let parked = send(
-        b,
+    let call = json!({"input":{"id":"b-parked-1","material":"copper","input_g":"100.000",
+        "output_g":"98.000","loss_g":"2.000","loss_reason":null},"idempotencyKey":"b-parked-1"});
+    b.at(
+        "member",
         "POST",
         &format!("/v1/actions/{RECORD}"),
-        &at,
-        Some(&user(&scope.org_id, "member")),
-        &call.to_string(),
-    );
-    assert_eq!(parked.response.status, 202, "{}", parked.response.body);
-    json_of(&parked.response)["decision"]["id"]
+        &call,
+        202,
+    )["decision"]["id"]
         .as_str()
         .unwrap()
-        .to_owned()
+        .into()
 }
 
-/// B's direct parked call, named by its id. Its requester reads
-/// it (the control). Every outsider at B is answered as at a vacant scope,
-/// with no storage touched; B's other members, and A's members in A's own
-/// cell, read no item, at exactly the cost of an id that exists nowhere.
 #[test]
 fn a_parked_call_by_id_is_its_requesters_alone() {
-    let ids = tenant_b().1;
-    let mut b = provisioned(&ids.scope);
-    let parked = park_direct_call(&mut b, &ids.scope);
-    let at_b = query(&ids.scope);
-    let path = "/v1/decisions:requested";
-    let named = format!("{at_b}&id={parked}");
-    let absent = format!("{at_b}&id={}", "z".repeat(parked.len()));
-    let requester = user(&ids.scope.org_id, "member");
-    let own = send(&mut b, "GET", path, &named, Some(&requester), "");
-    assert_eq!(own.response.status, 200, "{}", own.response.body);
-    assert_eq!(json_of(&own.response)["items"][0]["id"], json!(parked));
-
-    let mut nowhere = vacant(&ids.scope);
+    let scope_b = seed::demo_scope();
+    let mut b = provisioned(&scope_b);
+    let parked = park_direct_call(&mut b);
+    let blank = "z".repeat(parked.len());
+    let at = query(&scope_b);
+    let named = format!("{at}&id={parked}");
+    let requester = user(&scope_b.org_id, "member");
+    let read =
+        |host: &mut Host, at: &str, auth: Option<&str>| send(host, "GET", REQUESTED, at, auth, "");
+    let own = read(&mut b, &named, Some(&requester));
+    assert_eq!(own.response.status, 200);
+    assert_eq!(json_of(&own.response)["items"][0]["id"], parked);
+    let mut nowhere = vacant(&scope_b);
     for outsider in outsiders() {
-        let served = send(&mut b, "GET", path, &named, outsider.as_deref(), "");
-        let vacant = send(&mut nowhere, "GET", path, &named, outsider.as_deref(), "");
-        assert_eq!(served, vacant, "{outsider:?}");
-        assert_eq!(served.calls, 0, "{outsider:?}");
-        assert!(!served.response.body.contains(&parked), "{outsider:?}");
+        let served = read(&mut b, &named, outsider.as_deref());
+        assert_eq!(served, read(&mut nowhere, &named, outsider.as_deref()));
+        assert_eq!(served.calls, 0);
+        assert!(!served.response.body.contains(&parked));
     }
-    for phase in ["pending", "approved"] {
-        for role in ["owner", "admin", "viewer"] {
-            let member = user(&ids.scope.org_id, role);
-            send(&mut b, "GET", path, &absent, Some(&member), "");
-            let by_id = send(&mut b, "GET", path, &named, Some(&member), "");
-            let no_id = send(&mut b, "GET", path, &absent, Some(&member), "");
-            assert_eq!(
-                (by_id.response.status, by_id.calls),
-                (no_id.response.status, no_id.calls),
-                "{phase}: {role}"
-            );
-            assert_eq!(
-                json_of(&by_id.response)["items"],
-                json!([]),
-                "{phase}: {role}"
-            );
-            assert!(!by_id.response.body.contains(&parked), "{phase}: {role}");
+    let compare = |host: &mut Host, org: &str, at: &str, role: &str, local| {
+        let auth = user(org, role);
+        let (named, absent) = (format!("{at}&id={parked}"), format!("{at}&id={blank}"));
+        read(host, &absent, Some(&auth));
+        let named = read(host, &named, Some(&auth));
+        let absent = read(host, &absent, Some(&auth));
+        assert_eq!(
+            (named.response.status, named.calls),
+            (absent.response.status, absent.calls),
+            "{org}/{role}"
+        );
+        assert!(!named.response.body.contains(&parked));
+        if local {
+            assert_eq!(json_of(&named.response)["items"], json!([]));
         }
-        if phase == "pending" {
-            let decided = send(
-                &mut b,
+    };
+    for approved in [false, true] {
+        if approved {
+            let choice = json!({"choice":"approve","idempotencyKey":"b-approve-1"});
+            b.at(
+                "owner",
                 "POST",
                 &format!("/v1/decisions/{parked}:decide"),
-                &at_b,
-                Some(&user(&ids.scope.org_id, "owner")),
-                &json!({ "choice": "approve", "idempotencyKey": "b-approve-1" }).to_string(),
+                &choice,
+                200,
             );
-            assert_eq!(decided.response.status, 200, "{}", decided.response.body);
-            let own = send(&mut b, "GET", path, &named, Some(&requester), "");
-            assert_eq!(
-                json_of(&own.response)["items"][0]["canRun"],
-                json!(true),
-                "{}",
-                own.response.body
-            );
+            let own = read(&mut b, &named, Some(&requester));
+            assert_eq!(json_of(&own.response)["items"][0]["canRun"], true);
+        }
+        for role in ["owner", "admin", "viewer"] {
+            compare(&mut b, &scope_b.org_id, &at, role, true);
         }
     }
-    let scope_a = scope("org_a", "prod");
+    let scope_a = scope(A, "prod");
     let mut a = seeded(&scope_a, None);
     let at_a = query(&scope_a);
-    let in_a = |id: &str| format!("{at_a}&id={id}");
-    for role in ["owner", "admin", "member", "viewer"] {
-        let member = user("org_a", role);
-        send(
-            &mut a,
-            "GET",
-            path,
-            &in_a(&"z".repeat(parked.len())),
-            Some(&member),
-            "",
-        );
-        let by_id = send(&mut a, "GET", path, &in_a(&parked), Some(&member), "");
-        let no_id = send(
-            &mut a,
-            "GET",
-            path,
-            &in_a(&"z".repeat(parked.len())),
-            Some(&member),
-            "",
-        );
-        assert_eq!(
-            (by_id.response.status, by_id.calls),
-            (no_id.response.status, no_id.calls),
-            "{role}"
-        );
-        assert!(!by_id.response.body.contains(&parked), "{role}");
+    for role in ROLES {
+        compare(&mut a, A, &at_a, role, false);
     }
 }
 
-/// (Two-World Non-Interference): incident identifiers returned to
-/// callers are 128-bit random tokens (`inc-<32 lowercase hex>`) with no
-/// isolate-wide sequence counter or clock. Triggering internal errors for
-/// Tenant B between two Tenant A errors changes nothing distinguishable in
-/// Tenant A's incident format or numbering, while the operator log still
-/// records each incident with its monotonic `(seq N)`.
 #[test]
 fn incident_ids_do_not_leak_another_tenants_errors() {
-    norn_cell_do::incident::capture();
-    let parse_opaque = |response: &Response| -> String {
-        assert_eq!(response.status, 500, "{}", response.body);
-        let doc = json_of(response);
-        let id = doc["incidentId"]
-            .as_str()
-            .expect("internal refusal carries incidentId")
-            .to_owned();
-        let hex = id
-            .strip_prefix("inc-")
-            .unwrap_or_else(|| panic!("expected inc- prefix: {id}"));
-        assert_eq!(
-            hex.len(),
-            32,
-            "incident id must be 128-bit lowercase hex without a sequence suffix: {id}"
-        );
+    use norn_cell_do::incident::{capture, recent, respond};
+    capture();
+    let fresh = |cause: &str| {
+        let response = respond(norn_api::refusal::Refusal::host(cause));
+        expect!["500"].assert_eq(&response.status.to_string());
+        let doc = json_of(&response);
+        let id = doc["incidentId"].as_str().unwrap();
+        let hex = id.strip_prefix("inc-").unwrap();
+        assert_eq!(hex.len(), 32);
         assert!(
             hex.bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-            "incident id must be lowercase hex only: {id}"
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         );
-        assert!(
-            !hex.contains('-'),
-            "incident id must not expose a counter separator: {id}"
-        );
-        id
+        id.to_owned()
     };
-
-    let internal = |cause: &str| norn_api::refusal::Refusal::host(cause);
-
-    let a1 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-1")));
+    let first = fresh("tenant-a-1");
     for index in 0..17 {
-        let b = parse_opaque(&norn_cell_do::incident::respond(internal(&format!(
-            "tenant-b-{index}"
-        ))));
-        assert_ne!(b, a1);
+        assert_ne!(fresh(&format!("tenant-b-{index}")), first);
     }
-    let a2 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-2")));
-
-    let a3 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-3")));
-    let a4 = parse_opaque(&norn_cell_do::incident::respond(internal("tenant-a-4")));
-
-    let all: std::collections::BTreeSet<&str> =
-        [a1.as_str(), a2.as_str(), a3.as_str(), a4.as_str()]
-            .into_iter()
-            .collect();
-    assert_eq!(all.len(), 4, "incident ids must be distinct: {all:?}");
-
-    let logged = norn_cell_do::incident::recent();
-    for id in [&a1, &a2, &a3, &a4] {
-        let line = logged
-            .iter()
-            .find(|line| line.contains(id.as_str()))
-            .unwrap_or_else(|| panic!("missing log line for {id}"));
+    let ids = BTreeSet::from([
+        first,
+        fresh("tenant-a-2"),
+        fresh("tenant-a-3"),
+        fresh("tenant-a-4"),
+    ]);
+    assert_eq!(ids.len(), 4);
+    let logged = recent();
+    for id in ids {
         assert!(
-            line.contains(" (seq "),
-            "server log must retain per-isolate sequence for operators: {line}"
+            logged
+                .iter()
+                .any(|line| line.contains(&id) && line.contains(" (seq ")),
+            "{id}"
         );
     }
+    crate::hosted::assert_hegel(8, |case| {
+        let count = case.draw(integers::<u8>().max_value(20));
+        let first = fresh("tenant-a");
+        for _ in 0..count {
+            assert_ne!(fresh("tenant-b"), first);
+        }
+        assert_ne!(fresh("tenant-a"), first);
+    });
 }
