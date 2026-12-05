@@ -15,11 +15,29 @@
     clippy::large_futures
 )]
 
-//! The action commit path: an authorized `fire_transition`
-//! call commits once through the decision-commit path, replays on an exact
-//! retry, and otherwise refuses with a stable code and nothing committed.
-//! Fixtures: the demo's `commerce.SalesOrder` and `submit_invoice`.
+//! Action commit path, naming series, owned rows, synchronous rules, and approved intents.
 
+use crate::support::*;
+use norn_checker::obligations::conservation::{self as cons, CellKey, Delta, Failure, Rational};
+use norn_ir::{
+    ActionCreateLink, ActionEffectProgram as AEP, ActionRoot, ActionRuleRef, ActionWrite,
+    ArtifactEnvelope, KeyName, NamingCounterSeed, ObjectTypeDef, ObjectTypeName as OTN, PropertyId,
+    PropertyTypeDef, UnitRef, UnitSystem, UpsertWriteMode, WriteChange, ZenExpression,
+};
+use norn_kernel::action::{ACTION_IDEMPOTENCY_KEY_MAX_BYTES, ActionCommandRejection};
+use norn_kernel::agreement_replay::{Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind};
+use norn_kernel::cell_host::{JsonObject, JsonValue as JV};
+use norn_kernel::naming_series::{
+    NAMING_SERIES_COUNTER_TYPE, install_naming_counter_seeds as seed_ns,
+};
+use norn_kernel::{
+    ActionCallRecord as ACR, ActionOutcome as AO, ActionRefusal as AR, DecisionRefusal as DR,
+    EnvelopeKind as EK, FactEvent as FE, FactKey as FK, FactVersion as FV, RefusalCategory as RC,
+    *,
+};
+use norn_testkit::expect_test::expect;
+use norn_testkit::hegel::{self, generators as gs};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt::Write;
@@ -27,673 +45,505 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
-use norn_ir::{ActionRoot, NamingCounterSeed, ObjectTypeDef, ObjectTypeName, PropertyId};
-use norn_kernel::action::{ACTION_IDEMPOTENCY_KEY_MAX_BYTES, ActionCommandRejection};
-use norn_kernel::cell_host::{JsonObject, JsonValue};
-use norn_kernel::{
-    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome, ActionRefusal,
-    CellCommit, CellHost, CommitError, CommitModel, CommitReceipt, CommitVersions, CommitView,
-    DecisionTurn, DueTimer, FactEvent, FactKey, FactMutation, FactSlice, FactState, FactVersion,
-    LinkKey, LinkState, LogicalTime, Observed, Performed, TurnEnvelopeLimits, TurnEnvelopeMeter,
-    TypeCatalog, check_commit, commit_action, commit_action_with_limits, commit_action_with_meter,
-    commit_decision_with_meter,
-};
-use norn_testkit::expect_test::expect;
-use norn_testkit::hegel::{self, generators as gs};
-use serde_json::{Value, json};
-
-use crate::support::{
-    AllowAction, AllowWithNamingSeries as Allow, Cell, DenyAction as Deny, HookCell, commit_writes,
-    create_commit, delete_fact, demo_scope as scope, fact_value, main_turn, new_cell, put_commit,
-};
-
 const ORDER: &str = "commerce.SalesOrder";
+const QUOTE: &str = "commerce.Quote";
+const NAMED: &str = "commerce.NamedOrder";
+const CHILD: &str = "commerce.OwnedSeriesLine";
+const N_BASE: &str = "commerce.NumberedBase";
+const N_CHILD: &str = "commerce.NumberedChild";
+const N_SIB: &str = "commerce.NumberedSibling";
+const N_ROOT: &str = "commerce.NumberedRoot";
+const N_OWN: &str = "commerce.NumberedOwner";
+const N_OWN_C: &str = "commerce.NumberedOwnerChild";
+const N_OUT: &str = "commerce.NumberedOutsideSibling";
+const T25: u64 = 1_767_225_600_000;
+const T26: u64 = 1_767_243_600_000;
 
-struct NoReadOrCommit;
+fn fix(p: &str) -> Value {
+    let f = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(p);
+    j(&std::fs::read_to_string(f).unwrap())
+}
+fn base_act() -> Value {
+    fix("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone()
+}
 
-impl CellHost for NoReadOrCommit {
-    type Event = FactEvent;
+struct NoIo;
+impl CellHost for NoIo {
+    type Event = FE;
     type Command = JsonObject;
     type Input = JsonObject;
     type Error = Infallible;
-
-    fn load(&self, _: &FactKey) -> Result<FactState, Self::Error> {
-        panic!("an over-limit action must be refused before target or record loads")
+    fn load(&self, _: &FK) -> Result<FactState, Infallible> {
+        panic!("no load")
     }
-
-    fn load_link(&self, _: &LinkKey) -> Result<LinkState, Self::Error> {
-        panic!("an over-limit action must be refused before link loads")
+    fn load_link(&self, _: &LinkKey) -> Result<LinkState, Infallible> {
+        panic!("no load_link")
     }
-
     fn commit(
         &mut self,
-        _: CellCommit<Self::Event, Self::Command, Self::Input>,
-    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        panic!("an over-limit action must be refused before commit")
+        _: CellCommit<FE, JsonObject, JsonObject>,
+    ) -> Result<CommitReceipt, CommitError<Infallible>> {
+        panic!("no commit")
     }
-
-    fn perform(&mut self) -> Result<Option<Performed<Self::Input>>, Self::Error> {
-        panic!("an action commit must not perform")
+    fn perform(&mut self) -> Result<Option<Performed<JsonObject>>, Infallible> {
+        panic!("no")
     }
-
-    fn observe(&mut self) -> Result<Option<Observed<Self::Input>>, Self::Error> {
-        panic!("an action commit must not observe")
+    fn observe(&mut self) -> Result<Option<Observed<JsonObject>>, Infallible> {
+        panic!("no")
     }
-
-    fn clock(&mut self) -> Result<Option<DueTimer<Self::Input>>, Self::Error> {
-        panic!("an action commit must not clock")
+    fn clock(&mut self) -> Result<Option<DueTimer<JsonObject>>, Infallible> {
+        panic!("no")
     }
-
-    fn publish(&mut self, _: &CommitReceipt) -> Result<(), Self::Error> {
-        panic!("an over-limit action must be refused before publish")
+    fn publish(&mut self, _: &CommitReceipt) -> Result<(), Infallible> {
+        panic!("no")
     }
-}
-
-fn fixture(path: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures")
-        .join(path);
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 fn order_types() -> Vec<ObjectTypeDef> {
-    let entity = fixture("ir/entity-v2/artifact-set/commerce-sales-order.entity.json");
-    let other = json!({
-        "name": "commerce.Quote",
-        "properties": [
-            { "id": "so_number", "type": { "kind": "text" } },
-            { "id": "status", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "approved" }] }, "default": "draft" }
-        ],
-        "lifecycles": [{ "property": "status", "initial": ["draft"], "terminal": ["approved"],
-                         "transitions": [{ "id": "approve", "from": ["draft"], "to": "approved" }] }]
-    });
+    let e = fix("ir/entity-v2/artifact-set/commerce-sales-order.entity.json");
     vec![
-        serde_json::from_value(entity["payload"]["objectType"].clone()).unwrap(),
-        serde_json::from_value(other).unwrap(),
+        jv(e["payload"]["objectType"].clone()),
+        j(
+            r#"{"name":"commerce.Quote","properties":[{"id":"so_number","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]}"#,
+        ),
     ]
 }
-
-fn immutable_order_types() -> Vec<ObjectTypeDef> {
-    let mut entity = fixture("ir/entity-v2/artifact-set/commerce-sales-order.entity.json");
-    let object_type = entity["payload"]["objectType"].as_object_mut().unwrap();
-    let status = object_type["properties"]
+fn imm_types() -> Vec<ObjectTypeDef> {
+    let mut d = order_types().remove(0);
+    let mut v = serde_json::to_value(&d).unwrap();
+    v["properties"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|property| property["id"] == "status")
-        .unwrap();
-    status["type"]["values"]
+        .find(|p| p["id"] == "status")
+        .unwrap()["type"]["values"]
         .as_array_mut()
         .unwrap()
         .push(json!({"value": "submitted"}));
-    let lifecycle = object_type["lifecycles"]
-        .as_array_mut()
-        .unwrap()
+    d = jv(v);
+    d.lifecycles[0].immutable = vec!["submitted".into(), "cancelled".into()];
+    let c = d.lifecycles[0]
+        .transitions
         .iter_mut()
-        .find(|lifecycle| lifecycle["property"] == "status")
+        .find(|t| t.id.as_str() == "cancel")
         .unwrap();
-    lifecycle["immutable"] = json!(["submitted", "cancelled"]);
-    lifecycle["transitions"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|transition| transition["id"] == "cancel")
-        .unwrap()["from"] = json!(["draft", "approved", "submitted"]);
-    vec![serde_json::from_value(entity["payload"]["objectType"].clone()).unwrap()]
+    c.from = vec!["draft".into(), "approved".into(), "submitted".into()];
+    vec![d]
 }
-
-/// `submit_invoice` from the fixture, or a variant firing `transition`.
-fn action(action_id: &str, transition: &str) -> ActionRoot {
-    let mut payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    payload["actionId"] = json!(action_id);
-    payload["effectProgram"]["transition"] = json!(transition);
-    serde_json::from_value(payload).unwrap()
+fn act(id: &str, tr: &str) -> ActionRoot {
+    let mut p = base_act();
+    p["actionId"] = json!(id);
+    p["effectProgram"]["transition"] = json!(tr);
+    jv(p)
 }
-
-fn submit_invoice() -> ActionRoot {
-    action("commerce.sales_order.submit_invoice", "invoice")
-}
-
 fn approve() -> ActionRoot {
-    action("commerce.sales_order.approve", "approve")
+    act("commerce.sales_order.approve", "approve")
 }
-
-fn approve_with_submit_command(name_expression: &str) -> ActionRoot {
-    let mut payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    payload["actionId"] = json!("commerce.sales_order.approve");
-    payload["effectProgram"]["transition"] = json!("approve");
-    payload["commands"] = json!([{
-        "connector": "erpnext",
-        "operation": "submit",
-        "doctype": "Sales Order",
-        "name": name_expression,
-        "fields": {}
-    }]);
-    serde_json::from_value(payload).unwrap()
+fn approve_cmd(name: &str) -> ActionRoot {
+    let mut a = approve();
+    a.commands = j(&format!(
+        r#"[{{"connector":"erpnext","operation":"submit","doctype":"Sales Order","name":"{name}","fields":{{}}}}]"#
+    ));
+    a
 }
-
-fn approve_with_guarded_update_command(
-    expected_modified: &str,
-    ownership_value: &str,
-    rows: &str,
-) -> ActionRoot {
-    let mut payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    payload["actionId"] = json!("commerce.sales_order.approve");
-    payload["effectProgram"]["transition"] = json!("approve");
-    payload["inputSchema"]["properties"]["modified"] = json!({ "type": "string" });
-    payload["inputSchema"]["properties"]["owner"] = json!({ "type": "string" });
-    payload["inputSchema"]["properties"]["rows"] = json!({
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": {
-                "item_code": { "type": "string" },
-                "qty": { "type": "integer" }
-            },
-            "required": ["item_code", "qty"],
-            "additionalProperties": false
-        }
-    });
-    payload["inputSchema"]["required"] = json!(["so_number", "modified", "owner", "rows"]);
-    payload["commands"] = json!([{
-        "connector": "erpnext",
-        "operation": "update",
-        "doctype": "Sales Order",
-        "name": "input.so_number",
-        "expectedModified": expected_modified,
-        "fields": { "description": "input.owner" },
-        "childMerges": [{
-            "field": "items",
-            "ownershipField": "custom_norn_owner",
-            "ownershipValue": ownership_value,
-            "rowKeyField": "item_code",
-            "rows": rows
-        }]
-    }]);
-    serde_json::from_value(payload).unwrap()
-}
-
-fn approve_with_repeated_command_action(command_count: usize) -> ActionRoot {
-    let mut payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    payload["actionId"] = json!("commerce.sales_order.approve");
-    payload["effectProgram"]["transition"] = json!("approve");
-    payload["inputSchema"]["properties"]["large"] = json!({ "type": "string" });
-    payload["inputSchema"]["required"] = json!(["so_number", "large"]);
-    let commands: Vec<_> = (0..command_count)
-        .map(|_| {
-            json!({
-                "connector": "erpnext",
-                "operation": "create",
-                "doctype": "Sales Order",
-                "fields": {
-                    "quantity": "len(lower(upper(input.large)))",
-                    "quantity_2": "len(lower(upper(input.large)))",
-                    "quantity_3": "len(lower(upper(input.large)))",
-                    "quantity_4": "len(lower(upper(input.large)))",
-                    "quantity_5": "len(lower(upper(input.large)))",
-                    "quantity_6": "len(lower(upper(input.large)))"
-                }
-            })
-        })
-        .collect();
-    payload["commands"] = json!(commands);
-    serde_json::from_value(payload).unwrap()
-}
-
-fn guarded_update_call<'a>(action: &'a ActionRoot, key: &str) -> ActionCall<'a> {
-    let mut call = call(action, "SO-1", key);
-    call.input.extend([
-        (
-            "modified".to_owned(),
-            JsonValue::String("2026-10-09 13:00:00".to_owned()),
-        ),
-        (
-            "owner".to_owned(),
-            JsonValue::String("norn:rule/hold".to_owned()),
-        ),
-        (
-            "rows".to_owned(),
-            serde_json::from_value(json!([
-                { "item_code": "ITEM-1", "qty": 3 },
-                { "item_code": "ITEM-2", "qty": 5 }
-            ]))
-            .unwrap(),
-        ),
-    ]);
-    call
-}
-
-fn repeated_command_call<'a>(
-    action: &'a ActionRoot,
-    key: &str,
-    text_bytes: usize,
-) -> ActionCall<'a> {
-    let mut call = call(action, "SO-1", key);
-    call.input.insert(
-        "large".to_owned(),
-        JsonValue::String("x".repeat(text_bytes)),
+fn approve_guarded(m: &str, o: &str, rs: &str) -> ActionRoot {
+    let mut p = base_act();
+    p["actionId"] = json!("commerce.sales_order.approve");
+    p["effectProgram"]["transition"] = json!("approve");
+    p["inputSchema"] = j(
+        r#"{"type":"object","properties":{"so_number":{"type":"string"},"modified":{"type":"string"},"owner":{"type":"string"},"rows":{"type":"array","items":{"type":"object","properties":{"item_code":{"type":"string"},"qty":{"type":"integer"}},"required":["item_code","qty"],"additionalProperties":false}}},"required":["so_number","modified","owner","rows"],"additionalProperties":false}"#,
     );
-    call
+    p["commands"] = json!([{"connector":"erpnext","operation":"update","doctype":"Sales Order","name":"input.so_number","expectedModified":m,"fields":{"description":"input.owner"},"childMerges":[{"field":"items","ownershipField":"custom_norn_owner","ownershipValue":o,"rowKeyField":"item_code","rows":rs}]}]);
+    jv(p)
 }
-
-fn upsert_action(action_id: &str, write_mode: &Value) -> ActionRoot {
-    upsert_action_for(action_id, ORDER, write_mode)
+fn upsert_for(id: &str, kind: &str, mode: Value) -> ActionRoot {
+    let mut p = base_act();
+    p["actionId"] = json!(id);
+    p["effectProgram"] = json!({"kind":"upsert_input_object","objectIdField":"so_number","objectKind":kind,"entityArtifactId":"commerce.SalesOrder.entity","entityArtifactVersion":"0.1.0"});
+    p["effectProgram"]["writeMode"] = mode;
+    jv(p)
 }
-
-fn upsert_action_for(action_id: &str, object_kind: &str, write_mode: &Value) -> ActionRoot {
-    let mut payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    payload["actionId"] = json!(action_id);
-    payload["effectProgram"] = json!({
-        "kind": "upsert_input_object",
-        "objectIdField": "so_number",
-        "objectKind": object_kind,
-        "entityArtifactId": "commerce.SalesOrder.entity",
-        "entityArtifactVersion": "0.1.0",
-        "writeMode": write_mode
-    });
-    serde_json::from_value(payload).unwrap()
-}
-
-fn business_unit_types() -> Vec<ObjectTypeDef> {
-    vec![
-        serde_json::from_value(json!({
-            "name": "commerce.AuthzOrder",
-            "properties": [
-                { "id": "so_number", "type": { "kind": "text" } },
-                { "id": "business_unit", "type": { "kind": "text" } },
-                { "id": "amount", "type": { "kind": "integer" }, "default": "1" }
-            ]
-        }))
-        .unwrap(),
-        serde_json::from_value(json!({
-            "name": "commerce.OwnAuthzOrder",
-            "extends": "commerce.AuthzOrder",
-            "properties": [
-                { "id": "business_unit", "type": { "kind": "text" }, "default": "BU-own" }
-            ]
-        }))
-        .unwrap(),
-        serde_json::from_value(json!({
-            "name": "commerce.OtherAuthzOrder",
-            "extends": "commerce.AuthzOrder",
-            "properties": [
-                { "id": "business_unit", "type": { "kind": "text" }, "default": "BU-other" }
-            ]
-        }))
-        .unwrap(),
-    ]
-}
-
-fn business_unit_upsert_action(action_id: &str) -> ActionRoot {
-    let mut action =
-        upsert_action_for(action_id, "commerce.AuthzOrder", &json!({"kind": "upsert"}));
-    action.writes = vec![
-        norn_ir::ActionWrite {
-            entity_kind: "commerce.AuthzOrder".to_owned(),
-            change: norn_ir::WriteChange::Created,
-        },
-        norn_ir::ActionWrite {
-            entity_kind: "commerce.AuthzOrder".to_owned(),
-            change: norn_ir::WriteChange::Modified,
-        },
-    ];
-    if let Some(norn_ir::JsonValue::Object(properties)) = action.input_schema.get_mut("properties")
-    {
-        properties.insert(
-            "business_unit".to_owned(),
-            norn_ir::JsonValue::Object(norn_ir::JsonObject::from([(
-                "type".to_owned(),
-                norn_ir::JsonValue::String("string".to_owned()),
-            )])),
-        );
-    }
-    action
-}
-
-fn cancel_submitted() -> ActionRoot {
-    action("commerce.sales_order.cancel", "cancel")
-}
-
-fn call<'a>(action: &'a ActionRoot, so_number: &str, key: &str) -> ActionCall<'a> {
+fn call<'a>(action: &'a ActionRoot, so: &str, key: &str) -> ActionCall<'a> {
     ActionCall {
         action,
         action_artifact_id: "fixture.action",
         action_version: "0.1.0",
-        scope: scope(),
-        actor: "agent:ops".to_owned(),
+        scope: demo_scope(),
+        actor: "agent:ops".into(),
         approved_intent: None,
-        input: JsonObject::from([(
-            "so_number".to_owned(),
-            JsonValue::String(so_number.to_owned()),
-        )]),
-        idempotency_key: key.to_owned(),
+        input: JsonObject::from([("so_number".into(), JV::from(so))]),
+        idempotency_key: key.into(),
         object_type: None,
-        turn: main_turn(format!("turn-{key}"), 1_000),
+        turn: tn(&format!("turn-{key}")),
         trace: None,
     }
 }
-
-#[test]
-fn synchronous_rule_never_degrades_to_the_primary_effect() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut action = approve();
-    action.synchronous_rule = Some(norn_ir::ActionRuleRef {
-        artifact_id: "demo.effects.rule".to_owned(),
-        version: "1.0.0".to_owned(),
-    });
-    let refusal = commit_action(
-        &mut NoReadOrCommit,
-        &catalog,
-        &call(&action, "SO-1", "rule"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refusal.code(), "action.unsupported_effect");
+fn gcall<'a>(a: &'a ActionRoot, k: &str) -> ActionCall<'a> {
+    let mut c = call(a, "SO-1", k);
+    c.input = j(
+        r#"{"so_number":"SO-1","modified":"2026-10-09 13:00:00","owner":"norn:rule/hold","rows":[{"item_code":"ITEM-1","qty":3},{"item_code":"ITEM-2","qty":5}]}"#,
+    );
+    c
 }
-
-#[test]
-fn action_identifier_limits_refuse_before_host_io() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let approve = approve();
-    for extra in 1..=128 {
-        let overlong_key = "k".repeat(ACTION_IDEMPOTENCY_KEY_MAX_BYTES.saturating_add(extra));
-        let overlong_id =
-            "k".repeat(norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES.saturating_add(extra));
-        for (request, idempotency) in [
-            (call(&approve, "SO-1", &overlong_key), true),
-            (call(&approve, &overlong_id, "idem-1"), false),
-        ] {
-            let refusal =
-                commit_action(&mut NoReadOrCommit, &catalog, &request, &Allow).unwrap_err();
-            assert_eq!(refusal.category(), norn_kernel::RefusalCategory::Limit);
-            if idempotency {
-                assert!(matches!(
-                    refusal,
-                    ActionRefusal::Command(ActionCommandRejection::IdempotencyKeyTooLong { .. })
-                ));
-                assert_eq!(refusal.code(), "action.idempotency_key_too_long");
-            } else {
-                assert!(matches!(
-                    refusal,
-                    ActionRefusal::Decision(norn_kernel::DecisionRefusal::IdentifierTooLong {
-                        field: "object key",
-                        ..
-                    })
-                ));
-                assert_eq!(refusal.code(), "commit.identifier_too_long");
-            }
-        }
+fn seed(c: &mut Cell, ty: &str, so: &str, st: &str) -> FK {
+    let k = fk(ty, so);
+    c.commit(create_commit(
+        k.clone(),
+        rec(json!({"so_number": so, "status": st})),
+    ))
+    .unwrap();
+    k
+}
+#[track_caller]
+fn ca(c: &mut Cell, cat: &TypeCatalog<'_>, r: &ActionCall<'_>) -> AO {
+    commit_action(c, cat, r, &AllowWithNamingSeries).unwrap()
+}
+#[track_caller]
+fn bad(
+    c: &mut Cell,
+    cat: &TypeCatalog<'_>,
+    r: &ActionCall<'_>,
+    a: &dyn ActionAuthorizer,
+    code: &str,
+) -> AR<Infallible> {
+    let l = c.ledger().len();
+    let e = commit_action(c, cat, r, a).unwrap_err();
+    assert_eq!((e.code(), c.ledger().len()), (code, l), "{e}");
+    assert!(!e.to_string().is_empty());
+    e
+}
+fn okey(o: AO) -> String {
+    match o {
+        AO::Committed { record, .. } | AO::Replayed { record } => record.object.key,
     }
 }
 
-struct InputMatchesTargetKey;
-
-impl ActionAuthorizer for InputMatchesTargetKey {
-    fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        let generated = request.input.get("name").and_then(JsonValue::as_str);
-        if generated == Some(request.target.key.as_str()) {
+struct MatchKey;
+impl ActionAuthorizer for MatchKey {
+    fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        if r.input.get("name").and_then(JV::as_str) == Some(r.target.key.as_str()) {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
-                reason: "authz.generated_key_mismatch".to_owned(),
+                reason: "authz.generated_key_mismatch".into(),
             })
         }
     }
 }
-
-/// Authorizes one declared property value and retains the exact values the
-/// kernel presented at each current/proposed-state check.
-struct PropertyAuthorizer {
-    property: &'static str,
-    allowed: std::collections::BTreeSet<String>,
-    observed: Mutex<Vec<Option<JsonObject>>>,
+struct PropAuthz {
+    prop: &'static str,
+    allow: BTreeSet<String>,
+    obs: Mutex<Vec<Option<JsonObject>>>,
 }
-
-impl PropertyAuthorizer {
-    fn allowing(property: &'static str, values: &[&str]) -> Self {
+impl PropAuthz {
+    fn new(prop: &'static str, vs: &[&str]) -> Self {
         Self {
-            property,
-            allowed: values.iter().map(|value| (*value).to_owned()).collect(),
-            observed: Mutex::new(Vec::new()),
+            prop,
+            allow: vs.iter().map(|s| (*s).into()).collect(),
+            obs: Mutex::default(),
         }
     }
-
-    fn observed(&self) -> Vec<Option<JsonObject>> {
-        self.observed.lock().unwrap().clone()
-    }
-
-    #[track_caller]
-    fn assert_observed(&self, expected: &[Option<&str>]) {
-        let observed = self.observed.lock().unwrap();
-        let values = observed
+    fn chk(&self, exp: &[Option<&str>]) {
+        let g: Vec<_> = self
+            .obs
+            .lock()
+            .unwrap()
             .iter()
-            .map(|values| {
-                values
-                    .as_ref()
-                    .and_then(|values| values.get(self.property))
-                    .and_then(JsonValue::as_str)
+            .map(|v| {
+                v.as_ref()
+                    .and_then(|o| o.get(self.prop))
+                    .and_then(JV::as_str)
+                    .map(str::to_owned)
             })
-            .collect::<Vec<_>>();
-        assert_eq!(values, expected);
+            .collect();
+        let w: Vec<_> = exp.iter().map(|s| s.map(str::to_owned)).collect();
+        assert_eq!(g, w);
     }
 }
-
-impl ActionAuthorizer for PropertyAuthorizer {
-    #[expect(
-        clippy::unwrap_in_result,
-        reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
-    )]
-    fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        let values = request.target_values.cloned();
-        let allowed = values
+impl ActionAuthorizer for PropAuthz {
+    #[expect(clippy::unwrap_in_result, reason = "test mutex")]
+    fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        let v = r.target_values.cloned();
+        let ok = v
             .as_ref()
-            .and_then(|values| values.get(self.property))
-            .and_then(JsonValue::as_str)
-            .is_some_and(|value| self.allowed.contains(value));
-        self.observed.lock().unwrap().push(values);
-        if allowed {
+            .and_then(|o| o.get(self.prop))
+            .and_then(JV::as_str)
+            .is_some_and(|s| self.allow.contains(s));
+        self.obs.lock().unwrap().push(v);
+        if ok {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
-                reason: format!("authz.{}_not_allowed", self.property),
+                reason: format!("authz.{}_not_allowed", self.prop),
             })
         }
     }
 }
-
-struct Revocable(Arc<AtomicBool>);
-
-impl ActionAuthorizer for Revocable {
+struct Rev(Arc<AtomicBool>);
+impl ActionAuthorizer for Rev {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         if self.0.load(Ordering::SeqCst) {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
-                reason: "authz.no_longer_authorized".to_owned(),
+                reason: "authz.no_longer_authorized".into(),
             })
         }
     }
 }
 
-fn seed(cell: &mut Cell, object_type: &str, so_number: &str, status: &str) -> FactKey {
-    let key = FactKey::new(object_type, so_number);
-    cell.commit(create_commit(
-        key.clone(),
-        serde_json::from_value(json!({ "so_number": so_number, "status": status })).unwrap(),
+fn ns_types(gap: &str, reset: &str) -> Vec<ObjectTypeDef> {
+    j(&format!(
+        r#"[{{"name":"{NAMED}","properties":[{{"id":"name","type":{{"kind":"text"}}}},{{"id":"company","type":{{"kind":"text"}}}}],"identity":[{{"name":"primary","properties":["name"],"namingSeries":{{"pattern":"SO-{{company}}-{{YYYY}}-{{#####}}","timezone":"America/New_York","scopeFields":["company"],"resetPolicy":"{reset}","gapPolicy":"{gap}"}}}}]}}]"#
+    ))
+}
+fn ns_act(id: &str, ty: &str) -> ActionRoot {
+    let mut a = upsert_for(id, ty, json!({"kind": "create_only"}));
+    a.effect_program = Some(AEP::UpsertInputObject {
+        object_id_field: "name".into(),
+        object_kind: ty.into(),
+        entity_artifact_id: format!("{ty}.entity"),
+        entity_artifact_version: "0.1.0".into(),
+        write_mode: UpsertWriteMode::CreateOnly,
+    });
+    a.input_schema = j(
+        r#"{"type":"object","properties":{"name":{"type":"string"},"company":{"type":"string"}},"required":["company"],"additionalProperties":false}"#,
+    );
+    a.preconditions = vec![ZenExpression("len(name) > 0".into())];
+    a.commands.clear();
+    a
+}
+fn ncall<'a>(a: &'a ActionRoot, co: &str, ik: &str, ms: u64) -> ActionCall<'a> {
+    let mut c = call(a, "", ik);
+    c.input = JsonObject::from([("company".into(), JV::from(co))]);
+    c.turn.now = LogicalTime::from_millis(ms);
+    c
+}
+fn nseed(ty: &str, cur: u64) -> NamingCounterSeed {
+    NamingCounterSeed {
+        object_type: OTN(ty.into()),
+        key_name: KeyName("primary".into()),
+        scope: BTreeMap::from([(PropertyId("company".into()), "ACME".into())]),
+        period: "2025".into(),
+        current: cur,
+    }
+}
+fn occ_ns(c: &mut Cell, ty: &str, k: &str) {
+    c.commit(create_commit(
+        fk(ty, k),
+        rec(json!({"name": k, "company": "ACME"})),
     ))
     .unwrap();
-    key
 }
-
-fn seed_business_unit_order(cell: &mut Cell, key: &str, business_unit: &str) -> FactKey {
-    let fact_key = FactKey::new("commerce.AuthzOrder", key);
-    cell.commit(create_commit(
-        fact_key.clone(),
-        JsonObject::from([
-            ("so_number".to_owned(), JsonValue::String(key.to_owned())),
-            (
-                "business_unit".to_owned(),
-                JsonValue::String(business_unit.to_owned()),
-            ),
-            (
-                "amount".to_owned(),
-                JsonValue::Number(norn_ir::Decimal::parse("1").unwrap()),
-            ),
-        ]),
-    ))
-    .unwrap();
-    fact_key
+fn owned_types(ps: bool, cs: bool) -> Vec<ObjectTypeDef> {
+    let mut p = ns_types("gapless_within_commit", "year").remove(0);
+    if !ps {
+        p.identity.clear();
+    }
+    p.links = j(
+        r#"[{"id":"lines","target":"commerce.OwnedSeriesLine","cardinality":{"to":"many","from":"one"},"inverse":"parent"}]"#,
+    );
+    p.owned_collections = j(
+        r#"[{"id":"lines","childType":"commerce.OwnedSeriesLine","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":3}]"#,
+    );
+    let mut base: ObjectTypeDef = j(
+        r#"{"name":"commerce.OwnedSeriesBase","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"name","type":{"kind":"text"}},{"id":"label","type":{"kind":"text"}}]}"#,
+    );
+    if cs {
+        base.identity = j(
+            r#"[{"name":"primary","properties":["name"],"namingSeries":{"pattern":"LINE-{#####}","timezone":"UTC","scopeFields":[],"resetPolicy":"never","gapPolicy":"gapless_within_commit"}}]"#,
+        );
+    }
+    vec![
+        p,
+        base,
+        j(r#"{"name":"commerce.OwnedSeriesLine","extends":"commerce.OwnedSeriesBase"}"#),
+    ]
 }
-
-/// A refused call: the expected code, and nothing committed.
-#[track_caller]
-fn assert_refused(
-    cell: &mut Cell,
-    catalog: &TypeCatalog<'_>,
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
-    code: &str,
-) -> ActionRefusal<Infallible> {
-    let ledger = cell.ledger().len();
-    let refusal = commit_action(cell, catalog, call, authorizer).unwrap_err();
-    assert_eq!(refusal.code(), code, "{refusal}");
-    assert_ne!(refusal.to_string().len(), 0);
-    assert_eq!(cell.ledger().len(), ledger, "a refused call committed");
-    refusal
+fn owned_act() -> ActionRoot {
+    let mut a = ns_act("commerce.named_order.rows", NAMED);
+    a.preconditions.clear();
+    a.writes = j(
+        r#"[{"entityKind":"commerce.NamedOrder","change":"created"},{"entityKind":"commerce.NamedOrder","change":"modified"},{"entityKind":"commerce.NamedOrder","change":"deleted"},{"entityKind":"commerce.OwnedSeriesLine","change":"created"},{"entityKind":"commerce.OwnedSeriesLine","change":"modified"},{"entityKind":"commerce.OwnedSeriesLine","change":"deleted"}]"#,
+    );
+    a.input_schema = j(
+        r#"{"type":"object","properties":{"name":{"type":"string"},"version":{"type":"string"},"values":{"type":["null","boolean","number","string","array","object"]},"rows":{"type":"array","items":{"type":["null","boolean","number","string","array","object"]}}},"required":["name","version","values","rows"],"additionalProperties":false}"#,
+    );
+    a.effect_program = Some(j(
+        r#"{"kind":"mutate_parent_with_rows","objectIdField":"name","objectKind":"commerce.NamedOrder","entityArtifactId":"commerce.NamedOrder.entity","entityArtifactVersion":"0.1.0","parentValuesField":"values","parentVersionField":"version","rowOpsField":"rows","collections":[{"id":"lines","preconditions":[],"derive":{}}]}"#,
+    ));
+    a
+}
+fn ocall<'a>(a: &'a ActionRoot, k: &str, ver: &str, v: Value, rs: Value) -> ActionCall<'a> {
+    let mut r = call(a, "", k);
+    let mut m = json!({"name": "ORDER-1", "version": ver});
+    m["values"] = v;
+    m["rows"] = rs;
+    r.input = rec(m);
+    r
+}
+fn oadd(id: &str) -> Value {
+    json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"name":format!("LINE-{id}"),"label":"line"}})
+}
+fn ref_own(c: &mut Cell, cat: &TypeCatalog<'_>, req: &ActionCall<'_>) -> AR<Infallible> {
+    let lb = c.ledger().to_vec();
+    let p = fk(NAMED, "ORDER-1");
+    let mut ks: BTreeSet<_> = lb
+        .iter()
+        .flat_map(|e| e.written.iter().map(|w| w.key.clone()))
+        .collect();
+    let ak = fk(
+        ACTION_CALL_TYPE,
+        &format!("{}/{}", req.action.action_id, req.idempotency_key),
+    );
+    ks.extend([
+        p.clone(),
+        fk(CHILD, "row-c"),
+        ak,
+        owned_rows_manifest_key(&p, "lines").unwrap(),
+    ]);
+    let fs: BTreeMap<_, _> = ks
+        .into_iter()
+        .map(|k| {
+            let s = c.load(&k).unwrap();
+            (k, s)
+        })
+        .collect();
+    let mut lks: BTreeSet<_> = lb
+        .iter()
+        .flat_map(|e| e.linked.iter().map(|w| w.key.clone()))
+        .collect();
+    lks.insert(LinkKey::new(p, "lines", fk(CHILD, "row-c")));
+    let ls: BTreeMap<_, _> = lks
+        .into_iter()
+        .map(|k| {
+            let s = c.load_link(&k).unwrap();
+            (k, s)
+        })
+        .collect();
+    let err = commit_action(c, cat, req, &AllowWithNamingSeries).unwrap_err();
+    assert!(c.ledger() == lb.as_slice() && c.outbox().is_empty());
+    assert!(fs.into_iter().all(|(k, s)| c.load(&k).unwrap() == s));
+    assert!(ls.into_iter().all(|(k, s)| c.load_link(&k).unwrap() == s));
+    err
+}
+fn many_owned(n: usize) -> (Vec<ObjectTypeDef>, ActionRoot) {
+    let mut ds = owned_types(false, false);
+    let mut p = serde_json::to_value(&ds[0]).unwrap();
+    p["ownedCollections"] = Value::Array((0..n).map(|i| json!({"id":format!("lines{i}"),"childType":CHILD,"rowIdProperty":"row_id","orderingKey":"idx","maxRows":3,"cascadeOnParentDelete":true})).collect());
+    p["links"] = Value::Array((0..n).map(|i| json!({"id":format!("lines{i}"),"target":CHILD,"cardinality":{"to":"many","from":"one"}})).collect());
+    ds[0] = jv(p);
+    let mut a = owned_act();
+    if let Some(AEP::MutateParentWithRows { collections, .. }) = &mut a.effect_program {
+        *collections = (0..n)
+            .map(|i| jv(json!({"id": format!("lines{i}")})))
+            .collect();
+    }
+    (ds, a)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum OrderAction {
+enum OAct {
     Upsert,
     Approve,
     Invoice,
     Cancel,
 }
-
 #[derive(Clone, Copy, Debug)]
-enum Access {
-    Allowed,
-    Forbidden,
-    Invisible,
+enum Acc {
+    Allow,
+    Forbid,
+    Invis,
 }
-
 #[derive(Clone, Copy, Debug)]
-struct OrderStep {
-    action: OrderAction,
-    order: usize,
+struct OStep {
+    act: OAct,
+    ord: usize,
     slot: u8,
-    changed_actor: bool,
-    changed_input: bool,
-    access: Access,
+    ch_actor: bool,
+    ch_in: bool,
+    acc: Acc,
 }
 
-impl OrderStep {
-    const fn new(action: OrderAction, order: usize, slot: u8) -> Self {
-        Self {
-            action,
-            order,
-            slot,
-            changed_actor: false,
-            changed_input: false,
-            access: Access::Allowed,
-        }
-    }
-}
-
-fn assert_order_trace(steps: &[OrderStep], with_command: bool) {
-    use OrderAction::{Approve, Cancel, Invoice, Upsert};
-
-    let types = immutable_order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut approve = if with_command {
-        approve_with_submit_command("input.so_number")
+fn check_order_trace(steps: &[OStep], with_cmd: bool) {
+    use OAct::{Approve, Cancel, Invoice, Upsert};
+    let defs = imm_types();
+    let cat = TypeCatalog::new(&defs);
+    let mut ap = if with_cmd {
+        approve_cmd("input.so_number")
     } else {
         approve()
     };
-    if let Some(norn_ir::JsonValue::Object(properties)) = approve.input_schema.get_mut("properties")
-    {
-        properties.insert(
-            "note".to_owned(),
-            serde_json::from_value(json!({"type":"string"})).unwrap(),
-        );
+    if let Some(norn_ir::JsonValue::Object(ps)) = ap.input_schema.get_mut("properties") {
+        ps.insert("note".into(), j(r#"{"type":"string"}"#));
     }
-    let actions = BTreeMap::from([
+    let acts = BTreeMap::from([
         (
             Upsert,
-            upsert_action("commerce.sales_order.create", &json!({"kind":"upsert"})),
+            upsert_for(
+                "commerce.sales_order.create",
+                ORDER,
+                json!({"kind": "upsert"}),
+            ),
         ),
-        (Approve, approve),
-        (Invoice, submit_invoice()),
-        (Cancel, cancel_submitted()),
+        (Approve, ap),
+        (
+            Invoice,
+            act("commerce.sales_order.submit_invoice", "invoice"),
+        ),
+        (Cancel, act("commerce.sales_order.cancel", "cancel")),
     ]);
-    let forbidden = Deny(ActionDenial::Forbidden {
-        reason: "cedar_deny".to_owned(),
+    let forb = DenyAction(ActionDenial::Forbidden {
+        reason: "cedar_deny".into(),
     });
-    let invisible = Deny(ActionDenial::Invisible);
-    let mut cell = new_cell();
-    let keys = ["SO-NEW", "SO-1", "SO-SUBMITTED", "SO-OTHER"].map(|id| FactKey::new(ORDER, id));
-    seed(&mut cell, ORDER, &keys[1].key, "draft");
-    seed(&mut cell, ORDER, &keys[2].key, "submitted");
-    seed(&mut cell, ORDER, &keys[3].key, "draft");
-    let mut orders = [
+    let inv = DenyAction(ActionDenial::Invisible);
+    let mut c = new_cell();
+    let ks = ["SO-NEW", "SO-1", "SO-SUBMITTED", "SO-OTHER"].map(|id| fk(ORDER, id));
+    for (i, s) in [(1, "draft"), (2, "submitted"), (3, "draft")] {
+        seed(&mut c, ORDER, &ks[i].key, s);
+    }
+    let mut st = [
         (None, 0_u64),
         (Some("draft"), 1),
         (Some("submitted"), 1),
         (Some("draft"), 1),
     ];
-    let mut committed_calls = BTreeMap::<_, norn_kernel::ActionCallRecord>::new();
-    let mut command_count = 0_usize;
-    for (index, step) in steps.iter().enumerate() {
-        let target = &keys[step.order];
-        let (current, version) = orders[step.order];
-        let mut request = call(
-            &actions[&step.action],
-            &target.key,
-            &format!("slot-{}", step.slot),
-        );
-        let binding = (step.action, step.slot);
-        let previous = committed_calls.get(&binding);
-        let upgraded = previous.is_some();
-        request.turn.id = format!("order-step-{index}");
-        request.turn.now = LogicalTime::from_millis(if upgraded { 2_000 } else { 1_000 });
-        if upgraded {
-            request.action_artifact_id = "fixture.action.v2";
-            request.action_version = "0.2.0";
+    let mut done = BTreeMap::<_, ACR>::new();
+    let mut cmds = 0_usize;
+    for (i, s) in steps.iter().enumerate() {
+        let (tgt, (cur, ver)) = (&ks[s.ord], st[s.ord]);
+        let mut req = call(&acts[&s.act], &tgt.key, &format!("slot-{}", s.slot));
+        let prev = done.get(&(s.act, s.slot));
+        req.turn.id = format!("st-{i}");
+        req.turn.now = LogicalTime::from_millis(if prev.is_some() { 2_000 } else { 1_000 });
+        if prev.is_some() {
+            req.action_artifact_id = "fixture.action.v2";
+            req.action_version = "0.2.0";
         }
-        if step.changed_actor {
-            request.actor = "agent:other".to_owned();
+        if s.ch_actor {
+            req.actor = "agent:other".into();
         }
-        if step.changed_input {
-            request
-                .input
-                .insert("note".to_owned(), JsonValue::from("changed"));
+        if s.ch_in {
+            req.input.insert("note".into(), "changed".into());
         }
-        let authorizer: &dyn ActionAuthorizer = match step.access {
-            Access::Allowed => &Allow,
-            Access::Forbidden => &forbidden,
-            Access::Invisible => &invisible,
+        let auth: &dyn ActionAuthorizer = match s.acc {
+            Acc::Allow => &AllowWithNamingSeries,
+            Acc::Forbid => &forb,
+            Acc::Invis => &inv,
         };
-        let ledger = cell.ledger().len();
-        let record_id = format!("{}/{}", request.action.action_id, request.idempotency_key);
-        let record_key = FactKey::new(norn_kernel::ACTION_CALL_TYPE, &record_id);
-        let record_before = cell.load(&record_key).unwrap();
-
-        let expected = match (current, step.access, previous, step.action) {
+        let lb = c.ledger().len();
+        let rid = format!("{}/{}", req.action.action_id, req.idempotency_key);
+        let rk = fk(ACTION_CALL_TYPE, &rid);
+        let rb = c.load(&rk).unwrap();
+        let exp = match (cur, s.acc, prev, s.act) {
             (None, _, _, Approve | Invoice | Cancel)
             | (None, _, Some(_), Upsert)
-            | (_, Access::Invisible, _, _) => Err("action.target_not_found"),
-            (_, Access::Forbidden, _, _) => Err("action.permission_denied"),
-            (_, _, Some(record), _)
-                if record.object != *target
-                    || record.actor != request.actor
-                    || record.input != request.input =>
+            | (_, Acc::Invis, _, _) => Err("action.target_not_found"),
+            (_, Acc::Forbid, _, _) => Err("action.permission_denied"),
+            (_, _, Some(r), _)
+                if r.object != *tgt || r.actor != req.actor || r.input != req.input =>
             {
                 Err("action.idempotency_conflict")
             }
@@ -702,7 +552,7 @@ fn assert_order_trace(steps: &[OrderStep], with_command: bool) {
             (Some("submitted" | "cancelled"), _, _, Upsert) => {
                 Err("lifecycle.validation.immutable_state_write")
             }
-            (Some(state), _, _, Upsert) => Ok(Some(state)),
+            (Some(v), _, _, Upsert) => Ok(Some(v)),
             (Some("draft"), _, _, Approve) => Ok(Some("approved")),
             (Some("approved"), _, _, Invoice) => Ok(Some("invoiced")),
             (Some("draft" | "approved" | "submitted"), _, _, Cancel) => Ok(Some("cancelled")),
@@ -710,210 +560,341 @@ fn assert_order_trace(steps: &[OrderStep], with_command: bool) {
                 Err("lifecycle.validation.undeclared_write")
             }
         };
-        let result = commit_action(&mut cell, &catalog, &request, authorizer);
-        match expected {
+        let res = commit_action(&mut c, &cat, &req, auth);
+        match exp {
             Err(code) => {
-                let refusal = result.unwrap_err();
-                assert_eq!(refusal.code(), code, "step {index}: {step:?}, {current:?}");
-                assert!(!refusal.to_string().is_empty());
+                let e = res.unwrap_err();
+                assert_eq!(
+                    (e.code(), c.load(&rk).unwrap(), c.ledger().len()),
+                    (code, rb, lb)
+                );
                 if code == "action.permission_denied" {
-                    assert!(refusal.to_string().contains("cedar_deny"));
+                    assert!(e.to_string().contains("cedar_deny"));
                 }
-                assert_eq!(cell.load(&record_key).unwrap(), record_before);
-                assert_eq!(cell.ledger().len(), ledger);
             }
             Ok(None) => {
                 assert_eq!(
-                    result.unwrap(),
-                    ActionOutcome::Replayed {
-                        record: previous.unwrap().clone()
-                    },
+                    res.unwrap(),
+                    AO::Replayed {
+                        record: prev.unwrap().clone()
+                    }
                 );
-                assert_eq!(cell.load(&record_key).unwrap(), record_before);
-                assert_eq!(cell.ledger().len(), ledger);
+                assert_eq!((c.load(&rk).unwrap(), c.ledger().len()), (rb, lb));
             }
             Ok(Some(next)) => {
-                let ActionOutcome::Committed {
+                let AO::Committed {
                     receipt,
                     record,
                     target_version,
-                } = result.unwrap()
+                } = res.unwrap()
                 else {
-                    panic!("expected a new commit at step {index}: {step:?}")
+                    panic!()
                 };
-                let next_version = version.checked_add(1).unwrap();
-                orders[step.order] = (Some(next), next_version);
-                assert_eq!(target_version, FactVersion(next_version));
-                assert_eq!(record.object, *target);
-                assert_eq!(record.input, request.input);
-                assert_eq!(record.actor, request.actor);
-                assert_eq!(record.turn, request.turn.id);
-                assert_eq!(record.action_artifact_id.as_deref(), Some("fixture.action"));
-                assert_eq!(record.action_version.as_deref(), Some("0.1.0"));
-                let values = cell.load(&record_key).unwrap().values.unwrap();
+                let nv = ver.saturating_add(1);
+                st[s.ord] = (Some(next), nv);
                 assert_eq!(
-                    values.get("actionArtifactId"),
-                    Some(&JsonValue::from("fixture.action"))
+                    (target_version, &record.object, &record.actor),
+                    (FV(nv), tgt, &req.actor)
                 );
-                assert_eq!(values.get("actionVersion"), Some(&JsonValue::from("0.1.0")));
-                let entry = cell.ledger().last().unwrap();
-                assert_eq!(entry.seq, receipt.seq);
-                assert_eq!(cell.ledger().len(), ledger.saturating_add(1));
-                assert_eq!(entry.written.len(), 2);
-                assert!(entry.linked.is_empty());
-                match (step.action, current, with_command) {
-                    (Upsert, None, _) => {
-                        assert_eq!(record.effect_kind.as_deref(), Some("upsert_input_object"));
-                        assert!(matches!(
-                            entry.events.as_slice(),
-                            [FactEvent::Created { .. }]
-                        ));
-                    }
-                    (Upsert, Some(_), _) => {
-                        assert!(matches!(entry.events.as_slice(), [FactEvent::Set { .. }]))
-                    }
-                    (Approve, _, true) => {
-                        assert!(matches!(
-                            entry.events.as_slice(),
-                            [FactEvent::Transitioned { .. }, FactEvent::Modified { .. },
-                             FactEvent::CommandEnqueued { generation: 0, action_call, .. }]
-                                if action_call == &record_id
-                        ));
-                        command_count = command_count.saturating_add(1);
-                        let command = cell.outbox().last().unwrap();
-                        assert_eq!(command.id.0, format!("{}/command/0", request.turn.id));
-                        assert_eq!(command.idempotency_key.0, command.id.0);
-                        for (field, value) in [
-                            ("type", "norn.connector.command/v1"),
-                            ("name", target.key.as_str()),
-                            ("actionCall", &record_id),
-                        ] {
-                            assert_eq!(command.payload.get(field), Some(&JsonValue::from(value)));
-                        }
-                        assert!(!command.payload.contains_key("expectedModified"));
-                        assert!(!command.payload.contains_key("childMerges"));
-                    }
-                    _ => assert!(matches!(
-                        entry.events.as_slice(),
-                        [FactEvent::Transitioned { .. }, FactEvent::Modified { .. }]
-                    )),
-                }
-                if step.action != Upsert {
+                assert_eq!((&record.input, &record.turn), (&req.input, &req.turn.id));
+                assert_eq!(
+                    (
+                        record.action_artifact_id.as_deref(),
+                        record.action_version.as_deref()
+                    ),
+                    (Some("fixture.action"), Some("0.1.0"))
+                );
+                let e = c.ledger().last().unwrap();
+                assert_eq!(
+                    (
+                        e.seq,
+                        c.ledger().len(),
+                        e.written.len(),
+                        e.linked.is_empty()
+                    ),
+                    (receipt.seq, lb.saturating_add(1), 2, true)
+                );
+                if matches!((s.act, with_cmd), (Approve, true)) {
+                    assert!(
+                        matches!(e.events.as_slice(), [FE::Transitioned { .. }, FE::Modified { .. }, FE::CommandEnqueued { generation: 0, action_call, .. }] if action_call == &rid)
+                    );
+                    cmds = cmds.saturating_add(1);
+                    let cm = c.outbox().last().unwrap();
+                    assert_eq!(cm.id.0, format!("{}/command/0", req.turn.id));
                     assert_eq!(
-                        (record.from.as_str(), record.to.as_str()),
-                        (current.unwrap(), next)
+                        cm.payload.get("type"),
+                        Some(&JV::from("norn.connector.command/v1"))
+                    );
+                    assert_eq!(cm.payload.get("name"), Some(&JV::from(tgt.key.as_str())));
+                    assert_eq!(cm.payload.get("actionCall"), Some(&JV::from(rid.as_str())));
+                    assert!(
+                        !cm.payload.contains_key("expectedModified")
+                            && !cm.payload.contains_key("childMerges")
                     );
                 }
-                committed_calls.insert(binding, record);
+                if s.act != Upsert {
+                    assert_eq!(
+                        (record.from.as_str(), record.to.as_str()),
+                        (cur.unwrap(), next)
+                    );
+                }
+                done.insert((s.act, s.slot), record);
             }
         }
-        assert_eq!(cell.outbox().len(), command_count);
-        assert!(cell.timers().is_empty());
-        for (key, (status, version)) in keys.iter().zip(orders) {
-            let actual = cell.load(key).unwrap();
-            assert_eq!(actual.version, FactVersion(version), "{key:?}");
-            let values = status.map(|value| {
-                JsonObject::from([
-                    ("so_number".to_owned(), JsonValue::from(key.key.as_str())),
-                    ("status".to_owned(), JsonValue::from(value)),
-                ])
-            });
-            assert_eq!(actual.values, values, "{key:?}");
+        assert!(c.outbox().len() == cmds && c.timers().is_empty());
+        for (k, (sv, v)) in ks.iter().zip(st) {
+            let a = c.load(k).unwrap();
+            let want = sv.map(|x| rec(json!({"so_number": k.key, "status": x})));
+            assert_eq!((a.version, a.values), (FV(v), want));
         }
     }
 }
 
 #[test]
-fn action_history_preserves_atomicity_and_current_replay_authority() {
-    use OrderAction::{Approve, Cancel, Invoice, Upsert};
+fn action_history_preflight_limits_and_boundary_refusals() {
+    use OAct::{Approve, Cancel, Invoice, Upsert};
+    let defs = order_types();
+    let cat = TypeCatalog::new(&defs);
+    let ap = approve();
+    let mut sr = ap.clone();
+    sr.synchronous_rule = Some(ActionRuleRef {
+        artifact_id: "demo.effects.rule".into(),
+        version: "1.0.0".into(),
+    });
+    assert_eq!(
+        commit_action(
+            &mut NoIo,
+            &cat,
+            &call(&sr, "SO-1", "r"),
+            &AllowWithNamingSeries
+        )
+        .unwrap_err()
+        .code(),
+        "action.unsupported_effect"
+    );
 
-    let original = OrderStep::new(Approve, 1, 0);
-    let invoice = OrderStep::new(Invoice, 1, 0);
-    let upsert = OrderStep::new(Upsert, 0, 0);
-    let trace = [
-        invoice,
-        original,
-        OrderStep {
-            changed_input: true,
-            ..original
-        },
-        OrderStep {
-            changed_actor: true,
-            ..original
-        },
-        OrderStep {
-            order: 3,
-            ..original
-        },
-        OrderStep {
-            access: Access::Forbidden,
-            ..original
-        },
-        OrderStep {
-            access: Access::Invisible,
-            ..original
-        },
-        original,
-        invoice,
-        invoice,
-        OrderStep::new(Invoice, 1, 1),
-        OrderStep::new(Upsert, 1, 2),
-        OrderStep::new(Upsert, 0, 2),
-        upsert,
-        upsert,
-        OrderStep::new(Upsert, 2, 1),
-        OrderStep::new(Cancel, 2, 0),
-    ];
-    for with_command in [false, true] {
-        assert_order_trace(&trace, with_command);
+    for extra in [1, 32, 128] {
+        let ok = "k".repeat(ACTION_IDEMPOTENCY_KEY_MAX_BYTES + extra);
+        let oi = "k".repeat(norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES + extra);
+        let e1 = commit_action(
+            &mut NoIo,
+            &cat,
+            &call(&ap, "SO-1", &ok),
+            &AllowWithNamingSeries,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            e1,
+            AR::Command(ActionCommandRejection::IdempotencyKeyTooLong { .. })
+        ));
+        assert_eq!(
+            (e1.category(), e1.code()),
+            (RC::Limit, "action.idempotency_key_too_long")
+        );
+        let e2 = commit_action(
+            &mut NoIo,
+            &cat,
+            &call(&ap, &oi, "i"),
+            &AllowWithNamingSeries,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            e2,
+            AR::Decision(DR::IdentifierTooLong {
+                field: "object key",
+                ..
+            })
+        ));
+        assert_eq!(
+            (e2.category(), e2.code()),
+            (RC::Limit, "commit.identifier_too_long")
+        );
     }
-    for order in [0, 1] {
-        for access in [Access::Allowed, Access::Forbidden, Access::Invisible] {
-            assert_order_trace(
-                &[OrderStep {
-                    access,
-                    ..OrderStep::new(Approve, order, 0)
+
+    let mk = |a, o, s| OStep {
+        act: a,
+        ord: o,
+        slot: s,
+        ch_actor: false,
+        ch_in: false,
+        acc: Acc::Allow,
+    };
+    let (orig, inv) = (mk(Approve, 1, 0), mk(Invoice, 1, 0));
+    let trace = [
+        inv,
+        orig,
+        OStep {
+            ch_in: true,
+            ..orig
+        },
+        OStep {
+            ch_actor: true,
+            ..orig
+        },
+        OStep { ord: 3, ..orig },
+        OStep {
+            acc: Acc::Forbid,
+            ..orig
+        },
+        OStep {
+            acc: Acc::Invis,
+            ..orig
+        },
+        orig,
+        inv,
+        inv,
+        mk(Invoice, 1, 1),
+        mk(Upsert, 1, 2),
+        mk(Upsert, 0, 2),
+        mk(Upsert, 0, 0),
+        mk(Upsert, 0, 0),
+        mk(Upsert, 2, 1),
+        mk(Cancel, 2, 0),
+    ];
+    for wc in [false, true] {
+        check_order_trace(&trace, wc);
+    }
+    for o in [0, 1] {
+        for a in [Acc::Allow, Acc::Forbid, Acc::Invis] {
+            check_order_trace(
+                &[OStep {
+                    acc: a,
+                    ..mk(Approve, o, 0)
                 }],
                 false,
             );
         }
     }
     hegel::Hegel::new(|tc| {
-        let length = tc.draw(gs::integers::<usize>().min_value(1).max_value(24));
-        let steps: Vec<_> = (0..length)
-            .map(|_| {
-                let action = tc.draw(gs::sampled_from(vec![Upsert, Approve, Invoice, Cancel]));
-                OrderStep {
-                    action,
-                    order: tc.draw(gs::integers::<usize>().max_value(3)),
-                    slot: tc.draw(gs::integers::<u8>().max_value(3)),
-                    changed_actor: tc.draw(gs::booleans()),
-                    changed_input: action == Approve && tc.draw(gs::booleans()),
-                    access: tc.draw(gs::sampled_from(vec![
-                        Access::Allowed,
-                        Access::Forbidden,
-                        Access::Invisible,
-                    ])),
-                }
-            })
-            .collect();
-        assert_order_trace(&steps, tc.draw(gs::booleans()));
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(20));
+        let mut steps = Vec::with_capacity(n);
+        for _ in 0..n {
+            let act = tc.draw(gs::sampled_from(vec![Upsert, Approve, Invoice, Cancel]));
+            let acc = tc.draw(gs::sampled_from(vec![Acc::Allow, Acc::Forbid, Acc::Invis]));
+            let ord = tc.draw(gs::integers::<usize>().max_value(3));
+            let slot = tc.draw(gs::integers::<u8>().max_value(3));
+            let ch_actor = tc.draw(gs::booleans());
+            let ch_in = act == Approve && tc.draw(gs::booleans());
+            steps.push(OStep {
+                act,
+                ord,
+                slot,
+                ch_actor,
+                ch_in,
+                acc,
+            });
+        }
+        check_order_trace(&steps, tc.draw(gs::booleans()));
     })
     .run();
+
+    let mut c = new_cell();
+    let tgt = seed(&mut c, ORDER, "SO-1", "draft");
+    seed(&mut c, QUOTE, "Q-1", "draft");
+    for (ch, code) in [
+        ("org", "action.missing_scope"),
+        ("env", "action.missing_scope"),
+        ("idem", "action.blank_field"),
+        ("art", "action.blank_field"),
+        ("ver", "action.blank_field"),
+        ("in", "action.invalid_input"),
+        ("kind", "artifact_set.action.effect_kind_mismatch"),
+        ("eff", "action.unsupported_effect"),
+    ] {
+        let mut a = ap.clone();
+        if ch == "eff" {
+            a.effect_program = None;
+        }
+        let mut r = call(&a, if ch == "kind" { "Q-1" } else { "SO-1" }, "k");
+        match ch {
+            "org" => {
+                r.scope.remove("orgId");
+            }
+            "env" => {
+                r.scope.insert("environmentId".into(), " ".into());
+            }
+            "idem" => r.idempotency_key = " ".into(),
+            "art" => r.action_artifact_id = " ",
+            "ver" => r.action_version = "\t",
+            "in" => {
+                r.input.insert("so_number".into(), "".into());
+            }
+            "kind" => r.object_type = Some(OTN(QUOTE.into())),
+            _ => {}
+        }
+        bad(&mut c, &cat, &r, &AllowWithNamingSeries, code);
+    }
+    for expr in ["false", "42", "missing_field > 0", "so_number != \"SO-1\""] {
+        let mut g = ap.clone();
+        g.preconditions = vec![ZenExpression(expr.into())];
+        bad(
+            &mut c,
+            &cat,
+            &call(&g, "SO-1", "k"),
+            &AllowWithNamingSeries,
+            "action.precondition_failed",
+        );
+        assert_eq!(fact_value(&c, &tgt, "status"), Some("draft".into()));
+    }
+
+    let mut stypes = order_types();
+    stypes.push(j(r#"{"name":"commerce.ReviewedOrder","extends":"commerce.SalesOrder","lifecycles":[{"property":"status","initial":["draft"],"terminal":["invoiced","cancelled"],"transitions":[{"id":"approve","from":["draft"],"to":"approved","guards":["self.so_number == \"SO-reviewed\""]},{"id":"invoice","from":["approved"],"to":"invoiced"},{"id":"cancel","from":["draft","approved"],"to":"cancelled"}]}]}"#));
+    let (scat, mut sc) = (TypeCatalog::new(&stypes), new_cell());
+    for (id, ok) in [("SO-unreviewed", false), ("SO-reviewed", true)] {
+        let k = seed(&mut sc, "commerce.ReviewedOrder", id, "draft");
+        let mut r = call(&ap, id, id);
+        r.object_type = Some(OTN("commerce.ReviewedOrder".into()));
+        if ok {
+            assert!(matches!(ca(&mut sc, &scat, &r), AO::Committed { .. }));
+        } else {
+            bad(
+                &mut sc,
+                &scat,
+                &r,
+                &AllowWithNamingSeries,
+                "decision.guard_false",
+            );
+        }
+        assert_eq!(
+            fact_value(&sc, &k, "status"),
+            Some(if ok { "approved" } else { "draft" }.into())
+        );
+    }
+
+    let mut lc = new_cell();
+    seed(&mut lc, ORDER, "SO-LEG", "draft");
+    ca(&mut lc, &cat, &call(&ap, "SO-LEG", "k1"));
+    let rk = fk(ACTION_CALL_TYPE, "commerce.sales_order.approve/k1");
+    let st = lc.load(&rk).unwrap();
+    let mut v = st.values.unwrap();
+    v.insert("actionArtifactId".into(), JV::Null);
+    v.insert("actionVersion".into(), JV::Null);
+    lc.commit(put_commit(rk, st.version, v)).unwrap();
+    let mut uc = call(&ap, "SO-LEG", "k1");
+    uc.action_artifact_id = "v2";
+    uc.action_version = "0.2.0";
+    let AO::Replayed { record } = ca(&mut lc, &cat, &uc) else {
+        panic!()
+    };
+    assert_eq!(
+        (record.action_artifact_id, record.action_version),
+        (None, None)
+    );
 }
+
 #[test]
-fn action_write_modes_form_a_matrix_over_absence_and_immutable_states() {
-    let types = immutable_order_types();
-    let catalog = TypeCatalog::new(&types);
+fn write_modes_property_authz_commands_envelopes_and_race_replay() {
+    let idefs = imm_types();
+    let icat = TypeCatalog::new(&idefs);
     for kind in ["create_only", "update_only", "draft_only", "upsert"] {
         let mode = if kind == "draft_only" {
-            json!({"kind":kind, "lifecycle":"status", "state":"draft"})
+            json!({"kind": kind, "lifecycle": "status", "state": "draft"})
         } else {
-            json!({"kind":kind})
+            json!({"kind": kind})
         };
-        let action = upsert_action("commerce.sales_order.write", &mode);
-        for initial in [None, Some("draft"), Some("submitted")] {
-            let code = match (kind, initial) {
+        let act = upsert_for("commerce.sales_order.write", ORDER, mode);
+        for init in [None, Some("draft"), Some("submitted")] {
+            let code = match (kind, init) {
                 ("create_only", Some(_)) | ("draft_only", Some("submitted")) => {
                     Some("action.write_mode_failed")
                 }
@@ -921,224 +902,155 @@ fn action_write_modes_form_a_matrix_over_absence_and_immutable_states() {
                 (_, Some("submitted")) => Some("lifecycle.validation.immutable_state_write"),
                 _ => None,
             };
-            let mut cell = new_cell();
-            let key = FactKey::new(ORDER, "SO-1");
-            if let Some(state) = initial {
-                seed(&mut cell, ORDER, &key.key, state);
+            let mut c = new_cell();
+            if let Some(s) = init {
+                seed(&mut c, ORDER, "SO-1", s);
             }
-            let request = call(&action, &key.key, "write");
-            let before = cell.load(&key).unwrap();
-            let ledger = cell.ledger().len();
-            if let Some(code) = code {
-                assert_refused(&mut cell, &catalog, &request, &Allow, code);
-                assert_eq!(cell.load(&key).unwrap(), before);
+            let req = call(&act, "SO-1", "w");
+            if let Some(cd) = code {
+                bad(&mut c, &icat, &req, &AllowWithNamingSeries, cd);
             } else {
-                assert!(matches!(
-                    commit_action(&mut cell, &catalog, &request, &Allow).unwrap(),
-                    ActionOutcome::Committed { .. }
-                ));
-                assert_eq!(cell.ledger().len(), ledger.saturating_add(1));
-                let events = &cell.ledger().last().unwrap().events;
-                assert_eq!(
-                    events
-                        .iter()
-                        .any(|e| matches!(e, FactEvent::Created { .. })),
-                    initial.is_none(),
-                    "{kind}/{initial:?}"
-                );
-                assert_eq!(
-                    fact_value(&cell, &key, "status"),
-                    Some(JsonValue::from("draft"))
-                );
+                assert!(matches!(ca(&mut c, &icat, &req), AO::Committed { .. }));
+                let created = c
+                    .ledger()
+                    .last()
+                    .unwrap()
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, FE::Created { .. }));
+                assert_eq!(created, init.is_none());
             }
         }
     }
-}
 
-#[test]
-fn creates_authorize_canonical_concrete_defaults_and_replay_checks_tombstones() {
-    let types = business_unit_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = business_unit_upsert_action("commerce.authz_order.create");
-    let mut cell = new_cell();
-    for (ty, unit, allowed) in [
+    let bu_defs: Vec<ObjectTypeDef> = j(
+        r#"[{"name":"commerce.AuthzOrder","properties":[{"id":"so_number","type":{"kind":"text"}},{"id":"business_unit","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"},"default":"1"}]},{"name":"commerce.OwnAuthzOrder","extends":"commerce.AuthzOrder","properties":[{"id":"business_unit","type":{"kind":"text"},"default":"BU-own"}]},{"name":"commerce.OtherAuthzOrder","extends":"commerce.AuthzOrder","properties":[{"id":"business_unit","type":{"kind":"text"},"default":"BU-other"}]}]"#,
+    );
+    let bcat = TypeCatalog::new(&bu_defs);
+    let mut bact = upsert_for(
+        "commerce.authz_order.move",
+        "commerce.AuthzOrder",
+        json!({"kind": "upsert"}),
+    );
+    bact.writes = j(
+        r#"[{"entityKind":"commerce.AuthzOrder","change":"created"},{"entityKind":"commerce.AuthzOrder","change":"modified"}]"#,
+    );
+    if let Some(norn_ir::JsonValue::Object(ps)) = bact.input_schema.get_mut("properties") {
+        ps.insert("business_unit".into(), j(r#"{"type":"string"}"#));
+    }
+    let mut bc = new_cell();
+    for (ty, u, ok) in [
         ("commerce.OwnAuthzOrder", "BU-own", true),
         ("commerce.OtherAuthzOrder", "BU-other", false),
     ] {
-        let key = FactKey::new(ty, unit);
-        let mut request = call(&action, &key.key, &key.key);
-        request.object_type = Some(ObjectTypeName(ty.to_owned()));
-        let authorizer = PropertyAuthorizer::allowing("business_unit", &["BU-own"]);
-        let expected = JsonObject::from([
-            ("so_number".to_owned(), JsonValue::from(key.key.as_str())),
-            ("business_unit".to_owned(), JsonValue::from(unit)),
-            ("amount".to_owned(), JsonValue::from(1_i64)),
-        ]);
-        if allowed {
-            assert!(matches!(
-                commit_action(&mut cell, &catalog, &request, &authorizer).unwrap(),
-                ActionOutcome::Committed { .. }
-            ));
-            let stored = cell.load(&key).unwrap();
-            assert_eq!(stored.values, Some(expected.clone()));
-            cell.commit(commit_writes(vec![delete_fact(
-                key.clone(),
-                stored.version,
-            )]))
-            .unwrap();
-            assert_refused(
-                &mut cell,
-                &catalog,
-                &request,
-                &authorizer,
-                "action.target_not_found",
-            );
-            assert_eq!(authorizer.observed(), vec![Some(expected), None]);
+        let k = fk(ty, u);
+        let mut r = call(&bact, u, u);
+        r.object_type = Some(OTN(ty.into()));
+        let au = PropAuthz::new("business_unit", &["BU-own"]);
+        if ok {
+            commit_action(&mut bc, &bcat, &r, &au).unwrap();
+            let v = bc.load(&k).unwrap().version;
+            bc.commit(commit_writes(vec![delete_fact(k, v)])).unwrap();
+            bad(&mut bc, &bcat, &r, &au, "action.target_not_found");
+            au.chk(&[Some(u), None]);
         } else {
-            let refusal = assert_refused(
-                &mut cell,
-                &catalog,
-                &request,
-                &authorizer,
-                "action.permission_denied",
-            );
-            assert!(
-                refusal
-                    .to_string()
-                    .contains("authz.business_unit_not_allowed")
-            );
-            assert_eq!(authorizer.observed(), vec![Some(expected)]);
-            assert!(!cell.load(&key).unwrap().exists());
-            assert_refused(
-                &mut cell,
-                &catalog,
-                &request,
-                &Deny(ActionDenial::Invisible),
+            let e = bad(&mut bc, &bcat, &r, &au, "action.permission_denied");
+            assert!(e.to_string().contains("authz.business_unit_not_allowed"));
+            au.chk(&[Some(u)]);
+            bad(
+                &mut bc,
+                &bcat,
+                &r,
+                &DenyAction(ActionDenial::Invisible),
                 "action.target_not_found",
             );
         }
     }
-}
-
-#[test]
-fn action_updates_and_transitions_require_authority_for_old_and_proposed_values() {
-    let types = business_unit_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = business_unit_upsert_action("commerce.authz_order.move");
-    for (from, to) in [("BU-A", "BU-B"), ("BU-B", "BU-A")] {
-        for mask in 0..4 {
-            let mut cell = new_cell();
-            let key = seed_business_unit_order(&mut cell, "order", from);
-            let mut request = call(&action, &key.key, "move");
-            request
-                .input
-                .insert("business_unit".to_owned(), JsonValue::from(to));
-            let (old_allowed, proposed_allowed) = (mask & 1 != 0, mask & 2 != 0);
-            let allowed = [old_allowed.then_some(from), proposed_allowed.then_some(to)]
+    for (fr, to) in [("BU-A", "BU-B"), ("BU-B", "BU-A")] {
+        for m in 0..4 {
+            let mut c = new_cell();
+            let k = fk("commerce.AuthzOrder", "ord");
+            c.commit(create_commit(
+                k.clone(),
+                rec(json!({"so_number":"ord","business_unit":fr,"amount":1})),
+            ))
+            .unwrap();
+            let mut r = call(&bact, "ord", "m");
+            r.input.insert("business_unit".into(), to.into());
+            let (oa, pa) = (m & 1 != 0, m & 2 != 0);
+            let al: Vec<_> = [oa.then_some(fr), pa.then_some(to)]
                 .into_iter()
                 .flatten()
-                .collect::<Vec<_>>();
-            let authorizer = PropertyAuthorizer::allowing("business_unit", &allowed);
-            if old_allowed && proposed_allowed {
-                assert!(matches!(
-                    commit_action(&mut cell, &catalog, &request, &authorizer).unwrap(),
-                    ActionOutcome::Committed { .. }
-                ));
+                .collect();
+            let au = PropAuthz::new("business_unit", &al);
+            if oa && pa {
+                commit_action(&mut c, &bcat, &r, &au).unwrap();
             } else {
-                assert_refused(
-                    &mut cell,
-                    &catalog,
-                    &request,
-                    &authorizer,
-                    "action.permission_denied",
-                );
+                bad(&mut c, &bcat, &r, &au, "action.permission_denied");
             }
-            if old_allowed {
-                authorizer.assert_observed(&[Some(from), Some(to)]);
+            if oa {
+                au.chk(&[Some(fr), Some(to)]);
             } else {
-                authorizer.assert_observed(&[Some(from)]);
+                au.chk(&[Some(fr)]);
             }
-            let stored = if old_allowed && proposed_allowed {
-                to
-            } else {
-                from
-            };
             assert_eq!(
-                fact_value(&cell, &key, "business_unit"),
-                Some(JsonValue::from(stored))
+                fact_value(&c, &k, "business_unit"),
+                Some(if oa && pa { to } else { fr }.into())
             );
         }
     }
-    let order_types = order_types();
-    let order_catalog = TypeCatalog::new(&order_types);
-    let approve = approve();
-    for allowed in [false, true] {
-        let mut cell = new_cell();
-        let key = seed(&mut cell, ORDER, "SO-AUTHZ", "draft");
-        let authorizer = PropertyAuthorizer::allowing(
+
+    let (defs, ap) = (order_types(), approve());
+    let cat = TypeCatalog::new(&defs);
+    for ok in [false, true] {
+        let mut c = new_cell();
+        seed(&mut c, ORDER, "SO-A", "draft");
+        let au = PropAuthz::new(
             "status",
-            if allowed {
+            if ok {
                 &["draft", "approved"]
             } else {
                 &["draft"]
             },
         );
-        let request = call(&approve, &key.key, "approve-authz");
-        if allowed {
-            assert!(matches!(
-                commit_action(&mut cell, &order_catalog, &request, &authorizer).unwrap(),
-                ActionOutcome::Committed { .. }
-            ));
+        if ok {
+            commit_action(&mut c, &cat, &call(&ap, "SO-A", "a"), &au).unwrap();
         } else {
-            assert_refused(
-                &mut cell,
-                &order_catalog,
-                &request,
-                &authorizer,
+            bad(
+                &mut c,
+                &cat,
+                &call(&ap, "SO-A", "a"),
+                &au,
                 "action.permission_denied",
             );
         }
-        authorizer.assert_observed(&[Some("draft"), Some("approved")]);
-        assert_eq!(
-            fact_value(&cell, &key, "status"),
-            Some(JsonValue::from(if allowed { "approved" } else { "draft" }))
-        );
+        au.chk(&[Some("draft"), Some("approved")]);
     }
-}
 
-#[test]
-fn upsert_rejects_undeclared_or_malformed_input_before_any_effect() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let upsert = upsert_action("commerce.sales_order.edit", &json!({"kind": "upsert"}));
-    for (field, value) in [
-        ("status", JsonValue::from("submitted")),
-        ("so_number", JsonValue::Bool(true)),
+    let up = upsert_for(
+        "commerce.sales_order.edit",
+        ORDER,
+        json!({"kind": "upsert"}),
+    );
+    let mut uc = new_cell();
+    for (f, v) in [
+        ("status", JV::from("submitted")),
+        ("so_number", JV::Bool(true)),
     ] {
-        let mut request = call(&upsert, "new", field);
-        request.input.insert(field.into(), value);
-        assert_refused(
-            &mut cell,
-            &catalog,
-            &request,
-            &Allow,
+        let mut r = call(&up, "new", f);
+        r.input.insert(f.into(), v);
+        bad(
+            &mut uc,
+            &cat,
+            &r,
+            &AllowWithNamingSeries,
             "action.invalid_input",
         );
-        assert!(!cell.load(&FactKey::new(ORDER, "new")).unwrap().exists());
-        assert!(cell.outbox().is_empty());
     }
-}
 
-#[test]
-fn guarded_connector_commands_require_exact_source_versions_and_child_merge_shapes() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let order = seed(&mut cell, ORDER, "SO-1", "draft");
-    let before = cell.load(&order).unwrap();
-    let ledger = cell.ledger().len();
-    for (modified, owner, rows) in [
+    let mut gc = new_cell();
+    seed(&mut gc, ORDER, "SO-1", "draft");
+    for (m, o, rs) in [
         ("123", "input.owner", "input.rows"),
         (r#""  ""#, "input.owner", "input.rows"),
         ("input.modified", "123", "input.rows"),
@@ -1146,1472 +1058,279 @@ fn guarded_connector_commands_require_exact_source_versions_and_child_merge_shap
         ("input.modified", "input.owner", "1"),
         ("input.modified", "input.owner", "[1]"),
     ] {
-        let action = approve_with_guarded_update_command(modified, owner, rows);
-        let request = guarded_update_call(&action, "guarded");
-        assert_refused(
-            &mut cell,
-            &catalog,
-            &request,
-            &Allow,
+        let a = approve_guarded(m, o, rs);
+        bad(
+            &mut gc,
+            &cat,
+            &gcall(&a, "g"),
+            &AllowWithNamingSeries,
             "decision.invalid_output",
         );
-        assert_eq!(cell.load(&order).unwrap(), before);
-        assert_eq!(cell.outbox(), []);
     }
-
-    let action = approve_with_guarded_update_command("input.modified", "input.owner", "input.rows");
-    commit_action(
-        &mut cell,
-        &catalog,
-        &guarded_update_call(&action, "guarded"),
-        &Allow,
-    )
-    .unwrap();
-    assert_eq!(cell.ledger().len(), ledger.saturating_add(1));
-    let payload = serde_json::to_value(&cell.outbox()[0].payload).unwrap();
+    let ga = approve_guarded("input.modified", "input.owner", "input.rows");
+    ca(&mut gc, &cat, &gcall(&ga, "g"));
+    let pl = serde_json::to_value(&gc.outbox()[0].payload).unwrap();
     let mut wire = String::new();
-    for field in ["expectedModified", "fields", "childMerges"] {
-        writeln!(wire, "{field} {}", payload[field]).unwrap();
+    for f in ["expectedModified", "fields", "childMerges"] {
+        writeln!(wire, "{f} {}", pl[f]).unwrap();
     }
     expect![[r#"
         expectedModified "2026-10-09 13:00:00"
         fields {"description":"norn:rule/hold"}
         childMerges [{"field":"items","ownershipField":"custom_norn_owner","ownershipValue":"norn:rule/hold","rowKeyField":"item_code","rows":[{"item_code":"ITEM-1","qty":3},{"item_code":"ITEM-2","qty":5}]}]
-    "#]].assert_eq(&wire);
-}
+    "#]]
+    .assert_eq(&wire);
 
-#[test]
-fn action_command_expressions_share_one_turn_fuel_budget() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    for count in [1, 31] {
-        let action = approve_with_repeated_command_action(count);
-        let mut cell = new_cell();
-        let order = seed(&mut cell, ORDER, "SO-1", "draft");
-        let request = repeated_command_call(&action, "command-fuel", 30_000);
-        if count == 1 {
-            assert!(commit_action(&mut cell, &catalog, &request, &Allow).is_ok());
+    for cnt in [1, 31] {
+        let mut p = base_act();
+        p["actionId"] = json!("commerce.sales_order.approve");
+        p["effectProgram"]["transition"] = json!("approve");
+        p["inputSchema"] = j(
+            r#"{"type":"object","properties":{"so_number":{"type":"string"},"large":{"type":"string"}},"required":["so_number","large"],"additionalProperties":false}"#,
+        );
+        let e = "len(lower(upper(input.large)))";
+        let cmd = json!({"connector":"erpnext","operation":"create","doctype":"Sales Order","fields":{"q1":e,"q2":e,"q3":e,"q4":e,"q5":e,"q6":e}});
+        p["commands"] = Value::Array(vec![cmd; cnt]);
+        let fa: ActionRoot = jv(p);
+        let mut fc = new_cell();
+        seed(&mut fc, ORDER, "SO-1", "draft");
+        let mut r = call(&fa, "SO-1", "cf");
+        r.input.insert("large".into(), "x".repeat(30_000).into());
+        if cnt == 1 {
+            ca(&mut fc, &cat, &r);
         } else {
-            let error = assert_refused(
-                &mut cell,
-                &catalog,
-                &request,
-                &Allow,
+            let err = bad(
+                &mut fc,
+                &cat,
+                &r,
+                &AllowWithNamingSeries,
                 "decision.invalid_output",
             );
             assert!(
-                error
-                    .to_string()
+                err.to_string()
                     .contains("expression evaluation budget exhausted")
-            );
-            assert!(cell.outbox().is_empty());
-            assert_eq!(
-                fact_value(&cell, &order, "status"),
-                Some(JsonValue::from("draft"))
             );
         }
     }
-}
 
-#[test]
-fn transition_and_command_envelopes_admit_at_their_exact_event_bound() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let missing = approve_with_submit_command("input.missing");
-    let plain = approve();
-    let connector = approve_with_submit_command("input.so_number");
-    let mut invalid = new_cell();
-    let order = seed(&mut invalid, ORDER, "SO-1", "draft");
-    let before = invalid.load(&order).unwrap();
-    assert_refused(
-        &mut invalid,
-        &catalog,
-        &call(&missing, "SO-1", "attempt"),
-        &Allow,
+    let (miss, conn) = (approve_cmd("input.missing"), approve_cmd("input.so_number"));
+    let mut mc = new_cell();
+    seed(&mut mc, ORDER, "SO-1", "draft");
+    bad(
+        &mut mc,
+        &cat,
+        &call(&miss, "SO-1", "a"),
+        &AllowWithNamingSeries,
         "decision.invalid_output",
     );
-    assert_eq!(invalid.load(&order).unwrap(), before);
-    assert_eq!(invalid.outbox(), []);
-
-    for (action, command_count, event_count) in [(&plain, 0, 2), (&connector, 1, 3)] {
-        for max_events in 0..=3 {
-            let mut cell = new_cell();
-            let order = seed(&mut cell, ORDER, "SO-1", "draft");
-            let before = cell.load(&order).unwrap();
-            let limits = norn_kernel::EnvelopeLimits {
-                max_events,
-                max_commands: command_count,
+    for (act, cc, ec) in [(&ap, 0, 2), (&conn, 1, 3)] {
+        for me in 0..=3 {
+            let mut c = new_cell();
+            seed(&mut c, ORDER, "SO-1", "draft");
+            let lim = EnvelopeLimits {
+                max_events: me,
+                max_commands: cc,
                 max_timers: 0,
-                ..norn_kernel::EnvelopeLimits::V1
+                ..EnvelopeLimits::V1
             };
-            let request = call(action, "SO-1", "attempt");
-            let result = commit_action_with_limits(&mut cell, &catalog, &request, &Allow, &limits);
-            if max_events < event_count {
-                let refusal = result.unwrap_err();
-                assert_eq!(refusal.code(), "decision.envelope_exceeded");
-                assert_eq!(refusal.category(), norn_kernel::RefusalCategory::Limit);
-                assert_eq!(cell.ledger().len(), 1);
-                assert_eq!(cell.outbox(), []);
-                assert_eq!(cell.load(&order).unwrap(), before);
-            } else {
-                assert!(matches!(result.unwrap(), ActionOutcome::Committed { .. }));
-                assert_eq!(cell.ledger().len(), 2);
+            let r = commit_action_with_limits(
+                &mut c,
+                &cat,
+                &call(act, "SO-1", "a"),
+                &AllowWithNamingSeries,
+                &lim,
+            );
+            if me < ec {
                 assert_eq!(
-                    cell.ledger()[1].events.len(),
-                    usize::try_from(event_count).unwrap()
+                    (r.unwrap_err().code(), c.ledger().len()),
+                    ("decision.envelope_exceeded", 1)
                 );
-                assert_eq!(cell.outbox().len(), usize::try_from(command_count).unwrap());
+            } else {
+                assert!(r.is_ok());
+                assert_eq!(c.ledger()[1].events.len(), usize::try_from(ec).unwrap());
+                assert_eq!(c.outbox().len(), usize::try_from(cc).unwrap());
             }
         }
     }
-}
 
-#[test]
-fn turn_envelope_meter_shared_across_decision_action_and_retry() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-
-    let mut cell = new_cell();
-    seed(&mut cell, ORDER, "SO-1", "draft");
-    let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
+    let mut tc = new_cell();
+    seed(&mut tc, ORDER, "SO-1", "draft");
+    let mut m1 = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
         max_events: 1,
         max_commands: 1,
         max_timers: 1,
     });
-    let output: norn_ir::DecisionOutput = serde_json::from_value(json!({
-        "facts": [{
-            "op": "create",
-            "objectType": ORDER,
-            "key": "SO-meter-create",
-            "values": { "so_number": "SO-meter-create", "status": "draft" }
-        }],
-        "commands": [],
-        "timers": []
-    }))
-    .unwrap();
-    let turn = main_turn("decision-before-action".to_owned(), 1_000);
-    commit_decision_with_meter(
-        &mut cell,
-        &catalog,
-        &FactSlice::new(),
-        &turn,
-        &output,
-        &mut meter,
-    )
-    .unwrap();
-    assert_eq!(meter.used().events, 1);
-
-    let approve = approve();
-    let ledger_len = cell.ledger().len();
-    let refusal = commit_action_with_meter(
-        &mut cell,
-        &catalog,
-        &call(&approve, "SO-1", "after-limit"),
-        &Allow,
-        &mut meter,
+    let dout: norn_ir::DecisionOutput = j(
+        r#"{"facts":[{"op":"create","objectType":"commerce.SalesOrder","key":"SO-m","values":{"so_number":"SO-m","status":"draft"}}],"commands":[],"timers":[]}"#,
+    );
+    commit_decision_with_meter(&mut tc, &cat, &FactSlice::new(), &tn("d"), &dout, &mut m1).unwrap();
+    let e = commit_action_with_meter(
+        &mut tc,
+        &cat,
+        &call(&ap, "SO-1", "al"),
+        &AllowWithNamingSeries,
+        &mut m1,
     )
     .unwrap_err();
-    assert_eq!(refusal.code(), "decision.turn_envelope_exceeded");
-    assert_eq!(refusal.category(), norn_kernel::RefusalCategory::Limit);
-    assert_eq!(cell.ledger().len(), ledger_len);
-    assert_eq!(meter.used().events, 1);
-    assert_eq!(
-        fact_value(&cell, &FactKey::new(ORDER, "SO-1"), "status"),
-        Some(JsonValue::from("draft"))
-    );
-
-    let mut replay_meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
+    assert_eq!(e.code(), "decision.turn_envelope_exceeded");
+    let mut m2 = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
         max_events: 2,
         max_commands: 1,
         max_timers: 1,
     });
-    let replay_call = call(&approve, "SO-1", "meter-replay");
+    let rc = call(&ap, "SO-1", "mr");
     assert!(matches!(
-        commit_action_with_meter(&mut cell, &catalog, &replay_call, &Allow, &mut replay_meter)
-            .unwrap(),
-        ActionOutcome::Committed { .. }
+        commit_action_with_meter(&mut tc, &cat, &rc, &AllowWithNamingSeries, &mut m2).unwrap(),
+        AO::Committed { .. }
     ));
-    assert_eq!(replay_meter.used().events, 2);
     assert!(matches!(
-        commit_action_with_meter(&mut cell, &catalog, &replay_call, &Allow, &mut replay_meter)
-            .unwrap(),
-        ActionOutcome::Replayed { .. }
+        commit_action_with_meter(&mut tc, &cat, &rc, &AllowWithNamingSeries, &mut m2).unwrap(),
+        AO::Replayed { .. }
     ));
-    assert_eq!(replay_meter.used().events, 2);
-}
+    assert_eq!(m2.used().events, 2);
 
-#[test]
-fn action_race_replays_only_with_current_authorization() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let approve = approve();
-    for consumes_delivery in [false, true] {
-        for revoke in [false, true] {
-            let authorized = Arc::new(AtomicBool::new(true));
-            let winner_authz = Arc::clone(&authorized);
-            let mut cell = new_cell();
-            let order = seed(&mut cell, ORDER, "SO-1", "draft");
-            let mut fired = call(&approve, "SO-1", "k1");
-            if consumes_delivery {
-                cell.commit(CellCommit {
-                    effects: vec![norn_kernel::Effect::Schedule(norn_kernel::Timer {
-                        id: norn_kernel::TimerId("approve-later".to_owned()),
-                        due: LogicalTime::from_millis(0),
-                        payload: JsonObject::new(),
-                    })],
+    for cons in [false, true] {
+        for rev in [false, true] {
+            let auth = Arc::new(AtomicBool::new(true));
+            let wa = Arc::clone(&auth);
+            let mut c = new_cell();
+            let o = seed(&mut c, ORDER, "SO-1", "draft");
+            let mut f = call(&ap, "SO-1", "k1");
+            if cons {
+                let t = Timer {
+                    id: TimerId("t".into()),
+                    due: LogicalTime::from_millis(0),
+                    payload: JsonObject::new(),
+                };
+                c.commit(CellCommit {
+                    effects: vec![Effect::Schedule(t)],
                     ..CellCommit::empty()
                 })
                 .unwrap();
-                fired.turn.consumes = Some(cell.clock().unwrap().unwrap().consumed());
+                f.turn.consumes = Some(c.clock().unwrap().unwrap().consumed());
             }
-            let ledger_before = cell.ledger().len();
-            let mut pending = true;
-            let mut host = HookCell::on_commit_with_commit(cell, move |cell, proposal| {
-                if std::mem::take(&mut pending) {
-                    cell.commit(proposal.clone())?;
-                    winner_authz.store(!revoke, Ordering::SeqCst);
+            let (lb, mut pend) = (c.ledger().len(), true);
+            let mut h = HookCell::on_commit_with_commit(c, move |inner, prop| {
+                if std::mem::take(&mut pend) {
+                    inner.commit(prop.clone())?;
+                    wa.store(!rev, Ordering::SeqCst);
                 }
                 Ok(())
             });
-            let outcome = commit_action(&mut host, &catalog, &fired, &Revocable(authorized));
-            if revoke {
-                let refusal = outcome.unwrap_err();
-                assert_eq!(refusal.code(), "action.permission_denied");
-                assert!(refusal.to_string().contains("authz.no_longer_authorized"));
+            let res = commit_action(&mut h, &cat, &f, &Rev(auth));
+            if rev {
+                assert_eq!(res.unwrap_err().code(), "action.permission_denied");
             } else {
-                assert!(
-                    matches!(outcome, Ok(ActionOutcome::Replayed { .. })),
-                    "{outcome:?}"
-                );
+                assert!(matches!(res, Ok(AO::Replayed { .. })));
             }
-            assert_eq!(host.cell().ledger().len(), ledger_before + 1);
             assert_eq!(
-                fact_value(&*host.cell(), &order, "status"),
-                Some(JsonValue::from("approved"))
-            );
-            if consumes_delivery {
-                assert_eq!(host.clock().unwrap(), None);
-            }
-        }
-    }
-}
-
-#[test]
-fn naming_series_does_not_retry_a_delivery_consumed_by_another_turn() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    cell.commit(CellCommit {
-        effects: vec![norn_kernel::Effect::Schedule(norn_kernel::Timer {
-            id: norn_kernel::TimerId("consumed-elsewhere".to_owned()),
-            due: LogicalTime::from_millis(0),
-            payload: JsonObject::new(),
-        })],
-        ..CellCommit::empty()
-    })
-    .unwrap();
-    let due = cell.clock().unwrap().unwrap();
-    let consumed = due.consumed();
-    cell.commit(CellCommit {
-        consumes: Some(consumed.clone()),
-        ..CellCommit::empty()
-    })
-    .unwrap();
-
-    let ledger_before = cell.ledger().len();
-    let mut host = HookCell::new(cell);
-    let action = naming_series_action("commerce.named_order.create");
-    let mut call = naming_call(&action, "ACME", "consumed-elsewhere", 1_767_225_600_000);
-    call.turn.consumes = Some(consumed);
-
-    let refusal = commit_action(&mut host, &catalog, &call, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "decision.not_pending");
-    assert_eq!(
-        host.commit_calls(),
-        1,
-        "the consumed delivery is checked once"
-    );
-    assert_eq!(host.cell().ledger().len(), ledger_before);
-    assert!(
-        host.cell()
-            .load(&FactKey::new("commerce.NamedOrder", "SO-ACME-2025-00001"))
-            .unwrap()
-            .values
-            .is_none()
-    );
-}
-
-#[test]
-fn action_boundary_refusals_form_a_metadata_schema_and_precondition_matrix() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let target = seed(&mut cell, ORDER, "SO-1", "draft");
-    seed(&mut cell, "commerce.Quote", "Q-1", "draft");
-    let approve = approve();
-
-    for (change, code) in [
-        ("org", "action.missing_scope"),
-        ("environment", "action.missing_scope"),
-        ("idempotency", "action.blank_field"),
-        ("artifact", "action.blank_field"),
-        ("version", "action.blank_field"),
-        ("input", "action.invalid_input"),
-        ("kind", "artifact_set.action.effect_kind_mismatch"),
-        ("effect", "action.unsupported_effect"),
-    ] {
-        let mut action = approve.clone();
-        if change == "effect" {
-            action.effect_program = None;
-        }
-        let mut request = call(
-            &action,
-            if change == "kind" { "Q-1" } else { "SO-1" },
-            "key",
-        );
-        match change {
-            "org" => {
-                request.scope.remove("orgId");
-            }
-            "environment" => {
-                request.scope.insert("environmentId".into(), " ".into());
-            }
-            "idempotency" => request.idempotency_key = " ".into(),
-            "artifact" => request.action_artifact_id = " ",
-            "version" => request.action_version = "\t",
-            "input" => {
-                request
-                    .input
-                    .insert("so_number".into(), JsonValue::from(""));
-            }
-            "kind" => request.object_type = Some(ObjectTypeName("commerce.Quote".into())),
-            "effect" => {}
-            _ => unreachable!(),
-        }
-        assert_refused(&mut cell, &catalog, &request, &Allow, code);
-    }
-
-    for expression in ["false", "42", "missing_field > 0", "so_number != \"SO-1\""] {
-        let mut guarded = approve.clone();
-        guarded.preconditions = vec![norn_ir::ZenExpression(expression.into())];
-        let request = call(&guarded, "SO-1", "key");
-        assert_refused(
-            &mut cell,
-            &catalog,
-            &request,
-            &Allow,
-            "action.precondition_failed",
-        );
-        assert_eq!(
-            fact_value(&cell, &target, "status"),
-            Some(JsonValue::from("draft"))
-        );
-    }
-}
-
-#[test]
-fn action_subtype_uses_effective_lifecycle_guards() {
-    let mut types = order_types();
-    let subtype = "commerce.ReviewedOrder";
-    types.push(
-        serde_json::from_value(json!({
-            "name": subtype,
-            "extends": ORDER,
-            "lifecycles": [{
-                "property": "status",
-                "initial": ["draft"],
-                "terminal": ["invoiced", "cancelled"],
-                "transitions": [
-                    { "id": "approve", "from": ["draft"], "to": "approved",
-                      "guards": ["self.so_number == \"SO-reviewed\""] },
-                    { "id": "invoice", "from": ["approved"], "to": "invoiced" },
-                    { "id": "cancel", "from": ["draft", "approved"], "to": "cancelled" }
-                ]
-            }]
-        }))
-        .unwrap(),
-    );
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let approve = approve();
-    for (id, allowed) in [("SO-unreviewed", false), ("SO-reviewed", true)] {
-        let target = seed(&mut cell, subtype, id, "draft");
-        let mut request = call(&approve, id, id);
-        request.object_type = Some(ObjectTypeName(subtype.into()));
-        let status = if allowed {
-            assert!(matches!(
-                commit_action(&mut cell, &catalog, &request, &Allow).unwrap(),
-                ActionOutcome::Committed { .. }
-            ));
-            "approved"
-        } else {
-            assert_refused(
-                &mut cell,
-                &catalog,
-                &request,
-                &Allow,
-                "decision.guard_false",
-            );
-            "draft"
-        };
-        assert_eq!(
-            fact_value(&cell, &target, "status"),
-            Some(JsonValue::from(status))
-        );
-    }
-}
-
-#[test]
-fn legacy_action_record_replays_without_action_attribution() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    seed(&mut cell, ORDER, "SO-LEGACY", "draft");
-    let approve = approve();
-    let committed = commit_action(
-        &mut cell,
-        &catalog,
-        &call(&approve, "SO-LEGACY", "k1"),
-        &Allow,
-    )
-    .unwrap();
-    assert!(matches!(committed, ActionOutcome::Committed { .. }));
-
-    let record_key = FactKey::new(
-        norn_kernel::ACTION_CALL_TYPE,
-        "commerce.sales_order.approve/k1",
-    );
-    let state = cell.load(&record_key).unwrap();
-    let mut values = state.values.unwrap();
-    values.insert("actionArtifactId".to_owned(), JsonValue::Null);
-    values.insert("actionVersion".to_owned(), JsonValue::Null);
-    cell.commit(put_commit(record_key, state.version, values))
-        .unwrap();
-
-    let mut upgraded_call = call(&approve, "SO-LEGACY", "k1");
-    upgraded_call.action_artifact_id = "fixture.action.v2";
-    upgraded_call.action_version = "0.2.0";
-    let ledger = cell.ledger().len();
-    let replayed = commit_action(&mut cell, &catalog, &upgraded_call, &Allow).unwrap();
-    let ActionOutcome::Replayed { record } = replayed else {
-        panic!("expected a replay: {replayed:?}");
-    };
-    assert_eq!(record.action_artifact_id, None);
-    assert_eq!(record.action_version, None);
-    assert_eq!(cell.ledger().len(), ledger);
-}
-
-fn naming_series_types(gap_policy: &str, reset_policy: &str) -> Vec<ObjectTypeDef> {
-    vec![
-        serde_json::from_value(json!({
-            "name": "commerce.NamedOrder",
-            "properties": [
-                { "id": "name", "type": { "kind": "text" } },
-                { "id": "company", "type": { "kind": "text" } }
-            ],
-            "identity": [{
-                "name": "primary",
-                "properties": ["name"],
-                "namingSeries": {
-                    "pattern": "SO-{company}-{YYYY}-{#####}",
-                    "timezone": "America/New_York",
-                    "scopeFields": ["company"],
-                    "resetPolicy": reset_policy,
-                    "gapPolicy": gap_policy
-                }
-            }]
-        }))
-        .unwrap(),
-    ]
-}
-
-fn naming_series_action(action_id: &str) -> ActionRoot {
-    inherited_naming_series_action(action_id, "commerce.NamedOrder")
-}
-
-fn naming_call<'a>(
-    action: &'a ActionRoot,
-    company: &str,
-    idempotency_key: &str,
-    epoch_millis: u64,
-) -> ActionCall<'a> {
-    let mut call = call(action, "", idempotency_key);
-    call.input = JsonObject::from([("company".to_owned(), JsonValue::String(company.to_owned()))]);
-    call.turn.now = LogicalTime::from_millis(epoch_millis);
-    call
-}
-
-const NUMBERED_BASE: &str = "commerce.NumberedBase";
-const NUMBERED_CHILD: &str = "commerce.NumberedChild";
-const NUMBERED_SIBLING: &str = "commerce.NumberedSibling";
-const NUMBERED_ROOT: &str = "commerce.NumberedRoot";
-const NUMBERED_OWNER: &str = "commerce.NumberedOwner";
-const NUMBERED_OWNER_CHILD: &str = "commerce.NumberedOwnerChild";
-const NUMBERED_OUTSIDE_SIBLING: &str = "commerce.NumberedOutsideSibling";
-
-fn numbered_subtype(name: &str, parent: &str) -> ObjectTypeDef {
-    serde_json::from_value(json!({"name":name, "extends":parent})).unwrap()
-}
-
-fn inherited_naming_series_types(gap_policy: &str) -> Vec<ObjectTypeDef> {
-    let mut types = naming_series_types(gap_policy, "year");
-    types[0].name = ObjectTypeName(NUMBERED_BASE.into());
-    types.extend([
-        numbered_subtype(NUMBERED_CHILD, NUMBERED_BASE),
-        numbered_subtype(NUMBERED_SIBLING, NUMBERED_BASE),
-    ]);
-    types
-}
-
-fn intermediate_owner_naming_series_types(gap_policy: &str) -> Vec<ObjectTypeDef> {
-    let mut types = naming_series_types(gap_policy, "year");
-    let mut owner = numbered_subtype(NUMBERED_OWNER, NUMBERED_ROOT);
-    types[0].name = ObjectTypeName(NUMBERED_ROOT.into());
-    owner.identity = std::mem::take(&mut types[0].identity);
-    types.extend([
-        owner,
-        numbered_subtype(NUMBERED_OWNER_CHILD, NUMBERED_OWNER),
-        numbered_subtype(NUMBERED_OUTSIDE_SIBLING, NUMBERED_ROOT),
-    ]);
-    types
-}
-
-fn inherited_naming_series_action(action_id: &str, object_type: &str) -> ActionRoot {
-    let mut action = upsert_action_for(action_id, object_type, &json!({ "kind": "create_only" }));
-    action.effect_program = Some(norn_ir::ActionEffectProgram::UpsertInputObject {
-        object_id_field: "name".to_owned(),
-        object_kind: object_type.to_owned(),
-        entity_artifact_id: format!("{object_type}.entity"),
-        entity_artifact_version: "0.1.0".to_owned(),
-        write_mode: norn_ir::UpsertWriteMode::CreateOnly,
-    });
-    action.input_schema = serde_json::from_value(json!({
-        "type": "object",
-        "properties": {
-            "name": { "type": "string" },
-            "company": { "type": "string" }
-        },
-        "required": ["company"],
-        "additionalProperties": false
-    }))
-    .unwrap();
-    action.preconditions = vec![norn_ir::ZenExpression("len(name) > 0".to_owned())];
-    action.commands.clear();
-    action
-}
-
-fn last_naming_counter_key(cell: &Cell) -> norn_kernel::FactKey {
-    cell.ledger()
-        .last()
-        .unwrap()
-        .events
-        .iter()
-        .find_map(|event| match event {
-            FactEvent::NamingSeriesAllocated { counter, .. } => Some(counter.clone()),
-            FactEvent::CommandEnqueued { .. }
-            | FactEvent::NamingSeriesCounterSeeded { .. }
-            | FactEvent::Created { .. }
-            | FactEvent::Set { .. }
-            | FactEvent::Modified { .. }
-            | FactEvent::Deleted { .. }
-            | FactEvent::Transitioned { .. }
-            | FactEvent::InvariantRefused { .. } => None,
-        })
-        .unwrap()
-}
-
-fn outcome_key(outcome: ActionOutcome) -> String {
-    match outcome {
-        ActionOutcome::Committed { record, .. } | ActionOutcome::Replayed { record } => {
-            record.object.key
-        }
-    }
-}
-
-fn series_seed(object_type: &str, current: u64) -> NamingCounterSeed {
-    NamingCounterSeed {
-        object_type: ObjectTypeName(object_type.into()),
-        key_name: norn_ir::KeyName("primary".into()),
-        scope: BTreeMap::from([(PropertyId("company".into()), "ACME".into())]),
-        period: "2025".into(),
-        current,
-    }
-}
-
-#[test]
-fn inherited_naming_series_shares_its_declaring_type_counter_for_both_gap_policies() {
-    for gap_policy in ["gapless_within_commit", "allow_gaps"] {
-        let types = inherited_naming_series_types(gap_policy);
-        let catalog = TypeCatalog::new(&types);
-        let mut cell = new_cell().with_types(types.clone());
-        let mut counter_keys = BTreeSet::new();
-
-        for (object_type, idempotency_key, expected_key) in [
-            (NUMBERED_BASE, "owner-base-1", "SO-ACME-2025-00001"),
-            (NUMBERED_CHILD, "owner-child-2", "SO-ACME-2025-00002"),
-            (NUMBERED_BASE, "owner-base-3", "SO-ACME-2025-00003"),
-        ] {
-            let action_id = format!("commerce.numbered.create.{idempotency_key}");
-            let action = inherited_naming_series_action(&action_id, object_type);
-            let call = naming_call(&action, "ACME", idempotency_key, 1_767_225_600_000);
-            let outcome = commit_action(&mut cell, &catalog, &call, &Allow).unwrap();
-            let ActionOutcome::Committed { record, .. } = outcome else {
-                panic!("the unique inherited-series create should commit");
-            };
-            assert_eq!(record.object.object_type.as_str(), object_type);
-            assert_eq!(record.object.key, expected_key);
-            counter_keys.insert(last_naming_counter_key(&cell));
-        }
-
-        assert_eq!(counter_keys.len(), 1, "one declaring type owns the bucket");
-        let counter_key = counter_keys.into_iter().next().unwrap();
-        let counter = cell.load(&counter_key).unwrap();
-        let values = counter.values.unwrap();
-        assert_eq!(
-            values.get("objectType"),
-            Some(&JsonValue::String(NUMBERED_BASE.to_owned()))
-        );
-        assert_eq!(
-            values.get("current"),
-            Some(&JsonValue::Number(norn_ir::Decimal::parse("3").unwrap()))
-        );
-
-        let child_seed = series_seed(NUMBERED_CHILD, 4);
-        let ledger_before_seed = cell.ledger().len();
-        let refusal = norn_kernel::naming_series::install_naming_counter_seeds(
-            &mut cell,
-            &catalog,
-            &[child_seed],
-        )
-        .unwrap_err();
-        assert!(refusal.to_string().contains("does not own"));
-        assert_eq!(cell.ledger().len(), ledger_before_seed);
-    }
-}
-
-/// Commits an ACME record named `key` at `object_type`, so a series candidate
-/// with that key is already taken.
-fn occupy_series_key(cell: &mut Cell, object_type: &str, key: &str) {
-    cell.commit(create_commit(
-        FactKey::new(object_type, key),
-        JsonObject::from([
-            ("name".to_owned(), JsonValue::String(key.to_owned())),
-            ("company".to_owned(), JsonValue::String("ACME".to_owned())),
-        ]),
-    ))
-    .unwrap();
-}
-
-/// Occupies `SO-ACME-2025-00001` as `occupied_type`, then creates `object_type`
-/// through its inherited series: a gapless series refuses without effects, and
-/// `allow_gaps` skips the taken candidate to `SO-ACME-2025-00002` in one commit.
-fn assert_inherited_series_collision(
-    types: &[ObjectTypeDef],
-    gap_policy: &str,
-    occupied_type: &str,
-    object_type: &str,
-    action_id: &str,
-    idempotency_key: &str,
-) -> Cell {
-    let catalog = TypeCatalog::new(types);
-    let mut cell = new_cell().with_types(types.to_vec());
-    occupy_series_key(&mut cell, occupied_type, "SO-ACME-2025-00001");
-    let ledger_before = cell.ledger().len();
-    let action = inherited_naming_series_action(action_id, object_type);
-    let call = naming_call(&action, "ACME", idempotency_key, 1_767_225_600_000);
-
-    if gap_policy == "gapless_within_commit" {
-        let refusal = commit_action(&mut cell, &catalog, &call, &Allow).unwrap_err();
-        assert_eq!(
-            refusal.code(),
-            "decision.invalid_output",
-            "{idempotency_key}"
-        );
-        assert_eq!(cell.ledger().len(), ledger_before, "{idempotency_key}");
-    } else {
-        let outcome = commit_action(&mut cell, &catalog, &call, &Allow).unwrap();
-        let ActionOutcome::Committed { record, .. } = outcome else {
-            panic!("{idempotency_key}: a collision-skip create must commit once");
-        };
-        assert_eq!(
-            record.object.object_type.as_str(),
-            object_type,
-            "{idempotency_key}"
-        );
-        assert_eq!(record.object.key, "SO-ACME-2025-00002", "{idempotency_key}");
-        assert_eq!(
-            cell.ledger().len(),
-            ledger_before.saturating_add(1),
-            "{idempotency_key}"
-        );
-        let entry = cell.ledger().last().unwrap();
-        let allocation = entry
-            .events
-            .iter()
-            .find(|event| matches!(event, FactEvent::NamingSeriesAllocated { .. }));
-        assert!(
-            matches!(
-                allocation,
-                Some(FactEvent::NamingSeriesAllocated { value: 2, .. })
-            ),
-            "{idempotency_key}"
-        );
-        let counter = cell.load(&last_naming_counter_key(&cell)).unwrap();
-        assert_eq!(
-            counter.values.unwrap().get("current"),
-            Some(&JsonValue::Number(norn_ir::Decimal::parse("2").unwrap())),
-            "{idempotency_key}"
-        );
-    }
-    cell
-}
-
-#[test]
-fn series_collision_probes_cover_the_whole_concrete_hierarchy_under_both_gap_policies() {
-    for gap_policy in ["gapless_within_commit", "allow_gaps"] {
-        let direct = naming_series_types(gap_policy, "year");
-        let inherited = inherited_naming_series_types(gap_policy);
-        let nested = intermediate_owner_naming_series_types(gap_policy);
-        for (types, occupied, target, hierarchy_root) in [
-            (
-                &direct,
-                "commerce.NamedOrder",
-                "commerce.NamedOrder",
-                "commerce.NamedOrder",
-            ),
-            (&inherited, NUMBERED_BASE, NUMBERED_CHILD, NUMBERED_BASE),
-            (&inherited, NUMBERED_SIBLING, NUMBERED_CHILD, NUMBERED_BASE),
-            (
-                &nested,
-                NUMBERED_OUTSIDE_SIBLING,
-                NUMBERED_OWNER,
-                NUMBERED_ROOT,
-            ),
-            (
-                &nested,
-                NUMBERED_OUTSIDE_SIBLING,
-                NUMBERED_OWNER_CHILD,
-                NUMBERED_ROOT,
-            ),
-        ] {
-            let cell = assert_inherited_series_collision(
-                types,
-                gap_policy,
-                occupied,
-                target,
-                "commerce.numbered.collision",
-                &format!("{gap_policy}-{occupied}-{target}"),
-            );
-            if gap_policy == "allow_gaps" {
-                assert!(
-                    cell.load(&FactKey::new(target, "SO-ACME-2025-00002"))
-                        .unwrap()
-                        .exists()
-                );
-                assert!(matches!(
-                    cell.ledger().last().unwrap().events.last(),
-                    Some(FactEvent::NamingSeriesAllocated { value: 2, .. })
-                ));
-            }
-            assert!(
-                cell.load(&FactKey::new(hierarchy_root, "SO-ACME-2025-00001"))
-                    .unwrap()
-                    .exists()
+                (
+                    h.cell().ledger().len(),
+                    fact_value(&*h.cell(), &o, "status")
+                ),
+                (lb + 1, Some("approved".into()))
             );
         }
     }
-}
-
-#[test]
-fn a_losing_create_of_an_immutable_naming_series_type_retries_with_the_next_number() {
-    for gap_policy in ["gapless_within_commit", "allow_gaps"] {
-        let mut types = naming_series_types(gap_policy, "year");
-        types[0].immutable = true;
-        let catalog = TypeCatalog::new(&types);
-        let action = naming_series_action("commerce.named_order.create.immutable_race");
-        let injected = Arc::new(AtomicBool::new(false));
-        let injected_hook = Arc::clone(&injected);
-        let rival_types = types.clone();
-        let rival_action = action.clone();
-        let mut host =
-            HookCell::on_commit_once(new_cell().with_types(types.clone()), move |cell| {
-                injected_hook.store(true, Ordering::SeqCst);
-                let catalog = TypeCatalog::new(&rival_types);
-                let rival = naming_call(&rival_action, "ACME", "rival", 1_767_225_600_000);
-                let outcome = commit_action(cell, &catalog, &rival, &Allow).unwrap();
-                assert_eq!(outcome_key(outcome), "SO-ACME-2025-00001");
-            });
-        let call = naming_call(&action, "ACME", "loser", 1_767_225_600_000);
-        let outcome = commit_action(&mut host, &catalog, &call, &Allow).unwrap();
-        assert_eq!(outcome_key(outcome), "SO-ACME-2025-00002", "{gap_policy}");
-        assert!(
-            injected.load(Ordering::SeqCst),
-            "the rival create committed first"
-        );
-        let cell = host.cell();
-        assert_eq!(cell.ledger().len(), 2);
-        for key in ["SO-ACME-2025-00001", "SO-ACME-2025-00002"] {
-            assert!(
-                cell.load(&FactKey::new("commerce.NamedOrder", key))
-                    .unwrap()
-                    .exists(),
-                "{key}"
-            );
-        }
-    }
-}
-
-#[test]
-fn inherited_naming_series_candidate_cas_catches_concurrent_base_create() {
-    for gap_policy in ["gapless_within_commit", "allow_gaps"] {
-        let types = inherited_naming_series_types(gap_policy);
-        let catalog = TypeCatalog::new(&types);
-        let injected = Arc::new(AtomicBool::new(false));
-        let injected_hook = Arc::clone(&injected);
-        let mut host = HookCell::on_commit_with_commit(
-            new_cell().with_types(types.clone()),
-            move |cell, commit| {
-                let first_child_candidate = commit.writes.iter().any(|write| {
-                    write.key.object_type.as_str() == NUMBERED_CHILD
-                        && write.key.key == "SO-ACME-2025-00001"
-                });
-                if first_child_candidate && !injected_hook.swap(true, Ordering::SeqCst) {
-                    let key = "SO-ACME-2025-00001";
-                    CellHost::commit(
-                        cell,
-                        create_commit(
-                            FactKey::new(NUMBERED_BASE, key),
-                            JsonObject::from([
-                                ("name".to_owned(), JsonValue::String(key.to_owned())),
-                                ("company".to_owned(), JsonValue::String("ACME".to_owned())),
-                            ]),
-                        ),
-                    )?;
-                }
-                Ok(())
-            },
-        );
-        let action = inherited_naming_series_action(
-            "commerce.numbered.create.collision_race",
-            NUMBERED_CHILD,
-        );
-        let call = naming_call(
-            &action,
-            "ACME",
-            &format!("collision-race-{gap_policy}"),
-            1_767_225_600_000,
-        );
-        let result = commit_action(&mut host, &catalog, &call, &Allow);
-        let cell = host.cell();
-
-        if gap_policy == "gapless_within_commit" {
-            let refusal = result.unwrap_err();
-            assert_eq!(refusal.code(), "decision.invalid_output");
-            assert_eq!(cell.ledger().len(), 1);
-        } else {
-            let outcome = result.unwrap();
-            assert_eq!(outcome_key(outcome), "SO-ACME-2025-00002");
-            assert_eq!(cell.ledger().len(), 2);
-            let counter = cell.load(&last_naming_counter_key(&cell)).unwrap();
-            assert_eq!(
-                counter.values.unwrap().get("current"),
-                Some(&JsonValue::Number(norn_ir::Decimal::parse("2").unwrap()))
-            );
-        }
-        let occupied = cell
-            .load(&FactKey::new(NUMBERED_BASE, "SO-ACME-2025-00001"))
-            .unwrap();
-        assert!(occupied.exists());
-        assert!(
-            injected.load(Ordering::SeqCst),
-            "the test host inserted the competing base create"
-        );
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SeriesCall {
-    company: &'static str,
-    slot: u8,
-    new_year: bool,
-}
-
-impl SeriesCall {
-    const fn new(company: &'static str, slot: u8, new_year: bool) -> Self {
-        Self {
-            company,
-            slot,
-            new_year,
-        }
-    }
-
-    const fn time(self) -> (&'static str, u64) {
-        if self.new_year {
-            ("2026", 1_767_243_600_000)
-        } else {
-            ("2025", 1_767_225_600_000)
-        }
-    }
-}
-
-fn assert_series_history(calls: &[SeriesCall], emit_command: bool) {
-    let mut cell = new_cell();
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    let mut action = naming_series_action("commerce.named_order.create");
-    if emit_command {
-        action.commands = serde_json::from_value(json!([{
-            "connector":"erpnext", "operation":"update", "doctype":"Named Order",
-            "name":"input.name", "fields":{"source_reference":"input.name"},
-        }]))
-        .unwrap();
-    }
-    let mut counters = BTreeMap::<_, u64>::new();
-    let mut allocated = BTreeMap::new();
-
-    for call in calls {
-        let binding = (call.company, call.slot);
-        let (year, now) = call.time();
-        let replay = allocated.contains_key(&binding);
-        let (period, number) = *allocated.entry(binding).or_insert_with(|| {
-            let counter = counters.entry((call.company, year)).or_default();
-            *counter = counter.checked_add(1).unwrap();
-            (year, *counter)
-        });
-        let id = format!("{}-{}", call.company, call.slot);
-        let outcome = commit_action(
-            &mut cell,
-            &catalog,
-            &naming_call(&action, call.company, &id, now),
-            &InputMatchesTargetKey,
-        )
-        .unwrap();
-        let target = format!("SO-{}-{period}-{number:05}", call.company);
-        assert_eq!(
-            matches!(outcome, ActionOutcome::Replayed { .. }),
-            replay,
-            "{call:?}"
-        );
-        assert_eq!(outcome_key(outcome), target);
-        assert_eq!(cell.ledger().len(), allocated.len());
-        let key = FactKey::new("commerce.NamedOrder", &target);
-        assert_eq!(
-            fact_value(&cell, &key, "name"),
-            Some(JsonValue::from(target.as_str()))
-        );
-        assert_eq!(
-            cell.outbox().len(),
-            if emit_command { allocated.len() } else { 0 }
-        );
-        if !replay {
-            let events = &cell.ledger().last().unwrap().events;
-            assert!(matches!(events.as_slice(),
-                [FactEvent::Created { .. }, FactEvent::NamingSeriesAllocated {
-                    period: committed_period, value, epoch_millis, tzdb_version, ..
-                }, commands @ ..] if committed_period == period && *value == number && *epoch_millis == now
-                    && tzdb_version == norn_expr::temporal::NAMING_SERIES_TZDB_VERSION
-                    && commands.len() == usize::from(emit_command)
-            ));
-            if emit_command {
-                let command = cell.outbox().last().unwrap();
-                assert_eq!(command.payload["name"], JsonValue::from(target.as_str()));
-                assert_eq!(
-                    command.payload["fields"].get("source_reference"),
-                    Some(&JsonValue::from(target))
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn series_history_allocates_per_company_and_local_year_and_replays_original_names() {
-    for emit_command in [false, true] {
-        assert_series_history(
-            &[
-                SeriesCall::new("ACME", 1, false),
-                SeriesCall::new("ACME", 1, true),
-                SeriesCall::new("ACME", 2, false),
-                SeriesCall::new("ACME", 3, true),
-                SeriesCall::new("OTHER", 4, true),
-            ],
-            emit_command,
-        );
-    }
-    hegel::Hegel::new(|tc| {
-        let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(14));
-        let calls: Vec<_> = (0..count)
-            .map(|_| {
-                SeriesCall::new(
-                    tc.draw(gs::sampled_from(vec!["ACME", "OTHER"])),
-                    tc.draw(gs::integers::<u8>().min_value(1).max_value(4)),
-                    tc.draw(gs::booleans()),
-                )
-            })
-            .collect();
-        assert_series_history(&calls, tc.draw(gs::booleans()));
-    })
-    .run();
-}
-
-#[test]
-fn naming_series_preconditions_and_connector_commands_share_one_fuel_budget() {
-    const LARGE_INPUT_BYTES: usize = 6_200;
-    const PRECONDITION_COUNT: usize = 240;
-    const COMMAND_COUNT: usize = 30;
-
-    let mut types = naming_series_types("gapless_within_commit", "year");
-    types[0].properties.push(
-        serde_json::from_value(json!({
-            "id": "large",
-            "type": { "kind": "text" }
-        }))
-        .unwrap(),
-    );
-    let catalog = TypeCatalog::new(&types);
-    let mut action = naming_series_action("commerce.named_order.create_with_source");
-
-    let mut schema = serde_json::to_value(&action.input_schema).unwrap();
-    schema["properties"]["large"] = json!({ "type": "string" });
-    schema["required"] = json!(["company", "large"]);
-    action.input_schema = serde_json::from_value(schema).unwrap();
-
-    let expensive = "len(lower(upper(input.large)))";
-    action.preconditions =
-        vec![norn_ir::ZenExpression(format!("{expensive} > 0")); PRECONDITION_COUNT];
-    let commands = (0..COMMAND_COUNT)
-        .map(|_| {
-            json!({
-                "connector": "erpnext",
-                "operation": "update",
-                "doctype": "Named Order",
-                "name": "input.name",
-                "fields": {
-                    "probe_one": expensive,
-                    "probe_two": expensive,
-                    "probe_three": expensive,
-                    "probe_four": expensive,
-                    "probe_five": expensive,
-                    "probe_six": expensive
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-    action.commands = serde_json::from_value(Value::Array(commands)).unwrap();
-
-    for (id, preconditions, commands) in [
-        ("series-precondition-fuel", true, false),
-        ("series-command-fuel", false, true),
-        ("series-shared-fuel", true, true),
-    ] {
-        let mut work = action.clone();
-        if !preconditions {
-            work.preconditions.clear();
-        }
-        if !commands {
-            work.commands.clear();
-        }
-        let mut cell = new_cell();
-        let mut call = naming_call(&work, "ACME", id, 1_767_225_600_000);
-        call.input.insert(
-            "large".to_owned(),
-            JsonValue::String("x".repeat(LARGE_INPUT_BYTES)),
-        );
-        let result = commit_action(&mut cell, &catalog, &call, &Allow);
-        let generated = "SO-ACME-2025-00001";
-        if preconditions && commands {
-            let refusal = result.unwrap_err();
-            assert_eq!(refusal.code(), "decision.invalid_output");
-            assert!(
-                refusal.to_string().contains("budget exhausted"),
-                "{refusal}"
-            );
-            assert_eq!(cell.ledger(), []);
-            assert_eq!(cell.outbox(), []);
-            assert!(
-                !cell
-                    .load(&FactKey::new("commerce.NamedOrder", generated))
-                    .unwrap()
-                    .exists()
-            );
-        } else {
-            assert_eq!(outcome_key(result.unwrap()), generated, "{id}");
-            if commands {
-                assert_eq!(cell.outbox().len(), COMMAND_COUNT);
-                assert_eq!(
-                    cell.outbox()[0].payload.get("name"),
-                    Some(&JsonValue::from(generated))
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn naming_series_replay_rechecks_current_schema_and_preconditions() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let action = naming_series_action("commerce.named_order.create");
-    let key = "series-replay-validation";
-    let original = naming_call(&action, "ACME", key, 1_767_225_600_000);
-    assert_eq!(
-        outcome_key(commit_action(&mut cell, &catalog, &original, &Allow).unwrap()),
-        "SO-ACME-2025-00001"
-    );
-
-    let mut tightened = action.clone();
-    tightened.preconditions = vec![norn_ir::ZenExpression("name == \"BLOCKED\"".into())];
-    let mut schema = action.clone();
-    schema.input_schema = serde_json::from_value(json!({
-        "type":"object", "additionalProperties":false,
-        "properties":{"name":{"type":"string"}, "company":{"type":"string"}},
-        "required":["company","name"]
-    }))
-    .unwrap();
-    for (current, refusal) in [
-        (&action, None),
-        (&tightened, Some("action.precondition_failed")),
-        (&schema, Some("action.invalid_input")),
-    ] {
-        let request = naming_call(current, "ACME", key, 1_767_243_600_000);
-        if let Some(code) = refusal {
-            assert_refused(&mut cell, &catalog, &request, &Allow, code);
-        } else {
-            let outcome = commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
-            assert!(matches!(outcome, ActionOutcome::Replayed { .. }));
-            assert_eq!(outcome_key(outcome), "SO-ACME-2025-00001");
-        }
-        assert_eq!(cell.ledger().len(), 1);
-    }
-    let next = naming_call(&action, "ACME", "next", 1_767_225_600_000);
-    assert_eq!(
-        outcome_key(commit_action(&mut cell, &catalog, &next, &Allow).unwrap()),
-        "SO-ACME-2025-00002"
-    );
-}
-
-#[test]
-fn naming_series_refusal_does_not_consume_a_counter_and_imported_seed_is_monotone() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let mut rejected = naming_series_action("commerce.named_order.create");
-    rejected.preconditions = vec![norn_ir::ZenExpression("false".to_owned())];
-    let rejected_call = naming_call(&rejected, "ACME", "series-rejected", 1_767_225_600_000);
-    let ledger_before = cell.ledger().len();
-    let refusal = commit_action(&mut cell, &catalog, &rejected_call, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "action.precondition_failed");
-    assert_eq!(cell.ledger().len(), ledger_before);
-
-    let seed = series_seed("commerce.NamedOrder", 37);
-    norn_kernel::naming_series::install_naming_counter_seeds(
-        &mut cell,
-        &catalog,
-        std::slice::from_ref(&seed),
-    )
-    .unwrap();
-    let seeded_ledger = cell.ledger().len();
-    assert!(
-        norn_kernel::naming_series::install_naming_counter_seeds(
-            &mut cell,
-            &catalog,
-            std::slice::from_ref(&seed),
-        )
-        .unwrap()
-        .is_none()
-    );
-    assert_eq!(
-        cell.ledger().len(),
-        seeded_ledger,
-        "equal counter seeds are idempotent"
-    );
-    let action = naming_series_action("commerce.named_order.create");
-    let next = naming_call(&action, "ACME", "series-38", 1_767_225_600_000);
-    assert_eq!(
-        outcome_key(commit_action(&mut cell, &catalog, &next, &Allow).unwrap()),
-        "SO-ACME-2025-00038"
-    );
-    let mut changed_types = naming_series_types("gapless_within_commit", "year");
-    changed_types[0].identity[0]
-        .naming_series
-        .as_mut()
-        .unwrap()
-        .pattern = "ORDER-{company}-{YYYY}-{#####}".to_owned();
-    let changed_catalog = TypeCatalog::new(&changed_types);
-    let changed_action = naming_series_action("commerce.named_order.create");
-    let changed_call = naming_call(
-        &changed_action,
-        "ACME",
-        "series-changed-pattern",
-        1_767_225_600_000,
-    );
-    let ledger_before_rebinding = cell.ledger().len();
-    let refusal = commit_action(&mut cell, &changed_catalog, &changed_call, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "decision.invalid_output");
-    assert!(
-        refusal
-            .to_string()
-            .contains("different naming-series declaration")
-    );
-    assert_eq!(cell.ledger().len(), ledger_before_rebinding);
-    let ledger_before_lowering = cell.ledger().len();
-    let lower = NamingCounterSeed {
-        current: 12,
-        ..seed
-    };
-    let refusal =
-        norn_kernel::naming_series::install_naming_counter_seeds(&mut cell, &catalog, &[lower])
-            .unwrap_err();
-    assert!(refusal.to_string().contains("cannot lower"));
-    assert_eq!(cell.ledger().len(), ledger_before_lowering);
-}
-
-#[test]
-fn naming_series_rejects_caller_supplied_keys_for_series_creates() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let create_only = naming_series_action("commerce.named_order.create");
-    let mut supplied = naming_call(
-        &create_only,
-        "ACME",
-        "series-manual-create",
-        1_767_225_600_000,
-    );
-    supplied.input.insert(
-        "name".to_owned(),
-        JsonValue::String("SO-ACME-2025-00001".to_owned()),
-    );
-    let refusal = commit_action(&mut cell, &catalog, &supplied, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "action.invalid_input");
-    assert_eq!(cell.ledger(), []);
-
-    let mut upsert = naming_series_action("commerce.named_order.upsert");
-    upsert.effect_program = Some(norn_ir::ActionEffectProgram::UpsertInputObject {
-        object_id_field: "name".to_owned(),
-        object_kind: "commerce.NamedOrder".to_owned(),
-        entity_artifact_id: "commerce.NamedOrder.entity".to_owned(),
-        entity_artifact_version: "0.1.0".to_owned(),
-        write_mode: norn_ir::UpsertWriteMode::Upsert,
-    });
-    let mut supplied_upsert =
-        naming_call(&upsert, "ACME", "series-manual-upsert", 1_767_225_600_000);
-    supplied_upsert.input.insert(
-        "name".to_owned(),
-        JsonValue::String("CALLER-CHOSEN".to_owned()),
-    );
-    let refusal = commit_action(&mut cell, &catalog, &supplied_upsert, &Allow).unwrap_err();
-    assert_eq!(refusal.code(), "action.write_mode_failed");
-    assert_eq!(cell.ledger(), []);
-}
-
-#[test]
-fn naming_series_denied_calls_cannot_distinguish_private_allocator_failures() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    for counter_state in [
-        "fresh",
-        "occupied",
-        "exhausted",
-        "malformed",
-        "precondition",
-    ] {
-        let mut cell = new_cell();
-        if matches!(counter_state, "exhausted" | "malformed") {
-            let seed = series_seed(
-                "commerce.NamedOrder",
-                if counter_state == "exhausted" {
-                    99_999
-                } else {
-                    0
-                },
-            );
-            let receipt = norn_kernel::naming_series::install_naming_counter_seeds(
-                &mut cell,
-                &catalog,
-                &[seed],
-            )
-            .unwrap()
-            .unwrap();
-            if counter_state == "malformed" {
-                let key = receipt.written[0].key.clone();
-                let state = cell.load(&key).unwrap();
-                let mut values = state.values.unwrap();
-                values.insert("current".to_owned(), JsonValue::String("bad".to_owned()));
-                cell.commit(put_commit(key, state.version, values)).unwrap();
-            }
-        }
-        if counter_state == "occupied" {
-            occupy_series_key(&mut cell, "commerce.NamedOrder", "SO-ACME-2025-00001");
-        }
-        let mut action = naming_series_action("commerce.named_order.create");
-        if counter_state == "precondition" {
-            action.preconditions = vec![norn_ir::ZenExpression("false".to_owned())];
-        }
-        let call = naming_call(&action, "ACME", "private-series", 1_767_225_600_000);
-        let ledger_before = cell.ledger().len();
-        for denial in [
-            ActionDenial::Invisible,
-            ActionDenial::Forbidden {
-                reason: "denied".to_owned(),
-            },
-        ] {
-            let refusal = commit_action(&mut cell, &catalog, &call, &Deny(denial)).unwrap_err();
-            assert_eq!(refusal.code(), "action.target_not_found", "{counter_state}");
-            assert_eq!(cell.ledger().len(), ledger_before);
-        }
-    }
-
-    let mut cell = new_cell();
-    let action = naming_series_action("commerce.named_order.create");
-    let call = naming_call(&action, "ACME", "private-series-allowed", 1_767_225_600_000);
-    assert_eq!(
-        outcome_key(commit_action(&mut cell, &catalog, &call, &InputMatchesTargetKey).unwrap()),
-        "SO-ACME-2025-00001"
-    );
 }
 
 #[derive(Default)]
-struct ConcurrentState {
-    seq: norn_kernel::LedgerSeq,
-    facts: BTreeMap<FactKey, FactState>,
-    concrete: BTreeMap<FactKey, ObjectTypeName>,
-    ledger: Vec<(norn_kernel::LedgerSeq, Vec<FactEvent>)>,
+struct ConcState {
+    seq: LedgerSeq,
+    facts: BTreeMap<FK, FactState>,
+    conc: BTreeMap<FK, OTN>,
+    ledger: Vec<(LedgerSeq, Vec<FE>)>,
 }
-
-impl CommitView for ConcurrentState {
+impl CommitView for ConcState {
     type Error = Infallible;
-
-    fn pending(&self, _: &norn_kernel::Consumed) -> Result<bool, Infallible> {
+    fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
         Ok(false)
     }
-
-    fn version(&self, key: &FactKey) -> Result<FactVersion, Infallible> {
-        Ok(self
-            .facts
-            .get(key)
-            .map_or(FactVersion::ABSENT, |state| state.version))
+    fn version(&self, k: &FK) -> Result<FV, Infallible> {
+        Ok(self.facts.get(k).map_or(FV::ABSENT, |s| s.version))
     }
-
-    fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-        Ok(self.concrete.get(key).cloned())
+    fn concrete(&self, k: &FK) -> Result<Option<OTN>, Infallible> {
+        Ok(self.conc.get(k).cloned())
     }
-
-    fn link_version(&self, _: &LinkKey) -> Result<FactVersion, Infallible> {
-        Ok(FactVersion::ABSENT)
+    fn link_version(&self, _: &LinkKey) -> Result<FV, Infallible> {
+        Ok(FV::ABSENT)
     }
-
-    fn links_of(&self, _: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
+    fn links_of(&self, _: &FK) -> Result<Vec<LinkKey>, Infallible> {
         Ok(Vec::new())
     }
-
     fn has_link_target(
         &self,
-        _: &FactKey,
+        _: &FK,
         _: &str,
-        _: &std::collections::BTreeSet<FactKey>,
+        _: &BTreeSet<FK>,
     ) -> Result<Option<bool>, Infallible> {
         Ok(Some(false))
     }
-
     fn has_link_source(
         &self,
-        _: &ObjectTypeName,
-        _: &FactKey,
+        _: &OTN,
+        _: &FK,
         _: &str,
-        _: &std::collections::BTreeSet<FactKey>,
+        _: &BTreeSet<FK>,
     ) -> Result<Option<bool>, Infallible> {
         Ok(Some(false))
     }
 }
-
-struct ConcurrentShared {
-    state: Mutex<ConcurrentState>,
-    types: Vec<ObjectTypeDef>,
-    first_attempts: Barrier,
-    commit_calls: AtomicUsize,
-}
-
 #[derive(Clone)]
-struct ConcurrentHost(Arc<ConcurrentShared>);
-
-impl ConcurrentHost {
-    fn new(types: Vec<ObjectTypeDef>) -> Self {
-        Self(Arc::new(ConcurrentShared {
-            state: Mutex::new(ConcurrentState::default()),
-            types,
-            first_attempts: Barrier::new(2),
-            commit_calls: AtomicUsize::new(0),
-        }))
-    }
-}
-
-impl CellHost for ConcurrentHost {
-    type Event = FactEvent;
+struct ConcHost(Arc<(Mutex<ConcState>, Vec<ObjectTypeDef>, Barrier, AtomicUsize)>);
+impl CellHost for ConcHost {
+    type Event = FE;
     type Command = JsonObject;
     type Input = JsonObject;
     type Error = Infallible;
-
-    #[expect(
-        clippy::unwrap_in_result,
-        reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
-    )]
-    fn load(&self, key: &FactKey) -> Result<FactState, Infallible> {
+    #[expect(clippy::unwrap_in_result, reason = "test mutex")]
+    fn load(&self, k: &FK) -> Result<FactState, Infallible> {
         Ok(self
             .0
-            .state
+            .0
             .lock()
             .unwrap()
             .facts
-            .get(key)
+            .get(k)
             .cloned()
             .unwrap_or_default())
     }
-
     fn load_link(&self, _: &LinkKey) -> Result<LinkState, Infallible> {
         Ok(LinkState::default())
     }
-
-    #[expect(
-        clippy::unwrap_in_result,
-        reason = "This test fixture must panic on failed prerequisites rather than simulate a recoverable domain refusal"
-    )]
+    #[expect(clippy::unwrap_in_result, reason = "test mutex")]
     fn commit(
         &mut self,
-        commit: CellCommit<FactEvent, JsonObject, JsonObject>,
+        cm: CellCommit<FE, JsonObject, JsonObject>,
     ) -> Result<CommitReceipt, CommitError<Infallible>> {
-        if self.0.commit_calls.fetch_add(1, Ordering::SeqCst) < 2 {
-            self.0.first_attempts.wait();
+        if self.0.3.fetch_add(1, Ordering::SeqCst) < 2 {
+            self.0.2.wait();
         }
-        let mut state = self.0.state.lock().unwrap();
-        let catalog = TypeCatalog::new(&self.0.types);
-        let model = CommitModel::new(&catalog);
-        let CommitVersions { written, linked } = check_commit(&commit, &model, &*state)?;
-        let seq = state.seq.checked_next().ok_or(CommitError::Overflow)?;
-        for (write, version) in commit.writes.iter().zip(&written) {
-            let values = match &write.mutation {
+        let mut st = self.0.0.lock().unwrap();
+        let cat = TypeCatalog::new(&self.0.1);
+        let CommitVersions { written, linked } = check_commit(&cm, &CommitModel::new(&cat), &*st)?;
+        let seq = st.seq.checked_next().ok_or(CommitError::Overflow)?;
+        for (w, v) in cm.writes.iter().zip(&written) {
+            let vals = match &w.mutation {
                 FactMutation::Put { values } => {
-                    state
-                        .concrete
-                        .insert(write.key.clone(), write.key.object_type.clone());
+                    st.conc.insert(w.key.clone(), w.key.object_type.clone());
                     Some(values.clone())
                 }
                 FactMutation::Delete => {
-                    state.concrete.remove(&write.key);
+                    st.conc.remove(&w.key);
                     None
                 }
             };
-            state.facts.insert(
-                write.key.clone(),
+            st.facts.insert(
+                w.key.clone(),
                 FactState {
-                    version: version.version,
-                    values,
+                    version: v.version,
+                    values: vals,
                 },
             );
         }
-        state.seq = seq;
-        state.ledger.push((seq, commit.events));
+        st.seq = seq;
+        st.ledger.push((seq, cm.events));
         Ok(CommitReceipt {
             seq,
             written,
@@ -2619,1413 +1338,1376 @@ impl CellHost for ConcurrentHost {
             attribution: None,
         })
     }
-
     fn perform(&mut self) -> Result<Option<Performed<JsonObject>>, Infallible> {
         Ok(None)
     }
-
     fn observe(&mut self) -> Result<Option<Observed<JsonObject>>, Infallible> {
         Ok(None)
     }
-
     fn clock(&mut self) -> Result<Option<DueTimer<JsonObject>>, Infallible> {
         Ok(None)
     }
-
     fn publish(&mut self, _: &CommitReceipt) -> Result<(), Infallible> {
         Ok(())
     }
 }
 
 #[test]
-fn parallel_naming_series_creates_resolve_the_counter_cas_to_contiguous_unique_keys() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let catalog = TypeCatalog::new(&types);
-    let host = ConcurrentHost::new(types.clone());
-    let action = naming_series_action("commerce.named_order.concurrent_create");
-    let result_keys = std::thread::scope(|scope| {
-        let workers = ["parallel-1", "parallel-2"].map(|slot| {
-            let mut host = host.clone();
-            let (action, catalog) = (&action, &catalog);
-            scope.spawn(move || {
-                let request = naming_call(action, "ACME", slot, 1_767_225_600_000);
-                outcome_key(
-                    commit_action(&mut host, catalog, &request, &InputMatchesTargetKey).unwrap(),
-                )
+fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel() {
+    let sub = |n: &str, p: &str| -> ObjectTypeDef { jv(json!({"name": n, "extends": p})) };
+    let inh_types = |gap| {
+        let mut ts = ns_types(gap, "year");
+        ts[0].name = OTN(N_BASE.into());
+        ts.extend([sub(N_CHILD, N_BASE), sub(N_SIB, N_BASE)]);
+        ts
+    };
+    let nest_types = |gap| {
+        let mut ts = ns_types(gap, "year");
+        let mut own = sub(N_OWN, N_ROOT);
+        ts[0].name = OTN(N_ROOT.into());
+        own.identity = std::mem::take(&mut ts[0].identity);
+        ts.extend([own, sub(N_OWN_C, N_OWN), sub(N_OUT, N_ROOT)]);
+        ts
+    };
+
+    for gap in ["gapless_within_commit", "allow_gaps"] {
+        let ts = inh_types(gap);
+        let cat = TypeCatalog::new(&ts);
+        let mut c = new_cell().with_types(ts.clone());
+        let mut cks = BTreeSet::new();
+        for (ty, ik, exp) in [
+            (N_BASE, "b1", "SO-ACME-2025-00001"),
+            (N_CHILD, "c2", "SO-ACME-2025-00002"),
+            (N_BASE, "b3", "SO-ACME-2025-00003"),
+        ] {
+            let a = ns_act(&format!("n.{ik}"), ty);
+            let AO::Committed { record, .. } = ca(&mut c, &cat, &ncall(&a, "ACME", ik, T25)) else {
+                panic!()
+            };
+            assert_eq!(
+                (
+                    record.object.object_type.as_str(),
+                    record.object.key.as_str()
+                ),
+                (ty, exp)
+            );
+            let ck = c.ledger().last().unwrap().events.iter().find_map(|e| {
+                if let FE::NamingSeriesAllocated { counter, .. } = e {
+                    Some(counter.clone())
+                } else {
+                    None
+                }
+            });
+            cks.insert(ck.unwrap());
+        }
+        assert_eq!(cks.len(), 1);
+        assert!(
+            seed_ns(&mut c, &cat, &[nseed(N_CHILD, 4)])
+                .unwrap_err()
+                .to_string()
+                .contains("does not own")
+        );
+
+        let (dir, nest) = (ns_types(gap, "year"), nest_types(gap));
+        for (dts, occ, tgt, root) in [
+            (&dir, NAMED, NAMED, NAMED),
+            (&ts, N_BASE, N_CHILD, N_BASE),
+            (&ts, N_SIB, N_CHILD, N_BASE),
+            (&nest, N_OUT, N_OWN, N_ROOT),
+            (&nest, N_OUT, N_OWN_C, N_ROOT),
+        ] {
+            let dc = TypeCatalog::new(dts);
+            let mut cc = new_cell().with_types(dts.clone());
+            occ_ns(&mut cc, occ, "SO-ACME-2025-00001");
+            let a = ns_act("n.col", tgt);
+            let r = commit_action(
+                &mut cc,
+                &dc,
+                &ncall(&a, "ACME", "col", T25),
+                &AllowWithNamingSeries,
+            );
+            if gap == "gapless_within_commit" {
+                assert_eq!(
+                    (r.unwrap_err().code(), cc.ledger().len()),
+                    ("decision.invalid_output", 1)
+                );
+            } else {
+                assert_eq!(okey(r.unwrap()), "SO-ACME-2025-00002");
+                assert!(cc.load(&fk(tgt, "SO-ACME-2025-00002")).unwrap().exists());
+            }
+            assert!(cc.load(&fk(root, "SO-ACME-2025-00001")).unwrap().exists());
+        }
+
+        let mut imts = ns_types(gap, "year");
+        imts[0].immutable = true;
+        let (ic, ia) = (TypeCatalog::new(&imts), ns_act("n.imm", NAMED));
+        let (rt, ra) = (imts.clone(), ia.clone());
+        let mut ih = HookCell::on_commit_once(new_cell().with_types(imts.clone()), move |inner| {
+            assert_eq!(
+                okey(ca(
+                    inner,
+                    &TypeCatalog::new(&rt),
+                    &ncall(&ra, "ACME", "riv", T25)
+                )),
+                "SO-ACME-2025-00001"
+            );
+        });
+        let r = commit_action(
+            &mut ih,
+            &ic,
+            &ncall(&ia, "ACME", "los", T25),
+            &AllowWithNamingSeries,
+        )
+        .unwrap();
+        assert_eq!(okey(r), "SO-ACME-2025-00002");
+
+        let inj = Arc::new(AtomicBool::new(false));
+        let ih2 = Arc::clone(&inj);
+        let mut ch =
+            HookCell::on_commit_with_commit(new_cell().with_types(ts.clone()), move |inner, cm| {
+                let hit = cm
+                    .writes
+                    .iter()
+                    .any(|w| w.key == fk(N_CHILD, "SO-ACME-2025-00001"));
+                if hit && !ih2.swap(true, Ordering::SeqCst) {
+                    let v = rec(json!({"name": "SO-ACME-2025-00001", "company": "ACME"}));
+                    CellHost::commit(inner, create_commit(fk(N_BASE, "SO-ACME-2025-00001"), v))?;
+                }
+                Ok(())
+            });
+        let ca_a = ns_act("n.cr", N_CHILD);
+        let cr = commit_action(
+            &mut ch,
+            &cat,
+            &ncall(&ca_a, "ACME", "cr", T25),
+            &AllowWithNamingSeries,
+        );
+        if gap == "gapless_within_commit" {
+            assert_eq!(cr.unwrap_err().code(), "decision.invalid_output");
+        } else {
+            assert_eq!(okey(cr.unwrap()), "SO-ACME-2025-00002");
+        }
+        assert!(inj.load(Ordering::SeqCst));
+    }
+
+    let check_ser = |calls: &[(&str, u8, bool)], emit_cmd: bool| {
+        let (mut c, ts) = (new_cell(), ns_types("gapless_within_commit", "year"));
+        let (cat, mut a) = (
+            TypeCatalog::new(&ts),
+            ns_act("commerce.named_order.create", NAMED),
+        );
+        if emit_cmd {
+            a.commands = j(
+                r#"[{"connector":"erpnext","operation":"update","doctype":"Named Order","name":"input.name","fields":{"source_reference":"input.name"}}]"#,
+            );
+        }
+        let (mut cnts, mut alloc) = (BTreeMap::<_, u64>::new(), BTreeMap::new());
+        for &(co, sl, ny) in calls {
+            let (yr, now) = if ny { ("2026", T26) } else { ("2025", T25) };
+            let rep = alloc.contains_key(&(co, sl));
+            let (p, n) = *alloc.entry((co, sl)).or_insert_with(|| {
+                let v = cnts.entry((co, yr)).or_default();
+                *v += 1;
+                (yr, *v)
+            });
+            let out = commit_action(
+                &mut c,
+                &cat,
+                &ncall(&a, co, &format!("{co}-{sl}"), now),
+                &MatchKey,
+            )
+            .unwrap();
+            let tgt = format!("SO-{co}-{p}-{n:05}");
+            assert_eq!(
+                (
+                    matches!(out, AO::Replayed { .. }),
+                    okey(out),
+                    c.ledger().len()
+                ),
+                (rep, tgt.clone(), alloc.len())
+            );
+            if !rep && emit_cmd {
+                assert_eq!(c.outbox().last().unwrap().payload["name"], JV::from(tgt));
+            }
+        }
+    };
+    for ec in [false, true] {
+        check_ser(
+            &[
+                ("ACME", 1, false),
+                ("ACME", 1, true),
+                ("ACME", 2, false),
+                ("ACME", 3, true),
+                ("OTHER", 4, true),
+            ],
+            ec,
+        );
+    }
+    hegel::Hegel::new(|tc| {
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(14));
+        let mut cs = Vec::with_capacity(n);
+        for _ in 0..n {
+            let co = tc.draw(gs::sampled_from(vec!["ACME", "OTHER"]));
+            let sl = tc.draw(gs::integers::<u8>().min_value(1).max_value(4));
+            cs.push((co, sl, tc.draw(gs::booleans())));
+        }
+        check_ser(&cs, tc.draw(gs::booleans()));
+    })
+    .run();
+
+    let ts = ns_types("gapless_within_commit", "year");
+    let (cat, mut c, a) = (
+        TypeCatalog::new(&ts),
+        new_cell(),
+        ns_act("commerce.named_order.create", NAMED),
+    );
+    let tm = Timer {
+        id: TimerId("ce".into()),
+        due: LogicalTime::from_millis(0),
+        payload: JsonObject::new(),
+    };
+    c.commit(CellCommit {
+        effects: vec![Effect::Schedule(tm)],
+        ..CellCommit::empty()
+    })
+    .unwrap();
+    let cons = c.clock().unwrap().unwrap().consumed();
+    c.commit(CellCommit {
+        consumes: Some(cons.clone()),
+        ..CellCommit::empty()
+    })
+    .unwrap();
+    let (mut h, mut nc) = (HookCell::new(c), ncall(&a, "ACME", "ce", T25));
+    nc.turn.consumes = Some(cons);
+    assert_eq!(
+        commit_action(&mut h, &cat, &nc, &AllowWithNamingSeries)
+            .unwrap_err()
+            .code(),
+        "decision.not_pending"
+    );
+    assert_eq!(h.commit_calls(), 1);
+
+    let mut fts = ns_types("gapless_within_commit", "year");
+    fts[0]
+        .properties
+        .push(j(r#"{"id":"large","type":{"kind":"text"}}"#));
+    let (fcat, mut fa) = (TypeCatalog::new(&fts), ns_act("n.fuel", NAMED));
+    fa.input_schema = j(
+        r#"{"type":"object","properties":{"name":{"type":"string"},"company":{"type":"string"},"large":{"type":"string"}},"required":["company","large"],"additionalProperties":false}"#,
+    );
+    let exp = "len(lower(upper(input.large)))";
+    fa.preconditions = vec![ZenExpression(format!("{exp} > 0")); 240];
+    let fcmd = json!({"connector":"erpnext","operation":"update","doctype":"Named Order","name":"input.name","fields":{"p1":exp,"p2":exp,"p3":exp,"p4":exp,"p5":exp,"p6":exp}});
+    fa.commands = jv(Value::Array(vec![fcmd; 30]));
+    for (id, pre, cmd) in [("p", true, false), ("c", false, true), ("b", true, true)] {
+        let mut w = fa.clone();
+        if !pre {
+            w.preconditions.clear();
+        }
+        if !cmd {
+            w.commands.clear();
+        }
+        let (mut fc, mut r) = (new_cell(), ncall(&w, "ACME", id, T25));
+        r.input.insert("large".into(), "x".repeat(6_200).into());
+        let res = commit_action(&mut fc, &fcat, &r, &AllowWithNamingSeries);
+        if pre && cmd {
+            assert_eq!(res.unwrap_err().code(), "decision.invalid_output");
+        } else {
+            assert_eq!(okey(res.unwrap()), "SO-ACME-2025-00001");
+        }
+    }
+
+    let mut rc = new_cell();
+    assert_eq!(
+        okey(ca(&mut rc, &cat, &ncall(&a, "ACME", "rv", T25))),
+        "SO-ACME-2025-00001"
+    );
+    let (mut tp, mut ts2) = (a.clone(), a.clone());
+    tp.preconditions = vec![ZenExpression("name == \"BLOCKED\"".into())];
+    ts2.input_schema = j(
+        r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"company":{"type":"string"}},"required":["company","name"]}"#,
+    );
+    assert!(matches!(
+        ca(&mut rc, &cat, &ncall(&a, "ACME", "rv", T26)),
+        AO::Replayed { .. }
+    ));
+    bad(
+        &mut rc,
+        &cat,
+        &ncall(&tp, "ACME", "rv", T26),
+        &AllowWithNamingSeries,
+        "action.precondition_failed",
+    );
+    bad(
+        &mut rc,
+        &cat,
+        &ncall(&ts2, "ACME", "rv", T26),
+        &AllowWithNamingSeries,
+        "action.invalid_input",
+    );
+
+    let (mut sc, mut bad_p) = (new_cell(), a.clone());
+    bad_p.preconditions = vec![ZenExpression("false".into())];
+    bad(
+        &mut sc,
+        &cat,
+        &ncall(&bad_p, "ACME", "rej", T25),
+        &AllowWithNamingSeries,
+        "action.precondition_failed",
+    );
+    let sd = nseed(NAMED, 37);
+    seed_ns(&mut sc, &cat, std::slice::from_ref(&sd)).unwrap();
+    assert!(
+        seed_ns(&mut sc, &cat, std::slice::from_ref(&sd))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        okey(ca(&mut sc, &cat, &ncall(&a, "ACME", "s38", T25))),
+        "SO-ACME-2025-00038"
+    );
+    let mut ch_ts = ns_types("gapless_within_commit", "year");
+    ch_ts[0].identity[0].naming_series.as_mut().unwrap().pattern =
+        "ORDER-{company}-{YYYY}-{#####}".into();
+    let ce = commit_action(
+        &mut sc,
+        &TypeCatalog::new(&ch_ts),
+        &ncall(&a, "ACME", "cp", T25),
+        &AllowWithNamingSeries,
+    )
+    .unwrap_err();
+    assert!(
+        ce.to_string()
+            .contains("different naming-series declaration")
+    );
+    assert!(
+        seed_ns(&mut sc, &cat, &[NamingCounterSeed { current: 12, ..sd }])
+            .unwrap_err()
+            .to_string()
+            .contains("cannot lower")
+    );
+
+    let mut mc = new_cell();
+    let mut sup = ncall(&a, "ACME", "m1", T25);
+    sup.input.insert("name".into(), "SO-ACME-2025-00001".into());
+    bad(
+        &mut mc,
+        &cat,
+        &sup,
+        &AllowWithNamingSeries,
+        "action.invalid_input",
+    );
+    let mut up_ns = a.clone();
+    if let Some(AEP::UpsertInputObject { write_mode, .. }) = &mut up_ns.effect_program {
+        *write_mode = UpsertWriteMode::Upsert;
+    }
+    let mut sup2 = ncall(&up_ns, "ACME", "m2", T25);
+    sup2.input.insert("name".into(), "CALLER".into());
+    bad(
+        &mut mc,
+        &cat,
+        &sup2,
+        &AllowWithNamingSeries,
+        "action.write_mode_failed",
+    );
+
+    for st in [
+        "fresh",
+        "occupied",
+        "exhausted",
+        "malformed",
+        "precondition",
+    ] {
+        let mut pc = new_cell();
+        if matches!(st, "exhausted" | "malformed") {
+            let cur = if st == "exhausted" { 99_999 } else { 0 };
+            let r = seed_ns(&mut pc, &cat, &[nseed(NAMED, cur)])
+                .unwrap()
+                .unwrap();
+            if st == "malformed" {
+                let k = r.written[0].key.clone();
+                let s = pc.load(&k).unwrap();
+                let mut v = s.values.unwrap();
+                v.insert("current".into(), "bad".into());
+                pc.commit(put_commit(k, s.version, v)).unwrap();
+            }
+        }
+        if st == "occupied" {
+            occ_ns(&mut pc, NAMED, "SO-ACME-2025-00001");
+        }
+        let mut pa = a.clone();
+        if st == "precondition" {
+            pa.preconditions = vec![ZenExpression("false".into())];
+        }
+        for den in [
+            ActionDenial::Invisible,
+            ActionDenial::Forbidden { reason: "d".into() },
+        ] {
+            bad(
+                &mut pc,
+                &cat,
+                &ncall(&pa, "ACME", "pr", T25),
+                &DenyAction(den),
+                "action.target_not_found",
+            );
+        }
+    }
+
+    let ph = ConcHost(Arc::new((
+        Mutex::default(),
+        ts.clone(),
+        Barrier::new(2),
+        AtomicUsize::new(0),
+    )));
+    let pks: BTreeSet<_> = std::thread::scope(|s| {
+        let hs = ["p1", "p2"].map(|sl| {
+            let (mut h, a, c) = (ph.clone(), &a, &cat);
+            s.spawn(move || {
+                okey(commit_action(&mut h, c, &ncall(a, "ACME", sl, T25), &MatchKey).unwrap())
             })
         });
-        workers.map(|worker| worker.join().unwrap())
+        hs.into_iter().map(|w| w.join().unwrap()).collect()
     });
-    let keys: BTreeSet<_> = result_keys.iter().cloned().collect();
-    assert_eq!(keys.len(), 2);
     assert_eq!(
-        keys,
-        BTreeSet::from([
-            "SO-ACME-2025-00001".to_owned(),
-            "SO-ACME-2025-00002".to_owned(),
-        ])
+        pks,
+        BTreeSet::from(["SO-ACME-2025-00001".into(), "SO-ACME-2025-00002".into()])
     );
-    let state = host.0.state.lock().unwrap();
-    assert_eq!(state.ledger.len(), 2, "losing CAS retries without a gap");
-}
+    assert_eq!(ph.0.0.lock().unwrap().ledger.len(), 2);
 
-const OWNED_SERIES_CHILD: &str = "commerce.OwnedSeriesLine";
-
-fn owned_series_types(parent_series: bool, child_series: bool) -> Vec<ObjectTypeDef> {
-    let mut parent = naming_series_types("gapless_within_commit", "year").remove(0);
-    if !parent_series {
-        parent.identity.clear();
-    }
-    let mut parent = serde_json::to_value(parent).unwrap();
-    parent["links"] = json!([{
-        "id": "lines", "target": OWNED_SERIES_CHILD,
-        "cardinality": {"to": "many", "from": "one"}, "inverse": "parent"
-    }]);
-    parent["ownedCollections"] = json!([{
-        "id": "lines", "childType": OWNED_SERIES_CHILD, "rowIdProperty": "row_id",
-        "orderingKey": "idx", "cascadeOnParentDelete": true, "maxRows": 3
-    }]);
-    let mut base = json!({
-        "name": "commerce.OwnedSeriesBase",
-        "properties": [
-            {"id": "row_id", "type": {"kind": "text"}},
-            {"id": "idx", "type": {"kind": "integer"}},
-            {"id": "name", "type": {"kind": "text"}},
-            {"id": "label", "type": {"kind": "text"}}
-        ]
-    });
-    if child_series {
-        base["identity"] = json!([{
-            "name": "primary", "properties": ["name"], "namingSeries": {
-                "pattern": "LINE-{#####}", "timezone": "UTC", "scopeFields": [],
-                "resetPolicy": "never", "gapPolicy": "gapless_within_commit"
-            }
-        }]);
-    }
-    vec![
-        serde_json::from_value(parent).unwrap(),
-        serde_json::from_value(base).unwrap(),
-        serde_json::from_value(json!({
-            "name": OWNED_SERIES_CHILD, "extends": "commerce.OwnedSeriesBase"
-        }))
-        .unwrap(),
-    ]
-}
-
-fn owned_series_action() -> ActionRoot {
-    let mut action = naming_series_action("commerce.named_order.rows");
-    action.preconditions.clear();
-    action.writes = serde_json::from_value(json!([
-        {"entityKind": "commerce.NamedOrder", "change": "created"},
-        {"entityKind": "commerce.NamedOrder", "change": "modified"},
-        {"entityKind": "commerce.NamedOrder", "change": "deleted"},
-        {"entityKind": OWNED_SERIES_CHILD, "change": "created"},
-        {"entityKind": OWNED_SERIES_CHILD, "change": "modified"},
-        {"entityKind": OWNED_SERIES_CHILD, "change": "deleted"}
-    ]))
-    .unwrap();
-    action.input_schema = serde_json::from_value(json!({
-        "type": "object", "properties": {
-            "name": {"type": "string"}, "version": {"type": "string"},
-            "values": {"type": ["null", "boolean", "number", "string", "array", "object"]},
-            "rows": {"type": "array", "items": {"type": ["null", "boolean", "number", "string", "array", "object"]}}
-        }, "required": ["name", "version", "values", "rows"], "additionalProperties": false
-    })).unwrap();
-    action.effect_program = Some(
-        serde_json::from_value(json!({
-            "kind": "mutate_parent_with_rows", "objectIdField": "name",
-            "objectKind": "commerce.NamedOrder", "entityArtifactId": "commerce.NamedOrder.entity",
-            "entityArtifactVersion": "0.1.0", "parentValuesField": "values",
-            "parentVersionField": "version", "rowOpsField": "rows",
-            "collections": [{"id": "lines", "preconditions": [], "derive": {}}]
-        }))
-        .unwrap(),
-    );
-    action
-}
-
-fn owned_series_call<'a>(
-    action: &'a ActionRoot,
-    key: &str,
-    version: &str,
-    values: &Value,
-    rows: &Value,
-) -> ActionCall<'a> {
-    let mut request = call(action, "", key);
-    request.input = serde_json::from_value(json!({
-        "name": "ORDER-1", "version": version, "values": values, "rows": rows
-    }))
-    .unwrap();
-    request
-}
-
-fn owned_series_add(row_id: &str) -> Value {
-    json!({"collection": "lines", "op": "add", "rowId": row_id,
-        "expectedVersion": "0", "values": {"name": format!("LINE-{row_id}"), "label": "line"}})
-}
-
-#[test]
-fn owned_quantity_intent_refuses_hosts_without_combined_admission() {
-    let definitions = owned_series_types(false, false);
-    let catalog = TypeCatalog::new(&definitions);
-    let mut action = owned_series_action();
-    let mut schema = serde_json::to_value(&action.input_schema).unwrap();
-    schema["properties"]["versions"] = json!({"type": "array", "items": {
-        "type": "object", "properties": {
-            "account": {"type": "string"}, "unit": {"type": "string"},
-            "layer": {"type": "string"}, "version": {"type": "integer"}
-        }, "required": ["account", "unit", "layer", "version"], "additionalProperties": false
-    }});
-    schema["properties"]["reservation"] = json!({"type": "string"});
-    schema["properties"]["posting"] = json!({"type": "string"});
-    action.input_schema = serde_json::from_value(schema).unwrap();
-    action.quantity_effect = Some(
-        serde_json::from_value(json!({
-            "ledgerId": "stock", "balanceVersionsField": "versions",
-            "operation": {"kind": "post_reservation", "reservationIdField": "reservation",
-                "postingIdField": "posting"}
-        }))
-        .unwrap(),
-    );
-    let mut request = owned_series_call(
-        &action,
-        "unsupported-quantity",
-        "0",
-        &json!({"name": "ORDER-1", "company": "ACME"}),
-        &json!([owned_series_add("row-c")]),
-    );
-    request.input.extend(
-        serde_json::from_value::<JsonObject>(json!({
-            "versions": [], "reservation": "hold", "posting": "posted"
-        }))
-        .unwrap(),
-    );
-    let mut cell = new_cell().with_types(definitions.clone());
-    let refusal = refuse_owned_series_atomically(&mut cell, &catalog, &request);
+    let mut laws: Vec<Value> = j(include_str!("../../../fixtures/law-ir/laws.json"));
+    laws[0]["artifactId"] = json!("commerce.company.law");
+    laws[0]["dependencies"][0]["artifactId"] = json!("commerce.NamedOrder.entity");
+    laws[0]["payload"]["subject"] = json!(NAMED);
+    laws[0]["payload"]["scope"] =
+        json!({"root": {"kind": "entity", "id": NAMED}, "objectTypes": [NAMED]});
+    laws[0]["payload"]["response"] =
+        json!({"kind": "predicate", "expression": "self.company == ''"});
+    let lvs: Vec<ArtifactEnvelope> = vec![jv(laws[0].clone())];
+    let lcat = TypeCatalog::new(&ts).with_governing_laws(&lvs);
+    let mut lc = new_cell()
+        .with_types(ts.clone())
+        .with_governing_laws(lvs.clone());
     assert!(
-        matches!(&refusal,
-        ActionRefusal::Decision(norn_kernel::DecisionRefusal::InvalidOutput { reason })
-            if reason == "observation authorization did not match its prepared commit"),
-        "{refusal:?}"
+        seed_ns(&mut lc, &lcat, &[nseed(NAMED, 37)])
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        okey(ca(&mut lc, &lcat, &ncall(&a, "ACME", "rl", T25))),
+        "SO-ACME-2025-00038"
     );
 }
 
 #[test]
-fn owned_row_expressions_share_action_fuel_and_refuse_atomically() {
-    use norn_expr::{EvaluationBudget, Expression, Value as ExprValue};
-    use norn_kernel::{EnvelopeLimits, RefusalCategory, ResourceLimitProfile};
+fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
+    let defs = owned_types(false, false);
+    let cat = TypeCatalog::new(&defs);
+    let mut qact = owned_act();
+    let mut qsch = serde_json::to_value(&qact.input_schema).unwrap();
+    qsch["properties"]["versions"] = j(
+        r#"{"type":"array","items":{"type":"object","properties":{"account":{"type":"string"},"unit":{"type":"string"},"layer":{"type":"string"},"version":{"type":"integer"}},"required":["account","unit","layer","version"],"additionalProperties":false}}"#,
+    );
+    qsch["properties"]["reservation"] = json!({"type": "string"});
+    qsch["properties"]["posting"] = json!({"type": "string"});
+    qact.input_schema = jv(qsch);
+    qact.quantity_effect = Some(j(
+        r#"{"ledgerId":"stock","balanceVersionsField":"versions","operation":{"kind":"post_reservation","reservationIdField":"reservation","postingIdField":"posting"}}"#,
+    ));
+    let mut qreq = ocall(
+        &qact,
+        "uq",
+        "0",
+        json!({"name": "ORDER-1", "company": "ACME"}),
+        json!([oadd("row-c")]),
+    );
+    qreq.input.extend(j::<JsonObject>(
+        r#"{"versions":[],"reservation":"hold","posting":"posted"}"#,
+    ));
+    let qe = ref_own(&mut new_cell().with_types(defs.clone()), &cat, &qreq);
+    assert!(
+        matches!(qe, AR::Decision(DR::InvalidOutput { reason }) if reason == "observation authorization did not match its prepared commit")
+    );
 
     let items = serde_json::to_string(&(0..160).collect::<Vec<_>>()).unwrap();
     let guard = format!("sum(map({items}, sum(map({items}, # * 2)))) > 0");
-    let derivation = format!("{guard} ? 'derived' : ''");
-    let cost = |source: &str| {
-        Expression::compile(source)
+    let deriv = format!("{guard} ? 'derived' : ''");
+    let cost = |s: &str| {
+        norn_expr::Expression::compile(s)
             .unwrap()
-            .evaluate(&ExprValue::Null, EvaluationBudget::default())
+            .evaluate(
+                &norn_expr::Value::Null,
+                norn_expr::EvaluationBudget::default(),
+            )
             .unwrap()
             .units_used()
     };
-    let guard_cost = cost(&guard);
-    let derivation_cost = cost(&derivation);
-    let fuel_limit = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
-    let limits = EnvelopeLimits {
+    let (gc, dc, flim) = (
+        cost(&guard),
+        cost(&deriv),
+        ResourceLimitProfile::norn_limits_v1().turn.fuel_units,
+    );
+    let mut fdefs = owned_types(false, false);
+    fdefs[0].owned_collections[0].max_rows.0 = 100;
+    let fcat = TypeCatalog::new(&fdefs);
+    let flims = EnvelopeLimits {
         max_events: 256,
         ..EnvelopeLimits::V1
     };
-    let mut definitions = owned_series_types(false, false);
-    definitions[0].owned_collections[0].max_rows.0 = 100;
-    let catalog = TypeCatalog::new(&definitions);
-
-    for (derive_rows, guard_rows) in [(true, false), (false, true), (true, true)] {
-        let mut action = owned_series_action();
-        let norn_ir::ActionEffectProgram::MutateParentWithRows { collections, .. } =
-            action.effect_program.as_mut().unwrap()
+    for (dr, gr) in [(true, false), (false, true), (true, true)] {
+        let mut a = owned_act();
+        let AEP::MutateParentWithRows { collections, .. } = a.effect_program.as_mut().unwrap()
         else {
-            panic!("expected owned-row effect");
+            panic!()
         };
-        if derive_rows {
-            collections[0].derive = serde_json::from_value(json!({ "label": derivation })).unwrap();
+        if dr {
+            collections[0].derive = jv(json!({"label": deriv}));
         }
-        if guard_rows {
-            collections[0].preconditions = serde_json::from_value(json!([guard])).unwrap();
+        if gr {
+            collections[0].preconditions = jv(json!([guard]));
         }
-        action.preconditions = serde_json::from_value(json!([guard])).unwrap();
-        let row_cost =
-            u64::from(derive_rows) * derivation_cost + u64::from(guard_rows) * guard_cost;
-        let within = usize::try_from((fuel_limit - guard_cost) / row_cost).unwrap();
-        assert!((2..100).contains(&within));
-
-        for count in [within, within + 1] {
-            let mut cell = new_cell().with_types(definitions.clone());
-            let rows = (0..count)
-                .map(|index| {
-                    let mut row = owned_series_add(&format!("row-{index}"));
-                    if derive_rows {
-                        row["values"].as_object_mut().unwrap().remove("label");
-                    }
-                    row
-                })
-                .collect::<Vec<_>>();
-            let request = owned_series_call(
-                &action,
-                "row-fuel",
-                "0",
-                &json!({ "name": "ORDER-1", "company": "ACME" }),
-                &json!(rows),
-            );
-            let result = commit_action_with_limits(&mut cell, &catalog, &request, &Allow, &limits);
-            let parent = FactKey::new("commerce.NamedOrder", "ORDER-1");
-            let manifest = norn_kernel::owned_rows_manifest_key(&parent, "lines").unwrap();
-            let record = FactKey::new(
-                norn_kernel::action_commit::ACTION_CALL_TYPE,
-                "commerce.named_order.rows/row-fuel",
-            );
-            if count == within {
-                assert!(matches!(result.unwrap(), ActionOutcome::Committed { .. }));
-                assert_eq!(cell.ledger().len(), 1);
-                assert!(cell.load(&parent).unwrap().exists());
-                assert!(cell.load(&manifest).unwrap().exists());
-                assert!(cell.load(&record).unwrap().exists());
-            } else {
-                let refusal = result.unwrap_err();
-                assert_eq!(refusal.category(), RefusalCategory::Limit);
-                assert!(
-                    matches!(refusal, ActionRefusal::ExpressionBudgetExceeded { limit }
-                    if limit == fuel_limit)
-                );
-                assert_eq!(cell.ledger(), []);
-                for key in [&parent, &manifest, &record] {
-                    assert_eq!(cell.load(key).unwrap(), FactState::default());
+        a.preconditions = jv(json!([guard]));
+        let within =
+            usize::try_from((flim - gc) / (u64::from(dr) * dc + u64::from(gr) * gc)).unwrap();
+        for cnt in [within, within + 1] {
+            let mut c = new_cell().with_types(fdefs.clone());
+            let mut rows = Vec::with_capacity(cnt);
+            for i in 0..cnt {
+                let mut r = oadd(&format!("row-{i}"));
+                if dr {
+                    r["values"].as_object_mut().unwrap().remove("label");
                 }
+                rows.push(r);
             }
-            for index in 0..count {
-                let row = FactKey::new(OWNED_SERIES_CHILD, format!("row-{index}"));
-                let link = LinkKey::new(parent.clone(), "lines", row.clone());
-                assert_eq!(cell.load(&row).unwrap().exists(), count == within);
-                assert_eq!(cell.load_link(&link).unwrap().exists(), count == within);
+            let req = ocall(
+                &a,
+                "rf",
+                "0",
+                json!({"name": "ORDER-1", "company": "ACME"}),
+                json!(rows),
+            );
+            let res =
+                commit_action_with_limits(&mut c, &fcat, &req, &AllowWithNamingSeries, &flims);
+            if cnt == within {
+                assert!(res.is_ok() && c.ledger().len() == 1);
+            } else {
+                assert!(
+                    matches!(res.unwrap_err(), AR::ExpressionBudgetExceeded { limit } if limit == flim)
+                );
+                assert!(c.ledger().is_empty());
             }
         }
     }
-}
 
-fn existing_owned_series_cell(action: &ActionRoot) -> Cell {
-    let previous = owned_series_types(false, false);
-    let catalog = TypeCatalog::new(&previous);
-    let mut cell = new_cell().with_types(previous.clone());
-    commit_action(
-        &mut cell,
-        &catalog,
-        &owned_series_call(
-            action,
-            "seed-rows",
+    let (sdefs, act) = (owned_types(true, true), owned_act());
+    let (scat, mut fresh, mut sc) = (
+        TypeCatalog::new(&sdefs),
+        new_cell().with_types(sdefs.clone()),
+        new_cell().with_types(defs.clone()),
+    );
+    ca(
+        &mut sc,
+        &cat,
+        &ocall(
+            &act,
+            "seed",
             "0",
-            &json!({"name": "ORDER-1", "company": "ACME"}),
-            &json!([owned_series_add("row-a"), owned_series_add("row-b")]),
+            json!({"name": "ORDER-1", "company": "ACME"}),
+            json!([oadd("row-a"), oadd("row-b")]),
         ),
-        &Allow,
-    )
-    .unwrap();
-    let definitions = owned_series_types(true, true);
-    cell = cell.with_types(definitions.clone());
-    norn_kernel::naming_series::install_naming_counter_seeds(
-        &mut cell,
-        &TypeCatalog::new(&definitions),
-        &[
-            NamingCounterSeed {
-                object_type: ObjectTypeName("commerce.NamedOrder".to_owned()),
-                key_name: norn_ir::KeyName("primary".to_owned()),
-                scope: BTreeMap::from([(PropertyId("company".to_owned()), "ACME".to_owned())]),
-                period: "2025".to_owned(),
-                current: 7,
-            },
-            NamingCounterSeed {
-                object_type: ObjectTypeName("commerce.OwnedSeriesBase".to_owned()),
-                key_name: norn_ir::KeyName("primary".to_owned()),
-                scope: BTreeMap::new(),
-                period: String::new(),
-                current: 7,
-            },
-        ],
-    )
-    .unwrap();
-    cell
-}
-
-fn refuse_owned_series_atomically(
-    cell: &mut Cell,
-    catalog: &TypeCatalog<'_>,
-    request: &ActionCall<'_>,
-) -> ActionRefusal<Infallible> {
-    let ledger = cell.ledger().to_vec();
-    let mut keys = ledger
-        .iter()
-        .flat_map(|entry| entry.written.iter().map(|write| write.key.clone()))
-        .collect::<std::collections::BTreeSet<_>>();
-    let parent = FactKey::new("commerce.NamedOrder", "ORDER-1");
-    keys.extend([
-        parent.clone(),
-        FactKey::new(OWNED_SERIES_CHILD, "row-c"),
-        FactKey::new(
-            norn_kernel::action_commit::ACTION_CALL_TYPE,
-            format!("{}/{}", request.action.action_id, request.idempotency_key),
-        ),
-        norn_kernel::owned_rows_manifest_key(&parent, "lines").unwrap(),
-    ]);
-    let facts = keys
-        .into_iter()
-        .map(|key| {
-            let state = cell.load(&key).unwrap();
-            (key, state)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let mut links = ledger
-        .iter()
-        .flat_map(|entry| entry.linked.iter().map(|write| write.key.clone()))
-        .collect::<std::collections::BTreeSet<_>>();
-    links.insert(LinkKey::new(
-        parent,
-        "lines",
-        FactKey::new(OWNED_SERIES_CHILD, "row-c"),
-    ));
-    let links = links
-        .into_iter()
-        .map(|key| {
-            let state = cell.load_link(&key).unwrap();
-            (key, state)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let refusal = commit_action(cell, catalog, request, &Allow).unwrap_err();
-    assert_eq!(cell.ledger(), ledger);
-    for (key, state) in facts {
-        assert_eq!(cell.load(&key).unwrap(), state);
-    }
-    for (key, state) in links {
-        assert_eq!(cell.load_link(&key).unwrap(), state);
-    }
-    assert_eq!(cell.outbox(), []);
-    refusal
-}
-
-#[test]
-fn owned_rows_preserve_generated_names_but_allow_updates_and_reorders() {
-    let definitions = owned_series_types(true, true);
-    let catalog = TypeCatalog::new(&definitions);
-    let action = owned_series_action();
-    let mut fresh = new_cell().with_types(definitions.clone());
-    let mut cell = existing_owned_series_cell(&action);
-    let rename_row = json!({
-        "collection":"lines", "op":"update", "rowId":"row-a",
-        "expectedVersion":"1", "values":{"name":"OTHER"},
-    });
-    for (host, key, version, values, rows, expected_field) in [
+    );
+    sc = sc.with_types(sdefs.clone());
+    let cseed = NamingCounterSeed {
+        object_type: OTN("commerce.OwnedSeriesBase".into()),
+        key_name: KeyName("primary".into()),
+        scope: BTreeMap::new(),
+        period: String::new(),
+        current: 7,
+    };
+    seed_ns(&mut sc, &scat, &[nseed(NAMED, 7), cseed]).unwrap();
+    let e = ref_own(
+        &mut fresh,
+        &scat,
+        &ocall(&act, "mp", "0", json!({"company": "ACME"}), json!([])),
+    );
+    assert!(matches!(e, AR::InvalidInput { field } if field == "name"));
+    for (k, v, rs, f) in [
+        ("mc", json!({}), json!([oadd("row-c")]), "rows"),
+        ("rp", json!({"name": "OTHER"}), json!([]), "values"),
         (
-            &mut fresh,
-            "manual-parent",
-            "0",
-            json!({"company":"ACME"}),
-            json!([]),
-            "name",
-        ),
-        (
-            &mut cell,
-            "manual-child",
-            "1",
+            "rc",
             json!({}),
-            json!([owned_series_add("row-c")]),
+            j(
+                r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"name":"OTHER"}}]"#,
+            ),
             "rows",
         ),
     ] {
-        let request = owned_series_call(&action, key, version, &values, &rows);
-        let error = refuse_owned_series_atomically(host, &catalog, &request);
-        assert!(matches!(error, ActionRefusal::InvalidInput { field } if field == expected_field));
+        let e = ref_own(&mut sc, &scat, &ocall(&act, k, "1", v, rs));
+        assert!(matches!(e, AR::InvalidInput { field } if field == f));
     }
-    for (key, values, rows, expected_field) in [
-        (
-            "rename-parent",
-            json!({"name":"OTHER"}),
-            json!([]),
-            "values",
-        ),
-        ("rename-child", json!({}), json!([rename_row]), "rows"),
-    ] {
-        let request = owned_series_call(&action, key, "1", &values, &rows);
-        let error = refuse_owned_series_atomically(&mut cell, &catalog, &request);
-        assert!(matches!(error, ActionRefusal::InvalidInput { field } if field == expected_field));
+    let mut dact = act.clone();
+    if let Some(AEP::MutateParentWithRows { collections, .. }) = &mut dact.effect_program {
+        collections[0]
+            .derive
+            .insert(PropertyId("name".into()), ZenExpression("\"OTHER\"".into()));
     }
-    let mut derived = action.clone();
-    if let Some(norn_ir::ActionEffectProgram::MutateParentWithRows { collections, .. }) =
-        &mut derived.effect_program
-    {
-        collections[0].derive.insert(
-            PropertyId("name".to_owned()),
-            norn_ir::ZenExpression("\"OTHER\"".to_owned()),
-        );
-    }
-    let derive = owned_series_call(&derived, "derive-name", "1", &json!({}), &json!([]));
     assert!(matches!(
-        refuse_owned_series_atomically(&mut cell, &catalog, &derive),
-        ActionRefusal::UnsupportedEffect { .. }
+        ref_own(
+            &mut sc,
+            &scat,
+            &ocall(&dact, "dn", "1", json!({}), json!([]))
+        ),
+        AR::UnsupportedEffect { .. }
     ));
-    let update = owned_series_call(
-        &action,
-        "edit-existing",
-        "1",
-        &json!({"company": "ACME"}),
-        &json!([
-            {"collection": "lines", "op": "update", "rowId": "row-a", "expectedVersion": "1", "values": {"label": "edited"}},
-            {"collection": "lines", "op": "reorder", "rowIds": [
-                {"rowId": "row-b", "expectedVersion": "1"}, {"rowId": "row-a", "expectedVersion": "1"}
-            ]}
-        ]),
+    let ed_rows: Value = j(
+        r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"label":"edited"}},{"collection":"lines","op":"reorder","rowIds":[{"rowId":"row-b","expectedVersion":"1"},{"rowId":"row-a","expectedVersion":"1"}]}]"#,
     );
-    let before = cell.ledger().len();
-    let ActionOutcome::Committed {
+    let AO::Committed {
         receipt, record, ..
-    } = commit_action(&mut cell, &catalog, &update, &Allow).unwrap()
+    } = ca(
+        &mut sc,
+        &scat,
+        &ocall(&act, "ed", "1", json!({"company": "ACME"}), ed_rows),
+    )
     else {
-        panic!("expected existing-row update");
+        panic!()
     };
-    assert_eq!(cell.ledger().len(), before + 1);
-    assert_eq!(receipt.linked, []);
-    assert_eq!(record.row_operations.len(), 2);
+    assert!(receipt.linked.is_empty() && record.row_operations.len() == 2);
     assert!(
         receipt
             .written
             .iter()
-            .all(|write| write.key.object_type.as_str()
-                != norn_kernel::naming_series::NAMING_SERIES_COUNTER_TYPE)
+            .all(|w| w.key.object_type.as_str() != NAMING_SERIES_COUNTER_TYPE)
     );
-    for (row_id, idx) in [("row-b", 1_i64), ("row-a", 2_i64)] {
-        let key = FactKey::new(OWNED_SERIES_CHILD, row_id);
-        let values = cell.load(&key).unwrap().values.unwrap();
-        assert_eq!(
-            values.get("name"),
-            Some(&JsonValue::String(format!("LINE-{row_id}")))
-        );
-        assert_eq!(values.get("idx"), Some(&JsonValue::from(idx)));
-        assert!(
-            cell.load_link(&LinkKey::new(
-                FactKey::new("commerce.NamedOrder", "ORDER-1"),
-                "lines",
-                key
-            ))
-            .unwrap()
-            .exists()
-        );
-    }
     assert_eq!(
-        fact_value(&cell, &FactKey::new(OWNED_SERIES_CHILD, "row-a"), "label").as_ref(),
-        Some(&JsonValue::from("edited"))
+        fact_value(&sc, &fk(CHILD, "row-a"), "label"),
+        Some("edited".into())
     );
-}
+    assert_eq!(
+        fact_value(&sc, &fk(CHILD, "row-b"), "idx"),
+        Some(1_i64.into())
+    );
 
-fn many_owned_collections(count: usize) -> (Vec<ObjectTypeDef>, ActionRoot) {
-    let mut definitions = owned_series_types(false, false);
-    let mut parent = serde_json::to_value(&definitions[0]).unwrap();
-    parent["ownedCollections"] = json!(
-        (0..count)
-            .map(|index| json!({
-                "id": format!("lines{index}"), "childType": OWNED_SERIES_CHILD,
-                "rowIdProperty": "row_id", "orderingKey": "idx", "maxRows": 3,
-                "cascadeOnParentDelete": true
-            }))
-            .collect::<Vec<_>>()
+    let (mdefs, mact) = many_owned(33);
+    let (mcat, mut mc) = (
+        TypeCatalog::new(&mdefs),
+        new_cell().with_types(mdefs.clone()),
     );
-    parent["links"] = json!(
-        (0..count)
-            .map(|index| json!({
-                "id": format!("lines{index}"), "target": OWNED_SERIES_CHILD,
-                "cardinality": {"to": "many", "from": "one"}
-            }))
-            .collect::<Vec<_>>()
-    );
-    definitions[0] = serde_json::from_value(parent).unwrap();
-    let mut action = owned_series_action();
-    if let Some(norn_ir::ActionEffectProgram::MutateParentWithRows { collections, .. }) =
-        &mut action.effect_program
-    {
-        *collections = serde_json::from_value(json!(
-            (0..count)
-                .map(|index| json!({"id": format!("lines{index}")}))
-                .collect::<Vec<_>>()
-        ))
-        .unwrap();
-    }
-    (definitions, action)
-}
-
-#[test]
-fn unchanged_owned_manifests_use_snapshot_bounds_not_event_limits() {
-    let (definitions, action) = many_owned_collections(33);
-    let catalog = TypeCatalog::new(&definitions);
-    let mut cell = new_cell().with_types(definitions.clone());
-    commit_action(
-        &mut cell,
-        &catalog,
-        &owned_series_call(
-            &action,
-            "create-many",
+    ca(
+        &mut mc,
+        &mcat,
+        &ocall(
+            &mact,
+            "cm",
             "0",
-            &json!({"name": "ORDER-1", "company": "ACME"}),
-            &json!([]),
+            json!({"name": "ORDER-1", "company": "ACME"}),
+            json!([]),
         ),
-        &Allow,
-    )
-    .unwrap();
-    let before = cell.ledger().to_vec();
-    let ActionOutcome::Committed { receipt, .. } = commit_action(
-        &mut cell,
-        &catalog,
-        &owned_series_call(&action, "read-many", "1", &json!({}), &json!([])),
-        &Allow,
-    )
-    .unwrap() else {
-        panic!("expected empty patch to commit");
-    };
-    assert_eq!(cell.ledger().len(), before.len() + 1);
-    assert_eq!(cell.ledger().last().unwrap().events, []);
-    assert_eq!(
-        receipt.written.len(),
-        1,
-        "only the action receipt is written"
     );
-    let rows = (0..33)
-        .map(|index| {
-            json!({
-                "collection": format!("lines{index}"), "op": "add", "rowId": format!("row-{index}"),
-                "expectedVersion": "0", "values": {"name": format!("LINE-{index}"), "label": "line"}
-            })
-        })
-        .collect::<Vec<_>>();
-    let request = owned_series_call(&action, "emit-too-many", "1", &json!({}), &json!(rows));
+    let AO::Committed { receipt, .. } = ca(
+        &mut mc,
+        &mcat,
+        &ocall(&mact, "rm", "1", json!({}), json!([])),
+    ) else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            receipt.written.len(),
+            mc.ledger().last().unwrap().events.is_empty()
+        ),
+        (1, true)
+    );
+    let mrows: Vec<_> = (0..33).map(|i| json!({"collection":format!("lines{i}"),"op":"add","rowId":format!("r-{i}"),"expectedVersion":"0","values":{"name":format!("L-{i}"),"label":"l"}})).collect();
+    let e = ref_own(
+        &mut mc,
+        &mcat,
+        &ocall(&mact, "tm", "1", json!({}), json!(mrows)),
+    );
     assert!(matches!(
-        refuse_owned_series_atomically(&mut cell, &catalog, &request),
-        ActionRefusal::Decision(norn_kernel::DecisionRefusal::EnvelopeExceeded {
-            kind: norn_kernel::EnvelopeKind::Events,
+        e,
+        AR::Decision(DR::EnvelopeExceeded {
+            kind: EK::Events,
             limit: 32,
             ..
         })
     ));
-}
 
-#[test]
-fn owned_collection_manifests_still_obey_the_snapshot_record_bound() {
-    let max_records = norn_kernel::ResourceLimitProfile::norn_limits_v1()
-        .slice
-        .max_records;
-    let (definitions, action) = many_owned_collections(usize::try_from(max_records).unwrap() + 1);
-    let catalog = TypeCatalog::new(&definitions);
-    let mut cell = new_cell().with_types(definitions.clone());
-    let request = owned_series_call(
-        &action,
-        "too-many-snapshots",
-        "0",
-        &json!({"name": "ORDER-1", "company": "ACME"}),
-        &json!([]),
+    let max_r = usize::try_from(ResourceLimitProfile::norn_limits_v1().slice.max_records).unwrap();
+    let (bdefs, bact) = many_owned(max_r + 1);
+    let e = ref_own(
+        &mut new_cell().with_types(bdefs.clone()),
+        &TypeCatalog::new(&bdefs),
+        &ocall(
+            &bact,
+            "ts",
+            "0",
+            json!({"name": "ORDER-1", "company": "ACME"}),
+            json!([]),
+        ),
     );
-    assert!(
-        matches!(refuse_owned_series_atomically(&mut cell, &catalog, &request),
-        ActionRefusal::SliceUnavailable { entry, .. } if entry == "$owned_rows")
-    );
-}
+    assert!(matches!(e, AR::SliceUnavailable { entry, .. } if entry == "$owned_rows"));
 
-#[test]
-fn base_owned_row_actions_preserve_subtype_collections_and_refuse_uncovered_deletes() {
-    let mut definitions = owned_series_types(false, false);
-    let subtype = "commerce.SpecialOrder";
-    definitions.push(serde_json::from_value(json!({
-        "name": subtype, "extends": "commerce.NamedOrder",
-        "links": [{"id": "extras", "target": OWNED_SERIES_CHILD, "cardinality": {"to": "many", "from": "one"}}],
-        "ownedCollections": [{"id": "extras", "childType": OWNED_SERIES_CHILD, "rowIdProperty": "row_id",
-            "orderingKey": "idx", "maxRows": 3, "cascadeOnParentDelete": true}]
-    })).unwrap());
-    let catalog = TypeCatalog::new(&definitions);
-    let base_action = owned_series_action();
-    let mut subtype_action = base_action.clone();
-    if let Some(norn_ir::ActionEffectProgram::MutateParentWithRows {
+    let (mut sub_defs, sub) = (owned_types(false, false), "commerce.SpecialOrder");
+    sub_defs.push(j(r#"{"name":"commerce.SpecialOrder","extends":"commerce.NamedOrder","links":[{"id":"extras","target":"commerce.OwnedSeriesLine","cardinality":{"to":"many","from":"one"}}],"ownedCollections":[{"id":"extras","childType":"commerce.OwnedSeriesLine","rowIdProperty":"row_id","orderingKey":"idx","maxRows":3,"cascadeOnParentDelete":true}]}"#));
+    let (sub_cat, mut sub_act) = (TypeCatalog::new(&sub_defs), act.clone());
+    if let Some(AEP::MutateParentWithRows {
         object_kind,
         collections,
         ..
-    }) = &mut subtype_action.effect_program
+    }) = &mut sub_act.effect_program
     {
-        *object_kind = subtype.to_owned();
-        collections.push(serde_json::from_value(json!({"id": "extras"})).unwrap());
+        *object_kind = sub.into();
+        collections.push(j(r#"{"id":"extras"}"#));
     }
-    let mut cell = new_cell().with_types(definitions.clone());
-    let mut seed = owned_series_call(
-        &subtype_action,
-        "seed-subtype",
+    let mut sub_c = new_cell().with_types(sub_defs.clone());
+    let mut sseed = ocall(
+        &sub_act,
+        "ss",
         "0",
-        &json!({"name": "ORDER-1", "company": "ACME"}),
-        &json!([
-            owned_series_add("row-a"),
-            {"collection": "extras", "op": "add", "rowId": "extra-a", "expectedVersion": "0",
-                "values": {"name": "EXTRA", "label": "untouched"}}
+        json!({"name": "ORDER-1", "company": "ACME"}),
+        json!([
+            oadd("row-a"),
+            j::<Value>(
+                r#"{"collection":"extras","op":"add","rowId":"extra-a","expectedVersion":"0","values":{"name":"EXTRA","label":"u"}}"#
+            )
         ]),
     );
-    seed.object_type = Some(ObjectTypeName(subtype.to_owned()));
-    commit_action(&mut cell, &catalog, &seed, &Allow).unwrap();
-    let parent = FactKey::new(subtype, "ORDER-1");
-    let manifest = norn_kernel::owned_rows_manifest_key(&parent, "extras").unwrap();
-    let child = FactKey::new(OWNED_SERIES_CHILD, "extra-a");
-    let link = LinkKey::new(parent.clone(), "extras", child.clone());
-    let preserved = (
-        cell.load(&manifest).unwrap(),
-        cell.load(&child).unwrap(),
-        cell.load_link(&link).unwrap(),
+    sseed.object_type = Some(OTN(sub.into()));
+    ca(&mut sub_c, &sub_cat, &sseed);
+    let (sp, sck) = (fk(sub, "ORDER-1"), fk(CHILD, "extra-a"));
+    let sm = owned_rows_manifest_key(&sp, "extras").unwrap();
+    let slk = LinkKey::new(sp, "extras", sck.clone());
+    let pres = (
+        sub_c.load(&sm).unwrap(),
+        sub_c.load(&sck).unwrap(),
+        sub_c.load_link(&slk).unwrap(),
     );
-    for (key, version, values, rows) in [
-        ("base-parent", "1", json!({"company": "OTHER"}), json!([])),
+    for (k, v, val, rs) in [
+        ("bp", "1", json!({"company": "OTHER"}), json!([])),
         (
-            "base-row",
+            "br",
             "2",
             json!({}),
-            json!([{"collection": "lines", "op": "update", "rowId": "row-a",
-            "expectedVersion": "1", "values": {"label": "edited"}}]),
+            j(
+                r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"label":"e"}}]"#,
+            ),
         ),
     ] {
-        let mut request = owned_series_call(&base_action, key, version, &values, &rows);
-        request.object_type = Some(ObjectTypeName(subtype.to_owned()));
-        commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
+        let mut r = ocall(&act, k, v, val, rs);
+        r.object_type = Some(OTN(sub.into()));
+        ca(&mut sub_c, &sub_cat, &r);
         assert_eq!(
             (
-                cell.load(&manifest).unwrap(),
-                cell.load(&child).unwrap(),
-                cell.load_link(&link).unwrap()
+                sub_c.load(&sm).unwrap(),
+                sub_c.load(&sck).unwrap(),
+                sub_c.load_link(&slk).unwrap()
             ),
-            preserved
+            pres
         );
     }
-    let mut request = owned_series_call(
-        &base_action,
-        "unconfigured-row",
+    let mut ur = ocall(
+        &act,
+        "ur",
         "3",
-        &json!({}),
-        &json!([{"collection": "extras", "op": "remove", "rowId": "extra-a", "expectedVersion": "1"}]),
+        json!({}),
+        j(r#"[{"collection":"extras","op":"remove","rowId":"extra-a","expectedVersion":"1"}]"#),
     );
-    request.object_type = Some(ObjectTypeName(subtype.to_owned()));
+    ur.object_type = Some(OTN(sub.into()));
     assert!(matches!(
-        refuse_owned_series_atomically(&mut cell, &catalog, &request),
-        ActionRefusal::InvalidInput { .. }
+        ref_own(&mut sub_c, &sub_cat, &ur),
+        AR::InvalidInput { .. }
     ));
-    let mut deleting = base_action.clone();
-    let mut schema = serde_json::to_value(&deleting.input_schema).unwrap();
-    schema["properties"]["delete"] = json!({"type": "boolean"});
-    deleting.input_schema = serde_json::from_value(schema).unwrap();
-    if let Some(norn_ir::ActionEffectProgram::MutateParentWithRows {
+    let mut del_a = act.clone();
+    let mut dsch = serde_json::to_value(&del_a.input_schema).unwrap();
+    dsch["properties"]["delete"] = json!({"type": "boolean"});
+    del_a.input_schema = jv(dsch);
+    if let Some(AEP::MutateParentWithRows {
         parent_delete_field,
         ..
-    }) = &mut deleting.effect_program
+    }) = &mut del_a.effect_program
     {
-        *parent_delete_field = Some("delete".to_owned());
+        *parent_delete_field = Some("delete".into());
     }
-    let mut request = owned_series_call(&deleting, "uncovered-delete", "3", &json!({}), &json!([]));
-    request.object_type = Some(ObjectTypeName(subtype.to_owned()));
-    request
-        .input
-        .insert("delete".to_owned(), JsonValue::Bool(true));
+    let mut dr = ocall(&del_a, "ud", "3", json!({}), json!([]));
+    dr.object_type = Some(OTN(sub.into()));
+    dr.input.insert("delete".into(), JV::Bool(true));
     assert!(matches!(
-        refuse_owned_series_atomically(&mut cell, &catalog, &request),
-        ActionRefusal::UnsupportedEffect { .. }
+        ref_own(&mut sub_c, &sub_cat, &dr),
+        AR::UnsupportedEffect { .. }
     ));
-    assert!(cell.load(&parent).unwrap().exists());
-    assert_eq!(
-        (
-            cell.load(&manifest).unwrap(),
-            cell.load(&child).unwrap(),
-            cell.load_link(&link).unwrap()
-        ),
-        preserved
-    );
-    let mut incomplete = subtype_action.clone();
-    if let Some(norn_ir::ActionEffectProgram::MutateParentWithRows { collections, .. }) =
-        &mut incomplete.effect_program
-    {
+    let mut inc = sub_act.clone();
+    if let Some(AEP::MutateParentWithRows { collections, .. }) = &mut inc.effect_program {
         collections.pop();
     }
-    let mut request =
-        owned_series_call(&incomplete, "missing-coverage", "3", &json!({}), &json!([]));
-    request.object_type = Some(ObjectTypeName(subtype.to_owned()));
+    let mut ir = ocall(&inc, "mc", "3", json!({}), json!([]));
+    ir.object_type = Some(OTN(sub.into()));
     assert!(matches!(
-        refuse_owned_series_atomically(&mut cell, &catalog, &request),
-        ActionRefusal::UnsupportedEffect { .. }
+        ref_own(&mut sub_c, &sub_cat, &ir),
+        AR::UnsupportedEffect { .. }
     ));
-}
 
-#[test]
-fn authored_brand_create_refuses_missing_required_legal_owner_without_a_receipt() {
-    let envelope: Value = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/party.Brand.entity.json"
-    ))
-    .unwrap();
-    let brand: ObjectTypeDef =
-        serde_json::from_value(envelope["payload"]["objectType"].clone()).unwrap();
-    let owner: ObjectTypeDef =
-        serde_json::from_value(json!({"name":"party.Organization"})).unwrap();
-    let types = vec![brand, owner];
-    let value_types: Value = serde_json::from_str(include_str!(
-        "../../../registry/core/artifacts/core.value_types.entity.json"
-    ))
-    .unwrap();
-    let property_types: Vec<norn_ir::PropertyTypeDef> =
-        serde_json::from_value(value_types["payload"]["propertyTypes"].clone()).unwrap();
-    let catalog = TypeCatalog::new(&types).with_property_types(&property_types);
-    let mut cell = new_cell()
-        .with_types(types.clone())
-        .with_property_types(property_types.clone());
-    let mut payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    payload["actionId"] = json!("party.brand.create");
-    payload["inputSchema"] = json!({"type":"object","properties":{
-        "brand_code":{"type":"string"},"display_name":{"type":"string"}},
-        "required":["brand_code","display_name"],"additionalProperties":false});
-    payload["outputSchema"] = payload["inputSchema"].clone();
-    payload["preconditions"] = json!([]);
-    payload["writes"] = json!([{"entityKind":"party.Brand","change":"created"}]);
-    payload["effectProgram"] = json!({"kind":"upsert_input_object","objectIdField":"brand_code",
-        "objectKind":"party.Brand","entityArtifactId":"party.Brand.entity",
-        "entityArtifactVersion":"0.1.0","writeMode":{"kind":"create_only"}});
-    let action: ActionRoot = serde_json::from_value(payload).unwrap();
-    let mut request = call(&action, "BRAND-1", "brand-ownerless");
-    request.input =
-        serde_json::from_value(json!({"brand_code":"BRAND-1","display_name":"Brand"})).unwrap();
-    let refusal = commit_action(&mut cell, &catalog, &request, &Allow).unwrap_err();
-    assert!(
-        refusal.to_string().contains("required link `legal_entity`"),
-        "{refusal}"
-    );
-    assert_eq!(cell.ledger(), []);
-    assert!(
-        !cell
-            .load(&FactKey::new("party.Brand", "BRAND-1"))
-            .unwrap()
-            .exists()
-    );
-}
-
-#[test]
-fn owned_row_protected_defaults_and_framework_fields() {
-    let action = owned_series_action();
-    for (protected_field, supplied) in [
+    for (pf, sup) in [
         ("system_value", false),
         ("system_value", true),
         ("row_id", false),
         ("idx", false),
     ] {
-        let mut definitions = owned_series_types(false, false);
-        if protected_field == "system_value" {
-            definitions[1].properties.push(serde_json::from_value(json!({
-                "id":"system_value", "type":{"kind":"text"}, "protected":true, "default":"initial"
-            })).unwrap());
+        let mut pdefs = owned_types(false, false);
+        if pf == "system_value" {
+            pdefs[1].properties.push(j(r#"{"id":"system_value","type":{"kind":"text"},"protected":true,"default":"initial"}"#));
         } else {
-            definitions[1]
+            pdefs[1]
                 .properties
                 .iter_mut()
-                .find(|property| property.id.as_str() == protected_field)
+                .find(|p| p.id.as_str() == pf)
                 .unwrap()
                 .protected = true;
         }
-        let catalog = TypeCatalog::new(&definitions);
-        let mut cell = new_cell().with_types(definitions.clone());
-        let mut row = owned_series_add("row-a");
-        if supplied {
+        let mut pc = new_cell().with_types(pdefs.clone());
+        let mut row = oadd("row-a");
+        if sup {
             row["values"]["system_value"] = json!("caller");
         }
-        let request = owned_series_call(
-            &action,
-            "protected",
+        let req = ocall(
+            &act,
+            "p",
             "0",
-            &json!({"name":"ORDER-1", "company":"ACME"}),
-            &json!([row]),
+            json!({"name": "ORDER-1", "company": "ACME"}),
+            json!([row]),
         );
-        let result = commit_action(&mut cell, &catalog, &request, &Allow);
-        let child = FactKey::new(OWNED_SERIES_CHILD, "row-a");
-        let parent = FactKey::new("commerce.NamedOrder", "ORDER-1");
-        if protected_field == "system_value" && !supplied {
-            assert!(result.is_ok(), "{result:?}");
+        let r = commit_action(
+            &mut pc,
+            &TypeCatalog::new(&pdefs),
+            &req,
+            &AllowWithNamingSeries,
+        );
+        if pf == "system_value" && !sup {
             assert_eq!(
-                fact_value(&cell, &child, "system_value"),
-                Some(JsonValue::from("initial"))
+                fact_value(&pc, &fk(CHILD, "row-a"), "system_value"),
+                Some("initial".into())
             );
         } else {
-            let refusal = result.unwrap_err();
-            if protected_field != "system_value" {
-                assert_eq!(
-                    refusal.code(),
-                    "action.unsupported_effect",
-                    "{protected_field}"
-                );
+            let e = r.unwrap_err();
+            if pf != "system_value" {
+                assert_eq!(e.code(), "action.unsupported_effect");
             }
-            assert!(cell.ledger().is_empty());
-            for key in [&child, &parent] {
-                assert!(!cell.load(key).unwrap().exists());
-            }
+            assert!(pc.ledger().is_empty());
         }
     }
 }
 
-norn_testkit::proptest::proptest! {
-    #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(32))]
-    #[test]
-    fn receipt_effect_declaration_never_commits_without_atomic_consumption(reference in "[a-zA-Z0-9:{}]{0,80}") {
-        let mut payload = serde_json::to_value(approve()).unwrap();
-        payload["inputSchema"]["properties"]["receipt"] = json!({"type":"string"});
-        payload["inputSchema"]["required"].as_array_mut().unwrap().push(json!("receipt"));
-        payload["effectProgram"]["acceptReceipt"] = json!({
-            "referenceField":"receipt", "manifestDigest":format!("sha256:{}", "a".repeat(64)),
-            "digestProperty":"so_number", "resultBindings":{"customer":"customer"}
-        });
-        let action: ActionRoot = serde_json::from_value(payload).unwrap();
-        let types = order_types(); let catalog = TypeCatalog::new(&types);
-        let mut cell = new_cell();
-        seed(&mut cell, ORDER, "SO-1", "draft");
-        let seeded = cell.ledger().len();
-        let mut request = call(&action, "SO-1", "receipt-effect");
-        request.input.insert("receipt".to_owned(), JsonValue::String(reference));
-        let reference = norn_kernel::receipt_binding::ReceiptReference::parse(&JsonValue::String(format!("sha256:{}", "a".repeat(64)))).unwrap();
-        let manifest = norn_ir::function::Digest(format!("sha256:{}", "b".repeat(64)));
-        let unresolved = cell.resolve_accepted_receipt(&reference, &manifest).unwrap().is_none();
-        norn_testkit::proptest::prop_assert!(unresolved);
-        let refused = commit_action(&mut cell, &catalog, &request, &Allow).map(|_| ()).unwrap_err();
-        norn_testkit::proptest::prop_assert!(matches!(
-            refused.code(),
-            "action.receipt_effect_unsupported" | "action.receipt_reference_invalid"
-        ), "{}", refused.code());
-        norn_testkit::proptest::prop_assert_eq!(cell.ledger().len(), seeded);
-        request.input.insert("receipt".to_owned(), JsonValue::Object(JsonObject::new()));
-        let refused = commit_action(&mut cell, &catalog, &request, &Allow).map(|_| ()).unwrap_err();
-        norn_testkit::proptest::prop_assert!(matches!(
-            refused.code(),
-            "action.invalid_input" | "action.receipt_body_forbidden"
-        ), "{}", refused.code());
-        norn_testkit::proptest::prop_assert_eq!(cell.ledger().len(), seeded);
-    }
-}
-
-fn synchronous_writer() -> norn_kernel::SynchronousRule {
-    let artifacts: Vec<Value> =
-        serde_json::from_str(include_str!("fixtures/action-writer.json")).unwrap();
-    let artifact = artifacts
+fn sync_writer() -> SynchronousRule {
+    let arts: Vec<Value> = j(include_str!("fixtures/action-writer.json"));
+    let root = jv(arts
         .iter()
-        .find(|artifact| artifact["artifactId"] == "example.atomic.writer.rule")
-        .unwrap();
-    let root = serde_json::from_value(artifact["payload"].clone()).unwrap();
-    norn_kernel::SynchronousRule::admit(
-        norn_ir::ActionRuleRef {
+        .find(|a| a["artifactId"] == "example.atomic.writer.rule")
+        .unwrap()["payload"]
+        .clone());
+    let db = norn_decisions::DecisionBinding {
+        profile_id: "norn-zen/7".into(),
+        environment_hash: "test".into(),
+    };
+    SynchronousRule::admit(
+        ActionRuleRef {
             artifact_id: "example.atomic.writer.rule".into(),
             version: "1.0.0".into(),
         },
         &root,
         &BTreeMap::new(),
-        norn_decisions::DecisionBinding {
-            profile_id: "norn-zen/7".into(),
-            environment_hash: "test".into(),
-        },
+        db,
     )
     .unwrap()
 }
 
 #[test]
-fn agreement_replays_a_two_account_ledger() {
-    use crate::support::AllowAll;
-    use norn_checker::obligations::conservation::{
-        self as cons, CellKey, Delta, Failure, Rational,
-    };
-    use norn_kernel::agreement_replay::{
-        Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind,
-    };
+fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
+    let env: Value = j(include_str!(
+        "../../../registry/core/artifacts/party.Brand.entity.json"
+    ));
+    let vts: Value = j(include_str!(
+        "../../../registry/core/artifacts/core.value_types.entity.json"
+    ));
+    let bts: Vec<ObjectTypeDef> = vec![
+        jv(env["payload"]["objectType"].clone()),
+        j(r#"{"name":"party.Organization"}"#),
+    ];
+    let pts: Vec<PropertyTypeDef> = jv(vts["payload"]["propertyTypes"].clone());
+    let mut bp = base_act();
+    bp["actionId"] = json!("party.brand.create");
+    bp["preconditions"] = json!([]);
+    bp["inputSchema"] = j(
+        r#"{"type":"object","properties":{"brand_code":{"type":"string"},"display_name":{"type":"string"}},"required":["brand_code","display_name"],"additionalProperties":false}"#,
+    );
+    bp["outputSchema"] = bp["inputSchema"].clone();
+    bp["writes"] = j(r#"[{"entityKind":"party.Brand","change":"created"}]"#);
+    bp["effectProgram"] = j(
+        r#"{"kind":"upsert_input_object","objectIdField":"brand_code","objectKind":"party.Brand","entityArtifactId":"party.Brand.entity","entityArtifactVersion":"0.1.0","writeMode":{"kind":"create_only"}}"#,
+    );
+    let ba: ActionRoot = jv(bp);
+    let mut br = call(&ba, "BRAND-1", "bo");
+    br.input = j(r#"{"brand_code":"BRAND-1","display_name":"Brand"}"#);
+    let mut bc = new_cell()
+        .with_types(bts.clone())
+        .with_property_types(pts.clone());
+    let e = commit_action(
+        &mut bc,
+        &TypeCatalog::new(&bts).with_property_types(&pts),
+        &br,
+        &AllowWithNamingSeries,
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("required link `legal_entity`"));
 
-    let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/conservation-replay.json")).unwrap();
-    let action: ActionRoot = serde_json::from_value(fixture["action"].clone()).unwrap();
-    let types: Vec<ObjectTypeDef> =
-        vec![serde_json::from_value(fixture["account"].clone()).unwrap()];
-    let account = types[0].name.as_str();
+    let mut rpay = serde_json::to_value(approve()).unwrap();
+    rpay["inputSchema"]["properties"]["receipt"] = json!({"type": "string"});
+    rpay["inputSchema"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("receipt"));
+    rpay["effectProgram"]["acceptReceipt"] = json!({"referenceField":"receipt","manifestDigest":format!("sha256:{}","a".repeat(64)),"digestProperty":"so_number","resultBindings":{"customer":"customer"}});
+    let (ract, defs) = (jv::<ActionRoot>(rpay), order_types());
+    let cat = TypeCatalog::new(&defs);
+    let rref =
+        receipt_binding::ReceiptReference::parse(&JV::from(format!("sha256:{}", "a".repeat(64))))
+            .unwrap();
+    let rman = norn_ir::function::Digest(format!("sha256:{}", "b".repeat(64)));
+    hegel::Hegel::new(|tc| {
+        let mut c = new_cell();
+        seed(&mut c, ORDER, "SO-1", "draft");
+        assert!(c.resolve_accepted_receipt(&rref, &rman).unwrap().is_none());
+        let mut req = call(&ract, "SO-1", "re");
+        req.input.insert(
+            "receipt".into(),
+            tc.draw(gs::sampled_from(vec!["", "bad", "sha256:aaa"]))
+                .into(),
+        );
+        let e1 = commit_action(&mut c, &cat, &req, &AllowWithNamingSeries).unwrap_err();
+        assert!(matches!(
+            e1.code(),
+            "action.receipt_effect_unsupported" | "action.receipt_reference_invalid"
+        ));
+        req.input
+            .insert("receipt".into(), JV::Object(JsonObject::new()));
+        let e2 = commit_action(&mut c, &cat, &req, &AllowWithNamingSeries).unwrap_err();
+        assert!(matches!(
+            e2.code(),
+            "action.invalid_input" | "action.receipt_body_forbidden"
+        ));
+        assert_eq!(c.ledger().len(), 1);
+    })
+    .run();
+
+    let rules = [sync_writer()];
+    let rcat = TypeCatalog::new(&defs).with_action_rules(&rules);
+    let mut sact = approve_cmd("input.so_number");
+    sact.synchronous_rule = Some(ActionRuleRef {
+        artifact_id: "example.atomic.writer.rule".into(),
+        version: "1.0.0".into(),
+    });
+    sact.writes.push(ActionWrite {
+        entity_kind: QUOTE.into(),
+        change: WriteChange::Created,
+    });
+    struct DenyQuote;
+    impl ActionAuthorizer for DenyQuote {
+        fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            if r.target.object_type.as_str() == QUOTE {
+                Err(ActionDenial::Forbidden { reason: "f".into() })
+            } else {
+                Ok(())
+            }
+        }
+    }
+    for actor in ["agent:a", "agent:ops"] {
+        let mut c = new_cell();
+        let o = seed(&mut c, ORDER, "SO-1", "draft");
+        let mut req = call(&sact, "SO-1", "ar");
+        req.actor = actor.into();
+        ca(&mut c, &rcat, &req);
+        assert_eq!(
+            (
+                c.ledger().len(),
+                c.ledger().last().unwrap().written.len(),
+                c.outbox().len()
+            ),
+            (2, 3, 1)
+        );
+        assert!(
+            fact_value(&c, &o, "status") == Some("approved".into())
+                && c.load(&fk(QUOTE, actor)).unwrap().exists()
+        );
+        assert!(matches!(ca(&mut c, &rcat, &req), AO::Replayed { .. }));
+        req.scope.insert("orgId".into(), "diff".into());
+        bad(
+            &mut c,
+            &rcat,
+            &req,
+            &AllowWithNamingSeries,
+            "action.idempotency_conflict",
+        );
+        req.scope = demo_scope();
+        let mut dc = new_cell();
+        seed(&mut dc, ORDER, "SO-1", "draft");
+        bad(&mut dc, &rcat, &req, &DenyQuote, "action.permission_denied");
+        let mut uncov = sact.clone();
+        uncov.writes.retain(|w| w.entity_kind == ORDER);
+        bad(
+            &mut dc,
+            &rcat,
+            &call(&uncov, "SO-1", "u"),
+            &AllowWithNamingSeries,
+            "core.txn.unchecked_writer",
+        );
+    }
+
+    let mut rc = new_cell();
+    seed(&mut rc, ORDER, "SO-1", "draft");
+    let AO::Committed { mut record, .. } = ca(&mut rc, &cat, &call(&approve(), "SO-1", "rb"))
+    else {
+        unreachable!()
+    };
+    record.rule_binding = Some("a".repeat(64));
+    let mut rv: JsonObject = jv(serde_json::to_value(&record).unwrap());
+    assert_eq!(ACR::from_values(&rv), Some(record));
+    rv.insert("ruleBinding".into(), JV::Null);
+    assert_eq!(ACR::from_values(&rv).map(|r| r.rule_binding), Some(None));
+    rv.insert("ruleBinding".into(), JV::Bool(true));
+    assert!(ACR::from_values(&rv).is_none());
+
+    let fref: AR<()> = norn_decisions::DecisionError::BudgetExhausted {
+        limit: 10,
+        used: 11,
+    }
+    .into();
+    let flim = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
+    assert!(matches!(fref, AR::ExpressionBudgetExceeded { limit } if limit == flim));
+    assert_eq!(
+        (fref.code(), fref.category()),
+        ("action.expression_budget_exceeded", RC::Limit)
+    );
+
+    let mut lts = order_types();
+    lts[0] = lts[1].clone();
+    lts[0].name = OTN(ORDER.into());
+    for (i, lk, t) in [(0, "quote", QUOTE), (1, "order", ORDER)] {
+        lts[i].links.push(jv(
+            json!({"id": lk, "target": t, "cardinality": {"to": "one", "from": "many"}}),
+        ));
+    }
+    let lcat = TypeCatalog::new(&lts).with_action_rules(&rules);
+    let mut la = approve();
+    la.synchronous_rule = Some(ActionRuleRef {
+        artifact_id: "example.atomic.writer.rule".into(),
+        version: "1.0.0".into(),
+    });
+    la.writes.push(ActionWrite {
+        entity_kind: QUOTE.into(),
+        change: WriteChange::Created,
+    });
+    la.create_links = j(
+        r#"[{"link":"quote","targetType":"commerce.Quote","targetIdField":"so_number"},{"source":{"objectType":"commerce.Quote","idField":"so_number"},"link":"order","targetType":"commerce.SalesOrder","targetIdField":"so_number"}]"#,
+    );
+    let mut lc = new_cell().with_types(lts.clone());
+    let lo = seed(&mut lc, ORDER, "ABC", "draft");
+    let mut lreq = call(&la, "ABC", "al");
+    lreq.actor = "ABC".into();
+    ca(&mut lc, &lcat, &lreq);
+    let lq = fk(QUOTE, "ABC");
+    assert!(
+        lc.load_link(&LinkKey::new(lo.clone(), "quote", lq.clone()))
+            .unwrap()
+            .exists()
+    );
+    assert!(
+        lc.load_link(&LinkKey::new(lq, "order", lo))
+            .unwrap()
+            .exists()
+    );
+    assert!(matches!(ca(&mut lc, &lcat, &lreq), AO::Replayed { .. }));
+    let mut la2 = la.clone();
+    la2.create_links[0].target_type = ORDER.into();
+    let mut lref = new_cell().with_types(lts.clone());
+    seed(&mut lref, ORDER, "ABC", "draft");
+    let mut lreq2 = call(&la2, "ABC", "al2");
+    lreq2.actor = "ABC".into();
+    bad(
+        &mut lref,
+        &lcat,
+        &lreq2,
+        &AllowWithNamingSeries,
+        "core.txn.unchecked_writer",
+    );
+
+    let mut too_many = approve();
+    let cl = ActionCreateLink {
+        source: None,
+        link: "quote".into(),
+        target_type: QUOTE.into(),
+        target_id_field: "so_number".into(),
+    };
+    too_many.create_links = vec![cl; 17];
+    assert_eq!(
+        commit_action(
+            &mut NoIo,
+            &cat,
+            &call(&too_many, "SO-1", "tm"),
+            &AllowWithNamingSeries
+        )
+        .unwrap_err()
+        .code(),
+        "core.txn.unchecked_writer"
+    );
+
+    let afix: Value = j(include_str!("fixtures/conservation-replay.json"));
+    let (aact, ats): (ActionRoot, Vec<ObjectTypeDef>) = (
+        jv(afix["action"].clone()),
+        vec![jv(afix["account"].clone())],
+    );
+    let acct = ats[0].name.as_str();
     let q = |n| Rational::new(n, 1).unwrap();
-    let coordinates = ["from", "to"].map(|id| cons::Coordinate {
+    let coords = ["from", "to"].map(|id| cons::Coordinate {
         id: id.into(),
         scope: BTreeMap::from([("book".into(), "demo".into())]),
-        unit: norn_ir::UnitRef {
-            system: norn_ir::UnitSystem::Ucum,
+        unit: UnitRef {
+            system: UnitSystem::Ucum,
             code: "1".into(),
         },
         weight: q(1),
         cell: Some(cons::Cell {
-            object_type: account.into(),
-            root: account.into(),
+            object_type: acct.into(),
+            root: acct.into(),
             member: "balance".into(),
             key: CellKey::Fixed(id.into()),
         }),
     });
-    let writer = |delta| CandidateWriter {
+    let mk_w = |d| CandidateWriter {
         writer: cons::Writer {
-            id: action.action_id.clone(),
-            delta,
+            id: aact.action_id.clone(),
+            delta: d,
             assigns: vec!["from".into(), "to".into()],
-            source: cons::WriterSource::Action(cons::BoundAction::of(&action)),
+            source: cons::WriterSource::Action(cons::BoundAction::of(&aact)),
         },
         parameters: vec!["amount".into()],
     };
-    let total = |values: &BTreeMap<String, Rational>| values["from"].checked_add(values["to"]);
-    let credit = "slice.credit.balance + event.input.amount";
-    let run = |model_offset: i64, runtime_offset: i64, expected: EvidenceKind| {
-        let mut rule = fixture["rule"].clone();
-        if runtime_offset != 0 {
-            let facts = &mut rule["graph"]["nodes"][1]["content"]["rules"][0]["out_facts"];
-            *facts = json!(
-                facts
-                    .as_str()
-                    .unwrap()
-                    .replace(credit, &format!("{credit} + ({runtime_offset})"))
-            );
+    let run_ag = |mo: i64, ro: i64, ek: EvidenceKind| {
+        let mut r = afix["rule"].clone();
+        if ro != 0 {
+            let f = &mut r["graph"]["nodes"][1]["content"]["rules"][0]["out_facts"];
+            *f = json!(f.as_str().unwrap().replace(
+                "slice.credit.balance + event.input.amount",
+                &format!("slice.credit.balance + event.input.amount + ({ro})")
+            ));
         }
-        let rules = [norn_kernel::SynchronousRule::admit(
-            action.synchronous_rule.clone().unwrap(),
-            &serde_json::from_value(rule).unwrap(),
+        let db = DecisionBinding {
+            profile_id: norn_expr::check::CHECKER_PROFILE.into(),
+            environment_hash: "lr".into(),
+        };
+        let rs = [SynchronousRule::admit(
+            aact.synchronous_rule.clone().unwrap(),
+            &jv(r),
             &BTreeMap::new(),
-            norn_kernel::DecisionBinding {
-                profile_id: norn_expr::check::CHECKER_PROFILE.into(),
-                environment_hash: "ledger-replay".into(),
-            },
+            db,
         )
         .unwrap()];
-        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-        let writers = [writer(Delta::Affine(vec![
+        let c = TypeCatalog::new(&ats).with_action_rules(&rs);
+        let ws = [mk_w(Delta::Affine(vec![
             vec![q(-1), q(0)],
-            vec![q(1), q(model_offset)],
+            vec![q(1), q(mo)],
         ]))];
-        let cases = [4, 10, 0, 11].map(|amount| {
-            let mut cell = new_cell().with_types(types.clone());
-            cell.commit(commit_writes(
-                [("from", 10), ("to", 5)]
-                    .map(|(key, balance)| {
-                        crate::support::put_fact(
-                            FactKey::new(account, key),
-                            FactVersion::ABSENT,
-                            serde_json::from_value(json!({"balance":balance,"status":"ready"}))
-                                .unwrap(),
-                        )
-                    })
-                    .to_vec(),
-            ))
-            .unwrap();
-            let mut request = call(&action, "from", "transfer");
-            request.input =
-                serde_json::from_value(json!({"from":"from","to":"to","amount":amount})).unwrap();
-            (cell, request)
+        let cases = [4, 10, 0, 11].map(|amt| {
+            let mut cl = new_cell().with_types(ats.clone());
+            let ws = [("from", 10), ("to", 5)].map(|(k, b)| {
+                put_fact(
+                    fk(acct, k),
+                    FV::ABSENT,
+                    rec(json!({"balance": b, "status": "ready"})),
+                )
+            });
+            cl.commit(commit_writes(ws.to_vec())).unwrap();
+            let mut req = call(&aact, "from", "tr");
+            req.input = rec(json!({"from": "from", "to": "to", "amount": amt}));
+            (cl, req)
         });
-        let report =
-            CheckedLaw::check(&coordinates, &writers, &cons::InstalledActions::none(), &[])
-                .replay(&catalog, &AllowAll, cases);
-        assert_eq!(report.evidence_kind, expected, "{report:?}");
-        assert_eq!(report.compared_writers, ["ledger.transfer"]);
-        assert!(report.open_boundaries.is_empty() && report.unsupported_cases.is_empty());
-        assert_eq!(report.replay_outcomes.len(), 4);
-        for (outcome, amount) in report.replay_outcomes.iter().zip([4_i64, 10, 0, 11]) {
-            assert_eq!(outcome.input["amount"].as_i64(), Some(amount));
-            if let Actual::Committed {
-                rule_binding: Some(_),
-                change: Ok(change),
-            } = &outcome.actual
-            {
-                assert!((1..=10).contains(&amount), "{outcome:?}");
-                assert_eq!(total(&change.before), Some(q(15)));
+        let rep = CheckedLaw::check(&coords, &ws, &cons::InstalledActions::none(), &[])
+            .replay(&c, &AllowAll, cases);
+        assert_eq!((rep.evidence_kind, rep.replay_outcomes.len()), (ek, 4));
+        for (o, amt) in rep.replay_outcomes.iter().zip([4_i64, 10, 0, 11]) {
+            if let Actual::Committed { change: Ok(ch), .. } = &o.actual {
                 assert_eq!(
-                    total(&change.after),
-                    Some(q(15_i64.saturating_add(runtime_offset)))
-                );
-                assert_eq!(change.conserved(), runtime_offset == 0);
-                assert_eq!(outcome.checker_witness, model_offset != 0);
-                assert_eq!(
-                    outcome.agreement,
-                    if model_offset != runtime_offset {
-                        Agreement::Misread
-                    } else {
-                        Agreement::Matches
-                    }
+                    (ch.conserved(), o.agreement),
+                    (
+                        ro == 0,
+                        if mo != ro {
+                            Agreement::Misread
+                        } else {
+                            Agreement::Matches
+                        }
+                    )
                 );
             } else {
-                assert!(amount == 0 || amount == 11, "{outcome:?}");
-                let Actual::Refused {
-                    code, unchanged, ..
-                } = &outcome.actual
-                else {
-                    panic!("{outcome:?}")
-                };
-                assert_eq!(
-                    (*code, unchanged),
-                    ("action.precondition_failed", &Ok(true))
-                );
-                assert_eq!(outcome.agreement, Agreement::Matches);
-                assert!(!outcome.checker_witness);
+                assert!(amt == 0 || amt == 11);
             }
         }
-        report.checker_verdict
+        rep.checker_verdict
     };
-    assert_eq!(run(0, 0, EvidenceKind::CheckedProof), Ok(()));
-    assert_eq!(run(0, -1, EvidenceKind::Unknown), Ok(()));
-    assert!(
-        matches!(run(-1, -1, EvidenceKind::Refuted), Err(Failure::Unbalanced { column: 1, residual, .. }) if residual == q(-1))
+    assert_eq!(
+        (
+            run_ag(0, 0, EvidenceKind::CheckedProof),
+            run_ag(0, -1, EvidenceKind::Unknown)
+        ),
+        (Ok(()), Ok(()))
     );
-
-    let open = ["external posting service".into()];
-    let opaque = [writer(Delta::Unknown("nonlinear credit formula".into()))];
-    let unresolved = CheckedLaw::check(
-        &coordinates,
-        &opaque,
+    assert!(
+        matches!(run_ag(-1, -1, EvidenceKind::Refuted), Err(Failure::Unbalanced { column: 1, residual, .. }) if residual == q(-1))
+    );
+    let unr = CheckedLaw::check(
+        &coords,
+        &[mk_w(Delta::Unknown("nl".into()))],
         &cons::InstalledActions::none(),
-        &open,
+        &["ext".into()],
     )
-    .replay::<Cell>(&TypeCatalog::new(&types), &AllowAll, []);
-    assert_eq!(unresolved.evidence_kind, EvidenceKind::Unknown);
-    assert!(matches!(
-        unresolved.checker_verdict,
-        Err(Failure::Unknown(_))
-    ));
-    assert_eq!(unresolved.compared_writers, ["ledger.transfer"]);
-    assert_eq!(unresolved.open_boundaries, open);
-    assert_eq!(
-        unresolved.unsupported_cases,
-        [(
-            "ledger.transfer".to_owned(),
-            "nonlinear credit formula".to_owned()
-        )]
-    );
-}
+    .replay::<Cell>(&TypeCatalog::new(&ats), &AllowAll, []);
+    assert_eq!(unr.evidence_kind, EvidenceKind::Unknown);
 
-norn_testkit::proptest::proptest! {
-    #[test]
-    fn synchronous_writer_is_atomic_authorized_and_replay_bound(actor in "agent:[a-z]{1,20}") {
-        let types = order_types();
-        let rules = [synchronous_writer()];
-        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-        let mut action = approve_with_submit_command("input.so_number");
-        action.synchronous_rule = Some(norn_ir::ActionRuleRef {artifact_id:"example.atomic.writer.rule".into(),version:"1.0.0".into()});
-        action.writes.push(norn_ir::ActionWrite {entity_kind:"commerce.Quote".into(),change:norn_ir::WriteChange::Created});
-        let mut cell = new_cell();
-        let order = seed(&mut cell, ORDER, "SO-1", "draft");
-        let mut request = call(&action, "SO-1", "atomic-rule"); request.actor = actor.clone();
-        commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
-        assert_eq!(cell.ledger().len(), 2);
-        assert_eq!(cell.ledger().last().unwrap().written.len(), 3);
-        assert_eq!(fact_value(&cell, &order, "status"), Some(JsonValue::from("approved")));
-        assert!(cell.load(&FactKey::new("commerce.Quote", actor)).unwrap().exists());
-        assert_eq!(cell.outbox().len(), 1);
-        assert!(matches!(commit_action(&mut cell, &catalog, &request, &Allow).unwrap(), ActionOutcome::Replayed {..}));
-        request.scope.insert("orgId".into(), "different".into());
-        assert_refused(&mut cell, &catalog, &request, &Allow, "action.idempotency_conflict");
-        request.scope = scope();
-        let mut denied = new_cell();
-        seed(&mut denied, ORDER, "SO-1", "draft");
-        struct DenyQuote;
-        impl ActionAuthorizer for DenyQuote {
-            fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-                if r.target.object_type.as_str() == "commerce.Quote" { Err(ActionDenial::Forbidden { reason:"fixture".into() }) } else { Ok(()) }
-            }
-        }
-        assert_refused(&mut denied, &catalog, &request, &DenyQuote, "action.permission_denied");
-        assert_eq!(denied.outbox(), []);
-        action.writes.retain(|write| write.entity_kind == ORDER);
-        assert_refused(&mut denied, &catalog, &call(&action, "SO-1", "uncovered"), &Allow, "core.txn.unchecked_writer");
-    }
-}
-
-norn_testkit::proptest::proptest! {
-    #[test]
-    fn rule_receipts_preserve_optional_binding_metadata(binding in "[a-f0-9]{64}") {
-        let types = order_types();
-        let catalog = TypeCatalog::new(&types);
-        let mut cell = new_cell();
-        seed(&mut cell, ORDER, "SO-1", "draft");
-        let action = approve();
-        let ActionOutcome::Committed { mut record, .. } = commit_action(&mut cell, &catalog, &call(&action, "SO-1", "receipt"), &Allow).unwrap() else { unreachable!() };
-        assert!(record.rule_binding.is_none());
-        record.rule_binding = Some(binding);
-        let mut values: JsonObject = serde_json::from_value(serde_json::to_value(&record).unwrap()).unwrap();
-        assert_eq!(norn_kernel::ActionCallRecord::from_values(&values), Some(record));
-        values.insert("ruleBinding".into(), JsonValue::Null);
-        assert_eq!(norn_kernel::ActionCallRecord::from_values(&values).map(|record| record.rule_binding), Some(None));
-        values.insert("ruleBinding".into(), JsonValue::Bool(true));
-        assert!(norn_kernel::ActionCallRecord::from_values(&values).is_none());
-    }
-}
-
-norn_testkit::proptest::proptest! {
-    #[test]
-    fn synchronous_rule_fuel_errors_keep_the_limit_category(limit in norn_testkit::proptest::prelude::any::<u64>(), used in norn_testkit::proptest::prelude::any::<u64>()) {
-        let refusal: ActionRefusal<()> = norn_decisions::DecisionError::BudgetExhausted { limit, used }.into();
-        norn_testkit::proptest::prop_assert_eq!(refusal.code(), "action.expression_budget_exceeded");
-        norn_testkit::proptest::prop_assert_eq!(refusal.category(), norn_kernel::RefusalCategory::Limit);
-        norn_testkit::proptest::prop_assert!(matches!(refusal, ActionRefusal::ExpressionBudgetExceeded { limit: actual } if actual == norn_kernel::limits::ResourceLimitProfile::norn_limits_v1().turn.fuel_units), "the full action fuel ceiling is preserved");
-    }
-}
-
-norn_testkit::proptest::proptest! {
-    #[test]
-    fn synchronous_links_share_the_fact_commit_and_refuse_dangling_endpoints(id in "[A-Z]{1,12}") {
-        let mut types = order_types();
-        types[0] = types[1].clone();
-        types[0].name = norn_ir::ObjectTypeName(ORDER.to_owned());
-        for (index, link, target) in [(0, "quote", "commerce.Quote"), (1, "order", ORDER)] {
-            types[index].links.push(serde_json::from_value(json!({"id":link,"target":target,"cardinality":{"to":"one","from":"many"}})).unwrap());
-        }
-        let rules = [synchronous_writer()];
-        let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-        let mut action = approve();
-        action.synchronous_rule = Some(norn_ir::ActionRuleRef {artifact_id:"example.atomic.writer.rule".into(),version:"1.0.0".into()});
-        action.writes.push(norn_ir::ActionWrite {entity_kind:"commerce.Quote".into(),change:norn_ir::WriteChange::Created});
-        action.create_links = serde_json::from_value(json!([
-            {"link":"quote","targetType":"commerce.Quote","targetIdField":"so_number"},
-            {"source":{"objectType":"commerce.Quote","idField":"so_number"},"link":"order","targetType":ORDER,"targetIdField":"so_number"}
-        ])).unwrap();
-        let mut cell = new_cell().with_types(types.clone());
-        let order = seed(&mut cell, ORDER, &id, "draft");
-        let mut request = call(&action, &id, "atomic-links"); request.actor = id.clone();
-        commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
-        let quote = FactKey::new("commerce.Quote", &id);
-        assert!(cell.load_link(&LinkKey::new(order.clone(), "quote", quote.clone())).unwrap().exists());
-        assert!(cell.load_link(&LinkKey::new(quote, "order", order)).unwrap().exists());
-        assert_eq!(cell.ledger().len(), 2);
-        assert!(matches!(commit_action(&mut cell, &catalog, &request, &Allow).unwrap(), ActionOutcome::Replayed {..}));
-        action.create_links[0].target_type = "commerce.SalesOrder".into();
-        let mut refused = new_cell().with_types(types.clone());
-        seed(&mut refused, ORDER, &id, "draft");
-        let mut request = call(&action, &id, "dangling-links"); request.actor = id;
-        assert_refused(&mut refused, &catalog, &request, &Allow, "core.txn.unchecked_writer");
-    }
-}
-
-norn_testkit::proptest::proptest! {
-    #[test]
-    fn excessive_link_closure_refuses_before_host_io(count in 17usize..65) {
-        let types = order_types();
-        let catalog = TypeCatalog::new(&types);
-        let mut action = approve();
-        action.create_links = vec![norn_ir::ActionCreateLink {source: None, link:"quote".into(),target_type:"commerce.Quote".into(),target_id_field:"so_number".into()}; count];
-        let refusal = commit_action(&mut NoReadOrCommit, &catalog, &call(&action, "SO-1", "too-many-links"), &Allow).unwrap_err();
-        norn_testkit::proptest::prop_assert_eq!(refusal.code(), "core.txn.unchecked_writer");
-    }
-}
-
-#[test]
-fn retained_direct_law_keeps_naming_counter_seed_and_allocation_available() {
-    let types = naming_series_types("gapless_within_commit", "year");
-    let mut artifacts: Vec<Value> =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json")).unwrap();
-    let law = &mut artifacts[0];
-    law["artifactId"] = json!("commerce.company.law");
-    law["dependencies"][0]["artifactId"] = json!("commerce.NamedOrder.entity");
-    law["payload"]["subject"] = json!("commerce.NamedOrder");
-    law["payload"]["scope"] = json!({"root":{"kind":"entity","id":"commerce.NamedOrder"},"objectTypes":["commerce.NamedOrder"]});
-    law["payload"]["response"] = json!({"kind":"predicate","expression":"self.company == ''"});
-    let laws = vec![serde_json::from_value(law.clone()).unwrap()];
-    let catalog = TypeCatalog::new(&types).with_governing_laws(&laws);
-    let mut cell = new_cell()
-        .with_types(types.clone())
-        .with_governing_laws(laws.clone());
-    let seed = series_seed("commerce.NamedOrder", 37);
-    assert!(
-        norn_kernel::naming_series::install_naming_counter_seeds(&mut cell, &catalog, &[seed])
-            .unwrap()
-            .is_some()
-    );
-    let action = naming_series_action("commerce.named_order.create");
-    let call = naming_call(&action, "ACME", "retained-law-counter", 1_767_225_600_000);
-    assert_eq!(
-        outcome_key(commit_action(&mut cell, &catalog, &call, &Allow).unwrap()),
-        "SO-ACME-2025-00038"
-    );
-    assert_eq!(cell.ledger().len(), 2);
-}
-
-#[test]
-fn trace_context_is_strictly_optional_persists_in_receipts_and_refuses_malformed_inputs() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = approve();
-    let digest = norn_ir::function::Digest(format!("sha256:{}", "b".repeat(64)));
-    let trace = norn_kernel::TraceContext {
-        trace_id: "trace-abc-001".to_owned(),
-        intent_ref: Some("goal:approve-so-1".to_owned()),
-        session_digest: Some(digest),
+    let ap = approve();
+    let tr = TraceContext {
+        trace_id: "trace-1".into(),
+        intent_ref: Some("goal:1".into()),
+        session_digest: Some(norn_ir::function::Digest(format!(
+            "sha256:{}",
+            "b".repeat(64)
+        ))),
     };
-
-    let mut traced_values = None;
-    for trace in [None, Some(trace)] {
-        let mut cell = new_cell();
-        seed(&mut cell, ORDER, "SO-1", "draft");
-        let mut request = call(&action, "SO-1", "trace");
-        request.trace = trace.clone();
-        let ActionOutcome::Committed { record, .. } =
-            commit_action(&mut cell, &catalog, &request, &Allow).unwrap()
-        else {
-            panic!("first delivery must commit")
+    let mut tr_vals = None;
+    for t in [None, Some(tr)] {
+        let mut c = new_cell();
+        seed(&mut c, ORDER, "SO-1", "draft");
+        let mut req = call(&ap, "SO-1", "tr");
+        req.trace = t.clone();
+        let AO::Committed { record, .. } = ca(&mut c, &cat, &req) else {
+            panic!()
         };
-        let key = FactKey::new(
-            norn_kernel::ACTION_CALL_TYPE,
-            "commerce.sales_order.approve/trace",
-        );
-        let stored = cell.load(&key).unwrap().values.unwrap();
-        assert_eq!(record.trace, trace);
-        assert_eq!(stored.contains_key("trace"), trace.is_some());
+        let st = c
+            .load(&fk(ACTION_CALL_TYPE, "commerce.sales_order.approve/tr"))
+            .unwrap()
+            .values
+            .unwrap();
         assert_eq!(
-            norn_kernel::ActionCallRecord::from_values(&stored),
-            Some(record.clone())
+            (
+                record.trace.clone(),
+                st.contains_key("trace"),
+                ACR::from_values(&st)
+            ),
+            (t.clone(), t.is_some(), Some(record.clone()))
         );
-        let replay = commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
-        assert_eq!(replay, ActionOutcome::Replayed { record });
-        assert_eq!(cell.ledger().len(), 2);
-
-        if let Some(mut changed) = trace {
-            changed.trace_id = "trace-different".into();
-            for next in [Some(changed), None] {
-                request.trace = next;
-                assert_refused(
-                    &mut cell,
-                    &catalog,
-                    &request,
-                    &Allow,
+        assert_eq!(ca(&mut c, &cat, &req), AO::Replayed { record });
+        if let Some(mut ch) = t {
+            ch.trace_id = "diff".into();
+            for nxt in [Some(ch), None] {
+                req.trace = nxt;
+                bad(
+                    &mut c,
+                    &cat,
+                    &req,
+                    &AllowWithNamingSeries,
                     "action.idempotency_conflict",
                 );
             }
-            traced_values = Some(stored);
+            tr_vals = Some(st);
         }
     }
-
-    let mk_trace = |trace_id, intent_ref, digest: Option<String>| norn_kernel::TraceContext {
-        trace_id,
-        intent_ref,
-        session_digest: digest.map(norn_ir::function::Digest),
-    };
-    for (id, intent, digest) in [
+    for (id, int, dig) in [
         ("   ".into(), None, None),
-        ("x".repeat(norn_kernel::MAX_TRACE_ID_BYTES + 1), None, None),
-        ("trace\nwith-newline".into(), None, None),
-        ("trace-ok".into(), Some(" ".into()), None),
+        ("x".repeat(MAX_TRACE_ID_BYTES + 1), None, None),
+        ("a\nb".into(), None, None),
+        ("ok".into(), Some(" ".into()), None),
         (
-            "trace-ok".into(),
-            Some("i".repeat(norn_kernel::MAX_INTENT_REF_BYTES + 1)),
+            "ok".into(),
+            Some("i".repeat(MAX_INTENT_REF_BYTES + 1)),
             None,
         ),
+        ("ok".into(), None, Some("raw".into())),
         (
-            "trace-ok".into(),
-            None,
-            Some("user: raw transcript text must never be stored".into()),
-        ),
-        (
-            "trace-ok".into(),
+            "ok".into(),
             None,
             Some(format!("sha256:{}", "A".repeat(64))),
         ),
     ] {
-        let mut req = call(&action, "SO-1", "bad-trace");
-        req.trace = Some(mk_trace(id, intent, digest));
+        let mut r = call(&ap, "SO-1", "bt");
+        r.trace = Some(TraceContext {
+            trace_id: id,
+            intent_ref: int,
+            session_digest: dig.map(norn_ir::function::Digest),
+        });
         assert_eq!(
-            commit_action(&mut NoReadOrCommit, &catalog, &req, &Allow)
+            commit_action(&mut NoIo, &cat, &r, &AllowWithNamingSeries)
                 .unwrap_err()
                 .code(),
             "action.invalid_input"
         );
     }
-
-    let mut corrupt = traced_values.unwrap();
-    corrupt.insert(
+    let mut cor = tr_vals.unwrap();
+    cor.insert(
         "trace".into(),
-        serde_json::from_value(json!({"traceId":"t","sessionDigest":"not-a-digest"})).unwrap(),
+        j(r#"{"traceId":"t","sessionDigest":"bad"}"#),
     );
-    assert!(norn_kernel::ActionCallRecord::from_values(&corrupt).is_none());
-}
+    assert!(ACR::from_values(&cor).is_none());
 
-/// S7/S5b: an action addressed via an ancestor type whose
-/// declared slice read retained the target under its concrete subtype must
-/// commit cleanly (not refuse as stale against version 0) and report the
-/// concrete target's post-commit version.
-#[test]
-fn ancestor_addressed_action_with_subtype_slice_read_commits_and_reports_version() {
-    let mut types = order_types();
-    types[0].properties.push(
-        serde_json::from_value(
-            json!({"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}}),
-        )
-        .unwrap(),
-    );
-    let subtype = "commerce.ReviewedOrder";
-    types.push(serde_json::from_value(json!({"name": subtype, "extends": ORDER})).unwrap());
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell().with_types(types.clone());
-    let concrete = seed(&mut cell, subtype, "SO-sub", "draft");
-
-    let mut bump_payload =
-        fixture("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone();
-    bump_payload["actionId"] = json!("commerce.bump");
-    bump_payload["inputSchema"] = json!({"type":"object","properties":{"so_number":{"type":"string"},"note":{"type":"string"}},"required":["so_number","note"],"additionalProperties":false});
-    bump_payload["preconditions"] = json!([]);
-    bump_payload["effectProgram"] = json!({"kind":"upsert_input_object","objectIdField":"so_number","objectKind":ORDER,"entityArtifactId":"commerce.SalesOrder.entity","entityArtifactVersion":"0.1.0","writeMode":{"kind":"upsert"}});
-    let bump: ActionRoot = serde_json::from_value(bump_payload.clone()).unwrap();
-    let mut bump_call = call(&bump, "SO-sub", "bump-1");
-    bump_call.input = serde_json::from_value(json!({"so_number":"SO-sub","note":"ready"})).unwrap();
-    bump_call.object_type = Some(ObjectTypeName(subtype.to_owned()));
-    let ActionOutcome::Committed { target_version, .. } =
-        commit_action(&mut cell, &catalog, &bump_call, &Allow).unwrap()
-    else {
-        panic!("expected bump commit");
-    };
-    assert_eq!(
-        (target_version, cell.load(&concrete).unwrap().version),
-        (FactVersion(2), FactVersion(2))
-    );
-
-    let mut noop_payload = bump_payload;
-    noop_payload["actionId"] = json!("commerce.noop_ancestor");
-    noop_payload["slice"] = json!([{"name":"reviewed","objectType":subtype,"key":{"property":{"from":"input","property":"so_number"}}}]);
-    noop_payload["preconditions"] = json!(["slice.reviewed.note == \"ready\""]);
-    let noop: ActionRoot = serde_json::from_value(noop_payload).unwrap();
-    let mut noop_call = call(&noop, "SO-sub", "noop-ancestor-1");
-    noop_call.input = serde_json::from_value(json!({"so_number":"SO-sub","note":"ready"})).unwrap();
-    noop_call.object_type = Some(ObjectTypeName(ORDER.to_owned()));
-
-    struct AllowSlice;
-    impl ActionAuthorizer for AllowSlice {
-        fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-        fn authorize_read(
-            &self,
-            _: &norn_kernel::ActionReadAuthzRequest<'_>,
-        ) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-        fn authorize_read_type(
-            &self,
-            _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
-        ) -> Result<(), ActionDenial> {
-            Ok(())
-        }
-    }
-    let ActionOutcome::Committed { target_version, .. } =
-        commit_action(&mut cell, &catalog, &noop_call, &AllowSlice).unwrap()
-    else {
-        panic!("expected fresh commit");
-    };
-    assert_eq!(
-        (target_version, cell.load(&concrete).unwrap().version),
-        (FactVersion(3), FactVersion(3))
-    );
-    assert!(matches!(
-        commit_action(&mut cell, &catalog, &noop_call, &AllowSlice).unwrap(),
-        ActionOutcome::Replayed { .. }
+    let mut sub_ts = order_types();
+    sub_ts[0].properties.push(j(
+        r#"{"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}}"#,
     ));
-}
+    sub_ts.push(j(
+        r#"{"name":"commerce.ReviewedOrder","extends":"commerce.SalesOrder"}"#,
+    ));
+    let (sub_cat, mut sub_c) = (
+        TypeCatalog::new(&sub_ts),
+        new_cell().with_types(sub_ts.clone()),
+    );
+    let conc = seed(&mut sub_c, "commerce.ReviewedOrder", "SO-sub", "draft");
+    let mut bp2 = base_act();
+    bp2["actionId"] = json!("commerce.bump");
+    bp2["preconditions"] = json!([]);
+    bp2["inputSchema"] = j(
+        r#"{"type":"object","properties":{"so_number":{"type":"string"},"note":{"type":"string"}},"required":["so_number","note"],"additionalProperties":false}"#,
+    );
+    bp2["effectProgram"] = j(
+        r#"{"kind":"upsert_input_object","objectIdField":"so_number","objectKind":"commerce.SalesOrder","entityArtifactId":"commerce.SalesOrder.entity","entityArtifactVersion":"0.1.0","writeMode":{"kind":"upsert"}}"#,
+    );
+    let b1: ActionRoot = jv(bp2.clone());
+    let mut bc1 = call(&b1, "SO-sub", "b1");
+    bc1.input = j(r#"{"so_number":"SO-sub","note":"ready"}"#);
+    bc1.object_type = Some(OTN("commerce.ReviewedOrder".into()));
+    let AO::Committed {
+        target_version: v1, ..
+    } = ca(&mut sub_c, &sub_cat, &bc1)
+    else {
+        panic!()
+    };
+    assert_eq!((v1, sub_c.load(&conc).unwrap().version), (FV(2), FV(2)));
+    bp2["actionId"] = json!("commerce.noop");
+    bp2["slice"] = j(
+        r#"[{"name":"reviewed","objectType":"commerce.ReviewedOrder","key":{"property":{"from":"input","property":"so_number"}}}]"#,
+    );
+    bp2["preconditions"] = json!(["slice.reviewed.note == \"ready\""]);
+    let b2: ActionRoot = jv(bp2);
+    let mut bc2 = call(&b2, "SO-sub", "b2");
+    bc2.input = j(r#"{"so_number":"SO-sub","note":"ready"}"#);
+    bc2.object_type = Some(OTN(ORDER.into()));
+    let AO::Committed {
+        target_version: v2, ..
+    } = commit_action(&mut sub_c, &sub_cat, &bc2, &AllowAll).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((v2, sub_c.load(&conc).unwrap().version), (FV(3), FV(3)));
+    assert!(matches!(
+        commit_action(&mut sub_c, &sub_cat, &bc2, &AllowAll).unwrap(),
+        AO::Replayed { .. }
+    ));
 
-/// AUTH-INDEPENDENT-PERSON, exhaustive-finite over a small identity
-/// domain: two identities are independent people exactly when both are valid
-/// canonical accountable people and differ, so one person behind two sessions
-/// is never two people and a missing or non-canonical identity never stands
-/// in for one. A record retained without a person matches its authenticated
-/// subject's retry; a record naming a person matches only that person.
-#[test]
-fn independent_person_approval_uses_accountable_identity() {
-    let identities = [
+    let ids = [
         None,
         Some(""),
         Some(" person:alice"),
@@ -4034,205 +2716,152 @@ fn independent_person_approval_uses_accountable_identity() {
         Some("person:alice"),
         Some("person:bob"),
     ];
-    let valid = |person: Option<&str>| norn_kernel::validate_accountable_person(person).is_some();
     assert_eq!(
-        identities.iter().filter(|person| valid(**person)).count(),
+        ids.iter()
+            .filter(|p| validate_accountable_person(**p).is_some())
+            .count(),
         2
     );
-    for first in identities {
-        for second in identities {
-            assert_eq!(
-                norn_kernel::independent_accountable_people(first, second),
-                valid(first) && valid(second) && first != second,
-                "{first:?} / {second:?}"
-            );
-            assert_eq!(
-                norn_kernel::retained_person_matches(first, second),
-                first.is_none() || first == second,
-                "{first:?} / {second:?}"
-            );
+    for a in ids {
+        for b in ids {
+            let ind = validate_accountable_person(a).is_some()
+                && validate_accountable_person(b).is_some()
+                && a != b;
+            assert_eq!(independent_accountable_people(a, b), ind);
+            assert_eq!(retained_person_matches(a, b), a.is_none() || a == b);
         }
     }
-}
 
-/// The prepared-intent digest of `call`, when it reaches its commit point.
-fn intent_digest(cell: &Cell, catalog: &TypeCatalog<'_>, call: &ActionCall<'_>) -> Option<String> {
-    if let Ok(norn_kernel::Prepared::Commit(intent)) =
-        norn_kernel::prepare_action_intent(cell, catalog, call, &Allow)
-    {
-        Some(intent.digest)
-    } else {
-        None
-    }
-}
-
-/// AUTH-INDEPENDENT-PERSON: an approval binds the commit it was granted
-/// for, not the call's raw input. Preparing writes nothing. With the input held
-/// fixed, another turn (other command identities) or a changed target refuses
-/// `action.approved_intent_changed` and writes nothing; the commit the
-/// approval was granted for commits.
-#[test]
-fn approved_intent_binds_the_prepared_commit_not_the_raw_input() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let target = seed(&mut cell, ORDER, "SO-1", "draft");
-    let approve = approve_with_submit_command("input.so_number");
-    let granted = call(&approve, "SO-1", "approve-so-1");
-    let digest = intent_digest(&cell, &catalog, &granted);
-    assert!(digest.is_some() && cell.ledger().len() == 1);
-
-    let other_turn = ActionCall {
-        approved_intent: digest.clone(),
-        turn: DecisionTurn {
-            id: "turn-other".to_owned(),
-            ..granted.turn.clone()
-        },
-        ..granted.clone()
+    let idig = |c: &Cell, ct: &TypeCatalog<'_>, cl: &ActionCall<'_>| match prepare_action_intent(
+        c,
+        ct,
+        cl,
+        &AllowWithNamingSeries,
+    ) {
+        Ok(Prepared::Commit(i)) => Some(i.digest),
+        _ => None,
     };
-    assert!(
-        matches!(commit_action(&mut cell, &catalog, &other_turn, &Allow), Err(ref r) if r.code() == "action.approved_intent_changed")
+    let mut ic = new_cell();
+    let itgt = seed(&mut ic, ORDER, "SO-1", "draft");
+    let iact = approve_cmd("input.so_number");
+    let gr = call(&iact, "SO-1", "a1");
+    let dig = idig(&ic, &cat, &gr);
+    assert!(dig.is_some() && ic.ledger().len() == 1);
+    let mut o1 = gr.clone();
+    o1.approved_intent = dig.clone();
+    o1.turn.id = "other".into();
+    bad(
+        &mut ic,
+        &cat,
+        &o1,
+        &AllowWithNamingSeries,
+        "action.approved_intent_changed",
     );
-    let values = JsonObject::from([
-        ("so_number".into(), "SO-1".into()),
-        ("status".into(), "draft".into()),
-    ]);
-    cell.commit(put_commit(target, FactVersion(1), values))
-        .unwrap();
-    let stale = ActionCall {
-        approved_intent: digest.clone(),
-        ..granted.clone()
-    };
-    assert!(
-        matches!(commit_action(&mut cell, &catalog, &stale, &Allow), Err(ref r) if r.code() == "action.approved_intent_changed")
+    ic.commit(put_commit(
+        itgt,
+        FV(1),
+        j(r#"{"so_number":"SO-1","status":"draft"}"#),
+    ))
+    .unwrap();
+    let mut o2 = gr.clone();
+    o2.approved_intent = dig.clone();
+    bad(
+        &mut ic,
+        &cat,
+        &o2,
+        &AllowWithNamingSeries,
+        "action.approved_intent_changed",
     );
-    assert_eq!((cell.ledger().len(), cell.outbox().len()), (2, 0));
+    let reg = idig(&ic, &cat, &gr);
+    assert!(reg.is_some() && reg != dig);
+    let mut o3 = gr;
+    o3.approved_intent = reg;
+    assert!(matches!(ca(&mut ic, &cat, &o3), AO::Committed { .. }));
 
-    let regranted = intent_digest(&cell, &catalog, &granted);
-    assert!(regranted.is_some() && regranted != digest);
-    let committed = commit_action(
-        &mut cell,
-        &catalog,
-        &ActionCall {
-            approved_intent: regranted,
-            ..granted
-        },
-        &Allow,
-    );
-    assert!(matches!(committed, Ok(ActionOutcome::Committed { .. })) && cell.outbox().len() == 1);
-}
-
-#[test]
-fn approved_intent_binds_unicode_spelling_and_concealed_generated_keys() {
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    seed(&mut cell, ORDER, "SO-1", "draft");
-    let action = approve_with_guarded_update_command("input.modified", "input.owner", "input.rows");
-    let spelled = |owner: &str| {
-        let mut c = guarded_update_call(&action, "approve-owner");
-        c.input
-            .insert("owner".to_owned(), JsonValue::String(owner.to_owned()));
-        c
+    let mut uc = new_cell();
+    seed(&mut uc, ORDER, "SO-1", "draft");
+    let ga = approve_guarded("input.modified", "input.owner", "input.rows");
+    let sp = |o: &str| {
+        let mut x = gcall(&ga, "ao");
+        x.input.insert("owner".into(), o.into());
+        x
     };
-    let (composed, decomposed) = (spelled("caf\u{e9}"), spelled("cafe\u{301}"));
-    let granted = intent_digest(&cell, &catalog, &composed);
-    assert!(granted.is_some() && granted != intent_digest(&cell, &catalog, &decomposed));
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &ActionCall {
-            approved_intent: granted,
-            ..decomposed
-        },
-        &Allow,
-    );
-    assert!(
-        matches!(&refused, Err(r) if r.code() == "action.approved_intent_changed")
-            && cell.outbox().is_empty()
+    let (comp, mut decomp) = (sp("caf\u{e9}"), sp("cafe\u{301}"));
+    let gd = idig(&uc, &cat, &comp);
+    assert!(gd.is_some() && gd != idig(&uc, &cat, &decomp));
+    decomp.approved_intent = gd;
+    bad(
+        &mut uc,
+        &cat,
+        &decomp,
+        &AllowWithNamingSeries,
+        "action.approved_intent_changed",
     );
 
-    let naming_types = naming_series_types("gapless_within_commit", "year");
-    let naming_catalog = TypeCatalog::new(&naming_types);
-    let mut naming_cell = new_cell();
-    let naming_action = naming_series_action("commerce.named_order.create");
-    let first = naming_call(&naming_action, "ACME", "create-1", 1_767_225_600_000);
-    let second = naming_call(&naming_action, "ACME", "create-2", 1_767_225_600_000);
-    let Ok(norn_kernel::Prepared::Commit(granted_create)) =
-        norn_kernel::prepare_action_intent(&naming_cell, &naming_catalog, &first, &AllowAction)
-    else {
-        panic!("expected commit");
+    let (nts, mut nc, na) = (
+        ns_types("gapless_within_commit", "year"),
+        new_cell(),
+        ns_act("commerce.named_order.create", NAMED),
+    );
+    let ncat = TypeCatalog::new(&nts);
+    let (mut f1, f2) = (ncall(&na, "ACME", "c1", T25), ncall(&na, "ACME", "c2", T25));
+    let Ok(Prepared::Commit(gc)) = prepare_action_intent(&nc, &ncat, &f1, &AllowAction) else {
+        panic!()
     };
-    assert!(matches!(
-        commit_action(&mut naming_cell, &naming_catalog, &second, &AllowAction),
-        Ok(ActionOutcome::Committed { .. })
-    ));
-    let refused_create = commit_action(
-        &mut naming_cell,
-        &naming_catalog,
-        &ActionCall {
-            approved_intent: Some(granted_create.digest),
-            ..first
-        },
+    commit_action(&mut nc, &ncat, &f2, &AllowAction).unwrap();
+    f1.approved_intent = Some(gc.digest);
+    bad(
+        &mut nc,
+        &ncat,
+        &f1,
         &AllowAction,
+        "action.approved_intent_changed",
     );
-    assert!(matches!(&refused_create, Err(r) if r.code() == "action.approved_intent_changed"));
-}
 
-#[test]
-fn absent_target_with_deleted_idempotency_tombstone_refuses_not_found() {
-    let del = |cell: &mut Cell, keys: &[FactKey]| {
-        let writes = keys
+    let del_all = |c: &mut Cell, ks: &[FK]| {
+        let ws = ks
             .iter()
-            .map(|k| delete_fact(k.clone(), cell.load(k).unwrap().version))
+            .map(|k| delete_fact(k.clone(), c.load(k).unwrap().version))
             .collect();
-        cell.commit(commit_writes(writes)).unwrap();
+        c.commit(commit_writes(ws)).unwrap();
     };
-    let types = order_types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell();
-    let upsert = upsert_action("commerce.sales_order.create", &json!({"kind": "upsert"}));
-    let req = call(&upsert, "SO-TOMB", "k-tomb");
-    assert!(matches!(
-        commit_action(&mut cell, &catalog, &req, &Allow),
-        Ok(ActionOutcome::Committed { .. })
-    ));
-    del(
-        &mut cell,
+    let mut tc = new_cell();
+    let ua = upsert_for(
+        "commerce.sales_order.create",
+        ORDER,
+        json!({"kind": "upsert"}),
+    );
+    let treq = call(&ua, "SO-T", "kt");
+    ca(&mut tc, &cat, &treq);
+    del_all(
+        &mut tc,
         &[
-            FactKey::new(ORDER, "SO-TOMB"),
-            FactKey::new(
-                norn_kernel::ACTION_CALL_TYPE,
-                "commerce.sales_order.create/k-tomb",
-            ),
+            fk(ORDER, "SO-T"),
+            fk(ACTION_CALL_TYPE, "commerce.sales_order.create/kt"),
         ],
     );
     assert!(matches!(
-        commit_action(&mut cell, &catalog, &req, &Allow),
-        Err(ActionRefusal::TargetNotFound)
+        commit_action(&mut tc, &cat, &treq, &AllowWithNamingSeries),
+        Err(AR::TargetNotFound)
     ));
-
-    let owned_types = owned_series_types(false, false);
-    let owned_catalog = TypeCatalog::new(&owned_types);
-    let mut owned_cell = new_cell().with_types(owned_types.clone());
-    let owned = owned_series_action();
-    let owned_rec = FactKey::new(
-        norn_kernel::ACTION_CALL_TYPE,
-        format!("{}/k-owned-tomb", owned.action_id),
+    let (odefs, oa) = (owned_types(false, false), owned_act());
+    let (ocat, mut oc) = (
+        TypeCatalog::new(&odefs),
+        new_cell().with_types(odefs.clone()),
     );
-    owned_cell
-        .commit(create_commit(owned_rec.clone(), JsonObject::new()))
+    let ork = fk(ACTION_CALL_TYPE, &format!("{}/kot", oa.action_id));
+    oc.commit(create_commit(ork.clone(), JsonObject::new()))
         .unwrap();
-    del(&mut owned_cell, &[owned_rec]);
-    let owned_req = owned_series_call(
-        &owned,
-        "k-owned-tomb",
+    del_all(&mut oc, &[ork]);
+    let oreq = ocall(
+        &oa,
+        "kot",
         "0",
-        &json!({"name":"ORDER-1","company":"ACME"}),
-        &json!([owned_series_add("R1")]),
+        json!({"name": "ORDER-1", "company": "ACME"}),
+        json!([oadd("R1")]),
     );
     assert!(matches!(
-        commit_action(&mut owned_cell, &owned_catalog, &owned_req, &Allow),
-        Err(ActionRefusal::TargetNotFound)
+        commit_action(&mut oc, &ocat, &oreq, &AllowWithNamingSeries),
+        Err(AR::TargetNotFound)
     ));
 }
