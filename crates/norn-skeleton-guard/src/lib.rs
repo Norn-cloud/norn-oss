@@ -1,9 +1,7 @@
 //! Skeleton guard: enforces `knowledge/architecture/build-plan-2026-09-09/SKELETON.md`.
 //!
-//! Evaluates [`CRATES`] against `cargo metadata`, checks `boundary.json` layout,
-//! enforces `norn-ir` `validate_*` rules, and pins shrink-only allowlists to
-//! `baseline.json`, `loc-baseline.json`, `test-loc-baseline.json`, and `lint-pin.json`.
-//!
+//! Checks crate boundaries against `cargo metadata`, validates `boundary.json` layout,
+//! and enforces the shrink-only baselines.
 //! # What is checked, per dependency kind
 //!
 //! - **All direct kinds:** `norn-*` edge table, ring-0 host/runtime and evaluator
@@ -18,20 +16,22 @@
 //! # Known violations are shrink-only
 //!
 //! [`KNOWN_EDGE_VIOLATIONS`], [`KNOWN_THIRD_PARTY_VIOLATIONS`],
-//! [`NORN_IR_VALIDATE_ALLOWLIST`], [`ratchet`] per-file counts, [`loc_cap`]
-//! non-test LOC ceilings, [`test_loc`] per-crate test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules`
-//! must only shrink (`scripts/baseline-shrink-only.sh`). [`lint_pin`] pins the
-//! lint floor (`lint-pin.json`).
+//! [`NORN_IR_VALIDATE_ALLOWLIST`], [`ratchet`] per-file counts, [`loc_cap`] non-test LOC ceilings,
+//! [`test_loc`] per-crate test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules` must only shrink
+//! (`scripts/baseline-shrink-only.sh`). [`lint_pin`] pins the lint floor (`lint-pin.json`).
 
 pub mod ci {
+    pub mod cache;
     pub mod source;
     pub mod yaml;
 }
+pub mod config;
 pub mod lint_pin;
 pub mod loc_cap;
 pub mod markdown;
 pub mod ratchet;
 mod raw_json;
+pub mod report;
 pub mod ring0_boundary;
 pub mod test_loc;
 pub mod tzdb_pin;
@@ -885,7 +885,7 @@ pub const NON_CARGO_SURFACES: &[&str] = &["tools/norn-ts", "packages/norn-sdk", 
 pub const NORN_IR_VALIDATE_ALLOWLIST: &[&str] = &[];
 
 /// One broken skeleton rule.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct Violation {
     /// Stable rule identifier.
     pub rule: &'static str,

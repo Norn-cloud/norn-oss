@@ -672,9 +672,9 @@ pub fn count_source(
 }
 
 /// Rule counts and, per lint, the inner allows of one file.
-type FileCounts = (BTreeMap<&'static str, usize>, BTreeMap<String, usize>);
+pub(crate) type FileCounts = (BTreeMap<&'static str, usize>, BTreeMap<String, usize>);
 
-fn count_file(file: &syn::File, test_file: bool) -> Result<FileCounts, syn::Error> {
+pub(crate) fn count_file(file: &syn::File, test_file: bool) -> Result<FileCounts, syn::Error> {
     let mut imports = SleepImports::default();
     imports.visit_file(file);
     let mut counter = RuleCounter {
