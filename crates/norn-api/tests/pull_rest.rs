@@ -199,6 +199,25 @@ fn record<E: norn_cell::engine::SqlEngine>(
     host.host_object(kind, id).unwrap().unwrap()
 }
 
+fn assert_fields(object: &RuntimeObject, fields: &[(&str, &str)]) {
+    for &(key, value) in fields {
+        assert_eq!(txt(object, key), Some(value), "{key}");
+    }
+}
+
+fn assert_sync_failure(summary: &RunSummary, code: &str) {
+    assert_eq!(summary.outcome, "failed");
+    assert_eq!(
+        summary.error.as_ref().map(|error| error.0.as_str()),
+        Some(code)
+    );
+}
+
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn artifact_payload(path: &str) -> Value {
+    serde_json::to_value(art(path).payload.to_json_value()).unwrap()
+}
+
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn rest_pull_quarantine_pins_and_scans_extractor_laws() {
@@ -207,11 +226,10 @@ fn rest_pull_quarantine_pins_and_scans_extractor_laws() {
         let (rows, wm) = pull(sys, BTreeMap::new());
         let out = h.ingest(&rows).unwrap();
         assert!(
-            !rows.is_empty()
-                && out
-                    .iter()
-                    .all(|o| !matches!(o.outcome, MappingOutcome::Quarantined(_)))
+            out.iter()
+                .all(|o| !matches!(o.outcome, MappingOutcome::Quarantined(_)))
         );
+        assert_ne!(rows.len(), 0);
         assert_eq!(cnt(&out, &MappingOutcome::Landed), rows.len());
         assert_eq!(
             cnt(&h.ingest(&rows).unwrap(), &MappingOutcome::AlreadyLanded),
@@ -251,28 +269,13 @@ fn rest_pull_quarantine_pins_and_scans_extractor_laws() {
         let pin = norn_checker::ArtifactRef::of(&art(&format!("{pk}/artifacts/{st}.source.json")))
             .unwrap()
             .sha256;
-        let mp = serde_json::to_value(
-            art(&format!("{pk}/artifacts/{st}.mapping.json"))
-                .payload
-                .to_json_value(),
-        )
-        .unwrap();
+        let mp = artifact_payload(&format!("{pk}/artifacts/{st}.mapping.json"));
         assert_eq!(mp["source"]["sha256"].as_str(), Some(pin.as_str()));
     }
 
-    let cp = serde_json::to_value(
-        art("fixtures/packs/scans-pull/artifacts/docs.scans.connector.json")
-            .payload
-            .to_json_value(),
-    )
-    .unwrap();
+    let cp = artifact_payload("fixtures/packs/scans-pull/artifacts/docs.scans.connector.json");
     let pr = PullProfile::from_connector(&cp).unwrap().unwrap();
-    let sc = serde_json::to_value(
-        art("fixtures/packs/scans/artifacts/docs.scans.source.json")
-            .payload
-            .to_json_value(),
-    )
-    .unwrap();
+    let sc = artifact_payload("fixtures/packs/scans/artifacts/docs.scans.source.json");
     assert!(pr.source == "synthetic-scans" && sc["source"]["system"] == "synthetic-scans");
     let decl: BTreeSet<&str> = sc["fields"]
         .as_array()
@@ -359,10 +362,7 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     assert_eq!(txt(&connection, "status"), Some("ok"));
     assert_eq!(watermarks.len(), 4);
     let run = record(&host, "source.SyncRun", &summary.run);
-    assert_eq!(
-        (txt(&run, "run_by"), txt(&run, "trigger")),
-        (Some(OWNER), Some("manual"))
-    );
+    assert_fields(&run, &[("run_by", OWNER), ("trigger", "manual")]);
     let later = T0 + 100_000;
     claim(&mut manual, ERP, later).unwrap();
     let (replay, requests) = sync(&host, &mut manual, ERP, false, later);
@@ -380,11 +380,13 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
         let run = record(&host, "source.SyncRun", &summary.run);
         assert!(ran.insert(id.clone()));
         assert_eq!(summary.outcome, "ok");
-        assert_eq!(
-            txt(&run, "run_by"),
-            Some(format!("connection:{id}").as_str())
+        assert_fields(
+            &run,
+            &[
+                ("run_by", &format!("connection:{id}")),
+                ("trigger", "schedule"),
+            ],
         );
-        assert_eq!(txt(&run, "trigger"), Some("schedule"));
     }
     assert_eq!(ran, BTreeSet::from([ERP.into(), ODOO.into()]));
     assert!(schedule.due(T0 + 60_000).is_none());
@@ -395,8 +397,7 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     claim(&mut failing, ODOO, T0).unwrap();
     request(failing.step(&host, ODOO, None, T0));
     let failure = done(failing.step(&host, ODOO, Some((401, b"{}")), T0));
-    assert_eq!(failure.outcome, "failed");
-    assert_eq!(failure.error.unwrap().0, "source.http_status");
+    assert_sync_failure(&failure, "source.http_status");
     assert!(!failing.running(ODOO));
     let connection = record(&host, "source.Connection", ODOO);
     assert_eq!(txt(&connection, "status"), Some("failed"));
@@ -495,18 +496,15 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             } else {
                 assert_eq!(sel.due(T0).as_deref(), Some("erpnext.other"));
             }
-            let Step::Done(s) = sel.step(&h, "erpnext.other", None, T0) else {
-                panic!("fail")
-            };
-            assert!(
-                s.outcome == "failed"
-                    && s.error.as_ref().map(|e| e.0.as_str()) == Some("source.secret_unbound")
-                    && sel.due(T0).is_none()
-            );
+            let s = done(sel.step(&h, "erpnext.other", None, T0));
+            assert_sync_failure(&s, "source.secret_unbound");
+            assert!(sel.due(T0).is_none());
             assert!(prev.as_ref().is_none_or(|p| p != &s.run));
             prev = Some(s.run.clone());
-            let run = h.host_object("source.SyncRun", &s.run).unwrap().unwrap();
-            assert!(txt(&run, "trigger") == Some(tr) && txt(&run, "run_by") == Some(act));
+            assert_fields(
+                &record(&h, "source.SyncRun", &s.run),
+                &[("trigger", tr), ("run_by", act)],
+            );
 
             let mut fgn = srcs_in(&cell_scope(), &cfg);
             let fid = if man {
@@ -516,13 +514,7 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             } else {
                 fgn.due(T0).unwrap()
             };
-            let Step::Done(fs) = fgn.step(&h, &fid, None, T0) else {
-                panic!("fail")
-            };
-            assert!(
-                fs.outcome == "failed"
-                    && fs.error.as_ref().map(|e| e.0.as_str()) == Some("source.scope_mismatch")
-            );
+            assert_sync_failure(&done(fgn.step(&h, &fid, None, T0)), "source.scope_mismatch");
         }
         let shared = theirs(&other, &["erpnext-rest-token"]);
         assert!(
@@ -585,10 +577,11 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
     .unwrap();
     ps.claim("erpnext.rest", Trigger::Manual, "user:a", T0)
         .unwrap();
-    let Step::Request(req) = ps.step(&host(), "erpnext.rest", None, T0) else {
-        panic!("req")
-    };
-    assert!(req.url.contains("limit_page_length=250"));
+    assert!(
+        request(ps.step(&host(), "erpnext.rest", None, T0))
+            .url
+            .contains("limit_page_length=250")
+    );
 
     let legacy: Vec<ArtifactEnvelope> = serde_json::from_str(
         &std::fs::read_to_string(
@@ -1233,27 +1226,22 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             && ae.landed.lock().unwrap()[0].load.file.url
                 == "https://objects.example/uploads/demo/u1.csv"
     );
-    let conn = ah
-        .host_object("source.Connection", "upload.items")
-        .unwrap()
-        .unwrap();
-    for (k, v) in [
-        ("system", "upload"),
-        ("label", "items.csv"),
-        ("target", "s3://uploads/demo/u1.csv"),
-        ("auth", "presigned_upload"),
-        ("status", "partial"),
-        ("last_trigger", "upload"),
-        ("quarantine_reasons", "bulk.type=1"),
-        ("mapping_id", "upload.items.mapping"),
-    ] {
-        assert_eq!(txt(&conn, k), Some(v), "{k}");
-    }
-    let run = ah
-        .host_object("source.SyncRun", &format!("upload.items/{T0}"))
-        .unwrap()
-        .unwrap();
-    assert!(txt(&run, "run_by") == Some("loader") && txt(&run, "outcome") == Some("partial"));
+    let conn = record(&ah, "source.Connection", "upload.items");
+    assert_fields(
+        &conn,
+        &[
+            ("system", "upload"),
+            ("label", "items.csv"),
+            ("target", "s3://uploads/demo/u1.csv"),
+            ("auth", "presigned_upload"),
+            ("status", "partial"),
+            ("last_trigger", "upload"),
+            ("quarantine_reasons", "bulk.type=1"),
+            ("mapping_id", "upload.items.mapping"),
+        ],
+    );
+    let run = record(&ah, "source.SyncRun", &format!("upload.items/{T0}"));
+    assert_fields(&run, &[("run_by", "loader"), ("outcome", "partial")]);
     assert_eq!(
         (
             run.get("rows_read").and_then(RuntimeValue::as_i64),
