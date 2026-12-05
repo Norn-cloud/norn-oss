@@ -1,11 +1,4 @@
-//! MANIFEST-LAWS-1: a dataset's laws run set-based on the engine and
-//! hold back exactly what the per-row path holds back. The same rows go
-//! through both paths. Per row, they are mapped and committed one at a time
-//! as observations, and each observation's findings and quarantine are read
-//! back. As a set, they are landed on the engine with every law checked in
-//! one pass and the residue settled by the per-row evaluator. The two paths
-//! must agree on the held-back rows, on every (row, rule) finding and its
-//! hold flag, and on the rows of both landed files (LAW-02, LAW-05).
+//! MANIFEST-LAWS-1 and LAW-01 through LAW-05 across staged bulk and per-row evaluation.
 #![cfg(all(feature = "duckdb", feature = "native"))]
 #![allow(
     clippy::arithmetic_side_effects,
@@ -22,6 +15,7 @@ use super::dataset_cell as support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use super::analytics_backend::{Engine, Settings};
 use super::dataset_cell::{Cell, Field};
@@ -32,7 +26,8 @@ use norn_cell::analytics::{
 use norn_cell::dataset_laws::rule_key;
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::{LogicalTime, ObservationId, Observed, Provenance};
-use proptest::strategy::Strategy as _;
+use norn_testkit::expect_test::expect;
+use norn_testkit::hegel::{Hegel, Settings as HegelSettings, generators as gs};
 use serde_json::json;
 
 const TYPE: &str = "bench.RetailLine";
@@ -46,11 +41,17 @@ const FIELDS: [&str; 8] = [
     "country",
     "occurred_at",
 ];
-
-/// Laws every lowered path covers: comparison, arithmetic, Boolean
-/// connectives, text equality and a nullable read.
-const LOWERED: [(&str, &str, &str); 4] = [
-    ("price_nonnegative", "error", "self.price >= 0"),
+type Law = (&'static str, &'static str, &'static str);
+const FUNCTION: Law = (
+    "retail_sign",
+    "warning",
+    "self.quantity > 0 or startsWith(self.invoice, 'C')",
+);
+const COUNTRY: Law = ("country_known", "error", "not (self.country == 'XX')");
+const PRICE: Law = ("price_nonnegative", "error", "self.price >= 0");
+const LAWS: [Law; 7] = [
+    PRICE,
+    COUNTRY,
     (
         "customer_named",
         "warning",
@@ -61,51 +62,6 @@ const LOWERED: [(&str, &str, &str); 4] = [
         "error",
         "self.price * self.quantity <= 12 or self.invoice == 'C1'",
     ),
-    ("country_known", "error", "not (self.country == 'XX')"),
-];
-/// A law outside the lowered subset (a function call): every row is residue.
-const FUNCTION: (&str, &str, &str) = (
-    "retail_sign",
-    "warning",
-    "self.quantity > 0 or startsWith(self.invoice, 'C')",
-);
-
-/// The retail line: its identity first, `customer` optional.
-fn fields() -> Vec<Field> {
-    let text = |id: &'static str, required| Field {
-        id,
-        kind: json!({"kind":"text"}),
-        required,
-    };
-    let decimal = |id: &'static str, scale: u32, additivity: &str| Field {
-        id,
-        kind: json!({"kind":"decimal","scale":scale,"unit":{"system":"ucum","code":"1"},
-            "additivity":{"kind":additivity}}),
-        required: true,
-    };
-    vec![
-        text("id", true),
-        text("invoice", true),
-        text("code", true),
-        decimal("quantity", 0, "additive"),
-        decimal("price", 3, "non_additive"),
-        text("customer", false),
-        text("country", true),
-        Field {
-            id: "occurred_at",
-            kind: json!({"kind":"timestamp","timezone":"utc"}),
-            required: true,
-        },
-    ]
-}
-
-fn cell(laws: &[(&str, &str, &str)]) -> (tempfile::TempDir, Cell) {
-    support::cell(TYPE, &fields(), laws)
-}
-
-/// LAW-05: nested Boolean connectives, a `null` test, and byte-distinct
-/// Unicode text (a composed `é` is not its decomposed spelling).
-const WIDENED: [(&str, &str, &str); 3] = [
     (
         "nested_connectives",
         "error",
@@ -123,18 +79,65 @@ const WIDENED: [(&str, &str, &str); 3] = [
     ),
 ];
 
-#[derive(Debug, Clone)]
-struct Line {
-    invoice: &'static str,
-    quantity: i64,
-    /// The price's exact decimal text (scale 3 at most).
-    price: String,
-    customer: Option<&'static str>,
-    country: &'static str,
-    occurred_at: &'static str,
+fn field(id: &'static str, kind: serde_json::Value) -> Field {
+    Field {
+        id,
+        kind,
+        required: id != "customer",
+    }
+}
+fn decimal(id: &'static str, scale: u32, kind: &str) -> Field {
+    field(
+        id,
+        json!({"kind":"decimal","scale":scale,"unit":{"system":"ucum","code":"1"},"additivity":{"kind":kind}}),
+    )
+}
+fn text(id: &'static str) -> Field {
+    field(id, json!({"kind":"text"}))
+}
+fn fields() -> Vec<Field> {
+    FIELDS
+        .into_iter()
+        .map(|id| match id {
+            "quantity" => decimal(id, 0, "additive"),
+            "price" => decimal(id, 3, "non_additive"),
+            "occurred_at" => field(id, json!({"kind":"timestamp","timezone":"utc"})),
+            _ => text(id),
+        })
+        .collect()
+}
+fn cell(laws: &[Law]) -> (tempfile::TempDir, Cell) {
+    support::cell(TYPE, &fields(), laws)
+}
+fn laws(extra: &[Law]) -> Vec<Law> {
+    LAWS.into_iter().chain(extra.iter().copied()).collect()
 }
 
-/// LAW-05: instants with a zone offset and with nanoseconds.
+#[derive(Debug, Clone)]
+struct Line<'a> {
+    invoice: &'a str,
+    quantity: i64,
+    price: String,
+    customer: Option<&'a str>,
+    country: &'a str,
+    occurred_at: &'a str,
+}
+
+impl Line<'_> {
+    fn values(&self, row: u64) -> [Option<String>; FIELDS.len()] {
+        [
+            Some(format!("line-{row}")),
+            Some(self.invoice.into()),
+            Some("c".into()),
+            Some(self.quantity.to_string()),
+            Some(self.price.clone()),
+            self.customer.map(str::to_owned),
+            Some(self.country.into()),
+            Some(self.occurred_at.into()),
+        ]
+    }
+}
+
 const INSTANTS: [&str; 4] = [
     "2026-10-01T09:30:00Z",
     "2026-10-01T11:30:00+02:00",
@@ -142,14 +145,12 @@ const INSTANTS: [&str; 4] = [
     "2026-10-01T04:30:00.000000001-05:00",
 ];
 
-/// A finding as both paths name it: the row, the rule, and whether it
-/// holds the row back.
 type Finding = (u64, String, bool);
 
-/// The per-row path: each line observed through the mapping and committed
-/// on its own. Returns each line's findings, the held-back lines, and the
-/// lines that landed and are not held (the trusted rows).
-fn per_row(cell: &mut Cell, lines: &[Line]) -> (BTreeSet<Finding>, BTreeSet<u64>, BTreeSet<u64>) {
+fn per_row(
+    cell: &mut Cell,
+    lines: &[Line<'_>],
+) -> (BTreeSet<Finding>, BTreeSet<u64>, BTreeSet<u64>) {
     let input = norn_cell::mapping_bundle::MappingInput {
         mapping: "bench.dataset.mapping".into(),
         dataset: "Rows".into(),
@@ -229,7 +230,6 @@ fn engine() -> (tempfile::TempDir, Engine) {
     engine_with("256MB")
 }
 
-/// An engine under the `DuckDB` memory limit `memory`.
 fn engine_with(memory: &str) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().expect("engine dir");
     let engine = Engine::new(Settings {
@@ -245,58 +245,46 @@ fn tenant() -> TenantId {
     TenantId::of_scope("synthetic")
 }
 
-/// The CSV of `lines`.
-fn csv(lines: &[Line]) -> String {
+fn csv(lines: &[Line<'_>]) -> String {
     let mut out = format!("{}\n", FIELDS.join(","));
     for (index, line) in lines.iter().enumerate() {
-        writeln!(
-            out,
-            "line-{},{},c,{},{},{},{},{}",
-            index + 1,
-            line.invoice,
-            line.quantity,
-            line.price,
-            line.customer.unwrap_or_default(),
-            line.country,
-            line.occurred_at,
-        )
-        .expect("a String takes the line");
+        let values = line.values(u64::try_from(index + 1).expect("row"));
+        let fields = values.map(Option::unwrap_or_default);
+        writeln!(out, "{}", fields.join(",")).expect("write row");
     }
     out
 }
 
-/// Land `bytes`, checked by every rule of the cell, in an attempt the
-/// engine mints: the request (naming that attempt, for its settles and
-/// store) and the landing's first answer.
 fn land(
     engine: &Engine,
     cell: &Cell,
     bytes: &[u8],
     format: FileFormat,
-) -> (LandRequest, LandResponse) {
+    page: u32,
+) -> (
+    LandRequest,
+    Result<LandResponse, norn_cell::analytics::EngineRefusal>,
+) {
     let mut request = land_request(cell, bytes, format);
-    let landed = engine
-        .land(&request, |mut file| {
-            file.write_all(bytes).expect("source");
-            Ok(())
-        })
-        .expect("landed");
-    request.attempt.clone_from(&landed.attempt);
+    request.residue_page = page;
+    let landed = engine.land(&request, |mut file| {
+        file.write_all(bytes).expect("source");
+        Ok(())
+    });
+    if let Ok(landed) = &landed {
+        request.attempt.clone_from(&landed.attempt);
+    }
     (request, landed)
 }
 
-/// The files an attempt wrote under the engine directory `root`.
-fn files(root: &std::path::Path, attempt: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = root
-        .join("t")
-        .join(tenant().as_str())
-        .join("scratch")
-        .join(attempt);
+fn scratch(root: &Path) -> PathBuf {
+    root.join("t").join(tenant().as_str()).join("scratch")
+}
+fn files(root: &Path, attempt: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(root).join(attempt);
     (dir.join("data.parquet"), dir.join("held.parquet"))
 }
 
-/// A landing of `bytes`, checked by every rule of the cell. It names no
-/// attempt: the engine mints one.
 fn land_request(cell: &Cell, bytes: &[u8], format: FileFormat) -> LandRequest {
     let store = cell.store();
     let table = store.analytics_table(TYPE).expect("table");
@@ -324,7 +312,6 @@ fn land_request(cell: &Cell, bytes: &[u8], format: FileFormat) -> LandRequest {
     }
 }
 
-/// Settle every residue page of a landing by the per-row evaluator.
 fn settle_all(
     engine: &Engine,
     cell: &Cell,
@@ -335,7 +322,11 @@ fn settle_all(
     let mut residue_rows = 0;
     let mut seen = Vec::new();
     while landed.residue_total > 0 {
-        let page = landed.residue.clone();
+        let page = std::mem::take(&mut landed.residue);
+        assert!(
+            serde_json::to_string(&page).expect("page").len()
+                <= norn_cell::analytics::RESIDUE_PAGE_BYTES
+        );
         residue_rows += u64::try_from(page.len()).expect("page");
         let findings = store
             .residue_findings(TYPE, &request.load.table, &page)
@@ -360,9 +351,7 @@ fn settle_all(
     (landed, residue_rows, seen)
 }
 
-/// The rows of a landed Parquet file: its `:row` offsets, and for the held
-/// set each `(row, rule, holds)` and the rows held back.
-fn parquet_rows(path: &std::path::Path, column: &str) -> Vec<(u64, Option<String>, bool)> {
+fn parquet_rows(path: &Path, column: &str) -> Vec<(u64, Option<String>, bool)> {
     let conn = duckdb::Connection::open_in_memory().expect("reader");
     let mut statement = conn
         .prepare(&format!(
@@ -384,42 +373,43 @@ fn parquet_rows(path: &std::path::Path, column: &str) -> Vec<(u64, Option<String
     rows.map(|row| row.expect("row")).collect()
 }
 
-/// The Parquet file of `lines`, every field text: an absent customer is a
-/// null, a present one its text, empty or blank as it is.
-fn parquet(lines: &[Line]) -> Vec<u8> {
-    let quote = |text: &str| format!("'{}'", text.replace('\'', "''"));
-    let rows: Vec<String> = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            format!(
-                "({}, {}, 'c', {}, {}, {}, {}, {})",
-                quote(&format!("line-{}", index + 1)),
-                quote(line.invoice),
-                quote(&line.quantity.to_string()),
-                quote(&line.price),
-                line.customer
-                    .map_or_else(|| "CAST(NULL AS VARCHAR)".to_owned(), &quote),
-                quote(line.country),
-                quote(line.occurred_at),
-            )
-        })
-        .collect();
+fn parquet_query(query: &str) -> Vec<u8> {
     let scratch = tempfile::tempdir().expect("scratch");
     let path = scratch.path().join("lines.parquet");
     duckdb::Connection::open_in_memory()
         .expect("writer")
         .execute_batch(&format!(
-            "COPY (SELECT * FROM (VALUES {}) AS t({})) TO '{}' (FORMAT parquet)",
-            rows.join(", "),
-            FIELDS.join(", "),
+            "COPY ({query}) TO '{}' (FORMAT parquet)",
             path.display()
         ))
         .expect("parquet written");
-    std::fs::read(&path).expect("parquet")
+    std::fs::read(path).expect("parquet")
 }
 
-/// What the set-based path decided.
+fn parquet(lines: &[Line<'_>]) -> Vec<u8> {
+    let quote = |value: Option<String>| {
+        value.map_or_else(
+            || "CAST(NULL AS VARCHAR)".into(),
+            |value| format!("'{}'", value.replace('\'', "''")),
+        )
+    };
+    let rows = lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let row = line
+                .values(u64::try_from(index + 1).expect("row"))
+                .map(quote);
+            format!("({})", row.join(", "))
+        })
+        .collect::<Vec<_>>();
+    parquet_query(&format!(
+        "SELECT * FROM (VALUES {}) AS t({})",
+        rows.join(", "),
+        FIELDS.join(", ")
+    ))
+}
+
 struct SetBased {
     findings: BTreeSet<Finding>,
     held: BTreeSet<u64>,
@@ -428,16 +418,7 @@ struct SetBased {
     rows: Vec<ResidueRow>,
 }
 
-/// The set-based path: the same lines landed on the engine, every law
-/// checked in one pass, the residue settled by the per-row evaluator; read
-/// back from the two Parquet files the landing wrote.
-fn set_based(cell: &Cell, lines: &[Line]) -> SetBased {
-    set_based_file(cell, csv(lines).as_bytes(), FileFormat::Csv, lines)
-}
-
-/// S3: every finding in the held-set file carries its row's values, as the
-/// per-row path holds them (a number canonical).
-fn assert_held_values(held: &std::path::Path, lines: &[Line]) {
+fn assert_held_values(held: &Path, lines: &[Line<'_>]) {
     let conn = duckdb::Connection::open_in_memory().expect("reader");
     let mut statement = conn
         .prepare(&format!(
@@ -458,28 +439,20 @@ fn assert_held_values(held: &std::path::Path, lines: &[Line]) {
     for row in rows {
         let (row, values) = row.expect("held row");
         let line = &lines[usize::try_from(row - 1).expect("row")];
-        let price = norn_ir::Decimal::parse(&line.price)
-            .expect("a typed price")
-            .canonical();
-        let expected = vec![
-            Some(format!("line-{row}")),
-            Some(line.invoice.to_owned()),
-            Some("c".to_owned()),
-            Some(line.quantity.to_string()),
-            Some(price),
-            line.customer.map(str::to_owned),
-            Some(line.country.to_owned()),
-            Some(line.occurred_at.to_owned()),
-        ];
+        let mut expected = line.values(row);
+        expected[4] = Some(
+            norn_ir::Decimal::parse(&line.price)
+                .expect("typed price")
+                .canonical(),
+        );
         assert_eq!(values, expected, "the held values of row {row}");
     }
 }
 
-/// [`set_based`], of a file of `lines` in `format`.
-fn set_based_file(cell: &Cell, bytes: &[u8], format: FileFormat, lines: &[Line]) -> SetBased {
+fn set_based(cell: &Cell, bytes: &[u8], format: FileFormat, lines: &[Line<'_>]) -> SetBased {
     let (dir, engine) = engine();
-    let (request, landed) = land(&engine, cell, bytes, format);
-    let (landed, residue, rows) = settle_all(&engine, cell, &request, landed);
+    let (request, landed) = land(&engine, cell, bytes, format, 7);
+    let (landed, residue, rows) = settle_all(&engine, cell, &request, landed.expect("land"));
     let (data, held_path) = files(dir.path(), &landed.attempt);
     assert_held_values(&held_path, lines);
     let mut findings = BTreeSet::new();
@@ -526,407 +499,7 @@ fn set_based_file(cell: &Cell, bytes: &[u8], format: FileFormat, lines: &[Line])
     }
 }
 
-fn line(
-    (invoice, quantity, price, customer, country, occurred_at): (
-        &'static str,
-        i64,
-        String,
-        Option<&'static str>,
-        &'static str,
-        &'static str,
-    ),
-) -> Line {
-    Line {
-        invoice,
-        quantity,
-        price,
-        customer,
-        country,
-        occurred_at,
-    }
-}
-
-fn lines() -> impl proptest::strategy::Strategy<Value = Vec<Line>> {
-    let ordinary = (
-        proptest::sample::select(vec!["A1", "A2", "C1", "C9"]),
-        -3i64..6,
-        (-2_000i64..5_000).prop_map(|milli| {
-            norn_ir::Decimal::parse(&format!("{milli}e-3"))
-                .expect("price")
-                .canonical()
-        }),
-        proptest::option::of(proptest::sample::select(vec![
-            "ann", "void", "bob", "\u{e9}", "e\u{301}",
-        ])),
-        proptest::sample::select(vec!["GB", "FR", "XX"]),
-        proptest::sample::select(INSTANTS.to_vec()),
-    )
-        .prop_map(line);
-    let boundary = (
-        proptest::sample::select(vec!["A1", "C1"]),
-        -1i64..2,
-        proptest::sample::select(vec![
-            "79228162514264337593543950.335".to_owned(),
-            "-79228162514264337593543950.335".to_owned(),
-            "0.001".to_owned(),
-            "-0.001".to_owned(),
-            "80000000000000000000000000000".to_owned(),
-            "-79228162514264337593543950.336".to_owned(),
-        ]),
-        proptest::option::of(proptest::sample::select(vec!["ann", "\u{e9}"])),
-        proptest::sample::select(vec!["GB", "XX"]),
-        proptest::sample::select(INSTANTS.to_vec()),
-    )
-        .prop_map(line);
-    proptest::collection::vec(proptest::prop_oneof![4 => ordinary, 1 => boundary], 1..24)
-}
-
-fn laws(
-    extra: &[(&'static str, &'static str, &'static str)],
-) -> Vec<(&'static str, &'static str, &'static str)> {
-    LOWERED
-        .iter()
-        .chain(&WIDENED)
-        .chain(extra)
-        .copied()
-        .collect()
-}
-
-/// Whether the engine decides `line`'s laws itself: every read present and
-/// every text in NFC (the decomposed `e\u{301}` is not).
-fn decided(line: &Line) -> bool {
-    line.customer.is_some_and(|customer| customer != "e\u{301}")
-}
-
-/// S4: whether `line` is typed at all: its price is in the per-row
-/// decoder's exact range. An untyped row is held back, never residue.
-fn typed(line: &Line) -> bool {
-    norn_ir::Decimal::parse(&line.price).is_ok()
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
-    /// MANIFEST-LAWS-1 / LAW-05: lowered laws decide every row whose reads
-    /// are present on the engine, and give each (row, rule) the per-row
-    /// path's outcome and hold flag; both Parquet row sets are the per-row
-    /// path's trusted and held rows (LAW-02).
-    #[test]
-    fn lowered_laws_hold_back_what_the_per_row_path_holds_back(lines in lines()) {
-        let (_dir, mut cell) = cell(&laws(&[]));
-        let set = set_based(&cell, &lines);
-        let (row_findings, row_held, row_trusted) = per_row(&mut cell, &lines);
-        proptest::prop_assert_eq!(&set.findings, &row_findings);
-        proptest::prop_assert_eq!(&set.held, &row_held);
-        proptest::prop_assert_eq!(&set.data, &row_trusted);
-        let undecided = u64::try_from(lines.iter().filter(|line| typed(line) && !decided(line)).count()).expect("count");
-        proptest::prop_assert_eq!(set.residue, undecided);
-    }
-
-    /// MANIFEST-LAWS-1 / LAW-04: a law outside the lowered subset leaves
-    /// every row to the per-row evaluator for that law alone; the engine's
-    /// decisions of the row's other laws stand, with the same outcome.
-    #[test]
-    fn a_law_outside_the_subset_is_decided_per_row(lines in lines()) {
-        let (_dir, mut cell) = cell(&laws(&[FUNCTION]));
-        let set = set_based(&cell, &lines);
-        let (row_findings, row_held, row_trusted) = per_row(&mut cell, &lines);
-        proptest::prop_assert_eq!(&set.findings, &row_findings);
-        proptest::prop_assert_eq!(&set.held, &row_held);
-        proptest::prop_assert_eq!(&set.data, &row_trusted);
-        proptest::prop_assert_eq!(set.residue, u64::try_from(lines.iter().filter(|line| typed(line)).count()).expect("rows"));
-        let function = cell
-            .store()
-            .dataset_checks(TYPE, &cell.store().analytics_table(TYPE).expect("table"))
-            .expect("checks")
-            .into_iter()
-            .find(|check| check.label == "law:retail_sign")
-            .expect("the function law")
-            .rule;
-        for row in &set.rows {
-            let line = &lines[usize::try_from(row.row - 1).expect("row")];
-            if decided(line) {
-                proptest::prop_assert_eq!(&row.rules, &vec![function.clone()]);
-            }
-        }
-    }
-}
-
-/// LAW-02 / LAW-05: present Parquet text is the value the per-row path
-/// reads: an empty or blank customer is that text, never a null, so a law
-/// that defaults a null holds back exactly the rows the per-row path holds
-/// back.
-#[test]
-fn present_parquet_text_is_decided_as_the_per_row_path_decides_it() {
-    const BLANK: [(&str, &str, &str); 2] = [
-        (
-            "customer_not_empty",
-            "error",
-            "(self.customer ?? 'guest') != ''",
-        ),
-        (
-            "customer_not_blank",
-            "warning",
-            "(self.customer ?? 'guest') != ' '",
-        ),
-    ];
-    let (_dir, mut cell) = cell(&laws(&BLANK));
-    let lines: Vec<Line> = [Some(""), Some(" "), Some("  "), None, Some("ann")]
-        .into_iter()
-        .map(|customer| Line {
-            invoice: "A1",
-            quantity: 1,
-            price: "1.5".into(),
-            customer,
-            country: "GB",
-            occurred_at: "2026-10-01T09:30:00Z",
-        })
-        .collect();
-    let set = set_based_file(&cell, &parquet(&lines), FileFormat::Parquet, &lines);
-    let (row_findings, row_held, row_trusted) = per_row(&mut cell, &lines);
-    assert_eq!(set.findings, row_findings);
-    assert_eq!(set.held, row_held);
-    assert_eq!(set.data, row_trusted);
-    assert!(set.held.contains(&1), "an empty customer is held back");
-    assert!(
-        set.findings.iter().any(|(row, _, _)| *row == 2),
-        "a blank customer is found"
-    );
-    assert!(set.data.contains(&4), "an absent customer is a guest");
-}
-
-/// LAW-01: a landing is staged by its attempt and seen by no reader until
-/// its files are stored and read at their cache identity. A reader of the
-/// current dataset while another landing's residue is settled, and after a
-/// settle that fails its check, reads the current dataset unchanged; a
-/// retry is its own attempt and leaves the first one's findings alone.
-#[test]
-fn a_reader_sees_no_row_of_a_landing_until_it_is_stored() {
-    let (_dir, cell) = cell(&laws(&[FUNCTION]));
-    let (engine_dir, engine) = engine();
-    let first: Vec<Line> = (0..3)
-        .map(|i| Line {
-            invoice: "A1",
-            quantity: 1,
-            price: "1.5".into(),
-            customer: Some("ann"),
-            country: if i == 0 { "XX" } else { "GB" },
-            occurred_at: INSTANTS[0],
-        })
-        .collect();
-    let (request, landed) = land(&engine, &cell, csv(&first).as_bytes(), FileFormat::Csv);
-    let (landed, _, _) = settle_all(&engine, &cell, &request, landed);
-    let (data, held) = (
-        landed.data.clone().expect("data"),
-        landed.held.clone().expect("held"),
-    );
-    let object = |sha: &str| StoredObject {
-        uri: format!("s3://synthetic/{sha}.parquet"),
-        url: String::new(),
-    };
-    let stored = engine
-        .store(
-            &StoreRequest {
-                land: request,
-                landed,
-                data: object(&data.sha256),
-                held: object(&held.sha256),
-            },
-            |_data, _held| Ok(()),
-        )
-        .expect("stored")
-        .stored
-        .expect("a cache identity");
-    let read = |load: &str| {
-        engine.profile(&norn_cell::analytics::ProfileRequest {
-            tenant: tenant(),
-            source: norn_cell::analytics::Source::Dataset {
-                table: TYPE.into(),
-                load: load.into(),
-            },
-            columns: vec!["country".into()],
-            model_pin: String::new(),
-            cell_revision: String::new(),
-        })
-    };
-    let current = read(&stored).expect("the stored dataset");
-    let second: Vec<Line> = (0..9)
-        .map(|_| Line {
-            invoice: "C9",
-            quantity: 2,
-            price: "3".into(),
-            customer: Some("bob"),
-            country: "FR",
-            occurred_at: INSTANTS[2],
-        })
-        .collect();
-    let (again, pending) = land(&engine, &cell, csv(&second).as_bytes(), FileFormat::Csv);
-    assert!(pending.residue_total > 0 && pending.data.is_none());
-    assert_eq!(read(&stored).expect("unchanged"), current);
-    let (retry, retried) = land(&engine, &cell, csv(&second).as_bytes(), FileFormat::Csv);
-    assert_eq!(retried.residue_total, pending.residue_total);
-    let forged = SettleRequest {
-        land: again,
-        through: pending.residue.last().expect("residue").row,
-        findings: vec![norn_cell::analytics::RowFinding {
-            row: pending.residue[0].row,
-            rule: "not a rule left to the row".into(),
-            label: "law:forged".into(),
-            holds: true,
-        }],
-    };
-    assert_eq!(
-        engine.settle(&forged).expect_err("a forged finding").code,
-        "bulk.invalid_finding"
-    );
-    assert_eq!(
-        engine
-            .settle(&SettleRequest {
-                findings: Vec::new(),
-                ..forged
-            })
-            .expect_err("the attempt is gone")
-            .code,
-        super::analytics_backend::ATTEMPT_UNKNOWN
-    );
-    assert_eq!(read(&stored).expect("unchanged"), current);
-    let (retried, _, _) = settle_all(&engine, &cell, &retry, retried);
-    assert_eq!(
-        engine
-            .settle(&SettleRequest {
-                land: retry,
-                through: 0,
-                findings: Vec::new(),
-            })
-            .expect_err("a replayed settle")
-            .code,
-        "core.compute.stale_input"
-    );
-    let (retried_data, retried_held) = files(engine_dir.path(), &retried.attempt);
-    assert!(retried_data.exists() && retried_held.exists());
-    let (clean, clean_landed) = land(&engine, &cell, csv(&second).as_bytes(), FileFormat::Csv);
-    let (clean_landed, _, _) = settle_all(&engine, &cell, &clean, clean_landed);
-    assert_eq!(
-        (retried.data, retried.held, retried.findings),
-        (clean_landed.data, clean_landed.held, clean_landed.findings)
-    );
-}
-
-/// OLAP-02: a settle is bound to the landing contract the
-/// engine recorded at land time. A settle that echoes the landing identity
-/// but names another load (or other pins, or another file) is refused
-/// before the attempt is taken: the attempt, its registry entry and its
-/// staged residue stay intact, and the correct settle then lands exactly
-/// what an undisturbed landing lands.
-#[test]
-fn a_settle_of_another_contract_is_refused_before_it_takes_the_attempt() {
-    let (_dir, cell) = cell(&laws(&[FUNCTION]));
-    let (engine_dir, engine) = engine();
-    let lines: Vec<Line> = (0..9)
-        .map(|_| Line {
-            invoice: "C9",
-            quantity: 2,
-            price: "3".into(),
-            customer: Some("bob"),
-            country: "FR",
-            occurred_at: INSTANTS[2],
-        })
-        .collect();
-    let bytes = csv(&lines);
-    let (request, pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-    assert!(pending.residue_total > 0 && pending.data.is_none());
-    let attempt_dir = engine_dir
-        .path()
-        .join("t")
-        .join(tenant().as_str())
-        .join("scratch")
-        .join(&pending.attempt);
-    let through = pending.residue.last().expect("residue").row;
-    let mut other_load = request.clone();
-    other_load.load.load = "land-2".into();
-    let mut other_pins = request.clone();
-    other_pins.pins.laws = "other-laws".into();
-    let mut other_file = request.clone();
-    other_file.load.file.uri = "s3://synthetic/uploads/other".into();
-    for forged in [other_load, other_pins, other_file] {
-        assert_eq!(
-            engine
-                .settle(&SettleRequest {
-                    land: forged,
-                    through,
-                    findings: Vec::new(),
-                })
-                .expect_err("another landing contract")
-                .code,
-            "core.compute.stale_input"
-        );
-        assert!(attempt_dir.is_dir(), "the attempt's directory is intact");
-    }
-    let (settled, _, _) = settle_all(&engine, &cell, &request, pending);
-    let (clean, clean_pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-    let (clean_landed, _, _) = settle_all(&engine, &cell, &clean, clean_pending);
-    assert_eq!(
-        (settled.data, settled.held, settled.findings),
-        (clean_landed.data, clean_landed.held, clean_landed.findings)
-    );
-}
-
-/// LAW-03: Parquet instants import exactly: a `TIMESTAMP_NS` keeps every
-/// nanosecond (before the epoch too), a `TIMESTAMPTZ` its instant, so a rule
-/// reads the value the file holds.
-#[test]
-fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
-    let (_dir, cell) = cell(&[]);
-    let (engine_dir, engine) = engine();
-    let scratch = tempfile::tempdir().expect("scratch");
-    let conn = duckdb::Connection::open_in_memory().expect("writer");
-    let mut landed_instants = Vec::new();
-    for (attempt, instants) in [
-        (
-            "a1",
-            "TIMESTAMP_NS '2026-10-01 09:30:00.123456789', TIMESTAMP_NS '1969-12-31 23:59:59.999999999'",
-        ),
-        (
-            "a2",
-            "TIMESTAMPTZ '2026-10-01 11:30:00.5+02:00', TIMESTAMPTZ '2026-10-01 04:30:00-05:00'",
-        ),
-        (
-            "a3",
-            "TIMESTAMP_NS '1677-09-21 00:12:43.9', TIMESTAMP_NS '1677-09-21 00:12:43.5'",
-        ),
-    ] {
-        let path = scratch.path().join(format!("{attempt}.parquet"));
-        conn.execute_batch(&format!(
-            "COPY (SELECT 'line-' || CAST(i AS VARCHAR) AS id, 'A1' AS invoice, 'c' AS code, 1 AS quantity, \
-             CAST('1.5' AS DECIMAL(18,3)) AS price, CAST(NULL AS VARCHAR) AS customer, 'GB' AS country, \
-             [{instants}][i] AS occurred_at FROM range(1, 3) AS r(i)) TO '{}' (FORMAT parquet)",
-            path.display()
-        ))
-        .expect("parquet written");
-        let bytes = std::fs::read(&path).expect("parquet");
-        let (_request, landed) = land(&engine, &cell, &bytes, FileFormat::Parquet);
-        assert_eq!(landed.residue_total, 0);
-        let (data, _) = files(engine_dir.path(), &landed.attempt);
-        landed_instants.extend(
-            parquet_rows(&data, "occurred_at, CAST(NULL AS BOOLEAN)")
-                .into_iter()
-                .map(|(_, text, _)| text.expect("an instant")),
-        );
-    }
-    assert_eq!(
-        landed_instants,
-        vec![
-            "2026-10-01T09:30:00.123456789Z",
-            "1969-12-31T23:59:59.999999999Z",
-            "2026-10-01T09:30:00.500000Z",
-            "2026-10-01T09:30:00.000000Z",
-            "1677-09-21T00:12:43.900000000Z",
-            "1677-09-21T00:12:43.500000000Z",
-        ]
-    );
-}
-
-/// A plain line, `customer` as given.
-fn plain(customer: Option<&'static str>) -> Line {
+fn plain(customer: Option<&str>) -> Line<'_> {
     Line {
         invoice: "A1",
         quantity: 1,
@@ -937,621 +510,643 @@ fn plain(customer: Option<&'static str>) -> Line {
     }
 }
 
-/// The attempt directories left under the engine directory `root`.
-fn attempts_left(root: &std::path::Path) -> usize {
-    let scratch = root.join("t").join(tenant().as_str()).join("scratch");
-    std::fs::read_dir(scratch).map_or(0, Iterator::count)
-}
-
-/// MANIFEST-LAWS-1: a landing whose residue takes more pages than
-/// every host can settle within its engine steps is refused at land time
-/// with a stable code, and its staging and attempt are dropped, so nothing
-/// is left staged for a retry to strand. One page fewer lands.
-#[test]
-fn a_residue_past_the_page_bound_is_refused_and_leaves_nothing_staged() {
-    use norn_cell::analytics::{MAX_ENGINE_STEPS, MAX_RESIDUE_PAGES, RESIDUE_EXCEEDED};
-    assert_eq!(MAX_RESIDUE_PAGES + 2, MAX_ENGINE_STEPS);
-    let (_dir, cell) = cell(&laws(&[FUNCTION]));
-    let (engine_dir, engine) = engine();
-    let pages = usize::try_from(MAX_RESIDUE_PAGES).expect("pages");
-    let fits: Vec<Line> = (0..pages).map(|_| plain(Some("ann"))).collect();
-    let over: Vec<Line> = (0..=pages).map(|_| plain(Some("ann"))).collect();
-    let land_paged = |lines: &[Line]| {
-        let bytes = csv(lines);
-        let mut request = land_request(&cell, bytes.as_bytes(), FileFormat::Csv);
-        request.residue_page = 1;
-        let landed = engine.land(&request, |mut file| {
-            file.write_all(bytes.as_bytes()).expect("source");
-            Ok(())
-        });
-        (request, landed)
+fn parity(cell: &mut Cell, lines: &[Line<'_>], format: FileFormat) -> SetBased {
+    let bytes = match format {
+        FileFormat::Csv => csv(lines).into_bytes(),
+        FileFormat::Parquet => parquet(lines),
     };
-    let (_, refused) = land_paged(&over);
-    assert_eq!(refused.expect_err("too many pages").code, RESIDUE_EXCEEDED);
-    assert_eq!(attempts_left(engine_dir.path()), 0, "nothing is staged");
-    let (mut request, landed) = land_paged(&fits);
-    let landed = landed.expect("the bound itself lands");
-    request.attempt.clone_from(&landed.attempt);
-    let (landed, residue, _) = settle_all(&engine, &cell, &request, landed);
-    assert_eq!(residue, u64::try_from(pages).expect("rows"));
-    assert!(landed.data.is_some());
+    let set = set_based(cell, &bytes, format, lines);
+    let (findings, held, trusted) = per_row(cell, lines);
+    assert_eq!(set.findings, findings);
+    assert_eq!(set.held, held);
+    assert_eq!(set.data, trusted);
+    set
 }
 
-/// MANIFEST-LAWS-1: a row whose rules may cost the per-row
-/// evaluator more fuel than it gives a row is never decided in SQL. Two
-/// identical 600 KB NFC texts are equal in SQL, but ZEN charges an equality
-/// its operands' bytes, so the per-row path refuses the row; the engine
-/// leaves it to that path, which refuses the dataset as it would.
 #[test]
-fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
-    let law = (
-        "customer_is_invoice",
-        "warning",
-        "(self.customer ?? '') == self.invoice",
-    );
-    let (_dir, cell) = cell(&[law]);
-    let (_engine_dir, engine) = engine();
-    let wide: &'static str = Box::leak("a".repeat(600_000).into_boxed_str());
-    let lines = vec![
-        Line {
-            invoice: wide,
-            ..plain(Some(wide))
-        },
-        plain(Some("A1")),
+fn lowered_and_residual_laws_match_per_row_evaluation() {
+    const PRICES: [&str; 6] = [
+        "79228162514264337593543950.335",
+        "-79228162514264337593543950.335",
+        "0.001",
+        "-0.001",
+        "80000000000000000000000000000",
+        "-79228162514264337593543950.336",
     ];
-    let (request, landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv);
-    assert_eq!(landed.residue_total, 1, "only the wide row is residue");
-    assert_eq!(landed.residue[0].row, 1);
-    cell.store()
-        .residue_findings(TYPE, &request.load.table, &landed.residue)
-        .expect_err("the per-row path refuses the wide row");
+    Hegel::new(|tc| {
+        let n = tc.draw(gs::integers::<usize>().min_value(1).max_value(23));
+        let ordinary = (0..n).map(|_| Line {
+            invoice: tc.draw(gs::sampled_from(&["A1", "A2", "C1", "C9"])),
+            quantity: tc.draw(gs::integers::<i64>().min_value(-3).max_value(5)),
+            price: norn_ir::Decimal::parse(&format!(
+                "{}e-3",
+                tc.draw(gs::integers::<i64>().min_value(-2_000).max_value(4_999))
+            ))
+            .expect("price")
+            .canonical(),
+            customer: tc.draw(gs::sampled_from(&[
+                None,
+                Some("ann"),
+                Some("void"),
+                Some("bob"),
+                Some("é"),
+                Some("e\u{301}"),
+            ])),
+            country: tc.draw(gs::sampled_from(&["GB", "FR", "XX"])),
+            occurred_at: tc.draw(gs::sampled_from(&INSTANTS)),
+        });
+        let edges = PRICES.into_iter().map(|price| Line {
+            invoice: tc.draw(gs::sampled_from(&["A1", "C1"])),
+            quantity: tc.draw(gs::integers::<i64>().min_value(-1).max_value(1)),
+            price: price.into(),
+            customer: tc.draw(gs::sampled_from(&[None, Some("ann"), Some("é")])),
+            country: tc.draw(gs::sampled_from(&["GB", "XX"])),
+            occurred_at: tc.draw(gs::sampled_from(&INSTANTS)),
+        });
+        let lines = ordinary.chain(edges).collect::<Vec<_>>();
+        let decided =
+            |line: &Line<'_>| line.customer.is_some_and(|customer| customer != "e\u{301}");
+        for extra in [&[][..], &[FUNCTION][..]] {
+            let (_dir, mut cell) = cell(&laws(extra));
+            let set = parity(&mut cell, &lines, FileFormat::Csv);
+            let remaining = lines
+                .iter()
+                .filter(|line| {
+                    norn_ir::Decimal::parse(&line.price).is_ok()
+                        && (!extra.is_empty() || !decided(line))
+                })
+                .count();
+            assert_eq!(set.residue, u64::try_from(remaining).expect("count"));
+            if !extra.is_empty() {
+                let store = cell.store();
+                let table = store.analytics_table(TYPE).expect("table");
+                let rule = store
+                    .dataset_checks(TYPE, &table)
+                    .expect("checks")
+                    .into_iter()
+                    .find(|check| check.label == "law:retail_sign")
+                    .expect("function law")
+                    .rule;
+                for row in &set.rows {
+                    if decided(&lines[usize::try_from(row.row - 1).expect("row")]) {
+                        assert_eq!(row.rules.as_slice(), std::slice::from_ref(&rule));
+                    }
+                }
+            }
+        }
+    })
+    .settings(
+        HegelSettings::new()
+            .test_cases(16)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
-/// MANIFEST-LAWS-1: a number past the per-row decoder's exact
-/// range is never typed, even where no law reads it: the per-row path
-/// refuses it, so the dataset path holds it back too.
 #[test]
-fn a_number_past_the_exact_range_is_never_trusted() {
-    let (_dir, mut cell) = cell(&[LOWERED[3]]);
-    let mut lines = vec![plain(Some("ann")), plain(Some("ann")), plain(Some("ann"))];
-    lines[0].price = "80000000000000000000000000000".into();
-    lines[1].price = "-79228162514264337593543950.336".into();
-    let (_engine_dir, engine) = engine();
-    let (_, landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv);
-    assert_eq!(landed.load.reasons.get("bulk.out_of_range"), Some(&2));
-    let set = set_based(&cell, &lines);
-    let (row_findings, row_held, row_trusted) = per_row(&mut cell, &lines);
+fn parquet_text_and_out_of_range_decimals_match_per_row() {
+    let (_dir, mut cell_with_blanks) = cell(&laws(&[
+        (
+            "customer_not_empty",
+            "error",
+            "(self.customer ?? 'guest') != ''",
+        ),
+        (
+            "customer_not_blank",
+            "warning",
+            "(self.customer ?? 'guest') != ' '",
+        ),
+    ]));
+    let lines = [Some(""), Some(" "), Some("  "), None, Some("ann")].map(plain);
+    let set = parity(&mut cell_with_blanks, &lines, FileFormat::Parquet);
+    assert!(set.held.contains(&1));
+    assert!(set.findings.iter().any(|(row, _, _)| *row == 2));
+    assert!(set.data.contains(&4));
+
+    let (_dir, mut cell) = cell(&[COUNTRY]);
+    let lines = [
+        "80000000000000000000000000000",
+        "-79228162514264337593543950.336",
+        "1.5",
+    ]
+    .map(|price| Line {
+        price: price.into(),
+        ..plain(Some("ann"))
+    });
+    let (_dir, engine) = engine();
+    let (_, landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv, 7);
+    assert_eq!(
+        landed.expect("land").load.reasons.get("bulk.out_of_range"),
+        Some(&2)
+    );
+    let set = parity(&mut cell, &lines, FileFormat::Csv);
     assert_eq!(set.held, BTreeSet::from([1, 2]));
     assert_eq!(set.data, BTreeSet::from([3]));
-    assert_eq!(
-        (set.findings, set.held, set.data),
-        (row_findings, row_held, row_trusted)
-    );
 }
 
-/// MANIFEST-LAWS-1: a settle covers exactly the residue page the
-/// engine answered. One whose `through` passes the page's last row would
-/// drop rows no evaluator saw; it is refused before the attempt is taken,
-/// and the attempt then settles as an undisturbed one does.
-#[test]
-fn a_settle_past_the_answered_page_is_refused() {
-    let (_dir, cell) = cell(&laws(&[FUNCTION]));
-    let (_engine_dir, engine) = engine();
-    let lines: Vec<Line> = (0..9).map(|_| plain(Some("ann"))).collect();
-    let bytes = csv(&lines);
-    let (request, pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-    assert_eq!(pending.residue.last().expect("a page").row, 7);
-    assert_eq!(pending.residue_total, 9);
-    let findings = cell
-        .store()
-        .residue_findings(TYPE, &request.load.table, &pending.residue)
-        .expect("per-row residue");
-    for through in [9, 6] {
-        assert_eq!(
-            engine
-                .settle(&SettleRequest {
-                    land: request.clone(),
-                    through,
-                    findings: findings.clone(),
-                })
-                .expect_err("not the answered page")
-                .code,
-            "core.compute.stale_input"
-        );
-    }
-    let (settled, residue, _) = settle_all(&engine, &cell, &request, pending);
-    assert_eq!(residue, 9, "every residue row was evaluated");
-    let (clean, clean_pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-    let (clean, _, _) = settle_all(&engine, &cell, &clean, clean_pending);
-    assert_eq!(
-        (settled.data, settled.held, settled.findings),
-        (clean.data, clean.held, clean.findings)
-    );
-}
-
-#[test]
-fn a_settle_cannot_change_a_rules_label_or_hold() {
-    let (_dir, cell) = cell(&laws(&[FUNCTION]));
-    let (engine_dir, engine) = engine();
-    let mut row = plain(Some("ann"));
-    row.quantity = 0;
-    let bytes = csv(&[row]);
-    for forge_hold in [false, true] {
-        let (request, pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-        let mut findings = cell
-            .store()
-            .residue_findings(TYPE, &request.load.table, &pending.residue)
-            .expect("per-row residue");
-        assert_eq!(findings.len(), 1);
-        assert!(findings[0].holds);
-        if forge_hold {
-            findings[0].holds = false;
-        } else {
-            findings[0].label = "another rule".into();
-        }
-        let through = pending.residue.last().expect("a residue row").row;
-        assert_eq!(
-            engine
-                .settle(&SettleRequest {
-                    land: request,
-                    through,
-                    findings,
-                })
-                .expect_err("forged finding metadata")
-                .code,
-            "bulk.invalid_finding"
-        );
-        assert_eq!(attempts_left(engine_dir.path()), 0);
-    }
-}
-
-/// MANIFEST-LAWS-1: a residue page is bounded in bytes as well as
-/// rows: wide rows end a page early, and every row is still settled once.
-#[test]
-fn a_residue_page_of_wide_rows_is_bounded_in_bytes() {
-    use norn_cell::analytics::RESIDUE_PAGE_BYTES;
-    let (_dir, cell) = cell(&[FUNCTION]);
-    let (_engine_dir, engine) = engine();
-    let wide: &'static str = Box::leak("w".repeat(1 << 20).into_boxed_str());
-    let lines: Vec<Line> = (0..7).map(|_| plain(Some(wide))).collect();
-    let (request, mut landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv);
-    let mut rows = Vec::new();
-    let mut pages = 0;
-    while landed.residue_total > 0 {
-        let page = serde_json::to_string(&landed.residue).expect("page");
-        assert!(
-            page.len() <= RESIDUE_PAGE_BYTES,
-            "a page of {} bytes",
-            page.len()
-        );
-        pages += 1;
-        let findings = cell
-            .store()
-            .residue_findings(TYPE, &request.load.table, &landed.residue)
-            .expect("per-row residue");
-        rows.extend(landed.residue.iter().map(|row| row.row));
-        landed = engine
-            .settle(&SettleRequest {
-                land: request.clone(),
-                through: *rows.last().expect("a row"),
-                findings,
-            })
-            .expect("settled");
-    }
-    assert!(pages > 1, "wide rows end a page early");
-    assert_eq!(rows, (1..=7).collect::<Vec<u64>>());
-}
-
-/// Typed properties of [`wide_typed_cell`]: case.
-const TYPED: usize = 120;
-
-/// A type with two required texts `a` and `b`, [`TYPED`] decimals and the
-/// invariant `self.a == self.b`: the kernel charges the typed properties to
-/// a row's invariant budget.
-fn wide_typed_cell() -> (tempfile::TempDir, Cell) {
-    let text = |id: &'static str| Field {
-        id,
-        kind: json!({"kind":"text"}),
-        required: true,
-    };
-    let mut fields = vec![text("id"), text("a"), text("b")];
-    fields.extend((0..TYPED).map(|i| Field {
-        id: Box::leak(format!("d{i}").into_boxed_str()),
-        kind: json!({"kind":"decimal","scale":0,"unit":{"system":"ucum","code":"1"},
-            "additivity":{"kind":"additive"}}),
-        required: true,
-    }));
-    support::cell_with(TYPE, &fields, &[], &[("a_is_b", "self.a == self.b")])
-}
-
-/// The CSV of [`wide_typed_cell`] rows whose `a` and `b` are both `width`
-/// bytes of `x`.
-fn wide_typed_csv(widths: &[usize]) -> String {
-    let decimals: Vec<String> = (0..TYPED).map(|i| format!("d{i}")).collect();
-    let mut out = format!("id,a,b,{}\n", decimals.join(","));
-    for (index, width) in widths.iter().enumerate() {
-        let text = "x".repeat(*width);
-        writeln!(
-            out,
-            "line-{},{text},{text},{}",
-            index + 1,
-            vec!["1"; TYPED].join(",")
-        )
-        .expect("a String takes the line");
-    }
-    out
-}
-
-/// MANIFEST-LAWS-1: the SQL fuel bound pays the kernel's
-/// typed-property charge (one unit per typed property, once per row,
-/// before any rule). With [`TYPED`] decimals, a text equality whose
-/// operands are each one byte past the bound is left to the per-row path,
-/// one at the bound is decided in SQL and the per-row path decides it too,
-/// and 499,944-byte operands, which SQL decided before, are residue
-/// that the per-row path refuses.
-#[test]
-fn the_fuel_bound_pays_the_typed_property_charge() {
-    let (_dir, cell) = wide_typed_cell();
-    let store = cell.store();
-    let table = store.analytics_table(TYPE).expect("table");
-    let sol = 499_944;
-    let (sol_dir, sol_engine) = engine_with("2GB");
-    let bytes = wide_typed_csv(&[sol]);
-    let (request, landed) = land(&sol_engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-    assert_eq!(
-        landed.residue_total, 1,
-        "the over-budget row is left to the per-row path"
-    );
-    store
-        .residue_findings(TYPE, &request.load.table, &landed.residue)
-        .expect_err("the per-row path exhausts its fuel");
-    drop(sol_engine);
-    assert_eq!(lineage_records(sol_dir.path()), Vec::<String>::new());
-    let checks = store.dataset_checks(TYPE, &table).expect("checks");
-    assert_eq!(checks.len(), 1);
-    let budget = norn_cell::analytics::row_fuel();
-    let at = usize::try_from((budget - checks[0].fuel) / 2).expect("width");
-    assert!(sol > at + 1, "the over-budget case is past the bound");
-    let (_engine_dir, engine) = engine_with("2GB");
-    let bytes = wide_typed_csv(&[at, at + 1]);
-    let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-    let residue: Vec<u64> = landed.residue.iter().map(|row| row.row).collect();
-    assert_eq!(residue, vec![2], "only the row past the bound is residue");
-    let mut at_bound = landed.residue[0].clone();
-    at_bound.row = 1;
-    for column in ["a", "b"] {
-        at_bound.values.insert(
-            column.into(),
-            norn_cell::analytics::Value::Text("x".repeat(at)),
-        );
-    }
-    assert_eq!(
-        store
-            .residue_findings(TYPE, &request.load.table, &[at_bound])
-            .expect("the per-row path decides the row at the bound"),
-        Vec::new()
-    );
-}
-
-/// MANIFEST-LAWS-1: an Integer column is typed in the signed
-/// 64-bit range the per-row property codec holds, not the decimal
-/// mantissa's. Both endpoints land; the values just past them are refused
-/// as out of range, as the codec refuses them, even with no rule reading
-/// the column.
-#[test]
-fn an_integer_is_typed_in_the_signed_64_bit_range() {
-    let fields = vec![
-        Field {
-            id: "id",
-            kind: json!({"kind":"text"}),
-            required: true,
-        },
-        Field {
-            id: "count",
-            kind: json!({"kind":"integer","additivity":{"kind":"additive"}}),
-            required: true,
-        },
-    ];
-    let (_dir, cell) = support::cell(TYPE, &fields, &[]);
-    let values = [
-        i128::from(i64::MIN),
-        i128::from(i64::MAX),
-        i128::from(i64::MIN) - 1,
-        i128::from(i64::MAX) + 1,
-    ];
-    let mut bytes = "id,count\n".to_owned();
-    for (index, value) in values.iter().enumerate() {
-        writeln!(bytes, "line-{},{value}", index + 1).expect("a String takes the line");
-        let number = Value::from_json_text(value.to_string()).expect("a JSON number");
-        assert_eq!(
-            norn_checker::property_codec::encode(norn_ir::PropertyKind::Integer, &number).is_ok(),
-            index < 2,
-            "{value}"
-        );
-    }
-    let (engine_dir, engine) = engine();
-    let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv);
-    assert_eq!(landed.load.reasons.get("bulk.out_of_range"), Some(&2));
-    assert_eq!(landed.load.rejected, 2);
-    let (landed, _, _) = settle_all(&engine, &cell, &request, landed);
-    let (data, _) = files(engine_dir.path(), &landed.attempt);
-    let rows: Vec<(u64, Option<String>, bool)> =
-        parquet_rows(&data, "CAST(\"count\" AS VARCHAR), CAST(NULL AS BOOLEAN)");
-    assert_eq!(
-        rows,
-        vec![
-            (1, Some(i64::MIN.to_string()), false),
-            (2, Some(i64::MAX.to_string()), false),
-        ]
-    );
-}
-
-/// The serialized size of the residue row a one-line landing of `plain`
-/// with a customer of `width` bytes answers.
-fn residue_row_bytes(cell: &Cell, width: usize) -> usize {
-    let (_engine_dir, engine) = engine();
-    let customer: &'static str = Box::leak("w".repeat(width).into_boxed_str());
-    let (_, landed) = land(
-        &engine,
-        cell,
-        &parquet(&[plain(Some(customer))]),
-        FileFormat::Parquet,
-    );
-    serde_json::to_string(&landed.residue[0])
-        .expect("row")
-        .len()
-}
-
-/// MANIFEST-LAWS-1: a page's bound counts its brackets. A row
-/// whose page (`[row]`) is exactly [`RESIDUE_PAGE_BYTES`] is answered, and
-/// one a byte wider, which alone passes a page, is refused.
-#[test]
-fn a_residue_page_counts_its_brackets() {
-    use norn_cell::analytics::{RESIDUE_EXCEEDED, RESIDUE_PAGE_BYTES};
-    let (_dir, cell) = cell(&[FUNCTION]);
-    let base = 1 << 10;
-    let overhead = residue_row_bytes(&cell, base) - base;
-    let fits = RESIDUE_PAGE_BYTES - 2 - overhead;
-    assert_eq!(residue_row_bytes(&cell, fits) + 2, RESIDUE_PAGE_BYTES);
-    let (_engine_dir, engine) = engine();
-    let at: &'static str = Box::leak("w".repeat(fits).into_boxed_str());
-    let (_, landed) = land(
-        &engine,
-        &cell,
-        &parquet(&[plain(Some(at))]),
-        FileFormat::Parquet,
-    );
-    assert_eq!(
-        serde_json::to_string(&landed.residue).expect("page").len(),
-        RESIDUE_PAGE_BYTES
-    );
-    let over: &'static str = Box::leak("w".repeat(fits + 1).into_boxed_str());
-    let bytes = parquet(&[plain(Some(over))]);
-    let request = land_request(&cell, &bytes, FileFormat::Parquet);
-    let refused = engine
-        .land(&request, |mut file| {
-            file.write_all(&bytes).expect("source");
-            Ok(())
-        })
-        .expect_err("a page one byte past the bound");
-    assert_eq!(refused.code, RESIDUE_EXCEEDED);
-}
-
-/// The `lineage:` records of the engine directory `root`, read once the
-/// engine that wrote them is gone.
-fn lineage_records(root: &std::path::Path) -> Vec<String> {
-    super::analytics_backend::lineage_keys(root, &tenant())
-}
-
-/// MANIFEST-LAWS-1: a landing refused at its preflight (a
-/// residue past the page bound, or a row wider than a page) leaves no
-/// `lineage:<load>` record; one that is stored records its lineage (
-/// S8: in its store transaction).
-#[test]
-fn a_landing_refused_at_preflight_leaves_no_lineage() {
-    use norn_cell::analytics::{MAX_RESIDUE_PAGES, RESIDUE_EXCEEDED, RESIDUE_PAGE_BYTES};
-    let (_dir, cell) = cell(&laws(&[FUNCTION]));
-    let pages = usize::try_from(MAX_RESIDUE_PAGES).expect("pages");
-    let too_wide: &'static str = Box::leak("w".repeat(RESIDUE_PAGE_BYTES).into_boxed_str());
-    let refusals = [
-        (
-            (0..=pages).map(|_| plain(Some("ann"))).collect::<Vec<_>>(),
-            1,
-        ),
-        (vec![plain(Some(too_wide))], 7),
-    ];
-    for (lines, page) in refusals {
-        let (engine_dir, engine) = engine();
-        let bytes = parquet(&lines);
-        let mut request = land_request(&cell, &bytes, FileFormat::Parquet);
-        request.residue_page = page;
-        let refused = engine
-            .land(&request, |mut file| {
-                file.write_all(&bytes).expect("source");
-                Ok(())
-            })
-            .expect_err("refused at preflight");
-        assert_eq!(refused.code, RESIDUE_EXCEEDED);
-        drop(engine);
-        assert_eq!(lineage_records(engine_dir.path()), Vec::<String>::new());
-    }
-    let (engine_dir, engine) = engine();
-    let (request, landed) = land(
-        &engine,
-        &cell,
-        csv(&[plain(Some("ann"))]).as_bytes(),
-        FileFormat::Csv,
-    );
-    let (landed, _, _) = settle_all(&engine, &cell, &request, landed);
-    let (data, held) = (
-        landed.data.clone().expect("data"),
-        landed.held.clone().expect("held"),
-    );
+fn store(engine: &Engine, land: LandRequest, landed: LandResponse) -> String {
     let object = |sha: &str| StoredObject {
         uri: format!("s3://synthetic/{sha}.parquet"),
         url: String::new(),
     };
+    let data = object(&landed.data.as_ref().expect("data").sha256);
+    let held = object(&landed.held.as_ref().expect("held").sha256);
     engine
         .store(
             &StoreRequest {
-                land: request,
+                land,
                 landed,
-                data: object(&data.sha256),
-                held: object(&held.sha256),
+                data,
+                held,
             },
-            |_data, _held| Ok(()),
+            |_, _| Ok(()),
         )
-        .expect("stored");
+        .expect("store")
+        .stored
+        .expect("cache identity")
+}
+
+fn through(landed: &LandResponse) -> u64 {
+    landed.residue.last().expect("residue page").row
+}
+
+#[test]
+fn settled_pages_are_bound_to_the_attempt_and_publication_waits_for_store() {
+    use norn_cell::analytics::{ProfileRequest, RowFinding, Source};
+    let (_dir, cell) = cell(&laws(&[FUNCTION]));
+    let (root, engine) = engine();
+    let first = ["XX", "GB", "GB"].map(|country| Line {
+        country,
+        ..plain(Some("ann"))
+    });
+    let (request, first) = land(&engine, &cell, csv(&first).as_bytes(), FileFormat::Csv, 7);
+    let (first, _, _) = settle_all(&engine, &cell, &request, first.expect("first"));
+    let stored = store(&engine, request, first);
+    let read = || {
+        engine
+            .profile(&ProfileRequest {
+                tenant: tenant(),
+                source: Source::Dataset {
+                    table: TYPE.into(),
+                    load: stored.clone(),
+                },
+                columns: vec!["country".into()],
+                model_pin: String::new(),
+                cell_revision: String::new(),
+            })
+            .expect("current dataset")
+    };
+    let current = read();
+    let line = Line {
+        invoice: "C9",
+        quantity: 2,
+        price: "3".into(),
+        customer: Some("bob"),
+        country: "FR",
+        occurred_at: INSTANTS[2],
+    };
+    let bytes = csv(&vec![line; 9]);
+    let start = || {
+        let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
+        let landed = landed.expect("stage");
+        assert_eq!(landed.residue_total, 9);
+        assert!(landed.data.is_none());
+        assert_eq!(through(&landed), 7);
+        (request, landed)
+    };
+    let (request, pending) = start();
+    let (other, retry) = start();
+    assert_eq!(read(), current);
+    let settle = |land, through, findings| {
+        engine.settle(&SettleRequest {
+            land,
+            through,
+            findings,
+        })
+    };
+    let mut load = request.clone();
+    load.load.load = "land-2".into();
+    let mut pins = request.clone();
+    pins.pins.laws = "other-laws".into();
+    let mut file = request.clone();
+    file.load.file.uri = "s3://synthetic/uploads/other".into();
+    let findings = cell
+        .store()
+        .residue_findings(TYPE, &request.load.table, &pending.residue)
+        .expect("findings");
+    for (forged, end, findings) in [
+        (load, 7, Vec::new()),
+        (pins, 7, Vec::new()),
+        (file, 7, Vec::new()),
+        (request.clone(), 9, findings.clone()),
+        (request.clone(), 6, findings),
+    ] {
+        assert_eq!(
+            settle(forged, end, findings)
+                .expect_err("wrong contract or page")
+                .code,
+            "core.compute.stale_input"
+        );
+        assert!(scratch(root.path()).join(&pending.attempt).is_dir());
+    }
+    let forgery = RowFinding {
+        row: pending.residue[0].row,
+        rule: "not a rule left to the row".into(),
+        label: "law:forged".into(),
+        holds: true,
+    };
+    assert_eq!(
+        settle(other.clone(), 7, vec![forgery])
+            .expect_err("forged finding")
+            .code,
+        "bulk.invalid_finding"
+    );
+    assert_eq!(
+        settle(other, 7, vec![]).expect_err("attempt removed").code,
+        super::analytics_backend::ATTEMPT_UNKNOWN
+    );
+    assert_eq!(read(), current);
+
+    let (settled, residue, _) = settle_all(&engine, &cell, &request, pending);
+    assert_eq!(residue, retry.residue_total);
+    assert_eq!(
+        settle(request, 0, vec![]).expect_err("replay").code,
+        "core.compute.stale_input"
+    );
+    let (data, held) = files(root.path(), &settled.attempt);
+    assert!(data.exists() && held.exists());
+    let (fresh, clean) = start();
+    let (clean, _, _) = settle_all(&engine, &cell, &fresh, clean);
+    assert_eq!(
+        (settled.data, settled.held, settled.findings),
+        (clean.data, clean.held, clean.findings)
+    );
+
+    let bytes = csv(&[Line {
+        quantity: 0,
+        ..plain(Some("ann"))
+    }]);
+    for hold in [false, true] {
+        let (request, pending) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
+        let pending = pending.expect("stage");
+        let mut findings = cell
+            .store()
+            .residue_findings(TYPE, &request.load.table, &pending.residue)
+            .expect("findings");
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].holds);
+        if hold {
+            findings[0].holds = false;
+        } else {
+            findings[0].label = "another rule".into();
+        }
+        assert_eq!(
+            settle(request, through(&pending), findings)
+                .expect_err("forged metadata")
+                .code,
+            "bulk.invalid_finding"
+        );
+        assert!(!scratch(root.path()).join(&pending.attempt).exists());
+    }
+}
+
+#[test]
+fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
+    let (_dir, cell) = cell(&[]);
+    let (root, engine) = engine();
+    let mut actual = Vec::new();
+    for instants in [
+        "TIMESTAMP_NS '2026-10-01 09:30:00.123456789', TIMESTAMP_NS '1969-12-31 23:59:59.999999999'",
+        "TIMESTAMPTZ '2026-10-01 11:30:00.5+02:00', TIMESTAMPTZ '2026-10-01 04:30:00-05:00'",
+        "TIMESTAMP_NS '1677-09-21 00:12:43.9', TIMESTAMP_NS '1677-09-21 00:12:43.5'",
+    ] {
+        let bytes = parquet_query(&format!("SELECT 'line-' || CAST(i AS VARCHAR) AS id, 'A1' AS invoice,
+             'c' AS code, 1 AS quantity, CAST('1.5' AS DECIMAL(18,3)) AS price, CAST(NULL AS VARCHAR) AS customer,
+             'GB' AS country, [{instants}][i] AS occurred_at FROM range(1, 3) AS r(i)"));
+        let (_, landed) = land(&engine, &cell, &bytes, FileFormat::Parquet, 7);
+        let landed = landed.expect("land");
+        assert_eq!(landed.residue_total, 0);
+        let (data, _) = files(root.path(), &landed.attempt);
+        actual.extend(
+            parquet_rows(&data, "occurred_at, CAST(NULL AS BOOLEAN)")
+                .into_iter()
+                .map(|(_, text, _)| text.expect("instant")),
+        );
+    }
+    expect![[r"
+        2026-10-01T09:30:00.123456789Z
+        1969-12-31T23:59:59.999999999Z
+        2026-10-01T09:30:00.500000Z
+        2026-10-01T09:30:00.000000Z
+        1677-09-21T00:12:43.900000000Z
+        1677-09-21T00:12:43.500000000Z"]]
+    .assert_eq(&actual.join("\n"));
+}
+
+#[test]
+fn residue_page_count_and_byte_ceiling_refuse_cleanly() {
+    use norn_cell::analytics::{
+        MAX_ENGINE_STEPS, MAX_RESIDUE_PAGES, RESIDUE_EXCEEDED, RESIDUE_PAGE_BYTES,
+    };
+    assert_eq!(MAX_RESIDUE_PAGES + 2, MAX_ENGINE_STEPS);
+    let (_dir, cell) = cell(&laws(&[FUNCTION]));
+    let pages = usize::try_from(MAX_RESIDUE_PAGES).expect("pages");
+    let wide = "w".repeat(RESIDUE_PAGE_BYTES);
+    let over = vec![plain(Some("ann")); pages + 1];
+    let (root, engine) = engine();
+    for (bytes, format, page) in [
+        (csv(&over).into_bytes(), FileFormat::Csv, 1),
+        (parquet(&over), FileFormat::Parquet, 1),
+        (parquet(&[plain(Some(&wide))]), FileFormat::Parquet, 7),
+    ] {
+        let (_, landed) = land(&engine, &cell, &bytes, format, page);
+        assert_eq!(landed.expect_err("preflight").code, RESIDUE_EXCEEDED);
+        assert_eq!(
+            std::fs::read_dir(scratch(root.path())).map_or(0, Iterator::count),
+            0
+        );
+    }
     drop(engine);
     assert_eq!(
-        lineage_records(engine_dir.path()),
-        vec!["lineage:land-1".to_owned()]
+        super::analytics_backend::lineage_keys(root.path(), &tenant()),
+        Vec::<String>::new()
+    );
+
+    let (root, engine) = engine_with("256MB");
+    let bytes = csv(&over[..pages]);
+    let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 1);
+    let (landed, residue, _) = settle_all(
+        &engine,
+        &cell,
+        &request,
+        landed.expect("at page count bound"),
+    );
+    assert_eq!(residue, u64::try_from(pages).expect("pages"));
+    assert!(landed.data.is_some());
+    store(&engine, request, landed);
+    drop(engine);
+    assert_eq!(
+        super::analytics_backend::lineage_keys(root.path(), &tenant()),
+        ["lineage:land-1"]
+    );
+
+    let (_root, engine) = engine_with("256MB");
+    let page_bytes = |width| {
+        let customer = "w".repeat(width);
+        let bytes = parquet(&[plain(Some(&customer))]);
+        land(&engine, &cell, &bytes, FileFormat::Parquet, 7).1
+    };
+    let sample = 1 << 10;
+    let base = page_bytes(sample).expect("small residual row");
+    let overhead = serde_json::to_string(&base.residue).expect("page").len() - sample;
+    let fits = RESIDUE_PAGE_BYTES - overhead;
+    let exact = page_bytes(fits).expect("exact serialized byte limit");
+    assert_eq!(
+        serde_json::to_string(&exact.residue).expect("page").len(),
+        RESIDUE_PAGE_BYTES
+    );
+    assert_eq!(
+        page_bytes(fits + 1)
+            .expect_err("page one byte too wide")
+            .code,
+        RESIDUE_EXCEEDED
     );
 }
 
-/// MANIFEST-LAWS-1: non-link predicate laws with `unless` exception trees
-/// (both `always`/`error` nested overrides and `never`/`warning` exceptions)
-/// run alongside a lowered law (`LAW-04` mixed settlement) and agree exactly
-/// with the per-row observation path.
+#[test]
+fn wide_residue_rows_page_early_and_settle_once() {
+    let (_dir, cell) = cell(&[FUNCTION]);
+    let (_root, engine) = engine();
+    let wide = "w".repeat(1 << 20);
+    let bytes = csv(&vec![plain(Some(&wide)); 7]);
+    let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
+    let landed = landed.expect("land");
+    assert!(
+        landed.residue.len() < 7,
+        "wide rows end the first page early"
+    );
+    let (_, _, rows) = settle_all(&engine, &cell, &request, landed);
+    assert!(rows.iter().map(|row| row.row).eq(1..=7));
+}
+
+#[test]
+fn a_row_past_the_fuel_budget_is_left_to_the_per_row_path() {
+    let (_dir, cell) = cell(&[(
+        "customer_is_invoice",
+        "warning",
+        "(self.customer ?? '') == self.invoice",
+    )]);
+    let (_root, engine) = engine_with("256MB");
+    let wide = "a".repeat(600_000);
+    let lines = [
+        Line {
+            invoice: &wide,
+            ..plain(Some(&wide))
+        },
+        plain(Some("A1")),
+    ];
+    let (request, landed) = land(&engine, &cell, csv(&lines).as_bytes(), FileFormat::Csv, 7);
+    let landed = landed.expect("land");
+    assert_eq!(landed.residue_total, 1);
+    assert_eq!(landed.residue[0].row, 1);
+    assert!(
+        cell.store()
+            .residue_findings(TYPE, &request.load.table, &landed.residue)
+            .is_err()
+    );
+}
+
+#[test]
+fn the_fuel_bound_pays_the_typed_property_charge() {
+    const TYPED: usize = 120;
+    let mut fields = vec![text("id"), text("a"), text("b")];
+    fields.extend(
+        (0..TYPED).map(|i| decimal(Box::leak(format!("d{i}").into_boxed_str()), 0, "additive")),
+    );
+    let (_dir, typed_cell) =
+        support::cell_with(TYPE, &fields, &[], &[("a_is_b", "self.a == self.b")]);
+    let store = typed_cell.store();
+    let table = store.analytics_table(TYPE).expect("table");
+    let checks = store.dataset_checks(TYPE, &table).expect("checks");
+    assert_eq!(checks.len(), 1);
+    let at =
+        usize::try_from((norn_cell::analytics::row_fuel() - checks[0].fuel) / 2).expect("width");
+    let over = 499_944;
+    assert!(over > at + 1);
+    let csv = |widths: &[usize]| {
+        let columns = fields
+            .iter()
+            .map(|field| field.id)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut bytes = format!("{columns}\n");
+        let suffix = ["1"; TYPED].join(",");
+        for (i, width) in widths.iter().enumerate() {
+            let text = "x".repeat(*width);
+            writeln!(bytes, "line-{},{text},{text},{suffix}", i + 1).expect("row");
+        }
+        bytes
+    };
+    for (widths, row, valid) in [(&[over][..], 1, false), (&[at, at + 1][..], 2, true)] {
+        let (root, engine) = engine_with("2GB");
+        let (request, landed) = land(
+            &engine,
+            &typed_cell,
+            csv(widths).as_bytes(),
+            FileFormat::Csv,
+            7,
+        );
+        let landed = landed.expect("land");
+        assert_eq!(landed.residue_total, 1);
+        assert_eq!(landed.residue[0].row, row);
+        if valid {
+            let mut boundary = landed.residue[0].clone();
+            boundary.row = 1;
+            for property in ["a", "b"] {
+                boundary.values.insert(
+                    property.into(),
+                    norn_cell::analytics::Value::Text("x".repeat(at)),
+                );
+            }
+            assert_eq!(
+                store
+                    .residue_findings(TYPE, &request.load.table, &[boundary])
+                    .expect("at budget"),
+                Vec::new()
+            );
+        } else {
+            assert!(
+                store
+                    .residue_findings(TYPE, &request.load.table, &landed.residue)
+                    .is_err()
+            );
+            drop(engine);
+            assert_eq!(
+                super::analytics_backend::lineage_keys(root.path(), &tenant()),
+                Vec::<String>::new()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_integer_is_typed_in_the_signed_64_bit_range() {
+    let (_dir, cell) = support::cell(
+        TYPE,
+        &[
+            text("id"),
+            field(
+                "count",
+                json!({"kind":"integer","additivity":{"kind":"additive"}}),
+            ),
+        ],
+        &[],
+    );
+    let min = i128::from(i64::MIN);
+    let max = i128::from(i64::MAX);
+    let mut bytes = "id,count\n".to_owned();
+    for (index, value) in [min, max, min - 1, max + 1].into_iter().enumerate() {
+        writeln!(bytes, "line-{},{value}", index + 1).expect("row");
+        let number = Value::from_json_text(value.to_string()).expect("JSON number");
+        assert_eq!(
+            norn_checker::property_codec::encode(norn_ir::PropertyKind::Integer, &number).is_ok(),
+            index < 2
+        );
+    }
+    let (root, engine) = engine();
+    let (request, landed) = land(&engine, &cell, bytes.as_bytes(), FileFormat::Csv, 7);
+    let landed = landed.expect("land");
+    assert_eq!(landed.load.reasons.get("bulk.out_of_range"), Some(&2));
+    assert_eq!(landed.load.rejected, 2);
+    let (landed, _, _) = settle_all(&engine, &cell, &request, landed);
+    let (data, _) = files(root.path(), &landed.attempt);
+    assert_eq!(
+        parquet_rows(&data, "CAST(\"count\" AS VARCHAR), CAST(NULL AS BOOLEAN)"),
+        [
+            (1, Some(min.to_string()), false),
+            (2, Some(max.to_string()), false)
+        ]
+    );
+}
+
 #[test]
 fn excepted_predicate_laws_match_per_row_evaluation_across_nested_overrides() {
     let (mut artifacts, base) = support::artifacts(
         TYPE,
         &fields(),
         &[
-            ("price_nonnegative", "error", "self.price >= 0"),
+            PRICE,
             ("price_capped", "error", "self.price <= 10"),
             ("no_blocked_invoice", "warning", "self.invoice == 'BLOCK'"),
         ],
     );
-    let cap_law = artifacts
-        .iter_mut()
-        .find(|artifact| artifact.artifact_id.as_str() == "bench.price_capped.law")
-        .expect("cap law");
-    let mut cap_json = serde_json::to_value(&*cap_law).expect("cap json");
-    cap_json["payload"]["condition"] = json!("self.country != 'XX'");
-    cap_json["payload"]["exceptions"] = json!([
-        {
-            "id": "wholesale",
-            "overrides": "price_capped",
-            "condition": "self.quantity >= 10",
-            "rationale": "Bulk orders are exempt from the retail cap.",
-            "source": {"artifactId": "bench.price_capped.law", "pointer": "/payload/exceptions/0"}
-        },
-        {
-            "id": "audit_block",
-            "overrides": "wholesale",
-            "condition": "self.invoice == 'AUDIT'",
-            "rationale": "Audited bulk orders still enforce the retail cap.",
-            "source": {"artifactId": "bench.price_capped.law", "pointer": "/payload/exceptions/1"}
+    for (law, condition, exceptions) in [
+        (
+            "price_capped",
+            Some("self.country != 'XX'"),
+            &[
+                ("wholesale", "price_capped", "self.quantity >= 10"),
+                ("audit_block", "wholesale", "self.invoice == 'AUDIT'"),
+            ][..],
+        ),
+        (
+            "no_blocked_invoice",
+            None,
+            &[("allow_uk", "no_blocked_invoice", "self.country == 'UK'")][..],
+        ),
+    ] {
+        let id = format!("bench.{law}.law");
+        let artifact = artifacts
+            .iter_mut()
+            .find(|artifact| artifact.artifact_id.as_str() == id)
+            .expect("law");
+        let mut wire = serde_json::to_value(&*artifact).expect("law JSON");
+        let payload = &mut wire["payload"];
+        if let Some(condition) = condition {
+            payload["condition"] = json!(condition);
+        } else {
+            payload["modality"] = json!({"kind":"never"});
         }
-    ]);
-    *cap_law = serde_json::from_value(cap_json).expect("updated cap law");
-
-    let never_law = artifacts
-        .iter_mut()
-        .find(|artifact| artifact.artifact_id.as_str() == "bench.no_blocked_invoice.law")
-        .expect("never law");
-    let mut never_json = serde_json::to_value(&*never_law).expect("never json");
-    never_json["payload"]["modality"] = json!({"kind": "never"});
-    never_json["payload"]["exceptions"] = json!([
-        {
-            "id": "allow_uk",
-            "overrides": "no_blocked_invoice",
-            "condition": "self.country == 'UK'",
-            "rationale": "UK blocked invoices are exempt from warning.",
-            "source": {"artifactId": "bench.no_blocked_invoice.law", "pointer": "/payload/exceptions/0"}
-        }
-    ]);
-    *never_law = serde_json::from_value(never_json).expect("updated never law");
-
+        payload["exceptions"] = json!(exceptions.iter().enumerate().map(|(index, (id, parent, condition))| json!({
+            "id":id,"overrides":parent,"condition":condition,"rationale":id,
+            "source":{"artifactId":format!("bench.{law}.law"),"pointer":format!("/payload/exceptions/{index}")}
+        })).collect::<Vec<_>>());
+        *artifact = serde_json::from_value(wire).expect("law");
+    }
     let (_dir, mut cell) = support::cell_from_artifacts(&artifacts, &base);
-
-    let table = cell.store().analytics_table(TYPE).expect("table");
-    let checks = cell
-        .store()
-        .dataset_checks(TYPE, &table)
-        .expect("dataset checks");
-    let lowered_check = checks
-        .iter()
-        .find(|check| check.label == "law:price_nonnegative")
-        .expect("price_nonnegative check");
-    assert!(lowered_check.predicate.is_some());
-    let cap_check = checks
-        .iter()
-        .find(|check| check.label == "law:price_capped")
-        .expect("price_capped check");
-    assert!(cap_check.condition.is_none());
-    assert!(cap_check.predicate.is_none());
-    assert!(
-        cap_check.fuel >= norn_cell::analytics::rule_fuel(0) + 2 * norn_cell::analytics::RULE_FUEL
-    );
-
-    let lines = vec![
-        Line {
-            invoice: "IN1",
-            quantity: 1,
-            price: "50".into(),
-            customer: Some("ann"),
-            country: "XX",
-            occurred_at: INSTANTS[0],
-        },
-        Line {
-            invoice: "BLOCK",
-            quantity: 1,
-            price: "5".into(),
-            customer: Some("bob"),
-            country: "UK",
-            occurred_at: INSTANTS[0],
-        },
-        Line {
-            invoice: "IN3",
-            quantity: 1,
-            price: "50".into(),
-            customer: Some("cat"),
-            country: "FR",
-            occurred_at: INSTANTS[0],
-        },
-        Line {
-            invoice: "OK1",
-            quantity: 12,
-            price: "50".into(),
-            customer: Some("dan"),
-            country: "FR",
-            occurred_at: INSTANTS[0],
-        },
-        Line {
-            invoice: "AUDIT",
-            quantity: 12,
-            price: "50".into(),
-            customer: Some("eve"),
-            country: "FR",
-            occurred_at: INSTANTS[0],
-        },
-        Line {
-            invoice: "BLOCK",
-            quantity: 1,
-            price: "5".into(),
-            customer: Some("fay"),
-            country: "FR",
-            occurred_at: INSTANTS[0],
-        },
-        Line {
-            invoice: "NEG1",
-            quantity: 1,
-            price: "-1".into(),
-            customer: Some("gus"),
-            country: "FR",
-            occurred_at: INSTANTS[0],
-        },
-    ];
-
-    let (row_findings, row_held, row_trusted) = per_row(&mut cell, &lines);
-    let bulk = set_based(&cell, &lines);
-    assert_eq!(bulk.residue, u64::try_from(lines.len()).expect("len"));
-    assert_eq!(bulk.findings, row_findings);
-    assert_eq!(bulk.held, row_held);
-    assert_eq!(bulk.data, row_trusted);
-    assert_eq!(bulk.held, BTreeSet::from([3, 5, 6, 7]));
-    assert_eq!(bulk.data, BTreeSet::from([1, 2, 4]));
+    let store = cell.store();
+    let checks = store
+        .dataset_checks(TYPE, &store.analytics_table(TYPE).expect("table"))
+        .expect("checks");
+    let check = |label| {
+        checks
+            .iter()
+            .find(|check| check.label == label)
+            .expect("check")
+    };
+    assert!(check("law:price_nonnegative").predicate.is_some());
+    let cap = check("law:price_capped");
+    assert!(cap.condition.is_none() && cap.predicate.is_none());
+    assert!(cap.fuel >= norn_cell::analytics::rule_fuel(0) + 2 * norn_cell::analytics::RULE_FUEL);
+    let lines = [
+        ("IN1", 1, "50", "ann", "XX"),
+        ("BLOCK", 1, "5", "bob", "UK"),
+        ("IN3", 1, "50", "cat", "FR"),
+        ("OK1", 12, "50", "dan", "FR"),
+        ("AUDIT", 12, "50", "eve", "FR"),
+        ("BLOCK", 1, "5", "fay", "FR"),
+        ("NEG1", 1, "-1", "gus", "FR"),
+    ]
+    .map(|(invoice, quantity, price, customer, country)| Line {
+        invoice,
+        quantity,
+        price: price.into(),
+        country,
+        ..plain(Some(customer))
+    });
+    let set = parity(&mut cell, &lines, FileFormat::Csv);
+    assert_eq!(set.residue, 7);
+    assert_eq!(set.held, BTreeSet::from([3, 5, 6, 7]));
+    assert_eq!(set.data, BTreeSet::from([1, 2, 4]));
 }

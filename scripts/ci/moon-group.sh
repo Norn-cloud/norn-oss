@@ -45,9 +45,9 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   export MBX_TARGET_VIEWS="false"
   unset CARGO_INCREMENTAL
   if [[ $group == checks ]]; then
-    export MBX_GC_MAX_SIZE="6GiB"
-  else
     export MBX_GC_MAX_SIZE="8GiB"
+  else
+    export MBX_GC_MAX_SIZE="10GiB"
   fi
   export MBX_GC_MIN_FREE_SIZE="4GiB"
   export MBX_DISPLAY="plain"

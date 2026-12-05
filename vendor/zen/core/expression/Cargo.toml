@@ -31,7 +31,6 @@ zen-macros = { path = "../macros", version = "2.0.1", default-features = false }
 zen-types = { path = "../types", version = "2.0.1", default-features = false }
 
 [dev-dependencies]
-csv = "1"
 serde_json5 = "0.2"
 toml = "0.9"
 

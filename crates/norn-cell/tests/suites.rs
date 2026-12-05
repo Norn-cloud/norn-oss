@@ -54,6 +54,13 @@ mod dataset_laws;
 mod dataset_laws_datafusion;
 #[path = "definition_scope.rs"]
 mod definition_scope;
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
+)]
 #[path = "dirty_data_wedge.rs"]
 mod dirty_data_wedge;
 #[cfg(feature = "native")]
@@ -67,6 +74,13 @@ mod fork_merge;
 mod fork_questions;
 #[path = "fork_scenarios.rs"]
 mod fork_scenarios;
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
+)]
 #[path = "governed_create.rs"]
 mod governed_create;
 #[path = "label_identity.rs"]
@@ -108,6 +122,13 @@ mod read_envelope;
 mod receipt_consume;
 #[path = "retained_definitions.rs"]
 mod retained_definitions;
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
+)]
 #[path = "single_currency_clearing.rs"]
 mod single_currency_clearing;
 #[path = "source_agreement.rs"]

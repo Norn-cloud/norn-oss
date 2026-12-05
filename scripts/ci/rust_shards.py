@@ -10,10 +10,10 @@ PARTS = 2
 USAGE = "usage: rust_shards.py SHARD [SCOPE...] (rest-1 .. rest-2, or all) | rust_shards.py list"
 
 # `native-1` also runs `scripts:runnable-status`, which builds and runs tests in
-# `norn-cell` and `norn-ir`. Keep those two crates (plus lightweight leaf crates
-# already compiled as `norn-cell` dependencies) in `rest-1`, and assign all other
-# workspace crates (including heavy test suites like `norn-checker`, `norn-cell-do`,
-# `norn-kernel`, and `norn-api`) to `rest-2` so both CI shards finish together.
+# `norn-cell` and `norn-ir`. Keep those two crates (plus `norn-kernel` and leaf
+# crates already compiled as `norn-cell` dependencies) in `rest-1`, and assign
+# the remaining heavy suites (`norn-checker`, `norn-cell-do`, `norn-api`) to
+# `rest-2` so both CI shards finish together without duplicate crate builds.
 SHARD_1_PACKAGES: frozenset[str] = frozenset({
     "norn-authz",
     "norn-builtins",
@@ -22,6 +22,7 @@ SHARD_1_PACKAGES: frozenset[str] = frozenset({
     "norn-datalog",
     "norn-formats",
     "norn-ir",
+    "norn-kernel",
 })
 
 

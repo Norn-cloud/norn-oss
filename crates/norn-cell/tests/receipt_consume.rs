@@ -1,12 +1,4 @@
-//! RECEIPT-STORE-1 and RECEIPT-CONSUME-1 on the durable host. A carrier
-//! delivery confirmation runs as a `norn.function/v1` command; its recorded
-//! receipt is retained only through authenticated reconciliation
-//! (`SqliteCell::retain_function_receipt`), and `SqliteCell` itself resolves
-//! it for an action that names the receipt's digest. The delivery is
-//! consumed in the transition's own SQLite commit: a crash before that
-//! commit leaves the delivery pending and the run waiting; after it, a
-//! reopened cell holds the transition and refuses a second consumption. The
-//! in-memory host's tests live in `norn-kernel/tests/receipt_effect.rs`.
+//! RECEIPT-STORE-1 and RECEIPT-CONSUME-1 on the durable SQLite host.
 #![cfg(feature = "native")]
 #![allow(
     clippy::expect_used,
@@ -17,11 +9,14 @@
     reason = "durable receipt scenarios"
 )]
 
-use super::common;
+use super::{
+    common,
+    governed_create::{Outcome, action_request, commit},
+};
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use norn_cell::export::Exporter;
 use norn_cell::function_receipt::{
@@ -36,17 +31,18 @@ use norn_ir::{ActionRoot, ObjectTypeDef, PropertyId, RuntimeValue, TransitionId}
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::receipt_binding::{ReceiptBinding, ReceiptBindingError, ReceiptReference};
 use norn_kernel::result_reconciliation::{
-    Acceptance, CommandState, Completion, DispatchedCommand, InvalidReceipt, ReceiptValidator,
-    RefusalReason, ResultAuthorizer, ResultAuthzRequest, ResultChecks, ResultDenial,
+    CommandState, Completion, DispatchedCommand, InvalidReceipt, ReceiptValidator, RefusalReason,
+    ResultAuthorizer, ResultAuthzRequest, ResultChecks, ResultDenial,
 };
 use norn_kernel::{
-    ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome, CellCommit,
-    CellHost, Command, CommandId, CommitError, CommitReceipt, Consumed, DecisionTurn, DueTimer,
-    Effect, FactEvent, FactKey, FactMutation, FactState, FactVersion, FactWrite, FreshnessPolicy,
-    Generation, IdempotencyKey, LedgerSeq, LinkKey, LinkState, LogicalTime, Observed, Performed,
-    TimerId, TypeCatalog, World, commit_action,
+    ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionOutcome, CellCommit, CellHost,
+    Command, CommandId, CommitError, CommitReceipt, Consumed, DueTimer, Effect, FactEvent, FactKey,
+    FactMutation, FactState, FactVersion, FactWrite, FreshnessPolicy, Generation, IdempotencyKey,
+    LedgerSeq, LinkKey, LinkState, LogicalTime, Observed, Performed, TimerId, TypeCatalog,
 };
-use serde_json::json;
+use norn_testkit::pack_mbt::action_call_object_type;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 const RUN: &str = "flow.DeliveryCheck";
 const SHIPMENT: &str = "flow.Shipment";
@@ -59,240 +55,146 @@ const WITHIN_DEADLINE: u64 = 500_000;
 
 type Sqlite = SqliteCell<FactEvent, JsonObject, JsonObject>;
 
+type Proposal = CellCommit<FactEvent, JsonObject, JsonObject>;
+
+fn decode<T: DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
 fn sha(fill: char) -> Digest {
     Digest(format!("sha256:{}", fill.to_string().repeat(64)))
 }
-
 fn manifest() -> Digest {
     sha('d')
 }
 
-fn text(id: &str, nullable: bool) -> serde_json::Value {
-    if nullable {
-        json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": true}})
-    } else {
-        json!({"id": id, "type": {"kind": "text"}})
-    }
-}
-
-/// The confirmation run, under a governing law: a held delivery is never
-/// published.
-fn run_types() -> Vec<ObjectTypeDef> {
-    vec![
-        serde_json::from_value(json!({
-            "name": RUN,
-            "identity": [{ "name": "primary", "properties": ["run_id"] }],
-            "properties": [
-                text("run_id", false),
-                { "id": "status", "type": { "kind": "enum", "values": [
-                    { "value": "started" }, { "value": "awaiting_perform_confirm" },
-                    { "value": "confirmed" }
-                ] }, "default": "started" },
-                text("outcome", true),
-                text("receipt", true)
-            ],
-            "lifecycles": [{ "property": "status", "initial": ["started"],
-                "transitions": [
-                    { "id": "ask", "from": ["started"], "to": "awaiting_perform_confirm" },
-                    { "id": "confirm", "from": ["awaiting_perform_confirm"], "to": "confirmed" },
-                    { "id": "ask_again", "from": ["confirmed"], "to": "awaiting_perform_confirm" }
-                ] }],
-            "invariants": [{
-                "id": "never_publish_held",
-                "expression": "(self.outcome ?? '') != 'held'",
-                "message": "a held delivery is never published"
-            }]
-        }))
-        .unwrap(),
-    ]
-}
-
-/// The run type, the shipment its result is pinned to, the Function command
-/// state, and the kernel's action-call record type, which every durable
-/// action commit writes.
-fn definitions() -> Vec<ObjectTypeDef> {
-    let mut fields: Vec<serde_json::Value> =
-        ["actionId", "actor", "turn", "transition", "from", "to"]
-            .iter()
-            .map(|id| text(id, false))
-            .collect();
-    fields.extend(
-        [
-            "actionArtifactId",
-            "actionVersion",
-            "effectKind",
-            "ruleBinding",
-        ]
-        .iter()
-        .map(|id| text(id, true)),
-    );
-    fields.extend(
-        [
-            "object",
-            "input",
-            "effectiveInput",
-            "derivedValues",
-            "preconditionOutcomes",
-            "rowOperations",
-        ]
-        .iter()
-        .map(
-            |id| json!({"id": id, "type": {"kind": "json-ext"}, "constraints": {"nullable": true}}),
-        ),
-    );
-    let mut definitions = run_types();
-    definitions.extend(
-        [
-            json!({"name": SHIPMENT, "properties": [text("note", true)]}),
-            json!({"name": FUNCTION_COMMAND_TYPE, "properties": [{"id": "state", "type": {"kind": "json-ext"}}]}),
-            json!({"name": norn_kernel::ACTION_CALL_TYPE, "properties": fields}),
-        ]
-        .into_iter()
-        .map(|definition| serde_json::from_value::<ObjectTypeDef>(definition).unwrap()),
-    );
-    definitions
-}
-
-fn confirm_action(manifest: &Digest) -> ActionRoot {
-    serde_json::from_value(json!({
-        "actionId": "flow.delivery_check.confirm",
-        "title": "Confirm delivery",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": false,
-        "ledgered": true,
-        "inputSchema": { "type": "object",
-            "properties": { "run_id": { "type": "string" }, "receipt": { "type": "string" } },
-            "required": ["run_id", "receipt"], "additionalProperties": false },
-        "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-        "writes": [{ "entityKind": RUN, "change": "modified" }],
-        "effectProgram": {
-            "kind": "fire_transition", "objectIdField": "run_id", "objectKind": RUN,
-            "entityArtifactId": "flow.DeliveryCheck.entity", "entityArtifactVersion": "1.0.0",
-            "lifecycle": "status", "transition": "confirm",
-            "acceptReceipt": {
-                "referenceField": "receipt", "manifestDigest": manifest.0,
-                "digestProperty": "receipt", "resultBindings": { "outcome": "outcome" }
-            }
-        }
+fn run_type() -> ObjectTypeDef {
+    decode(json!({
+        "name":RUN, "identity":[{"name":"primary","properties":["run_id"]}],
+        "properties":[{"id":"run_id","type":{"kind":"text"}},
+            {"id":"status","type":{"kind":"enum","values":[{"value":"started"},
+                {"value":"awaiting_perform_confirm"},{"value":"confirmed"}]},"default":"started"},
+            {"id":"outcome","type":{"kind":"text"},"constraints":{"nullable":true}},
+            {"id":"receipt","type":{"kind":"text"},"constraints":{"nullable":true}}],
+        "lifecycles":[{"property":"status","initial":["started"],"transitions":[
+            {"id":"ask","from":["started"],"to":"awaiting_perform_confirm"},
+            {"id":"confirm","from":["awaiting_perform_confirm"],"to":"confirmed"},
+            {"id":"ask_again","from":["confirmed"],"to":"awaiting_perform_confirm"}]}],
+        "invariants":[{"id":"never_publish_held","expression":"(self.outcome ?? '') != 'held'",
+            "message":"a held delivery is never published"}]
     }))
-    .unwrap()
 }
 
-struct Allow;
+fn model() -> Model {
+    Model::from_definitions(&[
+        run_type(), action_call_object_type(),
+        decode(json!({"name":SHIPMENT,"properties":[{"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}}]})),
+        decode(json!({"name":FUNCTION_COMMAND_TYPE,"properties":[{"id":"state","type":{"kind":"json-ext"}}]})),
+    ], &[]).unwrap()
+}
 
-impl ActionAuthorizer for Allow {
+fn action(manifest: &Digest) -> ActionRoot {
+    decode(json!({
+        "actionId":"flow.delivery_check.confirm", "title":"Confirm delivery",
+        "scopeRequired":["orgId","environmentId"], "idempotent":false, "ledgered":true,
+        "inputSchema":{"type":"object","properties":{"run_id":{"type":"string"},"receipt":{"type":"string"}},
+            "required":["run_id","receipt"],"additionalProperties":false},
+        "outputSchema":{"type":"object","properties":{},"additionalProperties":false},
+        "writes":[{"entityKind":RUN,"change":"modified"}],
+        "effectProgram":{"kind":"fire_transition","objectIdField":"run_id","objectKind":RUN,
+            "entityArtifactId":"flow.DeliveryCheck.entity","entityArtifactVersion":"1.0.0",
+            "lifecycle":"status","transition":"confirm","acceptReceipt":{"referenceField":"receipt",
+                "manifestDigest":manifest.0,"digestProperty":"receipt","resultBindings":{"outcome":"outcome"}}}
+    }))
+}
+
+#[derive(Clone, Copy)]
+struct Caller(bool);
+
+impl ActionAuthorizer for Caller {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
+        self.0.then_some(()).ok_or(ActionDenial::Invisible)
     }
 }
 
-/// The caller no longer holds authority over the run.
-struct Deny;
-
-impl ActionAuthorizer for Deny {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Err(ActionDenial::Invisible)
-    }
-}
-
-/// The receipt contract and the command authority's recheck at intake.
-struct Contract;
+#[derive(Clone, Copy)]
+struct Contract(bool);
 
 impl ResultAuthorizer for Contract {
     fn authorize(&self, request: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
-        if request.authority.id == "svc.delivery-confirmation" {
-            Ok(())
-        } else {
-            Err(ResultDenial {
-                reason: "authority revoked".to_owned(),
+        (self.0 && request.authority.id == "svc.delivery-confirmation")
+            .then_some(())
+            .ok_or_else(|| ResultDenial {
+                reason: "authority revoked".into(),
             })
-        }
     }
 }
 
 impl ReceiptValidator for Contract {
     fn validate(
         &self,
-        _dispatched: &DispatchedCommand,
+        _: &DispatchedCommand,
         receipt: &FunctionReceipt,
     ) -> Result<(), InvalidReceipt> {
-        if receipt.attempt == 1 && matches!(receipt.outcome, FunctionOutcome::Success(_)) {
-            Ok(())
-        } else {
-            Err(InvalidReceipt {
-                reason: "receipt contract".to_owned(),
+        (receipt.attempt == 1 && matches!(receipt.outcome, FunctionOutcome::Success(_)))
+            .then_some(())
+            .ok_or_else(|| InvalidReceipt {
+                reason: "receipt contract".into(),
             })
-        }
     }
 }
 
-/// The command's authority was revoked.
-struct Revoked;
-
-impl ResultAuthorizer for Revoked {
-    fn authorize(&self, _: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
-        Err(ResultDenial {
-            reason: "authority revoked".to_owned(),
-        })
-    }
-}
-
-/// A dispatch of the confirmation Function for `run`, pinned to `ship-1`
-/// at version 1, under `tenant` and `world`.
-fn dispatch(run: &str, tenant: &str, world: &str) -> DispatchedCommand {
-    let invocation: FunctionInvocation = serde_json::from_value(json!({
-        "tenant": tenant,
-        "world": world,
-        "authority": { "id": "svc.delivery-confirmation", "kind": "service" },
-        "commandId": format!("{run}/confirm"),
-        "run": { "id": run, "generation": 1 },
-        "manifest": manifest().0,
-        "inputs": { "trackingRef": format!("TRK-{run}") },
-        "blobs": {},
-        "provenanceCommit": 1,
-        "dependency": {
-            "facts": [{ "objectType": SHIPMENT, "key": "ship-1", "version": 1 }],
-            "predicates": [],
-            "collections": []
-        },
-        "freshness": "relevant_state",
-        "destination": null,
-        "deadlineMillis": DEADLINE,
-        "retry": { "maxAttempts": 2, "maxCostUnits": 100 },
-        "fencing": { "cancellationGeneration": 0, "token": format!("fence-{run}") }
-    }))
-    .unwrap();
+fn dispatch(tenant: &str, world: &str) -> DispatchedCommand {
+    let invocation: FunctionInvocation = decode(json!({
+        "tenant":tenant, "world":world, "authority":{"id":"svc.delivery-confirmation","kind":"service"},
+        "commandId":"run-1/confirm", "run":{"id":"run-1","generation":1}, "manifest":manifest().0,
+        "inputs":{"trackingRef":"TRK-run-1"}, "blobs":{}, "provenanceCommit":1,
+        "dependency":{"facts":[{"objectType":SHIPMENT,"key":"ship-1","version":1}],"predicates":[],"collections":[]},
+        "freshness":"relevant_state", "destination":null, "deadlineMillis":DEADLINE,
+        "retry":{"maxAttempts":2,"maxCostUnits":100}, "fencing":{"cancellationGeneration":0,"token":"fence-run-1"}
+    }));
     DispatchedCommand::pin(invocation, sha('7')).unwrap()
 }
 
-/// The performer's receipt for `dispatched`, reporting `outcome`.
-fn receipt_for(dispatched: &DispatchedCommand, outcome: &str) -> FunctionReceipt {
-    let summary = BTreeMap::from([(
-        "outcome".to_owned(),
-        RuntimeValue::String(outcome.to_owned()),
-    )]);
-    FunctionReceipt {
-        command_id: dispatched.invocation.command_id.clone(),
-        run: dispatched.invocation.run.clone(),
-        attempt: 1,
-        dispatch: dispatched.dispatch.clone(),
-        manifest: dispatched.invocation.manifest.clone(),
-        execution_profile: dispatched.execution_profile.clone(),
-        input_identity: dispatched.input_identity.clone(),
-        dependency_token: dispatched.dependency_token.clone(),
-        outcome: FunctionOutcome::Success(SuccessOutcome {
+fn answer(dispatch: &DispatchedCommand, outcome: &str) -> FunctionReceipt {
+    let summary = BTreeMap::from([("outcome".into(), RuntimeValue::String(outcome.into()))]);
+    function_receipt(
+        dispatch,
+        EXECUTOR,
+        "carrier-pool/node-1",
+        (1, 1),
+        FunctionOutcome::Success(SuccessOutcome {
             output_manifest: norn_ir::function::output_manifest_digest(&[], &summary).unwrap(),
             outputs: Vec::new(),
             summary,
         }),
+    )
+}
+
+pub(super) fn function_receipt(
+    dispatch: &DispatchedCommand,
+    executor: &str,
+    placement: &str,
+    (cpu_millis, wall_millis): (u64, u64),
+    outcome: FunctionOutcome,
+) -> FunctionReceipt {
+    FunctionReceipt {
+        command_id: dispatch.invocation.command_id.clone(),
+        run: dispatch.invocation.run.clone(),
+        attempt: 1,
+        dispatch: dispatch.dispatch.clone(),
+        manifest: dispatch.invocation.manifest.clone(),
+        execution_profile: dispatch.execution_profile.clone(),
+        input_identity: dispatch.input_identity.clone(),
+        dependency_token: dispatch.dependency_token.clone(),
+        outcome,
         provenance: ExecutionProvenance {
-            executor: EXECUTOR.to_owned(),
-            placement: "carrier-pool/node-1".to_owned(),
+            executor: executor.into(),
+            placement: placement.into(),
             runtime: sha('5'),
         },
         resources: ResourceUse {
-            cpu_millis: 1,
-            wall_millis: 1,
+            cpu_millis,
+            wall_millis,
             peak_memory_bytes: 0,
             output_bytes: 0,
             fuel: None,
@@ -301,626 +203,575 @@ fn receipt_for(dispatched: &DispatchedCommand, outcome: &str) -> FunctionReceipt
     }
 }
 
-fn object(receipt: &FunctionReceipt) -> JsonObject {
-    let JsonValue::Object(object) = norn_ir::runtime::encode(receipt).unwrap() else {
-        panic!("a receipt encodes as an object");
-    };
-    object
-}
-
-/// A cell whose outside world answers each command with its receipt, and
-/// which rechecks command authority when it resolves a retained receipt.
-fn open(path: &Path, scope: &str, performed: &[&FunctionReceipt]) -> Sqlite {
-    let answers: BTreeMap<String, JsonObject> = performed
-        .iter()
-        .map(|receipt| (receipt.command_id.clone(), object(receipt)))
-        .collect();
+fn open(path: &Path, scope: &str, receipt: &FunctionReceipt) -> Sqlite {
+    let encoded = decode::<JsonObject>(serde_json::to_value(receipt).unwrap());
+    let command = receipt.command_id.clone();
     let mut cell = Sqlite::open(
         path,
-        Model::from_definitions(&definitions(), &[]).expect("models the run"),
+        model(),
         StoreOptions::default(),
         scope,
-        move |command: &Command<JsonObject>| {
-            answers
-                .get(&command.id.0)
-                .cloned()
-                .unwrap_or_else(|| panic!("no answer for {}", command.id.0))
+        move |message: &Command<JsonObject>| {
+            assert_eq!(message.id.0, command);
+            encoded.clone()
         },
     )
-    .expect("opens the durable cell");
-    cell.set_result_authorizer(Some(Box::new(Contract)));
+    .unwrap();
+    cell.set_result_authorizer(Some(Box::new(Contract(true))));
     cell
 }
 
-fn put(key: FactKey, expected: FactVersion, values: &[(&str, &str)]) -> FactWrite {
+fn put(kind: &str, id: &str, version: u64, values: Value) -> FactWrite {
     FactWrite {
-        key,
-        expected,
+        key: FactKey::new(kind, id),
+        expected: FactVersion(version),
         mutation: FactMutation::Put {
-            values: values
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), JsonValue::String((*value).to_owned())))
-                .collect(),
+            values: decode(values),
         },
     }
 }
 
-/// A new run waiting on its confirmation: created in its initial state and
-/// moved by `ask` in the same commit, so the recorded transition admits its
-/// first, non-initial state (GRAPH-STATE-1).
-fn awaiting_run(run: &str) -> (FactWrite, [FactEvent; 2]) {
+fn waiting_proposal(run: &str, prior: Option<FactVersion>) -> Proposal {
     let key = FactKey::new(RUN, run);
-    let events = [
-        FactEvent::Created {
-            key: key.clone(),
-            values: JsonObject::from([
-                ("run_id".to_owned(), JsonValue::String(run.to_owned())),
-                ("status".to_owned(), JsonValue::String("started".to_owned())),
-            ]),
-        },
-        FactEvent::Transitioned {
-            key: key.clone(),
-            lifecycle: PropertyId("status".into()),
-            transition: TransitionId("ask".into()),
-            from: "started".into(),
-            to: "awaiting_perform_confirm".into(),
-        },
-    ];
-    let write = put(
-        key,
-        FactVersion::ABSENT,
-        &[("run_id", run), ("status", "awaiting_perform_confirm")],
-    );
-    (write, events)
-}
-
-/// The pinned shipment and runs waiting on their confirmation.
-fn seed(cell: &mut Sqlite, runs: &[&str]) {
-    let mut writes = vec![put(
-        FactKey::new(SHIPMENT, "ship-1"),
-        FactVersion::ABSENT,
-        &[("note", "in transit")],
-    )];
+    let from = if prior.is_some() {
+        "confirmed"
+    } else {
+        "started"
+    };
+    let to = "awaiting_perform_confirm";
+    let transition = if prior.is_some() { "ask_again" } else { "ask" };
     let mut events = Vec::new();
-    for &run in runs {
-        let (write, recorded) = awaiting_run(run);
-        writes.push(write);
-        events.extend(recorded);
+    if prior.is_none() {
+        events.push(FactEvent::Created {
+            key: key.clone(),
+            values: decode(json!({"run_id":run,"status":from})),
+        });
     }
-    cell.commit(CellCommit {
-        writes,
+    events.push(FactEvent::Transitioned {
+        key,
+        lifecycle: PropertyId("status".into()),
+        transition: TransitionId(transition.into()),
+        from: from.into(),
+        to: to.into(),
+    });
+    Proposal {
+        writes: vec![put(
+            RUN,
+            run,
+            prior.unwrap_or(FactVersion::ABSENT).0,
+            json!({"run_id":run,"status":to}),
+        )],
         events,
-        ..CellCommit::empty()
-    })
-    .unwrap();
+        ..Proposal::empty()
+    }
 }
 
-/// Enqueue `dispatched` as a `norn.function/v1` command with its command
-/// state, then perform it: its receipt becomes the pending delivery.
-fn perform(cell: &mut Sqlite, dispatched: &DispatchedCommand) {
-    let state = norn_ir::runtime::encode(&CommandState::dispatched(dispatched)).unwrap();
-    let invocation = norn_ir::runtime::encode(&dispatched.invocation).unwrap();
-    cell.commit(CellCommit {
-        writes: vec![FactWrite {
-            key: FactKey::new(
-                FUNCTION_COMMAND_TYPE,
-                dispatched.invocation.command_id.as_str(),
-            ),
-            expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: JsonObject::from([("state".to_owned(), state)]),
-            },
-        }],
+pub(super) fn perform(cell: &mut Sqlite, dispatch: &DispatchedCommand) {
+    let state = norn_ir::runtime::encode(&CommandState::dispatched(dispatch)).unwrap();
+    let invocation = norn_ir::runtime::encode(&dispatch.invocation).unwrap();
+    cell.commit(Proposal {
+        writes: vec![put(
+            FUNCTION_COMMAND_TYPE,
+            &dispatch.invocation.command_id,
+            0,
+            json!({"state":state}),
+        )],
         effects: vec![Effect::Perform(Command {
-            id: dispatched.command_id(),
-            generation: dispatched.generation(),
-            idempotency_key: IdempotencyKey(format!("{}/1", dispatched.invocation.command_id)),
-            freshness: dispatched.freshness().unwrap(),
+            id: dispatch.command_id(),
+            generation: dispatch.generation(),
+            idempotency_key: IdempotencyKey(format!("{}/1", dispatch.invocation.command_id)),
+            freshness: dispatch.freshness().unwrap(),
             deadline: None,
-            payload: JsonObject::from([
+            payload: BTreeMap::from([
                 (
-                    "type".to_owned(),
-                    JsonValue::String(FUNCTION_PAYLOAD_TYPE.to_owned()),
+                    "type".into(),
+                    JsonValue::String(FUNCTION_PAYLOAD_TYPE.into()),
                 ),
-                ("invocation".to_owned(), invocation),
+                ("invocation".into(), invocation),
             ]),
         })],
-        ..CellCommit::empty()
+        ..Proposal::empty()
     })
     .unwrap();
     assert!(cell.perform().unwrap().is_some());
 }
 
-fn retain(
-    cell: &mut Sqlite,
-    dispatched: &DispatchedCommand,
-    receipt: &FunctionReceipt,
-) -> Result<Digest, ReceiptIntakeError> {
-    retain_as(cell, dispatched, receipt, Some(EXECUTOR), &Contract)
-}
-
-/// Intake as a sender the host authenticated as `executor`, under
-/// `authority`'s recheck.
 fn retain_as(
     cell: &mut Sqlite,
-    dispatched: &DispatchedCommand,
+    dispatch: &DispatchedCommand,
     receipt: &FunctionReceipt,
     executor: Option<&str>,
-    authority: &dyn ResultAuthorizer,
+    authorized: bool,
 ) -> Result<Digest, ReceiptIntakeError> {
-    let command = dispatched.command_id();
     cell.retain_function_receipt(
-        dispatched,
+        dispatch,
         &Completion {
             receipt,
-            command: &command,
-            generation: dispatched.generation(),
+            command: &dispatch.command_id(),
+            generation: dispatch.generation(),
             authenticated_executor: executor,
         },
         &ResultChecks {
-            authorizer: authority,
-            validator: &Contract,
+            authorizer: &Contract(authorized),
+            validator: &Contract(true),
         },
     )
 }
 
-/// One run, its pending confirmation and its performer's receipt.
+fn retain(
+    cell: &mut Sqlite,
+    dispatch: &DispatchedCommand,
+    receipt: &FunctionReceipt,
+) -> Result<Digest, ReceiptIntakeError> {
+    retain_as(cell, dispatch, receipt, Some(EXECUTOR), true)
+}
+
 struct Fixture {
+    dir: tempfile::TempDir,
+    path: PathBuf,
     cell: Sqlite,
-    dispatched: DispatchedCommand,
+    dispatch: DispatchedCommand,
     receipt: FunctionReceipt,
 }
 
-fn fixture(path: &Path, outcome: &str) -> Fixture {
-    let dispatched = dispatch("run-1", SCOPE, "main");
-    let receipt = receipt_for(&dispatched, outcome);
-    let mut cell = open(path, SCOPE, &[&receipt]);
-    seed(&mut cell, &["run-1"]);
-    perform(&mut cell, &dispatched);
-    Fixture {
-        cell,
-        dispatched,
-        receipt,
+impl Fixture {
+    fn new(outcome: &str) -> Self {
+        Self::with(SCOPE, dispatch(SCOPE, "main"), |dispatch| {
+            answer(dispatch, outcome)
+        })
+    }
+
+    fn with(
+        scope: &str,
+        dispatch: DispatchedCommand,
+        receipt: impl FnOnce(&DispatchedCommand) -> FunctionReceipt,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cell.sqlite");
+        let receipt = receipt(&dispatch);
+        let mut cell = open(&path, scope, &receipt);
+        let mut seed = waiting_proposal("run-1", None);
+        seed.writes
+            .insert(0, put(SHIPMENT, "ship-1", 0, json!({"note":"in transit"})));
+        cell.commit(seed).unwrap();
+        perform(&mut cell, &dispatch);
+        Self {
+            dir,
+            path,
+            cell,
+            dispatch,
+            receipt,
+        }
+    }
+
+    fn retain(&mut self) -> Digest {
+        retain(&mut self.cell, &self.dispatch, &self.receipt).unwrap()
+    }
+    fn sibling(&self) -> Sqlite {
+        open(&self.path, SCOPE, &self.receipt)
     }
 }
 
-fn confirm<'a>(action: &'a ActionRoot, run: &str, receipt: &str, key: &str) -> ActionCall<'a> {
-    ActionCall {
-        action,
-        action_artifact_id: "flow.delivery_check.confirm.action",
-        action_version: "1.0.0",
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), "org_demo".to_owned()),
-            ("environmentId".to_owned(), "dev".to_owned()),
-        ]),
-        actor: "user:dispatcher".to_owned(),
-        approved_intent: None,
-        input: JsonObject::from([
-            ("run_id".to_owned(), JsonValue::String(run.to_owned())),
-            ("receipt".to_owned(), JsonValue::String(receipt.to_owned())),
-        ]),
-        idempotency_key: key.to_owned(),
-        object_type: None,
-        turn: DecisionTurn {
-            id: format!("turn-{key}"),
-            now: LogicalTime::from_millis(1_000),
-            world: World::Main,
-            consumes: None,
-        },
-        trace: None,
-    }
-}
-
-fn status<H: CellHost<Error = CellError>>(
-    cell: &H,
+fn call(
+    host: &mut impl CellHost<
+        Event = FactEvent,
+        Command = JsonObject,
+        Input = JsonObject,
+        Error = CellError,
+    >,
+    manifest: &Digest,
     run: &str,
-) -> (Option<JsonValue>, Option<JsonValue>) {
-    let values = cell
-        .load(&FactKey::new(RUN, run))
-        .unwrap()
-        .values
-        .unwrap_or_default();
-    (
-        values.get("status").cloned(),
-        values
-            .get("outcome")
-            .cloned()
-            .filter(|outcome| *outcome != JsonValue::Null),
+    digest: &Digest,
+    key: &str,
+    allowed: bool,
+) -> Outcome {
+    let action = action(manifest);
+    let mut request = action_request(
+        &action,
+        ("flow.delivery_check.confirm.action", "1.0.0"),
+        ("user:dispatcher", SCOPE),
+        key,
+        LogicalTime::from_millis(1_000),
+        decode(json!({"run_id":run,"receipt":digest.0})),
+    );
+    request.turn.id = format!("turn-{key}");
+    commit(
+        host,
+        &TypeCatalog::new(&[run_type()]),
+        &request,
+        &Caller(allowed),
     )
 }
 
-fn waiting() -> (Option<JsonValue>, Option<JsonValue>) {
-    (
-        Some(JsonValue::String("awaiting_perform_confirm".to_owned())),
-        None,
-    )
+fn confirm(
+    host: &mut impl CellHost<
+        Event = FactEvent,
+        Command = JsonObject,
+        Input = JsonObject,
+        Error = CellError,
+    >,
+    digest: &Digest,
+    key: &str,
+) -> Outcome {
+    call(host, &manifest(), "run-1", digest, key, true)
 }
 
-fn confirmed() -> (Option<JsonValue>, Option<JsonValue>) {
-    (
-        Some(JsonValue::String("confirmed".to_owned())),
-        Some(JsonValue::String("delivered".to_owned())),
-    )
+fn refusal(outcome: Outcome, code: &str) {
+    let err = outcome.unwrap_err();
+    assert_eq!(err.code(), code, "{err}");
+}
+
+fn committed(outcome: Outcome) {
+    assert!(matches!(outcome.unwrap(), ActionOutcome::Committed { .. }));
+}
+
+fn check_run(cell: &Sqlite, run: &str, confirmed: bool) {
+    let values = cell.load(&FactKey::new(RUN, run)).unwrap().values.unwrap();
+    let (status, outcome) = if confirmed {
+        ("confirmed", Some("delivered"))
+    } else {
+        ("awaiting_perform_confirm", None)
+    };
+    assert_eq!(values["status"].as_str(), Some(status));
+    let actual = values
+        .get("outcome")
+        .filter(|value| **value != JsonValue::Null);
+    assert_eq!(
+        actual,
+        outcome.map(|text| JsonValue::String(text.into())).as_ref()
+    );
 }
 
 fn reference(digest: &Digest) -> ReceiptReference {
     ReceiptReference::parse(&JsonValue::String(digest.0.clone())).unwrap()
 }
-
-/// Whether every commit after the first `base` consumed and wrote nothing.
-fn effect_free_since(cell: &Sqlite, base: usize) -> bool {
-    cell.commits().unwrap()[base..].iter().all(|commit| {
-        commit.consumed.is_none() && commit.written.is_empty() && commit.linked.is_empty()
-    })
-}
-
-/// Whether the delivery is still pending and its evidence still accepted.
-fn still_accepted(cell: &Sqlite, digest: &Digest) -> bool {
+fn accepted(cell: &Sqlite, digest: &Digest) -> bool {
     matches!(
         cell.resolve_accepted_receipt(&reference(digest), &manifest()),
         Ok(Some(_))
     )
 }
+fn count(cell: &Sqlite) -> usize {
+    cell.commits().unwrap().len()
+}
+fn pending(cell: &Sqlite) -> usize {
+    cell.pending_commands().unwrap().len()
+}
+
+fn bump(cell: &mut Sqlite, millis: u64) {
+    cell.advance_to(LogicalTime::from_millis(millis));
+    let run = format!("run-{millis}");
+    cell.commit(Proposal {
+        writes: vec![put(RUN, &run, 0, json!({"run_id":run,"status":"started"}))],
+        ..Proposal::empty()
+    })
+    .unwrap();
+}
 
 #[test]
 fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_crash() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let before_dir = tempfile::tempdir().expect("tempdir");
-    let before = before_dir.path().join("cell.sqlite");
-    let after_dir = tempfile::tempdir().expect("tempdir");
-    let after = after_dir.path().join("cell.sqlite");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&path, "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).expect("intake accepts the receipt");
-    assert_eq!(digest, receipt.content_digest().unwrap());
-    assert_eq!(retain(&mut cell, &dispatched, &receipt).unwrap(), digest);
-    let base = cell.commits().unwrap().len();
-    common::crash_image(&path, &before);
-    let call = confirm(&action, "run-1", &digest.0, "k1");
-    let outcome = commit_action(&mut cell, &catalog, &call, &Allow)
-        .unwrap_or_else(|refusal| panic!("the accepted receipt commits: {refusal:?}"));
-    assert!(matches!(outcome, ActionOutcome::Committed { .. }));
-    assert_eq!(status(&cell, "run-1"), confirmed());
-    let values = cell
+    let mut f = Fixture::new("delivered");
+    let [before, after] = ["before.sqlite", "after.sqlite"].map(|name| f.dir.path().join(name));
+    let digest = f.retain();
+    assert_eq!(digest, f.receipt.content_digest().unwrap());
+    assert_eq!(f.retain(), digest);
+    let base = count(&f.cell);
+    common::crash_image(&f.path, &before);
+    committed(confirm(&mut f.cell, &digest, "first"));
+    check_run(&f.cell, "run-1", true);
+    let stored = f
+        .cell
         .load(&FactKey::new(RUN, "run-1"))
         .unwrap()
         .values
         .unwrap();
-    assert_eq!(
-        values.get("receipt"),
-        Some(&JsonValue::String(digest.0.clone()))
-    );
-    assert_eq!(
-        cell.commits().unwrap().len(),
-        base.saturating_add(1),
-        "one consuming commit"
-    );
-    let retried = commit_action(&mut cell, &catalog, &call, &Allow).expect("exact retry");
-    assert!(matches!(retried, ActionOutcome::Replayed { .. }));
-    assert_eq!(cell.commits().unwrap().len(), base.saturating_add(1));
-    common::crash_image(&path, &after);
-    drop(cell);
+    assert_eq!(stored["receipt"].as_str(), Some(digest.0.as_str()));
+    assert_eq!(count(&f.cell), base.saturating_add(1));
+    assert!(matches!(
+        confirm(&mut f.cell, &digest, "first").unwrap(),
+        ActionOutcome::Replayed { .. }
+    ));
+    assert_eq!(count(&f.cell), base.saturating_add(1));
+    common::crash_image(&f.path, &after);
+    drop(f.cell);
 
-    let mut crashed = open(&before, SCOPE, &[&receipt]);
-    assert_eq!(status(&crashed, "run-1"), waiting());
-    assert_eq!(crashed.commits().unwrap().len(), base);
-    commit_action(&mut crashed, &catalog, &call, &Allow)
-        .expect("the pending delivery is consumed after recovery");
-    assert_eq!(status(&crashed, "run-1"), confirmed());
-
-    for image in [&after, &path] {
-        let mut reopened = open(image, SCOPE, &[&receipt]);
-        assert_eq!(
-            status(&reopened, "run-1"),
-            confirmed(),
-            "{}",
-            image.display()
-        );
-        let commits = reopened.commits().unwrap().len();
-        assert_eq!(commits, base.saturating_add(1), "one consuming commit");
-        let run = FactKey::new(RUN, "run-1");
-        let version = reopened.load(&run).unwrap().version;
+    let mut recovered = open(&before, SCOPE, &f.receipt);
+    check_run(&recovered, "run-1", false);
+    assert_eq!(count(&recovered), base);
+    committed(confirm(&mut recovered, &digest, "first"));
+    check_run(&recovered, "run-1", true);
+    for image in [&after, &f.path] {
+        let mut reopened = open(image, SCOPE, &f.receipt);
+        check_run(&reopened, "run-1", true);
+        let count_before = count(&reopened);
+        assert_eq!(count_before, base.saturating_add(1));
+        let version = reopened.load(&FactKey::new(RUN, "run-1")).unwrap().version;
         reopened
-            .commit(CellCommit {
-                writes: vec![put(
-                    run.clone(),
-                    version,
-                    &[("run_id", "run-1"), ("status", "awaiting_perform_confirm")],
-                )],
-                events: vec![FactEvent::Transitioned {
-                    key: run,
-                    lifecycle: PropertyId("status".into()),
-                    transition: TransitionId("ask_again".into()),
-                    from: "confirmed".into(),
-                    to: "awaiting_perform_confirm".into(),
-                }],
-                ..CellCommit::empty()
-            })
+            .commit(waiting_proposal("run-1", Some(version)))
             .unwrap();
-        let refused = commit_action(
-            &mut reopened,
-            &catalog,
-            &confirm(&action, "run-1", &digest.0, "k2"),
-            &Allow,
-        )
-        .unwrap_err();
-        assert_eq!(refused.code(), "action.receipt_replayed", "{refused}");
-        assert_eq!(status(&reopened, "run-1"), waiting());
-        assert_eq!(reopened.commits().unwrap().len(), commits.saturating_add(1));
+        refusal(
+            confirm(&mut reopened, &digest, "second"),
+            "action.receipt_replayed",
+        );
+        check_run(&reopened, "run-1", false);
+        assert_eq!(count(&reopened), count_before.saturating_add(1));
     }
 }
 
 #[test]
 fn foreign_scope_or_world_evidence_is_never_retained_or_resolved() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
     for (tenant, world) in [(OTHER_SCOPE, "main"), (SCOPE, "fork-1")] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let dispatched = dispatch("run-1", tenant, world);
-        let receipt = receipt_for(&dispatched, "delivered");
-        let mut cell = open(&dir.path().join("cell.sqlite"), SCOPE, &[&receipt]);
-        seed(&mut cell, &["run-1"]);
-        perform(&mut cell, &dispatched);
-        let base = cell.commits().unwrap().len();
-        let refused = retain(&mut cell, &dispatched, &receipt).unwrap_err();
+        let mut f = Fixture::with(SCOPE, dispatch(tenant, world), |d| answer(d, "delivered"));
+        let base = count(&f.cell);
+        let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
         assert!(
             matches!(
-                refused,
-                ReceiptIntakeError::Refused {
+                result,
+                Err(ReceiptIntakeError::Refused {
                     reason: RefusalReason::OutOfScope { .. },
                     ..
-                }
+                })
             ),
-            "{tenant} {world}: {refused:?}"
+            "{tenant} {world}: {result:?}"
         );
-        let digest = receipt.content_digest().unwrap();
-        let refused = commit_action(
-            &mut cell,
-            &catalog,
-            &confirm(&action, "run-1", &digest.0, "k1"),
-            &Allow,
-        )
-        .unwrap_err();
-        assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-        assert_eq!(status(&cell, "run-1"), waiting());
-        assert_eq!(cell.commits().unwrap().len(), base);
+        refusal(
+            confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "foreign"),
+            "action.receipt_unknown",
+        );
+        check_run(&f.cell, "run-1", false);
+        assert_eq!(count(&f.cell), base);
     }
-
-    let home_dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&home_dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let foreign_dir = tempfile::tempdir().expect("tempdir");
-    let foreign_dispatch = dispatch("run-1", OTHER_SCOPE, "main");
-    let foreign_receipt = receipt_for(&foreign_dispatch, "delivered");
-    let mut foreign = open(
-        &foreign_dir.path().join("cell.sqlite"),
-        OTHER_SCOPE,
-        &[&foreign_receipt],
+    let mut local = Fixture::new("delivered");
+    let digest = local.retain();
+    let mut foreign = Fixture::with(OTHER_SCOPE, dispatch(OTHER_SCOPE, "main"), |d| {
+        answer(d, "delivered")
+    });
+    let base = count(&foreign.cell);
+    refusal(
+        confirm(&mut foreign.cell, &digest, "foreign"),
+        "action.receipt_unknown",
     );
-    seed(&mut foreign, &["run-1"]);
-    perform(&mut foreign, &foreign_dispatch);
-    let base = foreign.commits().unwrap().len();
-    let refused = commit_action(
-        &mut foreign,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-    assert_eq!(status(&foreign, "run-1"), waiting());
-    assert_eq!(foreign.commits().unwrap().len(), base);
-    assert!(still_accepted(&cell, &digest));
+    check_run(&foreign.cell, "run-1", false);
+    assert_eq!(count(&foreign.cell), base);
+    assert!(accepted(&local.cell, &digest));
 }
 
 #[test]
-fn wrong_manifest_invocation_or_tampered_bindings_refuse_without_effects() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let (write, events) = awaiting_run("run-2");
-    cell.commit(CellCommit {
-        writes: vec![write],
-        events: events.into(),
-        ..CellCommit::empty()
-    })
-    .unwrap();
-    let base = cell.commits().unwrap().len();
-
-    let mut other = dispatched.invocation.clone();
-    other.inputs.insert(
-        "trackingRef".to_owned(),
-        RuntimeValue::String("TRK-x".to_owned()),
-    );
-    let other = DispatchedCommand::pin(other, dispatched.execution_profile.clone()).unwrap();
-    assert!(matches!(
-        retain(&mut cell, &other, &receipt_for(&other, "delivered")),
-        Err(ReceiptIntakeError::DispatchMismatch)
-    ));
-    let mut forged = dispatched.clone();
+fn dispatch_identity_and_retry_checks() {
+    let mut f = Fixture::new("delivered");
+    f.cell.commit(waiting_proposal("run-2", None)).unwrap();
+    let base = count(&f.cell);
+    let mut invocation = f.dispatch.invocation.clone();
+    invocation
+        .inputs
+        .insert("trackingRef".into(), JsonValue::String("TRK-x".into()));
+    let other = DispatchedCommand::pin(invocation, sha('7')).unwrap();
+    let mut forged = f.dispatch.clone();
     forged.input_identity = sha('9');
-    assert!(matches!(
-        retain(&mut cell, &forged, &receipt),
-        Err(ReceiptIntakeError::DispatchMismatch)
-    ));
-    let tampered = receipt_for(&dispatched, "delivered-elsewhere");
-    assert!(matches!(
-        retain(&mut cell, &dispatched, &tampered),
-        Err(ReceiptIntakeError::DispatchMismatch)
-    ));
-    let tampered_digest = tampered.content_digest().unwrap();
-    let action = confirm_action(&manifest());
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &tampered_digest.0, "k-tampered"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let elsewhere = confirm_action(&sha('e'));
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&elsewhere, "run-1", &digest.0, "k-manifest"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-2", &digest.0, "k-run"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_run_mismatch", "{refused}");
-    assert_eq!(status(&cell, "run-2"), waiting());
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-    assert!(still_accepted(&cell, &digest));
-}
-
-#[test]
-fn a_performer_reporting_other_inputs_is_never_retained() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dispatched = dispatch("run-1", SCOPE, "main");
-    let tampered_dir = tempfile::tempdir().expect("tempdir");
-    let mut inputs_differ = receipt_for(&dispatched, "delivered");
-    inputs_differ.input_identity = sha('8');
-    let mut cell = open(
-        &tampered_dir.path().join("cell.sqlite"),
-        SCOPE,
-        &[&inputs_differ],
+    let tampered = answer(&f.dispatch, "delivered-elsewhere");
+    for (dispatch, receipt) in [
+        (&other, &answer(&other, "delivered")),
+        (&forged, &f.receipt),
+        (&f.dispatch, &tampered),
+    ] {
+        assert!(matches!(
+            retain(&mut f.cell, dispatch, receipt),
+            Err(ReceiptIntakeError::DispatchMismatch)
+        ));
+    }
+    refusal(
+        confirm(&mut f.cell, &tampered.content_digest().unwrap(), "tampered"),
+        "action.receipt_unknown",
     );
-    seed(&mut cell, &["run-1"]);
-    perform(&mut cell, &dispatched);
-    let refused = retain(&mut cell, &dispatched, &inputs_differ).unwrap_err();
+    let digest = f.retain();
+    assert_eq!(f.retain(), digest);
+    for (executor, authorized) in [(None, true), (Some(EXECUTOR), false)] {
+        let result = retain_as(&mut f.cell, &f.dispatch, &f.receipt, executor, authorized);
+        assert!(
+            matches!(
+                (executor, &result),
+                (
+                    None,
+                    Err(ReceiptIntakeError::Refused {
+                        reason: RefusalReason::Unauthenticated,
+                        ..
+                    })
+                ) | (
+                    Some(_),
+                    Err(ReceiptIntakeError::Refused {
+                        reason: RefusalReason::Unauthorized { .. },
+                        ..
+                    })
+                )
+            ),
+            "{result:?}"
+        );
+    }
+    forged = f.dispatch.clone();
+    forged.dependency_token = sha('9');
+    for (dispatch, receipt) in [(&forged, &f.receipt), (&f.dispatch, &tampered)] {
+        assert!(matches!(
+            retain(&mut f.cell, dispatch, receipt),
+            Err(ReceiptIntakeError::DispatchMismatch)
+        ));
+    }
+    for (manifest, run, key, code) in [
+        (sha('e'), "run-1", "manifest", "action.receipt_unknown"),
+        (manifest(), "run-2", "run", "action.receipt_run_mismatch"),
+    ] {
+        refusal(call(&mut f.cell, &manifest, run, &digest, key, true), code);
+        check_run(&f.cell, run, false);
+    }
+    assert_eq!(count(&f.cell), base);
+    assert!(accepted(&f.cell, &digest));
+
+    let mut f = Fixture::with(SCOPE, dispatch(SCOPE, "main"), |d| {
+        let mut receipt = answer(d, "delivered");
+        receipt.input_identity = sha('8');
+        receipt
+    });
+    let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
     assert!(
         matches!(
-            refused,
-            ReceiptIntakeError::Refused {
+            result,
+            Err(ReceiptIntakeError::Refused {
                 reason: RefusalReason::InputsDiffer,
                 ..
-            }
+            })
         ),
-        "{refused:?}"
+        "{result:?}"
     );
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(
-            &action,
-            "run-1",
-            &inputs_differ.content_digest().unwrap().0,
-            "k1",
-        ),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
+    refusal(
+        confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "inputs"),
+        "action.receipt_unknown",
+    );
+    check_run(&f.cell, "run-1", false);
 }
 
 #[test]
-fn retained_evidence_is_fenced_by_fact_versions_and_both_clock_sources() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    for fence in [
-        ReceiptFence::Shipment,
-        ReceiptFence::LocalClock,
-        ReceiptFence::SiblingClock,
-    ] {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
-        let Fixture {
-            mut cell,
-            dispatched,
-            receipt,
-        } = fixture(&path, "delivered");
-        let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-        assert!(still_accepted(&cell, &digest));
+fn evidence_is_fenced_at_intake_and_resolution() {
+    for fence in ["shipment", "local", "sibling", "authority", "unsupported"] {
+        let mut f = Fixture::new("delivered");
+        let digest = f.retain();
+        assert!(accepted(&f.cell, &digest));
         match fence {
-            ReceiptFence::Shipment => {
-                cell.commit(CellCommit {
-                    writes: vec![put(
-                        FactKey::new(SHIPMENT, "ship-1"),
-                        FactVersion(1),
-                        &[("note", "rerouted")],
-                    )],
-                    ..CellCommit::empty()
-                })
-                .unwrap();
-                assert!(!still_accepted(&cell, &digest));
+            "shipment" => {
+                f.cell
+                    .commit(Proposal {
+                        writes: vec![put(SHIPMENT, "ship-1", 1, json!({"note":"rerouted"}))],
+                        ..Proposal::empty()
+                    })
+                    .unwrap();
+                assert!(!accepted(&f.cell, &digest));
             }
-            ReceiptFence::LocalClock => cell.advance_to(LogicalTime::from_millis(PAST_DEADLINE)),
-            ReceiptFence::SiblingClock => {
-                advance_sibling(&path, &receipt, PAST_DEADLINE);
-                assert!(
-                    cell.now() < LogicalTime::from_millis(DEADLINE),
-                    "this handle's clock is stale"
-                );
+            "local" => f.cell.advance_to(LogicalTime::from_millis(PAST_DEADLINE)),
+            "sibling" => {
+                bump(&mut f.sibling(), PAST_DEADLINE);
+                assert!(f.cell.now() < LogicalTime::from_millis(DEADLINE));
+            }
+            "authority" => f
+                .cell
+                .set_result_authorizer(Some(Box::new(Contract(false)))),
+            "unsupported" => f.cell.set_result_authorizer(None),
+            _ => unreachable!(),
+        }
+        let base = count(&f.cell);
+        let code = if fence == "unsupported" {
+            "action.receipt_effect_unsupported"
+        } else {
+            "action.receipt_not_accepted"
+        };
+        refusal(confirm(&mut f.cell, &digest, fence), code);
+        check_run(&f.cell, "run-1", false);
+        assert_eq!(count(&f.cell), base);
+        assert_eq!(pending(&f.cell), 1);
+        if matches!(fence, "authority" | "unsupported") {
+            f.cell.set_result_authorizer(Some(Box::new(Contract(true))));
+            assert!(accepted(&f.cell, &digest));
+            if fence == "authority" {
+                committed(confirm(&mut f.cell, &digest, "restored"));
+                check_run(&f.cell, "run-1", true);
             }
         }
-        let base = cell.commits().unwrap().len();
-        let refused = commit_action(
-            &mut cell,
-            &catalog,
-            &confirm(&action, "run-1", &digest.0, "k1"),
-            &Allow,
+    }
+    let mut f = Fixture::new("delivered");
+    let mut invocation = f.dispatch.invocation.clone();
+    invocation.freshness = norn_ir::function::FreshnessMode::DestinationCas;
+    let destination = DispatchedCommand::pin(invocation, sha('7')).unwrap();
+    let mut absent = open(&f.dir.path().join("no-dispatch.sqlite"), SCOPE, &f.receipt);
+    assert!(matches!(
+        retain(
+            &mut absent,
+            &destination,
+            &answer(&destination, "delivered")
+        ),
+        Err(ReceiptIntakeError::Unsupported)
+    ));
+    bump(&mut f.sibling(), PAST_DEADLINE);
+    let result = retain(&mut f.cell, &f.dispatch, &f.receipt);
+    assert!(
+        matches!(
+            result,
+            Err(ReceiptIntakeError::Refused {
+                reason: RefusalReason::DeadlinePassed { .. },
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    refusal(
+        confirm(&mut f.cell, &f.receipt.content_digest().unwrap(), "expired"),
+        "action.receipt_unknown",
+    );
+}
+
+#[test]
+fn governing_law_and_caller_authority_still_decide_publication() {
+    for (outcome, allowed) in [("held", true), ("delivered", false)] {
+        let mut f = Fixture::new(outcome);
+        let digest = f.retain();
+        let base = count(&f.cell);
+        let err = call(
+            &mut f.cell,
+            &manifest(),
+            "run-1",
+            &digest,
+            "refused",
+            allowed,
         )
         .unwrap_err();
-        assert_eq!(
-            refused.code(),
-            "action.receipt_not_accepted",
-            "{fence:?}: {refused}"
-        );
-        assert_eq!(status(&cell, "run-1"), waiting());
-        assert_eq!(cell.commits().unwrap().len(), base);
-        assert_eq!(cell.pending_commands().unwrap().len(), 1);
+        assert!(!err.code().starts_with("action.receipt_"), "{err}");
+        check_run(&f.cell, "run-1", false);
+        assert!(f.cell.commits().unwrap()[base..].iter().all(|commit| {
+            commit.consumed.is_none() && commit.written.is_empty() && commit.linked.is_empty()
+        }));
+        assert!(accepted(&f.cell, &digest));
+        if !allowed {
+            committed(confirm(&mut f.cell, &digest, "authorized"));
+            check_run(&f.cell, "run-1", true);
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum ReceiptFence {
-    Shipment,
-    LocalClock,
-    SiblingClock,
+pub(super) struct InterceptedCell<'a> {
+    cell: RefCell<&'a mut Sqlite>,
+    after_resolve: RefCell<Option<Race<'a>>>,
+    drop_stamped_links: bool,
 }
 
-/// A host over the durable cell whose `race` commits a competing action
-/// between this call's resolution and its commit.
-struct Host<'a> {
-    cell: RefCell<Sqlite>,
-    race: RefCell<Option<Race<'a>>>,
-}
-
-/// A competing consumer that commits first.
 type Race<'a> = Box<dyn FnOnce(&mut Sqlite) + 'a>;
 
-impl CellHost for Host<'_> {
+impl<'a> InterceptedCell<'a> {
+    pub(super) fn with_stamped_links(cell: &'a mut Sqlite, keep_links: bool) -> Self {
+        Self {
+            cell: RefCell::new(cell),
+            after_resolve: RefCell::new(None),
+            drop_stamped_links: !keep_links,
+        }
+    }
+}
+
+impl CellHost for InterceptedCell<'_> {
     type Event = FactEvent;
     type Command = JsonObject;
     type Input = JsonObject;
@@ -946,9 +797,36 @@ impl CellHost for Host<'_> {
     ) -> Result<Option<norn_kernel::BoundedFact>, CellError> {
         self.cell.borrow().load_bounded(key, max_bytes)
     }
+    fn read_link_targets(
+        &self,
+        source: &FactKey,
+        link: &str,
+        max_targets: usize,
+        max_key_bytes: u64,
+    ) -> Result<Option<Vec<norn_kernel::LinkReadTarget>>, CellError> {
+        self.cell
+            .borrow()
+            .read_link_targets(source, link, max_targets, max_key_bytes)
+    }
+
+    fn commit_stamped(
+        &mut self,
+        mut proposal: Proposal,
+        proof: norn_kernel::CreatorStampProof,
+        references: Option<norn_kernel::action_commit::ActionReferenceReads>,
+        quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        if self.drop_stamped_links {
+            proposal.links.clear();
+        }
+        self.cell
+            .get_mut()
+            .commit_stamped(proposal, proof, references, quantity)
+    }
+
     fn commit_action_references(
         &mut self,
-        commit: CellCommit<FactEvent, JsonObject, JsonObject>,
+        commit: Proposal,
         proof: norn_kernel::action_commit::ActionReferenceReads,
         quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
@@ -965,7 +843,7 @@ impl CellHost for Host<'_> {
             .cell
             .borrow()
             .resolve_accepted_receipt(reference, manifest);
-        let race = self.race.borrow_mut().take();
+        let race = self.after_resolve.borrow_mut().take();
         if let Some(race) = race {
             let mut cell = self.cell.borrow_mut();
             race(&mut cell);
@@ -975,10 +853,7 @@ impl CellHost for Host<'_> {
     fn load_link(&self, key: &LinkKey) -> Result<LinkState, CellError> {
         self.cell.borrow().load_link(key)
     }
-    fn commit(
-        &mut self,
-        commit: CellCommit<FactEvent, JsonObject, JsonObject>,
-    ) -> Result<CommitReceipt, CommitError<CellError>> {
+    fn commit(&mut self, commit: Proposal) -> Result<CommitReceipt, CommitError<CellError>> {
         self.cell.get_mut().commit(commit)
     }
     fn perform(&mut self) -> Result<Option<Performed<JsonObject>>, CellError> {
@@ -995,717 +870,283 @@ impl CellHost for Host<'_> {
     }
 }
 
-#[test]
-fn concurrent_consumptions_have_exactly_one_winner() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    let winner = confirm(&action, "run-1", &digest.0, "winner");
-    let race: Race<'_> = Box::new(|cell: &mut Sqlite| {
-        let outcome = commit_action(cell, &catalog, &winner, &Allow)
-            .unwrap_or_else(|refusal| panic!("the first consumer commits: {refusal:?}"));
-        assert!(matches!(outcome, ActionOutcome::Committed { .. }));
-    });
-    let mut host = Host {
-        cell: RefCell::new(cell),
-        race: RefCell::new(Some(race)),
-    };
-    let refused = commit_action(
-        &mut host,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "loser"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_pending", "{refused}");
-    let mut cell = host.cell.into_inner();
-    assert_eq!(status(&cell, "run-1"), confirmed());
-    assert_eq!(
-        cell.commits().unwrap().len(),
-        base.saturating_add(1),
-        "exactly one winner"
-    );
-    let retried = commit_action(&mut cell, &catalog, &winner, &Allow).unwrap();
-    assert!(matches!(retried, ActionOutcome::Replayed { .. }));
-    assert_eq!(cell.commits().unwrap().len(), base.saturating_add(1));
-}
-
-#[test]
-fn governing_law_and_caller_authority_still_decide_publication() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "held");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert!(!refused.code().starts_with("action.receipt_"), "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert!(effect_free_since(&cell, base), "only a refusal record");
-    assert!(still_accepted(&cell, &digest), "the delivery stays pending");
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Deny,
-    )
-    .unwrap_err();
-    assert!(!refused.code().starts_with("action.receipt_"), "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert!(effect_free_since(&cell, base));
-    assert!(still_accepted(&cell, &digest));
-    commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k2"),
-        &Allow,
-    )
-    .expect("an authorized caller publishes the same evidence");
-    assert_eq!(status(&cell, "run-1"), confirmed());
-}
-
-#[test]
-fn a_host_without_receipt_storage_stays_fail_closed() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    cell.set_result_authorizer(None);
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(
-        refused.code(),
-        "action.receipt_effect_unsupported",
-        "{refused}"
-    );
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-    cell.set_result_authorizer(Some(Box::new(Contract)));
-    assert!(still_accepted(&cell, &digest));
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut destination = dispatch("run-1", SCOPE, "main").invocation;
-    destination.freshness = norn_ir::function::FreshnessMode::DestinationCas;
-    let destination = DispatchedCommand::pin(destination, sha('7')).unwrap();
-    let mut cell = open(&dir.path().join("cell.sqlite"), SCOPE, &[]);
-    assert!(matches!(
-        retain(
-            &mut cell,
-            &destination,
-            &receipt_for(&destination, "delivered")
-        ),
-        Err(ReceiptIntakeError::Unsupported)
-    ));
-}
-
-#[test]
-fn an_intake_retry_reruns_every_check() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    assert_eq!(retain(&mut cell, &dispatched, &receipt).unwrap(), digest);
-    let refused = retain_as(&mut cell, &dispatched, &receipt, None, &Contract).unwrap_err();
+fn race(mut cell: Sqlite, digest: &Digest, race: impl FnOnce(&mut Sqlite)) -> (Sqlite, Outcome) {
+    let mut host = InterceptedCell::with_stamped_links(&mut cell, true);
+    *host.after_resolve.get_mut() = Some(Box::new(race));
+    let outcome = confirm(&mut host, digest, "loser");
     assert!(
-        matches!(
-            refused,
-            ReceiptIntakeError::Refused {
-                reason: RefusalReason::Unauthenticated,
-                ..
-            }
-        ),
-        "{refused:?}"
+        host.after_resolve.get_mut().is_none(),
+        "must reach receipt resolution"
     );
-    let refused =
-        retain_as(&mut cell, &dispatched, &receipt, Some(EXECUTOR), &Revoked).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            ReceiptIntakeError::Refused {
-                reason: RefusalReason::Unauthorized { .. },
-                ..
-            }
-        ),
-        "{refused:?}"
-    );
-    let mut forged = dispatched.clone();
-    forged.dependency_token = sha('9');
-    assert!(matches!(
-        retain(&mut cell, &forged, &receipt),
-        Err(ReceiptIntakeError::DispatchMismatch)
-    ));
-    let other = receipt_for(&dispatched, "delivered-elsewhere");
-    assert!(matches!(
-        retain(&mut cell, &dispatched, &other),
-        Err(ReceiptIntakeError::DispatchMismatch)
-    ));
-    assert!(still_accepted(&cell, &digest));
+    drop(host);
+    (cell, outcome)
 }
 
 #[test]
-fn revoked_command_authority_refuses_consumption() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    cell.set_result_authorizer(Some(Box::new(Revoked)));
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_accepted", "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-    assert_eq!(cell.pending_commands().unwrap().len(), 1);
-    cell.set_result_authorizer(Some(Box::new(Contract)));
-    commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k2"),
-        &Allow,
-    )
-    .expect("restored authority consumes the same evidence");
-    assert_eq!(status(&cell, "run-1"), confirmed());
-}
-
-#[test]
-fn a_fork_never_retains_or_resolves_evidence() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.store().verified_head().expect("head");
-    let store = cell.store().fork("what-if", &base).expect("forks");
-    let mut fork = Sqlite::new(
-        store,
-        SCOPE,
-        |_command: &Command<JsonObject>| -> JsonObject { panic!("a fork never performs") },
-    )
-    .expect("serves the fork");
-    fork.set_result_authorizer(Some(Box::new(Contract)));
-    let before = fork.store().image().expect("image");
-    assert!(matches!(
-        retain(&mut fork, &dispatched, &receipt),
-        Err(ReceiptIntakeError::Unsupported)
-    ));
-    let refused = commit_action(
-        &mut fork,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-    assert_eq!(status(&fork, "run-1"), waiting());
-    assert_eq!(fork.store().image().expect("image"), before);
-    assert!(still_accepted(&cell, &digest));
-}
-
-#[tokio::test]
-async fn a_restored_cell_holds_no_retained_evidence() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let mut exporter = Exporter::local(&dir.path().join("export")).expect("exporter");
-    let start = exporter
-        .verify()
-        .await
-        .expect("verify")
-        .head_commit_seq
-        .saturating_add(1);
-    for seq in start..=cell.store().export_commit_count().expect("count") {
-        exporter
-            .append(
-                &cell
-                    .store()
-                    .export_record(seq)
-                    .expect("journal")
-                    .expect("record"),
-            )
-            .await
-            .expect("append");
-    }
-    let manifest = exporter.verify().await.expect("verified export");
-    let restored_path = dir.path().join("restored.sqlite");
-    norn_cell::CellStore::restore_from(
-        &mut exporter,
-        &restored_path,
-        Model::from_definitions(&definitions(), &[]).expect("models the run"),
-        SCOPE,
-        &manifest.bindings,
-        StoreOptions::default(),
-    )
-    .await
-    .expect("restores the exported history");
-    let mut restored = open(&restored_path, SCOPE, &[&receipt]);
-    assert_eq!(status(&restored, "run-1"), waiting());
-    let refused = commit_action(
-        &mut restored,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-    assert_eq!(status(&restored, "run-1"), waiting());
-    assert!(still_accepted(&cell, &digest));
-}
-
-#[test]
-fn a_sibling_command_state_change_after_resolution_refuses_consumption() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&path, "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    let mut sibling = open(&path, SCOPE, &[&receipt]);
-    let cancelled =
-        norn_ir::runtime::encode(&CommandState::dispatched(&dispatched).cancel().unwrap()).unwrap();
-    let race: Race<'_> = Box::new(move |_cell: &mut Sqlite| {
-        sibling
-            .commit(CellCommit {
-                writes: vec![FactWrite {
-                    key: FactKey::new(FUNCTION_COMMAND_TYPE, "run-1/confirm"),
-                    expected: FactVersion(1),
-                    mutation: FactMutation::Put {
-                        values: JsonObject::from([("state".to_owned(), cancelled)]),
-                    },
-                }],
-                ..CellCommit::empty()
-            })
-            .expect("the sibling cancels the command");
-    });
-    let mut host = Host {
-        cell: RefCell::new(cell),
-        race: RefCell::new(Some(race)),
-    };
-    let refused = commit_action(
-        &mut host,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "decision.stale_state", "{refused}");
-    let mut cell = host.cell.into_inner();
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.pending_commands().unwrap().len(), 1);
-    assert_eq!(
-        cell.commits().unwrap().len(),
-        base.saturating_add(1),
-        "only the cancel"
-    );
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k2"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_accepted", "{refused}");
-    assert_eq!(status(&cell, "run-1"), waiting());
-}
-
-#[test]
-fn authority_revoked_between_resolution_and_commit_refuses() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    let race: Race<'_> = Box::new(|cell: &mut Sqlite| {
-        cell.set_result_authorizer(Some(Box::new(Revoked)));
-    });
-    let mut host = Host {
-        cell: RefCell::new(cell),
-        race: RefCell::new(Some(race)),
-    };
-    let refused = commit_action(
-        &mut host,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_accepted", "{refused}");
-    let mut cell = host.cell.into_inner();
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-    assert_eq!(cell.pending_commands().unwrap().len(), 1);
-    cell.set_result_authorizer(Some(Box::new(Contract)));
-    assert!(still_accepted(&cell, &digest));
-}
-
-/// Another handle on the same file commits at logical time `millis`.
-fn advance_sibling(path: &Path, receipt: &FunctionReceipt, millis: u64) {
-    let mut sibling = open(path, SCOPE, &[receipt]);
-    sibling.advance_to(LogicalTime::from_millis(millis));
-    let run = format!("run-{millis}");
-    sibling
-        .commit(CellCommit {
-            writes: vec![put(
-                FactKey::new(RUN, run.as_str()),
-                FactVersion::ABSENT,
-                &[("run_id", run.as_str()), ("status", "started")],
-            )],
-            ..CellCommit::empty()
-        })
-        .expect("the sibling commits at its clock");
-}
-
-#[test]
-fn intake_after_a_sibling_crosses_the_deadline_leaves_no_receipt() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&path, "delivered");
-    advance_sibling(&path, &receipt, PAST_DEADLINE);
-    let refused = retain(&mut cell, &dispatched, &receipt).unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            ReceiptIntakeError::Refused {
-                reason: RefusalReason::DeadlinePassed { .. },
-                ..
-            }
-        ),
-        "{refused:?}"
-    );
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &confirm(&action, "run-1", &receipt.content_digest().unwrap().0, "k1"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
-}
-
-#[test]
-fn a_sibling_clock_moving_between_resolution_and_commit() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    for (millis, accepted) in [(WITHIN_DEADLINE, true), (PAST_DEADLINE, false)] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("cell.sqlite");
-        let Fixture {
-            mut cell,
-            dispatched,
-            receipt,
-        } = fixture(&path, "delivered");
-        let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-        let base = cell.commits().unwrap().len();
-        let race: Race<'_> = Box::new(move |_cell: &mut Sqlite| {
-            advance_sibling(&path, &receipt, millis);
+fn competing_consumptions_have_exactly_one_winner() {
+    for separate_handle in [false, true] {
+        let mut f = Fixture::new("delivered");
+        let digest = f.retain();
+        let base = count(&f.cell);
+        let mut sibling = separate_handle.then(|| f.sibling());
+        if let Some(cell) = &mut sibling {
+            cell.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
+        }
+        let (mut cell, outcome) = race(f.cell, &digest, |cell| {
+            committed(confirm(sibling.as_mut().unwrap_or(cell), &digest, "winner"));
         });
-        let mut host = Host {
-            cell: RefCell::new(cell),
-            race: RefCell::new(Some(race)),
-        };
-        let outcome = commit_action(
-            &mut host,
-            &catalog,
-            &confirm(&action, "run-1", &digest.0, "k1"),
-            &Allow,
-        );
-        let cell = host.cell.into_inner();
-        if accepted {
-            assert!(
-                matches!(outcome, Ok(ActionOutcome::Committed { .. })),
-                "{millis}"
-            );
-            assert_eq!(status(&cell, "run-1"), confirmed());
-            assert_eq!(cell.pending_commands().unwrap().len(), 0);
-        } else {
-            let refused = outcome.unwrap_err();
-            assert_eq!(refused.code(), "action.receipt_not_accepted", "{refused}");
-            assert_eq!(status(&cell, "run-1"), waiting());
-            assert_eq!(cell.commits().unwrap().len(), base.saturating_add(1));
+        refusal(outcome, "action.receipt_not_pending");
+        check_run(&cell, "run-1", true);
+        assert_eq!(count(&cell), base.saturating_add(1));
+        if !separate_handle {
+            assert!(matches!(
+                confirm(&mut cell, &digest, "winner").unwrap(),
+                ActionOutcome::Replayed { .. }
+            ));
+            assert_eq!(count(&cell), base.saturating_add(1));
         }
     }
 }
 
 #[test]
-fn an_embedded_acceptance_rechecks_authority_and_only_a_bare_refusal_record_skips_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&dir.path().join("cell.sqlite"), "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let (_, _, acceptance) = cell
+fn resolved_receipts_recheck_command_state_clock_and_authority_at_commit() {
+    for change in ["cancel", "within", "past", "revoke"] {
+        let mut f = Fixture::new("delivered");
+        let digest = f.retain();
+        let base = count(&f.cell);
+        let mut sibling = f.sibling();
+        let (mut cell, result) = race(f.cell, &digest, |cell| match change {
+            "cancel" => {
+                let state = CommandState::dispatched(&f.dispatch).cancel().unwrap();
+                sibling
+                    .commit(Proposal {
+                        writes: vec![put(
+                            FUNCTION_COMMAND_TYPE,
+                            "run-1/confirm",
+                            1,
+                            json!({"state":state}),
+                        )],
+                        ..Proposal::empty()
+                    })
+                    .unwrap();
+            }
+            "within" => bump(&mut sibling, WITHIN_DEADLINE),
+            "past" => bump(&mut sibling, PAST_DEADLINE),
+            "revoke" => cell.set_result_authorizer(Some(Box::new(Contract(false)))),
+            _ => unreachable!(),
+        });
+        if change == "within" {
+            committed(result);
+            check_run(&cell, "run-1", true);
+            assert_eq!(pending(&cell), 0);
+            continue;
+        }
+        let code = if change == "cancel" {
+            "decision.stale_state"
+        } else {
+            "action.receipt_not_accepted"
+        };
+        refusal(result, code);
+        check_run(&cell, "run-1", false);
+        assert_eq!(pending(&cell), 1);
+        assert_eq!(
+            count(&cell),
+            base.saturating_add(usize::from(change != "revoke"))
+        );
+        if change == "cancel" {
+            refusal(
+                confirm(&mut cell, &digest, "retry"),
+                "action.receipt_not_accepted",
+            );
+            check_run(&cell, "run-1", false);
+        }
+        if change == "revoke" {
+            cell.set_result_authorizer(Some(Box::new(Contract(true))));
+            assert!(accepted(&cell, &digest));
+        }
+    }
+}
+
+#[test]
+fn a_fork_never_retains_or_resolves_evidence() {
+    let mut f = Fixture::new("delivered");
+    let digest = f.retain();
+    let store = f
+        .cell
+        .store()
+        .fork("what-if", &f.cell.store().verified_head().unwrap())
+        .unwrap();
+    let mut fork = Sqlite::new(store, SCOPE, |_| panic!("a fork never performs")).unwrap();
+    fork.set_result_authorizer(Some(Box::new(Contract(true))));
+    let before = fork.store().image().unwrap();
+    assert!(matches!(
+        retain(&mut fork, &f.dispatch, &f.receipt),
+        Err(ReceiptIntakeError::Unsupported)
+    ));
+    refusal(
+        confirm(&mut fork, &digest, "fork"),
+        "action.receipt_unknown",
+    );
+    check_run(&fork, "run-1", false);
+    assert_eq!(fork.store().image().unwrap(), before);
+    assert!(accepted(&f.cell, &digest));
+}
+
+#[tokio::test]
+async fn a_restored_cell_holds_no_retained_evidence() {
+    let mut f = Fixture::new("delivered");
+    let digest = f.retain();
+    let mut exporter = Exporter::local(&f.dir.path().join("export")).unwrap();
+    let start = exporter
+        .verify()
+        .await
+        .unwrap()
+        .head_commit_seq
+        .saturating_add(1);
+    for seq in start..=f.cell.store().export_commit_count().unwrap() {
+        exporter
+            .append(&f.cell.store().export_record(seq).unwrap().unwrap())
+            .await
+            .unwrap();
+    }
+    let bindings = exporter.verify().await.unwrap().bindings;
+    let path = f.dir.path().join("restore.sqlite");
+    norn_cell::CellStore::restore_from(
+        &mut exporter,
+        &path,
+        model(),
+        SCOPE,
+        &bindings,
+        StoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mut restored = open(&path, SCOPE, &f.receipt);
+    check_run(&restored, "run-1", false);
+    refusal(
+        confirm(&mut restored, &digest, "restored"),
+        "action.receipt_unknown",
+    );
+    check_run(&restored, "run-1", false);
+    assert!(accepted(&f.cell, &digest));
+}
+
+#[test]
+fn only_a_bare_refusal_skips_the_embedded_acceptance_authority_check() {
+    let mut f = Fixture::new("delivered");
+    let digest = f.retain();
+    let (_, _, acceptance) = f
+        .cell
         .resolve_accepted_receipt(&reference(&digest), &manifest())
         .unwrap()
-        .expect("resolves")
+        .unwrap()
         .into_parts();
-    let apply = |acceptance: &Acceptance| {
-        acceptance
-            .commit::<FactEvent, JsonObject, JsonObject>(
-                vec![put(
-                    FactKey::new(RUN, "run-1"),
-                    FactVersion(1),
-                    &[
-                        ("run_id", "run-1"),
-                        ("status", "awaiting_perform_confirm"),
-                        ("outcome", "delivered"),
-                    ],
-                )],
-                Vec::new(),
-                Vec::new(),
-            )
-            .expect("no pinned write")
-    };
-    let base = cell.commits().unwrap().len();
-    cell.set_result_authorizer(Some(Box::new(Revoked)));
-    let refused = cell.commit(apply(&acceptance)).unwrap_err();
-    assert!(
-        matches!(refused, CommitError::ReceiptNotAccepted { .. }),
-        "{refused}"
-    );
-    let read_only = acceptance
-        .commit::<FactEvent, JsonObject, JsonObject>(Vec::new(), Vec::new(), Vec::new())
-        .expect("no pinned write");
-    let refused = cell.commit(read_only).unwrap_err();
-    assert!(
-        matches!(refused, CommitError::ReceiptNotAccepted { .. }),
-        "{refused}"
-    );
+    let cell = &mut f.cell;
+    let base = count(cell);
+    cell.set_result_authorizer(Some(Box::new(Contract(false))));
+    let writes = vec![put(
+        RUN,
+        "run-1",
+        1,
+        json!({"run_id":"run-1","status":"awaiting_perform_confirm","outcome":"delivered"}),
+    )];
+    for writes in [writes, Vec::new()] {
+        let proposal = acceptance.commit(writes, Vec::new(), Vec::new()).unwrap();
+        assert!(matches!(
+            cell.commit(proposal),
+            Err(CommitError::ReceiptNotAccepted { .. })
+        ));
+    }
     let event = FactEvent::CommandEnqueued {
-        command_id: "run-1/other".to_owned(),
+        command_id: "run-1/other".into(),
         generation: 1,
-        idempotency_key: "other".to_owned(),
-        action_call: "none".to_owned(),
+        idempotency_key: "other".into(),
+        action_call: "none".into(),
         payload: JsonObject::new(),
     };
-    let unrelated = Effect::CancelTimer(TimerId("unrelated".to_owned()));
-    for (events, effects) in [(vec![event], Vec::new()), (Vec::new(), vec![unrelated])] {
-        let refused = cell
-            .commit(CellCommit {
-                consumes: Some(acceptance.consumed.clone()),
-                events,
-                effects,
-                ..CellCommit::empty()
-            })
-            .unwrap_err();
-        assert!(
-            matches!(refused, CommitError::ReceiptNotAccepted { .. }),
-            "{refused}"
-        );
+    let effect = Effect::CancelTimer(TimerId("unrelated".into()));
+    for (events, effects) in [(vec![event], vec![]), (vec![], vec![effect])] {
+        let proposal = Proposal {
+            consumes: Some(acceptance.consumed.clone()),
+            events,
+            effects,
+            ..Proposal::empty()
+        };
+        assert!(matches!(
+            cell.commit(proposal),
+            Err(CommitError::ReceiptNotAccepted { .. })
+        ));
     }
-    for other in [
+    for consumed in [
         Consumed::Result {
-            command: CommandId("run-1/unknown".to_owned()),
+            command: CommandId("run-1/unknown".into()),
             generation: Generation(1),
         },
         Consumed::Timer {
-            id: TimerId("unrelated".to_owned()),
+            id: TimerId("unrelated".into()),
             incarnation: LedgerSeq(1),
         },
     ] {
         assert!(matches!(
-            cell.commit_result_refusal(other),
+            cell.commit_result_refusal(consumed),
             Err(CommitError::ReceiptNotAccepted { .. })
         ));
     }
-    assert_eq!(status(&cell, "run-1"), waiting());
-    assert_eq!(cell.commits().unwrap().len(), base);
-    assert_eq!(cell.pending_commands().unwrap().len(), 1);
-    let attached = cell
-        .attributed(
-            vec![norn_ir::runtime_object! { "type" => "test.bookkeeping" }],
-            |cell| cell.commit_result_refusal(acceptance.consumed.clone()),
-        )
-        .unwrap_err();
-    assert!(
-        matches!(attached, CommitError::ReceiptNotAccepted { .. }),
-        "{attached}"
+    check_run(cell, "run-1", false);
+    assert_eq!(count(cell), base);
+    assert_eq!(pending(cell), 1);
+    let attached = cell.attributed(
+        vec![norn_ir::runtime_object! { "type" => "test.bookkeeping" }],
+        |cell| cell.commit_result_refusal(acceptance.consumed.clone()),
     );
-    assert_eq!(cell.pending_commands().unwrap().len(), 1);
-    cell.commit_result_refusal(acceptance.consumed)
-        .expect("the refusal record consumes the delivery");
-    assert_eq!(cell.pending_commands().unwrap().len(), 0);
-    assert_eq!(status(&cell, "run-1"), waiting());
-}
-
-#[test]
-fn a_losing_consumer_behind_a_later_sibling_clock_is_not_pending() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = confirm_action(&manifest());
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let Fixture {
-        mut cell,
-        dispatched,
-        receipt,
-    } = fixture(&path, "delivered");
-    let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    let base = cell.commits().unwrap().len();
-    let mut sibling = open(&path, SCOPE, &[&receipt]);
-    sibling.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
-    let winner = confirm(&action, "run-1", &digest.0, "winner");
-    let shared = &catalog;
-    let race: Race<'_> = Box::new(move |_cell: &mut Sqlite| {
-        let outcome = commit_action(&mut sibling, shared, &winner, &Allow)
-            .unwrap_or_else(|refusal| panic!("the sibling consumes first: {refusal:?}"));
-        assert!(matches!(outcome, ActionOutcome::Committed { .. }));
-    });
-    let mut host = Host {
-        cell: RefCell::new(cell),
-        race: RefCell::new(Some(race)),
-    };
-    let refused = commit_action(
-        &mut host,
-        &catalog,
-        &confirm(&action, "run-1", &digest.0, "loser"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_pending", "{refused}");
-    let cell = host.cell.into_inner();
-    assert_eq!(status(&cell, "run-1"), confirmed());
-    assert_eq!(
-        cell.commits().unwrap().len(),
-        base.saturating_add(1),
-        "only the winner"
-    );
+    assert!(matches!(
+        attached,
+        Err(CommitError::ReceiptNotAccepted { .. })
+    ));
+    assert_eq!(pending(cell), 1);
+    cell.commit_result_refusal(acceptance.consumed).unwrap();
+    assert_eq!(pending(cell), 0);
+    check_run(cell, "run-1", false);
 }
 
 #[test]
 fn the_floor_classifier_meets_stale_generations_and_non_text_types() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cell.sqlite");
-    let mut answer = receipt_for(&dispatch("run-1", SCOPE, "main"), "delivered");
-    answer.command_id = "plain-1".to_owned();
-    let mut cell = open(&path, SCOPE, &[&answer]);
-    let plain = CommandId("plain-1".to_owned());
-    cell.commit(CellCommit {
+    let mut receipt = answer(&dispatch(SCOPE, "main"), "delivered");
+    receipt.command_id = "plain-1".into();
+    let mut cell = open(&path, SCOPE, &receipt);
+    let plain = CommandId("plain-1".into());
+    cell.commit(Proposal {
         effects: vec![Effect::Perform(Command {
             id: plain.clone(),
             generation: Generation(1),
-            idempotency_key: IdempotencyKey("plain-1/1".to_owned()),
+            idempotency_key: IdempotencyKey("plain-1/1".into()),
             freshness: FreshnessPolicy::AppendOnly,
             deadline: None,
-            payload: JsonObject::from([(
-                "type".to_owned(),
-                norn_ir::runtime::encode(&7_u32).unwrap(),
-            )]),
+            payload: decode(json!({"type":7})),
         })],
-        ..CellCommit::empty()
+        ..Proposal::empty()
     })
     .unwrap();
     assert!(cell.perform().unwrap().is_some());
-    advance_sibling(&path, &answer, WITHIN_DEADLINE);
+    bump(&mut open(&path, SCOPE, &receipt), WITHIN_DEADLINE);
+    let consume = |generation| {
+        Proposal::empty().consuming(Consumed::Result {
+            command: plain.clone(),
+            generation: Generation(generation),
+        })
+    };
     for generation in [9, 9_007_199_254_740_993, u64::MAX] {
-        let stale = cell
-            .commit(CellCommit {
-                consumes: Some(Consumed::Result {
-                    command: plain.clone(),
-                    generation: Generation(generation),
-                }),
-                ..CellCommit::empty()
-            })
-            .unwrap_err();
         assert!(
-            matches!(stale, CommitError::NotPending { .. }),
-            "{generation}: {stale}"
+            matches!(
+                cell.commit(consume(generation)),
+                Err(CommitError::NotPending { .. })
+            ),
+            "{generation}"
         );
     }
     cell.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
-    cell.commit(CellCommit {
-        consumes: Some(Consumed::Result {
-            command: plain,
-            generation: Generation(1),
-        }),
-        ..CellCommit::empty()
-    })
-    .expect("an ordinary delivery is consumed");
-    assert_eq!(cell.pending_commands().unwrap().len(), 0);
+    cell.commit(consume(1)).unwrap();
+    assert_eq!(pending(&cell), 0);
 }

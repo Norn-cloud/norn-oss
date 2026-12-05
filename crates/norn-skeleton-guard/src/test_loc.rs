@@ -85,7 +85,7 @@ fn normal_components(rel: &Path) -> Vec<&str> {
 }
 
 /// The `[package] name` of `<dir>/Cargo.toml`, if it has one.
-fn cargo_package_name(dir: &Path) -> Result<Option<String>, ScanError> {
+pub(crate) fn cargo_package_name(dir: &Path) -> Result<Option<String>, ScanError> {
     let manifest = dir.join("Cargo.toml");
     if !manifest.is_file() {
         return Ok(None);

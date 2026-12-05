@@ -62,7 +62,7 @@ class ShardTests(unittest.TestCase):
 
     def test_rest_2_takes_heavy_non_runnable_status_crates(self):
         rest_2 = set(selected_packages(shards.selection("rest-2", ["--workspace"])))
-        for crate in ("norn-checker", "norn-cell-do", "norn-kernel", "norn-api"):
+        for crate in ("norn-checker", "norn-cell-do", "norn-api"):
             self.assertIn(crate, rest_2)
 
     def test_narrowed_scope_omits_empty_shard(self):
