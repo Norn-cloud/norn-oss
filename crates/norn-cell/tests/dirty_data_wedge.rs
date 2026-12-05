@@ -1,12 +1,5 @@
 //! Multi-source mapping, disagreement, quarantine, and query parity on SQLite.
 #![cfg(feature = "native")]
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    reason = "multi-source reconciliation fixtures and assertions"
-)]
-
 use super::{builders::install_input, governed_create::action_request};
 use norn_cell::compute::ivm::IncrementalQuestion;
 use norn_cell::compute::{Engine, QueryContext, QueryResult};

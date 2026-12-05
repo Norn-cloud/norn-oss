@@ -1,7 +1,6 @@
 #![allow(
     clippy::indexing_slicing,
     clippy::panic,
-    clippy::unwrap_used,
     clippy::expect_used,
     reason = "integration test fixtures and assertions"
 )]

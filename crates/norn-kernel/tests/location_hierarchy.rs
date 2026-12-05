@@ -2,7 +2,6 @@
     clippy::expect_used,
     clippy::indexing_slicing,
     clippy::panic,
-    clippy::unwrap_used,
     reason = "integration test fixtures and assertions"
 )]
 
@@ -115,7 +114,7 @@ fn cyclic(parents: [usize; 3]) -> bool {
     })
 }
 
-fn hierarchy_history(ty: &str, proposals: &[[usize; 3]]) {
+fn assert_hierarchy_history(ty: &str, proposals: &[[usize; 3]]) {
     let ids = ["a", "b", "c"];
     let mut cell = hierarchy();
     let mut current = [3; 3];
@@ -173,9 +172,9 @@ fn hierarchy_history(ty: &str, proposals: &[[usize; 3]]) {
 fn hierarchy_admits_exactly_the_acyclic_final_parent_graphs() {
     for ty in HIERARCHIES {
         for mask in 0..64 {
-            hierarchy_history(ty, &[[mask & 3, (mask >> 2) & 3, mask >> 4]]);
+            assert_hierarchy_history(ty, &[[mask & 3, (mask >> 2) & 3, mask >> 4]]);
         }
-        hierarchy_history(ty, &[[1, 2, 3], [1, 2, 0], [3, 2, 0]]);
+        assert_hierarchy_history(ty, &[[1, 2, 3], [1, 2, 0], [3, 2, 0]]);
     }
     hegel::Hegel::new(|tc| {
         let ty = tc.draw(gs::sampled_from(HIERARCHIES.to_vec()));
@@ -183,7 +182,7 @@ fn hierarchy_admits_exactly_the_acyclic_final_parent_graphs() {
         let steps: Vec<_> = (0..count)
             .map(|_| std::array::from_fn(|_| tc.draw(gs::integers::<usize>().max_value(3))))
             .collect();
-        hierarchy_history(ty, &steps);
+        assert_hierarchy_history(ty, &steps);
     })
     .run();
 }

@@ -1,12 +1,5 @@
 //! Single-currency clearing admission and receipt-backed USD settlement.
 #![cfg(feature = "native")]
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    reason = "clearing fixtures and assertions"
-)]
-
 use super::governed_create::{Outcome, action_request, commit};
 use super::receipt_consume::{function_receipt, perform};
 use norn_cell::function_receipt::{FUNCTION_COMMAND_TYPE, ReceiptIntakeError};

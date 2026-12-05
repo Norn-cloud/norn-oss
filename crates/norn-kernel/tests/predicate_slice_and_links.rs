@@ -1,10 +1,3 @@
-#![allow(
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "integration test fixtures and assertions"
-)]
-
 use crate::support::{
     Cell, HookCell, add_link, array_schema, closed_schema, commit_links, demo_scope, fact_value,
     fk, j, jv, main_turn, new_cell, put_commit, rec, scalar_schema,

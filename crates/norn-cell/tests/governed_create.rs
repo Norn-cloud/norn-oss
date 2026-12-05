@@ -1,11 +1,4 @@
 #![cfg(feature = "native")]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    reason = "integration-test fixtures and assertions"
-)]
 //! CREATE-WRITER-1, ACTOR-STAMP-1, and ACTOR-INDEPENDENT-1 on the SQLite host.
 
 use super::quantity_support;
@@ -258,7 +251,7 @@ fn committed(outcome: Outcome) {
     assert!(matches!(outcome.unwrap(), ActionOutcome::Committed { .. }));
 }
 
-fn refuse(cell: &mut Cell, code: &str, operation: impl FnOnce(&mut Cell) -> Outcome) -> String {
+fn assert_refuse(cell: &mut Cell, code: &str, operation: impl FnOnce(&mut Cell) -> Outcome) -> String {
     let before = cell.store().read().dump().unwrap();
     let err = operation(cell).unwrap_err();
     assert_eq!(err.code(), code, "{err}");
@@ -308,7 +301,7 @@ fn invoice_creation_approval_replay_and_laws() {
         ("INV-2", "NEG", 100, "core.laws.violated"),
     ] {
         let second = call(&create, SUBMITTER, submit(id, tax, amount), id);
-        refuse(&mut cell, code, |cell| {
+        assert_refuse(&mut cell, code, |cell| {
             commit(cell, &catalog, &second, &members)
         });
     }
@@ -324,7 +317,7 @@ fn invoice_creation_approval_replay_and_laws() {
         (&approve, APPROVER, &unbound, "approve"),
     ] {
         let request = call(action, actor, json!({"invoice_id":"INV-1"}), key);
-        let err = refuse(&mut cell, "action.permission_denied", |cell| {
+        let err = assert_refuse(&mut cell, "action.permission_denied", |cell| {
             commit(cell, catalog, &request, &members)
         });
         if key == "approve" {
@@ -338,7 +331,7 @@ fn invoice_creation_approval_replay_and_laws() {
         .with_transition_guards(&fixture.guards);
     let second = call(&create, SUBMITTER, submit("INV-2", "STD", 100), "routed");
     assert!(
-        refuse(&mut cell, "core.txn.unchecked_writer", |cell| commit(
+        assert_refuse(&mut cell, "core.txn.unchecked_writer", |cell| commit(
             cell, &routed, &second, &members
         ))
         .contains(GUARDED)
@@ -365,7 +358,7 @@ fn actor_stamps_reject_forged_action_inputs_and_direct_writes() {
         let mut input = submit("INV-1", "STD", 100);
         input["submitted_by"] = json!(supplied);
         let request = call(&create, SUBMITTER, input, "supplied");
-        refuse(&mut cell, "action.invalid_input", |cell| {
+        assert_refuse(&mut cell, "action.invalid_input", |cell| {
             commit(cell, &catalog, &request, &members)
         });
     }
@@ -392,7 +385,7 @@ fn actor_stamps_reject_forged_action_inputs_and_direct_writes() {
         let mut input = submit(id, "STD", 100);
         input["submitted_by"] = json!(APPROVER);
         let request = call(&forged, APPROVER, input, id);
-        refuse(&mut cell, "decision.invalid_output", |cell| {
+        assert_refuse(&mut cell, "decision.invalid_output", |cell| {
             commit(cell, &catalog, &request, &members)
         });
     }
@@ -407,7 +400,7 @@ fn actor_stamps_reject_forged_action_inputs_and_direct_writes() {
         submit("INV-8", "STD", 100),
         "laundered",
     );
-    refuse(&mut cell, "decision.invalid_output", |cell| {
+    assert_refuse(&mut cell, "decision.invalid_output", |cell| {
         commit(cell, &catalog, &request, &members)
     });
 
@@ -507,7 +500,7 @@ fn writer_checks_each_proposed_operation() {
             let total = &values(&cell, INVOICE, "INV-1")["total"];
             assert!(total == 105 || total == "105", "{total}");
         } else {
-            assert!(refuse(&mut cell, code, run).starts_with(detail));
+            assert!(assert_refuse(&mut cell, code, run).starts_with(detail));
             assert!(values(&cell, INVOICE, "INV-1").is_null());
         }
     }
@@ -532,7 +525,7 @@ fn custodian_authority_is_current_at_commit_and_independent_of_the_requester() {
     assert_eq!(transfer["requested_by"], REQUESTER);
     assert_eq!(transfer["status"], "requested");
     let own = call(&release, REQUESTER, json!({"transfer_id":"TR-1"}), "own");
-    refuse(&mut cell, "action.permission_denied", |cell| {
+    assert_refuse(&mut cell, "action.permission_denied", |cell| {
         commit(cell, &catalog, &own, &members)
     });
     let independent = call(
@@ -550,7 +543,7 @@ fn custodian_authority_is_current_at_commit_and_independent_of_the_requester() {
     )
     .unwrap();
     members.0 = &[REQUESTER];
-    refuse(&mut cell, "action.permission_denied", |cell| {
+    assert_refuse(&mut cell, "action.permission_denied", |cell| {
         commit_action_with_preparation(cell, &catalog, &independent, &members, preparation)
             .map_err(Box::new)
     });
@@ -601,7 +594,7 @@ fn secondary_transition_requires_bound_unguarded_policy() {
     let action = action("ledger.payable.raise");
     let request = raise(&action);
     let members = Members(&[SUBMITTER]);
-    refuse(&mut cell, "core.txn.unchecked_writer", |cell| {
+    assert_refuse(&mut cell, "core.txn.unchecked_writer", |cell| {
         commit(cell, &fixture.catalog(&rules), &request, &members)
     });
     let guarded = [TransitionGuard {
@@ -612,7 +605,7 @@ fn secondary_transition_requires_bound_unguarded_policy() {
     }];
     let catalog = fixture.catalog(&rules).with_transition_guards(&guarded);
     assert!(
-        refuse(&mut cell, "core.txn.unchecked_writer", |cell| commit(
+        assert_refuse(&mut cell, "core.txn.unchecked_writer", |cell| commit(
             cell, &catalog, &request, &members
         ))
         .contains(GUARDED)
@@ -854,7 +847,7 @@ fn a_base_transition_on_a_subtype_with_a_protected_actor_refuses_bound_or_unboun
     committed(commit(&mut cell, &bound, &request, &members));
     for (catalog, key) in [(fixture.catalog(&[]), "unbound"), (bound, "bound")] {
         let request = call(&base, SUBMITTER, json!({"doc_id":"CL-1"}), key);
-        refuse(&mut cell, "action.permission_denied", |cell| {
+        assert_refuse(&mut cell, "action.permission_denied", |cell| {
             commit(cell, &catalog, &request, &members)
         });
     }

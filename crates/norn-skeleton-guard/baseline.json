@@ -1125,7 +1125,6 @@
       "crates/norn-kernel/tests/action_preconditions.rs: clippy::expect_used": 1,
       "crates/norn-kernel/tests/action_preconditions.rs: clippy::indexing_slicing": 1,
       "crates/norn-kernel/tests/action_preconditions.rs: clippy::panic": 1,
-      "crates/norn-kernel/tests/action_preconditions.rs: missing_docs": 1,
       "crates/norn-kernel/tests/action_preparation.rs: clippy::expect_used": 1,
       "crates/norn-kernel/tests/action_preparation.rs: clippy::panic": 1,
       "crates/norn-kernel/tests/action_preparation.rs: clippy::unwrap_used": 1,
@@ -1152,7 +1151,6 @@
       "crates/norn-kernel/tests/location_hierarchy.rs: clippy::expect_used": 1,
       "crates/norn-kernel/tests/location_hierarchy.rs: clippy::indexing_slicing": 1,
       "crates/norn-kernel/tests/location_hierarchy.rs: clippy::panic": 1,
-      "crates/norn-kernel/tests/location_hierarchy.rs: missing_docs": 1,
       "crates/norn-kernel/tests/quantity_reservations.rs: clippy::expect_used": 1,
       "crates/norn-kernel/tests/quantity_reservations.rs: missing_docs": 1,
       "crates/norn-kernel/tests/receipt_effect.rs: clippy::indexing_slicing": 1,
@@ -1166,9 +1164,6 @@
       "crates/norn-kernel/tests/result_reconciliation.rs: clippy::expect_used": 1,
       "crates/norn-kernel/tests/result_reconciliation.rs: clippy::indexing_slicing": 1,
       "crates/norn-kernel/tests/result_reconciliation.rs: clippy::panic": 1,
-      "crates/norn-kernel/tests/result_reconciliation.rs: clippy::too_many_lines": 1,
-      "crates/norn-kernel/tests/result_reconciliation.rs: missing_docs": 1,
-      "crates/norn-kernel/tests/snapshot_observe.rs: clippy::expect_used": 1,
       "crates/norn-kernel/tests/snapshot_observe.rs: clippy::indexing_slicing": 1,
       "crates/norn-kernel/tests/snapshot_observe.rs: clippy::panic": 1,
       "crates/norn-kernel/tests/snapshot_observe.rs: clippy::unwrap_used": 1,
@@ -1258,7 +1253,7 @@
       "crates/norn-kernel/tests/psm_action_laws.rs": 3,
       "crates/norn-kernel/tests/psm_decider_laws.rs": 5,
       "crates/norn-kernel/tests/result_reconciliation.rs": 1,
-      "crates/norn-kernel/tests/snapshot_observe.rs": 2,
+      "crates/norn-kernel/tests/snapshot_observe.rs": 1,
       "crates/norn-skeleton-guard/tests/skeleton.rs": 1
     },
     "too-many-lines-allow": {
@@ -1267,7 +1262,6 @@
       "crates/norn-api/src/definition_routes.rs": 2,
       "crates/norn-api/src/flow_definitions.rs": 1,
       "crates/norn-api/src/inbox.rs": 3,
-      "crates/norn-api/src/scanned_documents_tests.rs": 1,
       "crates/norn-api/tests/privacy.rs": 1,
       "crates/norn-api/tests/pull_rest.rs": 1,
       "crates/norn-api/tests/transform_studio.rs": 1,
@@ -1363,8 +1357,6 @@
       "crates/norn-kernel/src/refusal.rs": 1,
       "crates/norn-kernel/src/snapshot_observe.rs": 2,
       "crates/norn-kernel/tests/invariant_commit.rs": 1,
-      "crates/norn-kernel/tests/location_hierarchy.rs": 1,
-      "crates/norn-kernel/tests/result_reconciliation.rs": 1,
       "crates/norn-testkit/src/cell_host.rs": 2
     }
   }
