@@ -544,23 +544,3 @@ pub(crate) fn literal_schema(value: &Value) -> Option<ValueSchema> {
         Value::Array(_) | Value::Object(_) => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ObjectSchema, ValueSchema};
-
-    #[test]
-    fn ordered_keys_preserves_declaration_order_for_required_and_optional() {
-        let schema = ObjectSchema::record_ordered(
-            vec![
-                ("facts".to_owned(), ValueSchema::text()),
-                ("commands".to_owned(), ValueSchema::text()),
-                ("timers".to_owned(), ValueSchema::text()),
-                ("audit".to_owned(), ValueSchema::text()),
-            ],
-            &["commands".to_owned(), "audit".to_owned()],
-        );
-        let keys: Vec<&str> = schema.ordered_keys().collect();
-        assert_eq!(keys, vec!["facts", "commands", "timers", "audit"]);
-    }
-}

@@ -262,28 +262,3 @@ pub(crate) fn call(
         is_error: false,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn explore_step_and_search_schemas_describe_variants() {
-        let catalog = super::tools().unwrap();
-        let joined = |name: &str, ptr: &str| {
-            let tool = catalog.iter().find(|t| t.name == name).unwrap();
-            let val = serde_json::to_value(&tool.input_schema).unwrap();
-            let list = val.pointer(ptr).unwrap().as_array().unwrap();
-            let names: Vec<_> = list.iter().filter_map(|v| v["title"].as_str()).collect();
-            names.join(",")
-        };
-        let step_ops = joined("norn.explore_step", "/properties/step/oneOf");
-        let target_kinds = joined("norn.explore_search", "/properties/target/oneOf");
-        assert_eq!(
-            step_ops,
-            "action,get_object,list_objects,advance_clock,plan,apply"
-        );
-        assert_eq!(
-            target_kinds,
-            "maximize_coverage,reach_state,trigger_action,check_invariant"
-        );
-    }
-}

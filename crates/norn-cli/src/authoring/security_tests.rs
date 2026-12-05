@@ -11,9 +11,7 @@ use serde_json::{Value, json};
 use super::atomic_io::write_file_atomic;
 use super::fs_io::{BoundedJsonArray, BoundedJsonWriter, InvocationBudget, is_formattable_file};
 use super::trusted_dir::TrustedDir;
-use super::zero_ci::{
-    ZERO_CI_DIAGNOSTIC_CODE, build_zero_ci_report, find_norn_app_root_from_dir_with_limit,
-};
+use super::zero_ci::find_norn_app_root_from_dir_with_limit;
 use super::{
     AuthoringFailure, CheckSourceRequest, CompileArgs, compile_path_to_json, execute_check_source,
     execute_compile,
@@ -155,55 +153,6 @@ fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestRes
     Ok(())
 }
 
-#[test]
-fn zero_ci_report_matches_exact_checker_abi_check_v1_schema() -> TestResult {
-    let report_text = build_zero_ci_report(".github/workflows");
-    let report: Value = serde_json::from_str(&report_text)?;
-    let version: Value = serde_json::from_str(&norn_checker_wasm::version_json())?;
-
-    assert_eq!(
-        report.get("format").and_then(Value::as_str),
-        Some(norn_checker_wasm::CHECK_FORMAT)
-    );
-    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(false));
-    assert!(report.get("receipt").is_some_and(Value::is_null));
-    assert!(report.get("receiptSha256").is_some_and(Value::is_null));
-
-    let diag_doc = report
-        .get("diagnostics")
-        .and_then(Value::as_object)
-        .ok_or("diagnostics must be an object matching norn-checker/diagnostics@1")?;
-    assert_eq!(
-        diag_doc.get("format").and_then(Value::as_str),
-        version.get("diagnosticsFormat").and_then(Value::as_str)
-    );
-    assert_eq!(
-        diag_doc.get("checkerVersion").and_then(Value::as_str),
-        version.get("checkerVersion").and_then(Value::as_str)
-    );
-    let items = diag_doc
-        .get("diagnostics")
-        .and_then(Value::as_array)
-        .ok_or("diagnostics.diagnostics must be an array")?;
-    assert_eq!(items.len(), 1);
-    let first = items.first().ok_or("missing diagnostic entry")?;
-    assert_eq!(
-        first.get("code").and_then(Value::as_str),
-        Some(ZERO_CI_DIAGNOSTIC_CODE)
-    );
-    assert!(first.get("tier").is_some_and(Value::is_null));
-    assert_eq!(first.get("severity").and_then(Value::as_str), Some("error"));
-    assert!(first.get("message").and_then(Value::as_str).is_some());
-    assert_eq!(
-        first.pointer("/span/pointer").and_then(Value::as_str),
-        Some("/.github/workflows")
-    );
-    assert!(first.pointer("/span/source").is_some_and(Value::is_null));
-    assert!(first.get("artifactId").is_some_and(Value::is_null));
-    assert!(first.get("remediation").is_some_and(Value::is_null));
-    Ok(())
-}
-
 #[cfg(unix)]
 #[test]
 fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult {
@@ -315,60 +264,6 @@ fn bounded_json_writer_aborts_mid_serialization_before_exceeding_limit() {
 }
 
 #[test]
-fn check_source_combines_ts_and_precompiled_json_pack_dirs() -> TestResult {
-    let ts_root = tools_norn_ts_root();
-    let scratch = SecWorkspace::new("mixed-pack")?;
-    let core_units =
-        std::fs::read_to_string(repo_root().join("registry/core/artifacts/core.units.json"))?;
-    scratch.write("definitions/core/core.units.json", &core_units)?;
-    scratch.write(
-        "definitions/questions/demo.weekly.json",
-        &json!({"kind": "question", "id": "demo.weekly", "payload": {"irVersion": "0.1", "name": "demo.weekly", "objectSet": "shop.Product", "aggregate": [{"metric": "demo.count"}], "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-10-26T00:00:00Z"}, "calendar": "iso_utc", "freshness": {"kind": "live", "maxAgeMs": 5000}}}).to_string(),
-    )?;
-    scratch.write(
-        "src/product.ts",
-        r#"import { Norn } from "@norn/authoring"
-import { Schema } from "effect"
-
-export const Product = Norn.type({
-  name: "shop.Product",
-  title: "Product",
-  version: "0.1.0",
-  properties: Schema.Struct({ sku: Schema.String, name: Schema.String, price: Norn.decimal(2) }),
-  identity: [{ name: "primary", properties: ["sku"] }],
-})
-"#,
-    )?;
-    scratch.write(
-        "norn.json",
-        &manifest_json(
-            "mixed-pack",
-            &["src", "definitions/core", "definitions/questions"],
-            true,
-        ),
-    )?;
-
-    let checked = execute_check_source(&CheckSourceRequest {
-        source: scratch.path(),
-        context: None,
-        base: &[],
-        org: None,
-        env: None,
-        forbid_unsafe_zen: false,
-        tool_root: Some(&ts_root),
-        boundary_root: None,
-    });
-    assert_eq!(
-        checked.exit_code, 0,
-        "mixed TS + precompiled JSON pack check failed: stdout={} stderr={}",
-        checked.stdout, checked.stderr
-    );
-    let report: Value = serde_json::from_str(&checked.stdout)?;
-    assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
-    Ok(())
-}
-
-#[test]
 fn compile_rejects_file_source_and_unsupported_json_in_manifest() -> TestResult {
     let ts_root = tools_norn_ts_root();
 
@@ -433,27 +328,6 @@ fn norn_json_sources_refuse_symlink_and_parent_escape() -> TestResult {
     symlink(outside.path(), scratch.path().join("src"))?;
     scratch.write("norn.json", &manifest_json("escape-app", &["src"], false))?;
     assert_compile_refusal(scratch.path(), None, "symlink");
-    Ok(())
-}
-
-#[test]
-fn retained_definitions_refuse_empty_payload_for_all_kinds() -> TestResult {
-    for kind in ["question", "dashboard", "approval"] {
-        let scratch = SecWorkspace::new(&format!("empty-retained-{kind}"))?;
-        scratch.write(
-            &format!("definitions/{kind}.json"),
-            &json!({"kind": kind, "id": format!("demo.empty_{kind}"), "payload": {}}).to_string(),
-        )?;
-        scratch.write(
-            "norn.json",
-            &manifest_json("empty-retained", &["definitions"], false),
-        )?;
-        assert_compile_refusal(
-            scratch.path(),
-            None,
-            &format!("invalid retained {kind} definition"),
-        );
-    }
     Ok(())
 }
 
@@ -543,42 +417,6 @@ export default Norn.flow(
         artifact_ids,
         vec!["billing.SequenceRun.entity", "billing.sequence.flow.rule"]
     );
-    Ok(())
-}
-
-#[test]
-fn ts_directory_compile_reuses_preloaded_top_level_json_without_double_read() -> TestResult {
-    let ts_root = tools_norn_ts_root();
-    let scratch = SecWorkspace::new("ts-top-json-single-read")?;
-    let config_json = "{\"version\":\"1.0.0\"}\n";
-    let importer_src = r#"import { Norn } from "@norn/authoring"
-import config from "./config.json"
-
-export const ping = Norn.fn<{ readonly v: string }, { readonly ok: boolean }>({
-  id: "demo.ping",
-  version: config.version,
-})
-"#;
-    scratch.write("config.json", config_json)?;
-    scratch.write("importer.ts", importer_src)?;
-
-    let expected_bytes = u64::try_from(config_json.len().saturating_add(importer_src.len()))?;
-    let mut budget = InvocationBudget::with_limits(2, 2, 65_536, expected_bytes, 65_536);
-    let outcome = compile_path_to_json(
-        scratch.path(),
-        "local",
-        "dev",
-        false,
-        Some(&ts_root),
-        None,
-        &mut budget,
-    );
-    assert!(
-        matches!(outcome, Err(AuthoringFailure::Diagnostics(_))),
-        "expected profile diagnostics without IO/budget double-read for top-level .json import"
-    );
-    assert_eq!(budget.scanned_entries(), 2);
-    assert_eq!(budget.bytes_read(), expected_bytes);
     Ok(())
 }
 

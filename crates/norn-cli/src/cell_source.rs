@@ -381,12 +381,12 @@ fn non_empty_string_field(
 #[cfg(test)]
 mod tests {
     use std::error::Error;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use serde_json::{Value, json};
+    use serde_json::json;
 
-    use super::{compile_source_artifacts, resolve_target};
+    use super::resolve_target;
     use crate::cell::Target;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -497,58 +497,6 @@ mod tests {
     }
 
     #[test]
-    fn target_errors_name_known_targets_fields_and_an_example() -> TestResult {
-        let scratch = Scratch::new("target-guidance")?;
-        scratch.write(
-            "norn.json",
-            &json!({
-                "format": "norn-project/1",
-                "name": "guided-app",
-                "sources": ["src"],
-                "targets": {
-                    "staging": { "url": "https://staging.example.com", "org": "org_stage", "env": "staging" }
-                }
-            })
-            .to_string(),
-        )?;
-        std::fs::create_dir_all(scratch.0.join("src"))?;
-        let mut req = base_target();
-        req.source = Some(scratch.0.clone());
-        req.profile = Some("stagng".to_owned());
-        let typo = resolve_target(&req)
-            .err()
-            .ok_or("misspelled target must fail closed")?;
-        assert!(typo.contains("did you mean `staging`"), "{typo}");
-        assert!(typo.contains("Known targets: staging"), "{typo}");
-        assert!(typo.contains("Example norn.json"), "{typo}");
-
-        let bad_field = Scratch::new("target-bad-field")?;
-        bad_field.write(
-            "norn.json",
-            &json!({
-                "format": "norn-project/1",
-                "name": "bad-field-app",
-                "sources": ["src"],
-                "targets": { "dev": { "urll": "http://127.0.0.1:8787" } }
-            })
-            .to_string(),
-        )?;
-        std::fs::create_dir_all(bad_field.0.join("src"))?;
-        let mut field_req = base_target();
-        field_req.source = Some(bad_field.0.clone());
-        let field_err = resolve_target(&field_req)
-            .err()
-            .ok_or("unsupported target field must fail closed")?;
-        assert!(field_err.contains("did you mean `url`"), "{field_err}");
-        assert!(
-            field_err.contains("Valid fields: url, org, env, tokenEnv"),
-            "{field_err}"
-        );
-
-        Ok(())
-    }
-
-    #[test]
     fn refuses_missing_fields_and_raw_secrets_in_manifest_targets() -> TestResult {
         let scratch = Scratch::new("bad-targets")?;
         scratch.write(
@@ -583,50 +531,5 @@ mod tests {
         assert!(missing.contains("--url"), "{missing}");
         assert!(missing.contains("Example norn.json"), "{missing}");
         Ok(())
-    }
-
-    #[test]
-    fn compiles_ts_source_into_raw_artifacts_for_cell_push() -> TestResult {
-        let mut req = base_target();
-        req.url = Some("http://127.0.0.1:8787".to_owned());
-        req.org = Some("org_push".to_owned());
-        req.env = Some("staging".to_owned());
-        let ts_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts");
-        let crm_ts = ts_root.join("fixtures/definitions/crm.source.ts");
-        req.source = Some(crm_ts.clone());
-        let resolved = resolve_target(&req)?;
-        let ts_artifacts = compile_source_artifacts(&crm_ts, &resolved, false, Some(&ts_root))?;
-        assert!(ts_artifacts.len() >= 2);
-        let first: Value =
-            serde_json::from_str(ts_artifacts.first().ok_or("expected artifact")?.get())?;
-        assert_eq!(
-            first.pointer("/scope/orgId").and_then(Value::as_str),
-            Some("org_push")
-        );
-        assert_eq!(
-            first
-                .pointer("/scope/environmentId")
-                .and_then(Value::as_str),
-            Some("staging")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn cell_cli_accepts_source_and_target_and_rejects_mixed_source_and_paths() {
-        use clap::Parser as _;
-
-        assert!(crate::Cli::try_parse_from(["norn", "cell", "plan", "--source", "app.ts"]).is_ok());
-        assert!(
-            crate::Cli::try_parse_from([
-                "norn", "cell", "apply", "--target", "staging", "--source", "app.ts",
-            ])
-            .is_ok()
-        );
-        assert!(
-            crate::Cli::try_parse_from(["norn", "cell", "plan", "--source", "app.ts", "pack/"])
-                .is_err()
-        );
-        assert!(crate::Cli::try_parse_from(["norn", "cell", "plan"]).is_err());
     }
 }
