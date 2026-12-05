@@ -342,60 +342,18 @@ fn interop_exports_prov_document_validates() {
         }
     }
 
-    let has = |expected: Value| {
+    for expected in [
+        json!({"@type":"Generation","entity":resource_id("fact:commerce.SalesOrder/1001@v2"),"activity":resource_id("commit:main/3"),"time":"2026-09-30T08:15:00Z","type":["norn:writtenBy"]}),
+        json!({"@type":"Association","activity":resource_id("commit:main/3"),"plan":resource_id("decision:credit.hold_policy@2")}),
+        json!({"@type":"Usage","activity":resource_id("commit:main/3"),"entity":resource_id("fact:crm.Customer/C-77@v1"),"role":["norn:read"]}),
+        json!({"@type":"Derivation","generatedEntity":resource_id("observation:obs-erp-so-1001"),"usedEntity":resource_id("source:ERPNext/Sales Order/SO-1001"),"type":["norn:observedFrom"]}),
+        json!({"@type":"Influence","influencee":resource_id("observation:obs-erp-so-1001"),"influencer":resource_id("object:technical.Mapping/erpnext.sales_order@3"),"type":["norn:mappedBy"],"norn:transform":[{"@value":"sales_order.header"}]}),
+        json!({"@type":"Attribution","entity":resource_id("object:technical.Source/ERPNext"),"agent":resource_id("object:technical.Owner/finance-ops"),"type":["norn:owner"]}),
+        json!({"@type":"Entity","@id":resource_id("decision:credit.hold_policy@2"),"label":[{"@value":"decision credit.hold_policy@2"}],"type":["prov:Plan","norn:Decision"]}),
+        json!({"@type":"Activity","@id":resource_id("commit:main/3"),"label":[{"@value":"commit main/3 by credit.hold_policy@2"}],"startTime":"2026-09-30T08:15:00Z","endTime":"2026-09-30T08:15:00Z","type":["norn:Commit"]}),
+    ] {
         assert!(graph.contains(&expected), "{expected:#} is in the document");
-    };
-    has(json!({
-        "@type": "Generation",
-        "entity": resource_id("fact:commerce.SalesOrder/1001@v2"),
-        "activity": resource_id("commit:main/3"),
-        "time": "2026-09-30T08:15:00Z",
-        "type": ["norn:writtenBy"]
-    }));
-    has(json!({
-        "@type": "Association",
-        "activity": resource_id("commit:main/3"),
-        "plan": resource_id("decision:credit.hold_policy@2")
-    }));
-    has(json!({
-        "@type": "Usage",
-        "activity": resource_id("commit:main/3"),
-        "entity": resource_id("fact:crm.Customer/C-77@v1"),
-        "role": ["norn:read"]
-    }));
-    has(json!({
-        "@type": "Derivation",
-        "generatedEntity": resource_id("observation:obs-erp-so-1001"),
-        "usedEntity": resource_id("source:ERPNext/Sales Order/SO-1001"),
-        "type": ["norn:observedFrom"]
-    }));
-    has(json!({
-        "@type": "Influence",
-        "influencee": resource_id("observation:obs-erp-so-1001"),
-        "influencer": resource_id("object:technical.Mapping/erpnext.sales_order@3"),
-        "type": ["norn:mappedBy"],
-        "norn:transform": [{ "@value": "sales_order.header" }]
-    }));
-    has(json!({
-        "@type": "Attribution",
-        "entity": resource_id("object:technical.Source/ERPNext"),
-        "agent": resource_id("object:technical.Owner/finance-ops"),
-        "type": ["norn:owner"]
-    }));
-    has(json!({
-        "@type": "Entity",
-        "@id": resource_id("decision:credit.hold_policy@2"),
-        "label": [{ "@value": "decision credit.hold_policy@2" }],
-        "type": ["prov:Plan", "norn:Decision"]
-    }));
-    has(json!({
-        "@type": "Activity",
-        "@id": resource_id("commit:main/3"),
-        "label": [{ "@value": "commit main/3 by credit.hold_policy@2" }],
-        "startTime": "2026-09-30T08:15:00Z",
-        "endTime": "2026-09-30T08:15:00Z",
-        "type": ["norn:Commit"]
-    }));
+    }
 }
 
 #[test]
@@ -403,100 +361,44 @@ fn interop_exports_all_four_formats_are_unique_per_cell() {
     let input = input();
     let defs = artifact_set();
     let chain = chain(&input);
-    let first_scope = ExportScope::new("tenant/a").expect("valid cell id");
-    let second_scope = ExportScope::new("tenant/a:b").expect("valid cell id");
-
-    let first_events: Vec<Value> = export_openlineage_run_events(&first_scope, &chain)
-        .expect("first OpenLineage export succeeds")
-        .iter()
-        .map(json_of)
-        .collect();
-    let second_events: Vec<Value> = export_openlineage_run_events(&second_scope, &chain)
-        .expect("second OpenLineage export succeeds")
-        .iter()
-        .map(json_of)
-        .collect();
-    assert_eq!(
-        first_events,
-        export_openlineage_run_events(&first_scope, &chain)
-            .expect("same-cell OpenLineage export succeeds")
+    let a = ExportScope::new("tenant/a").expect("valid cell id");
+    let b = ExportScope::new("tenant/a:b").expect("valid cell id");
+    let ol = |s: &ExportScope| -> Vec<Value> {
+        export_openlineage_run_events(s, &chain)
+            .expect("OpenLineage")
             .iter()
             .map(json_of)
-            .collect::<Vec<_>>()
-    );
-    assert_ne!(first_events[0], second_events[0]);
+            .collect()
+    };
+    let (e1, e2) = (ol(&a), ol(&b));
+    assert_eq!(e1, ol(&a));
+    assert_ne!(e1[0], e2[0]);
+    assert_ne!(e1[0]["run"]["runId"], e2[0]["run"]["runId"]);
     assert_ne!(
-        first_events[0]["run"]["runId"],
-        second_events[0]["run"]["runId"]
+        e1[0]["run"]["facets"]["nornCommit"]["commit"],
+        e2[0]["run"]["facets"]["nornCommit"]["commit"]
     );
-    assert_ne!(
-        first_events[0]["run"]["facets"]["nornCommit"]["commit"],
-        second_events[0]["run"]["facets"]["nornCommit"]["commit"]
-    );
-    assert_ne!(
-        first_events[0]["job"]["namespace"],
-        second_events[0]["job"]["namespace"]
-    );
-    assert_ne!(
-        datasets(&first_events[1], "inputs"),
-        datasets(&second_events[1], "inputs")
-    );
+    assert_ne!(e1[0]["job"]["namespace"], e2[0]["job"]["namespace"]);
+    assert_ne!(datasets(&e1[1], "inputs"), datasets(&e2[1], "inputs"));
 
-    let first_prov =
-        json_of(&export_prov_document(&first_scope, &chain).expect("first PROV export succeeds"));
-    let second_prov =
-        json_of(&export_prov_document(&second_scope, &chain).expect("second PROV export succeeds"));
-    assert_eq!(
-        first_prov,
-        json_of(
-            &export_prov_document(&first_scope, &chain).expect("same-cell PROV export succeeds")
-        )
-    );
-    assert_ne!(
-        first_prov["@graph"][0]["@id"],
-        second_prov["@graph"][0]["@id"]
-    );
+    let prov = |s: &ExportScope| json_of(&export_prov_document(s, &chain).expect("PROV"));
+    let (p1, p2) = (prov(&a), prov(&b));
+    assert_eq!(p1, prov(&a));
+    assert_ne!(p1["@graph"][0]["@id"], p2["@graph"][0]["@id"]);
 
-    let first_dcat = json_of(
-        &norn_projections::dcat_catalog(&first_scope, &input.objects)
-            .expect("first DCAT export succeeds"),
-    );
-    let second_dcat = json_of(
-        &norn_projections::dcat_catalog(&second_scope, &input.objects)
-            .expect("second DCAT export succeeds"),
-    );
-    assert_eq!(
-        first_dcat,
-        json_of(
-            &norn_projections::dcat_catalog(&first_scope, &input.objects)
-                .expect("same-cell DCAT export succeeds")
-        )
-    );
-    assert_ne!(first_dcat["@id"], second_dcat["@id"]);
-    assert_ne!(
-        first_dcat["dcat:dataset"][0]["@id"],
-        second_dcat["dcat:dataset"][0]["@id"]
-    );
+    let dcat = |s: &ExportScope| {
+        json_of(&norn_projections::dcat_catalog(s, &input.objects).expect("DCAT"))
+    };
+    let (d1, d2) = (dcat(&a), dcat(&b));
+    assert_eq!(d1, dcat(&a));
+    assert_ne!(d1["@id"], d2["@id"]);
+    assert_ne!(d1["dcat:dataset"][0]["@id"], d2["dcat:dataset"][0]["@id"]);
 
-    let first_skos = json_of(
-        &norn_projections::skos_concept_scheme(&first_scope, &defs)
-            .expect("first SKOS export succeeds"),
-    );
-    let second_skos = json_of(
-        &norn_projections::skos_concept_scheme(&second_scope, &defs)
-            .expect("second SKOS export succeeds"),
-    );
-    assert_eq!(
-        first_skos,
-        json_of(
-            &norn_projections::skos_concept_scheme(&first_scope, &defs)
-                .expect("same-cell SKOS export succeeds")
-        )
-    );
-    assert_ne!(
-        first_skos["@graph"][0]["@id"],
-        second_skos["@graph"][0]["@id"]
-    );
+    let skos =
+        |s: &ExportScope| json_of(&norn_projections::skos_concept_scheme(s, &defs).expect("SKOS"));
+    let (s1, s2) = (skos(&a), skos(&b));
+    assert_eq!(s1, skos(&a));
+    assert_ne!(s1["@graph"][0]["@id"], s2["@graph"][0]["@id"]);
 }
 
 const TECHNICAL: &str =
@@ -618,30 +520,9 @@ fn interop_exports_dcat_catalog_uses_declared_dcat_terms() {
     assert_eq!(
         catalog["dcat:dataset"],
         json!([
-            {
-                "@id": resource_id("object:technical.Dataset/erpnext.prod"),
-                "@type": "dcat:Dataset",
-                "dcterms:identifier": "erpnext.prod",
-                "dcterms:title": "erpnext.prod",
-                "dcterms:type": { "@id": "norn:type:technical.Dataset" },
-                "dcterms:source": { "@id": resource_id("object:technical.Source/ERPNext") }
-            },
-            {
-                "@id": resource_id("object:technical.Table/erpnext.prod.tabCustomer"),
-                "@type": "dcat:Dataset",
-                "dcterms:identifier": "erpnext.prod.tabCustomer",
-                "dcterms:title": "erpnext.prod.tabCustomer",
-                "dcterms:type": { "@id": "norn:type:technical.Table" },
-                "dcterms:isPartOf": { "@id": resource_id("object:technical.Dataset/erpnext.prod") }
-            },
-            {
-                "@id": resource_id("object:technical.Table/erpnext.prod.tabSales Order"),
-                "@type": "dcat:Dataset",
-                "dcterms:identifier": "erpnext.prod.tabSales Order",
-                "dcterms:title": "erpnext.prod.tabSales Order",
-                "dcterms:type": { "@id": "norn:type:technical.Table" },
-                "dcterms:isPartOf": { "@id": resource_id("object:technical.Dataset/erpnext.prod") }
-            }
+            {"@id":resource_id("object:technical.Dataset/erpnext.prod"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod","dcterms:title":"erpnext.prod","dcterms:type":{"@id":"norn:type:technical.Dataset"},"dcterms:source":{"@id":resource_id("object:technical.Source/ERPNext")}},
+            {"@id":resource_id("object:technical.Table/erpnext.prod.tabCustomer"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabCustomer","dcterms:title":"erpnext.prod.tabCustomer","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}},
+            {"@id":resource_id("object:technical.Table/erpnext.prod.tabSales Order"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabSales Order","dcterms:title":"erpnext.prod.tabSales Order","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}}
         ])
     );
 }

@@ -23,8 +23,38 @@ use std::fmt;
 
 use norn_ir::JsonValue;
 
+mod bnb;
+mod bridge;
+/// Stochastic SAA and exact linear Rockafellar-Uryasev `CVaR` constraints.
+pub mod cvar;
+/// Asymmetric decision economics (Bayes `p*`, Newsvendor `q*`, safety floors).
+pub mod economics;
 mod json;
+/// Governed canonical optimization execution receipts.
+pub mod receipt;
+mod simplex;
+/// Pure-Rust deterministic LP, MILP, and lexicographic multi-objective solver.
+pub mod solver;
+
 use json::Fields;
+
+pub use cvar::{
+    CvarAuxVariables, CvarCertificate, CvarConstraint, CvarError, ScenarioDraw,
+    evaluate_cvar_certificate, expected_saa_objective, lower_cvar_into_lexicographic,
+    lower_cvar_into_lp, lower_cvar_into_milp,
+};
+pub use economics::{
+    DecisionEconomicsInput, DecisionEconomicsPolicy, EconomicsPolicyKind, EconomicsRefusal,
+    SafetyFloorOverride,
+};
+pub use receipt::{LexicographicStageReceipt, OptimizationReceipt, SOLVER_VERSION};
+pub use solver::{
+    ConstraintSense, DecisionVariable, LexicographicOutcome, LexicographicProblem,
+    LexicographicStage, LexicographicStageOutcome, LinearConstraint, LinearObjective,
+    LinearProgram, MilpProblem, ObjectiveSense, SolveError, SolveOutcome, SolveStatus,
+    SolverConfig, VariableKind, lower_spec_to_lexicographic, solve_lexicographic, solve_lp,
+    solve_milp, solve_optimization_spec,
+};
 
 /// Preemptive lexicographic priority tier (lower rank strictly dominates
 /// higher rank; never monetized across tiers).

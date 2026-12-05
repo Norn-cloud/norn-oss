@@ -25,6 +25,8 @@ mod lineage;
 mod lineage_world;
 #[path = "mcp_action_tool.rs"]
 mod mcp_action_tool;
+#[path = "optimization_solver.rs"]
+mod optimization_solver;
 #[path = "sqlite_ddl.rs"]
 mod sqlite_ddl;
 #[path = "tool_manifest.rs"]

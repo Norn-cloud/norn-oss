@@ -49,191 +49,96 @@ const CUSTOMER_TABLE: &str = "object:technical.Table/erpnext.prod.tabCustomer";
 
 #[test]
 fn lineage_why_is_order_1001_on_hold() {
+    use LineageNodeKind as K;
+    use TechnicalType as T;
+    const F_SO2: &str = "fact:commerce.SalesOrder/1001@v2";
+    const F_SO1: &str = "fact:commerce.SalesOrder/1001@v1";
+    const F_CU1: &str = "fact:crm.Customer/C-77@v1";
+    const DEC: &str = "decision:credit.hold_policy@2";
+    const TMR: &str = "timer:main/credit-check-1001@2";
+    const OBS_SO: &str = "observation:obs-erp-so-1001";
+    const OBS_CU: &str = "observation:obs-erp-cust-77";
+    const SRC_SO: &str = "source:ERPNext/Sales Order/SO-1001";
+    const SRC_CU: &str = "source:ERPNext/Customer/CUST-77";
+    const SRC: &str = "object:technical.Source/ERPNext";
+    const OWN: &str = "object:technical.Owner/finance-ops";
+    const MAP_SO: &str = "object:technical.Mapping/erpnext.sales_order@3";
+    const MAP_CU: &str = "object:technical.Mapping/erpnext.customer@2";
+    const COL_GT: &str = "object:technical.Column/erpnext.prod.tabSales Order.grand_total";
+    const COL_CU: &str = "object:technical.Column/erpnext.prod.tabSales Order.customer";
+    const COL_CL: &str = "object:technical.Column/erpnext.prod.tabCustomer.credit_limit";
+    const DS: &str = "object:technical.Dataset/erpnext.prod";
+
     let chain = explain_latest(&input(), &order(), "1001").expect("order 1001 is explained");
+    assert_eq!(chain.root, F_SO2);
 
-    // The current version is v2: the hold.
-    assert_eq!(chain.root, "fact:commerce.SalesOrder/1001@v2");
-
-    let nodes: Vec<(&str, LineageNodeKind)> = chain
+    let nodes: Vec<(&str, K)> = chain
         .nodes
         .iter()
-        .map(|node| (node.id.as_str(), node.kind))
+        .map(|n| (n.id.as_str(), n.kind))
         .collect();
     assert_eq!(
         nodes,
         [
-            ("fact:commerce.SalesOrder/1001@v2", LineageNodeKind::Fact),
-            ("commit:main/3", LineageNodeKind::Commit),
-            ("decision:credit.hold_policy@2", LineageNodeKind::Decision),
-            ("timer:main/credit-check-1001@2", LineageNodeKind::Trigger),
-            ("commit:main/2", LineageNodeKind::Commit),
-            ("fact:crm.Customer/C-77@v1", LineageNodeKind::Fact),
-            ("fact:commerce.SalesOrder/1001@v1", LineageNodeKind::Fact),
-            ("observation:obs-erp-so-1001", LineageNodeKind::Observation),
-            ("commit:main/1", LineageNodeKind::Commit),
-            (
-                "source:ERPNext/Sales Order/SO-1001",
-                LineageNodeKind::SourceRecord
-            ),
-            (
-                "object:technical.Source/ERPNext",
-                LineageNodeKind::Technical(TechnicalType::Source)
-            ),
-            (
-                "object:technical.Mapping/erpnext.sales_order@3",
-                LineageNodeKind::Technical(TechnicalType::Mapping)
-            ),
-            ("observation:obs-erp-cust-77", LineageNodeKind::Observation),
-            (
-                "object:technical.Owner/finance-ops",
-                LineageNodeKind::Technical(TechnicalType::Owner)
-            ),
-            (
-                "object:technical.Column/erpnext.prod.tabSales Order.grand_total",
-                LineageNodeKind::Technical(TechnicalType::Column)
-            ),
-            (
-                "object:technical.Column/erpnext.prod.tabSales Order.customer",
-                LineageNodeKind::Technical(TechnicalType::Column)
-            ),
-            (
-                "source:ERPNext/Customer/CUST-77",
-                LineageNodeKind::SourceRecord
-            ),
-            (
-                "object:technical.Mapping/erpnext.customer@2",
-                LineageNodeKind::Technical(TechnicalType::Mapping)
-            ),
-            (SO_TABLE, LineageNodeKind::Technical(TechnicalType::Table)),
-            (
-                "object:technical.Column/erpnext.prod.tabCustomer.credit_limit",
-                LineageNodeKind::Technical(TechnicalType::Column)
-            ),
-            (
-                "object:technical.Dataset/erpnext.prod",
-                LineageNodeKind::Technical(TechnicalType::Dataset)
-            ),
-            (
-                CUSTOMER_TABLE,
-                LineageNodeKind::Technical(TechnicalType::Table)
-            ),
+            (F_SO2, K::Fact),
+            ("commit:main/3", K::Commit),
+            (DEC, K::Decision),
+            (TMR, K::Trigger),
+            ("commit:main/2", K::Commit),
+            (F_CU1, K::Fact),
+            (F_SO1, K::Fact),
+            (OBS_SO, K::Observation),
+            ("commit:main/1", K::Commit),
+            (SRC_SO, K::SourceRecord),
+            (SRC, K::Technical(T::Source)),
+            (MAP_SO, K::Technical(T::Mapping)),
+            (OBS_CU, K::Observation),
+            (OWN, K::Technical(T::Owner)),
+            (COL_GT, K::Technical(T::Column)),
+            (COL_CU, K::Technical(T::Column)),
+            (SRC_CU, K::SourceRecord),
+            (MAP_CU, K::Technical(T::Mapping)),
+            (SO_TABLE, K::Technical(T::Table)),
+            (COL_CL, K::Technical(T::Column)),
+            (DS, K::Technical(T::Dataset)),
+            (CUSTOMER_TABLE, K::Technical(T::Table)),
         ]
     );
 
     let edges: Vec<(&str, &str, &str)> = chain
         .edges
         .iter()
-        .map(|edge| (edge.from.as_str(), edge.to.as_str(), edge.kind.name()))
+        .map(|e| (e.from.as_str(), e.to.as_str(), e.kind.name()))
         .collect();
     assert_eq!(
         edges,
         [
-            (
-                "fact:commerce.SalesOrder/1001@v2",
-                "commit:main/3",
-                "writtenBy"
-            ),
-            (
-                "commit:main/3",
-                "decision:credit.hold_policy@2",
-                "decidedBy"
-            ),
-            (
-                "commit:main/3",
-                "timer:main/credit-check-1001@2",
-                "consumed"
-            ),
-            (
-                "timer:main/credit-check-1001@2",
-                "commit:main/2",
-                "scheduledBy"
-            ),
-            ("commit:main/3", "fact:crm.Customer/C-77@v1", "read"),
-            ("commit:main/3", "fact:commerce.SalesOrder/1001@v1", "read"),
-            ("commit:main/2", "observation:obs-erp-so-1001", "consumed"),
-            ("fact:crm.Customer/C-77@v1", "commit:main/1", "writtenBy"),
-            (
-                "fact:commerce.SalesOrder/1001@v1",
-                "commit:main/2",
-                "writtenBy"
-            ),
-            (
-                "observation:obs-erp-so-1001",
-                "source:ERPNext/Sales Order/SO-1001",
-                "observedFrom"
-            ),
-            (
-                "source:ERPNext/Sales Order/SO-1001",
-                "object:technical.Source/ERPNext",
-                "recordOf"
-            ),
-            (
-                "observation:obs-erp-so-1001",
-                "object:technical.Mapping/erpnext.sales_order@3",
-                "mappedBy"
-            ),
-            ("commit:main/1", "observation:obs-erp-cust-77", "consumed"),
-            (
-                "object:technical.Source/ERPNext",
-                "object:technical.Owner/finance-ops",
-                "owner"
-            ),
-            (
-                "object:technical.Mapping/erpnext.sales_order@3",
-                "object:technical.Column/erpnext.prod.tabSales Order.grand_total",
-                "derivedFrom"
-            ),
-            (
-                "object:technical.Mapping/erpnext.sales_order@3",
-                "object:technical.Column/erpnext.prod.tabSales Order.customer",
-                "derivedFrom"
-            ),
-            (
-                "observation:obs-erp-cust-77",
-                "source:ERPNext/Customer/CUST-77",
-                "observedFrom"
-            ),
-            (
-                "source:ERPNext/Customer/CUST-77",
-                "object:technical.Source/ERPNext",
-                "recordOf"
-            ),
-            (
-                "observation:obs-erp-cust-77",
-                "object:technical.Mapping/erpnext.customer@2",
-                "mappedBy"
-            ),
-            (
-                "object:technical.Column/erpnext.prod.tabSales Order.grand_total",
-                SO_TABLE,
-                "table"
-            ),
-            (
-                "object:technical.Column/erpnext.prod.tabSales Order.customer",
-                SO_TABLE,
-                "table"
-            ),
-            (
-                "object:technical.Mapping/erpnext.customer@2",
-                "object:technical.Column/erpnext.prod.tabCustomer.credit_limit",
-                "derivedFrom"
-            ),
-            (SO_TABLE, "object:technical.Dataset/erpnext.prod", "dataset"),
-            (
-                "object:technical.Column/erpnext.prod.tabCustomer.credit_limit",
-                CUSTOMER_TABLE,
-                "table"
-            ),
-            (
-                "object:technical.Dataset/erpnext.prod",
-                "object:technical.Source/ERPNext",
-                "source"
-            ),
-            (
-                CUSTOMER_TABLE,
-                "object:technical.Dataset/erpnext.prod",
-                "dataset"
-            ),
+            (F_SO2, "commit:main/3", "writtenBy"),
+            ("commit:main/3", DEC, "decidedBy"),
+            ("commit:main/3", TMR, "consumed"),
+            (TMR, "commit:main/2", "scheduledBy"),
+            ("commit:main/3", F_CU1, "read"),
+            ("commit:main/3", F_SO1, "read"),
+            ("commit:main/2", OBS_SO, "consumed"),
+            (F_CU1, "commit:main/1", "writtenBy"),
+            (F_SO1, "commit:main/2", "writtenBy"),
+            (OBS_SO, SRC_SO, "observedFrom"),
+            (SRC_SO, SRC, "recordOf"),
+            (OBS_SO, MAP_SO, "mappedBy"),
+            ("commit:main/1", OBS_CU, "consumed"),
+            (SRC, OWN, "owner"),
+            (MAP_SO, COL_GT, "derivedFrom"),
+            (MAP_SO, COL_CU, "derivedFrom"),
+            (OBS_CU, SRC_CU, "observedFrom"),
+            (SRC_CU, SRC, "recordOf"),
+            (OBS_CU, MAP_CU, "mappedBy"),
+            (COL_GT, SO_TABLE, "table"),
+            (COL_CU, SO_TABLE, "table"),
+            (MAP_CU, COL_CL, "derivedFrom"),
+            (SO_TABLE, DS, "dataset"),
+            (COL_CL, CUSTOMER_TABLE, "table"),
+            (DS, SRC, "source"),
+            (CUSTOMER_TABLE, DS, "dataset"),
         ]
     );
 
