@@ -81,10 +81,12 @@ const ERP_CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNe
 const ALT_CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.alt.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}}]"#;
 const TWO_CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext Primary","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"primary","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"]},{"id":"erpnext.secondary","system":"erpnext","label":"ERPNext Secondary","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"secondary","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"]}]"#;
 
+#[expect(clippy::expect_used, reason = "parse the test JSON fixture")]
 #[rustfmt::skip]
-fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
+fn j(s: &str) -> Value { serde_json::from_str(s).expect("valid JSON fixture") }
+#[expect(clippy::expect_used, reason = "read and parse the named fixture")]
 #[rustfmt::skip]
-fn load_art(p: &str) -> ArtifactEnvelope { serde_json::from_str(&std::fs::read_to_string(root().join(p)).unwrap()).unwrap() }
+fn load_art(path: &str) -> ArtifactEnvelope { serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path) }
 #[rustfmt::skip]
 fn scope_q() -> ScopeQuery { ScopeQuery { org_id: Some("org_demo".into()), environment_id: Some("dev".into()) } }
 #[rustfmt::skip]
@@ -157,14 +159,16 @@ impl Authorizer for Policy {
     }
 }
 
+#[expect(clippy::expect_used, reason = "reopen SQLite under its active installed model")]
 fn reopen_store(db: &std::path::Path) -> CellStore<NativeEngine> {
-    let eng = NativeEngine::open(db, StoreOptions::default()).unwrap();
-    let act = CellStore::read_active_definitions(&eng).unwrap().unwrap();
-    let arts = norn_api::kernel_set::retained_artifacts(&act.canonical_set).unwrap();
-    let m = norn_api::kernel_set::serving_model_installed(&arts, &act.model_hash).unwrap();
-    CellStore::from_engine(eng, m).unwrap()
+    let eng = NativeEngine::open(db, StoreOptions::default()).expect("open fixture database");
+    let act = CellStore::read_active_definitions(&eng).expect("read active definitions").expect("fixture has active definitions");
+    let arts = norn_api::kernel_set::retained_artifacts(&act.canonical_set).expect("read retained artifacts");
+    let m = norn_api::kernel_set::serving_model_installed(&arts, &act.model_hash).expect("build serving model");
+    CellStore::from_engine(eng, m).expect("reopen fixture store")
 }
 
+#[expect(clippy::unwrap_used, clippy::indexing_slicing, reason = "edit the pinned guard fixture schema")]
 fn make_meas(arts: &mut [Value], rt: &str) {
     let props = arts[0]["payload"]["objectType"]["properties"]
         .as_array_mut()
@@ -201,6 +205,7 @@ struct Cell {
     kinds: DefinitionKinds,
     scope: CellScope,
 }
+#[expect(clippy::unwrap_used, clippy::indexing_slicing, reason = "build and exercise the pinned question fixture")]
 #[rustfmt::skip]
 impl Cell {
     fn open(erp: bool, marked: bool) -> Self { Self::open_with(erp, marked, None, &[], None) }
@@ -240,9 +245,9 @@ impl Cell {
         Self { host, principals, caller, derived: DerivedQuestions::new([7; 32], scope.clone()), kinds, scope }
     }
     fn reopen(db: &std::path::Path) -> Self { Self::from_store(reopen_store(db), demo_scope("org_demo", "dev")) }
-    fn call_at(&self, m: &str, p: &str, q: &str, a: Option<&str>, b: &str, now: u64) -> (u16, Value) {
-        let rt = self.derived.questions_at(&self.host, now * 1_000).unwrap();
-        let Response { status, body } = server::handle_all(&self.host, &self.principals, Some(&rt), &self.kinds, &http_req(m, p, q, a, now, b));
+    fn call_at(&self, method: &str, path: &str, query: &str, actor: Option<&str>, body: &str, now: u64) -> (u16, Value) {
+        let rt = self.derived.questions_at(&self.host, now.strict_mul(1_000)).unwrap();
+        let Response { status, body } = server::handle_all(&self.host, &self.principals, Some(&rt), &self.kinds, &http_req(method, path, query, actor, now, body));
         (status, j(&body))
     }
     fn get(&self, p: &str, a: Option<&str>) -> (u16, Value) { self.call_at("GET", p, SCOPE, a, "", T0_S + 5) }
@@ -258,21 +263,21 @@ impl Cell {
             .find(|m| m["objectType"] == grain && m["expression"] == expr && lnk.is_none_or(|l| m["timeLinks"] == json!([l])))
             .unwrap()["name"].as_str().unwrap().into()
     }
-    fn q(&self, id: &str, grain: &str, metric: &str, gb: Value, win: Value, age: u64, ver: Option<u64>, filt: Option<Value>) {
-        let mut p = json!({"irVersion": "0.1", "name": id, "objectSet": grain, "calendar": "iso_utc", "aggregate": [{"metric": metric}], "groupBy": gb, "window": win, "freshness": {"kind": "live", "maxAgeMs": age}});
+    fn q(&self, (id, grain): (&str, &str), metric: &str, (group_by, window): (&Value, &Value), age: u64, ver: Option<u64>, filt: Option<Value>) {
+        let mut p = json!({"irVersion": "0.1", "name": id, "objectSet": grain, "calendar": "iso_utc", "aggregate": [{"metric": metric}], "groupBy": group_by, "window": window, "freshness": {"kind": "live", "maxAgeMs": age}});
         if let Some(f) = filt { p["filter"] = f; }
         let mut b = json!({"kind": "question", "id": id, "payload": p});
         if let Some(v) = ver { b["expectedVersion"] = json!(v); }
         assert_eq!(self.post("/v1/definitions:install", ADM, &b).0, 200);
     }
-    fn std_q(&self, id: &str, grain: &str, expr: &str, day: &str, age: u64, ver: Option<u64>, filt: Option<Value>) {
+    fn std_q(&self, (id, grain): (&str, &str), expr: &str, day: &str, age: u64, ver: Option<u64>, filt: Option<Value>) {
         let mut gb = vec![json!({"path": {"property": day}, "grain": "day"})];
         if matches!(grain, "canon.OrderLine" | "canon.Delivery") {
             gb.extend(["unit", "currency"].map(|p| json!({"path": {"property": p}})));
         }
-        self.q(id, grain, &self.metric(grain, expr, None), json!(gb), j(r#"{"start":"2026-01-01T00:00:00Z","end":"2027-01-01T00:00:00Z"}"#), age, ver, filt);
+        self.q((id, grain), &self.metric(grain, expr, None), (&json!(gb), &j(r#"{"start":"2026-01-01T00:00:00Z","end":"2027-01-01T00:00:00Z"}"#)), age, ver, filt);
     }
-    fn ol_q(&self, age: u64, ver: Option<u64>, filt: Option<Value>) { self.std_q(QID, "canon.OrderLine", "quantity", "due_at", age, ver, filt); }
+    fn ol_q(&self, age: u64, ver: Option<u64>, filt: Option<Value>) { self.std_q((QID, "canon.OrderLine"), "quantity", "due_at", age, ver, filt); }
     fn flow(&self, id: &str, arts: &[Value]) {
         let mut b = json!({"kind": "flow", "id": id, "payload": {"flow": {"id": id, "version": "1.0.0", "title": id}, "artifacts": arts}});
         let (st, adm) = self.post("/v1/definitions:admit", ADM, &b);
@@ -305,7 +310,7 @@ impl Cell {
         let mut arts: Vec<Value> = serde_json::from_str(GUARD_IR).unwrap();
         make_meas(&mut arts, GRUN);
         self.flow(GFLOW, &arts);
-        self.std_q(RAQ, GRUN, "weight", "occurred_at", 60_000, None, None);
+        self.std_q((RAQ, GRUN), "weight", "occurred_at", 60_000, None, None);
         if with_trans {
             let s = GUARD_IR.replace(GRUN, TRUN).replace(GFLOW, TFLOW).replace(QID, RAQ).replace("'melt-7'", "'melt-8'");
             let mut ta: Vec<Value> = serde_json::from_str(&s).unwrap();
@@ -327,7 +332,7 @@ impl Cell {
         let act = self.host.active_definitions().unwrap().unwrap();
         let mut arts = norn_api::kernel_set::retained_artifacts(&act.canonical_set).unwrap();
         ver.clone_into(&mut arts.iter_mut().find(|a| a.artifact_id == id).unwrap().version);
-        let (m, inp) = crate::source_freshness::tests::admit_and_build_install(&arts, T0 + 5_000 + act.version);
+        let (m, inp) = crate::source_freshness::tests::admit_and_build_install(&arts, T0.strict_add(5_000).strict_add(act.version));
         assert_eq!(self.host.install_definitions(m, inp, Some(act.version)).unwrap().model_hash, act.model_hash);
     }
     fn sync(&self, cfg: &str, ms: u64, adv: bool) {
@@ -349,6 +354,7 @@ impl ObjectAccess for Access {
 }
 
 struct MockTr(Option<String>);
+#[expect(clippy::unwrap_used, reason = "encode and decode the fixture engine response")]
 #[rustfmt::skip]
 impl Transport for MockTr {
     fn capabilities(&self) -> EngineCapabilities { EngineCapabilities::of(AnalyticalEngineId::DuckDb) }
@@ -409,11 +415,7 @@ fn hides(c: &Cell, g: &str, run: &str, a: Option<&str>) {
     let (st, l) = c.get(&format!("/v1/objects/{g}"), a);
     assert!(
         st == 200
-            && l["records"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|r| r["id"] != run)
+            && l.get("records").and_then(Value::as_array).is_some_and(|records| records.iter().all(|record| record.get("id").and_then(Value::as_str) != Some(run)))
     );
 }
 fn pt(c: &Cell, ty: &str, run: &str, a: Option<&str>, e: u16) {
@@ -428,18 +430,15 @@ fn pt(c: &Cell, ty: &str, run: &str, a: Option<&str>, e: u16) {
 fn qrows(c: &Cell, id: &str, a: Option<&str>, e: usize) {
     let (st, ans) = c.get(&format!("/v1/questions/{id}/answer"), a);
     assert_eq!(
-        (st, ans["rows"].as_object().map(serde_json::Map::len)),
+        (st, ans.get("rows").and_then(Value::as_object).map(serde_json::Map::len)),
         (200, Some(e))
     );
 }
-fn gfail(c: &Cell, run: &str, a: Option<&str>, st: &str, fail: &Value) {
-    let (s, r) = c.start(GFLOW, run, a);
-    assert_eq!((s, r["state"].as_str()), (201, Some(st)));
-    let (s, o) = c.get(&format!("/v1/objects/{GRUN}/{run}"), a);
-    assert_eq!(
-        (s, &o["values"]["slots"]["failure"], c.melt()),
-        (200, fail, 404)
-    );
+fn gfail(cell: &Cell, run: &str, actor: Option<&str>, state: &str, failure: &Value) {
+    let (status, run_doc) = cell.start(GFLOW, run, actor);
+    assert_eq!((status, run_doc.get("state").and_then(Value::as_str)), (201, Some(state)));
+    let (status, row) = cell.get(&format!("/v1/objects/{GRUN}/{run}"), actor);
+    assert_eq!((status, row.pointer("/values/slots/failure"), cell.melt()), (200, Some(failure), 404));
 }
 fn approve(c: &Cell, ap: Option<&str>, now: u64, strict: bool) -> (String, Value) {
     let (_, pg) = c.call_at(
@@ -451,9 +450,11 @@ fn approve(c: &Cell, ap: Option<&str>, now: u64, strict: bool) -> (String, Value
         T0_S + 6,
     );
     if strict {
-        assert_eq!(pg["total"], 1);
+        assert_eq!(pg.get("total").and_then(Value::as_u64), Some(1));
     }
-    let id = pg["items"][0]["id"].as_str().unwrap().to_owned();
+    let Some(id) = pg.pointer("/items/0/id").and_then(Value::as_str).map(str::to_owned) else {
+        unreachable!("pending fixture decision has an ID");
+    };
     let (st, dec) = c.call_at(
         "POST",
         &format!("/v1/decisions/{id}:decide"),
@@ -465,13 +466,14 @@ fn approve(c: &Cell, ap: Option<&str>, now: u64, strict: bool) -> (String, Value
     assert_eq!(st, 200);
     (id, dec)
 }
+#[expect(clippy::expect_used, reason = "construct the declared test artifact")]
 fn entity(name: &str, obj: Value, dep: Option<&str>) -> ArtifactEnvelope {
     let (Some((ns, _)), Value::Object(mut o)) = (name.split_once('.'), obj) else {
         unreachable!()
     };
     o.insert("name".into(), json!(name));
     let deps: Vec<_> = dep.into_iter().map(|d| json!({"artifactId": format!("{d}.entity"), "kind": "entity", "required": true, "version": "0.1.0"})).collect();
-    serde_json::from_value(json!({"irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity", "namespace": ns, "name": name, "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": deps, "provenance": {"source": "system"}, "payload": {"entityVersion": "2.0", "objectType": o}})).unwrap()
+    serde_json::from_value(json!({"irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity", "namespace": ns, "name": name, "version": "0.1.0", "lifecycle": "active", "scope": {}, "dependencies": deps, "provenance": {"source": "system"}, "payload": {"entityVersion": "2.0", "objectType": o}})).expect("valid entity fixture")
 }
 fn rec(v: Value) -> BTreeMap<String, RuntimeValue> {
     let Ok(RuntimeValue::Object(m)) = RuntimeValue::from_json(v) else {
@@ -486,10 +488,8 @@ fn conn_rec(id: &str, lbl: &str, conn: &str) -> BTreeMap<String, RuntimeValue> {
 }
 fn alt_conn() -> ArtifactEnvelope {
     let mut c = load_art("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-    (
-        "erpnext.alt.connector".clone_into(&mut c.artifact_id),
-        "Alt ERPNext connector".clone_into(&mut c.name),
-    );
+    "erpnext.alt.connector".clone_into(&mut c.artifact_id);
+    "Alt ERPNext connector".clone_into(&mut c.name);
     c
 }
 fn seed(
@@ -498,15 +498,15 @@ fn seed(
     w: Vec<FactWriteRow>,
     l: Vec<LinkChange>,
 ) {
-    st.commit(&CommitBatch {
+    let committed = st.commit(&CommitBatch {
         world: MAIN_WORLD.into(),
         scope: sc.key(),
         logical_time: T0,
         writes: w,
         links: l,
         ..CommitBatch::default()
-    })
-    .unwrap();
+    });
+    assert!(committed.is_ok(), "fixture setup failed: {committed:?}");
 }
 fn put(ty: &str, k: &str, v: Value) -> FactWriteRow {
     FactWriteRow::Put {
@@ -526,18 +526,18 @@ fn lnk(ty: &str, prop: &str, src: &str, tty: &str, tgt: &str) -> LinkChange {
     }
 }
 fn serve_t(
-    t: &mut Tenant<NativeEngine>,
-    c: &mut Connect,
-    p: &FixturePrincipals,
-    m: &str,
+    tenant: &mut Tenant<NativeEngine>,
+    connection: &mut Connect,
+    principals: &FixturePrincipals,
+    method: &str,
     path: &str,
     body: &str,
     ms: u64,
 ) -> Response {
-    match t.serve(
-        Some(c),
-        p,
-        &http_req(m, path, SCOPE, ADM, ms / 1_000, body),
+    match tenant.serve(
+        Some(connection),
+        principals,
+        &http_req(method, path, SCOPE, ADM, ms / 1_000, body),
         ms,
     ) {
         Served::Cell(r) => r,
@@ -624,6 +624,7 @@ fn question_guard_follows_sync_authority_markings_pin_and_overrides() {
 #[test]
 #[rustfmt::skip]
 fn approval_drift_fencing_decider_isolation_and_replay_gate() {
+    type ApprovalDriftCase = (&'static str, Option<fn() -> Cell>, fn(&Cell));
     let dir = tempfile::tempdir().unwrap();
     let seed_db = dir.path().join("seed.sqlite");
     let prep = |c: &Cell| {
@@ -634,14 +635,15 @@ fn approval_drift_fencing_decider_isolation_and_replay_gate() {
     prep(&Cell::open_with(true, false, Some(&seed_db), &[], None));
     let bound_cell = || {
         let mut c = load_art("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json");
-        ("erpnext.bound.connector".clone_into(&mut c.artifact_id), "Bound".clone_into(&mut c.name));
+        "erpnext.bound.connector".clone_into(&mut c.artifact_id);
+        "Bound".clone_into(&mut c.name);
         c.dependencies.clear();
         let mut pj = serde_json::to_value(c.payload.to_json_value()).unwrap();
         (pj["extensions"], pj["mappings"]) = (j("{}"), j("[]"));
         c.payload = norn_ir::ArtifactPayload::from_kind_json(&c.kind(), serde_json::from_value(pj).unwrap()).unwrap();
         Cell::open_with(true, false, None, &[c], Some(&|st, sc| seed(st, sc, vec![FactWriteRow::Put { object_type: "source.Connection".into(), key: "erpnext.bound".into(), values: conn_rec("erpnext.bound", "Bound", "erpnext.bound.connector") }], vec![])))
     };
-    let cases: [(&str, Option<fn() -> Cell>, fn(&Cell)); 4] = [
+    let cases: [ApprovalDriftCase; 4] = [
         ("retained-question", None, |c| c.ol_q(30_000, Some(1), None)),
         ("mapping-dependency", None, |c| c.upgrade_art("erpnext.rest.mapping", "0.2.1")),
         ("persisted-connector", Some(bound_cell), |c| c.upgrade_art("erpnext.bound.connector", "0.1.1")),
@@ -696,29 +698,29 @@ fn approval_drift_fencing_decider_isolation_and_replay_gate() {
 #[test]
 #[rustfmt::skip]
 fn unsynced_visibility_timer_wake_and_configured_bindings() {
-    let c = Cell::open(true, false);
-    c.ol_q(60_000, None, None);
-    c.stale_guard(false);
+    let cell = Cell::open(true, false);
+    cell.ol_q(60_000, None, None);
+    cell.stale_guard(false);
     for (run, starter, sees) in [("member", MEM, false), ("admin", ADM, true)] {
-        assert_eq!(c.start(GFLOW, run, starter).1["state"], "failed_refused");
-        let f = &c.get(&format!("/v1/objects/{GRUN}/{run}"), starter).1["values"]["slots"]["failure"];
+        assert_eq!(cell.start(GFLOW, run, starter).1["state"], "failed_refused");
+        let f = &cell.get(&format!("/v1/objects/{GRUN}/{run}"), starter).1["values"]["slots"]["failure"];
         assert_eq!((f["_tag"].as_str(), !f["sources"].as_array().unwrap().is_empty()), (Some("StaleSource"), sees));
     }
-    pt(&c, GRUN, "admin", MEM, 404);
+    pt(&cell, GRUN, "admin", MEM, 404);
 
-    let c = Cell::open(true, false);
-    c.ol_q(60_000, None, None);
-    c.flow(MFLOW, &serde_json::from_str::<Vec<Value>>(TIMER_IR).unwrap());
-    c.sync(ERP_CFG, T0, false);
-    let (st, started) = c.start_at(MFLOW, "q-timer-1", ADM, T0_S + 5);
-    assert_eq!((st, started["state"].as_str(), started["terminal"].as_bool(), c.melt(), c.caller.current()), (201, Some("sleeping_wait_sync"), Some(false), 404, None));
-    let due = next_due(&c.host).unwrap().unwrap();
+    let cell = Cell::open(true, false);
+    cell.ol_q(60_000, None, None);
+    cell.flow(MFLOW, &serde_json::from_str::<Vec<Value>>(TIMER_IR).unwrap());
+    cell.sync(ERP_CFG, T0, false);
+    let (st, started) = cell.start_at(MFLOW, "q-timer-1", ADM, T0_S + 5);
+    assert_eq!((st, started["state"].as_str(), started["terminal"].as_bool(), cell.melt(), cell.caller.current()), (201, Some("sleeping_wait_sync"), Some(false), 404, None));
+    let due = next_due(&cell.host).unwrap().unwrap();
     assert_eq!(due, (T0_S + 5) * 1_000 + 10_000);
-    let rt = c.derived.questions_at(&c.host, due).unwrap();
-    let w = run_due_with_runtime(&c.host, &c.caller, FIXTURE_ROLES, Some(&rt), due).unwrap();
-    assert!(w.timers == 1 && w.steps >= 1 && w.failed.is_empty() && w.next.is_none() && c.caller.current().is_none() && c.melt() == 200);
-    let r = c.get("/v1/runs/q-timer-1", ADM).1;
-    let obj = c.get("/v1/objects/ops.TimerQuestionGuardRun/q-timer-1", ADM).1;
+    let rt = cell.derived.questions_at(&cell.host, due).unwrap();
+    let w = run_due_with_runtime(&cell.host, &cell.caller, FIXTURE_ROLES, Some(&rt), due).unwrap();
+    assert!(w.timers == 1 && w.steps >= 1 && w.failed.is_empty() && w.next.is_none() && cell.caller.current().is_none() && cell.melt() == 200);
+    let r = cell.get("/v1/runs/q-timer-1", ADM).1;
+    let obj = cell.get("/v1/objects/ops.TimerQuestionGuardRun/q-timer-1", ADM).1;
     assert!(r["state"] == "completed" && r["terminal"] == true && obj["values"]["slots"]["result"]["outcome"] == "converted" && !obj["values"]["slots"]["result"]["queryPin"].as_str().unwrap_or_default().is_empty());
 
     let vars = r#"{"NORN_SECRET_ERPNEXT_REST_TOKEN":"key:secret","NORN_SOURCE_ALLOWED_HOSTS":"erpnext.example"}"#;
@@ -733,8 +735,7 @@ fn unsynced_visibility_timer_wake_and_configured_bindings() {
             if drift != 2 { s.sync(ERP_CFG, T0, false); }
         }
         let sc = demo_scope("org_demo", "dev");
-        let db2 = db.clone();
-        let mut t = Tenant::open(sc.clone(), &DEMO_GRANTS, Box::new(move || NativeEngine::open(&db2, StoreOptions::default()).map_err(|e| e.to_string())), Some(&[7; 32])).unwrap();
+        let mut t = Tenant::open(sc.clone(), &DEMO_GRANTS, Box::new(move || NativeEngine::open(&db, StoreOptions::default()).map_err(|e| e.to_string())), Some(&[7; 32])).unwrap();
         let p = FixturePrincipals::new(FIXTURES, t.caller());
         let (mut sc_c, wc, mut rc) = (Connect::new(&sc, s_cfg, vars).unwrap(), Connect::new(&sc, w_cfg, vars).unwrap(), Connect::new(&sc, r_cfg, vars).unwrap());
         let st = serve_t(&mut t, &mut sc_c, &p, "POST", "/v1/runs", &json!({"flow": MFLOW, "runId": "cfg"}).to_string(), (T0_S + 5) * 1_000);
@@ -762,12 +763,12 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
         c.ol_q(60_000, None, None);
         let first_st = if synced {
             c.meas_and_trans(true);
-            c.std_q("test.tr_cnt", TRUN, "weight", "occurred_at", 60_000, None, None);
+            c.std_q(("test.tr_cnt", TRUN), "weight", "occurred_at", 60_000, None, None);
             c.sync(ERP_CFG, T0, false);
             "completed"
         } else {
             c.stale_guard(true);
-            c.std_q(RAQ, GRUN, "weight", "occurred_at", 60_000, None, None);
+            c.std_q((RAQ, GRUN), "weight", "occurred_at", 60_000, None, None);
             let s = GUARD_IR.replace(GRUN, TRUN).replace(GFLOW, TFLOW).replace(QID, RAQ).replace("'melt-7'", "'melt-8'");
             let mut ta: Vec<Value> = serde_json::from_str(&s).unwrap();
             make_meas(&mut ta, TRUN);
@@ -849,7 +850,7 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
     }
     assert!(cnt.0.as_ref().unwrap().load(Ordering::SeqCst) > 0 && c.get(tp, ADM).1["rows"].as_array().map(Vec::len) == Some(1));
 
-    c.std_q(QID, "canon.Delivery", "quantity", "occurred_at", 60_000, Some(1), None);
+    c.std_q((QID, "canon.Delivery"), "quantity", "occurred_at", 60_000, Some(1), None);
     assert_eq!(c.start_at(GFLOW, "q-iso-b", ADM, T0_S + 11).0, 201);
     pt(&c, TRUN, "q-iso-trans", BLD, 404);
     pt(&c, GRUN, "q-iso-b", ADM, 200);
@@ -862,10 +863,11 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
 #[test]
 #[rustfmt::skip]
 fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
+    type LinkedTargetCase = (Vec<ArtifactEnvelope>, Hook<'static>, &'static str, &'static str, Option<&'static str>);
     let lg = |g: &str, l: &str, t: &str, d: Option<&str>| entity(g, json!({"properties": [amt_prop()], "links": [{"id": l, "target": t, "cardinality": {"to": "one", "from": "many"}}]}), d);
     let sub = |n: &str, b: &str, p: Value| entity(n, json!({"extends": b, "properties": p}), Some(b));
     let aug = j(r#"{"start":"2026-08-01T00:00:00Z","end":"2026-08-10T00:00:00Z"}"#);
-    let cases: [(Vec<ArtifactEnvelope>, Hook<'static>, &str, &str, Option<&str>); 2] = [
+    let cases: [LinkedTargetCase; 2] = [
         (vec![entity("demo.Event", json!({"properties": [occ_prop()]}), None), lg("demo.Entry", "event", "demo.Event", Some("demo.Event"))],
          &|st, sc| seed(st, sc, vec![put("demo.Event", "ev-1", j(r#"{"occurred_at":"2026-08-06T12:00:00Z"}"#)), put("demo.Entry", "en-1", j(r#"{"amount":25}"#))], vec![lnk("demo.Entry", "event", "en-1", "demo.Event", "ev-1")]),
          "demo.Entry", "event", BLD),
@@ -876,7 +878,7 @@ fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
     for (arts, hook, grain, l, no_pop) in cases {
         let c = Cell::open_with(false, false, None, &arts, Some(hook));
         let m = c.metric(grain, "amount", Some(l));
-        c.q(QID, grain, &m, json!([{"path": {"links": [l], "property": "occurred_at"}, "grain": "day"}]), aug.clone(), 60_000, None, None);
+        c.q((QID, grain), &m, (&json!([{"path": {"links": [l], "property": "occurred_at"}, "grain": "day"}]), &aug), 60_000, None, None);
         c.guard(None);
         for (id, a) in [("no-pop", no_pop), ("no-val", PRT), ("no-row", RBL)] {
             assert_eq!(c.start(GFLOW, id, a).1["state"], "failed_denied");
@@ -894,14 +896,14 @@ fn linked_targets_subtypes_keyed_revision_scenarios_and_named_runtime() {
     c.sync(ERP_CFG, T0, false);
     assert_eq!(c.start(GFLOW, "q-sub-1", ADM).1["state"], "completed");
     assert_eq!((c.get("/v1/objects/ops.BaseGuardRun/q-sub-1", BLD).0, c.get("/v1/objects/ops.BaseGuardRun/q-sub-1", ADM).0), (404, 200));
-    assert!(c.get("/v1/objects/ops.BaseGuardRun", BLD).1["records"].as_array().unwrap().is_empty());
+    assert_eq!(c.get("/v1/objects/ops.BaseGuardRun", BLD).1["records"], json!([]));
     assert_eq!((exp(&c, "ops.BaseGuardRun", BLD).unwrap_err().status, prof(&c, "ops.BaseGuardRun", BLD, None).unwrap_err().status), (403, 403));
     c.summary("ops.base_run_summary", r#"SELECT r.id AS id FROM "ops.BaseGuardRun" r"#, false, T0 + 6_000);
     assert_eq!((c.get("/v1/transforms/ops.base_run_summary/rows", BLD).0, c.get("/v1/transforms/ops.base_run_summary/rows", ADM).1["rows"].as_array().map(Vec::len)), (403, Some(1)));
 
     let sec = vec![entity("demo.BaseOrder", json!({"properties": [occ_prop(), amt_prop()]}), None), sub("demo.SecretOrder", "demo.BaseOrder", j("[]"))];
     let c = Cell::open_with(false, false, None, &sec, Some(&|st, sc| seed(st, sc, vec![put("demo.SecretOrder", "sec-1", j(r#"{"occurred_at":"2026-08-06T12:00:00Z","amount":77}"#))], vec![])));
-    c.q(QID, "demo.BaseOrder", &c.metric("demo.BaseOrder", "amount", None), j(r#"[{"path":{"property":"occurred_at"},"grain":"day"}]"#), aug, 60_000, None, None);
+    c.q((QID, "demo.BaseOrder"), &c.metric("demo.BaseOrder", "amount", None), (&j(r#"[{"path":{"property":"occurred_at"},"grain":"day"}]"#), &aug), 60_000, None, None);
     c.guard(None);
     assert_eq!(c.start(GFLOW, "q-csub", ADM).1["state"], "completed");
     pt(&c, GRUN, "q-csub", BAS, 404);

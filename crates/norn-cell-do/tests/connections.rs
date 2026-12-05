@@ -51,17 +51,17 @@ const JCT: &str = "content-type: application/json\r\n";
 #[rustfmt::skip]
 fn bm(e: &[(&str, &str)]) -> BTreeMap<String, String> { e.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect() }
 #[rustfmt::skip]
-fn kr(cur: &str, ids: &[(&str, u8)]) -> Arc<LocalKeyring> { Arc::new(LocalKeyring::new(cur, ids.iter().map(|(i, f)| ((*i).into(), [*f; 32])).collect()).unwrap()) }
+fn kr(cur: &str, ids: &[(&str, u8)]) -> Arc<LocalKeyring> { Arc::new(LocalKeyring::new(cur, ids.iter().map(|(i, f)| ((*i).into(), [*f; 32])).collect()).expect("valid fixture keyring")) }
 #[rustfmt::skip]
-fn eng(p: &Path) -> NativeEngine { NativeEngine::open(p, StoreOptions::default()).unwrap() }
+fn eng(p: &Path) -> NativeEngine { NativeEngine::open(p, StoreOptions::default()).expect("open fixture engine") }
 #[rustfmt::skip]
-fn qp(u: &str, k: &str) -> String { url::Url::parse(u).unwrap().query_pairs().find(|x| x.0 == k).unwrap().1.into_owned() }
+fn qp(u: &str, k: &str) -> String { url::Url::parse(u).expect("parse fixture URL").query_pairs().find(|x| x.0 == k).expect("find query parameter").1.into_owned() }
 #[rustfmt::skip]
-fn rq<'a>(m: &'a str, p: &'a str, q: &'a str, a: Option<&'a str>, b: &'a str) -> Request<'a> { Request { method: m, path: p, query: q, authorization: a, now: 1, body: b } }
+fn rq<'a>(method: &'a str, path: &'a str, query: &'a str, authorization: Option<&'a str>, body: &'a str) -> Request<'a> { Request { method, path, query, authorization, now: 1, body } }
 #[rustfmt::skip]
-fn chk(r: &Response, st: u16, k: &str, v: &str) { assert_eq!((r.status, json_of(r)[k].as_str()), (st, Some(v)), "{}", r.body); }
+fn chk(r: &Response, st: u16, k: &str, v: &str) { assert_eq!((r.status, json_of(r).get(k).and_then(serde_json::Value::as_str)), (st, Some(v)), "{}", r.body); }
 #[rustfmt::skip]
-fn hreq(m: &str, u: &str, b: Vec<u8>) -> http::Request<Vec<u8>> { http::Request::builder().method(m).uri(u).body(b).unwrap() }
+fn hreq(m: &str, u: &str, b: Vec<u8>) -> http::Request<Vec<u8>> { http::Request::builder().method(m).uri(u).body(b).expect("build fixture request") }
 
 #[derive(Debug, Clone)]
 struct Seen(String, BTreeMap<String, String>, String);
@@ -69,8 +69,8 @@ struct Mock(u16, Arc<Mutex<Vec<Seen>>>);
 #[rustfmt::skip]
 impl Mock {
     fn start(h: impl Fn(&Seen) -> (u16, String, String) + Send + Sync + 'static) -> Self {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let (port, seen) = (l.local_addr().unwrap().port(), Arc::new(Mutex::new(Vec::new())));
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind fixture listener");
+        let (port, seen) = (l.local_addr().expect("read listener address").port(), Arc::new(Mutex::new(Vec::new())));
         let (h, rec) = (Arc::new(h), Arc::clone(&seen));
         std::thread::spawn(move || {
             for mut st in l.incoming().flatten() {
@@ -79,38 +79,41 @@ impl Mock {
                     let (mut buf, mut tmp) = (Vec::new(), [0u8; 2048]);
                     let end = loop {
                         let Ok(n @ 1..) = st.read(&mut tmp) else { return };
-                        buf.extend_from_slice(&tmp[..n]);
+                        buf.extend_from_slice(tmp.get(..n).expect("bytes read fit buffer"));
                         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break i; }
                     };
-                    let head = String::from_utf8_lossy(&buf[..end]);
+                    let head = String::from_utf8_lossy(buf.get(..end).expect("request headers fit buffer"));
                     let mut ls = head.split("\r\n");
                     let line = ls.next().unwrap_or("").to_owned();
                     let hs: BTreeMap<String, String> = ls.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().into())).collect();
                     let cl = hs.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-                    while buf.len() < end + 4 + cl { let Ok(n @ 1..) = st.read(&mut tmp) else { break }; buf.extend_from_slice(&tmp[..n]); }
-                    let s = Seen(line, hs, String::from_utf8_lossy(&buf[end + 4..end + 4 + cl]).into());
-                    rec.lock().unwrap().push(s.clone());
+                    let body_start = end.strict_add(4);
+                    let body_end = body_start.strict_add(cl);
+                    while buf.len() < body_end { let Ok(n @ 1..) = st.read(&mut tmp) else { break }; buf.extend_from_slice(tmp.get(..n).expect("bytes read fit buffer")); }
+                    let s = Seen(line, hs, String::from_utf8_lossy(buf.get(body_start..body_end).expect("fixture request includes complete body")).into());
+                    rec.lock().expect("lock request log").push(s.clone());
                     let (code, ex, resp) = h(&s);
                     let r = format!("HTTP/1.1 {code} X\r\ncontent-length: {}\r\nconnection: close\r\n{ex}\r\n{resp}", resp.len());
-                    let _ = st.write_all(r.as_bytes()).and_then(|()| st.flush());
+                    let _written = st.write_all(r.as_bytes()).and_then(|()| st.flush());
                 });
             }
         });
         Self(port, seen)
     }
-    fn seen(&self) -> Vec<Seen> { self.1.lock().unwrap().clone() }
+    fn seen(&self) -> Vec<Seen> { self.1.lock().expect("lock request log").clone() }
     fn cnt(&self, pfx: &str) -> usize { self.seen().iter().filter(|s| s.0.starts_with(pfx)).count() }
-    fn last(&self, pfx: &str) -> String { self.seen().into_iter().rfind(|s| s.0.starts_with(pfx)).unwrap().2 }
+    fn last(&self, pfx: &str) -> String { self.seen().into_iter().rfind(|s| s.0.starts_with(pfx)).expect("find request by prefix").2 }
 }
 
 struct Gate(Sender<()>, Mutex<Receiver<()>>);
 #[rustfmt::skip]
 impl Gate {
     fn new() -> (Self, Receiver<()>, Sender<()>) { let ((t1, r1), (t2, r2)) = (mpsc::channel(), mpsc::channel()); (Self(t1, Mutex::new(r2)), r1, t2) }
-    fn hold(&self) { let _ = self.0.send(()); let _ = self.1.lock().unwrap().recv(); }
+    fn hold(&self) { let _notified = self.0.send(()); let _released = self.1.lock().expect("lock fixture gate").recv(); }
 }
 
-struct FnL(Box<dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync>);
+type LookupCallback = dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync;
+struct FnL(Box<LookupCallback>);
 #[rustfmt::skip]
 impl std::fmt::Debug for FnL { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("FnL") } }
 #[rustfmt::skip]
@@ -134,31 +137,31 @@ fn prov(port: u16) -> Provider {
 
 #[rustfmt::skip]
 fn open_cx(p: &Path, eg: Egress, pr: Provider) -> Connections<NativeEngine> {
-    let v = Vault::open(eng(p), SCOPE, kr("test-local-v1", &[("test-local-v1", 7)])).unwrap();
+    let v = Vault::open(eng(p), SCOPE, kr("test-local-v1", &[("test-local-v1", 7)])).expect("open fixture vault");
     let id = pr.id.clone();
     let cc = ClientCredentials { client_id: "client-1".into(), client_secret: Some(Secret::from("client-secret-SECRET-0005".to_owned())) };
     let cb = Some("https://app.norn.example/v1/connections/oauth:callback".into());
-    Connections::new(v, eg, BTreeMap::from([(id.clone(), pr)]), BTreeMap::from([(id, cc)]), cb).unwrap()
+    Connections::new(v, eg, BTreeMap::from([(id.clone(), pr)]), BTreeMap::from([(id, cc)]), cb).expect("open fixture connections")
 }
 
 struct Cx(Connections<NativeEngine>, tempfile::TempDir, PathBuf);
 #[rustfmt::skip]
 impl Cx {
-    fn with(eg: Egress, pr: Provider) -> Self { let d = tempfile::tempdir().unwrap(); let p = d.path().join("c.sqlite"); Self(open_cx(&p, eg, pr), d, p) }
+    fn with(eg: Egress, pr: Provider) -> Self { let d = tempfile::tempdir().expect("create fixture directory"); let p = d.path().join("c.sqlite"); Self(open_cx(&p, eg, pr), d, p) }
     fn open(port: u16) -> Self { Self::with(lb_eg(), prov(port)) }
     fn set(&self, a: &str, r: Option<&str>, exp: Option<u64>) {
-        let (rj, ej) = (r.map_or("null".into(), |x| format!("\"{x}\"")), exp.map_or("null".into(), |x| x.to_string()));
+        let (rj, ej) = (r.map_or_else(|| "null".into(), |x| format!("\"{x}\"")), exp.map_or_else(|| "null".into(), |x| x.to_string()));
         let s = format!(r#"{{"provider":"acme","accessToken":"{a}","refreshToken":{rj},"expiresAtMs":{ej},"scopes":["read"]}}"#);
-        self.0.set("owner", ACME, serde_json::from_str(&s).unwrap(), 1_000).unwrap();
+        self.0.set("owner", ACME, serde_json::from_str(&s).expect("parse fixture credentials"), 1_000).expect("set fixture credentials");
     }
     fn tok(&self, t: u64) -> Result<Secret, CE> { self.0.access_token("connection:acme.main", ACME, t) }
     fn start(&self, sc: Option<Vec<String>>, t: u64) -> (String, u64, String) {
-        let s = self.0.start("owner", ACME, "acme", sc, &BTreeMap::new(), t).unwrap();
-        (s.authorize_url, s.expires_at_ms, s.completion_key.expose_str().unwrap().into())
+        let s = self.0.start("owner", ACME, "acme", sc, &BTreeMap::new(), t).expect("start fixture authorization");
+        (s.authorize_url, s.expires_at_ms, s.completion_key.expose_str().expect("read completion key").into())
     }
     fn comp(&self, a: &str, cn: &str, st: &str, k: &str, t: u64) -> Result<String, CE> { self.0.complete(a, cn, st, k, &Secret::from("c".to_owned()), t).map(|s| s.state) }
-    fn rev(&self, g: bool, t: u64) { self.0.revoke("owner", ACME, g, t).unwrap(); }
-    fn st(&self) -> norn_cell_do::connections::service::Status { self.0.status(ACME).unwrap() }
+    fn rev(&self, g: bool, t: u64) { self.0.revoke("owner", ACME, g, t).expect("revoke fixture connection"); }
+    fn st(&self) -> norn_cell_do::connections::service::Status { self.0.status(ACME).expect("read fixture connection status") }
 }
 
 #[rustfmt::skip]
@@ -206,24 +209,24 @@ struct Drv(
 #[rustfmt::skip]
 impl Drv {
     fn open(port: u16, any_mgr: bool) -> Self {
-        let (d, opens) = (tempfile::tempdir().unwrap(), Arc::new(AtomicUsize::new(0)));
+        let (d, opens) = (tempfile::tempdir().expect("create route fixture directory"), Arc::new(AtomicUsize::new(0)));
         let p = d.path().join("c.sqlite");
-        let st = CellStore::from_engine(eng(&p), Model::from_definitions(&[], &[]).unwrap()).unwrap();
+        let st = CellStore::from_engine(eng(&p), Model::from_definitions(&[], &[]).expect("build fixture model")).expect("build fixture store");
         let sc = CellScope { org_id: "org_demo".into(), environment_id: "dev".into() };
-        let h = DevHost::from_store(st, sc, |_| BTreeMap::new()).unwrap().with_authorizer(TestAz(any_mgr));
+        let h = DevHost::from_store(st, sc, |_| BTreeMap::new()).expect("build fixture host").with_authorizer(TestAz(any_mgr));
         let (p2, o2) = (p.clone(), Arc::clone(&opens));
         let rts = Routes::with_opener(move |_| { o2.fetch_add(1, SeqCst); Ok(open_cx(&p2, lb_eg(), prov(port))) });
         Self(h, rts, opens, d, p)
     }
-    fn go(&self, m: &str, p: &str, q: &str, b: Option<&str>, body: &str, t: u64) -> Response {
-        let a = b.map(|x| format!("Bearer {x}"));
-        self.1.route(&self.0, &TestPr, &rq(m, p, q, a.as_deref(), body), t).unwrap()
+    fn go(&self, method: &str, path: &str, query: &str, bearer: Option<&str>, body: &str, now: u64) -> Response {
+        let authorization = bearer.map(|token| format!("Bearer {token}"));
+        self.1.route(&self.0, &TestPr, &rq(method, path, query, authorization.as_deref(), body), now).expect("route fixture request")
     }
     fn start(&self, b: &str, t: u64) -> (String, String) {
         let r = self.go("POST", SP, SQ, Some(b), OB, t);
         assert_eq!(r.status, 200);
         let j = json_of(&r);
-        (qp(j["authorizeUrl"].as_str().unwrap(), "state"), j["completionKey"].as_str().unwrap().into())
+        (qp(j.get("authorizeUrl").and_then(serde_json::Value::as_str).expect("read authorization URL"), "state"), j.get("completionKey").and_then(serde_json::Value::as_str).expect("read completion key").into())
     }
     fn cb(&self, st: &str, c: &str, t: u64) -> Response { self.go("GET", CBP, &format!("state={st}&code={c}"), None, "", t) }
     fn comp(&self, cn: &str, b: &str, st: &str, k: &str, t: u64) -> Response {
@@ -234,24 +237,24 @@ impl Drv {
 #[test]
 #[rustfmt::skip]
 fn vault_and_keyring_laws() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("v.sqlite");
+    let directory = tempfile::tempdir().unwrap();
+    let vault_path = directory.path().join("v.sqlite");
     let k1: Arc<dyn KeyWrap> = kr("prod-eu-v1", &[("prod-eu-v1", 1)]);
-    let v = Vault::open(eng(&p), SCOPE, Arc::clone(&k1)).unwrap();
-    v.put("connection:a", 3, b"hello", 1).unwrap();
-    assert_eq!(v.get("connection:a").unwrap().unwrap().1.expose(), b"hello");
-    let (_, mut s) = v.sealed("connection:a").unwrap().unwrap();
-    let o = Vault::open(eng(&p), "org_other/dev", k1).unwrap();
-    assert_eq!(v.open_sealed("connection:b", 3, &s), Err(VE::Integrity));
-    assert_eq!(v.open_sealed("connection:a", 4, &s), Err(VE::Integrity));
+    let vault = Vault::open(eng(&vault_path), SCOPE, Arc::clone(&k1)).unwrap();
+    vault.put("connection:a", 3, b"hello", 1).unwrap();
+    assert_eq!(vault.get("connection:a").unwrap().unwrap().1.expose(), b"hello");
+    let (_, mut s) = vault.sealed("connection:a").unwrap().unwrap();
+    let o = Vault::open(eng(&vault_path), "org_other/dev", k1).unwrap();
+    assert_eq!(vault.open_sealed("connection:b", 3, &s), Err(VE::Integrity));
+    assert_eq!(vault.open_sealed("connection:a", 4, &s), Err(VE::Integrity));
     assert_eq!(o.open_sealed("connection:a", 3, &s), Err(VE::Integrity));
     s.ciphertext[0] ^= 1;
-    assert_eq!(v.open_sealed("connection:a", 3, &s), Err(VE::Integrity));
-    let w = Vault::open(eng(&p), SCOPE, kr("prod-eu-v1", &[("prod-eu-v1", 2)])).unwrap();
+    assert_eq!(vault.open_sealed("connection:a", 3, &s), Err(VE::Integrity));
+    let w = Vault::open(eng(&vault_path), SCOPE, kr("prod-eu-v1", &[("prod-eu-v1", 2)])).unwrap();
     assert_eq!(w.get("connection:a").err(), Some(VE::Integrity));
-    assert!(!std::fs::read(&p).unwrap().windows(5).any(|x| x == b"hello"));
+    assert!(!std::fs::read(&vault_path).unwrap().windows(5).any(|x| x == b"hello"));
 
-    let p2 = d.path().join("r.sqlite");
+    let p2 = directory.path().join("r.sqlite");
     let open = |k| Vault::open(eng(&p2), SCOPE, k).unwrap();
     let v1 = open(kr("prod-eu-v1", &[("prod-eu-v1", 1)]));
     v1.put("connection:a", 1, b"credential", 1).unwrap();
@@ -644,7 +647,7 @@ fn providers_routes_authz_handoffs_and_debug() {
     let pr = FixturePrincipals::new(DEMO_FIXTURES, pol.caller());
     let h2 = DevHost::from_store(op.store, sc, |c| c.payload.clone()).unwrap().with_authorizer(pol);
     let o2 = Arc::new(AtomicUsize::new(0));
-    let (p2c, o2c, port) = (p2.clone(), Arc::clone(&o2), srv.0);
+    let (p2c, o2c, port) = (p2, Arc::clone(&o2), srv.0);
     let r2 = Routes::with_opener(move |_| { o2c.fetch_add(1, SeqCst); Ok(open_cx(&p2c, lb_eg(), prov(port))) });
     let aq = "orgId=org_demo&environmentId=analytics";
     for a in [Some("Bearer fixture:guest@demo"), None, Some("Bearer fixture:nobody@demo")] {
@@ -684,7 +687,7 @@ fn providers_routes_authz_handoffs_and_debug() {
     chk(&d4.comp(ACME, "owner-token", &st, &key, 1_300), 200, "state", "connected");
     assert!(c4.load(SeqCst) == 1 && d4.1.connections().unwrap().audit_trail(ACME).unwrap().iter().any(|(_, e, ..)| e == "oauth.connected"));
     bad(d4.comp(ACME, "owner-token", &st, &key, 1_400));
-    let flows: Vec<_> = (0..MAX_PER_PRINCIPAL + 3).map(|i| d4.start("owner-token", 2_000 + i as u64)).collect();
+    let flows: Vec<_> = (0..MAX_PER_PRINCIPAL + 3).map(|i| d4.start("owner-token", 2_000 + u64::try_from(i).unwrap())).collect();
     assert_eq!(d4.1.handoffs().len(2_100), MAX_PER_PRINCIPAL);
     bad(d4.cb(&flows[0].0, "late", 2_100));
     let newest = &flows.last().unwrap().0;
@@ -705,6 +708,6 @@ fn providers_routes_authz_handoffs_and_debug() {
     chk(&sn(full, 1_000), 503, "code", "connection.unavailable");
     assert_eq!((pending(), sn(0, 1_500).status, d5.1.handoffs().len(1_500), pending()), ((live, live), 200, MAX_PARKED, (live, live)));
     for (at, exp) in [(1_000 + STATE_TTL_MS, 1), (1_500 + STATE_TTL_MS, 0)] {
-        assert_eq!((d5.cb("unknown", "a", at).status, d5.1.handoffs().len(at), pending()), (400, exp, (exp as i64, exp as i64)));
+        assert_eq!((d5.cb("unknown", "a", at).status, d5.1.handoffs().len(at), pending()), (400, exp, (i64::try_from(exp).unwrap(), i64::try_from(exp).unwrap())));
     }
 }

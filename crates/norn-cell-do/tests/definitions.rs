@@ -72,7 +72,7 @@ impl C {
     fn seeded(eng: NativeEngine, kinds: DefinitionKinds, seed: impl FnOnce(&mut norn_cell::CellStore<NativeEngine>, &str)) -> Self {
         Self(Cell::open(eng, DEMO_FIXTURES, kinds, &HK, seed).unwrap())
     }
-    fn raw(&self, m: &str, p: &str, q: &str, a: Option<&str>, b: &str) -> Response { self.0.serve(request(m, p, q, a, NOW, b)) }
+    fn raw(&self, method: &str, path: &str, query: &str, actor: Option<&str>, body: &str) -> Response { self.0.serve(request(method, path, query, actor, NOW, body)) }
     fn adm(&self, k: &str, id: &str, p: &Value) -> Value {
         let (st, d) = self.0.post(ADMIT, ADM, &json!({"kind": k, "id": id, "payload": p}));
         assert_eq!(st, 200, "{d}");
@@ -142,7 +142,11 @@ fn fbody(id: &str, arts: &[Value], ver: Option<u64>) -> Value {
 #[rustfmt::skip]
 fn fkinds() -> DefinitionKinds { DefinitionKinds::default().with_roles(ROLES).with_restater(checker_restatement) }
 #[rustfmt::skip]
-fn stub_rs(k: &str, p: &str, m: &[MetricDefinition]) -> Result<String, String> { assert!(m.iter().any(|x| x.name == "demo.yield")); Ok(format!("A {k} titled {}", j(p)["title"])) }
+fn stub_rs(kind: &str, payload: &str, metrics: &[MetricDefinition]) -> Result<String, String> {
+    let payload: Value = serde_json::from_str(payload).map_err(|error| error.to_string())?;
+    assert!(metrics.iter().any(|metric| metric.name == "demo.yield"));
+    Ok(format!("A {kind} titled {}", payload["title"]))
+}
 #[rustfmt::skip]
 fn diag(code: &str, msg: String, ptr: &str) -> Vec<Diagnostic> {
     vec![Diagnostic { witness: None, code: DiagnosticCode::new(code), severity: DiagnosticSeverity::Error, message: msg, span: Some(Span::pointer(ptr)), artifact_id: None, remediation: None }]
@@ -488,7 +492,7 @@ fn bindings_jcs_nfc_legacy_fallback_and_agents() {
     let (ld, exact) = (dig(&lval), dig(&norn_api::jcs::read(atk).unwrap()));
     assert_ne!(ld, exact);
     let mk_raw = |s: &str, d: &str| format!(r#"{{"connector":{{"gateway":"executor","origin":"https://executor.example","app":"github","tool":"list_issues","version":"{}"}},"inputSchema":{s},"outputSchema":{{"type":"object"}},"manifestDigest":"{d}","label":"Legacy","inputMapping":{{}},"runRole":"member"}}"#, derived_version(d));
-    let stored = String::from_utf8(norn_ir::RuntimeValue::from_json_text(&mk_raw(atk, &ld)).unwrap().canonical_json().unwrap()).unwrap();
+    let stored = String::from_utf8(norn_ir::RuntimeValue::from_json_text(mk_raw(atk, &ld)).unwrap().canonical_json().unwrap()).unwrap();
     let s_cl = stored.clone();
     let lc = C::seeded(NativeEngine::open_in_memory().unwrap(), DefinitionKinds::default().with_roles(ROLES), move |st, sc| seed_ret(st, sc, "binding", "studio.binding.legacy", "Legacy", s_cl));
     assert_eq!(lc.ins_raw("studio.binding.legacy", Some(1), &stored).1["version"], 2);
@@ -548,36 +552,36 @@ fn bindings_jcs_nfc_legacy_fallback_and_agents() {
 #[test]
 #[rustfmt::skip]
 fn flows_ownership_commands_reserved_receipts_and_reopen() {
-    let c = C::new(fkinds());
-    let (st, refu) = c.flw(&fbody(FID, &lowered(), None));
+    let cell = C::new(fkinds());
+    let (st, refu) = cell.flw(&fbody(FID, &lowered(), None));
     assert!(st == 422 && !ptrs(&refu).is_empty() && ptrs(&refu).iter().all(|(cd, p)| cd == "definition.flow_function_unknown" && p.starts_with("/artifacts/1/payload/graph/nodes/")));
 
-    c.bind_tool();
-    let (st, inst) = c.flw(&fbody(FID, &lowered(), None));
+    cell.bind_tool();
+    let (st, inst) = cell.flw(&fbody(FID, &lowered(), None));
     assert_eq!((st, inst["flow"].clone()), (200, j(r#"{"flowId":"crm.route_message","version":"1.0.0","ruleArtifactId":"crm.route_message.flow.rule","runType":"crm.RouteMessageRun"}"#)));
-    let cat = c.0.get("/v1/definitions", "", VWR).1.to_string();
+    let cat = cell.0.get("/v1/definitions", "", VWR).1.to_string();
     assert!(cat.contains("crm.route_message.flow.rule") && cat.contains("crm.RouteMessageRun.entity"));
-    let doc = c.get(FID, "", VWR).1;
+    let doc = cell.get(FID, "", VWR).1;
     assert_eq!(doc["restatement"], "Automation \"crm.route_message\" (version 1.0.0).\nIt runs when a run of it is started.\n1. classify: calls norn.classify.whatsapp-intent at version 1.");
-    let p = c.list(&format!("&kind=flow&uses={TOOL}"));
-    assert_eq!((p["items"].as_array().unwrap().len(), p["items"][0]["pinnedVersion"].as_str()), (1, Some("1")));
+    let filtered_flows = cell.list(&format!("&kind=flow&uses={TOOL}"));
+    assert_eq!((filtered_flows["items"].as_array().unwrap().len(), filtered_flows["items"][0]["pinnedVersion"].as_str()), (1, Some("1")));
     let rule = lowered().into_iter().find(|a| a["kind"] == "rule").unwrap();
     let pairs: Vec<_> = norn_checker::flow_performs::perform_refs(&rule["payload"]).unwrap().into_iter().filter_map(|p| p.name).collect();
     assert!(!pairs.is_empty() && pairs.iter().all(|p| *p == (TOOL.into(), "1".into())));
-    assert_eq!(c.list("&kind=flow&uses=studio.binding.other")["items"], j("[]"));
-    assert_eq!(c.0.get(LIST, &format!("&kind=dashboard&uses={TOOL}"), VWR).0, 400);
+    assert_eq!(cell.list("&kind=flow&uses=studio.binding.other")["items"], j("[]"));
+    assert_eq!(cell.0.get(LIST, &format!("&kind=dashboard&uses={TOOL}"), VWR).0, 400);
 
-    assert_eq!(c.ins("binding", TOOL, &bnd("Intent v2", "member", &j("{}")), Some(1)).0, 200);
-    let (st, stale) = c.flw(&fbody(FID, &lowered(), Some(1)));
+    assert_eq!(cell.ins("binding", TOOL, &bnd("Intent v2", "member", &j("{}")), Some(1)).0, 200);
+    let (st, stale) = cell.flw(&fbody(FID, &lowered(), Some(1)));
     assert!(st == 422 && codes(&stale).iter().all(|cd| cd == "definition.flow_function_unknown"));
-    chk_code(c.ret(FID, 1), 409, "definition.flow_runs_live");
+    chk_code(cell.ret(FID, 1), 409, "definition.flow_runs_live");
 
     let cbi = C::new(DefinitionKinds::default().with_builtins(|f, v| f == TOOL && v == 1).with_restater(checker_restatement));
     assert_eq!(cbi.flw(&fbody(FID, &lowered(), None)).0, 200);
     let dec: Vec<Value> = serde_json::from_str(&serde_json::to_string(&lowered()).unwrap().replace(&format!("function: '{TOOL}'"), "function: 'norn.decision'")).unwrap();
     let dp = json!({"flow": {"id": FID, "version": "1.0.0"}, "artifacts": dec}).to_string();
-    let w = norn_api::flow_definitions::restate(&dp).unwrap();
-    assert!(w.starts_with("Automation \"crm.route_message\" (version 1.0.0).") && w.ends_with("1. classify: asks a person to decide, and waits for their decision.") && norn_api::flow_definitions::restate(&dp).unwrap() == w);
+    let restatement = norn_api::flow_definitions::restate(&dp).unwrap();
+    assert!(restatement.starts_with("Automation \"crm.route_message\" (version 1.0.0).") && restatement.ends_with("1. classify: asks a person to decide, and waits for their decision.") && norn_api::flow_definitions::restate(&dp).unwrap() == restatement);
 
     let cl = C::new(fkinds());
     cl.bind_tool();
