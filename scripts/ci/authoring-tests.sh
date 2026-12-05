@@ -7,16 +7,18 @@ set -euo pipefail
 source scripts/ci/task-env.sh
 export CI=true NORN_BIN="$PWD/target/moon/native/norn" NORN_DEV_HOST_BIN="$PWD/target/moon/native/norn-dev-host"
 export NORN_CHECKER_WASM_PKG="$PWD/target/moon/wasm/checker"
+# Runnable status tests compile Rust test targets; in CI they run as
+# scripts:runnable-status in native-1 where target/ is already warm.
+export NORN_SKIP_RUNNABLE_STATUS="${NORN_SKIP_RUNNABLE_STATUS:-1}"
 run_authoring_tests() (
   cd tools/norn-ts
   export LC_ALL=C
   shopt -s nullglob
   tests=(test/*.test.ts)
   (( ${#tests[@]} )) || { echo "no authoring tests discovered" >&2; exit 1; }
-  # Start the long files early, especially the docs file that builds Rust tests.
-  # Workers take the next file as they finish.
+  # Start the longer files early so workers take the next file as they finish.
   workers=$(bun -e 'console.log(Math.min(8, require("node:os").availableParallelism()))')
-  printf '%s\n' '{"version":1,"files":{"test/runnable-docs.test.ts":100000,"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000}}' \
+  printf '%s\n' '{"version":1,"files":{"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000}}' \
     > "$upstream/authoring-timings.json"
   bun test --parallel="$workers" --timings="$upstream/authoring-timings.json" --timeout 60000 \
     --reporter=junit --reporter-outfile="$upstream/authoring.xml" "${tests[@]}"

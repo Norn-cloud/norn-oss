@@ -51,6 +51,11 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
         True,
         (),
     ),
+    "crates-runnable-status": (
+        ("norn-ir", "norn-cell", "norn-checker"),
+        True,
+        (),
+    ),
     "crates-duckdb": (
         ("norn-cell",),
         True,
