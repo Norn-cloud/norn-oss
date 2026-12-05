@@ -3446,7 +3446,6 @@ version = "0.1.0"
 dependencies = [
  "norn-expr",
  "norn-ir",
- "serde",
  "thiserror 2.0.20",
  "zen-engine",
 ]
@@ -6575,7 +6574,6 @@ dependencies = [
  "fixedbitset",
  "once_cell",
  "petgraph 0.8.3",
- "rust_decimal",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -6583,7 +6581,6 @@ dependencies = [
  "thiserror 1.0.69",
  "web-time",
  "zen-expression",
- "zen-tmpl",
  "zen-types",
 ]
 
@@ -6623,23 +6620,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "zen-tmpl"
-version = "2.0.1"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "zen-expression",
-]
-
-[[package]]
 name = "zen-types"
 version = "2.0.1"
 dependencies = [
  "ahash",
  "hipstr",
  "indexmap 2.14.0",
- "nohash-hasher",
  "rust_decimal",
  "rust_decimal_macros",
  "serde",

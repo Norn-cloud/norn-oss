@@ -17,5 +17,4 @@ hipstr = { version = "0.8", features = ["serde"] }
 rust_decimal = { version = "1", features = ["maths-nopanic"] }
 rust_decimal_macros = "1"
 thiserror = "1"
-nohash-hasher = "0.2"
 indexmap = "2"

@@ -2756,29 +2756,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "http-body"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c"
-dependencies = [
- "bytes",
- "http",
-]
-
-[[package]]
-name = "http-body-util"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c"
-dependencies = [
- "bytes",
- "futures-core",
- "http",
- "http-body",
- "pin-project-lite",
-]
-
-[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3513,7 +3490,6 @@ dependencies = [
  "norn-checker",
  "norn-ir",
  "norn-kernel",
- "norn-testkit",
  "norn-ui-checker",
  "proptest",
  "schemars 1.2.3",
@@ -3690,9 +3666,7 @@ name = "norn-cli"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "bytes",
  "clap",
- "futures-util",
  "norn-api",
  "norn-authoring",
  "norn-checker-wasm",
@@ -3703,10 +3677,8 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
- "sse-stream",
  "subtle",
  "tempfile",
- "tokio",
  "ureq",
 ]
 
@@ -3728,7 +3700,6 @@ dependencies = [
  "norn-expr",
  "norn-ir",
  "norn-testkit",
- "serde",
  "serde_json",
  "thiserror 2.0.20",
  "zen-engine",
@@ -5139,19 +5110,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "sse-stream"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
-dependencies = [
- "bytes",
- "futures-util",
- "http-body",
- "http-body-util",
- "pin-project-lite",
 ]
 
 [[package]]
@@ -6586,7 +6544,6 @@ dependencies = [
  "fixedbitset",
  "once_cell",
  "petgraph 0.8.3",
- "rust_decimal",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -6595,7 +6552,6 @@ dependencies = [
  "tokio",
  "web-time",
  "zen-expression",
- "zen-tmpl",
  "zen-types",
 ]
 
@@ -6606,7 +6562,6 @@ dependencies = [
  "ahash",
  "anyhow",
  "bumpalo",
- "csv",
  "jiff",
  "nohash-hasher",
  "once_cell",
@@ -6655,7 +6610,6 @@ dependencies = [
  "ahash",
  "hipstr",
  "indexmap 2.14.2",
- "nohash-hasher",
  "rust_decimal",
  "rust_decimal_macros",
  "serde",
