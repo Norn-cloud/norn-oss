@@ -29,7 +29,9 @@ use crate::ratchet::parse_cfg_attr_metas;
 use crate::{BaselineError, ScanError, Violation, violation};
 
 /// Lint levels, weakest first. `expect` reads as `allow`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Level {
     /// `allow` or `expect`.
     Allow,
@@ -194,21 +196,26 @@ pub fn inner_levels(root: &Path) -> Result<BTreeMap<String, BTreeMap<String, Lev
 
 pub(crate) type InnerLevels = BTreeMap<String, BTreeMap<String, Level>>;
 
+pub(crate) fn file_inner_levels(file: &syn::File) -> Result<BTreeMap<String, Level>, syn::Error> {
+    let mut file_levels: BTreeMap<String, Level> = BTreeMap::new();
+    for attr in &file.attrs {
+        if !matches!(attr.style, syn::AttrStyle::Inner(_)) {
+            continue;
+        }
+        apply_inner_level_meta(&attr.meta, false, &mut file_levels)?;
+    }
+    file_levels.retain(|_, level| *level > Level::Allow);
+    Ok(file_levels)
+}
+
 pub(crate) fn measure_inner_levels(
     root: &Path,
     sources: &CrateSources,
 ) -> Result<InnerLevels, ScanError> {
     let mut out = BTreeMap::new();
     for (rel, source) in sources {
-        let mut file_levels: BTreeMap<String, Level> = BTreeMap::new();
-        for attr in &source.syntax.attrs {
-            if !matches!(attr.style, syn::AttrStyle::Inner(_)) {
-                continue;
-            }
-            apply_inner_level_meta(&attr.meta, false, &mut file_levels)
-                .map_err(|e| ScanError::Parse(root.join(rel), e))?;
-        }
-        file_levels.retain(|_, level| *level > Level::Allow);
+        let file_levels =
+            file_inner_levels(&source.syntax).map_err(|e| ScanError::Parse(root.join(rel), e))?;
         if !file_levels.is_empty() {
             out.insert(rel.to_string_lossy().replace('\\', "/"), file_levels);
         }

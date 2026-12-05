@@ -59,6 +59,24 @@ pub struct SourceMetrics {
 }
 
 impl SourceMetrics {
+    pub(crate) fn from_parts(
+        non_test: BTreeMap<String, usize>,
+        rust_test: TestLoc,
+        ratchets: RatchetCounts,
+        raw_json_calls: Vec<String>,
+        rust_comments: Vec<Violation>,
+        inner_levels: InnerLevels,
+    ) -> Self {
+        Self {
+            non_test,
+            rust_test,
+            ratchets,
+            raw_json_calls,
+            rust_comments,
+            inner_levels,
+        }
+    }
+
     /// Check the pinned lint floor and return the measured pin for diagnostics.
     ///
     /// # Errors
@@ -98,7 +116,8 @@ pub fn source_metrics(root: &Path) -> Result<SourceMetrics, ScanError> {
     })
 }
 
-fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
+/// Scans non-doc Rust comments as `(line_number, kind)` pairs.
+pub(crate) fn scan_rust_comments(text: &str) -> Vec<(usize, &'static str)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let body = text
         .get(strip_shebang(text).unwrap_or_default()..)
@@ -106,7 +125,7 @@ fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
     let mut cursor = Cursor::new(body, FrontmatterAllowed::Yes);
     let mut previous = text;
     let mut line = 1usize;
-    let mut violations = Vec::new();
+    let mut hits = Vec::new();
     loop {
         let remaining = cursor.as_str();
         let token = cursor.advance_token().kind;
@@ -121,7 +140,7 @@ fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
         ) {
             "block"
         } else if token == TokenKind::Eof {
-            return violations;
+            return hits;
         } else {
             continue;
         };
@@ -130,14 +149,23 @@ fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
             line = line.saturating_add(prefix.matches('\n').count());
         }
         previous = remaining;
-        violations.push(violation(
-            "non-doc-comment",
-            format!(
-                "{}:{line}: remove the non-doc {kind} comment",
-                path.display()
-            ),
-        ));
+        hits.push((line, kind));
     }
+}
+
+fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
+    scan_rust_comments(text)
+        .into_iter()
+        .map(|(line, kind)| {
+            violation(
+                "non-doc-comment",
+                format!(
+                    "{}:{line}: remove the non-doc {kind} comment",
+                    path.display()
+                ),
+            )
+        })
+        .collect()
 }
 
 fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Result<Vec<String>, ScanError> {

@@ -18,12 +18,12 @@
 //! # Known violations are shrink-only
 //!
 //! [`KNOWN_EDGE_VIOLATIONS`], [`KNOWN_THIRD_PARTY_VIOLATIONS`],
-//! [`NORN_IR_VALIDATE_ALLOWLIST`], [`ratchet`] per-file counts, [`loc_cap`]
-//! non-test LOC ceilings, [`test_loc`] per-crate test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules`
-//! must only shrink (`scripts/baseline-shrink-only.sh`). [`lint_pin`] pins the
-//! lint floor (`lint-pin.json`).
+//! [`NORN_IR_VALIDATE_ALLOWLIST`], [`ratchet`] per-file counts, [`loc_cap`] non-test LOC ceilings,
+//! [`test_loc`] per-crate test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules` must only shrink
+//! (`scripts/baseline-shrink-only.sh`). [`lint_pin`] pins the lint floor (`lint-pin.json`).
 
 pub mod ci {
+    pub mod cache;
     pub mod source;
     pub mod yaml;
 }
@@ -885,7 +885,7 @@ pub const NON_CARGO_SURFACES: &[&str] = &["tools/norn-ts", "packages/norn-sdk", 
 pub const NORN_IR_VALIDATE_ALLOWLIST: &[&str] = &[];
 
 /// One broken skeleton rule.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct Violation {
     /// Stable rule identifier.
     pub rule: &'static str,

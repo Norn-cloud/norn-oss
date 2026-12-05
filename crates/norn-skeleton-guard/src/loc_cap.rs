@@ -394,6 +394,13 @@ fn extract_path_attrs(attrs: &[syn::Attribute]) -> Result<PathAttrs, syn::Error>
     Ok(out)
 }
 
+pub(crate) fn extract_path_attrs_raw(
+    attrs: &[syn::Attribute],
+) -> Result<(Vec<String>, Vec<String>), syn::Error> {
+    let parsed = extract_path_attrs(attrs)?;
+    Ok((parsed.direct, parsed.conditional))
+}
+
 fn push_unique(out: &mut Vec<PathBuf>, path: PathBuf) {
     if !out.contains(&path) {
         out.push(path);
@@ -554,7 +561,7 @@ fn normal_components(rel: &Path) -> Vec<&str> {
 
 /// Returns true only for crate-level integration tests (`crates/<crate>/tests/...`),
 /// never for production modules named `tests` under `crates/<crate>/src/...`.
-fn is_crate_integration_test(rel: &Path) -> bool {
+pub(crate) fn is_crate_integration_test(rel: &Path) -> bool {
     matches!(
         normal_components(rel).as_slice(),
         ["crates", _, "tests", ..]
@@ -564,7 +571,7 @@ fn is_crate_integration_test(rel: &Path) -> bool {
 /// Returns true for Cargo target root files (`lib.rs`, `main.rs`, `build.rs`,
 /// `src/bin/*.rs`, `examples/*.rs`, `benches/*.rs`), which can never be
 /// exempted as `#[cfg(test)]`-only module files.
-fn is_crate_root(rel: &Path) -> bool {
+pub(crate) fn is_crate_root(rel: &Path) -> bool {
     matches!(
         normal_components(rel).as_slice(),
         ["crates", _, "build.rs"]
@@ -705,6 +712,16 @@ impl<'ast> Visit<'ast> for TestFnSpans {
             syn::visit::visit_item_fn(self, node);
         }
     }
+}
+
+/// Measures `(total_lines, non_test_lines, test_item_lines)` for one parsed file.
+pub(crate) fn measure_file_loc(source: &str, file: &syn::File) -> (usize, usize, usize) {
+    let total = source.lines().count();
+    let mut visitor = CfgTestSpanVisitor::new(source);
+    visitor.visit_file(file);
+    let non_test = visitor.non_test_count();
+    let test_items = test_item_lines(visitor, file);
+    (total, non_test, test_items)
 }
 
 /// Add test-function lines to the already measured `#[cfg(test)]` lines.

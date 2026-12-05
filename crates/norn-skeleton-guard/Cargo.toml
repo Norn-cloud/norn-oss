@@ -9,6 +9,10 @@ description = "Test-only guard enforcing the SKELETON.md crate boundaries (P0-SK
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "norn-guard"
+path = "src/bin/norn_guard.rs"
+
 [dependencies]
 cargo_metadata = "0.23.1"
 syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
@@ -109,3 +113,6 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.release]
+strip = "symbols"
