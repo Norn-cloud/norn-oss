@@ -449,7 +449,7 @@ fn sync_pacing_and_claims_fence_live_leases() {
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() -> Result<(), String> {
+fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
     let theirs = |o: &CellScope, refs: &[&str]| -> String {
         let mut c: Vec<Value> = serde_json::from_str(CFG).unwrap();
         let entry = format!(
@@ -643,7 +643,6 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() -> R
                 && s.due(exp).as_deref() == Some(id)
         );
     }
-    Ok(())
 }
 
 #[test]
@@ -1041,9 +1040,11 @@ fn assert_load_seq(steps: &[LoadStep]) {
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn dataset_manifest_pin_race_forged_and_authz_laws() {
-    let (h, eng) = (install_items(host(), false), ThreeAndOne::default());
-    let ld = load_items(&h, &eng, "u1", None).unwrap();
-    let m = current_manifest(&h, "upload.Items").unwrap().unwrap();
+    let (dataset_host, eng) = (install_items(host(), false), ThreeAndOne::default());
+    let ld = load_items(&dataset_host, &eng, "u1", None).unwrap();
+    let m = current_manifest(&dataset_host, "upload.Items")
+        .unwrap()
+        .unwrap();
     assert!(
         m.hash == ld.manifest
             && m.commit_seq == ld.commit_seq
@@ -1054,7 +1055,7 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
         m.manifest.data.uri,
         format!(
             "s3://uploads/datasets/{}/upload.Items/{}.parquet",
-            h.scope().key(),
+            dataset_host.scope().key(),
             "cd".repeat(32)
         )
     );
@@ -1172,9 +1173,11 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
         })),
         ..ThreeAndOne::default()
     };
-    let l = load_items(&install_items(host(), false), &feng, "u1", None).unwrap();
+    let resumed_load = load_items(&install_items(host(), false), &feng, "u1", None).unwrap();
     assert!(
-        l.rows == 3 && l.data.sha256 == "cd".repeat(32) && feng.landed.lock().unwrap().len() == 1
+        resumed_load.rows == 3
+            && resumed_load.data.sha256 == "cd".repeat(32)
+            && feng.landed.lock().unwrap().len() == 1
     );
 
     let (ah, ae) = (install_items(host(), false), ThreeAndOne::default());
@@ -1397,12 +1400,12 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     let connection = record(&host, "source.Connection", ID);
     assert_eq!(txt(&connection, "status"), Some("failed"));
     assert_eq!(txt(&connection, "watermark"), Some("{}"));
-    assert!(!host.pending_source_captures(ID).unwrap().is_empty());
+    assert_ne!(host.pending_source_captures(ID).unwrap(), []);
 
     let (recovered, _) = sync(&host, &mut claim(T0 + 2), ID, false, T0 + 2);
     assert_eq!(recovered.outcome, "ok");
     assert!(host.host_object("canon.Party", stranded).unwrap().is_some());
-    assert!(host.pending_source_captures(ID).unwrap().is_empty());
+    assert_eq!(host.pending_source_captures(ID).unwrap(), []);
     let connection = record(&host, "source.Connection", ID);
     assert_eq!(txt(&connection, "status"), Some("ok"));
     let watermark: Value = serde_json::from_str(txt(&connection, "watermark").unwrap()).unwrap();

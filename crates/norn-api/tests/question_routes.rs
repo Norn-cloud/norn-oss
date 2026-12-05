@@ -144,27 +144,27 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
     }
     fn access(
         &self,
-        s: &CellScope,
-        a: &str,
-        q: &str,
-        c: ReadCapability,
-        r: Option<&ObjectRecord>,
+        scope: &CellScope,
+        actor: &str,
+        question: &str,
+        capability: ReadCapability,
+        row: Option<&ObjectRecord>,
     ) -> Result<PdpReq, Refusal> {
         let sk = ScopeKey {
-            org: s.org_id.clone(),
-            environment: Some(s.environment_id.clone()),
+            org: scope.org_id.clone(),
+            environment: Some(scope.environment_id.clone()),
             tenant: None,
             workspace: None,
             business_unit: None,
         };
-        let sub = if self.bad_row && r.is_some() {
+        let sub = if self.bad_row && row.is_some() {
             "different-principal"
         } else {
-            a
+            actor
         };
-        let p = VerifiedPrincipal::new(sub, ActorKind::User, None, vec![], BTreeMap::new());
-        let ot = r.map_or(TYPE, |x| &x.object_type).into();
-        let id = r.map_or(q, |x| &x.id).into();
+        let principal = VerifiedPrincipal::new(sub, ActorKind::User, None, vec![], BTreeMap::new());
+        let ot = row.map_or(TYPE, |x| &x.object_type).into();
+        let id = row.map_or(question, |x| &x.id).into();
         let res = ResourceInput {
             object_type: ot,
             id,
@@ -173,16 +173,20 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
         };
         let prof = Binding::Unbound(UnboundProfile::HostedRead);
         Ok(PdpReq::new(
-            &p,
+            &principal,
             Some(sk),
-            format!("fixture.{c:?}"),
+            format!("fixture.{capability:?}"),
             "norn.read",
             res,
             BTreeMap::new(),
             prof,
         ))
     }
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    #[allow(
+        clippy::unwrap_used,
+        clippy::unwrap_in_result,
+        reason = "poisoned fixture locks fail the test"
+    )]
     fn evaluate(
         &self,
         s: &CellStore<E>,
@@ -804,7 +808,7 @@ fn bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
                     }
                 }
                 if suppressed {
-                    assert!(row.totals.is_empty());
+                    assert_eq!(row.totals, Vec::<norn_ir::Decimal>::new());
                 } else {
                     assert_eq!(row.totals, base.totals);
                 }
@@ -972,7 +976,7 @@ fn pack_metrics_and_runtime_marking_laws() {
     }
     assert!(linked);
 
-    let (mut s, base, ctx, rcpt) = marked_cell(Some("metal"));
+    let (mut store, base, ctx, rcpt) = marked_cell(Some("metal"));
     let dels = fkeys()
         .into_iter()
         .map(|key| FactWriteRow::Delete {
@@ -980,7 +984,7 @@ fn pack_metrics_and_runtime_marking_laws() {
             key,
         })
         .collect();
-    cev(&mut s, &ctx.scope, CLOCK + 1000, dels, vec![]);
+    cev(&mut store, &ctx.scope, CLOCK + 1000, dels, vec![]);
     let gold: Vec<MetricFilter> =
         serde_json::from_str(r#"[{"path":{"property":"metal"},"operator":"eq","value":"gold"}]"#)
             .unwrap();
@@ -990,24 +994,24 @@ fn pack_metrics_and_runtime_marking_laws() {
             d.norn.default_filters.clone_from(&gold);
         }
     }
-    let mut q = base.question().clone();
-    (q.dimensions, q.filters, q.freshness) = (
+    let mut question = base.question().clone();
+    (question.dimensions, question.filters, question.freshness) = (
         vec![],
         vec![],
         FreshnessPolicy::AsOf {
             at: UtcTimestamp(K1_T.into()),
         },
     );
-    let def_plan = admit_on(&s, &defs, &q);
+    let def_plan = admit_on(&store, &defs, &question);
     assert!(def_plan.sums().iter().all(|x| x.filters == gold));
     let plans = [
-        (asof_plan(&s, &base, K1_T), None),
+        (asof_plan(&store, &base, K1_T), None),
         (def_plan, Some("/norn/defaultFilters/0")),
     ];
-    let (h, ccut) = (qhost(s), cut(&rcpt));
+    let (host, ccut) = (qhost(store), cut(&rcpt));
     for (p, ptr) in plans {
         let d = get_answer(
-            &h,
+            &host,
             &dsq(),
             Some("reader"),
             Q,
@@ -1018,7 +1022,7 @@ fn pack_metrics_and_runtime_marking_laws() {
         assert!(d.diagnostics.iter().any(|x| x.code == MARKED_HISTORY
             && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
     }
-    let live = Fx(h, Rt::new(base, ctx));
+    let live = Fx(host, Rt::new(base, ctx));
     let mut tr = tq("any", WEEK);
     (tr.known_as_of, tr.now_ms) = (Some(rcpt.body.commit_seq), Some(rcpt.body.logical_time));
     assert!(
@@ -1049,10 +1053,12 @@ fn pack_metrics_and_runtime_marking_laws() {
     let (s, p, c, r) = marked_cell(Some("loss"));
     let kh = keyed_revision_handle(&KEY, &s.verified_head().unwrap().hash);
     let fx = Fx(qhost(s), Rt::new(p, c));
-    let a = fx.live("auditor");
-    let tr = fx.tr_ok("auditor", &a.lineage_ref, WEEK);
+    let answer = fx.live("auditor");
+    let tr = fx.tr_ok("auditor", &answer.lineage_ref, WEEK);
     let kr = keyed_receipt_handle(&KEY, &r.hash);
-    assert!(a.revision.hash == kh && tr.result.revision.hash == kh && tr.contributions.len() == 4);
+    assert!(
+        answer.revision.hash == kh && tr.result.revision.hash == kh && tr.contributions.len() == 4
+    );
     for c in &tr.contributions {
         assert!(
             c.fact_digest.is_none()
@@ -1099,7 +1105,11 @@ impl SqlEngine for TxHook {
     fn execute_batch(&self, q: &str) -> Result<(), CellError> {
         self.inner.execute_batch(q)
     }
-    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    #[allow(
+        clippy::unwrap_used,
+        clippy::unwrap_in_result,
+        reason = "poisoned fixture locks fail the test"
+    )]
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if let Some(fire) = self.before_tx.lock().unwrap().take() {
             fire();

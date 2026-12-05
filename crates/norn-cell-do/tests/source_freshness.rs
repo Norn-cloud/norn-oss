@@ -56,17 +56,11 @@ const FIX: &[(&str, &[&str])] = &[
 const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}}]"#;
 const CTMPL: &str = r#"{"id":"","system":"erpnext","label":"ERPNext REST","target":"http://erpnext.example:8000","auth":"api_key","status":"ok","last_sync_started_at":"2026-11-12T12:00:00Z","last_sync_ended_at":"2026-11-12T12:00:10Z","last_trigger":"manual","watermark":"{}","rows_read":0,"rows_landed":0,"rows_quarantined":0,"quarantine_reasons":"{}","last_error_code":null,"last_error_message":null,"connector_id":"erpnext.rest.connector","source_schema_id":"erpnext.rest.source","mapping_id":""}"#;
 
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn j(s: &str) -> Value {
     serde_json::from_str(s).unwrap()
 }
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 pub(crate) fn catalog_artifacts(systems: &[&str]) -> Vec<ArtifactEnvelope> {
     let mut catalog = if systems.is_empty() {
         rest::rest_catalog(&[])
@@ -84,10 +78,7 @@ pub(crate) fn catalog_artifacts(systems: &[&str]) -> Vec<ArtifactEnvelope> {
     catalog
 }
 
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 pub(crate) fn admit_and_build_install(
     artifacts: &[ArtifactEnvelope],
     installed_at: u64,
@@ -100,7 +91,8 @@ pub(crate) fn admit_and_build_install(
 
 #[allow(
     clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
+    clippy::indexing_slicing,
+    reason = "fixed source fixture"
 )]
 pub(crate) fn erpnext_pages(bump: Option<(&str, &str)>) -> rest::RecordedPages {
     let mut pages = rest::recorded("erpnext").unwrap();
@@ -149,10 +141,7 @@ pub(crate) fn sync_erpnext_host(
     drive_sync(host, scope, ("erpnext.rest", cfg, "ok"), now, pages);
 }
 
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 pub(crate) fn commit_order_line(
     s: &mut CellStore<NativeEngine>,
     sc: &CellScope,
@@ -219,10 +208,7 @@ struct Env {
     d: DerivedQuestions,
 }
 impl Env {
-    #[allow(
-        clippy::unwrap_used,
-        reason = "source freshness fixture and response shape are fixed"
-    )]
+    #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
     fn from(s: CellStore<NativeEngine>, sc: CellScope) -> Self {
         let (h, p) = fixture_host(s, sc.clone(), FIX).unwrap();
         Self {
@@ -254,7 +240,8 @@ impl Env {
     }
     #[allow(
         clippy::unwrap_used,
-        reason = "source freshness fixture and response shape are fixed"
+        clippy::indexing_slicing,
+        reason = "fixed source fixture"
     )]
     fn q(&self, ty: &str, dp: &str) -> Value {
         let rt = self.d.questions(&self.h).unwrap();
@@ -276,10 +263,7 @@ impl Env {
     fn oq(&self) -> Value {
         self.q("canon.OrderLine", "due_at")
     }
-    #[allow(
-        clippy::unwrap_used,
-        reason = "source freshness fixture and response shape are fixed"
-    )]
+    #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
     fn eval_raw(&self, a: Option<&str>, now: u64, q: &Value) -> Response {
         let rt = self.d.questions_at(&self.h, now).unwrap();
         self.http(
@@ -297,7 +281,8 @@ impl Env {
     }
     #[allow(
         clippy::unwrap_used,
-        reason = "source freshness fixture and response shape are fixed"
+        clippy::indexing_slicing,
+        reason = "fixed source fixture"
     )]
     fn trace(&self, a: Option<&str>, now: u64, q: &Value, ans: &Value, pin: bool) -> Value {
         let rt = self.d.questions_at(&self.h, now).unwrap();
@@ -312,10 +297,7 @@ impl Env {
     }
 }
 
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn open_store(sys: &[&str], path: Option<&Path>) -> (CellStore<NativeEngine>, CellScope) {
     static ERP: OnceLock<(Model, InstalledDefinitionInput)> = OnceLock::new();
     let (m, i) = if sys == ["erpnext"] {
@@ -332,17 +314,11 @@ fn open_store(sys: &[&str], path: Option<&Path>) -> (CellStore<NativeEngine>, Ce
     s.install_definitions(m, i, Some(0), &sc.key()).unwrap();
     (s, sc)
 }
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn erp_prof() -> PullProfile {
     rest::profile("erpnext").unwrap()
 }
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn drive_sync(
     h: &DevHost<NativeEngine>,
     sc: &CellScope,
@@ -395,9 +371,10 @@ fn sync_named(
     drive_sync(h, sc, (id, &cfg, exp), now, pages);
 }
 #[allow(
+    clippy::indexing_slicing,
     clippy::panic,
     clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
+    reason = "fixed source fixture"
 )]
 fn cbatch(sc: &CellScope, id: &str, map: &str, st: &str, wm: &str, ts: u64) -> CommitBatch {
     let mut v = j(CTMPL);
@@ -418,10 +395,7 @@ fn cbatch(sc: &CellScope, id: &str, map: &str, st: &str, wm: &str, ts: u64) -> C
         ..CommitBatch::default()
     }
 }
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn polls(
     s: &mut CellStore<NativeEngine>,
     sc: &CellScope,
@@ -435,10 +409,7 @@ fn polls(
     }
     *s = cell.into_store();
 }
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn seed_cur(s: &mut CellStore<NativeEngine>, conn: &str, cur: &str, now: u64) {
     let bind = s.read().active_mapping_binding(MAP).unwrap().unwrap();
     let lease = s.acquire_source_lease(conn, "seed", now, 60_000).unwrap();
@@ -453,10 +424,7 @@ fn seed_cur(s: &mut CellStore<NativeEngine>, conn: &str, cur: &str, now: u64) {
     s.release_source_lease(conn, &lease.lease_id, lease.generation)
         .unwrap();
 }
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn ing1(
     h: &DevHost<NativeEngine>,
     conn: &str,
@@ -497,10 +465,7 @@ fn ing1(
     out
 }
 impl Env {
-    #[allow(
-        clippy::unwrap_used,
-        reason = "source freshness fixture and response shape are fixed"
-    )]
+    #[allow(clippy::unwrap_used, reason = "fixed source fixture")]
     fn party(
         &self,
         conn: &str,
@@ -549,11 +514,7 @@ fn pwm(ov: &str, pv: &str) -> String {
 }
 
 #[test]
-#[allow(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::panic, clippy::unwrap_used, reason = "fixed source fixture")]
 fn native_clock_aging_ivm_and_failure_freshness_laws() {
     let (mut s, sc) = open_store(&[], None);
     commit_order_line(&mut s, &sc, T0, "order-poll-1", "5", vec![]);
@@ -647,11 +608,7 @@ fn native_clock_aging_ivm_and_failure_freshness_laws() {
 }
 
 #[test]
-#[allow(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::panic, clippy::unwrap_used, reason = "fixed source fixture")]
 fn cursor_disclosure_pinned_trace_multi_source_and_tenant_connect_laws() {
     let e = Env::open(&["erpnext"]);
     sync_erpnext_host(&e.h, &e.sc, CFG, T0, erpnext_pages(None));
@@ -750,10 +707,7 @@ fn cursor_disclosure_pinned_trace_multi_source_and_tenant_connect_laws() {
 }
 
 #[test]
-#[allow(
-    clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
-)]
+#[allow(clippy::unwrap_used, reason = "fixed source fixture")]
 fn quarantine_sibling_correction_and_uncommitted_partial_laws() {
     let e = Env::open(&["erpnext"]).conns(&["erpnext.a", "erpnext.b"]);
     let pages = erpnext_pages(None);
@@ -881,7 +835,7 @@ fn quarantine_sibling_correction_and_uncommitted_partial_laws() {
 #[allow(
     clippy::indexing_slicing,
     clippy::unwrap_used,
-    reason = "source freshness fixture and response shape are fixed"
+    reason = "fixed source fixture"
 )]
 fn deep_poll_history_rebind_rewind_and_tamper_laws() {
     const POLLS: u64 = 4_105;

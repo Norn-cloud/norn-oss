@@ -409,7 +409,7 @@ fn native_order_identities_and_exception_trees() {
 }
 
 #[rustfmt::skip]
-#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixed fixture shape")]
 fn adm_fix() -> (Value, DeonticRule, DeonticRule) {
     let mut w: Vec<Value> = serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json")).expect("e");
     let mut ent = w.remove(0);
@@ -422,13 +422,13 @@ fn adm_fix() -> (Value, DeonticRule, DeonticRule) {
     (ent, lo, hi)
 }
 #[rustfmt::skip]
-#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixed fixture shape")]
 fn run_rules(mut ent: Value, rules: Value, base: &[ArtifactEnvelope]) -> Vec<norn_checker::Diagnostic> {
     ent["payload"]["extensions"] = Value::Object([(NORMATIVE_SLOT.into(), rules)].into_iter().collect());
     check_set(&[serde_json::from_value(ent).expect("a")], base)
 }
 #[rustfmt::skip]
-#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixed fixture shape")]
 fn check_layered(ent: Value, base_r: &impl serde::Serialize, hi: &DeonticRule) -> Vec<norn_checker::Diagnostic> {
     let (mut hi, mut inst, mut cand) = (hi.clone(), ent.clone(), ent);
     inst["payload"]["extensions"] = json!({NORMATIVE_SLOT: [base_r]});

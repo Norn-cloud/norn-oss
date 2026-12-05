@@ -43,11 +43,27 @@ struct Cell<E: SqlEngine> {
     tok: TokenPrincipals,
 }
 impl<E: SqlEngine> Cell<E> {
-    fn at(&mut self, m: &str, p: &str, q: &str, a: Option<&str>, t: u64, b: &str) -> Response {
-        self.t.handle(&self.tok, &hreq(m, p, q, a, t, b))
+    fn at(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        actor: Option<&str>,
+        now: u64,
+        body: &str,
+    ) -> Response {
+        self.t
+            .handle(&self.tok, &hreq(method, path, query, actor, now, body))
     }
-    fn call(&mut self, m: &str, p: &str, q: &str, a: Option<&str>, b: &str) -> Response {
-        self.at(m, p, q, a, NOW, b)
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        actor: Option<&str>,
+        body: &str,
+    ) -> Response {
+        self.at(method, path, query, actor, NOW, body)
     }
     fn get(&mut self, p: &str, a: Option<&str>) -> Response {
         self.call("GET", p, &sq(self.t.scope()), a, "")
@@ -200,9 +216,9 @@ fn assert_outsider_responses_match(
     }
 }
 
-fn problem(response: Response, status: u16, error: &str) -> Value {
+fn problem(response: &Response, status: u16, error: &str) -> Value {
     assert_eq!(response.status, status, "{}", response.body);
-    let doc = json_of(&response);
+    let doc = json_of(response);
     assert_eq!(doc["code"], error);
     doc
 }
@@ -248,7 +264,7 @@ fn only_the_scoped_owner_can_provision_a_valid_submission() {
     let body = sub(&artifacts);
     let mut cell = open(&path, &sc);
     let denial = cell.prov(None, &body);
-    problem(denial.clone(), 403, "authz.denied");
+    problem(&denial, 403, "authz.denied");
     let denied = [
         ua("admin"),
         ua("member"),
@@ -297,7 +313,7 @@ fn only_the_scoped_owner_can_provision_a_valid_submission() {
     invalid_deps[0] = patch(first, "dependencies", deps);
     let reserved_id = patch(first, "artifactId", json!("core.Forged.entity"));
     let refusal = |cell: &mut Cell<NativeEngine>, body: &str, status, error| {
-        let doc = problem(cell.prov(Some(&owner), body), status, error);
+        let doc = problem(&cell.prov(Some(&owner), body), status, error);
         assert!(!cell.t.is_provisioned());
         doc
     };
@@ -317,7 +333,7 @@ fn only_the_scoped_owner_can_provision_a_valid_submission() {
     let doc = refusal(&mut cell, &wrong, 409, BASE_MISMATCH);
     assert!(js(&doc, "explanation").contains(&base_hash));
     let doc = refusal(&mut cell, &sub(&invalid_deps), 422, PROVISION_REFUSED);
-    assert!(!doc["diagnostics"].as_array().unwrap().is_empty());
+    assert_ne!(doc["diagnostics"].as_array().unwrap(), &Vec::<Value>::new());
     let doc = refusal(&mut cell, &sub(&[SHADOW.into()]), 422, PROVISION_REFUSED);
     assert!(doc["diagnostics"].to_string().contains("core.code"));
     let at = artifacts.len() - 1;
@@ -376,7 +392,7 @@ fn only_the_scoped_owner_can_provision_a_valid_submission() {
     assert_eq!(receipt["outcome"], "provisioned");
     assert_eq!(receipt["definitionsVersion"], 1);
     assert_eq!(receipt["baseSha256"], base_hash);
-    assert!(!js(&receipt, "cellId").is_empty());
+    assert_ne!(js(&receipt, "cellId"), "");
     assert_eq!(js(&receipt, "receiptSha256").len(), 64);
     assert!(cell.t.is_provisioned());
     for role in ROLES {
@@ -419,7 +435,7 @@ fn replay_keeps_the_receipt_and_pins_the_original_base() {
             NOW + 120,
             different,
         );
-        problem(response, 409, codes::PROVISION_CONFLICT);
+        problem(&response, 409, codes::PROVISION_CONFLICT);
     }
     drop(cell);
     let trusted = base::trusted_base().unwrap();
@@ -441,7 +457,7 @@ fn replay_keeps_the_receipt_and_pins_the_original_base() {
     let mut cell = open(&path, &sc);
     cell.t = cell.t.with_base(later);
     replay(&mut cell, NOW);
-    problem(cell.prov(Some(&owner), &wrong), 409, codes::BASE_MISMATCH);
+    problem(&cell.prov(Some(&owner), &wrong), 409, codes::BASE_MISMATCH);
 }
 
 #[test]
@@ -519,7 +535,7 @@ fn only_verified_members_learn_that_a_scope_is_vacant() {
         ] {
             let response = vacant.call(method, path, &query, Some(&member), "{}");
             assert_eq!(
-                keys(problem(response, 404, codes::NOT_PROVISIONED)),
+                keys(problem(&response, 404, codes::NOT_PROVISIONED)),
                 denied_keys
             );
         }
@@ -571,7 +587,7 @@ fn organizations_are_isolated_while_environments_share_principals() {
         assert_ne!(response.status, 200);
     }
     for set in [&plain, &full] {
-        problem(cell_b.prov(Some(&own_a), &sub(set)), 403, "authz.denied");
+        problem(&cell_b.prov(Some(&own_a), &sub(set)), 403, "authz.denied");
     }
     let objects = "/v1/objects/canon.Item";
     assert_eq!(cell_b.get(objects, Some(&admin)).status, 403);
@@ -584,7 +600,7 @@ fn organizations_are_isolated_while_environments_share_principals() {
 
     let mut dev_cell = open(&dir.path().join("dev.sqlite"), &dev);
     problem(
-        dev_cell.defs(Some(&own_a), NOW),
+        &dev_cell.defs(Some(&own_a), NOW),
         404,
         codes::NOT_PROVISIONED,
     );
@@ -718,11 +734,11 @@ fn seeded_cells_reject_provisioning_and_only_list_permitted_decisions() {
     let body = sub(&tset(true));
     assert_eq!(initial.status, 200);
     problem(
-        existing.prov(Some(&owner), &body),
+        &existing.prov(Some(&owner), &body),
         409,
         codes::PROVISION_CONFLICT,
     );
-    problem(existing.prov(Some(&admin), &body), 403, "authz.denied");
+    problem(&existing.prov(Some(&admin), &body), 403, "authz.denied");
     assert_eq!(existing.defs(Some(&owner), NOW), initial);
 
     let mut artifacts = j(include_str!(
@@ -750,7 +766,7 @@ fn seeded_cells_reject_provisioning_and_only_list_permitted_decisions() {
         if role == "unkeyed" {
             assert_eq!(inbox(&mut cell, &admin).status, 403);
             let response = cell.post("/v1/decisions/dec_any:decide", Some(&admin), decision);
-            problem(response, 404, "decision.not_found");
+            problem(&response, 404, "decision.not_found");
             continue;
         }
         let admin_view = json_of(&inbox(&mut cell, &admin));
@@ -826,7 +842,7 @@ fn runtime_types_and_completed_uploads_survive_restart() {
                 "snapshot":[{"dataset":"upload","record":rec}]})
             .to_string();
             let response = route(&mut conn, &cell, "/v1/observations:load", &body).response;
-            problem(response, 403, "authz.denied");
+            problem(&response, 403, "authz.denied");
         }
         assert_eq!(kept_upload(host, "u-forged").unwrap(), None);
         let begin = r#"{"fileName":"sales.csv","contentType":"text/csv","size":30}"#;
@@ -851,7 +867,7 @@ fn runtime_types_and_completed_uploads_survive_restart() {
     let kept = kept_upload(host, &id).unwrap().unwrap();
     assert_eq!(kept.sha256, sha);
     assert_eq!(kept.file_name, "sales.csv");
-    assert!(!kept.owner.is_empty());
+    assert_ne!(kept.owner, "");
     let mut conn = Connect::new(&scope, "[]", S3).unwrap();
     let define = format!("/v1/uploads/{id}:define");
     for (body, status) in [
@@ -902,14 +918,14 @@ fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
     assert_outsider_responses_match(&mut broken, &mut vacant, &scope, &callers);
     for role in ROLES {
         let response = broken.defs(Some(&ua(role)), NOW);
-        let doc = problem(response, 503, codes::UNOPENABLE);
+        let doc = problem(&response, 503, codes::UNOPENABLE);
         let detail = doc["explanation"]
             .as_str()
             .is_some_and(|text| text.contains("schema mismatch"));
         assert_eq!(detail, matches!(role, "owner" | "admin"));
     }
     problem(
-        broken.prov(Some(&owner), &sub(&artifacts)),
+        &broken.prov(Some(&owner), &sub(&artifacts)),
         503,
         codes::UNOPENABLE,
     );
@@ -931,7 +947,7 @@ fn unopenable_cells_are_opaque_and_internal_failures_log_incidents() {
     let response = cell.post(install, Some(&ua("admin")), dashboard);
     assert!(switch.disarm());
     assert!(!response.body.contains("injected fault"));
-    let doc = problem(response, 500, "host.error");
+    let doc = problem(&response, 500, "host.error");
     let id = js(&doc, "incidentId");
     assert!(id.starts_with("inc-"));
     let log = incident::recent();
