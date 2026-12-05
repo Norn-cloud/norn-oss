@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+if [[ -f ${NORN_GUARD_BIN:-} && -x ${NORN_GUARD_BIN:-} ]]; then
+  bin=$NORN_GUARD_BIN
+  [[ $bin == */* ]] || bin="./$bin"
+elif [[ -x $root/crates/norn-skeleton-guard/target/release/norn-guard ]]; then
+  bin=$root/crates/norn-skeleton-guard/target/release/norn-guard
+elif [[ -x $root/target/release/norn-guard ]]; then
+  bin=$root/target/release/norn-guard
+elif ! bin=$(command -v norn-guard); then
+  printf '%s\n' 'pre-push: build or install norn-guard to run the push check.' >&2
+  [[ ${NORN_GUARD_STRICT:-0} != 1 ]]
+  exit
+fi
+
+base=${NORN_CI_BASE:-oss/main}
+if [[ $base == oss/main ]] && ! git rev-parse --verify --quiet 'oss/main^{commit}' > /dev/null; then
+  base=origin/main
+fi
+exec "$bin" check --root "$root" --base "$base"

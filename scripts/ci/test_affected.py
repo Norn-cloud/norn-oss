@@ -168,15 +168,17 @@ class WorkflowTests(unittest.TestCase):
     def test_pull_requests_have_at_most_three_runner_groups(self):
         self.assertLessEqual(len(affected.GROUPS), 3)
         task = self.jobs["test"]["strategy"]["matrix"]["task"]
-        self.assertEqual(task, "${{ fromJSON(needs.core.outputs.groups) }}")
+        self.assertEqual(task, "${{ fromJSON(needs.plan.outputs.groups) }}")
         self.assertEqual(self.jobs["cache"]["strategy"]["matrix"]["task"], ["core", *affected.GROUPS])
 
-    def test_matrix_requires_core_and_nonempty_group_output(self):
+    def test_core_and_matrix_depend_on_plan(self):
         test = self.jobs["test"]
-        needs = test["needs"]
-        self.assertIn("core", [needs] if isinstance(needs, str) else needs)
-        self.assertIn("needs.core.result == 'success'", test["if"])
-        self.assertIn("needs.core.outputs.groups != '[]'", test["if"])
+        self.assertEqual(self.jobs["core"]["needs"], ["plan"])
+        self.assertEqual(test["needs"], ["plan"])
+        self.assertEqual(self.jobs["cache"]["needs"], ["core", "test"])
+        self.assertEqual(self.jobs["ci"]["needs"], ["plan", "core", "test"])
+        self.assertIn("needs.plan.result == 'success'", test["if"])
+        self.assertIn("needs.plan.outputs.groups != '[]'", test["if"])
         self.assertNotIn("always()", test["if"])
 
     def test_core_caches_the_guard_target(self):
@@ -204,17 +206,18 @@ class WorkflowTests(unittest.TestCase):
 
     def test_summary_accepts_only_the_expected_matrix_skip(self):
         step = self.jobs["ci"]["steps"][0]
-        self.assertEqual(step["env"]["TEST_GROUPS"], "${{ needs.core.outputs.groups }}")
-        for event, core, groups, expected in (
-            ("pull_request", "success", "[]", 0),
-            ("pull_request", "success", '["checks"]', 1),
-            ("pull_request", "failure", "[]", 1),
-            ("push", "success", "[]", 1),
+        self.assertEqual(step["env"]["TEST_GROUPS"], "${{ needs.plan.outputs.groups }}")
+        for event, plan, core, groups, expected in (
+            ("pull_request", "success", "success", "[]", 0),
+            ("pull_request", "success", "success", '["checks"]', 1),
+            ("pull_request", "success", "failure", "[]", 1),
+            ("pull_request", "failure", "skipped", "", 1),
+            ("push", "success", "success", "[]", 1),
         ):
-            with self.subTest(event=event, core=core, groups=groups):
+            with self.subTest(event=event, plan=plan, core=core, groups=groups):
                 result = subprocess.run(
                     ["/bin/bash", "-c", step["run"]],
-                    env={"EVENT": event, "DRAFT": "false", "CORE": core,
+                    env={"EVENT": event, "DRAFT": "false", "PLAN": plan, "CORE": core,
                          "TEST_GROUPS": groups, "TEST": "skipped"},
                     capture_output=True, text=True, check=False,
                 )
