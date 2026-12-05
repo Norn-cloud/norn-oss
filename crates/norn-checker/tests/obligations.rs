@@ -2,8 +2,6 @@
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
-    clippy::too_many_lines,
-    clippy::arithmetic_side_effects,
     missing_docs,
     reason = "protected challenge regression tests"
 )]
@@ -177,7 +175,9 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
     rev.reverse();
     let rch = auth.challenge(&dsc(&rev), &r0).expect("r");
     diff(&c0, &rch);
-    let sp = ds(&rev[..rev.len() - 3], &rev[rev.len() - 3..]);
+    let split = rev.len().checked_sub(3).expect("three base artifacts");
+    let (candidate, base) = rev.split_at(split);
+    let sp = ds(candidate, base);
     assert_ne!(auth.challenge(&sp, &r0).expect("s").sha256(), rch.sha256());
 
     let mut sn = docs.clone();
@@ -457,7 +457,7 @@ fn conjunctive_and_projected_specialisation_reuse_and_recheck() {
     let mut ex = docs[3].clone();
     (ex["artifactId"], ex["payload"]["id"]) = (json!("jewelry.extra.law"), json!("jewelry.extra"));
     let r = spec(std::slice::from_ref(&ex), &docs, &bc, &bs, &p0);
-    assert!(r.reused.len() == 1 && r.reused[0].rule == SPEC_RULE && r.recheck.len() + 1 == goals(&r.challenge).len());
+    assert!(r.reused.len() == 1 && r.reused[0].rule == SPEC_RULE && r.recheck.len().checked_add(1) == Some(goals(&r.challenge).len()));
     let sh = "b".repeat(64);
     assert_eq!(spec(std::slice::from_ref(&ex), &docs, &bc, &bs, &[]).reused, []);
     assert_eq!(spec(std::slice::from_ref(&ex), &docs, &bc, &bs, &[PriorEvidence { pins: &ev0[0].0, result_sha256: &sh, record: &ev0[0].1 }]).reused, []);
@@ -474,7 +474,7 @@ fn conjunctive_and_projected_specialisation_reuse_and_recheck() {
     let la = act("jewelry.accept_lot.action", "jewelry.accept_lot", "jewelry.Lot.entity", "jewelry.Lot", "accepted");
     let dj = spec(&[lot.clone(), la.clone()], &docs, &layered_authority, &ml_s, &mp);
     let sp = gpos(&dj.challenge, SHIP, "preservation", Some(&so));
-    assert!(dj.reused.len() == 3 && dj.reused.iter().all(|e| e.rule == PROJECTED_RULE) && dj.reused.iter().any(|e| e.goal_index == sp) && dj.reused.len() + dj.recheck.len() == goals(&dj.challenge).len());
+    assert!(dj.reused.len() == 3 && dj.reused.iter().all(|e| e.rule == PROJECTED_RULE) && dj.reused.iter().any(|e| e.goal_index == sp) && dj.reused.len().checked_add(dj.recheck.len()) == Some(goals(&dj.challenge).len()));
     let sa = act("jewelry.ship_sales_order.action", "jewelry.ship_sales_order", "erpnext.SalesOrder.entity", "erpnext.SalesOrder", "shipped");
     for (ext, rechk) in [(vec![lot, la, sa], true), (vec![v2_ext(&docs[0], "jewelry", "jewelry__tag")], false)] {
         let tc = spec(&ext, &docs, &layered_authority, &ml_s, &mp);

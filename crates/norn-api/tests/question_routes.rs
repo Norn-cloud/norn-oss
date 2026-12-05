@@ -4,8 +4,6 @@
     clippy::expect_used,
     clippy::indexing_slicing,
     clippy::panic,
-    clippy::too_many_lines,
-    clippy::unwrap_used,
     missing_docs,
     reason = "question route conformance"
 )]
@@ -184,6 +182,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for Rt {
             prof,
         ))
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn evaluate(
         &self,
         s: &CellStore<E>,
@@ -228,15 +227,18 @@ impl<E: SqlEngine> Fx<E> {
     fn ans(&self, a: Option<&str>) -> Result<DisclosedAnswer, Refusal> {
         get_answer(&self.0, &dsq(), a, Q, &self.1)
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn live(&self, a: &str) -> QueryResult {
         self.ans(Some(a)).unwrap().live().unwrap().clone()
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn hist(&self, a: &str) -> HistoricalQuestionResult {
         self.ans(Some(a)).unwrap().historical().unwrap().clone()
     }
     fn tr(&self, a: Option<&str>, q: &TraceQuery) -> Result<DisclosedTrace, Refusal> {
         get_numeric_trace(&self.0, q, a, Q, &self.1)
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn tr_ok(&self, a: &str, lin: &str, bkt: &str) -> DisclosedTrace {
         self.tr(Some(a), &tq(lin, bkt)).unwrap()
     }
@@ -267,6 +269,7 @@ fn tq(lin: &str, bkt: &str) -> TraceQuery {
     );
     q
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn qhost<E: SqlEngine>(s: CellStore<E>) -> DevHost<E> {
     DevHost::from_store(s, phys(), |_| BTreeMap::new())
         .unwrap()
@@ -278,6 +281,7 @@ fn cut(r: &Receipt) -> KnowledgeCutoff {
         frontier: r.body.commit_seq,
     }
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn wire(d: &impl serde::Serialize) -> String {
     serde_json::to_string(d).unwrap()
 }
@@ -304,6 +308,7 @@ fn fkeys() -> Vec<String> {
         })
         .collect()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn cev(s: &mut CellStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<RuntimeValue>) -> Receipt {
     s.commit(&CommitBatch {
         writes: w,
@@ -314,10 +319,12 @@ fn cev(s: &mut CellStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<Runtime
     .receipt()
     .clone()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn marked_ev(keys: &[String], prop: &str) -> RuntimeValue {
     let m: Vec<_> = keys.iter().map(|k| json!({"objectType": TYPE, "key": k, "propertyProvenance": {(prop): {"markings": ["pii.contact"]}}})).collect();
     RuntimeValue::from_json(json!({"type": "observation.recorded", "mapped": m})).unwrap()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn conv_art(obj: Value, scoped: bool) -> Value {
     let mut v: Value = serde_json::from_str(CONV_TMPL).unwrap();
     if scoped {
@@ -326,6 +333,7 @@ fn conv_art(obj: Value, scoped: bool) -> Value {
     v["payload"]["objectType"] = obj;
     v
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn install_marking(s: &mut CellStore, sc: &str) {
     let m = s.model().clone();
     let mark: Value = serde_json::from_str(MARK_JSON).unwrap();
@@ -352,6 +360,7 @@ fn correction() -> FactWriteRow {
     put(E_ID, 75_000, 72_000, "2026-10-23T12:01:00Z", "gold")
 }
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn cfg(mode: Mode) -> Fx {
     let (mut store, mut plan, mut context) = base_fix();
     let scope = context.scope.clone();
@@ -455,6 +464,7 @@ fn scope_and_principal_denials_are_opaque_before_resolution() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn freshness_and_cutoffs_refuse_inexact_traces() {
     let mut bad = cfg(Mode::Live);
     bad.1.bad_row = true;
@@ -530,6 +540,7 @@ fn compute_refusals_keep_public_codes_and_hide_diagnostics() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn live_route_documents_conform_to_the_generated_sdk() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let openapi = fs::read_to_string(root.join("sdks/openapi/norn-api.openapi.json")).unwrap();
@@ -658,6 +669,7 @@ fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn live_and_historical_revisions_follow_disclosure_policy() {
     for historical in [false, true] {
         let (mut store, mut plan, mut context) = base_fix();
@@ -737,6 +749,7 @@ fn live_and_historical_revisions_follow_disclosure_policy() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
     for mode in [Mode::Live, Mode::Singleton] {
         let fixture = cfg(mode);
@@ -807,6 +820,7 @@ fn bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn lineage_handles_are_keyed_and_short_keys_refuse() {
     let mut fixture = cfg(Mode::Live);
     let public = fixture.live("reader").lineage_ref;
@@ -830,6 +844,7 @@ fn lineage_handles_are_keyed_and_short_keys_refuse() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn quarantine_findings_use_the_readers_disclosure_policy() {
     let (_, plan, context) = base_fix();
     let mut doc = serde_json::to_value(object_type()).unwrap();
@@ -882,6 +897,7 @@ fn quarantine_findings_use_the_readers_disclosure_policy() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn pack_metrics_and_runtime_marking_laws() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let load = |p: &Path| -> ArtifactEnvelope {
@@ -1083,6 +1099,7 @@ impl SqlEngine for TxHook {
     fn execute_batch(&self, q: &str) -> Result<(), CellError> {
         self.inner.execute_batch(q)
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if let Some(fire) = self.before_tx.lock().unwrap().take() {
             fire();
@@ -1114,6 +1131,7 @@ impl SqlEngine for TxHook {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn concurrent_labelled_commit_race_and_fork_world_laws() {
     let run_race = |secret: &str, kind: u8| -> Refusal {
         let dir = tempfile::tempdir().unwrap();

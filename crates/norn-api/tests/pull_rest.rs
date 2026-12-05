@@ -8,7 +8,6 @@
     clippy::too_many_lines,
     clippy::type_complexity,
     clippy::unwrap_in_result,
-    clippy::unwrap_used,
     reason = "recorded REST scenarios"
 )]
 use super::rest::{self, SYSTEMS, admit_and_model, admitted_input, cell_scope, root, secrets};
@@ -50,18 +49,23 @@ const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext R
 const MARK_ENT: &str = r#"{"irVersion":"0.1","artifactId":"upload.markings.entity","kind":"entity","namespace":"upload","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}}]}}"#;
 const LAW_ENT: &str = r#"{"artifactId":"upload.items.qty_nonnegative.law","kind":"law","dependencies":[{"artifactId":"upload.Items.entity","kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","lifecycle":"active","name":"qty_nonnegative","namespace":"upload","provenance":{"source":"system"},"scope":{},"version":"0.1.0","payload":{"id":"qty_nonnegative","lawVersion":"0.1","modality":{"kind":"always"},"owner":"upload","provenance":{"source":"system"},"rationale":"qty_nonnegative","response":{"kind":"predicate","expression":"self.qty >= 0"},"scope":{"objectTypes":["upload.Items"],"root":{"kind":"entity","id":"upload.Items"}},"severity":"error","subject":"upload.Items"}}"#;
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn art(p: &str) -> ArtifactEnvelope {
     rest::artifact(p).unwrap()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn arts() -> Vec<ArtifactEnvelope> {
     rest::artifacts().unwrap()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn prof(s: &str) -> PullProfile {
     rest::profile(s).unwrap()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn rec(s: &str) -> rest::RecordedPages {
     rest::recorded(s).unwrap()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn empty(p: &PullProfile, ds: &str) -> Value {
     rest::empty_page(p, ds).unwrap()
 }
@@ -77,11 +81,13 @@ fn srcs() -> Sources {
 fn srcs_in(sc: &CellScope, cfg: &str) -> Sources {
     Sources::with_allowed_hosts(sc, cfg, &secrets(), HOSTS).unwrap_or_else(|e| panic!("{e}"))
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn host() -> DevHost<NativeEngine> {
     static CAT: OnceLock<(Model, InstalledDefinitionInput)> = OnceLock::new();
     let (m, i) = CAT.get_or_init(|| admit_and_model(&arts()).unwrap());
     rest::installed_host(m.clone(), i.clone(), cell_scope()).unwrap()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn host_in(a: &[ArtifactEnvelope], sc: CellScope) -> DevHost<NativeEngine> {
     let (m, i) = admit_and_model(a).unwrap();
     rest::installed_host(m, i, sc).unwrap()
@@ -96,6 +102,7 @@ fn cnt(xs: &[Ingested], w: &MappingOutcome) -> usize {
     xs.iter().filter(|o| &o.outcome == w).count()
 }
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn pull(
     sys: &str,
     wm: BTreeMap<String, Watermark>,
@@ -127,6 +134,7 @@ fn pull(
     (rows, p.watermarks().clone())
 }
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn feed_for<'a>(profile: &'a PullProfile, request: &HttpRequest) -> &'a str {
     let feed = profile
         .feeds
@@ -135,6 +143,7 @@ fn feed_for<'a>(profile: &'a PullProfile, request: &HttpRequest) -> &'a str {
     &feed.unwrap().dataset
 }
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn sync<E: norn_cell::engine::SqlEngine>(
     host: &DevHost<E>,
     sources: &mut Sources,
@@ -181,6 +190,7 @@ fn request(step: Step) -> HttpRequest {
     }
 }
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn record<E: norn_cell::engine::SqlEngine>(
     host: &DevHost<E>,
     kind: &str,
@@ -190,6 +200,7 @@ fn record<E: norn_cell::engine::SqlEngine>(
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn rest_pull_quarantine_pins_and_scans_extractor_laws() {
     let h = host();
     for sys in SYSTEMS {
@@ -315,6 +326,7 @@ fn rest_pull_quarantine_pins_and_scans_extractor_laws() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     const ERP: &str = "erpnext.rest";
     const ODOO: &str = "odoo.rest";
@@ -391,6 +403,7 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn sync_pacing_and_claims_fence_live_leases() {
     const ODOO: &str = "odoo.rest";
     const ERP: &str = "erpnext.rest";
@@ -435,6 +448,7 @@ fn sync_pacing_and_claims_fence_live_leases() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() -> Result<(), String> {
     let theirs = |o: &CellScope, refs: &[&str]| -> String {
         let mut c: Vec<Value> = serde_json::from_str(CFG).unwrap();
@@ -633,6 +647,7 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() -> R
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn csv_upload_and_kept_upload_record_laws() {
     let m = |id: &str, kind| ColumnChoice {
         id: id.into(),
@@ -793,10 +808,12 @@ impl Uploads for MockUploads {
     fn issued(&self, id: &str, _: &str, uri: &str) -> bool {
         self.record(id).is_some_and(|r| r.uri == uri)
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn presigned_get(&self, u: &str, _: u64, _: u64) -> Option<String> {
         *self.signed.lock().unwrap() += 1;
         Some(format!("https://objects.example/{}", &u["s3://".len()..]))
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn presigned_put(&self, k: &str, _: u64, _: u64) -> Option<(String, String)> {
         *self.signed.lock().unwrap() += 1;
         Some((
@@ -817,9 +834,11 @@ impl Transport for ThreeAndOne {
     fn capabilities(&self) -> EngineCapabilities {
         EngineCapabilities::DUCKDB
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn resumed(&self) -> Option<EngineAnswer> {
         self.resumed.lock().unwrap().take()
     }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
     fn call(&self, call: &EngineCall) -> Option<EngineAnswer> {
         let ans = match call.op.as_str() {
             "land" => {
@@ -884,6 +903,7 @@ impl Transport for ThreeAndOne {
     }
 }
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn install_items(h: DevHost<NativeEngine>, marked: bool) -> DevHost<NativeEngine> {
     let h = h.with_authorizer(UploadsOnly);
     let tbl = parse_csv("sku,qty\nA,1\nB,2\n").unwrap();
@@ -926,6 +946,7 @@ fn install_items(h: DevHost<NativeEngine>, marked: bool) -> DevHost<NativeEngine
     install(&h, &built, T0).unwrap();
     h
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn items_rev_host() -> DevHost<NativeEngine> {
     let h = host_with(&[]);
     ensure_upload_records(&h, T0).unwrap();
@@ -945,6 +966,7 @@ fn load_items(
     };
     load_dataset(h, &sq(), Some("loader"), &b, &MockUploads::one(), e, T0)
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn rename_map(h: &DevHost<NativeEngine>, rev: u64) -> ArtifactEnvelope {
     let set: Vec<Value> =
         serde_json::from_str(&h.active_definitions().unwrap().unwrap().canonical_set).unwrap();
@@ -955,6 +977,7 @@ fn rename_map(h: &DevHost<NativeEngine>, rev: u64) -> ArtifactEnvelope {
     m["name"] = json!(format!("Items rows, revision {rev}"));
     serde_json::from_value(m).unwrap()
 }
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn map_pin(h: &DevHost<NativeEngine>) -> (u64, String) {
     let a = h.active_definitions().unwrap().unwrap();
     let set: Vec<Value> = serde_json::from_str(&a.canonical_set).unwrap();
@@ -974,6 +997,7 @@ enum LoadStep {
     Edit,
 }
 
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn assert_load_seq(steps: &[LoadStep]) {
     let (h, eng) = (items_rev_host(), ThreeAndOne::default());
     let (mut bound, mut commits, mut prev_seq) = (BTreeMap::new(), 0usize, 0u64);
@@ -1015,6 +1039,7 @@ fn assert_load_seq(steps: &[LoadStep]) {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn dataset_manifest_pin_race_forged_and_authz_laws() {
     let (h, eng) = (install_items(host(), false), ThreeAndOne::default());
     let ld = load_items(&h, &eng, "u1", None).unwrap();
@@ -1294,6 +1319,7 @@ fn dataset_requests_preserve_first_receipts_through_edits_and_reloads() {
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     const ID: &str = "odoo.rest";
     let good = host();

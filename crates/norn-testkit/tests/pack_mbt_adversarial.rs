@@ -1,9 +1,4 @@
 //! Adversarial and direct-observer tests for `pack_mbt` and `ObservedSqliteCell`.
-#![allow(
-    clippy::expect_used,
-    clippy::too_many_lines,
-    reason = "pack_mbt adversarial test suite"
-)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +39,10 @@ const TICKET: &str = r#"obs_test|[{"k":"e","ns":"obs","n":"Ticket","o":{"name":"
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
 fn rv(js: &str, dks: &[&str]) -> RuntimeObject {
     let mut m: RuntimeObject = serde_json::from_str(js).expect("fixture object");
     for &k in dks {
@@ -73,10 +72,18 @@ fn cnt(r: &DomainCoverageRecorder, id: &str) -> (u64, u64) {
     )
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
 fn fixture_text<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).expect(key)
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
 fn pack_spec(spec: &str) -> Result<AdmittedPack, String> {
     let (name, body) = spec.split_once('|').expect("name|json");
     let mut envelopes = vec![];
@@ -167,6 +174,10 @@ fn cm_spec(c: &mut ObsFact, spec: &str) -> Result<(), String> {
     .map(|_| ())
     .map_err(err)
 }
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
 fn fixture_slice<H: CellHost>(
     cell: &H,
     keys: &[FactKey],

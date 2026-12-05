@@ -1,12 +1,4 @@
 //! Regression checks for conservative normative lowering, structured requirements, and admission.
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::too_many_lines,
-    clippy::panic,
-    clippy::arithmetic_side_effects,
-    reason = "deontic regression tests"
-)]
 
 use crate::checker_fixture::{assert_code, check_set};
 use crate::ir_fixture as ir;
@@ -35,6 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const BASE_NORM: &str = r#"{"law":{"lawVersion":"0.1","id":"sales.approve","owner":"policy-board","severity":"error","rationale":"Manager approval within 48 hours over 10000","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"app","id":"sales"},"objectTypes":["commerce.SalesOrder"]},"subject":"commerce.SalesOrder","condition":"self.total > 10000","modality":{"kind":"eventually"},"timing":{"kind":"within","millis":"172800000"},"response":{"kind":"predicate","expression":"self.managerApproved == true"}},"modality":"obligation","authorityId":"sales-board","authorityVersion":"1","source":{"artifactId":"sales.rules","pointer":"/rules/0","bytes":{"start":0,"end":48}}}"#;
 
+#[allow(
+    clippy::expect_used,
+    reason = "fixed deontic fixtures must parse and lower"
+)]
 fn j(s: &str) -> Value {
     serde_json::from_str(s).expect("json")
 }
@@ -44,6 +40,10 @@ fn zen(s: &str) -> ZenExpression {
 fn pred(s: &str) -> LawResponse {
     LawResponse::Predicate { expression: zen(s) }
 }
+#[allow(
+    clippy::expect_used,
+    reason = "fixed deontic fixtures must parse and lower"
+)]
 fn obligation() -> DeonticRule {
     serde_json::from_str(BASE_NORM).expect("fix")
 }
@@ -54,6 +54,7 @@ fn safety_rule() -> DeonticRule {
     r
 }
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn law_exc(id: &str, ov: &str, c: &str) -> LawException {
     serde_json::from_value(json!({"id":id,"overrides":ov,"condition":c,"rationale":format!("{id} is exempt"),"source":{"artifactId":"sales.rules","pointer":"/rules/0/law/exceptions"}})).expect("exc")
 }
@@ -62,6 +63,7 @@ fn rule_exc(id: &str, ov: &str, c: &str, s: &norn_ir::deontic::RuleSourceSpan) -
     RuleException { id: id.into(), overrides: ov.into(), rationale: id.into(), condition: zen(c), source: s.clone() }
 }
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn requirement() -> StructuredRequirement {
     let mut norm = safety_rule();
     (norm.law.condition, norm.law.response) = (Some(zen("input.active")), pred("input.quantity >= 0.00"));
@@ -79,10 +81,15 @@ fn within_req() -> StructuredRequirement {
     r
 }
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn req_env() -> ZenTypeEnv {
     let i = BTreeMap::from([("active".into(), Type::Bool), ("quantity".into(), Type::Number)]);
     ZenTypeEnv::from_artifact_set(&EntityDefinitions::default(), EnvOptions::default()).expect("e").bind_input(i).expect("i")
 }
+#[allow(
+    clippy::expect_used,
+    reason = "fixed deontic fixtures must parse and lower"
+)]
 fn patch_req(base: &Value, ptr: &str, val: Value) -> StructuredRequirement {
     let mut w = base.clone();
     if let Some(slot) = w.pointer_mut(ptr) {
@@ -112,6 +119,7 @@ fn hset(n: u64) -> hegel::Settings {
 
 #[test]
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn lowering_fragment_defeat_source_and_property() {
     let fix = obligation();
     let (always, never, eventually, until) = (Lm::Always {}, Lm::Never {}, Lm::Eventually {}, Lm::Until { predicate: zen("self.ready") });
@@ -182,6 +190,7 @@ fn lowering_fragment_defeat_source_and_property() {
 
 #[test]
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn structured_safety_fragment_and_nested_bindings() {
     let env = req_env();
     for g in [Dm::Obligation, Dm::Permission, Dm::Prohibition] {
@@ -243,6 +252,7 @@ fn structured_safety_fragment_and_nested_bindings() {
 
 #[test]
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn core_physics_bilingual_views_wording_and_round_trip() {
     let corpus = include_str!("../../../docs/platform/structured-physics.tsv");
     assert_eq!(corpus.lines().count(), 8);
@@ -353,6 +363,7 @@ fn core_physics_bilingual_views_wording_and_round_trip() {
 
 #[test]
 #[rustfmt::skip]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixed deontic fixtures must parse and lower")]
 fn native_order_identities_and_exception_trees() {
     let mut lo = safety_rule();
     let mut hi = lo.clone();
@@ -398,6 +409,7 @@ fn native_order_identities_and_exception_trees() {
 }
 
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn adm_fix() -> (Value, DeonticRule, DeonticRule) {
     let mut w: Vec<Value> = serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json")).expect("e");
     let mut ent = w.remove(0);
@@ -410,11 +422,13 @@ fn adm_fix() -> (Value, DeonticRule, DeonticRule) {
     (ent, lo, hi)
 }
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn run_rules(mut ent: Value, rules: Value, base: &[ArtifactEnvelope]) -> Vec<norn_checker::Diagnostic> {
     ent["payload"]["extensions"] = Value::Object([(NORMATIVE_SLOT.into(), rules)].into_iter().collect());
     check_set(&[serde_json::from_value(ent).expect("a")], base)
 }
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn check_layered(ent: Value, base_r: &impl serde::Serialize, hi: &DeonticRule) -> Vec<norn_checker::Diagnostic> {
     let (mut hi, mut inst, mut cand) = (hi.clone(), ent.clone(), ent);
     inst["payload"]["extensions"] = json!({NORMATIVE_SLOT: [base_r]});
@@ -427,6 +441,7 @@ fn check_layered(ent: Value, base_r: &impl serde::Serialize, hi: &DeonticRule) -
 
 #[test]
 #[rustfmt::skip]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixed deontic fixtures must parse and lower")]
 fn admission_layers_cores_repairs_installation_and_legacy() {
     let (ent, mut lo, mut hi) = adm_fix();
     let run = |rs: &[DeonticRule]| run_rules(ent.clone(), json!(rs), &[]);
@@ -455,7 +470,7 @@ fn admission_layers_cores_repairs_installation_and_legacy() {
     }
     let (entity, obligation_rule, prohibition_rule) = adm_fix();
     let mk_n = |n: usize, sp: usize| -> Vec<_> {
-        (0..n).map(|i| { let mut r = if (sp == 0 && i % 2 == 0) || (sp > 0 && i < sp) { obligation_rule.clone() } else { prohibition_rule.clone() }; (r.law.id, r.source.pointer) = (format!("rule-{i}"), format!("/payload/extensions/norn.normative~11.0.0/{i}")); r }).collect()
+        (0..n).map(|i| { let mut r = if (sp == 0 && i.is_multiple_of(2)) || (sp > 0 && i < sp) { obligation_rule.clone() } else { prohibition_rule.clone() }; (r.law.id, r.source.pointer) = (format!("rule-{i}"), format!("/payload/extensions/norn.normative~11.0.0/{i}")); r }).collect()
     };
     let exh = run_rules(entity.clone(), json!(mk_n(32, 0)), &[]);
     assert_code(&exh, "consistency.diagnosis.unknown");
@@ -550,6 +565,7 @@ fn admission_layers_cores_repairs_installation_and_legacy() {
 
 #[test]
 #[rustfmt::skip]
+#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, reason = "fixed deontic fixtures must parse and lower")]
 fn within_refusals_activation_exception_homes_and_defeasible_proof() {
     let env = req_env();
     let ok = within_req();
@@ -659,6 +675,7 @@ fn within_refusals_activation_exception_homes_and_defeasible_proof() {
 
 #[test]
 #[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
 fn p2p_claim_invoice_norms_admit_and_refuse_closed_fragment() {
     let reg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry");
     let (core, rea) = (reg.join("core/artifacts"), reg.join("packs/rea/artifacts"));

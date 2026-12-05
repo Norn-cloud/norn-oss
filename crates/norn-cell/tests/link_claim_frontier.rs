@@ -1,11 +1,6 @@
 //! Durable indexed link-claim frontier, source `kind == "delete"` bundles,
 //! and governed `mapping.dispute.resolve`.
 #![cfg(feature = "native")]
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::too_many_lines,
-    reason = "link-claim frontier regression suite"
-)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -295,7 +290,7 @@ frontier_cases! {
         let c = wrap(mapped_cell::Fixture::new(|_| {}).open_with(&p, super::common::open_unsynced_store)); let mut cell = Harness { dir: Some(dir), p, c };
         norn_cell::check_link_plans_against_wide_scope(false);
         let mut order = cell.order_snapshot();
-        for step in 1..=1_002_u32 { let target = if step % 2 == 1 { "custodian" } else { "customer" }; capture_provider(&mut cell, &mut order, target, &format!("{step:06}")); }
+        for step in 1..=1_002_u32 { let target = if step.is_multiple_of(2) { "customer" } else { "custodian" }; capture_provider(&mut cell, &mut order, target, &format!("{step:06}")); }
         cell.provider("customer"); cell.equiv();
         let db = cell.db(); let active = "FROM _norn_link_claim_frontier WHERE source_key=?1 AND role='provider' AND active=1";
         assert_eq!(query::<i64>(&db, &format!("SELECT COUNT(*) {active}"), [ORDER_KEY]), 1);
