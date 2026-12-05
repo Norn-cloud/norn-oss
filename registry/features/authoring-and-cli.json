@@ -13,7 +13,7 @@
       "title": "Native TypeScript authoring compile, format, profile, question, and dashboard CLI",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "docs/authoring/README.md",
+        "tools/norn-ts/profile/norn-authoring.d.ts",
         "docs/spec/core/06-composition-config.md"
       ],
       "status": "implemented",
@@ -129,7 +129,7 @@
       "title": "Authoring CLI project init, local dev host, seed, setup, and TypeScript codegen",
       "domain": "authoring-and-cli",
       "specContracts": [
-        "docs/authoring/README.md",
+        "crates/norn-cli/cli.contract.json",
         "docs/spec/core/06-composition-config.md",
         "docs/spec/core/07-world-boundary.md"
       ],

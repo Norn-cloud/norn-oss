@@ -12,18 +12,8 @@ unchanged, preserving route and wire compatibility with the legacy Durable
 Object host. Its answers are byte-identical to native Rust: the host conformance
 suite's differential row checks statuses, bodies and the verified head.
 
-## Modules
-
-| Module | Role |
-|---|---|
-| `engine` | `RivetEngine: SqlEngine`. Each statement blocks on the actor's `SqliteDb` from the cell thread. A transaction is one RivetKit manual transaction. Norn refuses nesting and SQL transaction control before the platform sees them. |
-| `thread` | The actor's cell thread. Every cell call runs there in order, so it is the cell's writer lock: RivetKit runs actions and HTTP callbacks concurrently. A panic is contained: the transaction rolls back and the cell reopens from storage. |
-| `core` | One opened cell (Rivet counterpart of the legacy Durable Object `wasm.rs` `NornCell`). |
-| `actor` | The cell actor (Rivet counterpart of the legacy Durable Object `worker.mjs` `Cell` and `wake.mjs`). It writes nothing in `create` or `on_start`, because RivetKit holds startup writes in memory until startup completes. Provisioning is therefore acknowledged only from a request. Writer admission, a write's deadline update and the wake's final deadline decision share one lock, so a wake never erases a newer writer's recovery wake. Every start reads the cell's storage version first, and a cell this engine refuses fails the start: RivetKit deletes each due schedule row before its handler runs, at the end of a start that succeeds and whenever a trigger comes due, so only an actor that never starts writes nothing to a refused cell. The engine retries the start; a release that reads the cell serves it. |
-| `alarm` | The durable alarm. It is a row in the actor's own database, so it commits or rolls back with its transaction. A RivetKit schedule event is only its trigger, and every start re-arms that trigger from the row. Delivery is at least once, with retry and backoff. |
-| `live` | Live subscriptions (`subscribe.mjs`, `norn.live.v1`). Sockets do not hibernate. |
-| `router` | The public router (Rivet counterpart of the legacy Worker's default export). Requests reach the actor through the engine's gateway, so any runner routes to any cell. |
-| `conformance` (feature) | The host conformance seams and the probe actor. They serve only when `NORN_STAGE=test` and `NORN_CONFORMANCE=synthetic`, and only for the synthetic scope. |
+See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
+[durable alarm](src/alarm.rs) for writer serialization and wake recovery.
 
 ## Building
 
@@ -63,17 +53,6 @@ Object Worker):
 
 See the Rivet runner deployment configuration in the private platform repository for image and rehearsal instructions.
 
-## Conformance
-
-```sh
-NORN_CELL_DO_CONFORMANCE_OUT=$P/reference.json cargo test --locked -p norn-cell-do --test suites conformance_reference::
-NORN_CELL_RIVET=crates/norn-cell-rivet/target/release/norn-cell-rivet \
-  python3 apps/norn-cell-rivet/conformance/conformance.py --reference $P/reference.json --host rivet-native
-```
-
-`--host rivet-native` runs Rivet Engine 3.1.1 in Docker, pinned by digest,
-with two runner processes.
-
 ## RivetKit upgrades
 
 RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). RivetKit may commit its own SQLite schema migrations before `on_start` admits a cell, so:
@@ -82,7 +61,7 @@ RivetKit is pinned at `=3.1.1` (`RIVETKIT_VERSION` in `src/config.rs`). RivetKit
 - the host refuses cells stamped by a different RivetKit version unless that version is in its allowed-upgrade list (`RIVETKIT_CHANNEL`). It admits cells from `ADMISSION_FLOOR`, the lowest `from_storage` the list retains, so retiring a release refuses its cells (`core.engine.upgrade_unsupported`);
 - rollback across a RivetKit version is unsupported: restore from a backup or a point-in-time restore instead.
 
-`scripts/ci/rivetkit_channel.py` (in `core.sh rivet`) compares `Cargo.lock` and the channel with the pull request's base and fails closed without one. Each crate must be one crates.io entry with a checksum. The channel is append-only, and a changed RivetKit (version, source or checksum) needs one new entry at a `STORAGE_VERSION` above the base's. A unit test checks the tree on its own. See `docs/platform/engine-upgrades.md`, "RivetKit upgrades".
+`scripts/ci/rivetkit_channel.py` (in `core.sh rivet`) compares `Cargo.lock` and the channel with the pull request's base and fails closed without one. Each crate must be one crates.io entry with a checksum. The channel is append-only, and a changed RivetKit (version, source or checksum) needs one new entry at a `STORAGE_VERSION` above the base's. A unit test checks the tree on its own.
 
 ## Not covered yet
 

@@ -13,7 +13,7 @@
       "title": "Approval fencing, hosted timers, and bounded commit-admission models",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/04-transactions-effects.md",
+        "crates/norn-kernel/src/timer_schedule.rs",
         "docs/spec/core/07-world-boundary.md"
       ],
       "status": "implemented",
@@ -128,7 +128,7 @@
       "title": "Atomic cell commits and lifecycle transition authority proofs",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/04-transactions-effects.md",
+        "crates/norn-ir/src/action.rs",
         "docs/spec/core/07-world-boundary.md"
       ],
       "status": "implemented",
@@ -358,8 +358,8 @@
       "title": "Exact quantity ledger, reservations, batches, units, and Cala boundary",
       "domain": "core-engine",
       "specContracts": [
-        "docs/spec/core/01-values-identity.md",
-        "docs/spec/core/04-transactions-effects.md"
+        "crates/norn-ir/src/quantity_ledger.rs",
+        "crates/norn-ir/src/posting.rs"
       ],
       "status": "implemented",
       "evidenceTier": "checked-proof",

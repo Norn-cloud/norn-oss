@@ -17,6 +17,11 @@ provenance regressions. `cargo xtask ci provenance` checks the candidate;
 fully expanded distribution against trusted source facts. The provenance engine
 is unchanged from the private cut's reviewed implementation.
 
+[`md-doc-baseline.json`](md-doc-baseline.json) lists byte ceilings for every
+Markdown path. Update a `shrink_only` entry to the new size when its file
+shrinks. Remove the entry when deleting a file. `editable` files can change
+within their fixed ceilings. CI rejects new paths and raised ceilings.
+
 The hosted CI runs `scripts/ci/core.sh`. Fork code runs only on GitHub-hosted
 runners without repository secrets. The trusted lane builds the base's checker,
 reads candidate content as data, preserves core obligations and validates exact

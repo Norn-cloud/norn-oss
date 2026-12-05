@@ -29,6 +29,7 @@ pub mod ci {
 }
 pub mod lint_pin;
 pub mod loc_cap;
+pub mod markdown;
 pub mod ratchet;
 mod raw_json;
 pub mod ring0_boundary;

@@ -23,7 +23,7 @@ the native Rust CLI `norn` (`crates/norn-cli`, cached at `$XDG_CACHE_HOME/norn/r
 `norn-ts` as `bun src/cli.ts`; in a project made by `norn-ts init`, run `bunx norn-ts`.
 Native Rust `norn` also provides `check --source`, `check --artifacts`, `compile`, `fmt`,
 `test`, `dev`, `explain`, `eval`, `mcp`, and `cell`. See the
-[Agent Handbook](../../docs/authoring/agent-handbook.md) for CURRENT copy-paste recipes.
+[checked TypeScript recipes](../../docs/authoring/agent-handbook.md) for authoring examples.
 
 ## Commands
 
@@ -54,9 +54,8 @@ Native Rust `norn` also provides `check --source`, `check --artifacts`, `compile
   (`--password-env VAR` with `--email`, or `--token-env VAR`).
 - `explain <action|law|concept> <id> [--json]` explains a declaration of the project: what it reads and writes, the laws that apply, and refusals as code frames.
 
-The [quickstart](../../QUICK_START.md) uses an independently authored definition, and
-[the authoring tutorial](../../docs/authoring/tutorial.md) walks through `init`, `dev`
-and `explain`. `bun run typecheck` and `bun test` exercise the profile, compiler,
+The [quickstart](../../QUICK_START.md) walks through setup and local development.
+`bun run typecheck` and `bun test` exercise the profile, compiler,
 builders and native/WASM checker contracts.
 
 ### Standalone typed questions

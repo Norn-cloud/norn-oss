@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use cargo_metadata::{Metadata, MetadataCommand};
 use norn_skeleton_guard::ci::source::{SourceMetrics, source_metrics};
 use norn_skeleton_guard::loc_cap::{MAX_NON_TEST_LOC, check_loc_cap, loc_baseline_json};
+use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
 use norn_skeleton_guard::ratchet::{check_ratchets, ratchets_json};
 use norn_skeleton_guard::ring0_boundary::{
     check_ring0_dependencies, check_ring0_ui_modules, check_ring1_ui_feature_seam,
@@ -96,6 +97,16 @@ fn workspace_dependencies_match_skeleton() {
 fn every_crate_and_surface_has_boundary_files() {
     let violations = check_layout(&workspace_root(), metadata());
     assert_no_violations("missing boundary files", &violations);
+}
+
+#[test]
+fn workspace_markdown_respects_byte_ceilings() -> TestResult {
+    let root = workspace_root();
+    let baseline = std::fs::read_to_string(root.join(MARKDOWN_BASELINE))?;
+    let violations =
+        check_markdown_docs(&root, &baseline, std::env::var_os("NORN_CI_BASE").is_some())?;
+    assert_no_violations("Markdown budget violations", &violations);
+    Ok(())
 }
 
 #[test]
