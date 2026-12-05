@@ -1,6 +1,6 @@
 //! HOST-ACTION-1: action service commit, replay, refusal, cache, parameter, checkpoint, and approval tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test")]
-use super::{ActionCallOutcome as ACO, Refusal, TraceContext, *};
+use super::{ActionCallOutcome as ACO, Refusal, *};
 use crate::action_admission::prepare_action_model as prep;
 use crate::action_cell::{
     self, DERIVES_LOSS as DL, MELT, MELT_ACTION as MA, OMITS_LOSS as OL, melt_body as mb, *,
@@ -140,11 +140,7 @@ fn op<E: SqlEngine>(h: &DevHost<E>, c: &str, bo: &str) -> Res {
 fn dump(h: &Host) -> BTreeMap<String, Vec<String>> {
     h.cell().unwrap().store().read().dump().unwrap()
 }
-fn ro_obj(h: &Host, ty: &str, id: &str) -> norn_cell::ObjectRecord {
-    let c = h.cell().unwrap();
-    let ro = c.store().read();
-    ro.object(MAIN_WORLD, ty, id).unwrap().unwrap()
-}
+
 #[allow(clippy::indexing_slicing, reason = "")]
 fn mk_doc(meta: &str, body: &str) -> Value {
     let p: Vec<_> = meta.split('|').collect();
@@ -194,216 +190,7 @@ fn twins(w: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     }
     (dir, a, b)
 }
-#[test]
-#[allow(clippy::many_single_char_names, reason = "")]
-fn receipts_denials_refusals_body_decoding_and_internal_names() {
-    let c1 = (OP, "melt-1", "12", "10", "draft-1", "2", false);
-    let c2 = (AUD, "melt-a", "5", "5", "audit-1", "0", true);
-    for (actor, id, inp, out, key, loss, whole) in [c1, c2] {
-        let (h, q, body) = (host_w(DL), scoped("org_demo"), mb(id, inp, out, key));
-        let cm = call(&h, &q, Some(actor), MA, &body).unwrap();
-        assert!(cm.outcome == ACO::Committed && cm.object_type == MELT && cm.object_id == id);
-        assert!(cm.version == 1 && cm.receipt.recorded_at_ms == 1_700_000_000_000);
-        let c = h.cell().unwrap();
-        let raw_h = c
-            .store()
-            .read()
-            .receipt_at(cm.receipt.commit_seq)
-            .unwrap()
-            .unwrap()
-            .hash;
-        drop(c);
-        let kh = keyed_receipt_handle(&[7; 32], &raw_h);
-        let (want, rh) = (if whole { &raw_h } else { &kh }, &cm.receipt.receipt_hash);
-        assert!(rh == want && (rh == &raw_h) == whole);
-        let lv = RuntimeValue::from_json_text(loss).unwrap();
-        assert_eq!(ro_obj(&h, MELT, id).values["loss_fine_g"], lv);
-        let after = dump(&h);
-        let rep = call(&h, &q, Some(actor), MA, &body).unwrap();
-        assert!(rep.outcome == ACO::Replayed && rep.receipt == cm.receipt && rep.version == 1);
-        assert!(rep.object_type == cm.object_type && rep.object_id == id && dump(&h) == after);
-        let cb = mb(id, inp, "4", key);
-        let cr = call(&h, &q, Some(actor), MA, &cb);
-        ref_eq(cr, 409, "action.idempotency_conflict");
-        assert_eq!(dump(&h), after);
-    }
-    let (h, body) = (host_w(DL), mb("melt-x", "12", "10", "denied"));
-    let before = dump(&h);
-    let opaque = serde_json::to_string(&action_denied()).unwrap();
-    let c403 = |r: Res| {
-        let e = r.unwrap_err();
-        assert!(e.status == 403 && serde_json::to_string(&e).unwrap() == opaque);
-    };
-    let (unk, qd) = ("constitution.melt.unknown", scoped("org_demo"));
-    for row in "d|-|m\nd|  |m\nd|user:stranger|m\no|op|m\n0|op|m\nd|op|u".lines() {
-        let p: Vec<_> = row.split('|').collect();
-        let org = if p[0] == "o" { "org_other" } else { "org_demo" };
-        let q = if p[0] == "0" {
-            Aq::default()
-        } else {
-            scoped(org)
-        };
-        let a = (p[1] != "-").then_some(if p[1] == "op" { OP } else { p[1] });
-        c403(call(&h, &q, a, if p[2] == "u" { unk } else { MA }, &body));
-    }
-    let inv = mb("melt-x", "not-a-decimal", "10", "denied-invalid");
-    let (st, bogus) = ("user:stranger", mb("melt-bogus", "12", "10", "bogus"));
-    for act in [MA, unk] {
-        c403(call(&h, &qd, Some(st), act, &inv));
-        c403(call(&h, &pin(99), Some(st), act, &body));
-        c403(call(&h, &qd, Some(HO), act, &bogus));
-        c403(call(&h, &qd, Some(HID), act, &bogus));
-    }
-    assert_eq!(dump(&h), before);
-    let lawless = host_w(OL);
-    let untouched = dump(&lawless);
-    let le = op(&lawless, MA, &mb("melt-l", "10", "8", "law")).unwrap_err();
-    assert!(dump(&lawless) == untouched && le.status == 422 && le.code == "core.laws.violated");
-    assert_eq!(le.category, crate::refusal::RefusalCategory::Precondition);
-    let pr = op(&h, MA, &mb("melt-p", "4", "9", "pre"));
-    ref_eq(pr, 422, "action.precondition_failed");
-    let sb = mb("melt-s", "12", "10", "stale");
-    ref_eq(call(&h, &pin(99), Some(OP), MA, &sb), 409, "defs.stale");
-    assert_eq!(dump(&h), before);
-    let c = h.cell().unwrap();
-    let ro = c.store().read();
-    let ver = ro.active_definitions_version().unwrap().unwrap();
-    drop(c);
-    let ok = call(&h, &pin(ver), Some(OP), MA, &sb).unwrap();
-    assert_eq!(ok.outcome, ACO::Committed);
-}
-#[test]
-fn decode_action_request_and_internal_names() {
-    let xs = "x".repeat(MAX_ACTION_BODY_BYTES);
-    let big = format!(r#"{{"input":{{"id":"{xs}"}},"idempotencyKey":"big"}}"#);
-    ref_eq(decode_action_request(&big), 413, "request.too_large");
-    let bad_s = "{\"input\":[],\"idempotencyKey\":\"k\"}|/input\n{\"input\":{},\"idempotencyKey\":\"\"}|/idempotencyKey\n{\"input\":{},\"idempotencyKey\":\"a\\u0000b\"}|/idempotencyKey\n{\"input\":{\"a\":1,\"a\":2},\"idempotencyKey\":\"k\"}|-\n{\"input\":{},\"idempotencyKey\":\"k\",\"actor\":\"user:owner\"}|-\nnot json|-";
-    for row in bad_s.lines() {
-        let (b, p) = row.split_once('|').unwrap();
-        let r = decode_action_request(b).unwrap_err();
-        assert!(r.status == 400 && r.code == "request.invalid");
-        let sp = r.diagnostics.first().and_then(|d| d.span.as_ref());
-        assert_eq!(sp.map(|s| s.pointer.as_str()), (p != "-").then_some(p));
-    }
-    let lk = format!(r#"{{"input":{{}},"idempotencyKey":"{}"}}"#, "k".repeat(129));
-    assert_eq!(decode_action_request(&lk).unwrap_err().status, 400);
-    let db = r#"{"input":{"q":12.500,"big":7922816251426433759354395033},"idempotencyKey":"k"}"#;
-    let rv = |s| RuntimeValue::from_json_text(s).unwrap();
-    let inp = decode_action_request(db).unwrap().input;
-    assert_eq!(inp.get("q"), Some(&rv("12.5")));
-    assert_eq!(inp.get("big"), Some(&rv("7922816251426433759354395033")));
-    let ovf = r#"{"input":{"big":123456789012345678901234567890},"idempotencyKey":"k"}"#;
-    assert_eq!(decode_action_request(ovf).unwrap_err().status, 400);
-    let obj = serde_json::from_str(r#"{"name":"norn.Actioncall"}"#).unwrap();
-    let m = Model::from_definitions(&[obj], &[]).unwrap();
-    assert_eq!(prep(&m).err().unwrap().status, 400);
-}
-#[test]
-fn clock_advancement_unchanged_target_version_and_trace_threading() {
-    let (h, q) = (host_w(DL), scoped("org_demo"));
-    let (later, earlier) = (t_ms(1_767_225_600_000), t_ms(1_767_225_599_000));
-    let hb = mb("melt-h", "12", "10", "hidden");
-    let he = call_at(&h, &q, Some(HID), MA, &hb, later).unwrap_err();
-    assert_eq!(he.status, 403);
-    assert_eq!(turn_clock(&mut h.cell().unwrap(), earlier).unwrap(), later);
-    let tr = op_at(&h, &mb("melt-t", "12", "10", "turn"), earlier).unwrap();
-    assert_eq!(tr.receipt.recorded_at_ms, later.as_millis());
-    let rh = host_of(admitted_store(&rows_docs(), prep));
-    let created = op(&rh, OE, &ob("order-1|0|create", r#"{"title":"first"}"#)).unwrap();
-    assert_eq!(created.outcome, ACO::Committed);
-    let nb = ob(&format!("order-1|{}|noop", created.version), "{}");
-    let cm = op(&rh, OE, &nb).unwrap();
-    let (v0, s0) = (created.version, created.receipt.commit_seq);
-    assert!(cm.outcome == ACO::Committed && cm.object_id == "order-1" && cm.version == v0);
-    assert!(cm.receipt.commit_seq > s0);
-    let mut cur = v0;
-    for edit in [None, Some(("second", "later")), Some(("third", "latest"))] {
-        if let Some((t, k)) = edit {
-            let b = ob(
-                &format!("order-1|{cur}|{k}"),
-                &format!(r#"{{"title":"{t}"}}"#),
-            );
-            let lt = op(&rh, OE, &b).unwrap();
-            assert!(lt.version > cur);
-            cur = lt.version;
-        }
-        let after = dump(&rh);
-        let rep = op(&rh, OE, &nb).unwrap();
-        assert!(rep.outcome == ACO::Replayed && rep.version == v0 && rep.receipt == cm.receipt);
-        assert_eq!(dump(&rh), after);
-    }
-    let pl = op(&h, MA, &mb("melt-plain", "12", "10", "k-plain")).unwrap();
-    assert!(pl.trace.is_none() && serde_json::to_value(&pl).unwrap().get("trace").is_none());
-    let dig = format!("sha256:{}", "d".repeat(64));
-    let tr_s = r#"{"input":{"id":"melt-traced","input_fine_g":"12","output_fine_g":"10"},"idempotencyKey":"k-traced","trace":{"traceId":"trace-api-1","intentRef":"prompt:sha256:intent","sessionDigest":"@D"}}"#;
-    let tr_b = tr_s.replace("@D", &dig);
-    let exp_tr = TraceContext {
-        trace_id: "trace-api-1".into(),
-        intent_ref: Some("prompt:sha256:intent".into()),
-        session_digest: Some(dig),
-    };
-    let (c, r) = (op(&h, MA, &tr_b).unwrap(), op(&h, MA, &tr_b).unwrap());
-    assert!(c.outcome == ACO::Committed && c.trace.as_ref() == Some(&exp_tr));
-    assert!(
-        r.outcome == ACO::Replayed && r.trace.as_ref() == Some(&exp_tr) && r.receipt == c.receipt
-    );
-    let cf_b = r#"{"input":{"id":"melt-traced","input_fine_g":"12","output_fine_g":"10"},"idempotencyKey":"k-traced","trace":{"traceId":"trace-api-other"}}"#;
-    ref_eq(op(&h, MA, cf_b), 409, "action.idempotency_conflict");
-    let before = dump(&h);
-    let bad_s = "null\n[\"tr-1\"]\n[\"tr-1\",\"goal:1\"]\n{}\n{\"traceId\":\"\"}\n{\"traceId\":\"tr\\u202e1\"}\n{\"traceId\":\"t1\",\"intentRef\":\"goal\\u20281\"}\n{\"traceId\":\"t1\",\"sessionDigest\":\"raw transcript text\"}\n{\"traceId\":\"t1\",\"unknown\":\"x\"}\n{\"traceId\":\"t1\",\"intentRef\":null}";
-    let b_t = r#"{"input":{"id":"melt-bad","input_fine_g":"12","output_fine_g":"10"},"idempotencyKey":"k-bad","trace":@T}"#;
-    for bad in bad_s
-        .lines()
-        .map(j)
-        .chain([json!({"traceId": "t".repeat(257)})])
-    {
-        let txt = b_t.replace("@T", &bad.to_string());
-        assert_eq!(decode_action_request(&txt).unwrap_err().status, 400);
-    }
-    assert_eq!(dump(&h), before);
-}
-#[test]
-fn cached_definitions_cold_vs_warm_and_policy() {
-    let mut mixed = Vec::new();
-    for (n, out) in ["10", "9", "8", "10", "9", "8"].into_iter().enumerate() {
-        let b = mb(&format!("melt-{n}"), "12", out, &format!("k{n}"));
-        mixed.push((scoped("org_demo"), Some(OP), MA, b.clone()));
-        mixed.push((scoped("org_demo"), Some(OP), MA, b));
-    }
-    let ex_s = "d|0|op|m|melt-0|12|7|k0\nd|0|op|m|melt-p|4|9|pre\nd|1|op|m|melt-v|12|10|pin\nd|9|op|m|melt-s|12|10|stale\nd|0|op|u|melt-u|12|10|u\nd|0|ho|m|melt-h|12|10|h\nd|0|au|m|melt-a|12|10|a\no|0|op|m|melt-o|12|10|o";
-    for row in ex_s.lines() {
-        let p: Vec<_> = row.split('|').collect();
-        let q = match (p[0], p[1]) {
-            ("o", _) => scoped("org_other"),
-            (_, "0") => scoped("org_demo"),
-            (_, v) => pin(v.parse().unwrap()),
-        };
-        let a = match p[2] {
-            "ho" => HO,
-            "au" => AUD,
-            _ => OP,
-        };
-        let act = if p[3] == "u" { "shop.unknown" } else { MA };
-        mixed.push((q, Some(a), act, mb(p[4], p[5], p[6], p[7])));
-    }
-    for w in [DL, OL] {
-        let (_dir, a, b) = twins(w);
-        let cached = open_melt(&a, w);
-        let (mut a0, mut a1) = (Vec::new(), Vec::new());
-        for (n, (q, actor, act, body)) in mixed.iter().enumerate() {
-            let now = t_ms(1_700_000_000_000 + u64::try_from(n).unwrap());
-            let r0 = call_at(&cached, q, *actor, act, body, now);
-            let r1 = call_at(&open_melt(&b, w), q, *actor, act, body, now);
-            a0.push(format!("{r0:?}"));
-            a1.push(format!("{r1:?}"));
-        }
-        assert_eq!(a0, a1);
-        let want = if w == DL { "Ok" } else { "core.laws.violated" };
-        let has_w = a0.iter().any(|s| s.contains(want));
-        let has_e = a0.iter().any(|s| s.starts_with("Err"));
-        assert!(has_w && has_e && dump(&cached) == dump(&open_melt(&b, w)));
-    }
-}
+
 #[test]
 #[allow(clippy::many_single_char_names, reason = "")]
 fn tamper_triggers_and_install_invalidation() {
@@ -492,96 +279,7 @@ fn tamper_triggers_and_install_invalidation() {
     let ok = call_at(&ih, &pin(2), Some(OP), MA, &b3, t3).unwrap();
     assert_eq!(ok.outcome, ACO::Committed);
 }
-#[test]
-fn parameter_slice_and_subtype_ancestor_noop_end_to_end() {
-    let set_p = r#"{"settingVersion":"0.1","settingKey":"billing.vat_rate","valueType":"number","value":"0.10","effectiveFrom":"2026-06-01T00:00:00Z","effectiveTo":"2026-07-01T00:00:00Z","review":{"state":"approved"},"scopeRequired":["orgId","environmentId"]}"#;
-    let ns_e = r#"{"name":"billing.NumericSetting","properties":[{"id":"id","type":{"kind":"text"}},{"id":"setting_key","type":{"kind":"text"}},{"id":"value","type":{"kind":"decimal","scale":4}},{"id":"effective_from","type":{"kind":"timestamp","timezone":"utc"}},{"id":"effective_to","type":{"kind":"timestamp","timezone":"utc"},"constraints":{"nullable":true}},{"id":"review_state","type":{"kind":"text"}},{"id":"org_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"tenant_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"workspace_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"environment_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"business_unit_id","type":{"kind":"text"},"constraints":{"nullable":true}}],"identity":[{"name":"primary","properties":["id"]}]}"#;
-    let sr_e = r#"{"name":"billing.SettingRegistry","properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}],"links":[{"id":"settings","target":"billing.NumericSetting","cardinality":{"to":"many","from":"many"}}]}"#;
-    let tr_e = r#"{"name":"billing.TaxReceipt","properties":[{"id":"id","type":{"kind":"text"}},{"id":"registry_id","type":{"kind":"text"}},{"id":"tax_rate","type":{"kind":"decimal","scale":4}},{"id":"effective_at","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}"#;
-    let act_p = r#"{"actionId":"billing.tax_receipt.record","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"registry_id":{"type":"string"},"tax_rate":{"type":"number","nornType":{"kind":"decimal","scale":4}},"effective_at":{"type":"string"}},"required":["id","registry_id","tax_rate","effective_at"]},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":[{"name":"registry","objectType":"billing.SettingRegistry","key":{"property":{"from":"input","property":"registry_id"}}},{"name":"settings","objectType":"billing.NumericSetting","key":{"link":{"from":"registry","link":"settings"}}},{"name":"tax","objectType":"billing.NumericSetting","key":{"parameter":{"from":"settings","settingKey":"billing.vat_rate","effectiveAt":"effective_at","precedence":[{"orgId":"org_demo","environmentId":"dev"},{"orgId":"org_demo"},{}]}}}],"preconditions":["input.tax_rate == slice.tax.value"],"writes":[{"entityKind":"billing.TaxReceipt","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"billing.TaxReceipt","objectIdField":"id","entityArtifactId":"billing.TaxReceipt.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}"#;
-    let d1 = mk_doc("billing.setting.vat_rate|setting", set_p);
-    let d2 = mk_doc("billing.NumericSetting.entity|entity", ns_e);
-    let m3 = "billing.SettingRegistry.entity|entity|billing.NumericSetting.entity";
-    let d3 = mk_doc(m3, sr_e);
-    let d4 = mk_doc("billing.TaxReceipt.entity|entity", tr_e);
-    let m5 = "billing.tax_receipt.record.action|action|billing.TaxReceipt.entity billing.SettingRegistry.entity billing.NumericSetting.entity";
-    let h = host_of(admitted_store(&[d1, d2, d3, d4, mk_doc(m5, act_p)], prep));
-    let row = |id: &str, v: &str, from: &str, to: &str| {
-        let s = format!(
-            r#"{{"id":"{id}","setting_key":"billing.vat_rate","value":{v},"effective_from":"{from}","effective_to":{to},"review_state":"approved","org_id":"org_demo","tenant_id":null,"workspace_id":null,"environment_id":"dev","business_unit_id":null}}"#
-        );
-        let rv = RuntimeValue::from_json_text(&s).unwrap();
-        rv.as_object().unwrap().clone()
-    };
-    let expected = FactVersion::ABSENT;
-    let put = |key, values| FactWrite {
-        key,
-        expected,
-        mutation: FactMutation::Put { values },
-    };
-    let lnk = |f, t| {
-        let key = LinkKey::new(f, "settings", t);
-        let mutation = LinkMutation::Add {
-            values: BTreeMap::new(),
-        };
-        LinkWrite {
-            key,
-            expected,
-            mutation,
-        }
-    };
-    let reg = FactKey::new("billing.SettingRegistry", "reg-main");
-    let june = FactKey::new("billing.NumericSetting", "vat-june");
-    let july = FactKey::new("billing.NumericSetting", "vat-july");
-    let rv_reg = BTreeMap::from([("id".into(), RuntimeValue::String("reg-main".into()))]);
-    let t7 = "\"2026-07-01T00:00:00Z\"";
-    let r2 = row("vat-june", "0.10", "2026-06-01T00:00:00Z", t7);
-    let r3 = row("vat-july", "0.12", "2026-07-01T00:00:00Z", "null");
-    let mut cm = CellCommit::empty();
-    cm.writes = vec![
-        put(reg.clone(), rv_reg),
-        put(june.clone(), r2),
-        put(july.clone(), r3),
-    ];
-    cm.links = vec![lnk(reg.clone(), june), lnk(reg, july)];
-    CellHost::commit(&mut *h.cell().unwrap(), cm).unwrap();
-    let act = "billing.tax_receipt.record";
-    let ok_b = r#"{"input":{"id":"rec-june","registry_id":"reg-main","tax_rate":"0.10","effective_at":"2026-06-30T23:59:59Z"},"idempotencyKey":"k-june"}"#;
-    assert_eq!(op(&h, act, ok_b).unwrap().outcome, ACO::Committed);
-    let stored = ro_obj(&h, ACTION_CALL_TYPE, "billing.tax_receipt.record/k-june");
-    let rec = ActionCallRecord::from_values(&stored.values).unwrap();
-    let p0 = &rec.parameter_pins[0];
-    assert!(rec.parameter_pins.len() == 1 && p0.setting.key == "vat-june" && p0.version == 1);
-    let before = dump(&h);
-    let miss_b = r#"{"input":{"id":"rec-may","registry_id":"reg-main","tax_rate":"0.10","effective_at":"2026-05-01T00:00:00Z"},"idempotencyKey":"k-may"}"#;
-    let mr = op(&h, act, miss_b);
-    ref_eq(mr, 422, "core.composition.parameter_missing");
-    assert_eq!(dump(&h), before);
-    let hr = call(&h, &scoped("org_demo"), Some(HID), act, miss_b);
-    ref_eq(hr, 403, codes::AUTHZ_DENIED);
-    let be = r#"{"name":"test.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}}]}"#;
-    let se = r#"{"name":"test.SpecialOrder","extends":"test.BaseOrder","properties":[{"id":"reviewer","type":{"kind":"text"},"constraints":{"nullable":true}}]}"#;
-    let up = r#"{"actionId":"test.special_order.upsert","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"title":{"type":"string"}},"required":["order_id","title"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"writes":[{"entityKind":"test.SpecialOrder","change":"created"},{"entityKind":"test.SpecialOrder","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"order_id","objectKind":"test.SpecialOrder","entityArtifactId":"test.SpecialOrder.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"upsert"}}}"#;
-    let np = r#"{"actionId":"test.base_order.noop_ancestor","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"title":{"type":"string"}},"required":["order_id","title"],"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":[{"name":"special","objectType":"test.SpecialOrder","key":{"property":{"from":"input","property":"order_id"}}}],"preconditions":["slice.special.title == \"ready\""],"writes":[{"entityKind":"test.BaseOrder","change":"created"},{"entityKind":"test.BaseOrder","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"order_id","objectKind":"test.BaseOrder","entityArtifactId":"test.BaseOrder.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"upsert"}}}"#;
-    let s1 = mk_doc("test.BaseOrder.entity|entity", be);
-    let s2 = mk_doc("test.SpecialOrder.entity|entity|test.BaseOrder.entity", se);
-    let m3 = "test.SpecialOrder.upsert.action|action|test.SpecialOrder.entity";
-    let m4 =
-        "test.BaseOrder.noop_ancestor.action|action|test.BaseOrder.entity test.SpecialOrder.entity";
-    let docs2 = [s1, s2, mk_doc(m3, up), mk_doc(m4, np)];
-    let sh = host_of(admitted_store(&docs2, prep));
-    let (ua, na) = ("test.special_order.upsert", "test.base_order.noop_ancestor");
-    let u1 = r#"{"input":{"order_id":"ord-1","title":"draft"},"idempotencyKey":"seed-1"}"#;
-    let u2 = r#"{"input":{"order_id":"ord-1","title":"ready"},"idempotencyKey":"seed-2"}"#;
-    let nb = r#"{"input":{"order_id":"ord-1","title":"ready"},"idempotencyKey":"noop-ancestor-1"}"#;
-    let u3 = r#"{"input":{"order_id":"ord-1","title":"post-noop"},"idempotencyKey":"seed-3"}"#;
-    assert!(op(&sh, ua, u1).unwrap().version == 1 && op(&sh, ua, u2).unwrap().version == 2);
-    let fr = op(&sh, na, nb).unwrap();
-    let v3 = op(&sh, ua, u3).unwrap().version;
-    assert!(fr.outcome == ACO::Committed && fr.version == 3 && v3 == 4);
-    let rep = op(&sh, na, nb).unwrap();
-    assert!(rep.outcome == ACO::Replayed && rep.version == 3);
-}
+
 type Tmp = tempfile::TempDir;
 #[allow(dead_code, reason = "")]
 struct Seed(Tmp, PathBuf, Model, StoreOptions, ActionReceipt);
@@ -843,4 +541,89 @@ fn clock_deriving_actions_refuse_approval_gates_and_conditional_when_matches() {
     let b_lg = r#"{"input":{"order_id":"ord-large","amount":2000},"idempotencyKey":"k-large"}"#;
     assert_eq!(op(&ch, act, b_sm).unwrap().outcome, ACO::Committed);
     assert_eq!(op(&ch, act, b_lg).unwrap_err().status, 400);
+}
+
+#[test]
+#[allow(clippy::many_single_char_names, reason = "")]
+fn receipts_denials_refusals_body_decoding_and_internal_names() {
+    let c1 = (OP, "melt-1", "12", "10", "draft-1", "2", false);
+    let c2 = (AUD, "melt-a", "5", "5", "audit-1", "0", true);
+    for (actor, id, inp, out, key, loss, whole) in [c1, c2] {
+        let (h, q, body) = (host_w(DL), scoped("org_demo"), mb(id, inp, out, key));
+        let cm = call(&h, &q, Some(actor), MA, &body).unwrap();
+        assert!(cm.outcome == ACO::Committed && cm.object_type == MELT && cm.object_id == id);
+        assert!(cm.version == 1 && cm.receipt.recorded_at_ms == 1_700_000_000_000);
+        let c = h.cell().unwrap();
+        let raw_h = c
+            .store()
+            .read()
+            .receipt_at(cm.receipt.commit_seq)
+            .unwrap()
+            .unwrap()
+            .hash;
+        drop(c);
+        let kh = keyed_receipt_handle(&[7; 32], &raw_h);
+        let (want, rh) = (if whole { &raw_h } else { &kh }, &cm.receipt.receipt_hash);
+        assert!(rh == want && (rh == &raw_h) == whole);
+        let lv = RuntimeValue::from_json_text(loss).unwrap();
+        assert_eq!(ro_obj(&h, MELT, id).values["loss_fine_g"], lv);
+        let after = dump(&h);
+        let rep = call(&h, &q, Some(actor), MA, &body).unwrap();
+        assert!(rep.outcome == ACO::Replayed && rep.receipt == cm.receipt && rep.version == 1);
+        assert!(rep.object_type == cm.object_type && rep.object_id == id && dump(&h) == after);
+        let cb = mb(id, inp, "4", key);
+        let cr = call(&h, &q, Some(actor), MA, &cb);
+        ref_eq(cr, 409, "action.idempotency_conflict");
+        assert_eq!(dump(&h), after);
+    }
+    let (h, body) = (host_w(DL), mb("melt-x", "12", "10", "denied"));
+    let before = dump(&h);
+    let opaque = serde_json::to_string(&action_denied()).unwrap();
+    let c403 = |r: Res| {
+        let e = r.unwrap_err();
+        assert!(e.status == 403 && serde_json::to_string(&e).unwrap() == opaque);
+    };
+    let (unk, qd) = ("constitution.melt.unknown", scoped("org_demo"));
+    for row in "d|-|m\nd|  |m\nd|user:stranger|m\no|op|m\n0|op|m\nd|op|u".lines() {
+        let p: Vec<_> = row.split('|').collect();
+        let org = if p[0] == "o" { "org_other" } else { "org_demo" };
+        let q = if p[0] == "0" {
+            Aq::default()
+        } else {
+            scoped(org)
+        };
+        let a = (p[1] != "-").then_some(if p[1] == "op" { OP } else { p[1] });
+        c403(call(&h, &q, a, if p[2] == "u" { unk } else { MA }, &body));
+    }
+    let inv = mb("melt-x", "not-a-decimal", "10", "denied-invalid");
+    let (st, bogus) = ("user:stranger", mb("melt-bogus", "12", "10", "bogus"));
+    for act in [MA, unk] {
+        c403(call(&h, &qd, Some(st), act, &inv));
+        c403(call(&h, &pin(99), Some(st), act, &body));
+        c403(call(&h, &qd, Some(HO), act, &bogus));
+        c403(call(&h, &qd, Some(HID), act, &bogus));
+    }
+    assert_eq!(dump(&h), before);
+    let lawless = host_w(OL);
+    let untouched = dump(&lawless);
+    let le = op(&lawless, MA, &mb("melt-l", "10", "8", "law")).unwrap_err();
+    assert!(dump(&lawless) == untouched && le.status == 422 && le.code == "core.laws.violated");
+    assert_eq!(le.category, crate::refusal::RefusalCategory::Precondition);
+    let pr = op(&h, MA, &mb("melt-p", "4", "9", "pre"));
+    ref_eq(pr, 422, "action.precondition_failed");
+    let sb = mb("melt-s", "12", "10", "stale");
+    ref_eq(call(&h, &pin(99), Some(OP), MA, &sb), 409, "defs.stale");
+    assert_eq!(dump(&h), before);
+    let c = h.cell().unwrap();
+    let ro = c.store().read();
+    let ver = ro.active_definitions_version().unwrap().unwrap();
+    drop(c);
+    let ok = call(&h, &pin(ver), Some(OP), MA, &sb).unwrap();
+    assert_eq!(ok.outcome, ACO::Committed);
+}
+
+fn ro_obj(h: &Host, ty: &str, id: &str) -> norn_cell::ObjectRecord {
+    let c = h.cell().unwrap();
+    let ro = c.store().read();
+    ro.object(MAIN_WORLD, ty, id).unwrap().unwrap()
 }

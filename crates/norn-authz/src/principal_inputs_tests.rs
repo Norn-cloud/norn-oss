@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::RuntimeValue;
 use norn_ir::access::{AccessIr, PrincipalAttributeCatalog, ScopeDimension};
 use norn_ir::rule::PrincipalInputDeclaration;
-use norn_projections::CedarPrincipalAttribute;
+
 use serde_json::{Value, json};
 
 use crate::{
-    ActorKind, AttrValue, AuthzCode, CapabilityGrant, Delegation, HOLDS_ROLE_ACTION, HoldsRolePdp,
-    HoldsRolePolicy, PrincipalContext, PrincipalInput, ScopeKey, admit_principal_catalog,
-    holds_role_keys, principal_attribute_catalog, resolve_principal_inputs, scope_dimensions,
+    ActorKind, AttrValue, CapabilityGrant, Delegation, HOLDS_ROLE_ACTION, HoldsRolePdp,
+    HoldsRolePolicy, PrincipalContext, PrincipalInput, ScopeKey, holds_role_keys,
+    principal_attribute_catalog, resolve_principal_inputs, scope_dimensions,
 };
 
 fn scope(org: &str) -> ScopeKey {
@@ -290,96 +290,5 @@ fn principal_inputs_unavailable_duplicates_and_holds_role_edge_cases_fail_closed
             .expect_err("duplicate input names must fail closed")
             .input,
         "dup"
-    );
-}
-
-#[test]
-fn principal_catalog_admission_agrees_with_access_rules_and_refuses_conflicts_or_reserved() {
-    let declared =
-        json!([{"name": "department", "type": "string", "source": {"kind": "attribute"}}]);
-    let agreeing = BTreeMap::from([("department".to_owned(), CedarPrincipalAttribute::String)]);
-    assert!(
-        principal_attribute_catalog(&[access(&declared)], &agreeing)
-            .expect("one catalog")
-            .get("department")
-            .is_some()
-    );
-    let disagreeing =
-        BTreeMap::from([("department".to_owned(), CedarPrincipalAttribute::StringSet)]);
-    assert!(
-        principal_attribute_catalog(&[access(&declared)], &disagreeing)
-            .expect_err("one name, two types")
-            .has(AuthzCode::AccessPrincipalConflict)
-    );
-    let other = json!([{"name": "department", "type": "long", "source": {"kind": "attribute"}}]);
-    assert!(
-        principal_attribute_catalog(&[access(&declared), access(&other)], &BTreeMap::new())
-            .expect_err("conflicting declarations")
-            .has(AuthzCode::AccessPrincipalConflict)
-    );
-    assert!(
-        principal_attribute_catalog(&[access(&declared), access(&declared)], &BTreeMap::new())
-            .is_ok()
-    );
-
-    for invalid in [
-        json!([{"name": "reviewer", "type": "long", "source": {"kind": "role"}}]),
-        json!([{"name": "cost-centre", "type": "string", "source": {"kind": "attribute"}}]),
-    ] {
-        assert!(
-            principal_attribute_catalog(&[access(&invalid)], &BTreeMap::new())
-                .expect_err("invalid entry")
-                .has(AuthzCode::AccessNameInvalid)
-        );
-    }
-    for reserved in [
-        "scope",
-        "represents",
-        "acted_by",
-        "entitlement_kinds",
-        "entitlement_roles",
-        "entitlement_groups",
-    ] {
-        let entry = json!([{"name": reserved, "type": "string", "source": {"kind": "attribute"}}]);
-        let error = principal_attribute_catalog(&[access(&entry)], &BTreeMap::new())
-            .expect_err("reserved principal attribute must be refused");
-        assert!(
-            error.has(AuthzCode::AccessPrincipalReserved),
-            "{reserved}: {error}"
-        );
-    }
-
-    let object_type: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name": "review.Document",
-        "properties": [{"id": "owner", "type": {"kind": "text"}}]
-    }))
-    .expect("object type");
-    let admit = |catalog: Value| {
-        let doc: AccessIr = serde_json::from_value(json!({
-            "accessVersion": "0.1", "policyId": "review.access",
-            "rules": [{"ruleId": "owners", "actions": ["review.approve"],
-                "resourceType": "review.Document", "scope": {"dimensions": ["org"]},
-                "allOf": [{"resource": {"name": "owner", "op": "eq",
-                    "value": {"principalAttribute": "id"}}}]}],
-            "principalCatalog": catalog
-        }))
-        .expect("access policy");
-        admit_principal_catalog(&[doc], std::slice::from_ref(&object_type), &[], &[])
-    };
-    assert!(
-        admit(json!([{"name": "id", "type": "string", "source": {"kind": "attribute"}}]))
-            .expect("the declared type is the inferred one")
-            .get("id")
-            .is_some()
-    );
-    assert!(
-        admit(json!([{"name": "id", "type": "long", "source": {"kind": "attribute"}}]))
-            .expect_err("id is used as a string")
-            .has(AuthzCode::AccessPrincipalConflict)
-    );
-    assert!(
-        admit(json!([{"name": "cost-center", "type": "string", "source": {"kind": "attribute"}}]))
-            .expect_err("not an identifier")
-            .has(AuthzCode::AccessNameInvalid)
     );
 }

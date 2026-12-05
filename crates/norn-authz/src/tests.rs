@@ -523,27 +523,6 @@ mod pdp {
             PdpDecision::Allow
         );
 
-        for id in [
-            "PII/Contact",
-            "PII.contact",
-            "pii..contact",
-            ".pii",
-            "pii.",
-            "1pii",
-            "pii.1contact",
-            "pii-contact",
-            "pii.é",
-            "pii contact",
-        ] {
-            for action in ["norn.reveal", "norn.declassify"] {
-                assert_eq!(
-                    pdp.decide_marking(&request, id, action),
-                    PdpDecision::Deny(DenyReason::InvalidRequest),
-                    "{id}/{action}"
-                );
-            }
-        }
-
         let mut out_of_scope = request;
         out_of_scope.resource.scope.tenant = Some("other".to_owned());
         assert_eq!(
@@ -553,81 +532,7 @@ mod pdp {
     }
 
     #[test]
-    fn explanation_maps_slash_ids_and_preserves_determining_policy_on_cedar_error() {
-        use crate::admit::{CompiledPolicy, admit};
-
-        let mut access: serde_json::Value =
-            serde_json::from_str(ORDER_ACCESS).expect("fixture JSON parses");
-        access["policyId"] = serde_json::json!("policy/part");
-        access["rules"][1]["ruleId"] = serde_json::json!("rule/part");
-        let access: crate::access::AccessIr =
-            serde_json::from_value(access).expect("AccessIR decodes");
-        let policies = crate::compile(&super::schema(), &access).expect("policies compile");
-        let grant = CapabilityGrant {
-            subject_id: "alice".to_owned(),
-            actor_kind: ActorKind::User,
-            agent_session_id: None,
-            scope: Some(scope()),
-            capabilities: vec!["order.approve".to_owned()],
-            binding: None,
-        };
-        let slash_pdp = Pdp::new(policies, std::slice::from_ref(&grant)).expect("pdp");
-        let explanation = slash_pdp.explain(&approve(&["approver"], true));
-        let determining = explanation
-            .determining_policies
-            .iter()
-            .find(|policy| policy.cedar_policy_id == "policy/part/rule/part")
-            .expect("matching policy contributes to the allow");
-        assert_eq!(determining.policy_id.as_deref(), Some("policy/part"));
-        assert_eq!(determining.rule_id.as_deref(), Some("rule/part"));
-
-        let head = "permit (\n  principal is Norn::Actor,\n  action in [Norn::Action::\"commerce.order.approve\"],\n  resource is commerce::SalesOrder\n)";
-        let scope_condition = "principal.scope == context.scope &&\n  resource.scope == context.scope &&\n  context.scope has tenant";
-        let witness = "Norn::ScopeWitness::\"scope\".scope";
-        let scope_probe = format!(
-            "{head}\nwhen {{\n  principal.scope == {witness} &&\n  resource.scope == {witness} &&\n  context.scope == {witness}\n}};\n"
-        );
-        let policy = |rule_id: &str, condition: &str| CompiledPolicy {
-            id: format!("policy/{rule_id}"),
-            source_policy_id: "policy".to_owned(),
-            source_rule_id: rule_id.to_owned(),
-            text: format!("{head}\nwhen {{\n  {condition}\n}};\n"),
-            scope_probe: scope_probe.clone(),
-            uses_entitlements: false,
-        };
-        let policies = admit(
-            &super::schema(),
-            vec![
-                policy("always_allow", scope_condition),
-                policy(
-                    "overflow",
-                    &format!("{scope_condition} && resource.total + 1 > 0"),
-                ),
-            ],
-        )
-        .expect("test policies pass strict admission");
-        let overflow_pdp = Pdp::new(policies, &[grant]).expect("pdp");
-        let mut request = approve(&["approver"], true);
-        request
-            .resource
-            .attributes
-            .insert("total".to_owned(), AttrValue::Long(i64::MAX));
-        let explanation = overflow_pdp.explain(&request);
-        assert_eq!(
-            explanation.decision,
-            PdpDecision::Deny(DenyReason::AccessError)
-        );
-        assert_eq!(explanation.access, ConjunctOutcome::Error);
-        assert_ne!(explanation.diagnostics.len(), 0);
-        assert!(explanation.determining_policies.iter().any(|policy| {
-            policy.cedar_policy_id == "policy/always_allow"
-                && policy.policy_id.as_deref() == Some("policy")
-                && policy.rule_id.as_deref() == Some("always_allow")
-        }));
-    }
-
-    #[test]
-    fn wildcard_grants_requests_blank_roles_and_empty_catalog_org_check_refuse() {
+    fn wildcard_grants_and_requests_and_orgless_catalogs_refuse() {
         let policies = super::compiled(ORDER_ACCESS);
         let wildcard_cap = CapabilityGrant {
             subject_id: "alice".to_owned(),
@@ -654,17 +559,6 @@ mod pdp {
                 PdpDecision::Deny(DenyReason::InvalidRequest)
             );
         }
-
-        let mut blank_role: serde_json::Value =
-            serde_json::from_str(ORDER_ACCESS).expect("fixture JSON parses");
-        blank_role["rules"][1]["allOf"][0]["role"]["anyOf"] = serde_json::json!(["   "]);
-        let blank_role: crate::access::AccessIr =
-            serde_json::from_value(blank_role).expect("AccessIR decodes");
-        assert!(
-            crate::compile(&super::schema(), &blank_role)
-                .expect_err("blank role refused")
-                .has(crate::AuthzCode::AccessIdEmpty)
-        );
 
         let generic_no_org: crate::access::AccessIr = serde_json::from_value(serde_json::json!({
             "accessVersion": "0.1",

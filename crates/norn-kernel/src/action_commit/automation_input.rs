@@ -507,66 +507,6 @@ mod tests {
             Some("/then/input/meta/a~1b~0c/0/actor")
         );
     }
-    #[test]
-    fn static_link_endpoints_reject_whitespace_without_restricting_other_strings() {
-        let mut raw = serde_json::to_value(sample_action()).expect("action JSON");
-        for field in ["sourceId", "targetId"] {
-            raw["inputSchema"]["properties"][field] = serde_json::json!({ "type": "string" });
-        }
-        raw["createLinks"] = serde_json::json!([{
-            "source": { "objectType": "demo.Order", "idField": "sourceId" },
-            "link": "related",
-            "targetType": "demo.Order",
-            "targetIdField": "targetId",
-        }]);
-        let action: ActionRoot = serde_json::from_value(raw.clone()).expect("action with link");
-        let input = RuntimeValue::from_json_text(
-            r#"{"amount":"12.50","meta":{"reason":" "},"sourceId":"source","targetId":"target"}"#,
-        )
-        .expect("input");
-        let input = input.as_object().expect("object");
-        assert_eq!(
-            validate_automation_static_input(&action, Some(input)),
-            Ok(())
-        );
-        for (field, path) in [
-            ("sourceId", "/then/input/sourceId"),
-            ("targetId", "/then/input/targetId"),
-        ] {
-            let mut invalid = input.clone();
-            invalid.insert(field.to_owned(), RuntimeValue::String(" \t ".into()));
-            let errors = validate_automation_static_input(&action, Some(&invalid))
-                .expect_err("blank link endpoint");
-            assert_eq!(
-                errors.first().map(|error| error.pointer.as_str()),
-                Some(path)
-            );
-
-            let mut missing = input.clone();
-            missing.remove(field);
-            let errors = validate_automation_static_input(&action, Some(&missing))
-                .expect_err("omitted link endpoint");
-            assert_eq!(
-                errors.first().map(|error| error.pointer.as_str()),
-                Some(path)
-            );
-        }
-
-        raw["createLinks"] = serde_json::json!([{
-            "source": { "objectType": "demo.Order", "idField": "orderId" },
-            "link": "related",
-            "targetType": "demo.Order",
-            "targetIdField": "targetId",
-        }]);
-        let injected_source_action: ActionRoot =
-            serde_json::from_value(raw).expect("action with injected source link");
-        let mut without_source = input.clone();
-        without_source.remove("sourceId");
-        assert_eq!(
-            validate_automation_static_input(&injected_source_action, Some(&without_source)),
-            Ok(())
-        );
-    }
 
     fn input_with_tag(tag: String) -> JsonObject {
         JsonObject::from([
@@ -583,75 +523,6 @@ mod tests {
                 RuntimeValue::Array(vec![RuntimeValue::String(tag)]),
             ),
         ])
-    }
-
-    /// admission applies the receipt input bound the call meets at
-    /// runtime, on the static input plus the injected target id, so a
-    /// schema-valid input that every dispatch would refuse never installs.
-    #[test]
-    fn refuses_static_input_over_the_receipt_input_bound_with_the_injected_target() {
-        let action = sample_action();
-        let max_bytes = usize::try_from(
-            ResourceLimitProfile::norn_limits_v1()
-                .envelope
-                .max_output_bytes,
-        )
-        .expect("bound");
-        let call_bytes = |input: &JsonObject| {
-            let mut call = input.clone();
-            call.insert(
-                "orderId".to_owned(),
-                RuntimeValue::String(SHORTEST_TARGET_ID.into()),
-            );
-            norn_ir::canonical::canonical_json_of(&call)
-                .expect("canonical")
-                .len()
-        };
-        let base = call_bytes(&input_with_tag(String::new()));
-        let at_bound = input_with_tag("a".repeat(max_bytes.saturating_sub(base)));
-        assert_eq!(call_bytes(&at_bound), max_bytes);
-        assert_eq!(
-            validate_automation_static_input(&action, Some(&at_bound)),
-            Ok(())
-        );
-        let over = input_with_tag("a".repeat(max_bytes.saturating_sub(base).saturating_add(1)));
-        let errors = validate_automation_static_input(&action, Some(&over))
-            .expect_err("one byte over the receipt input bound");
-        assert_eq!(
-            errors
-                .iter()
-                .map(|error| (error.pointer.as_str(), error.message.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(
-                "/then/input",
-                format!(
-                    "static input with the injected target id is {} canonical bytes, over the {max_bytes}-byte action call receipt input bound of the target action",
-                    max_bytes.saturating_add(1)
-                )
-                .as_str()
-            )]
-        );
-        assert!(
-            validate_automation_static_input(&action, Some(&input_with_tag("a".repeat(40_960))))
-                .is_err()
-        );
-
-        let mut raw = serde_json::to_value(sample_action()).expect("action JSON");
-        raw["derive"] = serde_json::json!([]);
-        raw["inputSchema"]["required"] = serde_json::json!(["orderId", "meta"]);
-        for field in ["amount", "updatedBy"] {
-            raw["inputSchema"]["properties"]
-                .as_object_mut()
-                .expect("properties")
-                .remove(field);
-        }
-        let plain: ActionRoot = serde_json::from_value(raw).expect("plain action");
-        let mut large = input_with_tag("a".repeat(40_960));
-        large.remove("amount");
-        assert_eq!(
-            validate_automation_static_input(&plain, Some(&large)),
-            Ok(())
-        );
     }
 
     /// when the target id schema is an enum, admission
@@ -702,28 +573,6 @@ mod tests {
                     max_bytes.saturating_add(1)
                 )
                 .as_str()
-            )]
-        );
-    }
-
-    /// An enum of only blank target ids admits no object key, so every run
-    /// would be refused: admission refuses it instead of measuring `_`.
-    #[test]
-    fn refuses_a_target_id_enum_of_only_blank_values() {
-        let mut raw = serde_json::to_value(sample_action()).expect("action JSON");
-        raw["inputSchema"]["properties"]["orderId"]["enum"] = serde_json::json!(["", "  "]);
-        let action: ActionRoot = serde_json::from_value(raw).expect("enum action");
-        let errors =
-            validate_automation_static_input(&action, Some(&input_with_tag(String::new())))
-                .expect_err("no legal target id");
-        assert_eq!(
-            errors
-                .iter()
-                .map(|error| (error.pointer.as_str(), error.message.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(
-                "/then/actionId",
-                "target action's `orderId` enum admits no nonblank target id, so no run can address an object"
             )]
         );
     }

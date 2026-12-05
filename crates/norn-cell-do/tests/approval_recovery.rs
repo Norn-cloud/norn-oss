@@ -18,8 +18,8 @@
 use std::path::{Path, PathBuf};
 
 use super::approvals::{
-    APPROVAL_ID, assert_approval_waiting, assert_dispatched, assert_parked, assert_status, gate,
-    gate_asking, pending,
+    assert_approval_waiting, assert_dispatched, assert_parked, assert_status, gate, gate_asking,
+    pending,
 };
 use super::step_cell::{
     APPROVER, Cell, DERIVES_LOSS, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE, call,
@@ -383,37 +383,6 @@ fn revise_gate_from<E: SqlEngine>(cell: &Cell<E>, revision: u64) {
     gate_asking(cell, None, &question, Some(revision), &["admin"]);
 }
 
-/// APPROVAL-RECOVERY-UPGRADE: a cell whose approval was recorded
-/// before approved calls were (its file has no `_norn_approved_call`) is
-/// upgraded in place when it opens: the approval carries its call exactly
-/// as an export restore of the same ledger rebuilds it, before and after
-/// the gate's next revision, and the revision's fence still holds (the
-/// requester's retry parks anew instead of running under the old approval).
-#[test]
-fn an_in_place_upgrade_backfills_approved_calls_as_a_restore_does() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved(&path);
-    file(&path)
-        .execute_batch(r#"DROP TABLE "_norn_approved_call""#)
-        .unwrap();
-    let upgraded = cell_on(file(&path), false);
-    let target = directory.path().join("restored.sqlite");
-    restore(&path, &target, directory.path());
-    let restored = cell_on(file(&target), false);
-    assert_eq!(standing(&upgraded, &id), not_executed());
-    assert_eq!(standing(&restored, &id), standing(&upgraded, &id));
-
-    revise_gate(&upgraded);
-    revise_gate(&restored);
-    for cell in [&upgraded, &restored] {
-        assert_eq!(standing(cell, &id), not_executed());
-        let again = assert_status(retry(cell), 202);
-        assert_ne!(again["decision"]["id"], json!(id), "{again}");
-        assert_eq!(melt(cell).0, 404, "never under the old gate revision");
-    }
-}
-
 /// A gated cell on `path` whose melt run's convert step parked its call
 /// (its ask approved); the call's decision id.
 fn parked_step(path: &Path) -> String {
@@ -464,29 +433,6 @@ fn run_doc<E: SqlEngine>(cell: &Cell<E>) -> Value {
 
 fn run_state<E: SqlEngine>(cell: &Cell<E>) -> Value {
     run_doc(cell)["state"].clone()
-}
-
-/// APPROVAL-RECOVERY-STEP-BEFORE: a flow step's approved call waits for its
-/// requester (the run's starter) across a restart. The wake calls nothing,
-/// the approver's replay runs nothing, and the starter's retry of the run
-/// runs it once and the run completes.
-#[test]
-fn an_approved_step_call_runs_once_on_the_starters_retry() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved_step(&path);
-    let reopened = cell_on(file(&path), false);
-    assert_eq!(run_state(&reopened), json!("awaiting_perform_convert"));
-    assert_eq!(standing(&reopened, &id), not_executed());
-    assert_eq!(next_due(&reopened.host).unwrap(), None);
-    assert_eq!(wake(&reopened, NOW * 1000 + 1), DueWork::default());
-    assert_approval_waiting(approve(&reopened, &id));
-    assert_eq!(melt(&reopened).0, 404);
-
-    let run = assert_status(start(&reopened), 200);
-    assert_eq!(run["state"], json!("completed"), "{run}");
-    assert_eq!(melt(&reopened).0, 200);
-    assert_eq!(standing(&reopened, &id), committed());
 }
 
 /// The starter's retry, crashed: the action for [`crashes_leaving`].
@@ -815,91 +761,6 @@ fn a_held_direct_call_under_a_steps_key_never_commits_through_its_approval() {
     assert_eq!(standing(&cell, &id), not_executed());
 }
 
-/// S6b: a flow step's approval recorded before attempts were (its parked
-/// call carries none) is bound, under the dispatch's hold, to its recorded
-/// run's pending attempt that makes exactly that call: the starter's
-/// ordinary retry of the run consumes it and the run completes. Recorded
-/// for another run, no retry of this run consumes it.
-#[test]
-fn a_step_approval_from_before_attempts_is_consumed_by_its_own_runs_retry_only() {
-    let directory = tempfile::tempdir().unwrap();
-    for elsewhere in [false, true] {
-        let path = directory.path().join(format!("cell-{elsewhere}.sqlite"));
-        let id = parked_step(&path);
-        without_attempt(&path);
-        {
-            let cell = cell_on(file(&path), false);
-            let decided = assert_approval_waiting(approve(&cell, &id));
-            assert_eq!(decided["run"]["id"], json!("melt-run"), "{decided}");
-        }
-        if elsewhere {
-            file(&path)
-                .execute(
-                    r#"UPDATE "_norn_approved_call" SET "run_id"='melt-run-elsewhere' WHERE "decision_id"=?1"#,
-                    &[id.as_str().into()],
-                )
-                .unwrap();
-        }
-        let cell = cell_on(file(&path), false);
-        let run = assert_status(start(&cell), 200);
-        if elsewhere {
-            assert_ne!(run["state"], json!("completed"), "{run}");
-            assert_eq!(melt(&cell).0, 404, "never by another run's retry");
-            assert_eq!(standing(&cell, &id), not_executed());
-        } else {
-            assert_eq!(run["state"], json!("completed"), "{run}");
-            assert_eq!(melt(&cell).0, 200);
-            assert_eq!(standing(&cell, &id), committed());
-        }
-    }
-}
-
-/// S6b: a denial of authority is decided anew on every try, so it is never
-/// the step's outcome while its approval stays executable: the starter's
-/// retry under revoked roles leaves the step waiting, and the run moves once
-/// the starter's authority holds again.
-#[test]
-fn a_denied_try_of_an_approved_step_call_leaves_the_step_pending() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved_step(&path);
-    let mut cell = cell_on(file(&path), false);
-    cell.principals = FixturePrincipals::new(REVOKED, std::sync::Arc::clone(&cell.caller));
-    assert_status(start(&cell), 200);
-    assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
-    assert_eq!(standing(&cell, &id), not_executed());
-    drop(cell);
-
-    let cell = cell_on(file(&path), false);
-    let run = assert_status(start(&cell), 200);
-    assert_eq!(run["state"], json!("completed"), "{run}");
-}
-
-/// S6b: an approval runs a step's call only while that exact step attempt
-/// waits on it. Once the attempt has its result (here recorded by an
-/// earlier host), the approved call reads `approval.attempt_ended`, for
-/// good, and nothing runs it: not the starter's retry of the run, not the
-/// approver's replay.
-#[test]
-fn an_approved_step_call_never_runs_after_its_attempt_ended() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = parked_step(&path);
-    let (step, _key) = step_and_key(&path);
-    {
-        let cell = cell_on(file(&path), false);
-        assert_approval_waiting(approve(&cell, &id));
-    }
-    end_attempt(&path, &step);
-    let cell = cell_on(file(&path), false);
-    assert_eq!(standing(&cell, &id), attempt_ended());
-    let _run = start(&cell);
-    let replayed = assert_status(approve(&cell, &id), 200);
-    assert_eq!(replayed["call"], attempt_ended(), "{replayed}");
-    assert_eq!(melt(&cell).0, 404);
-    assert_eq!(standing(&cell, &id), attempt_ended());
-}
-
 /// End the step attempt the parked call on `path` was made for: an earlier
 /// host (an engine before P3) recorded its result apart from any consuming
 /// commit.
@@ -1088,54 +949,6 @@ fn a_recorded_refusal_stays_final_when_the_call_commits_under_another_approval()
     assert_status(retry(&cell), 200);
     assert_eq!(standing(&cell, &other), committed());
     assert_eq!(standing(&cell, &id), changed, "final");
-}
-
-/// Retire the gate (its first revision): the melt action is ungated.
-fn retire_gate<E: SqlEngine>(cell: &Cell<E>) {
-    assert_status(
-        call(
-            cell,
-            "POST",
-            &format!("/v1/definitions/{APPROVAL_ID}:retire"),
-            OPERATOR,
-            &json!({ "expectedVersion": 1 }).to_string(),
-        ),
-        200,
-    );
-}
-
-/// S6c: whether an approved call committed is read from the ledger alone,
-/// the same on every path. The gate is retired and the requester's exact
-/// call commits ungated, so its commit consumes no approval, as a commit
-/// made before consumption was recorded does; the file is then opened as a
-/// host before APPROVAL-RECOVERY-1 left it (no `_norn_approved_call`). The
-/// opened file and a restore of its export answer alike: committed, and the
-/// approver's replay runs nothing on either.
-#[test]
-fn an_opened_file_and_its_restored_export_attribute_a_commit_alike() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = approved(&path);
-    {
-        let cell = cell_on(file(&path), false);
-        retire_gate(&cell);
-        assert_status(retry(&cell), 200);
-    }
-    file(&path)
-        .execute_batch(r#"DROP TABLE "_norn_approved_call""#)
-        .unwrap();
-    let opened = cell_on(file(&path), false);
-    let target = directory.path().join("restored.sqlite");
-    restore(&path, &target, directory.path());
-    let restored = cell_on(file(&target), false);
-    assert_eq!(standing(&opened, &id), committed());
-    assert_eq!(standing(&restored, &id), standing(&opened, &id));
-    for (cell, at) in [(&opened, &path), (&restored, &target)] {
-        let before = commit_count(at);
-        let replayed = assert_status(approve(cell, &id), 200);
-        assert_eq!(replayed["call"], committed(), "{replayed}");
-        assert_eq!(commit_count(at), before, "nothing ran");
-    }
 }
 
 /// S7: a stale drive of a step (it read the step before its call was

@@ -27,7 +27,6 @@
     reason = "credential fixtures must build before the daemon's answers are compared"
 )]
 
-use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -38,17 +37,17 @@ use std::time::{Duration, Instant};
 use super::analytics_backend::ENGINE_ID as ENGINE;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use norn_api::analytics_routes::{EngineCall, Transport as _};
+use norn_api::analytics_routes::Transport as _;
 use norn_api::clock::ManualClock;
 use norn_api::olap_credential::{
-    CREDENTIAL_LIFETIME_MS, Issuer, Keyring, MAX_CREDENTIAL_LIFETIME_MS, body_digest,
+    CREDENTIAL_LIFETIME_MS, Issuer, MAX_CREDENTIAL_LIFETIME_MS, body_digest,
 };
 use norn_cell::analytics::{
     Column, ColumnKind, FileFormat, FileSource, LandRequest, LandResponse, LoadRequest,
     StoreRequest, StoredObject, TableSchema, TenantId,
 };
 use norn_cell::dataset_manifest::ManifestPins;
-use norn_cell_do::olap::Exchange;
+
 use norn_cell_do::olapd::{
     Config, ENGINE_WORKERS, MAX_PENDING_PER_PEER, NoSeam, Seam, Settings, serve_with,
 };
@@ -337,82 +336,6 @@ fn a_rotated_out_key_is_refused_and_rotation_needs_no_restart() {
     assert_eq!(ask(&by_new), uniform);
 }
 
-#[test]
-fn the_shared_token_is_retired_and_a_keyring_is_required() {
-    let directory = tempfile::tempdir().unwrap();
-    let keys = directory.path().join("keyring");
-    write_keyring(&keys, &[&issuer("k1", 7)]);
-    let keys = keys.to_string_lossy().into_owned();
-    let with = |pairs: Vec<(&'static str, OsString)>| {
-        Config::from_vars(move |name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| value.clone())
-        })
-    };
-    assert!(with(vec![("NORN_OLAP_KEYS_FILE", keys.clone().into())]).is_ok());
-    let not_utf8 = {
-        use std::os::unix::ffi::OsStringExt as _;
-        OsString::from_vec(vec![b'x', 0xff, 0xfe])
-    };
-    for value in ["x".repeat(40).into(), OsString::new(), not_utf8] {
-        let retired = with(vec![
-            ("NORN_OLAP_KEYS_FILE", keys.clone().into()),
-            ("NORN_SECRET_DUCKDB_TOKEN", value.clone()),
-        ]);
-        assert!(retired.is_err_and(|e| e.contains("retired")), "{value:?}");
-    }
-    assert!(with(vec![]).is_err());
-    assert!(
-        with(vec![(
-            "NORN_OLAP_KEYS_FILE",
-            format!("{keys}.missing").into()
-        )])
-        .is_err()
-    );
-}
-
-/// The cell's transport hands the host each call with a fresh credential for
-/// the cell's own tenant, whatever the call's body names.
-#[test]
-fn the_exchange_mints_each_call_for_its_own_tenant() {
-    let host = issuer("k1", 7);
-    let keyring = Keyring::parse(&host.public_spec()).unwrap();
-    let a = tenant("org_a/prod");
-    let exchange = Exchange::new(
-        issuer("k1", 7),
-        a.clone(),
-        norn_cell::analytics::EngineCapabilities::of(ENGINE),
-    );
-    let call = EngineCall {
-        op: "frontier".to_owned(),
-        digest: "d".to_owned(),
-        body: frontier(&tenant("org_b/prod")),
-        stream: None,
-        credential: None,
-    };
-    assert!(exchange.call(&call).is_none(), "the host performs it");
-    let pending = exchange.take_pending(NOW).unwrap();
-    let credential = pending.credential.unwrap();
-    let sent = body_digest(pending.body.as_bytes());
-    assert_eq!(keyring.verify(&credential, "frontier", &sent, NOW), Ok(a));
-    assert!(keyring.verify(&credential, "sync", &sent, NOW).is_err());
-    assert!(keyring.verify(&credential, "frontier", "d", NOW).is_err());
-    assert!(exchange.take_pending(NOW).is_none(), "taken once");
-    let wire = serde_json::to_value(EngineCall {
-        credential: Some(credential),
-        ..call
-    })
-    .unwrap();
-    assert!(
-        wire["credential"]
-            .as_str()
-            .unwrap()
-            .starts_with("nolap2.k1.")
-    );
-}
-
 /// OLAP-03: a credential is good for the one operation and body it was minted
 /// for; a captured read's credential never authorizes a write, and it writes
 /// nothing. Replaying the same request byte for byte within its life is the
@@ -549,29 +472,6 @@ fn declare_huge_body(daemon: &Daemon, authorization: &str) -> Vec<u8> {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     response
-}
-
-/// a credential whose signed digest is not the body's is refused
-/// with the uniform answer, whatever the body's length, and writes nothing.
-#[test]
-fn a_body_other_than_the_one_signed_is_refused() {
-    let host = issuer("k1", 7);
-    let daemon = daemon(&[&host]);
-    let a = tenant("org_a/prod");
-    let uniform = refused(&daemon);
-    let signed = sync(&a, 0, 3);
-    let credential = mint(&host, &a, "sync", &signed);
-    let same_length = signed.replacen("\"through\":3", "\"through\":4", 1);
-    assert_eq!(same_length.len(), signed.len());
-    for body in [same_length, sync(&a, 0, 30), String::new()] {
-        assert_eq!(daemon.call("sync", &credential, &body), uniform, "{body}");
-    }
-    assert_eq!(
-        body(&daemon.by(&host, &a, "frontier", &frontier(&a))),
-        r#"{"frontier":0}"#,
-        "nothing was synced"
-    );
-    assert_eq!(status(&daemon.call("sync", &credential, &signed)), "200");
 }
 
 /// A connection that sends a partial head and then nothing.

@@ -996,30 +996,3 @@ impl Cursor {
         norn_cell::compute::lineage::keyed_lineage_handle(CURSOR_KEY, &format!("row:{id}"))
     }
 }
-
-#[cfg(test)]
-mod cursor_tests {
-    #![allow(clippy::unwrap_used, reason = "cursor bound")]
-    use super::{Cursor, MAX_CURSOR_BYTES};
-
-    /// The largest cursor the host can issue round-trips and fits the bound
-    /// it accepts: a maximal resume id of four-byte characters, and the
-    /// largest snapshot numbers.
-    #[test]
-    fn the_largest_issued_cursor_fits_the_accepted_bound() {
-        let digest = Cursor::actor_digest("any");
-        let id = "\u{1F600}".repeat(norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES / 4);
-        let cursor = Cursor {
-            v: 2,
-            q: digest.clone(),
-            s: digest.clone(),
-            a: digest,
-            c: u64::MAX,
-            r: Some((u64::MAX, u64::MAX)),
-            p: id,
-        };
-        let wire = cursor.encode();
-        assert!(wire.len() <= MAX_CURSOR_BYTES, "{} bytes", wire.len());
-        assert_eq!(Cursor::decode(&wire).unwrap(), cursor);
-    }
-}

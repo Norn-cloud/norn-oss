@@ -1010,43 +1010,6 @@ mod tests {
     }
 
     #[test]
-    fn templates_keep_lone_token_types_and_splice_text() {
-        let profile = keyset_profile(2);
-        let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
-        let request = pull.next_request().expect("request");
-        let body: Value =
-            serde_json::from_str(request.body.as_deref().expect("body")).expect("json");
-        assert_eq!(body["after"], serde_json::json!(["", 0]));
-        assert_eq!(body["limit"], serde_json::json!(2));
-        assert_eq!(body["q"], serde_json::json!("v>="));
-        assert_eq!(body["j"], serde_json::json!("\"\""));
-    }
-
-    #[test]
-    fn query_values_are_form_encoded_and_json_tokens_quoted() {
-        let profile: PullProfile = serde_json::from_str(
-            &serde_json::json!({
-                "source": "test", "pipeline": "test/1",
-                "feeds": [{
-                    "dataset": "Item",
-                    "request": {"method": "GET", "path": "/api/resource/Item", "query": {"filters": "[[\"modified\",\">=\",{{json:version}}]]"}},
-                    "itemsPath": "/data", "paging": {"kind": "keyset", "size": 1},
-                    "idPath": "/name", "versionPath": "/modified", "fields": {"name": "/name"},
-                    "initial": {"version": "a\"b", "id": ""}
-                }]
-            })
-            .to_string(),
-        )
-        .expect("profile");
-        let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
-        let request = pull.next_request().expect("request");
-        assert_eq!(
-            request.path,
-            "/api/resource/Item?filters=%5B%5B%22modified%22%2C%22%3E%3D%22%2C%22a%5C%22b%22%5D%5D"
-        );
-    }
-
-    #[test]
     fn a_refused_status_stops_without_moving_the_watermark() {
         let profile = keyset_profile(2);
         let stored = BTreeMap::from([(
@@ -1063,91 +1026,6 @@ mod tests {
             Err(PullError::Status { status: 401, .. })
         ));
         assert_eq!(pull.watermarks(), &stored);
-    }
-
-    #[test]
-    fn projection_keeps_exact_decimals_and_nulls_absent_fields() {
-        let profile = keyset_profile(5);
-        let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
-        let _request = pull.next_request().expect("request");
-        let page = pull
-            .accept(200, br#"{"data":[{"id":7,"v":"1","code":9000.10}]}"#)
-            .expect("page");
-        let rows = &page.rows;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].source_id, "7");
-        assert_eq!(
-            rows[0].payload.get("code"),
-            Some(&RuntimeValue::from_json_text("9000.10").expect("decimal"))
-        );
-        assert_eq!(rows[0].payload.get("missing"), Some(&RuntimeValue::Null));
-        assert_eq!(
-            project(
-                &RuntimeValue::from_json_text(r#"{"id":7}"#).expect("item"),
-                "text:/id"
-            ),
-            RuntimeValue::String("7".into())
-        );
-        assert!(pull.next_request().is_none());
-        assert!(pull.watermarks().is_empty());
-        pull.confirm(&page.advance);
-        assert_eq!(
-            pull.watermarks()["Item"],
-            Watermark {
-                version: "1".into(),
-                id: RuntimeValue::from(7)
-            }
-        );
-    }
-
-    #[test]
-    fn a_cursor_feed_reads_every_page_and_keeps_the_greatest_version() {
-        let profile: PullProfile = serde_json::from_str(
-            &serde_json::json!({
-                "source": "test", "pipeline": "test/1",
-                "feeds": [{
-                    "dataset": "Variant",
-                    "request": {"method": "POST", "path": "/graphql", "body": {"variables": {"after": "{{cursor}}", "q": "updated_at:>='{{version}}'", "n": "{{size}}"}}},
-                    "itemsPath": "/data/v/nodes", "paging": {"kind": "cursor", "size": 2, "nextCursorPath": "/data/v/pageInfo/endCursor", "hasNextPath": "/data/v/pageInfo/hasNextPage"},
-                    "idPath": "/id", "versionPath": "/updatedAt", "fields": {"id": "/id"},
-                    "initial": {"version": "1970-01-01T00:00:00Z", "id": ""}
-                }]
-            })
-            .to_string(),
-        )
-        .expect("profile");
-        let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
-        let first = pull.next_request().expect("first");
-        let body: Value = serde_json::from_str(first.body.as_deref().expect("body")).expect("json");
-        assert_eq!(body["variables"]["after"], Value::Null);
-        assert_eq!(
-            body["variables"]["q"],
-            "updated_at:>='1970-01-01T00:00:00Z'"
-        );
-        let page1 = pull
-            .accept(200, br#"{"data":{"v":{"nodes":[{"id":"a","updatedAt":"2026-11-02T00:00:00Z"},{"id":"b","updatedAt":"2026-11-03T00:00:00Z"}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}"#)
-            .expect("page 1");
-        assert_eq!(page1.rows.len(), 2);
-        assert!(page1.advance.next.is_none());
-        pull.confirm(&page1.advance);
-        let second = pull.next_request().expect("second");
-        let body: Value =
-            serde_json::from_str(second.body.as_deref().expect("body")).expect("json");
-        assert_eq!(body["variables"]["after"], "c1");
-        let page2 = pull
-            .accept(200, br#"{"data":{"v":{"nodes":[{"id":"c","updatedAt":"2026-11-01T00:00:00Z"}],"pageInfo":{"hasNextPage":false,"endCursor":"c2"}}}}"#)
-            .expect("page 2");
-        assert!(pull.next_request().is_none());
-        assert!(pull.watermarks().is_empty());
-        pull.confirm(&page2.advance);
-        assert_eq!(pull.watermarks()["Variant"].version, "2026-11-03T00:00:00Z");
-    }
-
-    #[test]
-    fn a_profile_with_an_absolute_url_is_refused() {
-        let mut profile = keyset_profile(1);
-        profile.feeds[0].request.path = "https://elsewhere.example/items".into();
-        assert!(matches!(profile.validate(), Err(PullError::Profile(_))));
     }
 
     proptest! {

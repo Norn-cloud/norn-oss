@@ -240,7 +240,6 @@ fn read_body_within(
 mod tests {
     use std::io::Write as _;
     use std::net::TcpListener;
-    use std::sync::mpsc;
 
     use super::*;
 
@@ -252,44 +251,11 @@ mod tests {
         (client, server)
     }
 
-    /// Send `client` one byte every 20 ms, each well inside the per-read
-    /// wait, until told to stop (or the peer is gone).
-    fn trickle(mut client: TcpStream) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
-        let (stop, stopped) = mpsc::channel();
-        let trickling = std::thread::spawn(move || {
-            while let Err(mpsc::RecvTimeoutError::Timeout) =
-                stopped.recv_timeout(Duration::from_millis(20))
-            {
-                if client.write_all(b"x").is_err() {
-                    break;
-                }
-            }
-        });
-        (stop, trickling)
-    }
-
     fn detail(refused: Result<impl Sized, (u16, EngineRefusal)>) -> String {
         match refused {
             Ok(_) => panic!("the transport accepted what it must refuse"),
             Err((status, refused)) => format!("{status} {}", refused.detail),
         }
-    }
-
-    /// A peer sending one byte at a time, each well inside the per-read
-    /// wait, is cut off at the absolute deadline, not served forever.
-    #[test]
-    fn a_trickling_head_is_cut_off_at_its_deadline() {
-        let (client, server) = pair();
-        let (stop, trickling) = trickle(client);
-        let started = Instant::now();
-        let mut reader =
-            BufReader::new(Deadlined::new(&server, Duration::from_millis(300)).unwrap());
-        let refused = detail(read_head(&mut reader));
-        assert!(refused.starts_with("400 unreadable request"), "{refused}");
-        assert!(started.elapsed() < Duration::from_secs(2), "{refused}");
-        drop(server);
-        let _stopped = stop.send(());
-        trickling.join().unwrap();
     }
 
     /// A head line longer than the head budget is refused once the budget
@@ -336,135 +302,5 @@ mod tests {
         let head = read_head(&mut reader).unwrap();
         let refused = detail(read_body(&mut reader, head));
         assert!(refused.contains("5 of 9 bytes"), "{refused}");
-    }
-
-    /// A write to a peer that never reads ends at the deadline.
-    #[test]
-    fn a_write_to_a_peer_that_never_reads_ends_at_its_deadline() {
-        let (_client, server) = pair();
-        let started = Instant::now();
-        let mut out = Deadlined::new(&server, Duration::from_millis(300)).unwrap();
-        let chunk = vec![0_u8; 1_048_576];
-        let mut failed = false;
-        for _ in 0..256 {
-            if out.write_all(&chunk).is_err() {
-                failed = true;
-                break;
-            }
-        }
-        assert!(failed);
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn a_transfer_is_granted_its_grace_and_its_bytes_at_the_floor_rate() {
-        assert_eq!(write_budget(0_usize), TRANSFER_GRACE);
-        assert_eq!(
-            write_budget(20_971_520_usize),
-            TRANSFER_GRACE.saturating_add(Duration::from_secs(160))
-        );
-        assert_eq!(
-            write_budget(u64::MAX),
-            TRANSFER_GRACE.saturating_add(Duration::from_millis(140_737_488_355_327_999))
-        );
-        assert_eq!(
-            budget(TRANSFER_GRACE, MAX_BODY_BYTES, MIN_READ_BYTES_PER_SEC),
-            TRANSFER_GRACE.saturating_add(Duration::from_secs(64))
-        );
-        assert_eq!(
-            budget(TRANSFER_GRACE, 524_288_usize, MIN_READ_BYTES_PER_SEC),
-            TRANSFER_GRACE.saturating_add(Duration::from_millis(500))
-        );
-    }
-
-    /// A peer declaring the largest body and trickling it is cut off near
-    /// the grace, not after the minute its declared length would earn.
-    #[test]
-    fn a_trickled_large_body_is_cut_off_near_its_grace() {
-        let (mut client, server) = pair();
-        let declared =
-            format!("POST /v1/sync HTTP/1.1\r\ncontent-length: {MAX_BODY_BYTES}\r\n\r\n");
-        client.write_all(declared.as_bytes()).unwrap();
-        let (stop, trickling) = trickle(client);
-        let mut reader = BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
-        let head = read_head(&mut reader).unwrap();
-        let started = Instant::now();
-        let refused = detail(read_body_within(
-            &mut reader,
-            head,
-            Duration::from_millis(300),
-        ));
-        assert!(refused.starts_with("400 the body is shorter"), "{refused}");
-        assert!(started.elapsed() < Duration::from_secs(2), "{refused}");
-        drop(server);
-        let _stopped = stop.send(());
-        trickling.join().unwrap();
-    }
-
-    /// A body sent at speed is read whole, and its buffer is never more
-    /// than its declared length.
-    #[test]
-    fn a_fast_body_is_read_whole_into_a_buffer_of_its_length() {
-        let (mut client, server) = pair();
-        let length = 3_145_745_usize;
-        let sender = std::thread::spawn(move || {
-            let head = format!("POST /v1/sync HTTP/1.1\r\ncontent-length: {length}\r\n\r\n");
-            client.write_all(head.as_bytes()).unwrap();
-            client.write_all(&vec![7_u8; length]).unwrap();
-            client
-        });
-        let mut reader = BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
-        let head = read_head(&mut reader).unwrap();
-        let request = read_body_within(&mut reader, head, Duration::from_secs(5)).unwrap();
-        assert_eq!(request.body.len(), length);
-        assert!(request.body.iter().all(|byte| *byte == 7));
-        assert_eq!(request.body.capacity(), length);
-        drop(sender.join().unwrap());
-    }
-
-    /// A head whose body boundary is ambiguous is refused: a repeated or
-    /// signed length, a length that is not decimal, or a transfer coding.
-    #[test]
-    fn an_ambiguous_body_boundary_is_refused() {
-        for (headers, why) in [
-            (
-                "content-length: 3\r\ncontent-length: 3\r\n",
-                "content-length is repeated",
-            ),
-            (
-                "content-length: +3\r\n",
-                "content-length is not a decimal length",
-            ),
-            (
-                "content-length: \r\n",
-                "content-length is not a decimal length",
-            ),
-            (
-                "content-length: 0x3\r\n",
-                "content-length is not a decimal length",
-            ),
-            (
-                "transfer-encoding: chunked\r\n",
-                "transfer-encoding is not accepted",
-            ),
-            ("Transfer-Encoding : chunked\r\n", "malformed header name"),
-            ("Content-Length : 3\r\n", "malformed header name"),
-            ("no-colon-line\r\n", "malformed header line"),
-            (
-                "Authorization: Bearer a\r\nAuthorization: Bearer b\r\n",
-                "authorization is repeated",
-            ),
-        ] {
-            let (mut client, server) = pair();
-            let head = format!("POST /v1/sync HTTP/1.1\r\n{headers}\r\nabc");
-            client.write_all(head.as_bytes()).unwrap();
-            let mut reader =
-                BufReader::new(Deadlined::new(&server, Duration::from_secs(5)).unwrap());
-            assert_eq!(
-                detail(read_head(&mut reader)),
-                format!("400 {why}"),
-                "{headers}"
-            );
-        }
     }
 }

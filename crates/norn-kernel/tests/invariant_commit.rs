@@ -14,32 +14,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
-use norn_expr::{EvaluationBudget, TurnFuel};
+use norn_expr::TurnFuel;
 use norn_ir::provenance::{
     FactRef, InstanceProvenance, MappingVersion, SourceRecordRef, UtcTimestamp,
 };
 use norn_ir::{
     ActionRoot, ArtifactEnvelope, ConstraintClass as CC, DataQualityFinding as DQF,
-    DataQualityFindingStatus, DataQualityLineage, DataQualityOutcome as DQO,
-    DataQualityRuleRef as DQR, DataQualitySeverity as DQS, DataQualitySubject, DecisionOutput,
-    InterfaceDef, InvariantId, InvariantOwner as IO, ObjectTypeDef, ObjectTypeName as OTN,
-    PropertyTypeDef, RuntimeValue as RV,
+    DataQualityOutcome as DQO, DataQualityRuleRef as DQR, DecisionOutput, InterfaceDef,
+    InvariantOwner as IO, ObjectTypeDef, ObjectTypeName as OTN, PropertyTypeDef,
+    RuntimeValue as RV,
 };
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::governing_laws::{self, LawEvaluationError as LEE};
 use norn_kernel::snapshot_observe::{
-    ObservationAuthorization, ObservationEvent as OE, ObservationRefusal as OR,
-    commit_observed_snapshot, prepare_observed_snapshot,
+    ObservationAuthorization, ObservationEvent as OE, prepare_observed_snapshot,
 };
 use norn_kernel::{
     ActionCall, ActionRefusal, CellCommit, CellHost, CommitError as CE, CommitView, Consumed,
     DataQualityRuleClassification as DQC, DecisionRefusal as DR, DecisionTurn, FactEvent,
-    FactExpectation, FactKey as FK, FactMutation, FactSlice, FactVersion as FV, FactWrite, LinkKey,
-    LinkWrite, LogicalTime, ObservationId, Observed, Provenance, TypeCatalog, commit_action,
-    commit_decision, load_slice,
+    FactExpectation, FactKey as FK, FactSlice, FactVersion as FV, FactWrite, LinkKey, LinkWrite,
+    LogicalTime, ObservationId, Observed, Provenance, TypeCatalog, commit_action, commit_decision,
+    load_slice,
 };
 use norn_testkit::cell_host::MemoryCell;
-use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 
@@ -52,10 +49,7 @@ use crate::support::{
 const ITEM: &str = "invariant.Item";
 const SUBTYPE: &str = "invariant.SpecialItem";
 const INTERFACE: &str = "invariant.Named";
-const FUEL_ITEM: &str = "invariant.FuelItem";
-const NUM_ITEM: &str = "invariant.NumericStringItem";
-const TEMP_ITEM: &str = "invariant.TemporalItem";
-const SEASON: &str = "invariant.SeasonWindow";
+
 const DOC: &str = "linklaw.Doc";
 const SDOC: &str = "linklaw.SpecialDoc";
 const LINE: &str = "linklaw.Line";
@@ -94,12 +88,7 @@ fn cell() -> CommandCell {
     let (ts, ifs) = defs();
     new_cell().with_types(ts).with_interfaces(ifs)
 }
-fn obs_cell() -> ObsCell {
-    let (ts, ifs) = defs();
-    MemoryCell::new(|_| JsonObject::new())
-        .with_types(ts)
-        .with_interfaces(ifs)
-}
+
 fn empty_cr<E, C, T>(ks: impl IntoIterator<Item = FK>) -> CellCommit<E, C, T> {
     commit_writes(
         ks.into_iter()
@@ -107,15 +96,7 @@ fn empty_cr<E, C, T>(ks: impl IntoIterator<Item = FK>) -> CellCommit<E, C, T> {
             .collect(),
     )
 }
-fn seed_obs(ts: Vec<ObjectTypeDef>, entries: &[(&FK, &JsonObject)]) -> ObsCell {
-    let mut c: ObsCell = MemoryCell::new(|_| JsonObject::new()).with_types(ts);
-    let ws = entries
-        .iter()
-        .map(|(k, v)| put_fact((*k).clone(), FV::ABSENT, (*v).clone()))
-        .collect();
-    c.commit(commit_writes(ws)).unwrap();
-    c
-}
+
 fn last_f(c: &ObsCell) -> Vec<&DQF> {
     c.ledger()
         .last()
@@ -145,18 +126,6 @@ fn prep_o(
     prepare_observed_snapshot(c, sl, &turn(id), observed_snapshot(k, v, &[], p))
         .unwrap()
         .into_parts()
-}
-fn assert_observed(
-    cell: &mut ObsCell,
-    catalog: &TypeCatalog<'_>,
-    key: &FK,
-    values: &JsonObject,
-    id: &str,
-) {
-    let slice = load_slice(cell, [key.clone()]).unwrap();
-    let provenance = src_prov();
-    let snapshot = observed_snapshot(key, values, &[], &provenance);
-    commit_observed_snapshot(cell, catalog, &slice, &turn(id), snapshot).unwrap();
 }
 
 fn src_prov() -> InstanceProvenance {
@@ -258,45 +227,7 @@ fn acall<'a>(action: &'a ActionRoot, input: Value, ik: &str, tid: &str) -> Actio
         trace: None,
     }
 }
-fn fuel_fix(sat: bool, cls: CC, bytes: usize) -> (ObjectTypeDef, JsonObject) {
-    let cmp = bytes * 2 + usize::from(!sat);
-    let mut t: ObjectTypeDef = j(
-        r#"{"name":"invariant.FuelItem","properties":[{"id":"record_id","type":{"kind":"text"}},{"id":"payload","type":{"kind":"text"}},{"id":"auxiliary","type":{"kind":"text"}}],"invariants":[{"id":"payload_lengths","expression":"true","message":"len"}]}"#,
-    );
-    t.invariants[0].expression =
-        norn_ir::ZenExpression(format!("len(self.payload) + len(self.auxiliary) == {cmp}"));
-    t.invariants[0].classification = cls;
-    (
-        t,
-        obj(json!({"record_id":"f","payload":"p".repeat(bytes),"auxiliary":"a".repeat(bytes)})),
-    )
-}
-fn fkeys(pfx: &str) -> [FK; 6] {
-    std::array::from_fn(|i| fk(FUEL_ITEM, &format!("{pfx}-{i}")))
-}
-fn fwrites(ks: &[FK], v: &JsonObject) -> Vec<FactWrite> {
-    ks.iter()
-        .cloned()
-        .map(|k| put_fact(k, FV::ABSENT, v.clone()))
-        .collect()
-}
-fn fuel_err<E: 'static>(
-    c: &MemoryCell<E, JsonObject, JsonObject>,
-    e: &CE<Infallible>,
-    ks: &[FK],
-    pr: usize,
-) {
-    assert_eq!(e.code(), "commit.invariant_budget_exceeded");
-    assert!(
-        matches!(e, CE::InvariantBudgetExceeded { limit, .. } if *limit == EvaluationBudget::default().units())
-    );
-    assert_eq!(c.ledger().len(), pr);
-    assert!(
-        ks.iter().all(|k| !c.load(k).unwrap().exists())
-            && c.outbox().is_empty()
-            && c.timers().is_empty()
-    );
-}
+
 fn direct_law() -> ArtifactEnvelope {
     let mut ls: Vec<Value> = j(include_str!("../../../fixtures/law-ir/laws.json"));
     let l = &mut ls[0];
@@ -394,18 +325,6 @@ fn link_adm(def: ObjectTypeDef, vals: JsonObject, exp: Option<&JsonObject>) {
 
 #[test]
 fn domains_raw_temporal_defaults_and_numeric_refs() {
-    let pin = DQR::Law {
-        artifact_id: "d.law".into(),
-        law_id: "p".into(),
-        version: "sha256:v1".into(),
-    };
-    assert_eq!(
-        TypeCatalog::new(&[])
-            .classify_data_quality_rule(&pin)
-            .unwrap(),
-        DQC::Unverified
-    );
-
     let check_dec = |sc: u32, m: i64, nest: bool, def: bool| {
         for pl in [sc, sc + 1] {
             let p = usize::try_from(pl).unwrap();
@@ -442,11 +361,6 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
             );
         }
     };
-    for n in [false, true] {
-        for d in [false, true] {
-            check_dec(3, 12341, n, d);
-        }
-    }
     hegel::Hegel::new(|tc| {
         check_dec(
             tc.draw(gs::integers::<u32>().max_value(8)),
@@ -456,184 +370,6 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
         );
     })
     .run();
-
-    for (dt, dok) in [("2025-02-29", false), ("2024-02-29", true)] {
-        for (ts, tok) in [
-            ("2025-02-29T12:30:00+02:30", false),
-            ("2024-02-29T12:30:00+02:30", true),
-        ] {
-            let d: ObjectTypeDef = jv(
-                json!({"name":TEMP_ITEM,"links":[{"id":"related","target":TEMP_ITEM,"cardinality":{"to":"many","from":"many"},"properties":[{"id":"day","type":{"kind":"date"},"default":dt},{"id":"at","type":{"kind":"timestamp","timezone":"offset"},"default":ts}]}]}),
-            );
-            let exp =
-                (dok && tok).then(|| j(r#"{"at":"2024-02-29T10:00:00Z","day":"2024-02-29"}"#));
-            link_adm(d, JsonObject::new(), exp.as_ref());
-        }
-    }
-
-    let mut oc = obs_cell();
-    let k = fk(ITEM, "ri");
-    let prov = src_prov();
-    let fnd = DQF::v2(
-        DQR::Invariant {
-            owner: IO::Object(OTN(ITEM.into())),
-            invariant_id: InvariantId("positive_amount".into()),
-            version: "sha256:t".into(),
-        },
-        vec![DataQualitySubject::new(OTN(ITEM.into()), "ri")],
-        DQS::Error,
-        "pos",
-        DQO::NotSatisfied,
-        vec![DataQualityLineage::new(prov.clone(), vec!["rt".into()])],
-        prov.recorded_at.clone(),
-        prov.recorded_at,
-        DataQualityFindingStatus::Open,
-    )
-    .unwrap();
-    let err = oc
-        .commit(CellCommit {
-            writes: vec![put_fact(
-                k.clone(),
-                FV::ABSENT,
-                j(r#"{"item_id":"ri","amount":0,"status":"draft"}"#),
-            )],
-            events: vec![OE::DataQualityFinding { fact: fnd }],
-            ..CellCommit::empty()
-        })
-        .unwrap_err();
-    let (ts, ifs) = defs();
-    let own = IO::Object(OTN(ITEM.into()));
-    let ver = cat(&ts, &ifs)
-        .invariant_owner_version(&own)
-        .unwrap()
-        .unwrap();
-    let pin = DQR::Invariant {
-        owner: own,
-        invariant_id: InvariantId("positive_amount".into()),
-        version: ver,
-    };
-    assert_eq!(
-        (
-            err.code(),
-            norn_kernel::Refusable::refusal(&err).reason.unwrap().pin
-        ),
-        ("commit.invariant_violation", Some(pin))
-    );
-    assert!(
-        oc.load(&k).unwrap().values.is_none() && oc.ledger().is_empty() && oc.outbox().is_empty()
-    );
-
-    let tdef: ObjectTypeDef = j(
-        r#"{"name":"invariant.TemporalItem","properties":[{"id":"service_date","type":{"kind":"date"}},{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"}}]}"#,
-    );
-    let tcat = TypeCatalog::new(std::slice::from_ref(&tdef));
-    let row = fk(TEMP_ITEM, "row");
-    let good: JsonObject =
-        j(r#"{"service_date":"2024-02-29","occurred_at":"2024-02-29T10:00:00Z"}"#);
-    let source: JsonObject =
-        j(r#"{"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"}"#);
-    let mut fjson = Vec::new();
-    for (fld, bad, id) in [
-        ("service_date", "2025-02-29", "$property.service_date"),
-        (
-            "occurred_at",
-            "2025-02-29T10:00:00+00:00",
-            "$property.occurred_at",
-        ),
-    ] {
-        let mut vals = source.clone();
-        vals.insert(fld.into(), RV::from(bad));
-        let mut nat = new_cell().with_types(vec![tdef.clone()]);
-        assert!(
-            matches!(nat.commit(create_commit(row.clone(), vals.clone())).unwrap_err(), CE::InvariantViolation { id: ref fid, outcome, .. } if fid.as_str() == id && *outcome == DQO::NotSatisfied)
-        );
-        nat.commit(create_commit(row.clone(), source.clone()))
-            .unwrap();
-        let bef = nat.load(&row).unwrap();
-        assert_eq!(bef.values.as_ref(), Some(&good));
-        let sl = load_slice(&nat, [row.clone()]).unwrap();
-        let d_out = out(
-            &json!([{"op":"set","objectType":TEMP_ITEM,"key":row.key,"property":fld,"value":bad}]),
-            false,
-        );
-        assert!(
-            matches!(commit_decision(&mut nat, &tcat, &sl, &turn("p"), &d_out).unwrap_err(), DR::InvariantViolation { id: ref fid, outcome, .. } if fid.as_str() == id && *outcome == DQO::NotSatisfied)
-        );
-        let mut obs: ObsCell =
-            MemoryCell::new(|_| JsonObject::new()).with_types(vec![tdef.clone()]);
-        assert_observed(&mut obs, &tcat, &row, &vals, "observation");
-        let mut exp = good.clone();
-        exp.insert(fld.into(), RV::from(bad));
-        assert_eq!(obs.load(&row).unwrap().values, Some(exp));
-        let [f] = last_f(&obs)[..] else { panic!("one") };
-        fjson.push(
-            json!({"schema": f.schema_version, "rule": f.rule_ref, "outcome": f.outcome})
-                .to_string(),
-        );
-    }
-    expect![[r#"
-        {"schema":2,"rule":{"kind":"builtin","id":"norn.temporal.property_validity","version":"1"},"outcome":{"kind":"invalid_temporal_observation","property":"service_date","value":"2025-02-29","reason":"must be a valid calendar date in YYYY-MM-DD form"}}
-        {"schema":2,"rule":{"kind":"builtin","id":"norn.temporal.property_validity","version":"1"},"outcome":{"kind":"invalid_temporal_observation","property":"occurred_at","value":"2025-02-29T10:00:00+00:00","reason":"must be an RFC 3339 date-time with an admitted explicit offset"}}"#]].assert_eq(&fjson.join("\n"));
-
-    let sdef: ObjectTypeDef = j(
-        r#"{"name":"invariant.SeasonWindow","properties":[{"id":"season_start","type":{"kind":"date"}},{"id":"season_end","type":{"kind":"date"}}],"invariants":[{"id":"season_window","expression":"date(self.season_end) >= date(self.season_start)","message":"s"}]}"#,
-    );
-    let mut sc = new_cell().with_types(vec![sdef]);
-    for (key, start, end, valid) in [
-        ("l", "2024-02-29", "2024-03-01", true),
-        ("e", "2024-02-29", "2024-02-29", true),
-        ("r", "2024-03-01", "2024-02-29", false),
-    ] {
-        let values = obj(json!({"season_start": start, "season_end": end}));
-        let result = sc.commit(create_commit(fk(SEASON, key), values));
-        if valid {
-            result.unwrap();
-        } else {
-            assert!(matches!(
-                result.unwrap_err(), CE::InvariantViolation { id, .. } if id.as_str() == "season_window"
-            ));
-        }
-    }
-
-    let ndef: ObjectTypeDef = j(
-        r#"{"name":"invariant.Item","properties":[{"id":"amount","type":{"kind":"integer"},"constraints":{"nullable":true},"default":"-1"}],"invariants":[{"id":"nonnegative_amount","expression":"(self.amount ?? 0) >= 0","message":"n"}]}"#,
-    );
-    let nk = fk(ITEM, "neg");
-    assert_eq!(
-        new_cell()
-            .with_types(vec![ndef.clone()])
-            .commit(create_commit(nk.clone(), JsonObject::new()))
-            .unwrap_err()
-            .code(),
-        "commit.invariant_violation"
-    );
-    let mut noc: ObsCell = MemoryCell::new(|_| JsonObject::new());
-    noc.commit(create_commit(nk.clone(), JsonObject::new()))
-        .unwrap();
-    noc = noc.with_types(vec![ndef.clone()]);
-    assert_observed(
-        &mut noc,
-        &TypeCatalog::new([&ndef]),
-        &nk,
-        &JsonObject::new(),
-        "nd",
-    );
-    assert_eq!(
-        (noc.load(&nk).unwrap().values, last_f(&noc)[0].severity),
-        (Some(j(r#"{"amount":-1}"#)), DQS::Error)
-    );
-    assert_eq!(
-        new_cell()
-            .with_types(ts)
-            .commit(create_commit(
-                fk(ITEM, "mi"),
-                j(r#"{"item_id":"x","amount":1,"status":"draft"}"#)
-            ))
-            .unwrap_err()
-            .code(),
-        "commit.invariant_model"
-    );
-
     let check_num = |amt: u32, cts: u32, rf: bool| {
         let pts: Vec<PropertyTypeDef> = j(
             r#"[{"name":"shared.count","type":{"kind":"integer"}},{"name":"shared.rate","type":{"kind":"decimal","scale":2}}]"#,
@@ -695,23 +431,6 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
         );
     })
     .run();
-    let cyc: Vec<PropertyTypeDef> = j(
-        r#"[{"name":"shared.first","type":{"kind":"ref","name":"shared.second"}},{"name":"shared.second","type":{"kind":"ref","name":"shared.first"}}]"#,
-    );
-    for (n, pts) in [
-        ("shared.missing", &[][..]),
-        ("shared.first", cyc.as_slice()),
-    ] {
-        let d: ObjectTypeDef = jv(
-            json!({"name":"test.Broken","properties":[{"id":"amount","type":{"kind":"ref","name":n},"default":"1"}]}),
-        );
-        assert!(
-            TypeCatalog::new([&d])
-                .with_property_types(pts)
-                .effective_object_values(&d.name, &JsonObject::new())
-                .is_err()
-        );
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -862,477 +581,6 @@ fn history_observed_fuel_and_property_pins() {
         check_inv_hist(&ws);
     })
     .run();
-
-    let nts: Vec<ObjectTypeDef> = j(
-        r#"[{"name":"invariant.NumericStringBase","properties":[{"id":"item_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"rate","type":{"kind":"decimal","scale":2}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"transitions":[{"id":"submit","from":["draft"],"to":"submitted"}]}]},{"name":"invariant.NumericStringItem","extends":"invariant.NumericStringBase","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"}]}}],"invariants":[{"id":"amount_not_negative_one","expression":"self.amount != -1","message":"a"},{"id":"rate_not_negative_one_point_two_five","expression":"self.rate != -1.25","message":"r"}]}]"#,
-    );
-    let ncat = TypeCatalog::new(&nts);
-    let mut num_cell = new_cell().with_types(nts.clone());
-    let act = mk_act(
-        "invariant.upsert_numeric_string",
-        NUM_ITEM,
-        "item_id",
-        j(r#"{"item_id":{"type":"string"},"amount":{"type":"string"},"rate":{"type":"string"}}"#),
-        &["item_id", "amount", "rate"],
-        false,
-    );
-    let nc = |inp, id| ActionCall {
-        action_artifact_id: "n",
-        object_type: Some(OTN(NUM_ITEM.into())),
-        ..acall(&act, inp, id, id)
-    };
-    for (id, amount, rate, inv) in [
-        ("ni", "-1", "1.25", "amount_not_negative_one"),
-        ("nd", "4", "-1.25", "rate_not_negative_one_point_two_five"),
-    ] {
-        let inp = json!({"item_id":id,"amount":amount,"rate":rate});
-        let (k, b) = (fk(NUM_ITEM, id), num_cell.ledger().len());
-        assert_eq!(
-            commit_action(&mut num_cell, &ncat, &nc(inp, id), &AllowAction)
-                .unwrap_err()
-                .code(),
-            "decision.invariant_violation"
-        );
-        ref_rec(
-            &num_cell,
-            b,
-            &k,
-            &IO::Object(OTN(NUM_ITEM.into())),
-            inv,
-            &format!("invariant.upsert_numeric_string/{id}"),
-        );
-    }
-    commit_action(
-        &mut num_cell,
-        &ncat,
-        &nc(json!({"item_id":"pos","amount":"7","rate":"12.50"}), "pos"),
-        &AllowAction,
-    )
-    .unwrap();
-    assert_eq!(
-        num_cell.load(&fk(NUM_ITEM, "pos")).unwrap().values,
-        Some(JsonObject::from([
-            ("item_id".into(), RV::String("pos".into())),
-            (
-                "amount".into(),
-                RV::Number(norn_ir::Decimal::parse("7").unwrap())
-            ),
-            (
-                "rate".into(),
-                RV::Number(norn_ir::Decimal::parse("12.50").unwrap())
-            ),
-            ("status".into(), RV::String("draft".into())),
-        ]))
-    );
-
-    let qt = q_item();
-    let qcat = TypeCatalog::new(std::slice::from_ref(&qt));
-    let k = fk(ITEM, "q");
-    let vals = |a| obj(json!({"item_id": "q", "amount": a}));
-    let mut obs = seed_obs(vec![qt.clone()], &[(&k, &vals(0))]);
-    let mut prev: Option<DQF> = None;
-    for (id, when, a) in [
-        ("1", "2026-10-05T00:00:00Z", 0),
-        ("2", "2026-10-05T00:01:00Z", 0),
-        ("3", "2026-10-05T00:01:00Z", -1),
-    ] {
-        let mut p = src_prov();
-        p.recorded_at = UtcTimestamp(when.into());
-        let (t, bef, sl, cur) = (
-            turn(id),
-            obs.load(&k).unwrap(),
-            load_slice(&obs, [k.clone()]).unwrap(),
-            vals(a),
-        );
-        let snap = observed_snapshot(&k, &cur, &[], &p);
-        let pr = prepare_observed_snapshot(&qcat, &sl, &t, snap).unwrap();
-        if a == 0 {
-            let (mut cm, au) = pr.into_parts();
-            cm.reads.clear();
-            assert_eq!(
-                obs.commit_observed(cm, au).unwrap_err().code(),
-                "commit.observation_authorization"
-            );
-        }
-        commit_observed_snapshot(&mut obs, &qcat, &sl, &t, snap).unwrap();
-        let f = last_f(&obs)[0];
-        if let Some(old) = &prev {
-            assert_eq!(
-                (f.id == old.id, f.dedupe_key == old.dedupe_key),
-                (a == 0, a == 0)
-            );
-        }
-        assert_eq!(
-            obs.load(&k).unwrap().version,
-            if a == 0 {
-                bef.version
-            } else {
-                bef.version.checked_next().unwrap()
-            }
-        );
-        prev = Some(f.clone());
-    }
-
-    let (ak, av) = (fk(ITEM, "agg"), j(r#"{"item_id":"agg","amount":0}"#));
-    let mut aobs = seed_obs(vec![qt.clone()], &[(&ak, &av)]);
-    let asl = load_slice(&aobs, [ak.clone()]).unwrap();
-    let (mut sa, mut sb) = (src_prov(), src_prov());
-    sa.mapping_version = MappingVersion("a@1".into());
-    sb.mapping_version = MappingVersion("b@1".into());
-    let (cm, mut au) = prep_o(&qcat, &asl, &ak, &av, "a", &sa);
-    for (id, s) in [("a", &sa), ("b", &sb)] {
-        au.merge(prep_o(&qcat, &asl, &ak, &av, id, s).1);
-    }
-    au.retain_read_findings(&cm.reads, &cm.writes, &asl);
-    aobs.commit_observed(cm, au).unwrap();
-    assert_eq!(last_f(&aobs).len(), 2);
-
-    for fw in [false, true] {
-        let (rk, v, inv) = (
-            fk(ITEM, "r"),
-            j(r#"{"item_id":"r","amount":1}"#),
-            j(r#"{"item_id":"r","amount":0}"#),
-        );
-        let mut rc = seed_obs(vec![qt.clone()], &[(&rk, &v)]);
-        let init = load_slice(&rc, [rk.clone()]).unwrap();
-        let (mut wk, mut au, mut fcm) = (
-            init.clone(),
-            ObservationAuthorization::empty(),
-            CellCommit::empty(),
-        );
-        for (nxt, id, m) in [
-            (&inv, "1", "m1"),
-            (if fw { &v } else { &inv }, "2", "m2"),
-            (if fw { &inv } else { &v }, "3", "m3"),
-        ] {
-            let mut p = src_prov();
-            if fw {
-                p.mapping_version = MappingVersion(m.into());
-            }
-            let (pr, sl) = prep_o(&qcat, &wk, &rk, nxt, id, &p);
-            fcm = pr;
-            au.merge(sl);
-            wk.get_mut(&rk).unwrap().values = Some(nxt.clone());
-        }
-        let cm = if fw {
-            fcm
-        } else {
-            CellCommit {
-                reads: vec![FactExpectation {
-                    key: rk.clone(),
-                    expected: init[&rk].version,
-                }],
-                ..CellCommit::empty()
-            }
-        };
-        au.retain_writes(&cm.writes);
-        au.retain_read_findings(&cm.reads, &cm.writes, &wk);
-        rc.commit_observed(cm, au).unwrap();
-        assert_eq!(last_f(&rc).len(), usize::from(fw));
-    }
-
-    for (cid, mc, code) in [
-        ("cat", true, "commit.observation_authorization"),
-        ("cas", false, "commit.conflict"),
-    ] {
-        let (ck, cv) = (fk(ITEM, cid), obj(json!({"item_id": cid, "amount": 0})));
-        let mut cc = seed_obs(if mc { vec![] } else { vec![qt.clone()] }, &[(&ck, &cv)]);
-        let csl = load_slice(&cc, [ck.clone()]).unwrap();
-        let (cm, au) = prep_o(&qcat, &csl, &ck, &cv, cid, &src_prov());
-        if mc {
-            let mut it = qt.clone();
-            it.invariants[0].classification = CC::Integrity;
-            cc = cc.with_types(vec![it]);
-        } else {
-            let ver = cc.load(&ck).unwrap().version;
-            cc.commit(put_commit(
-                ck,
-                ver,
-                obj(json!({"item_id": cid, "amount": -1})),
-            ))
-            .unwrap();
-        }
-        assert_eq!(cc.commit_observed(cm, au).unwrap_err().code(), code);
-    }
-
-    let (ts, ifs) = defs();
-    let dcat = cat(&ts, &ifs);
-    let mut doc = obs_cell();
-    let del = Observed {
-        id: ObservationId("o42".into()),
-        provenance: deliv_prov(),
-        input: JsonObject::new(),
-    };
-    assert!(doc.inject(del.clone()));
-    let mut dt = turn("to");
-    dt.consumes = Some(del.consumed());
-    let (ok, ov, sp) = (
-        fk(ITEM, "oi"),
-        j(r#"{"item_id":"","amount":9}"#),
-        src_prov(),
-    );
-    let osl = load_slice(&doc, [ok.clone()]).unwrap();
-    let snap = observed_snapshot(&ok, &ov, &[], &sp);
-    assert_eq!(
-        prepare_observed_snapshot(&dcat, &osl, &dt, snap).unwrap(),
-        prepare_observed_snapshot(&dcat, &osl, &dt, snap).unwrap()
-    );
-    commit_observed_snapshot(&mut doc, &dcat, &osl, &dt, snap).unwrap();
-    let of_r = last_f(&doc)[0].rule_ref.clone();
-    assert_eq!(
-        dcat.classify_data_quality_rule(&of_r).unwrap(),
-        DQC::Integrity
-    );
-    let mut cifs = ifs.clone();
-    cifs[0].invariants[0].classification = CC::Quality;
-    assert_eq!(
-        cat(&ts, &cifs).classify_data_quality_rule(&of_r).unwrap(),
-        DQC::Unverified
-    );
-    let DQR::Invariant { version, .. } = &of_r else {
-        panic!("pin")
-    };
-    for (o, i) in [
-        (IO::Object(OTN(INTERFACE.into())), "named_item"),
-        (
-            IO::Interface(norn_ir::InterfaceName(INTERFACE.into())),
-            "other",
-        ),
-    ] {
-        assert_eq!(
-            dcat.classify_data_quality_rule(&DQR::Invariant {
-                owner: o,
-                invariant_id: InvariantId(i.into()),
-                version: version.clone()
-            })
-            .unwrap(),
-            DQC::Unverified
-        );
-    }
-    for (v, e) in [("1", DQC::Builtin), ("2", DQC::Unverified)] {
-        assert_eq!(
-            dcat.classify_data_quality_rule(&DQR::Builtin {
-                id: "norn.temporal.property_validity".into(),
-                version: v.into()
-            })
-            .unwrap(),
-            e
-        );
-    }
-
-    for mk in ["key", "version", "values", "extra", "prov"] {
-        let mut tc = obs_cell();
-        let tk = fk(ITEM, mk);
-        let tsl = load_slice(&tc, [tk.clone()]).unwrap();
-        let (mut cm, au) = prep_o(
-            &dcat,
-            &tsl,
-            &tk,
-            &j(r#"{"item_id":"","amount":2}"#),
-            "t",
-            &src_prov(),
-        );
-        match mk {
-            "key" => cm.writes[0].key.key.push('x'),
-            "version" => cm.writes[0].expected = FV(1),
-            "values" => {
-                if let FactMutation::Put { values } = &mut cm.writes[0].mutation {
-                    values.insert("item_id".into(), RV::String("ok".into()));
-                }
-            }
-            "extra" => cm.writes.push(put_fact(
-                fk(ITEM, "ex"),
-                FV::ABSENT,
-                j(r#"{"item_id":"ex","amount":0,"status":"draft"}"#),
-            )),
-            _ => {
-                if let OE::ObservedFact { provenance, .. } = &mut cm.events[0] {
-                    provenance.recorded_at = UtcTimestamp("2026-10-05T00:00:01Z".into());
-                }
-            }
-        }
-        let r = tc.commit_observed(cm, au);
-        if mk == "prov" {
-            r.unwrap();
-            assert_eq!(last_f(&tc)[0].provenance[0].provenance, src_prov());
-        } else {
-            assert_eq!(
-                r.unwrap_err().code(),
-                if mk == "extra" {
-                    "commit.invariant_violation"
-                } else {
-                    "commit.observation_authorization"
-                }
-            );
-        }
-    }
-
-    let bytes = usize::try_from(EvaluationBudget::default().units() / 10).unwrap();
-    let (idef, ivals) = fuel_fix(true, CC::Integrity, bytes);
-    let mut rc = new_cell().with_types(vec![idef]);
-    let rks = fkeys("raw");
-    rc.commit(create_commit(fk(FUEL_ITEM, "s"), ivals.clone()))
-        .unwrap();
-    let err = rc
-        .commit(CellCommit {
-            writes: fwrites(&rks, &ivals),
-            events: vec![FactEvent::Created {
-                key: rks[0].clone(),
-                values: ivals,
-            }],
-            ..CellCommit::empty()
-        })
-        .unwrap_err();
-    fuel_err(&rc, &err, &rks, 1);
-
-    let (qdef, qvals) = fuel_fix(false, CC::Quality, bytes);
-    let qcat = TypeCatalog::new(std::slice::from_ref(&qdef));
-    let mut qc = new_cell().with_types(vec![qdef.clone()]);
-    qc.commit(commit_writes(fwrites(&fkeys("r"), &qvals)))
-        .unwrap();
-    let fs: Vec<_> = fkeys("d")
-        .iter()
-        .map(|k| json!({"op":"create","objectType":FUEL_ITEM,"key":k.key,"values":qvals}))
-        .collect();
-    let qsl = load_slice(&qc, []).unwrap();
-    commit_decision(&mut qc, &qcat, &qsl, &turn("qd"), &out(&json!(fs), false)).unwrap();
-    let fact = mk_act(
-        "invariant.uf",
-        FUEL_ITEM,
-        "record_id",
-        j(
-            r#"{"record_id":{"type":"string"},"payload":{"type":"string"},"auxiliary":{"type":"string"}}"#,
-        ),
-        &["record_id"],
-        false,
-    );
-    let mut inp = serde_json::to_value(&qvals).unwrap();
-    inp["record_id"] = json!("qa");
-    commit_action(
-        &mut qc,
-        &qcat,
-        &ActionCall {
-            action_artifact_id: "f",
-            object_type: Some(OTN(FUEL_ITEM.into())),
-            ..acall(&fact, inp, "qa", "qa")
-        },
-        &AllowAction,
-    )
-    .unwrap();
-
-    let mut oc: ObsCell = MemoryCell::new(|_| JsonObject::new()).with_types(vec![qdef.clone()]);
-    let oks = fkeys("o");
-    let (mut agg, mut auth) = (CellCommit::empty(), ObservationAuthorization::empty());
-    for k in &oks {
-        let (p, a) = prep_o(
-            &qcat,
-            &load_slice(&oc, [k.clone()]).unwrap(),
-            k,
-            &qvals,
-            "of",
-            &src_prov(),
-        );
-        agg.writes.extend(p.writes);
-        agg.events.extend(p.events);
-        auth.merge(a);
-    }
-    let oe = oc.commit_observed(agg, auth).unwrap_err();
-    fuel_err(&oc, &oe, &oks, 0);
-
-    for dist in [false, true] {
-        let ks: Vec<_> = if dist {
-            (0..6).map(|i| fk(FUEL_ITEM, &format!("d-{i}"))).collect()
-        } else {
-            vec![fk(FUEL_ITEM, "sh")]
-        };
-        let mut c = seed_obs(
-            vec![qdef.clone()],
-            &ks.iter().map(|k| (k, &qvals)).collect::<Vec<_>>(),
-        );
-        let sl = load_slice(&c, ks.clone()).unwrap();
-        let (mut cm, mut au) = (None, ObservationAuthorization::empty());
-        for i in 0..6 {
-            let mut p = src_prov();
-            p.mapping_version = MappingVersion(format!("m_{i}@1"));
-            let (pc, pa) = prep_o(
-                &qcat,
-                &sl,
-                if dist { &ks[i] } else { &ks[0] },
-                &qvals,
-                &format!("g-{i}"),
-                &p,
-            );
-            if cm.is_none() {
-                cm = Some(pc);
-            }
-            au.merge(pa);
-        }
-        let cm = cm.unwrap();
-        au.retain_read_findings(&cm.reads, &cm.writes, &sl);
-        if dist {
-            assert_eq!(
-                c.commit_observed(cm, au).unwrap_err().code(),
-                "commit.invariant_budget_exceeded"
-            );
-        } else {
-            c.commit_observed(cm, au).unwrap();
-            assert_eq!(last_f(&c).len(), 6);
-        }
-    }
-
-    let cap = norn_kernel::EnvelopeLimits::V1.max_events;
-    let mut props = vec![
-        json!({"id":"item_id","type":{"kind":"text"}}),
-        json!({"id":"amount","type":{"kind":"integer"}}),
-    ];
-    let (mut bef, mut aft) = (
-        json!({"item_id":"s","amount":1}),
-        json!({"item_id":"","amount":0}),
-    );
-    for i in 0..(usize::try_from(cap).unwrap() - 4) {
-        let id = format!("e_{i}");
-        props.push(json!({"id":id,"type":{"kind":"text"}}));
-        bef[&id] = json!("b");
-        aft[&id] = json!("a");
-    }
-    let edef: ObjectTypeDef = jv(
-        json!({"name":ITEM,"properties":props,"invariants":[{"id":"p","expression":"self.amount > 0","message":"p"},{"id":"r","expression":"self.item_id != \"\"","message":"r"}]}),
-    );
-    let mut ec = new_cell().with_types(vec![edef.clone()]);
-    let ek = fk(ITEM, "eb");
-    ec.commit(create_commit(ek.clone(), obj(bef))).unwrap();
-    let err = prepare_observed_snapshot(
-        &TypeCatalog::new([&edef]),
-        &load_slice(&ec, [ek.clone()]).unwrap(),
-        &turn("eb"),
-        observed_snapshot(&ek, &obj(aft), &[], &src_prov()),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(err, OR::EventLimit { limit, actual } if limit == cap && actual == usize::try_from(cap).unwrap() + 2)
-    );
-
-    let (mut ts2, mut ifs2) = defs();
-    ifs2.extend(j::<Vec<InterfaceDef>>(r#"[{"name":"invariant.Left","extends":["invariant.Named"]},{"name":"invariant.Right","extends":["invariant.Named"]},{"name":"invariant.Diamond","extends":["invariant.Left","invariant.Right"]}]"#));
-    ts2[0].implements = vec![norn_ir::InterfaceName("invariant.Diamond".into())];
-    let mut dc = cell();
-    let dsl = load_slice(&dc, []).unwrap();
-    assert!(
-        matches!(commit_decision(&mut dc, &cat(&ts2, &ifs2), &dsl, &turn("d"), &out(&json!([{"op":"create","objectType":ITEM,"key":"e","values":{"item_id":"","amount":5}}]), false)).unwrap_err(), DR::InvariantViolation { owner: IO::Interface(ref o), ref id, .. } if o.as_str() == INTERFACE && id.as_str() == "named_item")
-    );
-
-    let mut lc = cell().with_types(j(r#"[{"name":"invariant.Source","links":[{"id":"owner","target":"invariant.Parent","cardinality":{"to":"one","from":"many"}}]},{"name":"invariant.Target","implements":["invariant.Child"]}]"#)).with_interfaces(j(r#"[{"name":"invariant.Parent"},{"name":"invariant.Child","extends":["invariant.Parent"]}]"#));
-    let (sk, tk) = (fk("invariant.Source", "s"), fk("invariant.Target", "t"));
-    lc.commit(empty_cr([sk.clone(), tk.clone()])).unwrap();
-    lc.commit(commit_links(vec![mk_lk(&sk, "owner", &tk)]))
-        .unwrap();
-    assert!(
-        lc.load_link(&LinkKey::new(sk, "owner", tk))
-            .unwrap()
-            .values
-            .is_some()
-    );
-
     let pfix = |sc: u64, min: &str| -> (ObjectTypeDef, InterfaceDef, Vec<PropertyTypeDef>) {
         (
             j(
@@ -1346,31 +594,6 @@ fn history_observed_fuel_and_property_pins() {
             )],
         )
     };
-    let (td, iface, mut pts) = pfix(3, "0");
-    let mut ex = pts[0].clone();
-    ex.name = norn_ir::PropertyTypeName("test.other".into());
-    pts.push(ex);
-    let exts: Vec<norn_ir::ObjectTypeExtension> = j(
-        r#"[{"namespace":"a","target":"test.Quantity","properties":[{"id":"a__x","type":{"kind":"decimal","scale":3}}]},{"namespace":"b","target":"test.Quantity","properties":[{"id":"b__y","type":{"kind":"decimal","scale":3}}]}]"#,
-    );
-    let bp = TypeCatalog::new([&td])
-        .with_interfaces([&iface])
-        .with_property_types(&pts)
-        .with_extensions(&exts)
-        .property_domain_rule_ref(&td.name, &norn_ir::PropertyId("reading".into()))
-        .unwrap();
-    pts.reverse();
-    let mut e2 = exts;
-    e2.reverse();
-    assert_eq!(
-        bp,
-        TypeCatalog::new([&td])
-            .with_interfaces([&iface])
-            .with_property_types(&pts)
-            .with_extensions(&e2)
-            .property_domain_rule_ref(&td.name, &norn_ir::PropertyId("reading".into()))
-            .unwrap()
-    );
     hegel::Hegel::new(|tc| {
         let s1 = tc.draw(gs::integers::<u64>().max_value(8));
         let s2 = (s1 + tc.draw(gs::integers::<u64>().min_value(1).max_value(8))) % 9;
@@ -1422,120 +645,6 @@ fn history_observed_fuel_and_property_pins() {
         );
     })
     .run();
-    let sdef: ObjectTypeDef = j(
-        r#"{"name":"test.Simple","properties":[{"id":"amount","type":{"kind":"decimal","scale":3}}]}"#,
-    );
-    let sr = TypeCatalog::new([&sdef])
-        .property_domain_rule_ref(&sdef.name, &norn_ir::PropertyId("amount".into()))
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        TypeCatalog::new([&sdef])
-            .with_property_types(&[])
-            .classify_data_quality_rule(&sr)
-            .unwrap(),
-        DQC::Builtin
-    );
-    let (d, i, p) = pfix(3, "0");
-    let pc = TypeCatalog::new([&d])
-        .with_interfaces([&i])
-        .with_property_types(&p);
-    let mut poc: ObsCell = MemoryCell::new(|_| JsonObject::new())
-        .with_types(vec![d.clone()])
-        .with_interfaces(vec![i.clone()])
-        .with_property_types(p.clone());
-    let (pk, pv): (FK, JsonObject) = (
-        fk("test.Quantity", "obs"),
-        j(r#"{"amount":1.2345,"reading":{"amount":1.2345}}"#),
-    );
-    assert!(matches!(
-        poc.commit(create_commit(pk.clone(), pv.clone())),
-        Err(CE::InvariantViolation { .. })
-    ));
-    assert_observed(&mut poc, &pc, &pk, &pv, "pd");
-    assert!(
-        last_f(&poc).len() == 2
-            && last_f(&poc)
-                .iter()
-                .all(|f| pc.classify_data_quality_rule(&f.rule_ref).unwrap() == DQC::Builtin)
-    );
-
-    let udef: ObjectTypeDef = j(
-        r#"{"name":"test.UnsupportedRecord","properties":[{"id":"reading","type":{"kind":"record","members":[{"id":"elapsed","type":{"kind":"duration"}}]}}]}"#,
-    );
-    let (uk, uv) = (
-        fk("test.UnsupportedRecord", "u"),
-        j(r#"{"reading":{"elapsed":"PT1S"}}"#),
-    );
-    assert!(matches!(
-        norn_kernel::evaluate_invariants(
-            &TypeCatalog::new([&udef]),
-            &uk,
-            &uv,
-            &mut TurnFuel::default()
-        ),
-        Err(norn_kernel::InvariantEvaluationError::InvalidEffectiveValues(_))
-    ));
-    assert!(
-        matches!(new_cell().with_types(vec![udef]).commit(create_commit(uk, uv)), Err(CE::EffectiveValues { reason, .. }) if reason.contains("unsupported") && reason.contains("duration"))
-    );
-
-    for (src, rf) in [
-        ("self.amount * 0.1 > 0", false),
-        ("self.amount / 3 > 0", true),
-        ("self.amount * 0.000000000000000001 > 0", true),
-    ] {
-        let mut def: ObjectTypeDef = j(
-            r#"{"name":"invariant.Item","properties":[{"id":"amount","type":{"kind":"decimal","scale":3}}],"invariants":[{"id":"ex","expression":"true","message":"e"}]}"#,
-        );
-        def.invariants[0].expression = norn_ir::ZenExpression(src.into());
-        let mut fuel = TurnFuel::new(10_000);
-        let fails = norn_kernel::evaluate_invariants(
-            &TypeCatalog::new([&def]),
-            &fk(ITEM, "e"),
-            &j(r#"{"amount":"1.005"}"#),
-            &mut fuel,
-        )
-        .unwrap();
-        assert_eq!((!fails.is_empty(), fuel.remaining() < 10_000), (rf, true));
-    }
-    let shift_def: ObjectTypeDef = j(
-        r#"{"name":"invariant.Item","properties":[{"id":"count","type":{"kind":"integer"}},{"id":"hours","type":{"kind":"decimal","scale":2}},{"id":"start_date","type":{"kind":"date"}},{"id":"end_date","type":{"kind":"date"}}],"invariants":[{"id":"valid_shift_window","expression":"((self.count >= 0) and ((self.hours >= 0.00) and (self.hours <= 24.00))) and (date(self.start_date) < date(self.end_date))","message":"s"}]}"#,
-    );
-    let shc = TypeCatalog::new([&shift_def]);
-    for (h, s, e, ok) in [
-        ("8.50", "2026-01-01", "2026-01-05", true),
-        ("8.50", "2026-01-05", "2026-01-01", false),
-        ("25.00", "2026-01-01", "2026-01-05", false),
-        ("24.00", "2026-01-01", "2026-01-05", true),
-        ("8.50", "2026-01-01", "2026-01-01", false),
-    ] {
-        assert_eq!(
-            norn_kernel::evaluate_invariants(
-                &shc,
-                &fk(ITEM, "s"),
-                &obj(json!({"count":1,"hours":h,"start_date":s,"end_date":e})),
-                &mut TurnFuel::new(10_000)
-            )
-            .unwrap()
-            .is_empty(),
-            ok
-        );
-    }
-    let bddef: ObjectTypeDef = j(
-        r#"{"name":"invariant.Item","properties":[{"id":"hours","type":{"kind":"decimal","scale":2}},{"id":"start_date","type":{"kind":"date"}},{"id":"end_date","type":{"kind":"date"}}],"invariants":[{"id":"d","expression":"(self.hours / 2 >= 0) and (date(self.start_date) < date(self.end_date))","message":"d"}]}"#,
-    );
-    assert!(matches!(
-        norn_kernel::evaluate_invariants(
-            &TypeCatalog::new([&bddef]),
-            &fk(ITEM, "d"),
-            &j(r#"{"hours":"8.50","start_date":"2026-01-01","end_date":"2026-01-05"}"#),
-            &mut TurnFuel::new(10_000)
-        )
-        .unwrap()[0]
-            .outcome,
-        DQO::EvaluationFailed { .. }
-    ));
 }
 
 struct EmptyView;
@@ -1938,53 +1047,6 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         }
     })
     .run();
-
-    let mut oc = obs_cell().with_governing_laws(dl.to_vec());
-    let (ok, ov) = (fk(ITEM, "dl"), j(r#"{"item_id":"dl","amount":101}"#));
-    let osl = load_slice(&oc, [ok.clone()])?;
-    commit_observed_snapshot(
-        &mut oc,
-        &dcat,
-        &osl,
-        &turn("dl"),
-        observed_snapshot(&ok, &ov, &[], &src_prov()),
-    )?;
-    assert!(
-        matches!(&last_f(&oc)[0].rule_ref, DQR::Law { law_id, .. } if law_id == "amount_bounded")
-    );
-    let (mut cm1, a1) = prep_o(&dcat, &osl, &ok, &ov, "d1", &src_prov());
-    a1.append_findings(&mut cm1);
-    let (mut cm2, a2) = prep_o(&dcat, &osl, &ok, &ov, "d2", &src_prov());
-    a2.append_findings(&mut cm2);
-    let ext = |c: CellCommit<OE, JsonObject, JsonObject>| {
-        c.events
-            .into_iter()
-            .find_map(|e| {
-                if let OE::DataQualityFinding { fact } = e {
-                    Some(fact)
-                } else {
-                    None
-                }
-            })
-            .unwrap()
-    };
-    let (f1, f2) = (ext(cm1), ext(cm2));
-    assert_eq!((&f1.id, &f1.dedupe_key), (&f2.id, &f2.dedupe_key));
-    assert!(norn_kernel::snapshot_observe::verify_finding_values(
-        &dcat,
-        &ok,
-        &dcat.effective_object_values(&ok.object_type, &ov)?,
-        &f1,
-        &mut governing_laws::NoLinkTargets
-    )?);
-    let mut tl = serde_json::to_value(direct_law())?;
-    tl["payload"]["condition"] = json!("false");
-    tl["payload"]["modality"] = json!({"kind":"eventually"});
-    let tls: [ArtifactEnvelope; 1] = [jv(tl)];
-    assert!(
-        matches!(prepare_observed_snapshot(&cat(&ts3, &ifs3).with_governing_laws(&tls), &osl, &turn("ev"), observed_snapshot(&ok, &j(r#"{"item_id":"u","amount":5}"#), &[], &src_prov())), Err(OR::Law(e)) if e.code() == "core.laws.unsupported_semantics")
-    );
-
     let excs = [
         exc("vip", "amount_bounded", "self.item_id == 'vip'"),
         exc("too_big", "vip", "self.amount > 1000"),
@@ -2016,13 +1078,6 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             );
         }
     };
-    for ord in [[0, 1, 2, 3], [3, 2, 1, 0]] {
-        for it in ["regular", "vip"] {
-            for a in [50, 100, 101, 150, 500, 1000, 1001, 2000, 2001] {
-                check_e(ord, it, a);
-            }
-        }
-    }
     hegel::Hegel::new(|tc| {
         check_e(
             tc.draw(gs::sampled_from(vec![

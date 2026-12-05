@@ -112,7 +112,7 @@ pub fn complete_upload<E: SqlEngine>(
     Ok((kept, profile))
 }
 
-#[cfg(any(test, feature = "scenario-harness"))]
+#[cfg(feature = "scenario-harness")]
 impl S3Config {
     pub(crate) fn fixed(
         endpoint: &str,

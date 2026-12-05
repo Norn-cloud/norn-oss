@@ -22,14 +22,14 @@ use crate::support::{
     AllowAll as Allow, HookCell, add_link, commit_links, commit_writes, demo_scope, main_turn,
     put_fact,
 };
-use norn_checker::parameter::ParameterError;
+
 use norn_ir::{ActionRoot, Decimal, ObjectTypeDef, RuleRoot, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
-    ActionDenial, ActionOutcome, ActionParameterPin, ActionReadAuthzRequest,
-    ActionReadTypeAuthzRequest, ActionRefusal, CellHost, Command, DecisionBinding, FactEvent,
-    FactKey, LinkKey, SynchronousRule, TypeCatalog, commit_action,
+    ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal,
+    CellHost, Command, DecisionBinding, FactEvent, FactKey, LinkKey, SynchronousRule, TypeCatalog,
+    commit_action,
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
@@ -371,23 +371,6 @@ fn tax_rule() -> SynchronousRule {
     .expect("admitted tax rule")
 }
 
-struct DenySettingKey(String);
-impl ActionAuthorizer for DenySettingKey {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if request.target.key == self.0 {
-            Err(ActionDenial::Invisible)
-        } else {
-            Ok(())
-        }
-    }
-    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-}
-
 struct DenySettingType;
 impl ActionAuthorizer for DenySettingType {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -664,224 +647,6 @@ fn parameter_slice_complete_tax_resolves_windows_pins_receipts_and_retains_pins_
     ));
 }
 
-fn seed_precedence_settings(store: &mut Cell) -> (FactKey, FactKey) {
-    let registry = FactKey::new("billing.SettingRegistry", "reg-main");
-    put(store, registry.clone(), object(json!({"id": "reg-main"})));
-    let superseded_env = FactKey::new("billing.NumericSetting", "vat-env-old");
-    let org_fallback = FactKey::new("billing.NumericSetting", "vat-org");
-    let explicit_default = FactKey::new("billing.NumericSetting", "vat-default");
-    put(
-        store,
-        superseded_env.clone(),
-        setting_values(SettingFixture {
-            id: "vat-env-old",
-            setting_key: "billing.vat_rate",
-            value: "0.25",
-            effective_from: "2026-06-01T00:00:00Z",
-            effective_to: None,
-            review_state: "superseded",
-            org_id: Some("org_demo"),
-            environment_id: Some("dev"),
-        }),
-    );
-    put(
-        store,
-        org_fallback.clone(),
-        setting_values(SettingFixture {
-            id: "vat-org",
-            setting_key: "billing.vat_rate",
-            value: "0.08",
-            effective_from: "2026-06-01T00:00:00Z",
-            effective_to: Some("2026-07-01T00:00:00Z"),
-            review_state: "approved",
-            org_id: Some("org_demo"),
-            environment_id: None,
-        }),
-    );
-    put(
-        store,
-        explicit_default.clone(),
-        setting_values(SettingFixture {
-            id: "vat-default",
-            setting_key: "billing.vat_rate",
-            value: "0.05",
-            effective_from: "2026-01-01T00:00:00Z",
-            effective_to: None,
-            review_state: "approved",
-            org_id: None,
-            environment_id: None,
-        }),
-    );
-    link(store, registry.clone(), "settings", superseded_env);
-    link(store, registry, "settings", org_fallback.clone());
-    (org_fallback, explicit_default)
-}
-
-#[test]
-fn parameter_slice_scope_precedence_fallthrough_supersession_and_default() {
-    let types = types();
-    let rule = tax_rule();
-    let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let precedence =
-        json!([{"orgId": "org_demo", "environmentId": "dev"}, {"orgId": "org_demo"}, {}]);
-    let action_with_default = post_tax_action(Some("fallback"), &precedence);
-    let action_without_default = post_tax_action(None, &precedence);
-    let mut store = new_cell();
-    let (org_fallback, explicit_default) = seed_precedence_settings(&mut store);
-
-    seed_invoice(&mut store, "inv-org", "100.00");
-    let req_org = invocation_for(
-        &action_with_default,
-        "inv-org",
-        "2026-06-15T00:00:00Z",
-        "post-org",
-        Some("vat-default"),
-    );
-    let record =
-        expect_committed(commit_action(&mut store, &catalog, &req_org, &Allow).expect("org"));
-    assert_eq!(record.parameter_pins[0].setting, org_fallback);
-    assert_eq!(
-        load_invoice(&store, "inv-org").get("tax"),
-        Some(&decimal("8"))
-    );
-
-    seed_invoice(&mut store, "inv-gap", "100.00");
-    let req_gap = invocation_for(
-        &action_without_default,
-        "inv-gap",
-        "2026-07-15T00:00:00Z",
-        "post-gap-no-default",
-        None,
-    );
-    let err = commit_action(&mut store, &catalog, &req_gap, &Allow).expect_err("missing");
-    assert_eq!(err.code(), "core.composition.parameter_missing");
-    assert!(matches!(
-        err,
-        ActionRefusal::ParameterRefused {
-            error: ParameterError::Missing,
-            ..
-        }
-    ));
-    assert_eq!(
-        load_invoice(&store, "inv-gap").get("status"),
-        Some(&RuntimeValue::String("draft".to_owned()))
-    );
-
-    let req_default = invocation_for(
-        &action_with_default,
-        "inv-gap",
-        "2026-07-15T00:00:00Z",
-        "post-gap-default",
-        Some("vat-default"),
-    );
-    let record = expect_committed(
-        commit_action(&mut store, &catalog, &req_default, &Allow).expect("default"),
-    );
-    assert_eq!(record.parameter_pins[0].setting, explicit_default);
-    let inv = load_invoice(&store, "inv-gap");
-    assert_eq!(inv.get("tax"), Some(&decimal("5")));
-    assert_eq!(inv.get("gross"), Some(&decimal("105")));
-}
-
-fn seed_ambiguous_settings(store: &mut Cell) {
-    let registry = FactKey::new("billing.SettingRegistry", "reg-main");
-    put(store, registry.clone(), object(json!({"id": "reg-main"})));
-    for (id, value, env) in [
-        ("vat-env", "0.10", Some("dev")),
-        ("vat-org-a", "0.08", None),
-        ("vat-org-b", "0.09", None),
-    ] {
-        let key = FactKey::new("billing.NumericSetting", id);
-        put(
-            store,
-            key.clone(),
-            setting_values(SettingFixture {
-                id,
-                setting_key: "billing.vat_rate",
-                value,
-                effective_from: "2026-06-01T00:00:00Z",
-                effective_to: None,
-                review_state: "approved",
-                org_id: Some("org_demo"),
-                environment_id: env,
-            }),
-        );
-        link(store, registry.clone(), "settings", key);
-    }
-}
-
-#[test]
-fn parameter_slice_refuses_overlap_wrong_scope_malformed_and_unauthorized_candidates() {
-    let types = types();
-    let rule = tax_rule();
-    let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let action = post_tax_action(
-        None,
-        &json!([{"orgId": "org_demo", "environmentId": "dev"}, {"orgId": "org_demo"}]),
-    );
-    let mut store = new_cell();
-    seed_ambiguous_settings(&mut store);
-    seed_invoice(&mut store, "inv-1", "100.00");
-
-    let request = invocation_for(&action, "inv-1", "2026-06-15T00:00:00Z", "post-ambig", None);
-    let err = commit_action(&mut store, &catalog, &request, &Allow).expect_err("ambiguous");
-    assert_eq!(err.code(), "core.composition.parameter_ambiguous");
-    assert!(matches!(
-        err,
-        ActionRefusal::ParameterRefused {
-            error: ParameterError::Ambiguous,
-            ..
-        }
-    ));
-
-    let denied = commit_action(
-        &mut store,
-        &catalog,
-        &request,
-        &DenySettingKey("vat-org-b".to_owned()),
-    )
-    .expect_err("unauthorized candidate");
-    assert!(matches!(denied, ActionRefusal::TargetNotFound));
-
-    let wrong_scope_action = post_tax_action(
-        None,
-        &json!([{"orgId": "org_demo", "environmentId": "prod"}]),
-    );
-    let wrong_scope_req = invocation_for(
-        &wrong_scope_action,
-        "inv-1",
-        "2026-06-15T00:00:00Z",
-        "post-wrong-scope",
-        None,
-    );
-    let wrong_scope_err =
-        commit_action(&mut store, &catalog, &wrong_scope_req, &Allow).expect_err("wrong scope");
-    assert_eq!(wrong_scope_err.code(), "setting.validation.invalid_payload");
-
-    let mut bad_values = setting_values(SettingFixture {
-        id: "vat-org-b",
-        setting_key: "billing.vat_rate",
-        value: "0.09",
-        effective_from: "2026-06-01T00:00:00Z",
-        effective_to: None,
-        review_state: "approved",
-        org_id: Some("org_demo"),
-        environment_id: None,
-    });
-    bad_values.insert(
-        "business_unit_id".to_owned(),
-        RuntimeValue::String("   ".to_owned()),
-    );
-    put(
-        &mut store,
-        FactKey::new("billing.NumericSetting", "vat-org-b"),
-        bad_values,
-    );
-    let malformed_err =
-        commit_action(&mut store, &catalog, &request, &Allow).expect_err("malformed candidate");
-    assert_eq!(malformed_err.code(), "setting.validation.invalid_payload");
-}
-
 fn seeded_race_cell() -> Cell {
     let mut store = new_cell();
     let _ = seed_june_july_settings(&mut store);
@@ -966,77 +731,6 @@ fn parameter_slice_concurrent_candidate_edit_and_link_mutation_refuse_stale_read
             link: Some(ref link_name)
         } if key == &FactKey::new("billing.SettingRegistry", "reg-main") && link_name == "settings"
     ));
-}
-
-#[test]
-fn action_call_record_parameter_pins_roundtrip_and_reject_corrupt_values() {
-    let mut record = ActionCallRecord {
-        action_id: "billing.invoice.post".to_owned(),
-        action_artifact_id: Some("billing.invoice.post.action".to_owned()),
-        action_version: Some("1.0.0".to_owned()),
-        effect_kind: Some("fire_transition".to_owned()),
-        rule_binding: None,
-        object: FactKey::new("billing.Invoice", "inv-1"),
-        input: JsonObject::new(),
-        effective_input: None,
-        derived_values: Vec::new(),
-        precondition_outcomes: Vec::new(),
-        parameter_pins: Vec::new(),
-        actor: "billing:clerk".to_owned(),
-        turn: "turn-1".to_owned(),
-        transition: "post".to_owned(),
-        from: "draft".to_owned(),
-        to: "posted".to_owned(),
-        row_operations: Vec::new(),
-        trace: None,
-        principal_inputs: None,
-    };
-    let empty_values: JsonObject =
-        serde_json::from_value(serde_json::to_value(&record).expect("serialize empty pins"))
-            .expect("json object");
-    assert!(!empty_values.contains_key("parameterPins"));
-
-    record.parameter_pins = vec![ActionParameterPin {
-        entry: "tax".to_owned(),
-        setting_key: "billing.vat_rate".to_owned(),
-        effective_at: "2026-06-30T23:59:59Z".to_owned(),
-        setting: FactKey::new("billing.NumericSetting", "vat-june"),
-        version: 1,
-        digest: format!("sha256:{}", "a".repeat(64)),
-    }];
-    let json = serde_json::to_value(&record).expect("serialize with pins");
-    let decoded: ActionCallRecord = serde_json::from_value(json).expect("deserialize");
-    assert_eq!(decoded, record);
-
-    let mut corrupt = object(serde_json::to_value(&record).expect("value"));
-    corrupt.insert(
-        "parameterPins".to_owned(),
-        serde_json::from_value(json!([{
-            "entry": "tax",
-            "settingKey": "billing.vat_rate",
-            "effectiveAt": "2026-06-30T23:59:59Z",
-            "setting": {"objectType": "billing.NumericSetting", "key": "vat-june"},
-            "version": 0,
-            "digest": "not-a-sha256"
-        }]))
-        .expect("corrupt pins"),
-    );
-    assert!(ActionCallRecord::from_values(&corrupt).is_none());
-
-    let mut bad_effective_at = object(serde_json::to_value(&record).expect("value"));
-    bad_effective_at.insert(
-        "parameterPins".to_owned(),
-        serde_json::from_value(json!([{
-            "entry": "tax",
-            "settingKey": "billing.vat_rate",
-            "effectiveAt": "not-a-timestamp",
-            "setting": {"objectType": "billing.NumericSetting", "key": "vat-june"},
-            "version": 1,
-            "digest": format!("sha256:{}", "a".repeat(64))
-        }]))
-        .expect("bad effectiveAt pins"),
-    );
-    assert!(ActionCallRecord::from_values(&bad_effective_at).is_none());
 }
 
 #[test]

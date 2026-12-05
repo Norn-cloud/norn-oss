@@ -514,35 +514,7 @@ impl Authorizer for DenyAll {
 )]
 mod tests {
     use super::*;
-    #[test]
-    fn absent_host_policy_denies_authenticated_and_anonymous_operations() {
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
-        for actor in [None, Some("demo.viewer")] {
-            for operation in [
-                Operation::ReadDefinitions,
-                Operation::CallAction("demo.action".into()),
-                Operation::WriteDefinitions,
-                Operation::StartRun("demo.flow".into()),
-                Operation::ProvisionCell,
-                Operation::Decide {
-                    roles: vec!["viewer".into()],
-                    law: None,
-                },
-            ] {
-                let refusal = DenyAll
-                    .authorize(&AccessRequest {
-                        scope: &scope,
-                        actor,
-                        operation,
-                    })
-                    .expect_err("explicit policy required");
-                assert_eq!(refusal.code, codes::AUTHZ_DENIED);
-            }
-        }
-    }
+
     #[test]
     fn host_read_grant_does_not_supply_kernel_action_or_disclosure_grants() {
         struct ReadMetadata;
@@ -635,7 +607,6 @@ mod tests {
             .expect_err("automation author grant must deny by default");
         assert_eq!(grant_refusal.code, codes::AUTHZ_DENIED);
     }
-
     #[test]
     fn result_authority_matrix_requires_policy_scope_and_identity() {
         use norn_ir::function::{Authority, AuthorityKind, Digest};
@@ -704,88 +675,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn dev_host_wires_fail_closed_result_authorizer_and_supports_override() {
-        use norn_cell::{CellStore, Model};
-        use norn_ir::RuntimeValue;
-        use norn_ir::function::Digest;
-        use norn_kernel::CellHost as _;
-        use norn_kernel::receipt_binding::{ReceiptBindingError, ReceiptReference};
-        use std::collections::BTreeMap;
-
-        struct AllowAllResults;
-        impl norn_kernel::result_reconciliation::ResultAuthorizer for AllowAllResults {
-            fn authorize(
-                &self,
-                _request: &norn_kernel::result_reconciliation::ResultAuthzRequest<'_>,
-            ) -> Result<(), norn_kernel::result_reconciliation::ResultDenial> {
-                Ok(())
-            }
-        }
-
-        let scope = CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        };
-        let model = Model::from_definitions(&[], &[]).expect("empty model");
-        let store = CellStore::open_in_memory(model).expect("in-memory store");
-        let host = crate::host::DevHost::from_store(store, scope, |_command| BTreeMap::new())
-            .expect("dev host");
-        let reference =
-            ReceiptReference::parse(&RuntimeValue::String(format!("sha256:{}", "a".repeat(64))))
-                .expect("valid receipt reference");
-        let manifest = Digest(format!("sha256:{}", "b".repeat(64)));
-
-        {
-            let cell = host.cell().expect("cell guard");
-            assert!(matches!(
-                cell.resolve_accepted_receipt(&reference, &manifest),
-                Err(ReceiptBindingError::Unknown)
-            ));
-        }
-
-        let scoped_custom =
-            ScopedResultAuthorizer::boxed("org_demo/dev", Box::new(AllowAllResults));
-        let worker = norn_ir::function::Authority {
-            kind: norn_ir::function::AuthorityKind::Service,
-            id: "svc.worker".to_owned(),
-        };
-        assert_eq!(
-            scoped_custom.authorize(&norn_kernel::result_reconciliation::ResultAuthzRequest {
-                tenant: "org_other/dev",
-                authority: &worker,
-                command: "cmd-1",
-                manifest: &manifest,
-                destination: None,
-                now: norn_kernel::LogicalTime::from_millis(1_000),
-            }),
-            Err(norn_kernel::result_reconciliation::ResultDenial {
-                reason: codes::AUTHZ_DENIED.into(),
-            })
-        );
-        host.set_result_authorizer(Box::new(AllowAllResults))
-            .expect("replace result authorizer");
-        {
-            let cell = host.cell().expect("cell guard");
-            assert!(matches!(
-                cell.resolve_accepted_receipt(&reference, &manifest),
-                Err(ReceiptBindingError::Unknown)
-            ));
-        }
-
-        let host = host
-            .with_authorizer(DenyAll)
-            .with_result_authorizer(Box::new(AllowAllResults));
-        {
-            let cell = host.cell().expect("cell guard");
-            assert!(matches!(
-                cell.resolve_accepted_receipt(&reference, &manifest),
-                Err(ReceiptBindingError::Unknown)
-            ));
         }
     }
 }

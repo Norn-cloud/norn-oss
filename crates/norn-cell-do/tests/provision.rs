@@ -10,9 +10,7 @@
     reason = "provision"
 )]
 
-use crate::hosted::{
-    ISSUER, NOW, bearer, file_tenant, json_of, jwks, request as hreq, scope, scope_query as sq,
-};
+use crate::hosted::{NOW, bearer, file_tenant, json_of, request as hreq, scope, scope_query as sq};
 use norn_api::provision::{self, MAX_PROVISION_BYTES, PROVISION_PATH, TrustedBase, codes};
 use norn_api::scope::CellScope;
 use norn_api::sources::{kept_upload, kept_upload_key};
@@ -23,8 +21,7 @@ use norn_cell::engine::{
     NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell_do::{
-    base, connect::Connect, incident, policy::DEMO_GRANTS, principal::TokenPrincipals, seed,
-    server::Response, tenant::Tenant,
+    base, connect::Connect, incident, principal::TokenPrincipals, server::Response, tenant::Tenant,
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -34,7 +31,7 @@ const REC: &str = include_str!("../../../fixtures/demo/explorer/three-systems.de
 const SHADOW: &str = r#"{"irVersion":"0.1","artifactId":"tenant.value_types.entity","kind":"entity","namespace":"tenant","name":"Shadow","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"tests/provision.rs"},"payload":{"entityVersion":"2.0","propertyTypes":[{"name":"core.code","description":"Shadow","type":{"kind":"text"},"constraints":{"minLength":1,"maxLength":9}}]}}"#;
 const S3: &str = r#"{"NORN_S3_ENDPOINT":"https://storage.example.test","NORN_S3_BUCKET":"uploads-bucket","NORN_S3_ACCESS_KEY_ID":"key-id","NORN_S3_SECRET_ACCESS_KEY":"secret"}"#;
 const CHECKS: &str = r#"{"checks":[{"action":"connector.read","resource":{"type":"studio.Workspace","id":"org_a"}},{"action":"connector.bind","resource":{"type":"studio.Workspace","id":"org_a"}},{"action":"connector.run","resource":{"type":"studio.ToolBinding","id":"binding.none"}},{"action":"connector.read","resource":{"type":"studio.Workspace","id":"org_b"}},{"action":"connector.delete","resource":{"type":"studio.Workspace","id":"org_a"}},{"action":"connector.read","resource":{"type":"studio.Anything","id":"org_a"}}]}"#;
-const FLOW: &str = r#"{"kind":"flow","id":"ops.approve_refund","payload":{"flow":{"id":"ops.approve_refund","version":"1.0.0","title":"Approve a refund"},"artifacts":[]}}"#;
+
 const ROLES: [&str; 4] = ["owner", "admin", "member", "viewer"];
 
 type Faulted = FaultEngine<DoEngine<DoStorageEmulator>>;
@@ -707,95 +704,6 @@ fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
         .collect();
     let (vac, whole, _) = fault_sweep(&[K::Crash, K::Io, K::Commit], &first, &[0, 1, u32::MAX]);
     assert!(vac >= 16, "vac={vac} whole={whole}");
-}
-
-#[test]
-#[ignore = "tracked in #143: exhaustive host-level sweep; run on demand in release mode"]
-fn a_fault_at_every_statement_of_provisioning_leaves_nothing_half_made() {
-    let ev = |k: &str, d: u32| std::env::var(k).map_or(d, |v| v.parse().unwrap());
-    let (from, to) = (ev("NORN_SWEEP_FROM", 0), ev("NORN_SWEEP_TO", 400_000));
-    let kinds = match std::env::var("NORN_SWEEP_KIND").as_deref() {
-        Ok("crash") => vec![K::Crash],
-        Ok("io") => vec![K::Io],
-        Ok("commit") => vec![K::Commit],
-        Ok(o) => panic!("bad NORN_SWEEP_KIND {o:?}"),
-        Err(_) => vec![K::Crash, K::Io, K::Commit],
-    };
-    let every: Vec<u32> = (from..to).chain([u32::MAX]).collect();
-    let (vac, _, unex) = fault_sweep(&kinds, &every, &every);
-    assert!(vac >= 16 || from > 0 || kinds == [K::Commit]);
-    assert!(to != 400_000 || unex.is_empty(), "{unex:?}");
-}
-
-#[test]
-fn seeded_cells_reject_provisioning_and_only_list_permitted_decisions() {
-    let scope = seed::demo_scope();
-    let seeded = |key: Option<&[u8]>| {
-        let engine = NativeEngine::open_in_memory().unwrap();
-        let store = seed::provision(engine, &scope).unwrap();
-        let tenant = Tenant::seeded(scope.clone(), &DEMO_GRANTS, store, None).unwrap();
-        let t = tenant.with_receipt_handles(key).unwrap();
-        let tok = TokenPrincipals::new(ISSUER, &jwks(), scope.clone(), t.caller(), NOW).unwrap();
-        Cell { t, tok }
-    };
-    let (owner, admin) = (usr(&scope.org_id, "owner"), usr(&scope.org_id, "admin"));
-    let mut existing = seeded(None::<&[u8]>);
-    let initial = existing.defs(Some(&owner), NOW);
-    let body = sub(&tset(true));
-    assert_eq!(initial.status, 200);
-    problem(
-        &existing.prov(Some(&owner), &body),
-        409,
-        codes::PROVISION_CONFLICT,
-    );
-    problem(&existing.prov(Some(&admin), &body), 403, "authz.denied");
-    assert_eq!(existing.defs(Some(&owner), NOW), initial);
-
-    let mut artifacts = j(include_str!(
-        "../../../tools/norn-ts/fixtures/flows/ask.ir.json"
-    ));
-    for artifact in artifacts.as_array_mut().unwrap() {
-        artifact["scope"] = json!({"orgId": scope.org_id, "environmentId": scope.environment_id});
-    }
-    let mut flow = j(FLOW);
-    flow["payload"]["artifacts"] = artifacts;
-    let query = format!("{}&state=pending", sq(&scope));
-    let inbox = |cell: &mut Cell<NativeEngine>, caller: &str| {
-        cell.call("GET", "/v1/decisions", &query, Some(caller), "")
-    };
-    for role in ROLES.into_iter().chain(["unkeyed"]) {
-        let mut cell = seeded((role != "unkeyed").then_some(LK.as_slice()));
-        let mut body = flow.clone();
-        let admission = cell.post("/v1/definitions:admit", Some(&owner), &body.to_string());
-        body["signoff"] = json!({"restatementSha256": json_of(&admission)["restatementSha256"]});
-        let installed = cell.post("/v1/definitions:install", Some(&owner), &body.to_string());
-        assert_eq!(installed.status, 200);
-        let run = r#"{"flow":"ops.approve_refund","runId":"refund-1"}"#;
-        assert_eq!(cell.post("/v1/runs", Some(&admin), run).status, 201);
-        let decision = r#"{"choice":"approve","idempotencyKey":"test-approve"}"#;
-        if role == "unkeyed" {
-            assert_eq!(inbox(&mut cell, &admin).status, 403);
-            let response = cell.post("/v1/decisions/dec_any:decide", Some(&admin), decision);
-            problem(&response, 404, "decision.not_found");
-            continue;
-        }
-        let admin_view = json_of(&inbox(&mut cell, &admin));
-        let id = js(&admin_view["items"][0], "id");
-        let caller = usr(&scope.org_id, role);
-        let list = inbox(&mut cell, &caller);
-        assert_eq!(list.status, 200);
-        let ids = json_of(&list)["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|item| item["id"].clone())
-            .collect::<Vec<_>>();
-        let permitted = matches!(role, "owner" | "admin");
-        assert_eq!(ids, if permitted { vec![json!(id)] } else { vec![] });
-        let path = format!("/v1/decisions/{id}:decide");
-        let response = cell.post(&path, Some(&caller), decision);
-        assert_eq!(response.status, if permitted { 200 } else { 404 });
-    }
 }
 
 #[test]

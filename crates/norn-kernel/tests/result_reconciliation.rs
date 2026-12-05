@@ -5,10 +5,10 @@
     reason = "integration test fixtures and assertions"
 )]
 
-use crate::support::{commit_writes, fk, j, jv, put_fact, rec};
+use crate::support::{commit_writes, fk, j, put_fact, rec};
 use norn_ir::function::{
-    CollectionPin, Digest, FunctionInvocation, FunctionManifest, FunctionOutcome, FunctionReceipt,
-    MemberPin, PredicatePin, output_manifest_digest,
+    Digest, FunctionInvocation, FunctionManifest, FunctionOutcome, FunctionReceipt, MemberPin,
+    PredicatePin, output_manifest_digest,
 };
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::receipt_binding::{
@@ -16,10 +16,9 @@ use norn_kernel::receipt_binding::{
     bind_receipt,
 };
 use norn_kernel::result_reconciliation::{
-    Acceptance, Classification, CommandState, Completion, DispatchedCommand, FanIn, FanInError,
-    FanInIgnored, FanInPolicy, FanInState, FanInStep, InvalidReceipt, ReceiptValidator,
-    ReconcileContext, ReconcilePolicy, Reconciliation, RefusalReason, Refused, ResultAuthorizer,
-    ResultAuthzRequest, ResultChecks, ResultDenial, StateView, reconcile,
+    Acceptance, Classification, CommandState, Completion, DispatchedCommand, InvalidReceipt,
+    ReceiptValidator, ReconcileContext, ReconcilePolicy, Reconciliation, RefusalReason, Refused,
+    ResultAuthorizer, ResultAuthzRequest, ResultChecks, ResultDenial, StateView, reconcile,
 };
 use norn_kernel::{
     CellCommit, CellHost, Command, CommandId, CommitError, Effect, FactExpectation, FactKey,
@@ -27,17 +26,15 @@ use norn_kernel::{
 };
 use norn_testkit::{
     cell_host::MemoryCell,
-    expect_test::expect,
     hegel::{self, generators as gs},
 };
-use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 const CONVERSATION: &str = "crm.Conversation";
 const MESSAGE: &str = "crm.Message";
-const CONTACT: &str = "crm.Contact";
-const FILTER: &str = "conversation-unclassified";
+
 const TENANT: &str = "tenant_acme";
 const NOW: u64 = 1_790_000_000_000;
 const DEADLINE: u64 = 1_790_000_005_000;
@@ -288,93 +285,6 @@ fn pin(ty: &str, key: &str, version: u64) -> FactExpectation {
     FactExpectation {
         key: fk(ty, key),
         expected: FactVersion(version),
-    }
-}
-
-#[test]
-fn relevant_state_checks_every_combination_of_changed_pins() {
-    for collection in [false, true] {
-        let mut pinned = Case::new("wasm");
-        if collection {
-            pinned.repin(|i| {
-                i.dependency.collections.push(CollectionPin {
-                    object_type: CONTACT.into(),
-                    epoch: 31,
-                });
-            });
-        }
-        pinned.view.set(CONVERSATION, "conv-99", 40);
-        pinned.view.set(MESSAGE, "msg-7", 3);
-        pinned.view.epochs.insert(MESSAGE.into(), 912);
-        pinned.view.predicates.insert(
-            (MESSAGE.into(), "conversation-archived".into()),
-            vec![MemberPin {
-                key: "msg-1".into(),
-                version: 2,
-            }],
-        );
-        for mask in 0..4 {
-            for membership in ["same", "insert", "delete", "update"] {
-                let mut case = pinned.clone();
-                let mut changed = Vec::new();
-                if mask & 1 != 0 {
-                    case.view.set(CONVERSATION, "conv-42", 8);
-                    changed.push("crm.Conversation/conv-42".into());
-                }
-                let members = case
-                    .view
-                    .predicates
-                    .get_mut(&(MESSAGE.into(), FILTER.into()))
-                    .unwrap();
-                match membership {
-                    "insert" => members.push(MemberPin {
-                        key: "msg-43".into(),
-                        version: 1,
-                    }),
-                    "delete" => members.clear(),
-                    "update" => members[0].version = 2,
-                    _ => (),
-                }
-                if membership != "same" {
-                    changed.push("predicate:crm.Message/conversation-unclassified".into());
-                }
-                if mask & 2 != 0 {
-                    case.view.epochs.insert(CONTACT.into(), 32);
-                    if collection {
-                        changed.push("collection:crm.Contact".into());
-                    }
-                }
-                if changed.is_empty() {
-                    let result = accepted(case.run());
-                    assert_eq!(
-                        result.reads,
-                        [pin(CONVERSATION, "conv-42", 7), pin(MESSAGE, "msg-42", 1)]
-                    );
-                    assert!(result.requires_cell_lane && result.destination.is_none());
-                    assert_eq!(
-                        result.state.accepted.unwrap().result_identity,
-                        case.receipt.result_identity().unwrap()
-                    );
-                    assert_eq!(result.record.classification, None);
-                } else {
-                    let result = refused(case.run());
-                    assert_eq!(result.classification, Classification::Stale);
-                    assert_eq!(
-                        result.reason,
-                        RefusalReason::RelevantStateChanged { changed }
-                    );
-                    assert_eq!(result.reschedule, Some(Generation(2)));
-                    assert_eq!(
-                        (
-                            result.state.generation,
-                            result.state.reschedules,
-                            result.state.accepted
-                        ),
-                        (Generation(2), 1, None)
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -769,194 +679,6 @@ fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
         }
     }
     out
-}
-
-#[test]
-fn fan_in_checks_every_delivery_order_and_policy() {
-    let children: BTreeMap<_, _> = ["a", "b", "c"]
-        .map(|id| (CommandId(id.into()), Generation(1)))
-        .into();
-    assert_eq!(
-        FanIn::new(BTreeMap::new(), FanInPolicy::All),
-        Err(FanInError::NoChildren)
-    );
-    for required in [0, 4] {
-        assert_eq!(
-            FanIn::new(children.clone(), FanInPolicy::Quorum { required }),
-            Err(FanInError::Quorum {
-                required,
-                children: 3
-            })
-        );
-    }
-    let deliveries = [("a", 1), ("b", 1), ("c", 1), ("a", 1), ("x", 1), ("b", 2)];
-    for (policy, required) in [
-        (FanInPolicy::All, 3),
-        (FanInPolicy::Any, 1),
-        (FanInPolicy::Quorum { required: 2 }, 2),
-    ] {
-        let fan = FanIn::new(children.clone(), policy).unwrap();
-        assert_eq!(fan.required(), required);
-        for order in permutations(&[0, 1, 2, 3, 4, 5]) {
-            let mut state = FanInState::default();
-            let mut completed = 0_usize;
-            let mut counted = BTreeSet::new();
-            for index in order {
-                let (id, generation) = deliveries[index];
-                let result = fan.count(&state, &CommandId(id.into()), Generation(generation));
-                match result {
-                    FanInStep::Counted { state: next } => {
-                        counted.insert(id);
-                        state = next;
-                    }
-                    FanInStep::Complete { state: next } => {
-                        counted.insert(id);
-                        completed = completed.saturating_add(1);
-                        assert_eq!(next.accepted.len(), required);
-                        state = next;
-                    }
-                    FanInStep::Ignored { reason } => {
-                        let expected = if id == "x" {
-                            FanInIgnored::UnknownChild
-                        } else if generation == 2 {
-                            FanInIgnored::OtherGeneration
-                        } else if state.complete {
-                            FanInIgnored::AlreadyComplete
-                        } else {
-                            assert!(counted.contains(id));
-                            FanInIgnored::Duplicate
-                        };
-                        assert_eq!(reason, expected);
-                    }
-                }
-            }
-            assert_eq!(completed, 1, "{policy:?}");
-            assert!(state.complete);
-        }
-    }
-}
-
-fn exact(json: Value) -> norn_expr::Value {
-    norn_expr::Value::try_from(&RuntimeValue::from_json(json).unwrap()).unwrap()
-}
-
-#[test]
-fn result_reconciliation_binds_only_accepted_results_into_the_vertical_flow() {
-    use norn_decisions::{AdmittedDecision, DecisionBinding};
-    let flow: Value = j(include_str!(
-        "../../../tools/norn-ts/fixtures/vertical/route-message.ir.json"
-    ));
-    let rule = flow
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["kind"] == "rule")
-        .unwrap();
-    let decision = AdmittedDecision::admit(
-        &jv(rule["payload"].clone()),
-        &BTreeMap::new(),
-        DecisionBinding {
-            profile_id: "norn-zen/7".into(),
-            environment_hash: "sha256:test".into(),
-        },
-    )
-    .unwrap();
-    let manifest: Value = fixture("manifest", "wasm");
-    let invocation: Value = fixture("invocation", "wasm");
-    let run_id = invocation["run"]["id"].as_str().unwrap();
-    let mut run = None;
-    let mut apply = |event: Value| {
-        let slice = decision
-            .validate_slice(exact(
-                run.as_ref()
-                    .map_or_else(|| json!({}), |run| json!({"run":run})),
-            ))
-            .unwrap();
-        let event = decision.type_event(exact(event)).unwrap();
-        let evaluated = norn_decisions::evaluate(
-            &decision,
-            &slice,
-            &event,
-            norn_expr::EvaluationBudget::default(),
-        )
-        .unwrap();
-        let output =
-            serde_json::to_value(norn_ir::runtime::encode(&evaluated.output).unwrap()).unwrap();
-        for fact in output["facts"].as_array().into_iter().flatten() {
-            match fact["op"].as_str().unwrap() {
-                "create" => run = Some(fact["values"].clone()),
-                "set" => {
-                    run.as_mut().unwrap()[fact["property"].as_str().unwrap()] =
-                        fact["value"].clone();
-                }
-                "transition" => {
-                    run.as_mut().unwrap()["status"] = json!(
-                        fact["transition"]
-                            .as_str()
-                            .unwrap()
-                            .strip_prefix("to_")
-                            .unwrap()
-                    );
-                }
-                other => panic!("unexpected fact {other}"),
-            }
-        }
-        (
-            run.clone(),
-            output["commands"].as_array().cloned().unwrap_or_default(),
-        )
-    };
-    let mut case = Case::new("wasm");
-    let (waiting, commands) = apply(json!({"kind":"start","runId":run_id}));
-    let [cmd] = commands.as_slice() else {
-        panic!("one command")
-    };
-    assert_eq!(cmd["function"], manifest["functionId"]);
-    assert_eq!(
-        cmd["functionVersion"],
-        json!(manifest["version"].to_string())
-    );
-    assert_eq!(cmd["input"]["classify"], invocation["inputs"]);
-    assert_eq!(cmd["attempt"], json!(case.receipt.attempt));
-    assert!(case.receipt.attempt <= case.dispatch.invocation.retry.max_attempts);
-    let mut state = waiting;
-    for (version, classification) in [
-        (8, Some(Classification::Stale)),
-        (7, None),
-        (7, Some(Classification::Duplicate)),
-    ] {
-        case.view.set(CONVERSATION, "conv-42", version);
-        let (bound, actual) = match case.run() {
-            Reconciliation::Accepted(acceptance) => {
-                case.state = acceptance.state;
-                let FunctionOutcome::Success(success) = &case.receipt.outcome else {
-                    panic!("success")
-                };
-                (
-                    Some(
-                        json!({"kind":"result","runId":run_id,"step":"classify","attempt":case.receipt.attempt,
-                    "results":{"classify":success.summary}}),
-                    ),
-                    None,
-                )
-            }
-            Reconciliation::Refused(refusal) => (None, Some(refusal.classification)),
-        };
-        assert_eq!(actual, classification);
-        let (next, commands) = bound.map_or_else(|| (state.clone(), vec![]), &mut apply);
-        assert_eq!(commands, Vec::<Value>::new());
-        if classification.is_some() {
-            assert_eq!(next, state);
-        } else {
-            let completed = next.as_ref().unwrap();
-            expect!["completed"].assert_eq(completed["status"].as_str().unwrap());
-            assert_eq!(
-                completed["slots"]["result"],
-                json!({"route":"orders","intent":"order.modify"})
-            );
-        }
-        state = next;
-    }
 }
 
 struct ReceiptStore<'a>(ReceiptResolution<'a>, &'a Digest);

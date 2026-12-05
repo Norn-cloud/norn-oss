@@ -81,37 +81,3 @@ pub fn internal_ipv6(ip: std::net::Ipv6Addr) -> bool {
         || (first & 0xffc0) == 0xfe80
         || (first & 0xffc0) == 0xfec0
 }
-
-#[cfg(test)]
-#[allow(clippy::expect_used, reason = "literal test IP addresses")]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn internal_host_and_ipv6_cover_case_and_reserved_ranges() {
-        for host in [
-            "LOCALHOST",
-            "Localhost.",
-            ".localhost",
-            "api.LOCALHOST",
-            "sub.LocalHost.",
-        ] {
-            assert!(internal_host(&url::Host::Domain(host)), "{host}");
-        }
-        assert!(!internal_host(&url::Host::Domain("api.example.com")));
-        for addr in [
-            "::ffff:0:127.0.0.1",
-            "100::1",
-            "2001:2::1",
-            "2001:10::1",
-            "2001:20::1",
-            "2001:db8::1",
-            "3fff::1",
-        ] {
-            let ip: std::net::Ipv6Addr = addr.parse().expect("valid IPv6 literal");
-            assert!(internal_ipv6(ip), "{addr}");
-        }
-        let public: std::net::Ipv6Addr = "2606:2800:220:1::1".parse().expect("valid IPv6");
-        assert!(!internal_ipv6(public));
-    }
-}

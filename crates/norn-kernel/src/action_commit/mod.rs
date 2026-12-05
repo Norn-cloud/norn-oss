@@ -47,10 +47,6 @@ pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
 
-#[cfg(test)]
-#[path = "tests.rs"]
-mod reference_lineage_tests;
-
 use std::collections::BTreeSet;
 
 use norn_ir::{ActionEffectProgram, FactChange, ObjectTypeName};

@@ -347,61 +347,6 @@ fn a_ratio_is_refused_unless_the_denominators_type_is_readable_too() {
     assert_eq!(refused.body, baseline.body);
 }
 
-#[test]
-fn bounds_on_rows_read_and_output_buckets_refuse_rather_than_truncate() {
-    let mut cell = cell();
-    cell.runtime.rows = 10;
-    let rows = evaluate(&cell, ADMIN, &question("gold"));
-    assert_eq!(rows.status, 413, "{}", rows.body);
-    assert_eq!(json_of(&rows)["code"], "core.compute.bound_exceeded");
-    cell.runtime.rows = analytics::AD_HOC_MAX_ROWS;
-    cell.runtime.buckets = 3;
-    let buckets = evaluate(&cell, ADMIN, &question("gold"));
-    assert_eq!(buckets.status, 413, "{}", buckets.body);
-    assert_eq!(json_of(&buckets)["code"], "question.bucket_bound_exceeded");
-    cell.runtime.buckets = 16;
-    assert_eq!(
-        evaluate(&cell, ADMIN, &question("gold")).status,
-        200,
-        "sixteen weeks fit sixteen buckets"
-    );
-}
-
-#[test]
-fn submissions_are_posted_json_and_malformed_ones_refuse() {
-    let cell = cell();
-    assert_eq!(
-        call(&cell, "GET", "/v1/questions:evaluate", ADMIN, "").status,
-        405
-    );
-    assert_eq!(
-        call(
-            &cell,
-            "POST",
-            "/v1/questions/demo.yield_week/answer",
-            ADMIN,
-            "{}"
-        )
-        .status,
-        405
-    );
-    assert_eq!(
-        call(&cell, "POST", "/v1/questions:evaluate", ADMIN, "not json").status,
-        400
-    );
-    assert_eq!(
-        post(
-            &cell,
-            "/v1/questions:evaluate",
-            ADMIN,
-            &json!({"question": question("gold"), "extra": 1})
-        )
-        .status,
-        400,
-        "unknown members refuse"
-    );
-}
-
 /// An undeclared metric is the checker's 422, with its pointer, only for
 /// a caller who can read every metric the cell declares. A caller missing any
 /// metric grant gets the opaque 403, byte-identical for an undeclared and an

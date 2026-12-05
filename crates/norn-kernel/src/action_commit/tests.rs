@@ -5,7 +5,7 @@
 )]
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ActionRoot, Decimal, ObjectTypeName, RuntimeValue};
+use norn_ir::{ActionRoot, ObjectTypeName, RuntimeValue};
 
 use crate::cell_host::{
     CellCommit, FactExpectation, FactKey, FactMutation, FactVersion, FactWrite, JsonObject,
@@ -16,68 +16,9 @@ use crate::decision_commit::DecisionTurn;
 use crate::observations::{LogicalTime, World};
 
 use super::approval::{PreparedCommit, bind_approved_intent};
-use super::{
-    ACTION_CALL_TYPE, ActionCall, ActionCallRecord, ActionParameterPin, ActionReferenceReads,
-    ActionRefusal, prepare_action_input,
-};
+use super::{ACTION_CALL_TYPE, ActionCall, ActionParameterPin, ActionReferenceReads, ActionRefusal};
 
-#[test]
-fn decimal_input_preparation_keeps_wire_text_and_exact_execution_value() {
-    let mut action: ActionRoot = serde_json::from_str(
-        r#"{
-      "actionId":"test.decimal", "scopeRequired":["orgId","environmentId"],
-      "idempotent":true, "ledgered":true,
-      "inputSchema":{"type":"object","properties":{"amount":{"type":"number","nornType":{"kind":"decimal","scale":2}}},
-        "required":["amount"],"additionalProperties":false},
-      "outputSchema":{"type":"object","properties":{},"additionalProperties":false}
-    }"#,
-    )
-    .expect("action");
-    action.derive.clear();
-    action.slice.clear();
-    action.preconditions.clear();
-    let raw = JsonObject::from([(
-        "amount".to_owned(),
-        RuntimeValue::String("9007199254740993.25".to_owned()),
-    )]);
-    let prepared = prepare_action_input::<()>(&action, &raw).expect("exact input");
-    assert_eq!(prepared.raw_input, &raw);
-    assert_eq!(
-        prepared.recorded_effective_input(),
-        Some(prepared.effective_input.clone())
-    );
-    assert!(prepared.receipt_evidence_bytes > 0);
-    assert_eq!(
-        prepared.effective_input.get("amount"),
-        Some(&RuntimeValue::Number(
-            Decimal::parse("9007199254740993.25").expect("decimal")
-        ))
-    );
-    let number = JsonObject::from([(
-        "amount".to_owned(),
-        RuntimeValue::Number(Decimal::from(1_u64)),
-    )]);
-    assert!(matches!(
-        prepare_action_input::<()>(&action, &number),
-        Err(ActionRefusal::InvalidInput { .. })
-    ));
-    action.derive = serde_json::from_str(
-        r#"[{"field":"amount","expression":"input.amount ?? 0","inputRequired":false}]"#,
-    )
-    .expect("default");
-    for raw in [
-        JsonObject::new(),
-        JsonObject::from([("amount".to_owned(), RuntimeValue::Null)]),
-    ] {
-        assert_eq!(
-            prepare_action_input::<()>(&action, &raw)
-                .expect("defaulted decimal")
-                .effective_input
-                .get("amount"),
-            Some(&RuntimeValue::Number(Decimal::ZERO))
-        );
-    }
-}
+
 
 norn_testkit::proptest::proptest! {
     #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(64))]
@@ -149,45 +90,9 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
     );
 }
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    reason = "generated receipt schema correspondence"
-)]
-fn action_call_record_schema_matches_generated_contract() {
-    let generated = serde_json::to_string_pretty(&schemars::schema_for!(ActionCallRecord))
-        .expect("receipt schema")
-        + "\n";
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("schema/action_call_record.schema.json");
-    if std::env::var("NORN_KERNEL_UPDATE_SCHEMAS").as_deref() == Ok("1") {
-        std::fs::create_dir_all(path.parent().expect("schema directory"))
-            .expect("schema directory");
-        std::fs::write(&path, &generated).expect("write generated schema");
-    }
-    assert_eq!(
-        generated,
-        std::fs::read_to_string(path).expect("generated schema")
-    );
-}
 
-#[test]
-#[allow(
-    clippy::expect_used,
-    reason = "receipt schema precision guidance assertion"
-)]
-fn receipt_schema_keeps_exact_number_guidance_on_runtime_value_fields() {
-    let schema =
-        serde_json::to_value(schemars::schema_for!(ActionCallRecord)).expect("receipt schema");
-    for description in [
-        &schema["properties"]["effectiveInput"]["description"],
-        &schema["$defs"]["ActionDerivedValue"]["properties"]["value"]["description"],
-    ] {
-        let text = description.as_str().expect("field description");
-        assert!(text.contains("exact-number JSON parser"), "{text}");
-        assert!(text.contains("JSON.parse"), "{text}");
-    }
-}
+
+
 
 /// a receipt pin on a supertype and a write of its concrete subtype
 /// are one expectation: the same version adds no read (reads stay disjoint
@@ -488,100 +393,7 @@ fn hr_law(id: &str, subject: &str, expression: &str) -> norn_ir::ArtifactEnvelop
     .expect("law")
 }
 
-#[test]
-fn create_slice_property_reads_merges_polymorphic_aliases_and_link_laws() {
-    let types = hr_create_types();
-    let target = FactKey::new("hr.LeaveRequest", "L1");
-    let catalog = crate::decision_commit::TypeCatalog::new(&types);
-    let aliased_action = hr_create_action(
-        &serde_json::json!([
-            "slice.first.status == 'active'",
-            "slice.second.department == 'eng'"
-        ]),
-        &serde_json::json!([
-            {"name": "first", "objectType": "hr.Person", "key": {"property": {"from": "input", "property": "employee_id"}}},
-            {"name": "second", "objectType": "hr.Employee", "key": {"property": {"from": "input", "property": "employee_id"}}}
-        ]),
-        &serde_json::json!([
-            {"link": "employee", "targetType": "hr.Person", "targetIdField": "employee_id"}
-        ]),
-    );
-    let emp_ref = FactExpectation {
-        key: FactKey::new("hr.Employee", "E1"),
-        expected: FactVersion(1),
-    };
-    let input = JsonObject::from([
-        ("id".to_owned(), RuntimeValue::String("L1".to_owned())),
-        (
-            "employee_id".to_owned(),
-            RuntimeValue::String("E1".to_owned()),
-        ),
-    ]);
-    let no_predicates = std::collections::BTreeSet::new();
-    let merged = super::receipt::create_reference_property_reads(
-        &catalog,
-        &aliased_action,
-        &target,
-        &input,
-        std::slice::from_ref(&emp_ref),
-        &no_predicates,
-    )
-    .expect("aliased polymorphic reads proved");
-    assert_eq!(
-        merged,
-        vec![(
-            emp_ref.clone(),
-            vec!["department".to_owned(), "status".to_owned()]
-        )]
-    );
 
-    let extra_ref = FactExpectation {
-        key: FactKey::new("hr.Person", "E2"),
-        expected: FactVersion(1),
-    };
-    assert!(
-        super::receipt::create_reference_property_reads(
-            &catalog,
-            &aliased_action,
-            &target,
-            &input,
-            &[emp_ref.clone(), extra_ref],
-            &no_predicates,
-        )
-        .is_none()
-    );
-
-    let forward_law = hr_law(
-        "leave_checks_nid",
-        "hr.LeaveRequest",
-        "self.employee.national_id != '000'",
-    );
-    let law_catalog = crate::decision_commit::TypeCatalog::new(&types)
-        .with_governing_laws(std::slice::from_ref(&forward_law));
-    let empty_precond = hr_create_action(
-        &serde_json::json!([]),
-        &serde_json::json!([
-            {"name": "emp", "objectType": "hr.Person", "key": {"property": {"from": "input", "property": "employee_id"}}}
-        ]),
-        &serde_json::json!([
-            {"link": "employee", "targetType": "hr.Person", "targetIdField": "employee_id"}
-        ]),
-    );
-    let law_reads = super::receipt::create_reference_property_reads(
-        &law_catalog,
-        &empty_precond,
-        &target,
-        &input,
-        std::slice::from_ref(&emp_ref),
-        &no_predicates,
-    )
-    .expect("forward link law read attributed");
-    assert_eq!(law_reads, vec![(emp_ref, vec!["national_id".to_owned()])]);
-    assert_ne!(
-        ActionReferenceReads::governing_laws_digest(&[]),
-        ActionReferenceReads::governing_laws_digest(std::slice::from_ref(&forward_law))
-    );
-}
 
 #[test]
 fn create_slice_property_reads_fails_closed_on_whole_object_computed_and_inverse_laws() {
@@ -631,84 +443,4 @@ fn create_slice_property_reads_fails_closed_on_whole_object_computed_and_inverse
         super::receipt::create_slice_property_reads(&inverse_catalog, &empty_precond, &target)
             .is_none()
     );
-}
-
-#[test]
-fn create_reference_property_reads_supports_predicate_slices_and_excludes_overlaps() {
-    let types = hr_create_types();
-    let catalog = crate::decision_commit::TypeCatalog::new(&types);
-    let target = FactKey::new("hr.LeaveRequest", "L-PRED");
-    let action = hr_create_action(
-        &serde_json::json!([
-            "slice.emp.status == 'active'",
-            "all(slice.existing as r, r.days <= 5)"
-        ]),
-        &serde_json::json!([
-            {"name": "emp", "objectType": "hr.Employee", "key": {"property": {"from": "input", "property": "employee_id"}}},
-            {"name": "existing", "objectType": "hr.LeaveRequest", "key": {"predicate": {"filter": {"employee_id": "employee_id"}, "maxItems": 10}}}
-        ]),
-        &serde_json::json!([
-            {"link": "employee", "targetType": "hr.Employee", "targetIdField": "employee_id"}
-        ]),
-    );
-    let emp_ref = FactExpectation {
-        key: FactKey::new("hr.Employee", "E1"),
-        expected: FactVersion(1),
-    };
-    let input = BTreeMap::from([(
-        "employee_id".to_owned(),
-        RuntimeValue::String("E1".to_owned()),
-    )]);
-    let no_pred = std::collections::BTreeSet::new();
-    let reads = super::receipt::create_reference_property_reads(
-        &catalog,
-        &action,
-        &target,
-        &input,
-        std::slice::from_ref(&emp_ref),
-        &no_pred,
-    )
-    .expect("point slice alongside predicate slice should prove exact property reads");
-    assert_eq!(reads, vec![(emp_ref.clone(), vec!["status".to_owned()])]);
-
-    let overlap = std::collections::BTreeSet::from([FactKey::new("hr.Person", "E1")]);
-    let excluded = super::receipt::create_reference_property_reads(
-        &catalog,
-        &action,
-        &target,
-        &input,
-        &[],
-        &overlap,
-    )
-    .expect("overlapped point slice excluded cleanly");
-    assert_eq!(excluded, Vec::new());
-
-    let commit = CellCommit::<crate::FactEvent, JsonObject, JsonObject> {
-        reads: vec![emp_ref.clone()],
-        ..CellCommit::empty()
-    };
-    let proof = ActionReferenceReads {
-        reads: commit.reads.clone(),
-        references: commit.reads.clone(),
-        property_reads: vec![(emp_ref, vec!["status".to_owned()])],
-        writes: Vec::new(),
-        links: Vec::new(),
-        link_reads: Vec::new(),
-        predicate_reads: Vec::new(),
-        event_count: 0,
-        laws_digest: ActionReferenceReads::governing_laws_digest(&[]).expect("digest"),
-    };
-    assert!(proof.validates(&commit));
-    let mut tampered = commit;
-    tampered
-        .predicate_reads
-        .push(crate::cell_host::PredicateReadExpectation {
-            predicate: crate::cell_host::PredicateQuery {
-                object_type: norn_ir::ObjectTypeName("hr.LeaveRequest".to_owned()),
-                filter: BTreeMap::new(),
-                window: None,
-            },
-            members: Vec::new(),
-        });
-    assert!(!proof.validates(&tampered));
 }

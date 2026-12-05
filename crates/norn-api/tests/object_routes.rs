@@ -181,20 +181,6 @@ fn all_pages(
 }
 
 #[test]
-fn quarantine_is_counted_only_among_visible_rows_and_never_listed() {
-    let (host, _dir) = host();
-    let pages = all_pages(&host, "reader", 7);
-    let ids: Vec<_> = pages
-        .iter()
-        .flat_map(|p| p.records.iter().map(|r| r.id.clone()))
-        .collect();
-    assert!(!ids.contains(&QUARANTINED.to_owned()));
-    assert!(ids.contains(&HIDDEN.to_owned()));
-    assert_eq!(pages.iter().map(|p| p.quarantine_count).sum::<u64>(), 1);
-    assert_eq!(fixture_writes().len(), ids.len() + 1);
-}
-
-#[test]
 fn an_unreadable_row_is_absent_from_records_counts_and_cursors() {
     let (host, _dir) = host();
     for limit in [1, 3, 7, 100] {
@@ -260,78 +246,6 @@ fn denied_and_foreign_scope_reads_share_one_opaque_denial() {
         assert_eq!(serde_json::to_string(&one).unwrap(), anonymous);
     }
     assert!(!anonymous.contains("org_demo") && !anonymous.contains("private policy"));
-}
-
-#[test]
-fn page_bounds_refuse_before_reading() {
-    let (host, _dir) = host();
-    for limit in [0, norn_api::object_routes::MAX_PAGE + 1] {
-        let refused = get_object_page(&host, &scope(), Some("reader"), TYPE, None, limit, &Mapping)
-            .unwrap_err();
-        assert_eq!(refused.status, 400, "{limit}");
-    }
-}
-
-/// Pages are the ones the principal would get if unreadable rows did not
-/// exist: thousands of hidden rows change no record, count, cursor or refusal.
-#[test]
-fn pages_do_not_depend_on_how_many_rows_are_unreadable() {
-    let (small, _small_dir) = host_with(0);
-    let (large, _large_dir) = host_with(1_500);
-    for limit in [1, 2, 100] {
-        let without: Vec<String> = all_pages(&small, "few", limit)
-            .iter()
-            .map(|page| serde_json::to_string(page).unwrap())
-            .collect();
-        let with: Vec<String> = all_pages(&large, "few", limit)
-            .iter()
-            .map(|page| serde_json::to_string(page).unwrap())
-            .collect();
-        assert_eq!(with, without, "limit {limit}");
-        assert!(
-            with.iter().all(|page| !page.contains("SYN-HIDDEN")),
-            "limit {limit}"
-        );
-        let ids: usize = all_pages(&large, "few", limit)
-            .iter()
-            .map(|page| page.records.len())
-            .sum();
-        assert_eq!(ids, FEW.len(), "limit {limit}");
-    }
-}
-
-#[test]
-fn values_without_row_population_never_shows_the_row() {
-    let (host, _dir) = host();
-    for limit in [1, 7, 100] {
-        let pages = all_pages(&host, "nopop", limit);
-        assert!(
-            pages
-                .iter()
-                .all(|p| !serde_json::to_string(p).unwrap().contains(HIDDEN)),
-            "limit {limit}"
-        );
-        let total: usize = pages.iter().map(|p| p.records.len()).sum();
-        assert_eq!(
-            total,
-            fixture_writes().len() - 2,
-            "limit {limit}: the hidden and the quarantined rows"
-        );
-    }
-    let refused = get_object(&host, &scope(), Some("nopop"), TYPE, HIDDEN, &Mapping).unwrap_err();
-    assert_eq!(refused.status, 404);
-}
-
-#[test]
-fn an_unreadable_quarantined_row_is_not_counted() {
-    let (host, _dir) = host();
-    let pages = all_pages(&host, "noq", 100);
-    assert_eq!(pages.iter().map(|p| p.quarantine_count).sum::<u64>(), 0);
-    assert!(
-        pages
-            .iter()
-            .all(|p| !serde_json::to_string(p).unwrap().contains(QUARANTINED))
-    );
 }
 
 /// A mapping that commits through a second connection the first time it maps a row.

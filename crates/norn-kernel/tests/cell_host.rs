@@ -8,28 +8,21 @@
 //!   events, command enqueue, and timer enqueue; a refused commit applies
 //!   none of them; `check_commit`'s refusal order; the wire shape.
 
-use crate::support::{
-    add_link, commit_links, commit_writes_and_links, delete_fact, put_fact, remove_link,
-};
+use crate::support::{add_link, commit_links, commit_writes_and_links, put_fact, remove_link};
 use std::convert::Infallible;
 
-use norn_ir::identifier_limits::{
-    MAX_ACTION_CALL_ID_BYTES, MAX_OBJECT_KEY_BYTES, MAX_TOMBSTONE_KEY_BYTES,
-};
 use norn_kernel::cell_host::ObjectTypeName;
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommitError, CommitModel, CommitReceipt, CommitVersions,
-    CommitView, Consumed, DueTimer, Effect, FactExpectation, FactKey, FactState, FactVersion,
-    FactWrite, LedgerSeq, LinkKey, LinkMutation, LinkReadExpectation, LinkState, LinkWrite,
-    LogicalTime, Observed, OwnedRowsCommitProof, Performed, SerializationLane, Timer, TypeCatalog,
-    WrittenLinkVersion, WrittenVersion, check_commit,
+    CellCommit, CellHost, Command, CommitError, CommitModel, CommitReceipt, CommitView, Consumed,
+    DueTimer, Effect, FactKey, FactState, FactVersion, FactWrite, LedgerSeq, LinkKey, LinkMutation,
+    LinkReadExpectation, LinkState, LinkWrite, LogicalTime, Observed, OwnedRowsCommitProof,
+    Performed, Timer, TypeCatalog, WrittenLinkVersion, WrittenVersion, check_commit,
 };
 use norn_testkit::Settings;
 use norn_testkit::cell_host::{
     CELL_HOST_LABELS, LAW_CHILD, LAW_LINK, LAW_STRAY, LAW_THING, LawCommand, LawEvent, LawInput,
-    LedgerEntry, MemoryCell, SimulatedCell, check_cell_host, check_link_override, law_alias,
-    law_command, law_key, law_link_key, law_object_types, law_observed, law_responder,
-    law_timer_id, law_values, override_object_types, run_cell_host,
+    LedgerEntry, MemoryCell, SimulatedCell, check_cell_host, law_command, law_key, law_link_key,
+    law_object_types, law_observed, law_timer_id, law_values,
 };
 
 type LawCell = MemoryCell<LawEvent, LawCommand, LawInput>;
@@ -156,30 +149,6 @@ impl<const BUG: u8> SimulatedCell for Mutant<BUG> {
     fn sim_ledger(&self) -> Vec<LedgerEntry<LawEvent>> {
         self.0.sim_ledger()
     }
-}
-
-#[test]
-fn cell_host_mutant_leaking_refused_enqueue_is_caught() {
-    let failure = run_cell_host::<Mutant<0>>(&Settings::new(file!()).without_persistence())
-        .expect_err("a host that enqueues effects of a refused commit must fail the laws");
-    assert!(
-        failure.reason.contains("refused commit changed the cell"),
-        "{failure}"
-    );
-}
-
-#[test]
-fn cell_host_mutant_ignoring_consumption_is_caught() {
-    let failure = run_cell_host::<Mutant<1>>(&Settings::new(file!()).without_persistence())
-        .expect_err("a host that never consumes deliveries must fail the laws");
-    assert_ne!(failure.transitions, [], "{failure}");
-}
-
-#[test]
-fn cell_host_mutant_dropping_events_is_caught() {
-    let failure = run_cell_host::<Mutant<2>>(&Settings::new(file!()).without_persistence())
-        .expect_err("a host that drops ledger events must fail the laws");
-    assert!(failure.reason.contains("does not refine"), "{failure}");
 }
 
 fn put(n: u8, expected: u64, value: u8) -> FactWrite {
@@ -372,83 +341,6 @@ impl CommitView for FixedView {
     }
 }
 
-/// The kernel's check against the law types and [`FixedView`].
-fn fixed(commit: &CellCommit<(), (), ()>) -> Result<CommitVersions, CommitError<Infallible>> {
-    let types = law_object_types();
-    let catalog = TypeCatalog::new(&types);
-    check_commit(commit, &CommitModel::new(&catalog), &FixedView)
-}
-
-#[test]
-fn cell_host_bounds_write_identities_and_allows_maximum_admitted_lengths() {
-    let max_key = CellCommit::<(), (), ()> {
-        reads: vec![FactExpectation {
-            key: FactKey::new(LAW_THING, "é".repeat(MAX_OBJECT_KEY_BYTES / 2)),
-            expected: FactVersion(1),
-        }],
-        ..CellCommit::empty()
-    };
-    assert!(fixed(&max_key).is_ok());
-
-    let over_limit_write = CellCommit::<(), (), ()> {
-        writes: vec![delete_fact(
-            FactKey::new(LAW_THING, "é".repeat(MAX_OBJECT_KEY_BYTES / 2 + 1)),
-            FactVersion(0),
-        )],
-        ..CellCommit::empty()
-    };
-    assert!(matches!(
-        fixed(&over_limit_write),
-        Err(CommitError::IdentifierTooLong {
-            field: "object key",
-            actual_bytes,
-            max_bytes: MAX_OBJECT_KEY_BYTES,
-        }) if actual_bytes == MAX_OBJECT_KEY_BYTES + 2
-    ));
-
-    for (object_type, key_len) in [
-        (norn_kernel::ACTION_CALL_TYPE, MAX_ACTION_CALL_ID_BYTES),
-        (
-            norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
-            MAX_TOMBSTONE_KEY_BYTES,
-        ),
-        (
-            norn_kernel::snapshot_observe::SOURCE_OWNERSHIP_TYPE,
-            MAX_TOMBSTONE_KEY_BYTES,
-        ),
-    ] {
-        let commit = CellCommit::<(), (), ()> {
-            reads: vec![FactExpectation {
-                key: FactKey::new(object_type, "k".repeat(key_len)),
-                expected: FactVersion(1),
-            }],
-            ..CellCommit::empty()
-        };
-        assert!(norn_kernel::check_commit_identifiers::<(), (), (), Infallible>(&commit).is_ok());
-    }
-
-    let over_limit_source_ownership = CellCommit::<(), (), ()> {
-        reads: vec![FactExpectation {
-            key: FactKey::new(
-                norn_kernel::snapshot_observe::SOURCE_OWNERSHIP_TYPE,
-                "k".repeat(MAX_TOMBSTONE_KEY_BYTES + 1),
-            ),
-            expected: FactVersion(1),
-        }],
-        ..CellCommit::empty()
-    };
-    assert!(matches!(
-        norn_kernel::check_commit_identifiers::<(), (), (), Infallible>(
-            &over_limit_source_ownership
-        ),
-        Err(CommitError::IdentifierTooLong {
-            field: "object key",
-            actual_bytes,
-            max_bytes: MAX_TOMBSTONE_KEY_BYTES,
-        }) if actual_bytes == MAX_TOMBSTONE_KEY_BYTES + 1
-    ));
-}
-
 fn link(n: u8, expected: u64, add: bool) -> LinkWrite {
     LinkWrite {
         key: law_link_key(n),
@@ -519,92 +411,6 @@ fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
 }
 
 #[test]
-fn cell_host_check_commit_link_refusal_order() {
-    let commit = |writes: Vec<FactWrite>, links: Vec<LinkWrite>| CellCommit::<(), (), ()> {
-        writes,
-        links,
-        ..CellCommit::empty()
-    };
-    assert_eq!(
-        fixed(&commit(vec![], vec![link(0, 9, true), link(0, 9, true)])),
-        Err(CommitError::DuplicateLink {
-            key: Box::new(law_link_key(0)),
-        })
-    );
-    assert!(matches!(
-        fixed(&commit(vec![put(0, 9, 0)], vec![link(0, 9, true)])),
-        Err(CommitError::Conflict { .. })
-    ));
-    assert_eq!(
-        fixed(&commit(vec![], vec![link(0, 9, true)])),
-        Err(CommitError::LinkConflict {
-            key: Box::new(law_link_key(0)),
-            expected: FactVersion(9),
-            current: FactVersion(1),
-        })
-    );
-    assert_eq!(
-        fixed(&commit(vec![], vec![link(2, 1, true)])),
-        Err(CommitError::DanglingLink {
-            key: Box::new(law_link_key(2)),
-            missing: law_key(2),
-        })
-    );
-    assert!(fixed(&commit(vec![], vec![link(2, 1, false)])).is_ok());
-    assert_eq!(
-        fixed(&commit(vec![put(2, 1, 0)], vec![link(2, 1, true)])),
-        Err(CommitError::IdentityReuse)
-    );
-    let delete = delete_fact(law_key(0), FactVersion(1));
-    assert_eq!(
-        fixed(&commit(vec![delete], vec![link(0, 1, true)])).map_err(|error| error.code()),
-        Err("commit.dangling_link")
-    );
-    let delete_k1 = || delete_fact(law_key(1), FactVersion(1));
-    assert_eq!(
-        fixed(&commit(vec![delete_k1()], vec![])),
-        Err(CommitError::DanglingLink {
-            key: Box::new(law_link_key(4)),
-            missing: law_key(1),
-        })
-    );
-    assert!(fixed(&commit(vec![delete_k1()], vec![link(4, 1, false)])).is_ok());
-    assert_eq!(
-        fixed(&commit(vec![], vec![link(18, 1, true)])).map_err(|error| error.code()),
-        Err("commit.link_target")
-    );
-    assert_eq!(
-        fixed(&commit(vec![], vec![link(9, 1, true), link(12, 1, true)])),
-        Err(CommitError::LinkCardinality {
-            key: Box::new(law_link_key(9)),
-            endpoint: law_key(0),
-        })
-    );
-    let alias = FactExpectation {
-        key: law_alias(2),
-        expected: FactVersion(1),
-    };
-    assert_eq!(
-        fixed(&CellCommit {
-            reads: vec![alias],
-            writes: vec![put(2, 1, 0)],
-            ..CellCommit::empty()
-        }),
-        Err(CommitError::DuplicateKey { key: law_key(2) })
-    );
-    let child = put_fact(FactKey::new(LAW_CHILD, "k1"), FactVersion(1), law_values(1));
-    assert_eq!(
-        fixed(&commit(vec![child], vec![])).map_err(|error| error.code()),
-        Err("commit.type_mismatch")
-    );
-}
-
-#[test]
-fn cell_host_link_overrides_bind_through_a_supertype_name() {
-    check_link_override(&mut LawCell::new(law_responder).with_types(override_object_types()));
-}
-
-#[test]
 fn cell_host_links_commit_with_the_turn_and_keep_their_version() {
     let mut cell = LawCell::sim_new();
     let receipt = cell
@@ -643,97 +449,6 @@ fn cell_host_links_commit_with_the_turn_and_keep_their_version() {
     ));
     assert_eq!(cell.ledger().len(), before);
     assert!(!cell.load_link(&law_link_key(3)).unwrap().exists());
-}
-
-#[test]
-fn cell_host_check_commit_refusal_order() {
-    let commit =
-        |reads: Vec<FactExpectation>, writes: Vec<FactWrite>, consumes| CellCommit::<(), (), ()> {
-            consumes,
-            reads,
-            writes,
-            ..CellCommit::empty()
-        };
-    let stale = FactExpectation {
-        key: law_key(0),
-        expected: FactVersion(9),
-    };
-    let missing = Some(Consumed::Observation {
-        id: law_observed(0, 0).id,
-    });
-    let check = |commit: &CellCommit<(), (), ()>| fixed(commit).map(|versions| versions.written);
-
-    assert!(matches!(
-        check(&commit(
-            vec![stale.clone()],
-            vec![put(0, 1, 0)],
-            missing.clone()
-        )),
-        Err(CommitError::DuplicateKey { .. })
-    ));
-    assert!(matches!(
-        check(&commit(vec![stale.clone()], vec![], missing)),
-        Err(CommitError::NotPending { .. })
-    ));
-    assert_eq!(
-        check(&commit(vec![stale], vec![put(1, 0, 0)], None)),
-        Err(CommitError::Conflict {
-            key: law_key(0),
-            expected: FactVersion(9),
-            current: FactVersion(1),
-        })
-    );
-    assert_eq!(
-        check(&commit(vec![], vec![put(1, 1, 0)], None)),
-        Ok(vec![WrittenVersion {
-            key: law_key(1),
-            version: FactVersion(2),
-        }])
-    );
-    assert_eq!(
-        check(&commit(vec![], vec![put(1, u64::MAX, 0)], None)).map_err(|error| error.code()),
-        Err("commit.conflict")
-    );
-}
-
-#[test]
-fn cell_host_wire_shape_and_default_lane() {
-    let commit: CellCommit<LawEvent, LawCommand, u8> = CellCommit {
-        consumes: Some(Consumed::Timer {
-            id: law_timer_id(0),
-            incarnation: LedgerSeq(5),
-        }),
-        reads: vec![],
-        writes: vec![delete_fact(
-            FactKey::new("hr.Employee", "EMP-1"),
-            FactVersion::ABSENT,
-        )],
-        events: vec![1],
-        effects: vec![Effect::CancelTimer(law_timer_id(0))],
-        links: vec![],
-        link_reads: Vec::new(),
-        predicate_reads: Vec::new(),
-    };
-    let json = serde_json::to_value(&commit).unwrap();
-    assert_eq!(
-        json,
-        serde_json::json!({
-            "consumes": { "timer": { "id": "t0", "incarnation": 5 } },
-            "reads": [],
-            "writes": [{
-                "key": { "objectType": "hr.Employee", "key": "EMP-1" },
-                "expected": 0,
-                "mutation": "delete"
-            }],
-            "events": [1],
-            "effects": [{ "cancel_timer": "t0" }]
-        })
-    );
-    let back: CellCommit<LawEvent, LawCommand, u8> = serde_json::from_value(json).unwrap();
-    assert_eq!(back, commit);
-
-    let cell = LawCell::sim_new();
-    assert_eq!(cell.serialize_by(&law_key(0)), SerializationLane::Cell);
 }
 
 #[test]

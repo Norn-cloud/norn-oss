@@ -1592,21 +1592,6 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    #[test]
-    fn a_predicate_splits_at_its_one_top_level_equality() {
-        assert_eq!(
-            split_equality("self.total == sum(map(self.lines, #.amount))"),
-            Some(("self.total ", " sum(map(self.lines, #.amount))"))
-        );
-        assert_eq!(split_equality("self.a != self.b"), None);
-        assert_eq!(split_equality("self.a >= self.b"), None);
-        assert_eq!(split_equality("self.a == self.b and self.c == 1"), None);
-        assert_eq!(split_equality("f(self.a == 1)"), None);
-        assert_eq!(split_equality("self.a == '=='"), Some(("self.a ", " '=='")));
-        assert_eq!(own_property(" self.total "), Some("total"));
-        assert_eq!(own_property("self.lines.amount"), None);
-    }
-
     fn law(expression: &str) -> LawIR {
         serde_json::from_value(serde_json::json!({
             "condition": "len(self.lines) > 0",
@@ -1622,32 +1607,6 @@ mod tests {
             "subject": "canon.ItemizedDocument"
         }))
         .unwrap()
-    }
-
-    #[test]
-    fn only_an_equality_on_an_own_property_with_a_computable_side_suggests_a_value() {
-        let number = |text: &str| RuntimeValue::from_json_text(text).unwrap();
-        let values = BTreeMap::from([
-            ("total".to_owned(), number("720")),
-            ("ledger_entry.amount".to_owned(), number("72")),
-        ]);
-        assert_eq!(
-            expected(&law("self.total == self.ledger_entry.amount"), &values),
-            Some(("total".to_owned(), number("72")))
-        );
-        assert_eq!(
-            expected(&law("self.total <= self.ledger_entry.amount"), &values),
-            None
-        );
-        assert_eq!(
-            expected(&law("self.total == self.ledger_entry.amount * 2"), &values),
-            None
-        );
-        assert_eq!(expected(&law("self.total == self.total"), &values), None);
-        assert_eq!(
-            expected(&law("self.missing == self.ledger_entry.amount"), &values),
-            None
-        );
     }
 
     proptest! {

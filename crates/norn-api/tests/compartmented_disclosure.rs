@@ -46,14 +46,13 @@ mod tests {
         CellError, CellStore, InstalledDefinitionInput, MAIN_WORLD, Model, ObjectRecord,
         SqliteCell, StoreOptions,
     };
-    use norn_checker::law_honesty::{LawEnforcementStatus, classify_law_honesty};
-    use norn_checker::red_team::analyze_red_team;
+
     use norn_checker::{EntityArtifactSetContext, ReceiptSources, check_artifact_set_with_receipt};
     use norn_ir::access::AccessIr;
     use norn_ir::canonical::canonical_json_of;
     use norn_ir::{
-        ActionRoot, ArtifactEnvelope, ArtifactKind, DiagnosticSeverity, ObjectTypeDef,
-        ResourceLimitProfile, RuntimeValue as V,
+        ActionRoot, ArtifactEnvelope, ArtifactKind, ObjectTypeDef, ResourceLimitProfile,
+        RuntimeValue as V,
     };
     use norn_kernel::authz::{
         AccessRequest as PdpRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant,
@@ -80,8 +79,7 @@ mod tests {
     const MARKING_TYPE: &str = "norn.Marking";
     const READ_ACTION: &str = "norn.read";
     const REVEAL_ACTION: &str = "norn.reveal";
-    const ALPHA: &str = "compartment.alpha";
-    const BETA: &str = "compartment.beta";
+
     const RESTRICTED_CODE: &str = "RESTRICTED";
     const SECRET: [u8; 32] = [0x4B; 32];
 
@@ -706,90 +704,6 @@ mod tests {
                 (actor, object, property)
             })
             .collect()
-    }
-
-    #[test]
-    fn compartmented_pack_passes_admission_red_team_origin_dataflow_and_life_sound() {
-        let fixture = load_pack_fixture();
-        let registry = BTreeSet::new();
-        let ctx = EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        };
-        let sources = ReceiptSources::new(&fixture.raw_values, &[]).expect("receipt sources");
-        let checked = check_artifact_set_with_receipt(
-            &sources,
-            &ctx,
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("Ring-0 receipt check");
-
-        let errors: Vec<_> = checked
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == DiagnosticSeverity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "expected 0 Ring-0 errors, got {errors:#?}"
-        );
-        assert!(checked.receipt.admitted, "pack must be admitted");
-
-        assert!(
-            checked.diagnostics.iter().any(|d| {
-                d.code == "lifecycle.soundness.completion_unknown"
-                    && d.artifact_id.as_deref() == Some("intel.Dispatch.entity")
-            }),
-            "guarded lifecycle path must honestly surface LIFE-SOUND Unknown"
-        );
-
-        let report = analyze_red_team(&fixture.envelopes);
-        assert!(report.scope_confinement.is_empty(), "{report:#?}");
-        assert!(report.unauthenticated_settlements.is_empty(), "{report:#?}");
-        assert!(report.self_ratifiable_transitions.is_empty(), "{report:#?}");
-
-        let honesty = classify_law_honesty(&fixture.envelopes);
-        assert_eq!(honesty.len(), 1);
-        assert_eq!(honesty[0].enforcement, LawEnforcementStatus::Enforced);
-
-        let mut tampered = fixture.raw_values.clone();
-        let mut tamper_action = fixture
-            .raw_json
-            .iter()
-            .find(|v| v["artifactId"] == "intel.dossier.register.action")
-            .expect("compiled register action")
-            .clone();
-        tamper_action["artifactId"] = json!("intel.dossier.tamper.action");
-        tamper_action["name"] = json!("Tamper immutable alpha brief");
-        tamper_action["payload"]["actionId"] = json!("intel.dossier.tamper");
-        tamper_action["payload"]["writes"][0]["change"] = json!("modified");
-        tamper_action["payload"]["effectProgram"]["writeMode"] = json!({"kind": "update_only"});
-        tamper_action["payload"]
-            .as_object_mut()
-            .expect("payload object")
-            .remove("derive");
-        tampered.push(V::from_json(tamper_action).expect("runtime tamper action"));
-
-        let tamper_sources = ReceiptSources::new(&tampered, &[]).expect("tamper sources");
-        let tamper_checked = check_artifact_set_with_receipt(
-            &tamper_sources,
-            &ctx,
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("tamper check");
-        assert!(!tamper_checked.receipt.admitted);
-        assert!(
-            tamper_checked.diagnostics.iter().any(|d| {
-                d.severity == DiagnosticSeverity::Error
-                    && d.code == "artifact_set.action.target_not_writable"
-                    && d.artifact_id.as_deref() == Some("intel.dossier.tamper.action")
-                    && d.message.contains("alpha_brief")
-                    && d.message.contains("immutableAfterCreate")
-            }),
-            "expected exact immutableAfterCreate diagnostic for alpha_brief, got {:#?}",
-            tamper_checked.diagnostics
-        );
     }
 
     const ROLE_GRANTS: [(&str, bool, bool); 4] = [
