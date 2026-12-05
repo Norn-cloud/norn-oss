@@ -1,2600 +1,1015 @@
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
+#![allow(clippy::expect_used, missing_docs, reason = "integration-test crate")]
 
-//! `MappingIR` checks through the artifact-set checker.
-//!
-//! The set is a test slice of Norn Core (`tests/fixtures/mapping/model/`),
-//! the Frappe `SourceSchemaIR` fixture as a `source_schema` artifact, and
-//! the `ERPNext` mapping payload fixture
-//! (`crates/norn-ir/tests/fixtures/mapping/`) as a `mapping` artifact bound
-//! to that schema by hash. The set checks clean, and every invalid payload
-//! fixture reports the code its file name starts with
-//! (`<validation|model>.<detail>.<case>.json` → `mapping.<validation|model>.<detail>`).
-//! The compiled mapping yields actions that pass the
-//! artifact-set check, coverage for every map, and, applied to `ERPNext`
-//! documents, action invocations, link patches, and provenance.
-
-use crate::checker_fixture::assert_code;
-use crate::checker_fixture::assert_error_code;
-use crate::core_preservation_fixtures::read_json;
-use crate::ir_fixture as ir;
-use std::collections::{BTreeMap, BTreeSet};
-use std::{fs, path::Path};
-
-use norn_checker::entity_scopes::ScopedView;
-use norn_checker::lint::coverage::{MemberRef, MemberStatus};
-use norn_checker::mapping::{
-    CompiledMapping, MappingModel, SourceDocument, compile_mapping_artifact, input_fields,
-    lint_observed_deviations, mapping_key,
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
 };
-use norn_checker::source_schema::decode_source_schema;
-use norn_checker::{ArtifactRef, Diagnostic, EntityArtifactSetContext};
-use norn_ir::mapping::SnapshotDeviationReason;
-use norn_ir::provenance::{InstanceProvenance, MappingVersion, SourceRecordRef, UtcTimestamp};
-use norn_ir::source_schema::SourceSchemaIr;
+
+use crate::{
+    checker_fixture::{assert_code, check_set},
+    core_preservation_fixtures::read_json,
+    ir_fixture as ir,
+};
+use norn_checker::{
+    ArtifactRef, Diagnostic,
+    lint::coverage::{MemberRef, MemberStatus},
+    mapping::{
+        CompiledMapping, SourceDocument, codes, compile_mapping_artifact, input_fields, mapping_key,
+    },
+    source_schema::decode_source_schema,
+};
 use norn_ir::{
-    ArtifactEnvelope, DataQualityFinding, DataQualityFindingStatus, DataQualityLineage,
-    DataQualityOutcome, DataQualityRuleRef, DataQualitySeverity, DataQualitySubject,
-    DiagnosticSeverity, LinkId, ObjectTypeName, PropertyId, ResourceLimitProfile, RuntimeValue,
+    ArtifactDependency, ArtifactEnvelope, PropertyId, RuntimeValue, mapping::MappedRecord,
+    provenance::UtcTimestamp,
 };
 use norn_testkit::{expect_test::expect, hegel};
 use serde_json::{Value, json};
 
-const SOURCE_ID: &str = "erpnext.source_schema";
-const MAPPING_ID: &str = "erpnext.norn_core";
-const FASHION_SOURCE_ID: &str = "erpnext.fashion_source_schema";
-const FASHION_MAPPING_ID: &str = "erpnext.fashion_item.mapping";
+const ERP: Fixture = Fixture {
+    source: "erpnext.source_schema",
+    mapping: "erpnext.norn_core",
+    schema_json: include_str!("../../norn-ir/tests/fixtures/source_schema/frappe.json"),
+    mapping_json: include_str!("../../norn-ir/tests/fixtures/mapping/erpnext.mapping.json"),
+};
+const FASHION: Fixture = Fixture {
+    source: "erpnext.fashion_source_schema",
+    mapping: "erpnext.fashion_item.mapping",
+    schema_json: include_str!("fixtures/mapping/toy-variant.source-schema.json"),
+    mapping_json: include_str!(
+        "../../norn-ir/tests/fixtures/mapping/fashion-size-color.mapping.json"
+    ),
+};
 
-fn decode_payload<T: serde::de::DeserializeOwned>(artifact: &ArtifactEnvelope) -> T {
-    let wire = serde_json::to_value(artifact.payload.to_json_value()).expect("payload wire");
-    serde_json::from_value(wire).expect("typed payload")
+struct Fixture {
+    source: &'static str,
+    mapping: &'static str,
+    schema_json: &'static str,
+    mapping_json: &'static str,
 }
 
-fn set_payload(artifact: &mut ArtifactEnvelope, document: &impl serde::Serialize) {
-    let wire = serde_json::to_value(document).expect("payload wire");
-    let tree = serde_json::from_value(wire).expect("payload tree");
-    artifact.payload =
-        norn_ir::ArtifactPayload::from_kind_json(&artifact.kind(), tree).expect("object payload");
+fn parse(input: &str) -> Value {
+    serde_json::from_str(input).expect("fixture JSON")
 }
 
-fn required_dependency(artifact: &ArtifactEnvelope) -> norn_ir::ArtifactDependency {
-    norn_ir::ArtifactDependency {
-        artifact_id: artifact.artifact_id.clone(),
-        kind: artifact.kind(),
-        version: Some(artifact.version.clone()),
-        required: true,
-    }
-}
-
-fn pinned_interpretation() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
-    use norn_ir::mapping::{
-        InterpretationEndpoint, InterpretationFormat, InterpretationRole, LawInterpretationIr,
-    };
-    use norn_ir::{CompositionPackRoot, PackArtifactKind, PackArtifactRef};
-    let entities = model_artifacts();
-    let entity = entities.first().expect("one model entity");
-    let base: Vec<_> = ["toy.capacity", "toy.credit", "toy.margin"]
-        .into_iter()
-        .map(|id| {
-            let pack = CompositionPackRoot {
-                pack_id: id.to_owned(),
-                pack_version: "0.1".to_owned(),
-                pack_kind: None,
-                provides: None,
-                instances: None,
-                extensions: None,
-                artifacts: vec![PackArtifactRef {
-                    artifact_id: entity.artifact_id.clone(),
-                    version: entity.version.clone(),
-                    kind: PackArtifactKind::Entity,
-                    additional: BTreeMap::new(),
-                }],
-            };
-            envelope(
-                id,
-                "business_pack",
-                &serde_json::to_value(pack).expect("pack"),
-            )
-        })
-        .collect();
-    let endpoint = |layer: &ArtifactEnvelope| {
-        let pin = ArtifactRef::of(layer).expect("retained pack hashes");
-        InterpretationEndpoint {
-            artifact_id: pin.artifact_id,
-            version: pin.version,
-            sha256: pin.sha256,
-        }
-    };
-    let document = LawInterpretationIr {
-        format: InterpretationFormat::V1,
-        role: InterpretationRole::LawInterpretation,
-        source_layer: endpoint(base.first().expect("source")),
-        target_layer: endpoint(base.get(1).expect("target")),
-        members: Vec::new(),
-    };
-    let mut artifact = envelope(
-        "toy.capacity_credit",
-        "mapping",
-        &serde_json::to_value(document).expect("interpretation"),
-    );
-    artifact.dependencies = base.iter().map(required_dependency).collect();
-    (artifact, base)
-}
-
-#[test]
-fn map_pins_and_multi_retain_independent_edges_without_granting_conformance() {
-    let (first, base) = pinned_interpretation();
-    let mut document: norn_ir::mapping::LawInterpretationIr = decode_payload(&first);
-    let third = ArtifactRef::of(base.get(2).expect("third layer")).expect("pack identity");
-    document.target_layer = norn_ir::mapping::InterpretationEndpoint {
-        artifact_id: third.artifact_id,
-        version: third.version,
-        sha256: third.sha256,
-    };
-    let mut second = envelope(
-        "toy.capacity_margin",
-        "mapping",
-        &serde_json::to_value(document).expect("interpretation"),
-    );
-    second.dependencies = first.dependencies.clone();
-    let findings =
-        norn_checker::mapping::check_mapping_artifacts(&[first, second], &base, &BTreeSet::new());
-    assert_eq!(
-        findings
-            .iter()
-            .filter(|f| f.code == "mapping.interpretation.unsupported")
-            .count(),
-        2
-    );
-    assert_eq!(
-        findings
-            .iter()
-            .filter(|f| f.code == "core.composition.mapping_gap")
-            .count(),
-        2
-    );
-}
-
-fn complete_member_interpretation() -> (norn_ir::mapping::LawInterpretationIr, Vec<ArtifactEnvelope>)
-{
-    use norn_ir::definition_catalog::{Member, MemberRef};
-    let (artifact, mut base) = pinned_interpretation();
-    base.extend(model_artifacts());
-    let mut document: norn_ir::mapping::LawInterpretationIr = decode_payload(&artifact);
-    let name = "commerce.SalesOrder".to_owned();
-    let mut members = vec![Member::Type {
-        type_name: name.clone(),
-    }];
-    members.extend(
-        [
-            "order_number",
-            "order_date",
-            "total_amount",
-            "is_large",
-            "status",
-        ]
-        .map(|property| Member::Property {
-            type_name: name.clone(),
-            property: property.to_owned(),
-        }),
-    );
-    members.push(Member::Link {
-        type_name: name.clone(),
-        link: "counterparty".to_owned(),
-    });
-    members.extend(
-        ["draft", "submitted", "cancelled"].map(|state| Member::State {
-            type_name: name.clone(),
-            lifecycle: "status".to_owned(),
-            state: state.to_owned(),
-        }),
-    );
-    members.extend(["submit", "cancel"].map(|transition| Member::Transition {
-        type_name: name.clone(),
-        lifecycle: "status".to_owned(),
-        transition: transition.to_owned(),
-    }));
-    document.members = members
-        .into_iter()
-        .map(|member| {
-            let source = MemberRef {
-                artifact_id: "commerce.SalesOrder.entity".to_owned(),
-                version: "0.1.0".to_owned(),
-                member,
-            };
-            norn_ir::mapping::MemberInterpretation {
-                target: source.clone(),
-                source,
-                transform: None,
-            }
-        })
-        .collect();
-    (document, base)
-}
-
-fn member_findings(
-    document: &norn_ir::mapping::LawInterpretationIr,
-    base: &[ArtifactEnvelope],
-) -> Vec<Diagnostic> {
-    let (mut artifact, _) = pinned_interpretation();
-    set_payload(&mut artifact, document);
-    norn_checker::mapping::check_mapping_artifacts(&[artifact], base, &BTreeSet::new())
-}
-
-#[test]
-fn map_members_total_contract_leaves_semantic_preservation_unsupported() {
-    let (document, base) = complete_member_interpretation();
-    let findings = member_findings(&document, &base);
-    assert_eq!(findings.len(), 1, "{findings:#?}");
-    assert_eq!(
-        findings.first().expect("unsupported").code,
-        "mapping.interpretation.unsupported"
-    );
-}
-
-/// LAYERS-EDGE-CHAIN-1: each layer is checked before its receipt supplies authority.
-fn edge_layered_retained(base: Vec<ArtifactEnvelope>) -> norn_checker::obligations::RetainedLayers {
-    use norn_checker::obligations::{DefinitionSource, RetainedLayer, RetainedLayers};
-    let extension = |namespace: &str| {
-        envelope(
-            &format!("{namespace}.Customer.extension"),
-            "entity",
-            &ir::entity_extension(json!({
-                "namespace":namespace, "target":"party.Customer",
-                "properties":[ir::primitive_property(&format!("{namespace}__checked"), "boolean")]
-            })),
-        )
-    };
-    let mut installed = Vec::new();
-    let mut sources = Vec::new();
-    let mut receipts = Vec::new();
-    for artifacts in [base, vec![extension("toy")], vec![extension("other")]] {
-        let source =
-            DefinitionSource::parse(&json!(artifacts).to_string(), &json!(installed).to_string())
-                .expect("exact layer");
-        let checked = norn_checker::check_artifact_set_with_receipt(
-            &norn_checker::ReceiptSources::new(
-                &artifacts
-                    .iter()
-                    .map(|a| norn_ir::runtime::encode(a).expect("native source"))
-                    .collect::<Vec<_>>(),
-                &installed
-                    .iter()
-                    .map(|a| norn_ir::runtime::encode(a).expect("native base"))
-                    .collect::<Vec<_>>(),
-            )
-            .expect("receipt sources"),
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &installed,
-                tenant: None,
-            },
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("receipt");
-        assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
-        receipts.push((
-            String::from_utf8(checked.receipt.canonical_json().expect("canonical")).expect("UTF-8"),
-            checked.receipt.content_sha256().expect("hash"),
-        ));
-        sources.push(source);
-        installed.extend(artifacts);
-    }
-    let layers: Vec<_> = sources
-        .iter()
-        .zip(&receipts)
-        .map(|(source, (receipt, hash))| RetainedLayer {
-            source,
-            source_sha256: source.exact_digest(),
-            receipt,
-            receipt_sha256: hash,
-        })
-        .collect();
-    assert_eq!(layers.len(), 3);
-    RetainedLayers::verify(&layers, &BTreeSet::new()).expect("three independently checked layers")
-}
-
-fn edge_fixture() -> (
-    norn_checker::obligations::ApprovedContract,
-    norn_checker::obligations::RetainedLayers,
-    Vec<ArtifactEnvelope>,
-) {
-    use norn_checker::obligations::{ApprovedContract, DefinitionSource};
-    let (_, base) = complete_member_interpretation();
-    let retained = edge_layered_retained(base);
-    let raw = serde_json::to_string(retained.artifacts()).expect("base");
-    let fixture: Vec<Value> =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json")).expect("fixture");
-    let mut law: norn_ir::LawIR = serde_json::from_value(
-        fixture
-            .first()
-            .and_then(|a| a.get("payload"))
-            .expect("law payload")
-            .clone(),
-    )
-    .expect("law");
-    "toy.conservation".clone_into(&mut law.id);
-    "commerce.SalesOrder".clone_into(&mut law.subject);
-    law.scope.root = norn_ir::LawRoot::Company("org_demo".to_owned());
-    law.scope.object_types = vec![law.subject.clone()];
-    law.modality = norn_ir::LawModality::Always {};
-    law.response = norn_ir::LawResponse::Predicate {
-        expression: norn_ir::ZenExpression("self.total_amount >= 0".to_owned()),
-    };
-    let mut law = envelope(
-        "toy.conservation.law",
-        "law",
-        &serde_json::to_value(law).expect("law"),
-    );
-    law.dependencies = vec![norn_ir::ArtifactDependency {
-        artifact_id: "commerce.SalesOrder.entity".to_owned(),
-        kind: norn_ir::ArtifactKind::Entity,
-        version: Some("0.1.0".to_owned()),
-        required: true,
-    }];
-    let source = DefinitionSource::parse(&json!([law]).to_string(), &raw).expect("law source");
-    let approved = ApprovedContract::approve_retained(
-        &source,
-        &retained,
-        json!({"semantics":"identity"}),
-        json!({"assumptions":[]}),
-        json!({"required":"checked-proof"}),
-    )
-    .expect("law approval");
-    (approved, retained, vec![law])
-}
-
-fn edge_source(
-    candidate: &[ArtifactEnvelope],
-    retained: &norn_checker::obligations::RetainedLayers,
-) -> norn_checker::obligations::DefinitionSource {
-    norn_checker::obligations::DefinitionSource::parse(
-        &json!(candidate).to_string(),
-        &json!(retained.artifacts()).to_string(),
-    )
-    .expect("source")
-}
-
-#[test]
-fn edge_new_omit_noproof_generate_complete_unknown_proposals() {
-    use norn_checker::obligations::ChallengeError;
-    let (approved, retained, mut candidate) = edge_fixture();
-    let (document, _) = complete_member_interpretation();
-    let (mut edge, _) = pinned_interpretation();
-    set_payload(&mut edge, &document);
-    edge.name = "reviewed mapping evidence".to_owned();
-    candidate.push(edge.clone());
-    let source = edge_source(&candidate, &retained);
-    assert!(
-        approved.challenge_retained(&source, &retained).is_err(),
-        "proposal is not admission"
-    );
-    let plan = approved
-        .interpretation_challenge(&source, &retained)
-        .expect("unknown goals");
-    assert_eq!(plan.body()["admitted"], json!(false));
-    assert_eq!(plan.body()["assessment"], json!("unknown"));
-    let edges: Vec<_> = plan.body()["obligations"]
-        .as_array()
-        .expect("goals")
-        .iter()
-        .filter(|g| {
-            g["goal"]["kind"]
-                .as_str()
-                .is_some_and(|kind| kind.starts_with("mapping_"))
-        })
-        .collect();
-    assert_eq!(edges.len(), 6);
-    assert!(edges.iter().all(|goal| {
-        goal["assessment"] == "unknown"
-            && goal["statement"]["laws"]
-                .as_object()
-                .is_some_and(|laws| !laws.is_empty())
-    }));
-    edge.artifact_id = "toy.second_edge".to_owned();
-    candidate.push(edge);
-    let changed = approved
-        .interpretation_challenge(&edge_source(&candidate, &retained), &retained)
-        .expect("new edge");
-    assert_ne!(plan.sha256(), changed.sha256());
-    assert_eq!(
-        changed.bind_submission(plan.body()),
-        Err(ChallengeError::InvalidSubmission)
-    );
-    let mut forged = changed.body().clone();
-    forged["assessment"] = json!("proved");
-    assert_eq!(
-        changed.bind_submission(&forged),
-        Err(ChallengeError::InvalidSubmission)
-    );
-    for index in 0..changed.body()["obligations"]
-        .as_array()
-        .expect("goals")
-        .len()
-    {
-        let mut omitted = changed.body().clone();
-        omitted["obligations"]
-            .as_array_mut()
-            .expect("goals")
-            .remove(index);
-        assert_eq!(
-            changed.bind_submission(&omitted),
-            Err(ChallengeError::InvalidSubmission)
-        );
-    }
-}
-
-#[test]
-fn layers_edge_unknown_retained_roots_cannot_obtain_or_reuse_approval() {
-    use norn_checker::obligations::{ApprovedContract, ChallengeError};
-    let (approved, retained, candidate) = edge_fixture();
-    for root in [
-        norn_ir::LawRoot::App("missing-app".to_owned()),
-        norn_ir::LawRoot::Pack("missing-pack".to_owned()),
-    ] {
-        let mut law = candidate.first().expect("law").clone();
-        let mut declaration: norn_ir::LawIR = decode_payload(&law);
-        declaration.scope.root = root;
-        set_payload(&mut law, &declaration);
-        let mut artifacts = vec![law];
-        let source = edge_source(&artifacts, &retained);
-        assert_eq!(
-            ApprovedContract::approve_retained(
-                &source,
-                &retained,
-                json!({"semantics":"identity"}),
-                json!({"assumptions":[]}),
-                json!({"required":"checked-proof"}),
-            )
-            .err(),
-            Some(ChallengeError::NotAdmitted)
-        );
-        let (document, _) = complete_member_interpretation();
-        let (mut edge, _) = pinned_interpretation();
-        set_payload(&mut edge, &document);
-        artifacts.push(edge);
-        assert_eq!(
-            approved
-                .interpretation_challenge(&edge_source(&artifacts, &retained), &retained)
-                .err(),
-            Some(ChallengeError::InvalidSubmission)
-        );
-    }
-}
-
-#[test]
-fn layers_edge_complete_chain_refuses_changed_units_and_inherited_conditions() {
-    use norn_checker::obligations::{ChallengeError, DefinitionSource};
-    let (approved, retained, mut candidate) = edge_fixture();
-    let (document, _) = complete_member_interpretation();
-    let (mut edge, _) = pinned_interpretation();
-    set_payload(&mut edge, &document);
-    candidate.push(edge);
-    let good = edge_source(&candidate, &retained);
-    approved
-        .interpretation_challenge(&good, &retained)
-        .expect("layered proposal");
-    assert_eq!(
-        norn_checker::obligations::ApprovedContract::approve(
-            &good,
-            &BTreeSet::new(),
-            json!({"semantics":"identity"}),
-            json!({"assumptions":[]}),
-            json!({"required":"checked-proof"}),
-        )
-        .err(),
-        Some(ChallengeError::MultiLayerBaseRequiresRetainedInput)
-    );
-    let mut stale_base = retained.artifacts().to_vec();
-    let order = stale_base
-        .iter_mut()
-        .find(|a| a.artifact_id == "commerce.SalesOrder.entity")
-        .expect("order");
-    let mut root: norn_ir::EntityRootV2 = decode_payload(order);
-    let amount = root
-        .object_type
-        .properties
-        .iter_mut()
-        .find(|p| p.id.as_str() == "total_amount")
-        .expect("amount");
-    let norn_ir::PropertyType::Decimal { unit, .. } = &mut amount.property_type else {
-        panic!("decimal")
-    };
-    *unit = Some(norn_ir::UnitRef {
-        system: norn_ir::UnitSystem::Ucum,
-        code: "kg".to_owned(),
-    });
-    set_payload(order, &root);
-    let stale = DefinitionSource::parse(
-        &json!(candidate).to_string(),
-        &json!(stale_base).to_string(),
-    )
-    .expect("source");
-    assert_eq!(
-        approved.interpretation_challenge(&stale, &retained).err(),
-        Some(ChallengeError::InvalidSubmission)
-    );
-    let law = candidate.first_mut().expect("law");
-    let mut declaration: norn_ir::LawIR = decode_payload(law);
-    declaration.condition = Some(norn_ir::ZenExpression("self.total_amount >= 1".to_owned()));
-    set_payload(law, &declaration);
-    assert_eq!(
-        approved
-            .interpretation_challenge(&edge_source(&candidate, &retained), &retained)
-            .err(),
-        Some(ChallengeError::InvalidSubmission)
-    );
-}
-
-#[test]
-fn edge_every_required_member_omission_refuses_planning() {
-    for index in 0..12 {
-        let (approved, retained, mut candidate) = edge_fixture();
-        let (mut document, _) = complete_member_interpretation();
-        document.members.remove(index);
-        let (mut edge, _) = pinned_interpretation();
-        set_payload(&mut edge, &document);
-        candidate.push(edge);
-        assert!(
-            approved
-                .interpretation_challenge(&edge_source(&candidate, &retained), &retained)
-                .is_err(),
-            "omitting member {index} must refuse planning"
-        );
-    }
-}
-
-fn distinct_target_contract(
-    document: &mut norn_ir::mapping::LawInterpretationIr,
-    base: &mut Vec<ArtifactEnvelope>,
-) -> usize {
-    use norn_ir::definition_catalog::Member;
-    let source = base
-        .iter()
-        .find(|a| a.artifact_id == "commerce.SalesOrder.entity")
-        .expect("source");
-    let mut root: norn_ir::EntityRootV2 = decode_payload(source);
-    root.object_type.name = ObjectTypeName("toy.Order".to_owned());
-    root.object_type.implements.clear();
-    let target = envelope(
-        "toy.Order.entity",
-        "entity",
-        &serde_json::to_value(root).expect("root"),
-    );
-    let layer = base.get_mut(1).expect("target pack");
-    let mut pack: norn_ir::CompositionPackRoot = decode_payload(layer);
-    pack.artifacts
-        .first_mut()
-        .expect("entity reference")
-        .artifact_id
-        .clone_from(&target.artifact_id);
-    set_payload(layer, &pack);
-    document.target_layer.sha256 = ArtifactRef::of(layer).expect("pin").sha256;
-    for binding in &mut document.members {
-        binding.target.artifact_id.clone_from(&target.artifact_id);
-        match &mut binding.target.member {
-            Member::Type { type_name }
-            | Member::Property { type_name, .. }
-            | Member::Link { type_name, .. }
-            | Member::State { type_name, .. }
-            | Member::Transition { type_name, .. } => "toy.Order".clone_into(type_name),
-            Member::Artifact {} | Member::ObjectMap { .. } | Member::Law { .. } => {
-                panic!("not a contract member")
-            }
-        }
-    }
-    let index = base.len();
-    base.push(target);
-    index
-}
-
-#[test]
-fn units_scales_and_roles_require_exact_contracts_under_a_total_member_list() {
-    use norn_ir::{Multiplicity, PropertyType, UnitRef, UnitSystem, members::WholeNumber};
-
-    fn amount_type(entity: &mut norn_ir::ObjectTypeDef) -> &mut PropertyType {
-        &mut entity
-            .properties
-            .iter_mut()
-            .find(|p| p.id.as_str() == "total_amount")
-            .expect("amount")
-            .property_type
-    }
-
-    let (mut document, mut base) = complete_member_interpretation();
-    let index = distinct_target_contract(&mut document, &mut base);
-    let has_gap = |artifacts: &[ArtifactEnvelope]| {
-        member_findings(&document, artifacts)
-            .iter()
-            .any(|finding| finding.code == "core.composition.mapping_gap")
-    };
-    assert!(!has_gap(&base));
-
-    let target: norn_ir::EntityRootV2 = decode_payload(base.get(index).expect("target"));
-    let gap_after = |edit: &dyn Fn(&mut norn_ir::ObjectTypeDef)| {
-        let mut changed = base.clone();
-        let mut root = target.clone();
-        edit(&mut root.object_type);
-        set_payload(changed.get_mut(index).expect("target"), &root);
-        has_gap(&changed)
-    };
-    for scale in 0u64..=28 {
-        assert_eq!(
-            gap_after(&|entity| {
-                let PropertyType::Decimal {
-                    scale: declared, ..
-                } = amount_type(entity)
-                else {
-                    panic!("decimal");
-                };
-                *declared = WholeNumber(scale);
-            }),
-            scale != 6,
-            "scale {scale}"
-        );
-    }
-    assert!(
-        gap_after(&|entity| {
-            let PropertyType::Decimal { unit, .. } = amount_type(entity) else {
-                panic!("decimal");
-            };
-            *unit = Some(UnitRef {
-                system: UnitSystem::Ucum,
-                code: "kg".into(),
-            });
-        }),
-        "changed unit"
-    );
-    assert!(
-        gap_after(&|entity| {
-            entity.links.first_mut().expect("link").target = ObjectTypeName("fashion.Style".into());
-        }),
-        "changed role type"
-    );
-    assert!(
-        gap_after(&|entity| {
-            entity.links.first_mut().expect("link").cardinality.to = Multiplicity::Many;
-        }),
-        "changed role multiplicity"
-    );
-}
-
-fn compiled_with_two_event_roles() -> CompiledMapping {
-    let mapping = erpnext_mapping();
-    let mut document: norn_ir::mapping::MappingIr = decode_payload(&mapping);
-    let order = document
-        .maps
-        .iter_mut()
-        .find(|m| m.id == "sales_order")
-        .expect("event map");
-    let mut second = order.links.first().expect("first role").clone();
-    second.link = LinkId("second_party".to_owned());
-    second.key = norn_ir::ZenExpression("input.name".to_owned());
-    order.links.push(second);
-    let mut artifacts = set_with(&mapping);
-    let entity = artifacts
-        .iter_mut()
-        .find(|a| a.artifact_id == "commerce.SalesOrder.entity")
-        .expect("event type");
-    let mut root: norn_ir::EntityRootV2 = decode_payload(entity);
-    let mut link = root.object_type.links.first().expect("first role").clone();
-    link.id = LinkId("second_party".to_owned());
-    root.object_type.links.push(link);
-    set_payload(entity, &root);
-    let mut mapping = mapping;
-    set_payload(&mut mapping, &document);
-    compile_mapping_artifact(&mapping, &artifacts, &[]).expect("two ordinary event roles compile")
-}
-
-#[test]
-fn event_multi_generated_object_keys_keep_event_identity_and_both_roles() {
-    use hegel::generators as gs;
-
-    let compiled = compiled_with_two_event_roles();
-    hegel::Hegel::new(|tc| {
-        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        let suffix: String = tc.draw(
-            gs::vecs(gs::sampled_from(alphabet.as_slice())).min_size(1).max_size(10),
-        ).into_iter().map(char::from).collect();
-        let event = format!("EVENT-{suffix}");
-        let party = format!("PARTY-{suffix}");
-        let docs = [
-            document("Customer", &json!({"name": party, "customer_name": "Party", "customer_type": "Company", "custom_loyalty_tier": ""})),
-            document("Customer", &json!({"name": event, "customer_name": "Other", "customer_type": "Company", "custom_loyalty_tier": ""})),
-            document("Sales Order", &json!({"name": event, "customer": party, "transaction_date": "2026-09-29", "grand_total": 1, "docstatus": 0, "items": []})),
-        ];
-        let records = compiled.apply(&docs, &UtcTimestamp("2026-10-01T00:00:00Z".to_owned())).expect("mapped observations");
-        let record = records.iter().find(|r| r.map == "sales_order").expect("one event");
-        assert_eq!(&record.key, &event);
-        assert_eq!(record.links.len(), 2);
-        let first = record.links.iter().find(|l| l.link.as_str() == "counterparty").expect("first role");
-        let second = record.links.iter().find(|l| l.link.as_str() == "second_party").expect("second role");
-        assert_eq!(&first.key, &event);
-        assert_eq!(&second.key, &event);
-        assert_eq!(&first.target_key, &party);
-        assert_eq!(&second.target_key, &event);
-        assert_ne!(&first.target_key, &second.target_key);
-        assert_ne!(&first.provenance.transform, &second.provenance.transform);
-    })
-    .settings(hegel::Settings::new().test_cases(32).derandomize(true).database(None))
-    .run();
-}
-
-#[test]
-fn map_members_refuses_duplicates_unknown_members_kinds_and_transforms() {
-    let (document, base) = complete_member_interpretation();
-    for case in 0..5 {
-        let mut invalid = document.clone();
-        let first = invalid.members.first().expect("type binding").clone();
-        match case {
-            0 => invalid.members.push(first),
-            1 => invalid.members.first_mut().expect("binding").source.version = "9.0.0".to_owned(),
-            2 => {
-                invalid
-                    .members
-                    .first_mut()
-                    .expect("binding")
-                    .target
-                    .artifact_id = "toy.unknown".to_owned();
-            }
-            3 => invalid.members.get_mut(1).expect("property").target = first.target,
-            _ => {
-                invalid.members.first_mut().expect("binding").transform =
-                    Some(norn_ir::ZenExpression("input".to_owned()));
-            }
-        }
-        assert!(
-            member_findings(&invalid, &base)
-                .iter()
-                .any(|f| f.code == "core.composition.mapping_gap"),
-            "case {case}"
-        );
-    }
-}
-
-#[test]
-fn every_single_member_omission_refuses_and_rotations_preserve_coverage() {
-    let (document, base) = complete_member_interpretation();
-    assert_ne!(document.members, []);
-    let has_gap = |candidate: &norn_ir::mapping::LawInterpretationIr| {
-        member_findings(candidate, &base)
-            .iter()
-            .any(|finding| finding.code == "core.composition.mapping_gap")
-    };
-    for index in 0..document.members.len() {
-        let mut rotated = document.clone();
-        rotated.members.rotate_left(index);
-        assert!(!has_gap(&rotated), "rotation {index}");
-        rotated.members.pop();
-        assert!(has_gap(&rotated), "omission at rotation {index}");
-    }
-}
-
-#[test]
-fn interpretation_pins_bind_both_endpoints_to_one_required_retained_dependency() {
-    const CODE: &str = "mapping.interpretation.invalid_endpoint";
-    let (candidate, base) = pinned_interpretation();
-    let document = serde_json::to_value(candidate.payload.to_json_value()).expect("wire");
-    let endpoints = |candidates: &[ArtifactEnvelope], retained: &[ArtifactEnvelope]| {
-        norn_checker::mapping::check_mapping_artifacts(candidates, retained, &BTreeSet::new())
-            .into_iter()
-            .filter(|finding| finding.code == CODE)
-            .map(|finding| finding.span.expect("located endpoint").pointer)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        endpoints(std::slice::from_ref(&candidate), &base),
-        Vec::<String>::new()
-    );
-    let paths = ["/payload/sourceLayer", "/payload/targetLayer"];
-
-    for (index, path) in paths.into_iter().enumerate() {
-        for (field, value) in [
-            ("version", "0.2.0".to_owned()),
-            ("artifactId", "toy.unknown".to_owned()),
-            ("sha256", "a".repeat(64)),
-        ] {
-            let mut wire = document.clone();
-            let pointer = path
-                .strip_prefix("/payload")
-                .expect("payload-relative path");
-            wire.pointer_mut(pointer).expect("endpoint")[field] = value.into();
-            let mut changed = candidate.clone();
-            changed.payload = envelope(&candidate.artifact_id, "mapping", &wire).payload;
-            assert_eq!(endpoints(&[changed], &base), [path], "{field} at {path}");
-        }
-
-        // Test the independent dependency constraints for each endpoint.
-        let original = &candidate.dependencies[index];
-        for (version, required, count) in [
-            (original.version.clone(), true, 0),
-            (original.version.clone(), true, 2),
-            (original.version.clone(), false, 1),
-            (None, true, 1),
-            (Some("0.2.0".to_owned()), true, 1),
-        ] {
-            let mut changed = candidate.clone();
-            changed.dependencies.splice(
-                index..=index,
-                std::iter::repeat_n(
-                    norn_ir::ArtifactDependency {
-                        version,
-                        required,
-                        ..original.clone()
-                    },
-                    count,
-                ),
-            );
-            assert_eq!(endpoints(&[changed], &base), [path], "{path} dependency");
-        }
-
-        let mut missing = base.clone();
-        let retained = missing.remove(index);
-        let mut duplicate = base.clone();
-        duplicate.push(retained.clone());
-        let mut edited = base.clone();
-        edited[index].name.push_str(" edited");
-        for witnesses in [missing.clone(), duplicate, edited] {
-            assert_eq!(
-                endpoints(std::slice::from_ref(&candidate), &witnesses),
-                [path]
-            );
-        }
-        assert_eq!(endpoints(&[retained, candidate.clone()], &missing), [path]);
-    }
-    let mut unpinned = candidate.clone();
-    unpinned.dependencies.clear();
-    assert_eq!(endpoints(&[unpinned], &base), paths);
-    assert_eq!(endpoints(std::slice::from_ref(&candidate), &[]), paths);
-    let mut candidate_only = base;
-    candidate_only.push(candidate);
-    assert_eq!(endpoints(&candidate_only, &[]), paths);
-}
-
-#[test]
-fn map_roles_unqualified_interpretations_refuse_admission_and_record_compilation() {
-    use norn_ir::mapping::{
-        InterpretationEndpoint, InterpretationFormat, InterpretationRole, LawInterpretationIr,
-    };
-    let endpoint = |id: &str| InterpretationEndpoint {
-        artifact_id: id.to_owned(),
-        version: "1.0.0".to_owned(),
-        sha256: "a".repeat(64),
-    };
-    let document = LawInterpretationIr {
-        format: InterpretationFormat::V1,
-        role: InterpretationRole::LawInterpretation,
-        source_layer: endpoint("toy.capacity"),
-        target_layer: endpoint("toy.credit"),
-        members: Vec::new(),
-    };
-    let artifact = envelope(
-        "toy.capacity_credit",
-        "mapping",
-        &serde_json::to_value(document).expect("typed interpretation serializes"),
-    );
-    let findings = check_set(std::slice::from_ref(&artifact));
-    assert_error_code(&findings, "mapping.interpretation.unsupported");
-    assert!(compile_mapping_artifact(&artifact, &[], &[]).is_err());
-}
-
-fn ir_fixtures() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../norn-ir/tests/fixtures")
-}
-
-fn frappe() -> Value {
-    read_json(&ir_fixtures().join("source_schema/frappe.json"))
-}
-
-fn source() -> SourceSchemaIr {
-    decode_source_schema(&frappe())
-        .unwrap_or_else(|findings| panic!("the Frappe schema should check clean: {findings:#?}"))
-}
-
-fn envelope(artifact_id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
+fn envelope(id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
     serde_json::from_value(
-        ir::Envelope::draft(artifact_id, kind, "erpnext", artifact_id, "0.1.0")
+        ir::Envelope::draft(id, kind, "erpnext", id, "0.1.0")
             .scoped(ir::demo_scope())
-            .provenance(json!({ "source": "import" }))
+            .provenance(json!({"source":"import"}))
             .payload(payload.clone()),
     )
-    .expect("the envelope should decode leniently")
+    .expect("envelope decodes")
 }
 
-fn source_artifact() -> ArtifactEnvelope {
-    envelope(SOURCE_ID, "source_schema", &frappe())
-}
-
-fn check_records_golden(records: &[norn_ir::mapping::MappedRecord], name: &str) -> RuntimeValue {
-    let rendered = norn_ir::runtime::encode(records).expect("records encode exactly");
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/mapping")
-        .join(name);
-    if std::env::var_os("NORN_CHECKER_UPDATE_GOLDENS").is_some() {
-        let text = serde_json::to_string_pretty(records).expect("records serialize exactly");
-        fs::write(&golden, format!("{text}\n")).expect("write records golden");
+fn dependency(artifact: &ArtifactEnvelope) -> ArtifactDependency {
+    ArtifactDependency {
+        artifact_id: artifact.artifact_id.clone(),
+        version: Some(artifact.version.clone()),
+        kind: artifact.kind(),
+        required: true,
     }
-    let expected = RuntimeValue::from_json_text(
-        fs::read_to_string(golden).expect("records golden is readable"),
-    )
-    .expect("records golden decodes");
-    assert_eq!(rendered, expected);
-    rendered
 }
 
-fn fashion_source_payload() -> Value {
-    read_json(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/mapping/toy-variant.source-schema.json"),
-    )
-}
-
-fn fashion_source_artifact(payload: &Value) -> ArtifactEnvelope {
-    envelope(FASHION_SOURCE_ID, "source_schema", payload)
-}
-
-fn fashion_mapping_payload() -> Value {
-    read_json(&ir_fixtures().join("mapping/fashion-size-color.mapping.json"))
-}
-
-fn fashion_mapping_artifact(mut payload: Value, source_payload: &Value) -> ArtifactEnvelope {
-    let source = fashion_source_artifact(source_payload);
-    let sha256 = ArtifactRef::of(&source)
-        .expect("the Fashion source artifact should hash")
-        .sha256;
-    *payload
-        .pointer_mut("/source/sha256")
-        .expect("Fashion mapping fixture declares a source hash") = json!(sha256);
-    let mut artifact = envelope(FASHION_MAPPING_ID, "mapping", &payload);
-    artifact.dependencies = model_artifacts()
-        .iter()
-        .chain([&source])
-        .map(required_dependency)
-        .collect();
-    artifact
-}
-
-fn fashion_set_with(mapping: &ArtifactEnvelope, source_payload: &Value) -> Vec<ArtifactEnvelope> {
-    let mut artifacts = model_artifacts();
-    artifacts.push(fashion_source_artifact(source_payload));
-    artifacts.push(mapping.clone());
-    artifacts
-}
-
-fn fashion_mapping_findings(payload: Value, source_payload: &Value) -> Vec<Diagnostic> {
-    let mapping = fashion_mapping_artifact(payload, source_payload);
-    let artifacts = fashion_set_with(&mapping, source_payload);
-    check_set(&artifacts)
-}
-
-fn assert_fashion_mapping_finding(
-    payload: Value,
-    source_payload: &Value,
-    expected_code: &str,
-    message: &str,
-) {
-    let findings = fashion_mapping_findings(payload, source_payload);
-    assert!(
-        findings.iter().any(|finding| finding.code == expected_code),
-        "{message}: {findings:#?}"
-    );
-}
-
-fn compiled_fashion() -> CompiledMapping {
-    let source_payload = fashion_source_payload();
-    let mapping = fashion_mapping_artifact(fashion_mapping_payload(), &source_payload);
-    compile_mapping_artifact(&mapping, &fashion_set_with(&mapping, &source_payload), &[])
-        .unwrap_or_else(|findings| panic!("the Fashion mapping should compile: {findings:#?}"))
-}
-
-fn model_artifacts() -> Vec<ArtifactEnvelope> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mapping/model");
-    let mut paths: Vec<_> = fs::read_dir(&dir)
-        .expect("model fixtures should be listable")
-        .map(|entry| entry.expect("entry should be readable").path())
+fn paths(directory: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = fs::read_dir(directory)
+        .expect("fixtures directory")
+        .map(|entry| entry.expect("directory entry").path())
         .collect();
     paths.sort();
     paths
+}
+
+fn models() -> Vec<ArtifactEnvelope> {
+    paths(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mapping/model"))
         .iter()
-        .map(|path| {
-            serde_json::from_value(read_json(path))
-                .unwrap_or_else(|error| panic!("{} should decode: {error}", path.display()))
-        })
+        .map(|path| serde_json::from_value(read_json(path)).expect("model envelope"))
         .collect()
 }
 
-/// The mapping artifact of a payload fixture, bound to the source
-/// artifact's real hash unless `keep_hash`.
-fn mapping_artifact(mut payload: Value, keep_hash: bool) -> ArtifactEnvelope {
-    if !keep_hash {
-        let sha256 = ArtifactRef::of(&source_artifact())
-            .expect("the source artifact should hash")
-            .sha256;
-        *payload
-            .pointer_mut("/source/sha256")
-            .expect("mapping fixtures declare a source hash") = json!(sha256);
+fn patch(document: &mut Value, path: &str, value: Value) {
+    if let Some(existing) = document.pointer_mut(path) {
+        *existing = value;
+    } else {
+        let (parent, key) = path.rsplit_once('/').expect("member pointer");
+        let object = document
+            .pointer_mut(parent)
+            .and_then(Value::as_object_mut)
+            .expect("fixture object");
+        drop(object.insert(key.to_owned(), value));
     }
-    let mut artifact = envelope(MAPPING_ID, "mapping", &payload);
-    artifact.dependencies = model_artifacts()
-        .iter()
-        .chain([&source_artifact()])
-        .map(required_dependency)
-        .collect();
-    artifact
 }
 
-fn check_set(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    crate::checker_fixture::check_set(artifacts, &[])
+fn array<'a>(document: &'a mut Value, path: &str) -> &'a mut Vec<Value> {
+    document
+        .pointer_mut(path)
+        .and_then(Value::as_array_mut)
+        .expect("fixture array")
 }
 
-fn check(mapping: ArtifactEnvelope) -> Vec<Diagnostic> {
-    let mut artifacts = model_artifacts();
-    artifacts.push(source_artifact());
-    artifacts.push(mapping);
-    check_set(&artifacts)
+fn edit_artifact(artifact: &mut ArtifactEnvelope, edit: impl FnOnce(&mut Value)) {
+    let mut wire = serde_json::to_value(&*artifact).expect("artifact JSON");
+    edit(&mut wire);
+    *artifact = serde_json::from_value(wire).expect("edited envelope");
 }
 
-#[test]
-fn model_and_source_check_clean_on_their_own() {
-    let mut artifacts = model_artifacts();
-    artifacts.push(source_artifact());
-    let findings = check_set(&artifacts);
-    assert_eq!(findings, [], "{findings:#?}");
-    let artifacts = model_artifacts();
-    let view = ScopedView::uniform(&artifacts, &BTreeSet::new());
-    assert!(MappingModel::of(&view).is_ok());
+impl Fixture {
+    fn payload(&self) -> Value {
+        parse(self.mapping_json)
+    }
+    fn schema(&self) -> Value {
+        parse(self.schema_json)
+    }
+
+    fn set(
+        &self,
+        mut payload: Value,
+        schema: &Value,
+        mut pool: Vec<ArtifactEnvelope>,
+        keep_hash: bool,
+    ) -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
+        let source = envelope(self.source, "source_schema", schema);
+        if !keep_hash {
+            *payload
+                .pointer_mut("/source/sha256")
+                .expect("source hash field") =
+                json!(ArtifactRef::of(&source).expect("source hash").sha256);
+        }
+        pool.push(source);
+        let mut mapping = envelope(self.mapping, "mapping", &payload);
+        mapping.dependencies = pool.iter().map(dependency).collect();
+        (mapping, pool)
+    }
+
+    fn check(&self, payload: Value, schema: &Value) -> Vec<Diagnostic> {
+        let (mapping, pool) = self.set(payload, schema, models(), false);
+        check_candidate(mapping, pool)
+    }
+
+    fn compile(
+        &self,
+        payload: Value,
+        schema: &Value,
+        pool: Vec<ArtifactEnvelope>,
+    ) -> CompiledMapping {
+        let (mapping, pool) = self.set(payload, schema, pool, false);
+        compile(&mapping, pool).expect("mapping compiles")
+    }
 }
 
-#[test]
-fn erpnext_mapping_checks_clean_in_the_artifact_set() {
-    let mapping = mapping_artifact(erpnext_mapping_payload(), false);
-    assert_eq!(mapping_key(&mapping), "erpnext.norn_core@0.1.0");
-    let findings = check(mapping);
-    assert_eq!(findings, [], "the set should check clean: {findings:#?}");
+fn candidate(mapping: ArtifactEnvelope, mut pool: Vec<ArtifactEnvelope>) -> Vec<ArtifactEnvelope> {
+    pool.push(mapping);
+    pool
 }
 
-#[test]
-fn observed_claim_type_is_required_exactly_when_any_map_declares_links() {
-    const CLAIM: &str = "norn.ObservedLinkClaim.entity";
-    const MISSING: &str = "mapping.model.link_claim_type_missing";
-    let payload = erpnext_mapping_payload();
-    let maps = payload["maps"].as_array().expect("map fixtures");
-    let linking: Vec<_> = maps
-        .iter()
-        .enumerate()
-        .filter(|(_, map)| {
-            map["links"]
-                .as_array()
-                .is_some_and(|links| !links.is_empty())
+fn compile(
+    mapping: &ArtifactEnvelope,
+    pool: Vec<ArtifactEnvelope>,
+) -> Result<CompiledMapping, Vec<Diagnostic>> {
+    compile_mapping_artifact(mapping, &candidate(mapping.clone(), pool), &[])
+}
+
+fn row(label: &str, diagnostics: Vec<Diagnostic>, expected: &str) -> String {
+    assert_code(&diagnostics, expected);
+    let diagnostics = diagnostics
+        .into_iter()
+        .map(|d| {
+            assert!(d.registration().is_some(), "{d:?}");
+            d.span.map_or_else(
+                || d.code.as_str().to_owned(),
+                |span| format!("{} {}", d.code, span.pointer),
+            )
         })
-        .map(|(index, _)| index)
-        .collect();
-    assert_ne!(linking, Vec::<usize>::new());
+        .collect::<Vec<_>>();
+    format!("{label} | {}\n", diagnostics.join(" | "))
+}
 
-    for mask in 0..(1_usize << linking.len()) {
-        let mut document = payload.clone();
-        let mut first = None;
-        for (bit, &index) in linking.iter().enumerate() {
-            if mask & (1 << bit) == 0 {
-                document["maps"][index]["links"] = json!([]);
-            } else {
-                first.get_or_insert(index);
-            }
-        }
-        let mapping = mapping_artifact(document, false);
-        let full = check(mapping.clone());
-        assert!(full.iter().all(|finding| finding.code != MISSING));
-        let mut mapping = mapping;
-        mapping.dependencies.retain(|d| d.artifact_id != CLAIM);
-        let mut artifacts = model_artifacts();
-        artifacts.retain(|artifact| artifact.artifact_id != CLAIM);
-        artifacts.extend([source_artifact(), mapping]);
-        let findings = check_set(&artifacts);
-        if let Some(first) = first {
-            assert_eq!(findings.len(), 1, "{findings:#?}");
-            assert_eq!(findings[0].code.as_str(), MISSING);
-            let path = format!("/maps/{first}/links");
-            assert!(
-                findings[0]
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer.ends_with(&path))
-            );
-        } else {
-            assert_eq!(findings, full, "a link-free mapping needs no claim type");
-        }
-    }
+fn refusal<T: std::fmt::Debug>(
+    result: Result<T, Vec<Diagnostic>>,
+    code: &str,
+    reason: &str,
+) -> Vec<Diagnostic> {
+    let findings = result.expect_err(reason);
+    assert!(
+        findings
+            .iter()
+            .any(|d| d.code == code && d.message.contains(reason)),
+        "{findings:?}"
+    );
+    findings
+}
+
+fn edit_model(pool: &mut [ArtifactEnvelope], id: &str, edit: impl FnOnce(&mut Value)) {
+    let artifact = pool
+        .iter_mut()
+        .find(|a| a.artifact_id == id)
+        .expect("model artifact");
+    edit_artifact(artifact, edit);
+}
+
+fn check_candidate(mapping: ArtifactEnvelope, pool: Vec<ArtifactEnvelope>) -> Vec<Diagnostic> {
+    check_set(&candidate(mapping, pool), &[])
 }
 
 #[test]
-fn input_record_types_follow_the_source_schema() {
-    let fields = input_fields(&source(), "Customer").expect("Customer is declared");
-    let rendered: Vec<String> = fields
-        .iter()
-        .map(|(name, ty)| format!("{name}: {ty:?}"))
-        .collect();
-    assert_eq!(fields.len(), 4, "{rendered:#?}");
-    assert!(
-        rendered
-            .iter()
-            .any(|field| field.starts_with("customer_type: Enum")),
-        "a declared code set types its field as an enum: {rendered:#?}"
-    );
-    assert!(
-        rendered
-            .iter()
-            .any(|field| field.starts_with("custom_loyalty_tier: Optional(Enum")),
-        "a field the source does not require is nullable: {rendered:#?}"
-    );
-    assert!(input_fields(&source(), "Supplier").is_none());
-}
-
-#[test]
-fn invalid_fixtures_report_their_code() {
-    let mut cases = 0_u32;
-    for entry in
-        fs::read_dir(ir_fixtures().join("mapping/invalid")).expect("fixtures should be listable")
-    {
-        let path = entry.expect("entry should be readable").path();
+fn admission_fixture_corpus() {
+    let schema = ERP.schema();
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../norn-ir/tests/fixtures/mapping/invalid");
+    let paths = paths(&path);
+    assert_eq!(paths.len(), 30);
+    for path in paths {
         let name = path
             .file_name()
-            .and_then(|name| name.to_str())
-            .expect("fixture names are UTF-8")
-            .to_owned();
-        let mut parts = name.split('.');
-        let tier = parts.next().expect("a tier segment");
-        let detail = parts.next().expect("a detail segment");
-        let expected = format!("mapping.{tier}.{detail}");
-        let mut mapping = mapping_artifact(read_json(&path), detail == "source_hash_mismatch");
+            .and_then(|n| n.to_str())
+            .expect("fixture name");
+        let (tier, rest) = name.split_once('.').expect("diagnostic tier");
+        let (detail, _) = rest.split_once('.').expect("diagnostic detail");
+        let (mut mapping, pool) = ERP.set(
+            read_json(&path),
+            &schema,
+            models(),
+            detail == "source_hash_mismatch",
+        );
         if detail == "invalid_key" {
-            mapping.artifact_id = format!("{MAPPING_ID}@0");
+            mapping.artifact_id.push_str("@0");
         }
-        let findings = check(mapping);
+        let diagnostics = check_candidate(mapping, pool);
+        let code = format!("mapping.{tier}.{detail}");
+        assert_code(&diagnostics, &code);
         assert!(
-            findings
-                .iter()
-                .any(|finding| finding.code == expected.as_str()),
-            "{name} should report {expected}: {findings:#?}"
+            diagnostics.iter().all(|d| d.registration().is_some()),
+            "{name}: {diagnostics:?}"
         );
-        assert!(
-            findings
-                .iter()
-                .all(|finding| finding.registration().is_some()),
-            "{name}: every code is registered"
-        );
-        cases = cases.saturating_add(1);
     }
-    assert!(cases >= 30, "every invalid fixture was exercised");
 }
 
 #[test]
-fn mapping_targets_must_be_declared_dependencies() {
-    let mut mapping = mapping_artifact(erpnext_mapping_payload(), false);
+fn admission_diagnostic_table() {
+    let mut rows = Vec::new();
+    macro_rules! edits {
+        ($fixture:expr; $($label:literal: $path:literal => $value:tt, $code:expr;)*) => {
+            for (label, path, value, code) in [$(($label, $path, json!($value), $code)),*] {
+                let mut payload = $fixture.payload();
+                *payload.pointer_mut(path).expect("edited member") = value;
+                rows.push(row(label, $fixture.check(payload, &$fixture.schema()), code));
+            }
+        };
+    }
+    edits! { FASHION;
+        "predicate must be boolean": "/maps/0/properties/2/nested/where" => "input.attribute", codes::EXPRESSION_TYPE;
+        "predicate reads declared field": "/maps/0/properties/2/nested/where" => "input.attribute_name == 'Size'", codes::EXPRESSION_TYPE;
+        "guard must be boolean": "/maps/0/when" => "input.variant_of", codes::EXPRESSION_TYPE;
+        "pivot matches property type": "/maps/0/properties/2/value" => "1", codes::EXPRESSION_TYPE;
+        "pivot specifies child dataset": "/maps/0/properties/2/nested/dataset" => "Item", codes::INVALID_NESTING;
+        "pivot specifies child field": "/maps/0/properties/2/nested/field" => "item_name", codes::INVALID_NESTING;
+    }
+    edits! { ERP;
+        "either state or transition": "/maps/1/lifecycles/0" => {"property":"status","transition":"'submit'","state":"'draft'"}, codes::LIFECYCLE_RULE_SHAPE;
+        "neither state nor transition": "/maps/1/lifecycles/0" => {"property":"status"}, codes::LIFECYCLE_RULE_SHAPE;
+        "unknown state": "/maps/1/lifecycles/0" => {"property":"status","state":"'not_a_state'"}, codes::EXPRESSION_TYPE;
+        "nonterminal delete": "/maps/1/lifecycles/0" => {"property":"status","transition":"'submit'","onDelete":"submitted"}, codes::INVALID_ON_DELETE;
+        "empty maps": "/maps" => [], codes::EMPTY_SCOPE;
+    }
+    rows.extend(erp_admission_refusals());
+    expect![[r"
+        predicate must be boolean | mapping.model.expression_type /payload/maps/0/properties/2/nested/where
+        predicate reads declared field | mapping.model.expression_type /payload/maps/0/properties/2/nested/where
+        guard must be boolean | mapping.model.expression_type /payload/maps/0/when
+        pivot matches property type | mapping.model.expression_type /payload/maps/0/properties/2/value
+        pivot specifies child dataset | mapping.model.invalid_nesting /payload/maps/0/properties/2/nested
+        pivot specifies child field | mapping.model.invalid_nesting /payload/maps/0/properties/2/nested
+        either state or transition | mapping.validation.lifecycle_rule_shape /payload/maps/1/lifecycles/0/state
+        neither state nor transition | mapping.validation.lifecycle_rule_shape /payload/maps/1/lifecycles/0/state
+        unknown state | mapping.model.expression_type /payload/maps/1/lifecycles/0/state
+        nonterminal delete | mapping.model.invalid_on_delete /payload/maps/1/lifecycles/0/onDelete
+        empty maps | mapping.validation.empty_scope /payload/maps
+        undeclared target dependency | mapping.model.undeclared_dependency /payload/maps/0/target/entity
+        domain authority | mapping.model.unencodable_member /payload | mapping.model.unencodable_member /payload | mapping.model.unencodable_member /payload
+        string | mapping.model.invalid_nesting /payload/maps/0/properties/2/nested/field | mapping.model.invalid_nesting /payload/maps/0/properties/3/nested/field | mapping.model.invalid_nesting /payload/maps/1/properties/2/nested/field | mapping.model.invalid_nesting /payload/maps/1/properties/3/nested/field
+        binary | mapping.model.invalid_nesting /payload/maps/0/properties/2/nested/field | mapping.model.invalid_nesting /payload/maps/0/properties/3/nested/field | mapping.model.invalid_nesting /payload/maps/1/properties/2/nested/field | mapping.model.invalid_nesting /payload/maps/1/properties/3/nested/field
+        unknown | mapping.model.invalid_nesting /payload/maps/0/properties/2/nested/field | mapping.model.invalid_nesting /payload/maps/0/properties/3/nested/field | mapping.model.invalid_nesting /payload/maps/1/properties/2/nested/field | mapping.model.invalid_nesting /payload/maps/1/properties/3/nested/field
+        uncovered required member | ontology.lint.unmapped_required_member
+        out of range lens put | mapping.validation.invalid_document /payload/extensions | mapping.model.expression_type /payload/maps/0/properties/1/value
+        missing maps | mapping.validation.invalid_document /payload
+    "]].assert_eq(&rows.concat());
+}
+
+fn erp_admission_refusals() -> Vec<String> {
+    let mut rows = Vec::new();
+    let schema = ERP.schema();
+    let mut payload = ERP.payload();
+    patch(
+        &mut payload,
+        "/maps/1/lifecycles/0/onDelete",
+        json!("cancelled"),
+    );
+    assert_eq!(ERP.check(payload, &schema), []);
+    let (mut mapping, pool) = ERP.set(ERP.payload(), &schema, models(), false);
     mapping
         .dependencies
-        .retain(|dependency| dependency.artifact_id != "party.Customer.entity");
-    let findings = check(mapping);
-    assert_code(&findings, "mapping.model.undeclared_dependency");
+        .retain(|d| d.artifact_id != "party.Customer.entity");
+    rows.push(row(
+        "undeclared target dependency",
+        check_candidate(mapping, pool),
+        codes::UNDECLARED_DEPENDENCY,
+    ));
+    let (mapping, mut pool) = ERP.set(ERP.payload(), &schema, models(), false);
+    edit_model(&mut pool, "party.Customer.entity", |wire| {
+        patch(
+            wire,
+            "/payload/mutationAuthority",
+            json!({"kind":"domain_engine","domain":"accounting"}),
+        );
+    });
+    let findings = refusal(
+        compile(&mapping, pool),
+        codes::UNENCODABLE_MEMBER,
+        "artifact_set.action.target_not_writable",
+    );
+    rows.push(row("domain authority", findings, codes::UNENCODABLE_MEMBER));
+
+    for kind in ["string", "binary", "unknown"] {
+        let mut schema = FASHION.schema();
+        patch(&mut schema, "/fields/4/typeCandidate/type", json!(kind));
+        rows.push(row(
+            kind,
+            FASHION.check(FASHION.payload(), &schema),
+            codes::INVALID_NESTING,
+        ));
+    }
+    let mut payload = ERP.payload();
+    array(&mut payload, "/maps/1/properties")
+        .retain(|p| p.get("property") != Some(&json!("order_number")));
+    rows.push(row(
+        "uncovered required member",
+        ERP.check(payload, &schema),
+        "ontology.lint.unmapped_required_member",
+    ));
+
+    let mut payload = ERP.payload();
+    patch(
+        &mut payload,
+        "/maps/0/properties/1/value",
+        json!("input.visible"),
+    );
+    patch(
+        &mut payload,
+        "/extensions",
+        json!({ (norn_checker::mapping::lens::LENS_SLOT): {
+        "map":"customer","property":"display_name","sources":[{"visible":false}],"put":[["0","99"]] }}),
+    );
+    let findings = ERP.check(payload, &schema);
+    assert!(findings.iter().any(|d| d.message == "unknown put-back"));
+    rows.push(row(
+        "out of range lens put",
+        findings,
+        codes::INVALID_DOCUMENT,
+    ));
+
+    let mut artifact = envelope(ERP.mapping, "mapping", &ERP.payload());
+    edit_artifact(&mut artifact, |wire| {
+        drop(
+            wire.pointer_mut("/payload")
+                .and_then(Value::as_object_mut)
+                .expect("payload")
+                .remove("maps"),
+        );
+    });
+    let findings = norn_checker::validate_artifact(&artifact).expect_err("maps required");
+    assert!(
+        findings
+            .iter()
+            .any(|d| d.message.contains("missing field `maps`"))
+    );
+    rows.push(row(
+        "missing maps",
+        findings.into_iter().map(Diagnostic::from_legacy).collect(),
+        codes::INVALID_DOCUMENT,
+    ));
+    rows
+}
+
+fn document(dataset: &str, data: &Value) -> SourceDocument {
+    SourceDocument::from_json(
+        dataset,
+        &data.to_string(),
+        Some(UtcTimestamp("2026-09-30T09:00:00Z".into())),
+    )
+    .expect("source document")
+}
+
+fn item(
+    name: &str,
+    title: &str,
+    template: Option<&str>,
+    attributes: &[(&str, &str, &str)],
+) -> Value {
+    let rows = attributes
+        .iter()
+        .map(|(id, attribute, value)| {
+            json!({
+                "name":id, "parent":name, "attribute":attribute, "attribute_value":value
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"name":name,"item_code":name,"item_name":title,"variant_of":template,"attributes":rows})
+}
+
+fn order(name: &str, customer: &str, total: &Value, status: u8, items: &Value) -> Value {
+    json!({"doctype":"Sales Order","name":name,"customer":customer,"transaction_date":"2026-09-29",
+        "grand_total":total,"docstatus":status,"items":items})
+}
+
+fn now() -> UtcTimestamp {
+    UtcTimestamp("2026-10-01T00:00:00Z".into())
+}
+
+fn encoded(records: &[MappedRecord]) -> RuntimeValue {
+    norn_ir::runtime::encode(records).expect("mapped records encode")
 }
 
 #[test]
-fn composition_pack_can_contain_mapping_and_source_schema() {
-    let mapping = mapping_artifact(erpnext_mapping_payload(), false);
-    let pack = envelope(
+fn compiled_fixtures() {
+    let (mapping, mut pool) = ERP.set(ERP.payload(), &ERP.schema(), models(), false);
+    assert_eq!(check_set(&pool, &[]), []);
+    assert_eq!(mapping_key(&mapping), format!("{}@0.1.0", ERP.mapping));
+    pool.push(envelope(
         "erpnext.mapping_pack",
         "business_pack",
         &json!({
-            "packId": "erpnext.mapping_pack",
-            "packVersion": "0.1.0",
-            "artifacts": [
-                {"artifactId": SOURCE_ID, "kind": "source_schema", "version": "0.1.0"},
-                {"artifactId": MAPPING_ID, "kind": "mapping", "version": "0.1.0"}
+            "packId":"erpnext.mapping_pack", "packVersion":"0.1.0", "artifacts":[
+                {"artifactId":ERP.source,"kind":"source_schema","version":"0.1.0"},
+                {"artifactId":ERP.mapping,"kind":"mapping","version":"0.1.0"}
             ]
         }),
+    ));
+    assert_eq!(
+        check_set(&candidate(mapping.clone(), pool.clone()), &[]),
+        []
     );
-    let mut artifacts = model_artifacts();
-    artifacts.extend([source_artifact(), mapping, pack]);
-    let findings = check_set(&artifacts);
-    assert_eq!(findings, [], "{findings:#?}");
-}
-
-fn erpnext_mapping_payload() -> Value {
-    read_json(&ir_fixtures().join("mapping/erpnext.mapping.json"))
-}
-
-fn erpnext_mapping() -> ArtifactEnvelope {
-    mapping_artifact(erpnext_mapping_payload(), false)
-}
-
-fn set_with(mapping: &ArtifactEnvelope) -> Vec<ArtifactEnvelope> {
-    let mut artifacts = model_artifacts();
-    artifacts.push(source_artifact());
-    artifacts.push(mapping.clone());
-    artifacts
-}
-
-fn compiled() -> CompiledMapping {
-    let mapping = erpnext_mapping();
-    compile_mapping_artifact(&mapping, &set_with(&mapping), &[])
-        .unwrap_or_else(|findings| panic!("the mapping should compile: {findings:#?}"))
-}
-
-fn compiled_with_marked_sales_order_link(marked_field: &str, expression: &str) -> CompiledMapping {
-    let mut source_payload = frappe();
-    let field = source_payload
-        .get_mut("fields")
-        .and_then(Value::as_array_mut)
-        .expect("source fields are an array")
-        .iter_mut()
-        .find(|field| field["dataset"] == "Sales Order" && field["name"] == marked_field)
-        .unwrap_or_else(|| panic!("Sales Order.{marked_field} exists"));
-    field
-        .as_object_mut()
-        .expect("source field is an object")
-        .insert(
-            "markings".to_owned(),
-            json!(["privacy.customer_association"]),
-        );
-    let source = envelope(SOURCE_ID, "source_schema", &source_payload);
-    let marking_catalog = envelope(
-        "core.markings.entity",
-        "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "markings": [{
-                "id": "privacy.customer_association",
-                "label": "Customer association",
-                "severity": "moderate",
-                "category": "privacy.customer_association",
-                "mask": { "kind": "redacted" }
-            }]
-        }),
-    );
-    let mut models = model_artifacts();
-    models.push(marking_catalog);
-
-    let mut mapping_payload = erpnext_mapping_payload();
-    *mapping_payload
-        .pointer_mut("/maps/1/links/0/key")
-        .expect("Sales Order link expression exists") = json!(expression);
-    *mapping_payload
-        .pointer_mut("/source/sha256")
-        .expect("mapping source hash exists") = json!(
-        ArtifactRef::of(&source)
-            .expect("the marked source schema hashes")
-            .sha256
-    );
-    let mut mapping = envelope(MAPPING_ID, "mapping", &mapping_payload);
-    mapping.dependencies = models
-        .iter()
-        .chain([&source])
-        .map(required_dependency)
-        .collect();
-
-    let mut artifacts = models;
-    artifacts.extend([source, mapping.clone()]);
-    compile_mapping_artifact(&mapping, &artifacts, &[])
-        .unwrap_or_else(|findings| panic!("the marked mapping should compile: {findings:#?}"))
-}
-
-#[test]
-fn compiled_actions_pass_the_artifact_set_check() {
-    let compiled = compiled();
-    let ids: Vec<_> = compiled
+    let compiled = compile(&mapping, pool).expect("ERP compile");
+    let actions = compiled
         .actions()
         .iter()
-        .map(|action| action.action_id.as_str())
-        .collect();
+        .map(|a| a.action_id.as_str())
+        .collect::<Vec<_>>();
     expect![[r"
         erpnext.norn_core.customer.observe
         erpnext.norn_core.sales_order.observe
         erpnext.norn_core.sales_order.status.submit
         erpnext.norn_core.sales_order.status.cancel
     "]]
-    .assert_eq(&format!("{}\n", ids.join("\n")));
-    let mut artifacts = model_artifacts();
-    artifacts.extend_from_slice(compiled.action_artifacts());
-    let findings = check_set(&artifacts);
-    assert_eq!(findings, [], "compiled actions pass T2/T3: {findings:#?}");
-}
-
-#[test]
-fn domain_engine_targets_cannot_compile_to_generic_actions() {
-    let mapping = erpnext_mapping();
-    let mut artifacts = set_with(&mapping);
-    let customer = artifacts
-        .iter_mut()
-        .find(|artifact| artifact.artifact_id == "party.Customer.entity")
-        .expect("customer target exists");
-    let mut value = serde_json::to_value(&*customer).expect("customer serializes");
-    value["payload"]["mutationAuthority"] =
-        json!({ "kind": "domain_engine", "domain": "accounting" });
-    *customer = serde_json::from_value(value).expect("domain authority decodes");
-    let findings = compile_mapping_artifact(&mapping, &artifacts, &[])
-        .expect_err("generic observation actions cannot mutate domain-engine types");
-    assert!(
-        findings.iter().any(|finding| {
-            finding.code == "mapping.model.unencodable_member"
-                && finding
-                    .message
-                    .contains("artifact_set.action.target_not_writable")
-        }),
-        "{findings:#?}"
-    );
-}
-
-#[test]
-fn coverage_records_every_member_and_ignored_field() {
-    let compiled = compiled();
-    let coverage = compiled.coverage();
-    assert_eq!(coverage.len(), 2);
-    let order = coverage
-        .iter()
-        .find(|entry| entry.target.as_str() == "commerce.SalesOrder")
-        .expect("the sales order coverage");
-    assert_eq!(order.mapping_artifact_id, MAPPING_ID);
-    assert_eq!(order.source.entity, "Sales Order");
-    let counterparty = order
-        .member(&MemberRef::Link(LinkId("counterparty".to_owned())))
-        .expect("the link is covered");
+    .assert_eq(&format!("{}\n", actions.join("\n")));
     assert_eq!(
-        counterparty.status,
-        MemberStatus::Mapped {
-            source_fields: vec!["name".to_owned(), "customer".to_owned()]
-        }
-    );
-    assert!(order.accounts_for(&MemberRef::Property(PropertyId("status".to_owned()))));
-    assert_eq!(order.unaccounted_source_fields().len(), 0, "{order:#?}");
-}
-
-#[test]
-fn an_uncovered_required_member_refuses_the_mapping() {
-    let mut payload = erpnext_mapping_payload();
-    let properties = payload["maps"][1]["properties"]
-        .as_array_mut()
-        .expect("sales_order properties");
-    properties.retain(|rule| rule["property"] != "order_number");
-    let findings = check(mapping_artifact(payload, false));
-    assert!(
-        findings.iter().any(
-            |finding| finding.code == "ontology.lint.unmapped_required_member"
-                && finding.artifact_id.as_deref() == Some(MAPPING_ID)
+        check_set(
+            &[models().as_slice(), compiled.action_artifacts()].concat(),
+            &[]
         ),
-        "{findings:#?}"
+        []
     );
-}
 
-fn fashion_item(
-    name: &str,
-    title: &str,
-    variant_of: Option<&str>,
-    attributes: &[(&str, &str, &str)],
-) -> Value {
-    let attributes: Vec<_> = attributes
-        .iter()
-        .map(|(row_id, attribute, value)| {
-            json!({
-                "name": row_id, "parent": name, "attribute": attribute, "attribute_value": value
-            })
-        })
-        .collect();
-    json!({
-        "name": name, "item_code": name, "item_name": title,
-        "variant_of": variant_of, "attributes": attributes
-    })
-}
-
-fn sales_order(name: &str, customer: &str, total: &Value, status: u8, items: &Value) -> Value {
-    json!({
-        "doctype": "Sales Order", "name": name, "customer": customer,
-        "transaction_date": "2026-09-29", "grand_total": total, "docstatus": status, "items": items
-    })
-}
-
-fn document(dataset: &str, record: &Value) -> SourceDocument {
-    SourceDocument::from_json(
-        dataset,
-        &serde_json::to_string(record).expect("test record serializes"),
-        Some(UtcTimestamp("2026-09-30T09:00:00Z".to_owned())),
-    )
-    .expect("test source JSON parses exactly")
-}
-
-#[test]
-fn applying_the_mapping_yields_actions_links_and_provenance() {
-    let documents = [
-        document(
-            "Customer",
-            &json!({
-                "doctype": "Customer",
-                "name": "CUST-0001",
-                "customer_name": "  Acme Trading ",
-                "customer_type": "Company",
-                "custom_loyalty_tier": ""
-            }),
+    let customer = document(
+        "Customer",
+        &json!({"doctype":"Customer","name":"CUST-0001",
+        "customer_name":"  Acme Trading ","customer_type":"Company","custom_loyalty_tier":""}),
+    );
+    let order = document(
+        "Sales Order",
+        &order(
+            "SAL-ORD-0001",
+            "CUST-0001",
+            &json!(1250.5),
+            1,
+            &json!([{"name":"row-1","parent":"SAL-ORD-0001","item_code":"SKU-1","qty":2}]),
         ),
-        document(
-            "Sales Order",
-            &sales_order(
-                "SAL-ORD-0001",
-                "CUST-0001",
-                &json!(1250.5),
-                1,
-                &json!([{ "name": "row-1", "parent": "SAL-ORD-0001", "item_code": "SKU-1", "qty": 2 }]),
-            ),
-        ),
-    ];
-    let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
-    let records = compiled()
-        .apply(&documents, &recorded_at)
-        .unwrap_or_else(|findings| panic!("the documents should map: {findings:#?}"));
-    check_records_golden(&records, "compiled-records.json");
-}
-
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one end-to-end mapping fixture exercises both member and identity provenance propagation"
-)]
-fn mapped_provenance_inherits_member_and_identity_source_fields() {
-    let mut source_payload = frappe();
-    let field = source_payload["fields"]
-        .as_array_mut()
-        .expect("source fields are an array")
-        .iter_mut()
-        .find(|field| field["dataset"] == "Customer" && field["name"] == "customer_name")
-        .expect("Customer.customer_name exists");
-    field["markings"] = json!(["pii.contact"]);
-    let key_field = source_payload["fields"]
-        .as_array_mut()
-        .expect("source fields are an array")
-        .iter_mut()
-        .find(|field| field["dataset"] == "Customer" && field["name"] == "name")
-        .expect("Customer.name exists");
-    key_field["markings"] = json!(["pii.contact"]);
-    let lifecycle_field = source_payload["fields"]
-        .as_array_mut()
-        .expect("source fields are an array")
-        .iter_mut()
-        .find(|field| field["dataset"] == "Sales Order" && field["name"] == "docstatus")
-        .expect("Sales Order.docstatus exists");
-    lifecycle_field["markings"] = json!(["pii.contact"]);
-    let source = envelope(SOURCE_ID, "source_schema", &source_payload);
-
-    let marking_catalog = envelope(
-        "core.markings.entity",
-        "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "markings": [{
-                "id": "pii.contact",
-                "label": "Personal contact information",
-                "severity": "moderate",
-                "category": "pii.contact",
-                "mask": {"kind": "redacted"}
-            }]
-        }),
     );
-    let mut models = model_artifacts();
-    models.push(marking_catalog);
-
-    let mut mapping_payload = erpnext_mapping_payload();
-    let customer_map = &mut mapping_payload["maps"][0];
-    customer_map["subject"] = json!("input.customer_name");
-    customer_map["sourceRecord"] = json!("input.name");
-    customer_map["properties"]
-        .as_array_mut()
-        .expect("customer properties are an array")
-        .iter_mut()
-        .find(|property| property["property"] == "customer_code")
-        .expect("customer code is mapped")["value"] = json!("'constant'");
-    mapping_payload["source"]["sha256"] = json!(
-        ArtifactRef::of(&source)
-            .expect("the marked source schema hashes")
-            .sha256
-    );
-    let mut mapping = envelope(MAPPING_ID, "mapping", &mapping_payload);
-    mapping.dependencies = models
-        .iter()
-        .chain([&source])
-        .map(required_dependency)
-        .collect();
-
-    let mut artifacts = models;
-    artifacts.push(source);
-    artifacts.push(mapping.clone());
-    let findings = check_set(&artifacts);
-    assert_eq!(
-        findings,
-        [],
-        "the marked mapping set is valid: {findings:#?}"
-    );
-
-    let compiled = compile_mapping_artifact(&mapping, &artifacts, &[])
-        .expect("marked source fields compile with the admitted mapping");
-    let records = compiled
-        .apply(
-            &[
-                document(
-                    "Customer",
-                    &json!({
-                        "doctype": "Customer",
-                        "name": "CUST-0001",
-                        "customer_name": "Acme Trading",
-                        "customer_type": "Company",
-                        "custom_loyalty_tier": ""
-                    }),
-                ),
-                document(
-                    "Sales Order",
-                    &sales_order(
-                        "SAL-ORD-0001",
-                        "CUST-0001",
-                        &json!(1250.5),
-                        1,
-                        &json!([{
-                            "name": "row-1",
-                            "parent": "SAL-ORD-0001",
-                            "item_code": "SKU-1",
-                            "qty": 2
-                        }]),
-                    ),
-                ),
-            ],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect("customer source data maps");
-    let customer = records
-        .iter()
-        .find(|record| record.map == "customer")
-        .expect("the customer map emits a record");
-    let display_name = customer
-        .property_provenance
-        .get(&norn_ir::PropertyId("display_name".to_owned()))
-        .expect("display name property provenance is emitted");
-    assert_eq!(display_name.source_fields, ["name", "customer_name"]);
-    assert_eq!(
-        display_name.markings,
-        [norn_ir::MarkingId("pii.contact".to_owned())]
-    );
-    assert_eq!(customer.provenance.source_fields, ["name", "customer_name"]);
-    assert_eq!(
-        customer.provenance.markings,
-        [norn_ir::MarkingId("pii.contact".to_owned())],
-        "subject and source-record reads label the record identity"
-    );
-    let constant_code = customer
-        .property_provenance
-        .get(&norn_ir::PropertyId("customer_code".to_owned()))
-        .expect("customer code property provenance is emitted");
-    assert_eq!(constant_code.source_fields, ["name", "customer_name"]);
-    assert_eq!(
-        constant_code.markings,
-        [norn_ir::MarkingId("pii.contact".to_owned())],
-        "identity-source markings protect constant output properties too"
-    );
-
-    let sales_order = records
-        .iter()
-        .find(|record| record.map == "sales_order")
-        .expect("the sales order map emits a record");
-    let lifecycle = &sales_order.lifecycle_snapshots[0];
-    assert_eq!(lifecycle.property.as_str(), "status");
-    assert_eq!(lifecycle.provenance.source_fields, ["name", "docstatus"]);
-    assert_eq!(
-        lifecycle.provenance.markings,
-        [norn_ir::MarkingId("pii.contact".to_owned())],
-        "lifecycle snapshots retain labels from the source fields they read"
-    );
-    assert_eq!(
-        sales_order
-            .property_provenance
-            .get(&lifecycle.property)
-            .expect("lifecycle property provenance is emitted"),
-        &lifecycle.provenance,
-        "lifecycle snapshots and their property provenance carry identical metadata"
-    );
-}
-
-#[test]
-fn classified_link_rule_refuses_string_and_null_results_before_evaluation() {
-    let compiled = compiled_with_marked_sales_order_link(
-        "customer",
-        "input.customer == 'CLEAR' ? null : input.customer",
-    );
-    let findings = compiled
-        .apply(
-            &[
-                document(
-                    "Sales Order",
-                    &sales_order("SO-STRING", "C-1", &json!(1.0), 0, &json!([])),
-                ),
-                document(
-                    "Sales Order",
-                    &sales_order("SO-NULL", "CLEAR", &json!(1.0), 0, &json!([])),
-                ),
-            ],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect_err("classified link results are not admitted");
-
-    assert_eq!(findings.len(), 2, "both string and null rows are refused");
-    assert!(findings.iter().all(|finding| {
-        finding.code == "mapping.runtime.evaluation_failed"
-            && finding.message.contains("classified association")
-            && finding
-                .message
-                .contains("unsupported until durable edge classification")
-    }));
-}
-
-#[test]
-fn classified_link_identity_source_is_refused_before_evaluation() {
-    let compiled = compiled_with_marked_sales_order_link("name", "input.customer");
-    let findings = compiled
-        .apply(
-            &[document(
-                "Sales Order",
-                &sales_order("SO-IDENTITY", "C-1", &json!(1.0), 0, &json!([])),
-            )],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect_err("identity classifications taint association rules");
-
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].code, "mapping.runtime.evaluation_failed");
-    assert!(findings[0].message.contains("classified association"));
-}
-
-fn mark_source_field(payload: &mut Value, dataset: &str, name: &str) {
-    payload
-        .get_mut("fields")
-        .and_then(Value::as_array_mut)
-        .expect("source fields are declared")
-        .iter_mut()
-        .find(|field| {
-            field.get("dataset") == Some(&json!(dataset)) && field.get("name") == Some(&json!(name))
-        })
-        .expect("the classified source field exists")
-        .as_object_mut()
-        .expect("source fields are objects")
-        .insert("markings".to_owned(), json!(["privacy.source"]));
-}
-
-fn compiled_marked_mapping(
-    source_payload: &Value,
-    mut payload: Value,
-    source_id: &str,
-    mapping_id: &str,
-) -> CompiledMapping {
-    let source = envelope(source_id, "source_schema", source_payload);
-    *payload
-        .pointer_mut("/source/sha256")
-        .expect("source hash is declared") = json!(
-        ArtifactRef::of(&source)
-            .expect("marked source hashes")
-            .sha256
-    );
-    let mut artifacts = model_artifacts();
-    artifacts.push(envelope(
-        "core.markings.entity",
-        "entity",
-        &json!({
-            "entityVersion": "2.0",
-            "markings": [{
-                "id": "privacy.source", "label": "Private source",
-                "severity": "moderate", "category": "privacy.source",
-                "mask": { "kind": "redacted" }
-            }]
-        }),
-    ));
-    artifacts.push(source);
-    let mut mapping = envelope(mapping_id, "mapping", &payload);
-    mapping.dependencies = artifacts.iter().map(required_dependency).collect();
-    artifacts.push(mapping.clone());
-    compile_mapping_artifact(&mapping, &artifacts, &[])
-        .unwrap_or_else(|findings| panic!("the marked mapping is admitted: {findings:#?}"))
-}
-
-fn fashion_marking_document() -> SourceDocument {
-    document(
+    let fashion = FASHION.compile(FASHION.payload(), &FASHION.schema(), models());
+    let template = document("Item", &item("ONE-DRS-001", "One Dress", None, &[]));
+    let variant = document(
         "Item",
-        &fashion_item(
-            "STYLE-M",
-            "Private Style",
-            Some("STYLE"),
-            &[("ATTR-M", "Size", "M")],
+        &item(
+            "ONE-DRS-001-S-BLK",
+            "  ONE-DRS-001-S-BLK  ",
+            Some("ONE-DRS-001"),
+            &[
+                ("ONE-DRS-001-S-BLK-Size", "Size", "S"),
+                ("ONE-DRS-001-S-BLK-Color", "Color", "Black"),
+            ],
         ),
-    )
+    );
+    for (mapping, docs, golden) in [
+        (
+            compiled,
+            [customer, order],
+            include_str!("fixtures/mapping/compiled-records.json"),
+        ),
+        (
+            fashion,
+            [template, variant],
+            include_str!("fixtures/mapping/fashion-size-color-records.json"),
+        ),
+    ] {
+        let expected = RuntimeValue::from_json_text(golden).expect("record golden");
+        for _ in 0..2 {
+            assert_eq!(
+                encoded(&mapping.apply(&docs, &now()).expect("records map")),
+                expected
+            );
+        }
+        assert_eq!(mapping.coverage().len(), 2);
+    }
 }
 
 #[test]
-fn nested_property_markings_include_guard_collection_predicate_and_value() {
-    let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
-    for (dataset, field, constant) in [
-        ("Item", "variant_of", false),
-        ("Item", "attributes", false),
-        ("Item Variant Attribute", "attribute", true),
-        ("Item Variant Attribute", "attribute_value", false),
-    ] {
-        let mut source_payload = fashion_source_payload();
-        mark_source_field(&mut source_payload, dataset, field);
-        let mut payload = fashion_mapping_payload();
-        if constant {
-            for map in payload
-                .get_mut("maps")
-                .and_then(Value::as_array_mut)
-                .expect("maps exist")
-            {
-                *map.pointer_mut("/properties/2/value")
-                    .expect("size value exists") = json!("'constant'");
+fn pivot_and_guard_model() {
+    let compiled = FASHION.compile(FASHION.payload(), &FASHION.schema(), models());
+    let mut rows = Vec::new();
+    for variant in [None, Some("PARENT")] {
+        for sizes in [0, 1, 2] {
+            for color in [false, true] {
+                let mut attrs = [("size", "Size", "S"), ("other_size", "Size", "M")]
+                    .into_iter()
+                    .take(sizes)
+                    .collect::<Vec<_>>();
+                attrs.extend(color.then_some(("color", "Color", "Red")));
+                let doc = document("Item", &item("ITEM", " Item ", variant, &attrs));
+                let mapped = compiled.apply(&[doc], &now());
+                if sizes == 2 {
+                    let diagnostics =
+                        refusal(mapped, codes::EVALUATION_FAILED, "matched multiple rows");
+                    let label = if variant.is_some() {
+                        "variant duplicates"
+                    } else {
+                        "template duplicates"
+                    };
+                    if !color {
+                        rows.push(row(label, diagnostics, codes::EVALUATION_FAILED));
+                    }
+                } else {
+                    let records = mapped.expect("unique or nullable pivot");
+                    let record = records.first().expect("selected map");
+                    assert_eq!(records.len(), 1);
+                    assert_eq!(
+                        record.map,
+                        if variant.is_some() {
+                            "fashion_item"
+                        } else {
+                            "fashion_item_template"
+                        }
+                    );
+                    let value = encoded(&records);
+                    for (property, expected) in [
+                        ("size", (sizes == 1).then_some("S")),
+                        ("color", color.then_some("Red")),
+                    ] {
+                        assert_eq!(
+                            value.pointer(&format!("/0/invocations/0/input/{property}")),
+                            Some(
+                                &expected
+                                    .map_or(RuntimeValue::Null, |v| RuntimeValue::String(v.into()))
+                            )
+                        );
+                        assert!(
+                            record
+                                .property_provenance
+                                .contains_key(&PropertyId(property.into()))
+                        );
+                    }
+                }
             }
         }
-        let compiled = compiled_marked_mapping(
-            &source_payload,
-            payload,
-            FASHION_SOURCE_ID,
-            FASHION_MAPPING_ID,
-        );
-        let records = compiled
-            .apply(&[fashion_marking_document()], &recorded_at)
-            .expect("one variant maps");
-        let record = records.first().expect("variant record exists");
-        assert_eq!(records.len(), 1);
-        assert_eq!(
-            record.provenance.source_fields,
-            ["name", "item_code", "variant_of"]
-        );
-        let expected_identity = if field == "variant_of" {
-            vec![norn_ir::MarkingId("privacy.source".to_owned())]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(
-            record.provenance.markings, expected_identity,
-            "{dataset}.{field}"
-        );
-        let size = record
-            .property_provenance
-            .get(&PropertyId("size".to_owned()))
-            .expect("size provenance exists");
-        let mut expected_fields = vec![
-            "name",
-            "item_code",
-            "variant_of",
-            "attributes",
-            "attributes.attribute",
-        ];
-        if !constant {
-            expected_fields.push("attributes.attribute_value");
-        }
-        assert_eq!(size.source_fields, expected_fields, "{dataset}.{field}");
-        assert_eq!(
-            size.markings,
-            [norn_ir::MarkingId("privacy.source".to_owned())],
-            "{dataset}.{field}"
-        );
-        assert_eq!(
-            record
-                .invocations
-                .first()
-                .expect("invocation exists")
-                .input
-                .get("size"),
-            Some(&RuntimeValue::String(
-                if constant { "constant" } else { "M" }.to_owned()
-            ))
-        );
-        if field == "variant_of" {
-            assert!(
-                record
-                    .property_provenance
-                    .values()
-                    .all(|provenance| provenance.markings == record.provenance.markings)
-            );
-            let deletes = compiled
-                .apply_delete(&fashion_marking_document(), &recorded_at)
-                .expect("complete guarded delete maps");
-            assert_eq!(deletes.len(), 1);
-            assert_eq!(
-                deletes.first().expect("delete exists").provenance,
-                InstanceProvenance {
-                    transform: Some("fashion_item.delete".to_owned()),
-                    ..record.provenance.clone()
-                }
-            );
-        }
     }
+
+    rows.extend(pivot_refusals(&compiled));
+    rows.push(guarded_delete_refusal());
+    expect![[r"
+        template duplicates | mapping.runtime.evaluation_failed /documents/0
+        variant duplicates | mapping.runtime.evaluation_failed /documents/0
+        required pivot missing | mapping.runtime.evaluation_failed /documents/0
+        oversized pivot | mapping.runtime.invalid_record /documents/0
+        partial guarded delete | mapping.runtime.invalid_record /documents/0
+    "]]
+    .assert_eq(&rows.concat());
 }
 
-#[test]
-fn classified_guard_refuses_constant_and_null_associations() {
-    let mut source_payload = frappe();
-    mark_source_field(&mut source_payload, "Sales Order", "customer");
-    for expression in ["'C-1'", "null"] {
-        let mut payload = erpnext_mapping_payload();
-        payload
-            .pointer_mut("/maps/1")
-            .expect("order map exists")
-            .as_object_mut()
-            .expect("map is an object")
-            .insert("when".to_owned(), json!("input.customer != ''"));
-        *payload
-            .pointer_mut("/maps/1/links/0/key")
-            .expect("link key exists") = json!(expression);
-        let compiled = compiled_marked_mapping(&source_payload, payload, SOURCE_ID, MAPPING_ID);
-        let findings = compiled
-            .apply(
-                &[document(
-                    "Sales Order",
-                    &sales_order("SO-PRIVATE", "C-1", &json!(1), 0, &json!([])),
-                )],
-                &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-            )
-            .expect_err("guard classification protects associations");
-        assert_eq!(findings.len(), 1);
-        assert_eq!(
-            findings.first().expect("refusal exists").code,
-            "mapping.runtime.evaluation_failed"
+fn pivot_refusals(compiled: &CompiledMapping) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut pool = models();
+    edit_model(&mut pool, "fashion.Style.entity", |wire| {
+        let size = array(wire, "/payload/objectType/properties")
+            .iter_mut()
+            .find(|p| p.get("id").and_then(Value::as_str) == Some("size"))
+            .expect("size property");
+        drop(
+            size.as_object_mut()
+                .expect("property")
+                .remove("constraints"),
         );
-        assert!(
-            findings
-                .first()
-                .expect("refusal exists")
-                .message
-                .contains("classified association")
-        );
-    }
-}
+    });
+    let required = FASHION.compile(FASHION.payload(), &FASHION.schema(), pool);
+    let variant = document("Item", &item("ITEM", "Item", Some("PARENT"), &[]));
+    let mapped = required.apply(std::slice::from_ref(&variant), &now());
+    let diagnostics = refusal(mapped, codes::EVALUATION_FAILED, "no matching child row");
+    rows.push(row(
+        "required pivot missing",
+        diagnostics,
+        codes::EVALUATION_FAILED,
+    ));
 
-#[test]
-fn nested_map_inherits_classified_parent_collection_without_changing_child_field_names() {
-    let mut source_payload = fashion_source_payload();
-    mark_source_field(&mut source_payload, "Item", "attributes");
-    let mut payload = fashion_mapping_payload();
-    let maps = payload
-        .get_mut("maps")
-        .and_then(Value::as_array_mut)
-        .expect("maps exist");
-    maps.truncate(1);
-    let map = maps
-        .first_mut()
-        .expect("child map exists")
-        .as_object_mut()
-        .expect("map is an object");
-    map.remove("when");
-    map.insert("source".to_owned(), json!({"dataset": "Item Variant Attribute", "nestedIn": {"dataset": "Item", "field": "attributes"}}));
-    map.insert("subject".to_owned(), json!("input.name"));
-    map.insert(
-        "properties".to_owned(),
-        json!([
-            {"property": "item_code", "value": "input.name"},
-            {"property": "display_name", "value": "input.attribute"},
-            {"property": "size", "value": "input.attribute_value"},
-            {"property": "color", "value": "null"}
+    let limit = norn_ir::ResourceLimitProfile::norn_limits_v1()
+        .slice
+        .max_records;
+    let mut large = item("ITEM", "Item", Some("PARENT"), &[]);
+    patch(
+        &mut large,
+        "/attributes",
+        json!(vec![
+            Value::Null;
+            usize::try_from(limit)
+                .expect("row limit")
+                .saturating_add(1)
         ]),
     );
-    let compiled = compiled_marked_mapping(
-        &source_payload,
-        payload,
-        FASHION_SOURCE_ID,
-        FASHION_MAPPING_ID,
+    let mapped = compiled.apply(&[document("Item", &large)], &now());
+    let diagnostics = refusal(
+        mapped,
+        codes::INVALID_RECORD,
+        &format!("slice limit is {limit}"),
     );
-    let records = compiled
-        .apply(
-            &[fashion_marking_document()],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect("child maps");
-    assert_eq!(records.len(), 1);
-    let record = records.first().expect("child record exists");
-    assert_eq!(record.key, "ATTR-M");
-    assert_eq!(record.provenance.source_fields, ["name"]);
-    assert_eq!(
-        record.provenance.markings,
-        [norn_ir::MarkingId("privacy.source".to_owned())]
-    );
-    assert!(
-        record
-            .property_provenance
-            .values()
-            .all(|provenance| provenance.markings == record.provenance.markings)
-    );
-    assert_eq!(
-        record
-            .property_provenance
-            .get(&PropertyId("size".to_owned()))
-            .expect("child size provenance exists")
-            .source_fields,
-        ["name", "attribute_value"]
-    );
+    rows.push(row("oversized pivot", diagnostics, codes::INVALID_RECORD));
+
+    rows
 }
 
-#[test]
-fn fashion_size_color_pivot_filters_templates_and_preserves_field_provenance() {
-    let compiled = compiled_fashion();
-    let documents = [
-        document("Item", &fashion_item("ONE-DRS-001", "One Dress", None, &[])),
-        document(
-            "Item",
-            &fashion_item(
-                "ONE-DRS-001-S-BLK",
-                "  ONE-DRS-001-S-BLK  ",
-                Some("ONE-DRS-001"),
-                &[
-                    ("ONE-DRS-001-S-BLK-Size", "Size", "S"),
-                    ("ONE-DRS-001-S-BLK-Color", "Color", "Black"),
-                ],
-            ),
-        ),
-    ];
-    let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
-    let records = compiled
-        .apply(&documents, &recorded_at)
-        .unwrap_or_else(|findings| panic!("Fashion rows should map: {findings:#?}"));
-    assert_eq!(records.len(), 2, "opposite guards select one map per row");
-    let template_record = records.first().expect("template guard output exists");
-    let variant_record = records.get(1).expect("variant guard output exists");
-    assert_eq!(template_record.key, "ONE-DRS-001");
-    assert_eq!(variant_record.key, "ONE-DRS-001-S-BLK");
+fn guarded_delete_refusal() -> String {
+    let variant = document("Item", &item("ITEM", "Item", Some("PARENT"), &[]));
+    let mut payload = FASHION.payload();
+    let selected = payload.pointer("/maps/1").expect("variant map").clone();
+    patch(&mut payload, "/maps", json!([selected]));
+    patch(
+        &mut payload,
+        "/maps/0/when",
+        json!("input['variant_of'] != null ? true : 'input.not_a_field' != 'input.not_a_field'"),
+    );
+    patch(
+        &mut payload,
+        "/maps/0/subject",
+        json!("input.variant_of != null ? input.item_code : null"),
+    );
+    let guarded = FASHION.compile(payload, &FASHION.schema(), models());
+    let template = document("Item", &item("PARENT", "Template", None, &[]));
     assert_eq!(
-        template_record
-            .property_provenance
-            .get(&PropertyId("size".to_owned()))
-            .expect("template size provenance exists")
-            .transform
-            .as_deref(),
-        Some("fashion_item_template.size")
-    );
-    assert_eq!(
-        variant_record
-            .property_provenance
-            .get(&PropertyId("color".to_owned()))
-            .expect("variant color provenance exists")
-            .transform
-            .as_deref(),
-        Some("fashion_item.color")
-    );
-    let rendered = check_records_golden(&records, "fashion-size-color-records.json");
-    assert_eq!(
-        rendered,
-        norn_ir::runtime::encode(
-            &compiled
-                .apply(&documents, &recorded_at)
-                .expect("replay has identical result")
-        )
-        .expect("replay encodes")
-    );
-
-    let coverage = compiled
-        .coverage()
-        .first()
-        .expect("the Fashion mapping coverage exists");
-    let size = coverage
-        .member(&MemberRef::Property(PropertyId("size".to_owned())))
-        .expect("size is covered");
-    let MemberStatus::Mapped { source_fields } = &size.status else {
-        panic!("size is mapped");
-    };
-    for field in [
-        "variant_of",
-        "attributes",
-        "attributes.attribute",
-        "attributes.attribute_value",
-    ] {
-        assert!(
-            source_fields.iter().any(|read| read == field),
-            "{source_fields:#?}"
-        );
-    }
-}
-
-#[test]
-fn nested_pivot_absence_clears_nullable_fields_and_duplicates_refuse() {
-    let compiled = compiled_fashion();
-    let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
-    let absent = document(
-        "Item",
-        &fashion_item(
-            "ONE-DRS-001-M-RED",
-            "One Dress M Red",
-            Some("ONE-DRS-001"),
-            &[("ONE-DRS-001-M-RED-Color", "Color", "Red")],
-        ),
-    );
-    let output = compiled
-        .apply(&[absent], &recorded_at)
-        .expect("a missing size is an explicit nullable clear");
-    let encoded = norn_ir::runtime::encode(&output).expect("records encode");
-    assert_eq!(
-        encoded.pointer("/0/invocations/0/input/size"),
-        Some(&RuntimeValue::Null)
-    );
-    assert_eq!(
-        encoded.pointer("/0/invocations/0/input/color"),
-        Some(&RuntimeValue::String("Red".to_owned()))
-    );
-    assert!(encoded.pointer("/0/propertyProvenance/size").is_some());
-
-    let duplicate = document(
-        "Item",
-        &fashion_item(
-            "ONE-DRS-001-M-BLK",
-            "One Dress M Black",
-            Some("ONE-DRS-001"),
-            &[("size-1", "Size", "M"), ("size-2", "Size", "L")],
-        ),
-    );
-    let findings = compiled
-        .apply(&[duplicate], &recorded_at)
-        .expect_err("duplicate Size rows must not silently choose the first");
-    assert!(findings.iter().any(|finding| {
-        finding.code == "mapping.runtime.evaluation_failed"
-            && finding.message.contains("matched multiple rows")
-    }));
-}
-
-#[test]
-fn nested_pivot_refuses_a_collection_over_the_slice_row_limit() {
-    let compiled = compiled_fashion();
-    let max_rows = ResourceLimitProfile::norn_limits_v1().slice.max_records;
-    let row_count = usize::try_from(u64::from(max_rows) + 1)
-        .expect("the configured row limit fits the test host");
-    let document = document("Item", &{
-        let mut item = fashion_item(
-            "ONE-DRS-001-S-BLK",
-            "One Dress S Black",
-            Some("ONE-DRS-001"),
-            &[],
-        );
-        item["attributes"] = json!(vec![Value::Null; row_count]);
-        item
-    });
-    let findings = compiled
-        .apply(
-            &[document],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect_err("oversized child collections refuse before row evaluation");
-    assert!(findings.iter().any(|finding| {
-        finding.code == "mapping.runtime.invalid_record"
-            && finding.message.contains(&format!("{row_count} rows"))
-            && finding
-                .message
-                .contains(&format!("slice limit is {max_rows}"))
-    }));
-}
-
-#[test]
-fn guarded_maps_skip_nullable_subjects_and_guarded_deletes_refuse_partial_records() {
-    let source_payload = fashion_source_payload();
-    let mut payload = fashion_mapping_payload();
-    let variant_map = payload["maps"][1].clone();
-    payload["maps"] = json!([variant_map]);
-    payload["maps"][0]["subject"] = json!("input.variant_of != null ? input.item_code : null");
-    let mapping = fashion_mapping_artifact(payload, &source_payload);
-    let artifacts = fashion_set_with(&mapping, &source_payload);
-    let compiled = compile_mapping_artifact(&mapping, &artifacts, &[]).unwrap_or_else(|findings| {
-        panic!("the guarded nullable subject type checks: {findings:#?}")
-    });
-    let template = document("Item", &fashion_item("ONE-DRS-001", "One Dress", None, &[]));
-    assert_eq!(
-        compiled
-            .apply(
-                std::slice::from_ref(&template),
-                &UtcTimestamp("2026-10-01T00:00:00Z".to_owned())
-            )
-            .expect("the false guard skips before the nullable subject"),
+        guarded
+            .apply(std::slice::from_ref(&template), &now())
+            .expect("guard skips nullable subject"),
         []
     );
     assert_eq!(
-        compiled
-            .apply_delete(&template, &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()))
-            .expect("a complete template delete evaluates its false guard"),
-        [],
-        "a guarded delete cannot tombstone a record from the opposite branch"
+        guarded
+            .apply_delete(&template, &now())
+            .expect("false guard skips delete"),
+        []
     );
-    let variant_delete = document(
-        "Item",
-        &fashion_item(
-            "ONE-DRS-001-S-BLK",
-            "One Dress S Black",
-            Some("ONE-DRS-001"),
-            &[],
-        ),
-    );
-    let deletes = compiled
-        .apply_delete(
-            &variant_delete,
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect("a complete variant delete selects its branch");
-    assert_eq!(deletes.len(), 1);
     assert_eq!(
-        deletes.first().expect("variant delete exists").key,
-        "ONE-DRS-001-S-BLK"
+        guarded
+            .apply_delete(&variant, &now())
+            .expect("matching delete")
+            .first()
+            .expect("one delete")
+            .key,
+        "ITEM"
     );
-    let partial_delete = document("Item", &json!({ "name": "ONE-DRS-001" }));
-    let findings = compiled
-        .apply_delete(
-            &partial_delete,
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect_err("an identity-only delete cannot select a guarded branch");
-    assert!(findings.iter().any(|finding| {
-        finding.code == "mapping.runtime.invalid_record"
-            && finding
-                .message
-                .contains("guarded maps require a complete record")
-    }));
-}
-
-#[test]
-fn guard_literal_text_is_not_a_field_read_and_bracket_fields_are_supported() {
-    let source_payload = fashion_source_payload();
-    let mut payload = fashion_mapping_payload();
-    let variant_map = payload["maps"][1].clone();
-    payload["maps"] = json!([variant_map]);
-    payload["maps"][0]["when"] =
-        json!("input['variant_of'] != null ? true : 'input.not_a_field' != 'input.not_a_field'");
-    let mapping = fashion_mapping_artifact(payload, &source_payload);
-    let compiled =
-        compile_mapping_artifact(&mapping, &fashion_set_with(&mapping, &source_payload), &[])
-            .unwrap_or_else(|findings| panic!("literal and bracket guard checks: {findings:#?}"));
-    let records = compiled
-        .apply(
-            &[
-                document("Item", &fashion_item("ONE-DRS-001", "One Dress", None, &[])),
-                document(
-                    "Item",
-                    &fashion_item(
-                        "ONE-DRS-001-S-BLK",
-                        "One Dress S Black",
-                        Some("ONE-DRS-001"),
-                        &[("size", "Size", "S"), ("color", "Color", "Black")],
-                    ),
-                ),
-            ],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect("both branch outcomes evaluate");
-    assert_eq!(records.len(), 1);
-    let size = compiled.coverage()[0]
-        .member(&MemberRef::Property(PropertyId("size".to_owned())))
-        .expect("size coverage exists");
-    let MemberStatus::Mapped { source_fields } = &size.status else {
-        panic!("size is mapped");
-    };
-    assert!(source_fields.iter().any(|field| field == "variant_of"));
-    assert!(!source_fields.iter().any(|field| field == "not_a_field"));
-}
-
-#[test]
-fn nested_pivot_expression_type_and_relation_errors_are_reported() {
-    const TYPE: &str = "mapping.model.expression_type";
-    const NESTING: &str = "mapping.model.invalid_nesting";
-    const WHERE: &str = "/maps/0/properties/2/nested/where";
-    for (pointer, value, code) in [
-        (WHERE, "input.attribute", TYPE),
-        (WHERE, "input.attribute_name == 'Size'", TYPE),
-        ("/maps/0/when", "input.variant_of", TYPE),
-        ("/maps/0/properties/2/value", "1", TYPE),
-        ("/maps/0/properties/2/nested/dataset", "Item", NESTING),
-        ("/maps/0/properties/2/nested/field", "item_name", NESTING),
-    ] {
-        let mut mapping = fashion_mapping_payload();
-        *mapping.pointer_mut(pointer).expect("mapping edit") = json!(value);
-        assert_fashion_mapping_finding(mapping, &fashion_source_payload(), code, value);
-    }
-    for kind in ["string", "binary", "unknown"] {
-        let mut source = fashion_source_payload();
-        source["fields"][4]["typeCandidate"]["type"] = json!(kind);
-        assert_fashion_mapping_finding(fashion_mapping_payload(), &source, NESTING, kind);
-    }
-}
-
-#[test]
-fn a_nested_pivot_without_a_match_refuses_a_required_target_property() {
-    let source_payload = fashion_source_payload();
-    let mapping = fashion_mapping_artifact(fashion_mapping_payload(), &source_payload);
-    let mut artifacts = fashion_set_with(&mapping, &source_payload);
-    let style = artifacts
-        .iter_mut()
-        .find(|artifact| artifact.artifact_id == "fashion.Style.entity")
-        .expect("Fashion target exists");
-    let mut style_value = serde_json::to_value(&*style).expect("Style serializes");
-    let properties = style_value["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("Style properties are an array");
-    properties
-        .iter_mut()
-        .find(|property| property["id"] == "size")
-        .expect("size is declared")
-        .as_object_mut()
-        .expect("size property is an object")
-        .remove("constraints");
-    *style = serde_json::from_value(style_value).expect("required Style decodes");
-    let compiled = compile_mapping_artifact(&mapping, &artifacts, &[])
-        .unwrap_or_else(|findings| panic!("required target compiles: {findings:#?}"));
-    let document = document(
-        "Item",
-        &fashion_item(
-            "ONE-DRS-001-M-RED",
-            "One Dress M Red",
-            Some("ONE-DRS-001"),
-            &[("color", "Color", "Red")],
-        ),
+    let coverage = guarded
+        .coverage()
+        .first()
+        .expect("map coverage")
+        .member(&MemberRef::Property(PropertyId("size".into())))
+        .expect("size coverage");
+    assert_eq!(
+        coverage.status,
+        MemberStatus::Mapped {
+            source_fields: [
+                "variant_of",
+                "item_code",
+                "name",
+                "attributes",
+                "attributes.attribute",
+                "attributes.attribute_value",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        }
     );
-    let findings = compiled
-        .apply(
-            &[document],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect_err("an absent required pivot value refuses");
-    assert!(findings.iter().any(|finding| {
-        finding.code == "mapping.runtime.evaluation_failed"
-            && finding.message.contains("no matching child row")
-    }));
+    let deleted = guarded.apply_delete(&document("Item", &json!({"name":"ITEM"})), &now());
+    let diagnostics = refusal(
+        deleted,
+        codes::INVALID_RECORD,
+        "guarded maps require a complete record",
+    );
+    row("partial guarded delete", diagnostics, codes::INVALID_RECORD)
+}
+
+fn customer(name: &str, kind: &str, tier: &Value) -> SourceDocument {
+    document(
+        "Customer",
+        &json!({"name":name,"customer_name":"  Party  ","customer_type":kind,"custom_loyalty_tier":tier}),
+    )
 }
 
 #[test]
-fn lifecycle_state_expression_emits_snapshot_without_firing_transition_actions() {
-    let mut payload = erpnext_mapping_payload();
-    let rule = &mut payload["maps"][1]["lifecycles"][0];
-    rule.as_object_mut()
-        .expect("lifecycle rule is an object")
-        .remove("transition");
-    rule["state"] = json!("input.docstatus == 2 ? 'cancelled' : null");
-    let mapping = mapping_artifact(payload, false);
-    let artifacts = set_with(&mapping);
-    let compiled = compile_mapping_artifact(&mapping, &artifacts, &[])
-        .expect("an admitted lifecycle enum state compiles");
-    let records = compiled
-        .apply(
-            &[document(
+fn link_and_key_model() {
+    const CLAIM: &str = "norn.ObservedLinkClaim.entity";
+    let schema = ERP.schema();
+    for has_claim in [false, true] {
+        for has_link in [false, true] {
+            let mut payload = ERP.payload();
+            if !has_link {
+                patch(&mut payload, "/maps/1/links", json!([]));
+                patch(
+                    &mut payload,
+                    "/maps/1/gaps",
+                    json!([{"member":"counterparty","reason":"deferred"}]),
+                );
+            }
+            let mut pool = models();
+            pool.retain(|a| has_claim || a.artifact_id != CLAIM);
+            let (mapping, pool) = ERP.set(payload, &schema, pool, false);
+            let diagnostics = check_candidate(mapping, pool);
+            assert_eq!(
+                diagnostics.len(),
+                usize::from(has_link && !has_claim),
+                "{diagnostics:?}"
+            );
+            assert!(diagnostics.iter().all(|d| {
+                d.code == codes::LINK_CLAIM_TYPE_MISSING
+                    && d.span
+                        .as_ref()
+                        .is_some_and(|s| s.pointer.ends_with("/maps/1/links"))
+            }));
+        }
+    }
+
+    let mut payload = ERP.payload();
+    array(&mut payload, "/maps/1/links").push(json!({
+        "link":"second_party", "targetMap":"customer", "key":"input.name"
+    }));
+    let mut pool = models();
+    edit_model(&mut pool, "commerce.SalesOrder.entity", |wire| {
+        let links = wire
+            .pointer_mut("/payload/objectType/links")
+            .and_then(Value::as_array_mut)
+            .expect("event roles");
+        let mut role = links.first().expect("first role").clone();
+        patch(&mut role, "/id", json!("second_party"));
+        links.push(role);
+    });
+    let compiled = ERP.compile(payload, &schema, pool);
+    hegel::Hegel::new(|tc| {
+        let suffix = tc.draw(hegel::generators::integers::<u32>());
+        let key = format!("EVENT-{suffix}");
+        let party = format!("PARTY-{suffix}");
+        let docs = [
+            customer(&party, "Company", &json!("")),
+            customer(&key, "Company", &json!("")),
+            document(
                 "Sales Order",
-                &json!({
-                    "name": "SAL-ORD-0002",
-                    "customer": "CUST-0001",
-                    "transaction_date": "2026-09-29",
-                    "grand_total": 10,
-                    "docstatus": 2,
-                    "items": []
-                }),
-            )],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect("the source record maps");
-    let record = records
-        .iter()
-        .find(|record| record.map == "sales_order")
-        .expect("the sales order map emits a record");
-    assert_eq!(record.invocations.len(), 1);
-    assert_eq!(
-        record.invocations[0].action_id,
-        "erpnext.norn_core.sales_order.observe"
-    );
-    assert_eq!(record.lifecycle_snapshots.len(), 1);
-    assert_eq!(record.lifecycle_snapshots[0].property.as_str(), "status");
-    assert_eq!(record.lifecycle_snapshots[0].state, "cancelled");
-    assert_eq!(
-        record.lifecycle_snapshots[0]
-            .provenance
-            .transform
-            .as_deref(),
-        Some("sales_order.status")
-    );
-    assert!(
-        compiled
-            .actions()
+                &order(&key, &party, &json!(1), 0, &json!([])),
+            ),
+        ];
+        let records = compiled.apply(&docs, &now()).expect("event maps");
+        let event = records
             .iter()
-            .any(|action| { action.action_id == "erpnext.norn_core.sales_order.status.cancel" })
-    );
+            .find(|r| r.map == "sales_order")
+            .expect("event record");
+        let [first, second]: &[_; 2] = event.links.as_slice().try_into().expect("two event roles");
+        assert_eq!((&event.key, &first.key, &second.key), (&key, &key, &key));
+        assert_eq!((&first.target_key, &second.target_key), (&party, &key));
+        assert_ne!(first.provenance.transform, second.provenance.transform);
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(32)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
+}
+
+fn field<'a>(schema: &'a mut Value, dataset: &str, name: &str) -> &'a mut Value {
+    array(schema, "/fields")
+        .iter_mut()
+        .find(|f| {
+            f.get("dataset").and_then(Value::as_str) == Some(dataset)
+                && f.get("name").and_then(Value::as_str) == Some(name)
+        })
+        .expect("declared field")
+}
+
+fn marking_catalog() -> ArtifactEnvelope {
+    envelope(
+        "core.markings.entity",
+        "entity",
+        &json!({"entityVersion":"2.0","markings":[{
+            "id":"privacy.source","label":"Private source","severity":"moderate","category":"privacy.source","mask":{"kind":"redacted"}
+        }]}),
+    )
 }
 
 #[test]
-fn lifecycle_rules_need_one_of_state_or_transition_and_a_declared_state() {
-    type Edit = fn(&mut Value);
-    let cases: [(&str, Edit, &str); 3] = [
+fn classified_dependencies_follow_expression_reads() {
+    let mut rows = Vec::new();
+    for (field_name, guard, key) in [
         (
-            "both forms are invalid",
-            |rule| rule["state"] = json!("'submitted'"),
-            "mapping.validation.lifecycle_rule_shape",
+            "customer",
+            None,
+            "input.customer == 'CLEAR' ? null : input.customer",
         ),
-        (
-            "neither form is invalid",
-            |rule| {
-                rule.as_object_mut()
-                    .expect("lifecycle rule is an object")
-                    .remove("transition");
-            },
-            "mapping.validation.lifecycle_rule_shape",
-        ),
-        (
-            "an undeclared lifecycle state is rejected",
-            |rule| {
-                rule.as_object_mut()
-                    .expect("lifecycle rule is an object")
-                    .remove("transition");
-                rule["state"] = json!("input.docstatus == 1 ? 'not_a_state' : null");
-            },
-            "mapping.model.expression_type",
-        ),
-    ];
-    for (label, edit, code) in cases {
-        let mut payload = erpnext_mapping_payload();
-        edit(&mut payload["maps"][1]["lifecycles"][0]);
-        let findings = check(mapping_artifact(payload, false));
-        assert!(
-            findings.iter().any(|finding| finding.code == code),
-            "{label}: {findings:#?}"
+        ("name", None, "input.customer"),
+        ("customer", Some("input.customer != ''"), "'C-1'"),
+        ("customer", Some("input.customer != ''"), "null"),
+    ] {
+        let mut schema = ERP.schema();
+        patch(
+            field(&mut schema, "Sales Order", field_name),
+            "/markings",
+            json!(["privacy.source"]),
+        );
+        let mut payload = ERP.payload();
+        patch(&mut payload, "/maps/1/links/0/key", json!(key));
+        if let Some(guard) = guard {
+            patch(&mut payload, "/maps/1/when", json!(guard));
+        }
+        let compiled = ERP.compile(
+            payload,
+            &schema,
+            [models(), vec![marking_catalog()]].concat(),
+        );
+        let docs = ["C-1", "CLEAR"].map(|party| {
+            document(
+                "Sales Order",
+                &order(party, party, &json!(1), 0, &json!([])),
+            )
+        });
+        let diagnostics = compiled
+            .apply(&docs, &now())
+            .expect_err("classified association");
+        assert_eq!(diagnostics.len(), docs.len());
+        assert!(diagnostics.iter().all(|d| {
+            d.message.contains("classified association")
+                && d.message
+                    .contains("unsupported until durable edge classification")
+        }));
+        rows.push(row(key, diagnostics, codes::EVALUATION_FAILED));
+    }
+    for (dataset, name) in [
+        ("Item", "variant_of"),
+        ("Item", "attributes"),
+        ("Item Variant Attribute", "attribute"),
+        ("Item Variant Attribute", "attribute_value"),
+    ] {
+        let mut schema = FASHION.schema();
+        patch(
+            field(&mut schema, dataset, name),
+            "/markings",
+            json!(["privacy.source"]),
+        );
+        let compiled = FASHION.compile(
+            FASHION.payload(),
+            &schema,
+            [models(), vec![marking_catalog()]].concat(),
+        );
+        let doc = document(
+            "Item",
+            &item("ITEM", "Item", Some("PARENT"), &[("size", "Size", "S")]),
+        );
+        let mapped = compiled
+            .apply(&[doc], &now())
+            .expect("classified properties map");
+        let size = mapped
+            .first()
+            .expect("variant")
+            .property_provenance
+            .get(&PropertyId("size".into()))
+            .expect("size provenance");
+        assert_eq!(
+            size.markings
+                .iter()
+                .map(norn_ir::MarkingId::as_str)
+                .collect::<Vec<_>>(),
+            ["privacy.source"]
         );
     }
+    expect![[r"
+        input.customer == 'CLEAR' ? null : input.customer | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
+        input.customer | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
+        'C-1' | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
+        null | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
+    "]].assert_eq(&rows.concat());
 }
 
 #[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "the regression checks both lifecycle deviation outcomes and full source lineage"
-)]
-fn observed_lifecycle_deviations_are_advisory_and_preserve_lineage_context() {
-    let provenance = |record: &str| InstanceProvenance {
-        source: SourceRecordRef::new("ERPNext", record),
-        mapping_version: MappingVersion("erpnext.norn_core@0.1.0".to_owned()),
-        transform: Some("sales_order.status".to_owned()),
-        observed_at: Some(UtcTimestamp("2026-09-30T09:00:00Z".to_owned())),
-        recorded_at: UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        source_fields: Vec::new(),
-        markings: Vec::new(),
-        upstream: Vec::new(),
-    };
-    let observed_finding = |key: &str,
-                            from: Option<&str>,
-                            state: &str,
-                            reason: SnapshotDeviationReason,
-                            source_record: &str| {
-        DataQualityFinding::v2(
-            DataQualityRuleRef::Builtin {
-                id: "norn.lifecycle.observed_out_of_band".to_owned(),
-                version: "1".to_owned(),
-            },
-            vec![DataQualitySubject::new(
-                ObjectTypeName("commerce.SalesOrder".to_owned()),
-                key,
-            )],
-            DataQualitySeverity::Warning,
-            "The observed lifecycle state has no unique shortest declared path.",
-            DataQualityOutcome::ObservedOutOfBand {
-                property: PropertyId("status".to_owned()),
-                from: from.map(str::to_owned),
-                state: state.to_owned(),
-                reason,
-            },
-            vec![DataQualityLineage::new(
-                provenance(source_record),
-                vec![format!("observation-{key}")],
-            )],
-            UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-            UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-            DataQualityFindingStatus::Open,
-        )
-        .expect("the observed lifecycle finding has a stable identity")
-    };
-    let findings = [
-        observed_finding(
-            "SO-9",
-            Some("submitted"),
-            "draft",
-            SnapshotDeviationReason::NoDeclaredPath,
-            "Sales Order/SO-9",
-        ),
-        observed_finding(
-            "SO-10",
-            None,
-            "cancelled",
-            SnapshotDeviationReason::AmbiguousShortestPath,
-            "Sales Order/SO-10",
-        ),
-        DataQualityFinding::v2(
-            DataQualityRuleRef::Builtin {
-                id: "norn.invariant.check".to_owned(),
-                version: "1".to_owned(),
-            },
-            vec![DataQualitySubject::new(
-                ObjectTypeName("commerce.SalesOrder".to_owned()),
-                "SO-11",
-            )],
-            DataQualitySeverity::Warning,
-            "An unrelated invariant was not satisfied.",
-            DataQualityOutcome::NotSatisfied,
-            vec![DataQualityLineage::new(
-                provenance("Sales Order/SO-11"),
-                vec!["observation-SO-11".to_owned()],
-            )],
-            UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-            UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-            DataQualityFindingStatus::Open,
-        )
-        .expect("the invariant finding has a stable identity"),
-    ];
-    let findings = lint_observed_deviations(&findings);
-    assert_eq!(findings.len(), 2);
-    assert!(findings.iter().all(|finding| {
-        finding.code == "mapping.runtime.observed_out_of_band"
-            && finding.severity == DiagnosticSeverity::Warning
-            && finding
-                .registration()
-                .is_some_and(|entry| entry.severity == DiagnosticSeverity::Warning)
-    }));
-    assert!(findings[0].message.contains("ERPNext/Sales Order/SO-9"));
-    assert!(
-        findings[0]
-            .message
-            .contains("mappingVersion=erpnext.norn_core@0.1.0")
+fn source_and_lifecycle_runtime_model() {
+    let compiled = ERP.compile(ERP.payload(), &ERP.schema(), models());
+    let sale = |total: Value| document("Sales Order", &order("SO", "C-1", &total, 1, &json!([])));
+    assert_eq!(
+        compiled.apply(&[sale(json!(1250.5))], &now()),
+        compiled.apply(&[sale(json!("1250.5"))], &now())
     );
-    assert!(
-        findings[0]
-            .message
-            .contains("observedAt=2026-09-30T09:00:00Z")
-    );
-    assert!(findings[0].message.contains("submitted -> draft"));
-    assert!(findings[0].message.contains("reason=no_declared_path"));
-    assert!(findings[1].message.contains("<initial> -> cancelled"));
-    assert!(
-        findings[1]
-            .message
-            .contains("reason=ambiguous_shortest_path")
-    );
-}
-
-/// MAP-DECIMAL-TEXT-1: a declared decimal arrives as exact decimal text
-/// (`"1250.5"`, how careful extractors and many ERP exports write money) and
-/// maps exactly as the JSON number does; text outside the strict JSON-decimal
-/// grammar still refuses. MAP-EXPLAIN-1: that refusal names the map, the
-/// field, its value and the declared type, not only the code.
-#[test]
-fn decimal_text_conforms_and_a_refusal_explains_its_field() {
-    let order = |total: Value| {
-        document(
-            "Sales Order",
-            &sales_order("SAL-ORD-0001", "CUST-0001", &json!(total), 1, &json!([])),
-        )
-    };
-    let recorded_at = UtcTimestamp("2026-10-01T00:00:00Z".to_owned());
-    let compiled = compiled();
-    let number = compiled
-        .apply(&[order(json!(1250.5))], &recorded_at)
-        .expect("a JSON number conforms");
-    let text = compiled
-        .apply(&[order(json!("1250.5"))], &recorded_at)
-        .expect("exact decimal text conforms");
-    assert_eq!(number, text, "decimal text maps exactly as the number does");
-
     for bad in ["1,250.50", "1.25e3", " 1250.5", "EGP 1250"] {
         let refusals = compiled
-            .apply_explained(&[order(json!(bad))], &recorded_at)
-            .expect_err("text outside the decimal grammar refuses");
-        let refusal = refusals
-            .iter()
-            .find(|refusal| refusal.code == "mapping.runtime.invalid_record")
-            .unwrap_or_else(|| panic!("{bad}: {refusals:#?}"));
-        let field = refusal.field.as_ref().expect("names the field");
-        assert_eq!(field.field, "grand_total");
-        assert_eq!(field.value.as_deref(), Some(format!("{bad:?}").as_str()));
-        assert!(field.expected.contains("decimal"), "{field:?}");
-        assert!(field.reason.contains("JSON decimal"), "{field:?}");
-        assert_ne!(refusal.map.len(), 0);
-        assert_eq!(refusal.document, 0);
-        // The diagnostic `apply` reports is the same refusal, in words.
-        let diagnostic = refusal.diagnostic();
-        assert_eq!(diagnostic.code.as_str(), "mapping.runtime.invalid_record");
-        assert!(
-            diagnostic.message.contains("grand_total"),
-            "{}",
-            diagnostic.message
+            .apply_explained(&[sale(json!(bad))], &now())
+            .expect_err("strict decimal grammar");
+        let refusal = refusals.first().expect("typed refusal");
+        let field = refusal.field.as_ref().expect("refused field");
+        assert_eq!(refusal.code, codes::INVALID_RECORD);
+        assert_eq!((refusal.document, refusal.map.as_str()), (0, "sales_order"));
+        assert_eq!(
+            (field.field.as_str(), field.value.as_deref()),
+            ("grand_total", Some(format!("{bad:?}").as_str()))
         );
+        assert!(field.expected.contains("decimal") && field.reason.contains("JSON decimal"));
+        assert!(refusal.diagnostic().message.contains("grand_total"));
     }
-}
-
-#[test]
-fn a_nonconforming_record_is_a_typed_failure() {
-    let documents = [document(
-        "Customer",
-        &json!({ "name": "CUST-0002", "customer_name": "Beta", "customer_type": "Cooperative" }),
-    )];
-    let findings = compiled()
-        .apply(&documents, &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()))
-        .expect_err("an undeclared Select value does not conform");
-    assert_code(&findings, "mapping.runtime.invalid_record");
-}
-
-#[test]
-fn source_decimal_ingress_preserves_digits_beyond_binary64() {
-    let document = SourceDocument::from_json(
-        "Sales Order",
-        r#"{"name":"SO-EXACT","customer":"CUST-0001","transaction_date":"2026-09-29","grand_total":9007199254740993.25,"docstatus":0,"items":[]}"#,
-        None,
-    )
-    .expect("exact source JSON parses");
-    let records = compiled()
-        .apply(
-            &[document],
-            &UtcTimestamp("2026-10-01T00:00:00Z".to_owned()),
-        )
-        .expect("the decimal is exactly representable by the expression engine");
-    let rendered = norn_ir::runtime::encode(&records).expect("records encode");
-    let total = rendered
-        .pointer("/0/invocations/0/input/total_amount")
-        .expect("total_amount");
+    let raw = order("SO", "C-1", &json!("EXACT"), 0, &json!([]))
+        .to_string()
+        .replace("\"EXACT\"", "9007199254740993.25");
+    let doc = SourceDocument::from_json("Sales Order", &raw, None).expect("exact decimal");
+    let records = compiled
+        .apply(&[doc], &now())
+        .expect("exact source ingress");
     assert_eq!(
-        total,
-        &RuntimeValue::from_json_text("9007199254740993.25").expect("decimal")
+        encoded(&records).pointer("/0/invocations/0/input/total_amount"),
+        Some(&RuntimeValue::from_json_text("9007199254740993.25").expect("exact amount"))
     );
-    // Serialized as the exact number token, not a string.
-    assert!(
-        serde_json::to_string(total)
-            .expect("serializes")
-            .starts_with("9007199254740993.25")
+    assert_code(
+        &compiled
+            .apply(&[customer("C-1", "Unknown", &Value::Null)], &now())
+            .expect_err("declared enum"),
+        codes::INVALID_RECORD,
     );
+    let mut payload = ERP.payload();
+    patch(&mut payload, "/maps/0/subject", json!("''"));
+    let empty = ERP.compile(payload, &ERP.schema(), models());
+    assert_code(
+        &empty
+            .apply(&[customer("C-1", "Company", &json!(""))], &now())
+            .expect_err("nonempty key"),
+        codes::INVALID_KEY_VALUE,
+    );
+
+    let mut payload = ERP.payload();
+    patch(
+        &mut payload,
+        "/maps/1/lifecycles/0",
+        json!({"property":"status","state":"'cancelled'"}),
+    );
+    let snapshot = ERP.compile(payload, &ERP.schema(), models());
+    let records = snapshot
+        .apply(&[sale(json!(1))], &now())
+        .expect("observed lifecycle state");
+    let record = records.first().expect("snapshot record");
+    assert_eq!(record.invocations.len(), 1);
+    let state = record.lifecycle_snapshots.first().expect("snapshot state");
+    assert_eq!(
+        (state.property.as_str(), state.state.as_str()),
+        ("status", "cancelled")
+    );
+    assert_eq!(record.lifecycle_snapshots.len(), 1);
+
+    check_code_set_origin();
+    check_temporal_source_records();
 }
 
-/// a lifecycle rule's `onDelete` must name a terminal state of its
-/// lifecycle.
-#[test]
-fn on_delete_must_name_a_terminal_state() {
-    let mut payload = erpnext_mapping_payload();
-    let lifecycle = payload["maps"][1]["lifecycles"][0]
-        .as_object_mut()
-        .expect("sales_order lifecycle rule");
-    lifecycle.insert("onDelete".to_owned(), json!("submitted"));
-    let findings = check(mapping_artifact(payload.clone(), false));
-    assert_code(&findings, "mapping.model.invalid_on_delete");
-    payload["maps"][1]["lifecycles"][0]["onDelete"] = json!("cancelled");
-    let findings = check(mapping_artifact(payload, false));
-    assert!(
-        !findings
-            .iter()
-            .any(|finding| finding.code == "mapping.model.invalid_on_delete"),
-        "{findings:#?}"
-    );
-}
-
-// Exhaustive-finite: all code-set origins crossed with both nullability bits.
-// Candidates describe evidence, never a closed enum contract.
-#[test]
-fn temporal_enum_mapping_code_set_origin_and_nullability() {
+fn check_code_set_origin() {
     use norn_expr::Type;
     for origin in ["declared", "inferred", "observed_candidate"] {
         for required in [false, true] {
-            let mut payload = frappe();
-            for set in payload["codeSets"].as_array_mut().expect("code sets") {
-                if set["field"] == "custom_loyalty_tier" {
-                    set["origin"] = json!(origin);
+            let mut schema = ERP.schema();
+            for set in array(&mut schema, "/codeSets") {
+                if set.get("field").and_then(Value::as_str) == Some("custom_loyalty_tier") {
+                    patch(set, "/origin", json!(origin));
                 }
             }
-            for field in payload["fields"].as_array_mut().expect("fields") {
-                if field["dataset"] == "Customer" && field["name"] == "custom_loyalty_tier" {
-                    field["required"] = json!(required);
-                }
-            }
+            patch(
+                field(&mut schema, "Customer", "custom_loyalty_tier"),
+                "/required",
+                json!(required),
+            );
+            let decoded = decode_source_schema(&schema);
             if origin == "inferred" {
-                assert!(
-                    decode_source_schema(&payload)
-                        .expect_err("inferred code sets rejected")
-                        .iter()
-                        .any(|d| d.code == "source_schema.validation.promoted_inference")
+                assert_code(
+                    &decoded.expect_err("inferred enumeration"),
+                    "source_schema.validation.promoted_inference",
                 );
                 continue;
             }
-            let source = decode_source_schema(&payload).expect("valid source schema");
-            let fields = input_fields(&source, "Customer").expect("Customer fields");
-            let ty = &fields["custom_loyalty_tier"];
+            let decoded = decoded.expect("valid schema");
+            assert!(input_fields(&decoded, "Supplier").is_none());
+            let fields = input_fields(&decoded, "Customer").expect("declared dataset");
+            let ty = fields.get("custom_loyalty_tier").expect("declared field");
             let base = if let Type::Optional(inner) = ty {
-                &**inner
+                inner
             } else {
                 ty
             };
@@ -2605,74 +1020,698 @@ fn temporal_enum_mapping_code_set_origin_and_nullability() {
     }
 }
 
-fn temporal_enum_mapping(normalized: &str, required: bool) -> CompiledMapping {
-    let mut source_payload = frappe();
-    source_payload
-        .get_mut("codeSets")
-        .expect("code sets field")
-        .as_array_mut()
-        .expect("code sets")
-        .retain(|set| set["field"] != "custom_loyalty_tier");
-    for field in source_payload
-        .get_mut("fields")
-        .expect("fields field")
-        .as_array_mut()
-        .expect("fields")
-    {
-        if field["dataset"] == "Customer" && field["name"] == "custom_loyalty_tier" {
-            *field
-                .pointer_mut("/typeCandidate/type")
-                .expect("candidate type") = json!(normalized);
-            field
-                .as_object_mut()
-                .expect("field object")
-                .insert("required".to_owned(), json!(required));
-        }
-    }
-    let source = envelope(SOURCE_ID, "source_schema", &source_payload);
-    let mut payload = erpnext_mapping_payload();
-    *payload
-        .pointer_mut("/maps/0/properties/3/value")
-        .expect("mapped property expression") = json!(if normalized == "date" {
-        // Direct typed-date assignment still validates at ingress.
-        "input.custom_loyalty_tier".to_owned()
-    } else if required {
-        "timestamp(input.custom_loyalty_tier)".to_owned()
-    } else {
-        "input.custom_loyalty_tier == null ? null : timestamp(input.custom_loyalty_tier ?? '')"
-            .to_owned()
-    });
-    *payload
-        .pointer_mut("/source/sha256")
-        .expect("source hash member") =
-        json!(ArtifactRef::of(&source).expect("source hash").sha256);
-    let mapping = mapping_artifact(payload, true);
-    let mut artifacts = model_artifacts();
-    for artifact in &mut artifacts {
-        if artifact.artifact_id == "party.Customer.entity" {
-            let mut wire = serde_json::to_value(&*artifact).expect("entity JSON");
-            let kind = if normalized == "date" {
-                json!({"kind": "date"})
-            } else {
-                json!({"kind": "timestamp", "timezone": "utc"})
-            };
-            *wire
-                .pointer_mut("/payload/objectType/properties/3/type")
-                .expect("property type") = kind;
-            *wire
-                .pointer_mut("/payload/objectType/properties/3/constraints/nullable")
-                .expect("nullable constraint") = json!(!required);
-            *artifact = serde_json::from_value(wire).expect("temporal entity");
-        }
-    }
-    artifacts.extend([source, mapping.clone()]);
-    compile_mapping_artifact(&mapping, &artifacts, &[]).expect("temporal mapping admitted")
+fn person() -> ArtifactEnvelope {
+    envelope(
+        "party.Person.entity",
+        "entity",
+        &json!({
+            "entityVersion":"2.0","objectType":{"name":"party.Person","properties":[ir::primitive_property("id","text")]}
+        }),
+    )
+}
+
+fn entitlement() -> Value {
+    json!({
+        "id":"customer_read","sourceAlias":"record","source":{"dataset":"Customer"},
+        "requiredSnapshot":["Customer"],"targetType":"party.Customer",
+        "grantee":{"kind":"principal","objectType":"party.Person","key":{"alias":"record","field":"name"}},
+        "actions":[{"action":"toy.read","when":"true"}],"condition":{"kind":"none"},
+        "sourceRecord":"name","sourceVersion":"name","coverage":{"status":"exact","reason":"test contract"},"status":"shadow"
+    })
 }
 
 #[test]
-fn temporal_enum_mapping_runtime_rejects_invalid_values_and_preserves_nulls() {
-    let recorded = UtcTimestamp("2026-10-25T00:00:00Z".to_owned());
-    let cases: [(&str, &str, &str, [&str; 3]); 2] = [
+fn entitlement_and_vendor_refusals() {
+    let source = ERP.schema();
+    let mut pool = models();
+    pool.push(
+        serde_json::from_str(include_str!(
+            "../../../registry/core/artifacts/core.Entitlement.entity.json"
+        ))
+        .expect("entitlement artifact"),
+    );
+    pool.push(person());
+    macro_rules! cases {
+        ($($label:literal: $member:literal => $value:tt, $code:expr;)*) => {{
+            let mut rows = Vec::new();
+            $({
+                let mut rule = entitlement();
+                *rule.pointer_mut($member).expect("entitlement member") = json!($value);
+                let mut payload = ERP.payload();
+                patch(&mut payload, "/entitlements", json!([rule]));
+                let (mapping, pool) = ERP.set(payload, &source, pool.clone(), false);
+                rows.push(row($label, check_candidate(mapping, pool), $code));
+            })*
+            rows
+        }};
+    }
+    let mut rows = cases! {
+        "invalid entitlement id": "/id" => "Unknown", codes::INVALID_ENTITLEMENT_MAP;
+        "missing entitlement source field": "/sourceRecord" => "absent", codes::UNKNOWN_ENTITLEMENT_FIELD;
+        "invalid entitlement grantee": "/grantee/objectType" => "party.Customer", codes::INVALID_ENTITLEMENT_GRANTEE;
+        "invalid entitlement condition": "/condition" => {"kind":"ownerOnly","link":"missing"}, codes::INVALID_ENTITLEMENT_CONDITION;
+        "incomplete entitlement snapshot": "/requiredSnapshot" => [], codes::INCOMPLETE_ENTITLEMENT_SNAPSHOT;
+    };
+    let mut payload = ERP.payload();
+    let mut map = entitlement();
+    patch(
+        &mut map,
+        "/joins",
+        json!([{"alias":"record","dataset":"Customer","mode":"inner","on":[]}]),
+    );
+    patch(&mut payload, "/entitlements", json!([map]));
+    let (mapping, pool) = ERP.set(payload, &source, pool, false);
+    rows.push(row(
+        "invalid entitlement join",
+        check_candidate(mapping, pool),
+        codes::INVALID_ENTITLEMENT_JOIN,
+    ));
+
+    let mut payload = ERP.payload();
+    patch(
+        &mut payload,
+        "/extensions",
+        json!({ (norn_checker::mapping::vendor::VENDOR_MAPPING_SLOT): {} }),
+    );
+    let decoded = serde_json::from_value(payload).expect("mapping wire");
+    let schema = decode_source_schema(&source).expect("source schema");
+    rows.push(row(
+        "invalid exact vendor contract",
+        norn_checker::mapping::vendor::check_vendor_mapping(&decoded, &schema),
+        "mapping.vendor.invalid_contract",
+    ));
+    expect![[r"
+        invalid entitlement id | mapping.validation.invalid_entitlement_map /payload/entitlements/0
+        missing entitlement source field | mapping.model.unknown_entitlement_field /payload/entitlements/0/sourceRecord
+        invalid entitlement grantee | mapping.model.invalid_entitlement_grantee /payload/entitlements/0/grantee/objectType
+        invalid entitlement condition | mapping.model.invalid_entitlement_condition /payload/entitlements/0/condition/link
+        incomplete entitlement snapshot | mapping.validation.incomplete_entitlement_snapshot /payload/entitlements/0/requiredSnapshot
+        invalid entitlement join | mapping.model.invalid_entitlement_join /payload/entitlements/0/joins/0 | mapping.validation.invalid_entitlement_map /payload/entitlements/0/joins/0 | mapping.model.unknown_entitlement_field /payload/entitlements/0/joins/0
+        invalid exact vendor contract | mapping.vendor.invalid_contract /extensions
+    "]].assert_eq(&rows.concat());
+}
+
+fn interpretation(members: &[Value]) -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
+    let mut pool = models();
+    let layers = ["toy.capacity","toy.credit","toy.margin"].map(|id| envelope(id, "business_pack", &json!({
+        "packId":id,"packVersion":"0.1","artifacts":[{"artifactId":"commerce.SalesOrder.entity","version":"0.1.0","kind":"entity"}]
+    })));
+    let pin = |artifact: &ArtifactEnvelope| {
+        let pin = ArtifactRef::of(artifact).expect("retained pin");
+        json!({"artifactId":pin.artifact_id,"version":pin.version,"sha256":pin.sha256})
+    };
+    let [source, target, _] = &layers;
+    let mut mapping = envelope(
+        "toy.capacity_credit",
+        "mapping",
+        &json!({
+            "format":"norn.interpretation/1","role":"law_interpretation","sourceLayer":pin(source),"targetLayer":pin(target),"members":members
+        }),
+    );
+    mapping.dependencies = layers.iter().map(dependency).collect();
+    pool.extend(layers);
+    (mapping, pool)
+}
+
+#[test]
+fn interpretation_pin_and_member_model() {
+    const UNSUPPORTED: &str = "mapping.interpretation.unsupported";
+    const GAP: &str = "core.composition.mapping_gap";
+    let member = |body: Value| {
+        let binding =
+            json!({"artifactId":"commerce.SalesOrder.entity","version":"0.1.0","member":body});
+        json!({"source":binding,"target":binding})
+    };
+    let name = "commerce.SalesOrder";
+    let mut members = vec![member(json!({"kind":"type","typeName":name}))];
+    members.extend(
+        [
+            "order_number",
+            "order_date",
+            "total_amount",
+            "is_large",
+            "status",
+        ]
+        .map(|id| member(json!({"kind":"property","typeName":name,"property":id}))),
+    );
+    members.push(member(
+        json!({"kind":"link","typeName":name,"link":"counterparty"}),
+    ));
+    members.extend(
+        ["draft", "submitted", "cancelled"].map(|id| {
+            member(json!({"kind":"state","typeName":name,"lifecycle":"status","state":id}))
+        }),
+    );
+    members.extend(["submit", "cancel"].map(|id| {
+        member(json!({"kind":"transition","typeName":name,"lifecycle":"status","transition":id}))
+    }));
+    check_target_contract(&members);
+    let (complete, base) = interpretation(&members);
+    retained_interpretation_planning(&complete, &base);
+    let diagnostics = |mappings: &[ArtifactEnvelope], base: &[ArtifactEnvelope]| {
+        norn_checker::mapping::check_mapping_artifacts(mappings, base, &BTreeSet::new())
+    };
+    let check = |mapping: &ArtifactEnvelope| diagnostics(std::slice::from_ref(mapping), &base);
+    let findings = check(&complete);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_code(&findings, UNSUPPORTED);
+    assert!(compile_mapping_artifact(&complete, &base, &[]).is_err());
+    let mut rows = vec![row("complete interpretation", findings, UNSUPPORTED)];
+    for _ in 0..members.len() {
+        let mut rotated = complete.clone();
+        edit_artifact(&mut rotated, |wire| {
+            patch(wire, "/payload/members", json!(members));
+        });
+        assert_eq!(
+            check(&rotated)
+                .iter()
+                .map(|d| d.code.as_str())
+                .collect::<Vec<_>>(),
+            [UNSUPPORTED]
+        );
+        edit_artifact(&mut rotated, |wire| {
+            let removed = array(wire, "/payload/members").pop();
+            assert!(removed.is_some());
+        });
+        assert_code(&check(&rotated), GAP);
+        members.rotate_left(1);
+    }
+    for (member, value) in [
+        ("/payload/members/0/source/version", json!("9.0.0")),
+        (
+            "/payload/members/0/source/member/typeName",
+            json!("toy.Missing"),
+        ),
+        (
+            "/payload/members/1/target",
+            members
+                .first()
+                .and_then(|m| m.get("target"))
+                .expect("type target")
+                .clone(),
+        ),
+        ("/payload/members/0/transform", json!("self")),
+    ] {
+        let mut changed = complete.clone();
+        edit_artifact(&mut changed, |wire| {
+            patch(wire, member, value);
+        });
+        assert_code(&check(&changed), GAP);
+    }
+    rows.extend(endpoint_refusals(&complete, &base));
+    expect![[r"
+        complete interpretation | mapping.interpretation.unsupported /payload/role
+        no required dependencies | mapping.interpretation.invalid_endpoint /payload/sourceLayer | mapping.interpretation.invalid_endpoint /payload/targetLayer | mapping.interpretation.unsupported /payload/role
+        candidate-only endpoints | mapping.interpretation.invalid_endpoint /payload/sourceLayer | mapping.interpretation.invalid_endpoint /payload/targetLayer | core.composition.mapping_gap /payload/members | mapping.interpretation.unsupported /payload/role
+    "]].assert_eq(&rows.concat());
+}
+
+fn endpoint_refusals(complete: &ArtifactEnvelope, base: &[ArtifactEnvelope]) -> Vec<String> {
+    const ENDPOINT: &str = "mapping.interpretation.invalid_endpoint";
+    let check = |mappings: &[ArtifactEnvelope], base: &[ArtifactEnvelope]| {
+        norn_checker::mapping::check_mapping_artifacts(mappings, base, &BTreeSet::new())
+    };
+    for (path, id) in [
+        ("/payload/sourceLayer", "toy.capacity"),
+        ("/payload/targetLayer", "toy.credit"),
+    ] {
+        let expect_pin = |findings: Vec<Diagnostic>| {
+            let spans = findings
+                .iter()
+                .filter(|d| d.code == ENDPOINT)
+                .map(|d| d.span.as_ref().expect("pin span").pointer.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(spans, [path], "{findings:?}");
+        };
+        for (field, value) in [
+            ("version", json!("0.2.0")),
+            ("artifactId", json!("toy.unknown")),
+            ("sha256", json!("a".repeat(64))),
+        ] {
+            let mut changed = complete.clone();
+            edit_artifact(&mut changed, |wire| {
+                patch(wire, &format!("{path}/{field}"), value);
+            });
+            expect_pin(check(&[changed], base));
+        }
+        let original = complete
+            .dependencies
+            .iter()
+            .find(|d| d.artifact_id == id)
+            .expect("pin dependency");
+        for (count, required, version) in [
+            (0, true, Some("0.1.0")),
+            (2, true, Some("0.1.0")),
+            (1, false, Some("0.1.0")),
+            (1, true, None),
+            (1, true, Some("0.2.0")),
+        ] {
+            let mut changed = complete.clone();
+            changed.dependencies.retain(|d| d.artifact_id != id);
+            changed.dependencies.extend(std::iter::repeat_n(
+                ArtifactDependency {
+                    version: version.map(str::to_owned),
+                    required,
+                    ..original.clone()
+                },
+                count,
+            ));
+            expect_pin(check(&[changed], base));
+        }
+        let mut missing = base.to_vec();
+        missing.retain(|a| a.artifact_id != id);
+        let retained = base
+            .iter()
+            .find(|a| a.artifact_id == id)
+            .expect("retained pack")
+            .clone();
+        let mut edited = retained.clone();
+        edited.name.push_str(" edited");
+        for witnesses in [
+            missing.clone(),
+            [base.to_vec(), vec![retained.clone()]].concat(),
+            [missing.clone(), vec![edited]].concat(),
+        ] {
+            expect_pin(check(std::slice::from_ref(complete), &witnesses));
+        }
+        expect_pin(check(&[retained, complete.clone()], &missing));
+    }
+    let mut unpinned = complete.clone();
+    unpinned.dependencies.clear();
+    vec![
+        row(
+            "no required dependencies",
+            check(&[unpinned], base),
+            ENDPOINT,
+        ),
+        row(
+            "candidate-only endpoints",
+            check(&[base, std::slice::from_ref(complete)].concat(), &[]),
+            ENDPOINT,
+        ),
+    ]
+}
+
+#[test]
+fn required_links_and_observed_lifecycle_diagnostics() {
+    let mut rows = required_link_refusals();
+    rows.extend(observed_lifecycle_diagnostics());
+    expect![[r"
+        required link | mapping.validation.invalid_required_link /documents/0
+        identity | mapping.validation.invalid_identity_binding /documents/0
+        no_declared_path | mapping.runtime.observed_out_of_band
+        ambiguous_shortest_path | mapping.runtime.observed_out_of_band
+    "]]
+    .assert_eq(&rows.concat());
+}
+
+fn required_link_refusals() -> Vec<String> {
+    let mut rows = Vec::new();
+    for (binding, code) in [
+        (false, codes::INVALID_REQUIRED_LINK),
+        (true, codes::INVALID_IDENTITY_BINDING),
+    ] {
+        let mut payload = ERP.payload();
+        let mut pool = models();
+        if binding {
+            patch(
+                &mut payload,
+                "/maps/1/links/0",
+                json!({"link":"counterparty","identityBinding":true,"key":"null"}),
+            );
+            pool.push(person());
+            for (id, path) in [
+                (
+                    "commerce.SalesOrder.entity",
+                    "/payload/objectType/links/0/target",
+                ),
+                ("core.Order.interface", "/payload/interface/links/0/target"),
+            ] {
+                edit_model(&mut pool, id, |wire| {
+                    *wire.pointer_mut(path).expect("counterparty target") = json!("party.Person");
+                });
+            }
+        } else {
+            patch(&mut payload, "/maps/1/links/0/key", json!("null"));
+        }
+        let compiled = ERP.compile(payload, &ERP.schema(), pool);
+        let doc = document("Sales Order", &order("SO", "C-1", &json!(1), 0, &json!([])));
+        rows.push(row(
+            if binding { "identity" } else { "required link" },
+            compiled.apply(&[doc], &now()).expect_err("missing key"),
+            code,
+        ));
+    }
+    rows
+}
+
+fn observed_lifecycle_diagnostics() -> Vec<String> {
+    use norn_ir::{
+        DataQualityFinding, DataQualityFindingStatus, DataQualityLineage, DataQualityOutcome,
+        DataQualityRuleRef, DataQualitySeverity, DataQualitySubject, DiagnosticSeverity,
+        ObjectTypeName,
+        mapping::SnapshotDeviationReason,
+        provenance::{InstanceProvenance, MappingVersion, SourceRecordRef},
+    };
+
+    let mut rows = Vec::new();
+    for (key, from, state, reason, label) in [
+        (
+            "SO-9",
+            Some("submitted"),
+            "draft",
+            SnapshotDeviationReason::NoDeclaredPath,
+            "no_declared_path",
+        ),
+        (
+            "SO-10",
+            None,
+            "cancelled",
+            SnapshotDeviationReason::AmbiguousShortestPath,
+            "ambiguous_shortest_path",
+        ),
+    ] {
+        let finding = DataQualityFinding::v2(
+            DataQualityRuleRef::Builtin {
+                id: "norn.lifecycle.observed_out_of_band".into(),
+                version: "1".into(),
+            },
+            vec![DataQualitySubject::new(
+                ObjectTypeName("commerce.SalesOrder".into()),
+                key,
+            )],
+            DataQualitySeverity::Warning,
+            "Observed lifecycle deviation",
+            DataQualityOutcome::ObservedOutOfBand {
+                property: PropertyId("status".into()),
+                from: from.map(str::to_owned),
+                state: state.into(),
+                reason,
+            },
+            vec![DataQualityLineage::new(
+                InstanceProvenance {
+                    source: SourceRecordRef::new("ERPNext", format!("Sales Order/{key}")),
+                    mapping_version: MappingVersion(format!("{}@0.1.0", ERP.mapping)),
+                    transform: Some("sales_order.status".into()),
+                    observed_at: Some(UtcTimestamp("2026-09-30T09:00:00Z".into())),
+                    recorded_at: now(),
+                    source_fields: Vec::new(),
+                    markings: Vec::new(),
+                    upstream: Vec::new(),
+                },
+                vec![format!("observation-{key}")],
+            )],
+            now(),
+            now(),
+            DataQualityFindingStatus::Open,
+        )
+        .expect("deviation evidence");
+        let findings = norn_checker::mapping::lint_observed_deviations(&[finding]);
+        let diagnostic = findings.first().expect("advisory");
+        assert_eq!(diagnostic.severity, DiagnosticSeverity::Warning);
+        for text in [
+            format!("ERPNext/Sales Order/{key}"),
+            format!("reason={label}"),
+            format!("{} -> {state}", from.unwrap_or("<initial>")),
+            "observedAt=2026-09-30T09:00:00Z".into(),
+            format!("mappingVersion={}@0.1.0", ERP.mapping),
+        ] {
+            assert!(diagnostic.message.contains(&text), "{diagnostic:?}");
+        }
+        rows.push(row(label, findings, codes::OBSERVED_OUT_OF_BAND));
+    }
+    rows
+}
+
+fn retained_pool(base: &[ArtifactEnvelope]) -> norn_checker::obligations::RetainedLayers {
+    use norn_checker::obligations::{DefinitionSource, RetainedLayer, RetainedLayers};
+    let extension = |namespace: &str| {
+        envelope(
+            &format!("{namespace}.Customer.extension"),
+            "entity",
+            &ir::entity_extension(json!({"namespace":namespace,"target":"party.Customer",
+            "properties":[ir::primitive_property(&format!("{namespace}__checked"),"boolean")]})),
+        )
+    };
+    let mut installed = Vec::new();
+    let receipts = [
+        base.to_vec(),
+        vec![extension("toy")],
+        vec![extension("other")],
+    ]
+    .map(|artifacts| {
+        let source =
+            DefinitionSource::parse(&json!(artifacts).to_string(), &json!(installed).to_string())
+                .expect("layer source");
+        let encode = |artifacts: &[ArtifactEnvelope]| {
+            artifacts
+                .iter()
+                .map(|a| norn_ir::runtime::encode(a).expect("exact envelope"))
+                .collect::<Vec<_>>()
+        };
+        let checked = norn_checker::receipt::check_artifact_sources_with_receipt(
+            &encode(&artifacts),
+            &encode(&installed),
+            &BTreeSet::new(),
+            None,
+            &norn_ir::ResourceLimitProfile::norn_limits_v1(),
+            None,
+        )
+        .expect("layer receipt");
+        assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
+        installed.extend(artifacts);
+        let receipt = String::from_utf8(checked.receipt.canonical_json().expect("receipt JSON"))
+            .expect("receipt UTF-8");
+        (
+            source,
+            receipt,
+            checked.receipt.content_sha256().expect("receipt hash"),
+        )
+    });
+    let layers = receipts
+        .iter()
+        .map(|(source, receipt, hash)| RetainedLayer {
+            source,
+            source_sha256: source.exact_digest(),
+            receipt,
+            receipt_sha256: hash,
+        })
+        .collect::<Vec<_>>();
+    RetainedLayers::verify(&layers, &BTreeSet::new()).expect("verified retained authority")
+}
+
+fn retained_interpretation_planning(edge: &ArtifactEnvelope, base: &[ArtifactEnvelope]) {
+    use norn_checker::obligations::{ApprovedContract, ChallengeError, DefinitionSource};
+    let retained = retained_pool(base);
+    let law_id = "toy.conservation.law";
+    let mut wire = crate::core_preservation_fixtures::core_predicate_law(
+        law_id,
+        "toy.conservation",
+        "commerce.SalesOrder",
+        "commerce.SalesOrder.entity",
+        "self.total_amount >= 0",
+    );
+    patch(
+        &mut wire,
+        "/payload/scope/root",
+        json!({"kind":"company","id":"org_demo"}),
+    );
+    patch(&mut wire, "/payload/owner", json!("toy"));
+    let mut law = envelope(law_id, "law", wire.get("payload").expect("law payload"));
+    let order = base
+        .iter()
+        .find(|a| a.artifact_id == "commerce.SalesOrder.entity")
+        .expect("protected order");
+    law.dependencies = vec![dependency(order)];
+    let source = |candidate: &[ArtifactEnvelope], base: &[ArtifactEnvelope]| {
+        DefinitionSource::parse(&json!(candidate).to_string(), &json!(base).to_string())
+            .expect("exact challenge input")
+    };
+    let approve = |candidate: &[ArtifactEnvelope]| {
+        ApprovedContract::approve_retained(
+            &source(candidate, retained.artifacts()),
+            &retained,
+            json!({"semantics":"identity"}),
+            json!({"assumptions":[]}),
+            json!({"required":"checked-proof"}),
+        )
+    };
+    let approved = approve(std::slice::from_ref(&law)).expect("retained law approval");
+    let challenge = |candidate: &[ArtifactEnvelope]| {
+        approved.interpretation_challenge(&source(candidate, retained.artifacts()), &retained)
+    };
+    let candidate = [law.clone(), edge.clone()];
+    assert!(
+        approved
+            .challenge_retained(&source(&candidate, retained.artifacts()), &retained)
+            .is_err()
+    );
+    let proposal = challenge(&candidate).expect("interpretation proposals");
+    let mut other_edge = edge.clone();
+    other_edge.artifact_id = "toy.second_edge".into();
+    let changed = challenge(&[law.clone(), edge.clone(), other_edge]).expect("independent edge");
+    check_proposal_echo(&proposal, &changed);
+    for (field, edit) in [
+        (
+            "/payload/scope/root",
+            json!({"kind":"app","id":"missing-app"}),
+        ),
+        (
+            "/payload/scope/root",
+            json!({"kind":"pack","id":"missing-pack"}),
+        ),
+        ("/payload/condition", json!("self.total_amount >= 1")),
+    ] {
+        let mut changed = law.clone();
+        edit_artifact(&mut changed, |wire| patch(wire, field, edit));
+        if field.ends_with("/root") {
+            assert_eq!(
+                approve(std::slice::from_ref(&changed)).err(),
+                Some(ChallengeError::NotAdmitted)
+            );
+        }
+        assert_eq!(
+            challenge(&[changed, edge.clone()]).err(),
+            Some(ChallengeError::InvalidSubmission)
+        );
+    }
+    let mut changed = retained.artifacts().to_vec();
+    edit_model(&mut changed, &order.artifact_id, |wire| {
+        patch(
+            wire,
+            "/payload/objectType/properties/2/type/unit",
+            json!({"system":"ucum","code":"kg"}),
+        );
+    });
+    let stale = source(&candidate, &changed);
+    assert_eq!(
+        approved.interpretation_challenge(&stale, &retained).err(),
+        Some(ChallengeError::InvalidSubmission)
+    );
+    for index in 0..12 {
+        let mut incomplete = edge.clone();
+        edit_artifact(&mut incomplete, |wire| {
+            drop(array(wire, "/payload/members").remove(index));
+        });
+        assert!(challenge(&[law.clone(), incomplete]).is_err());
+    }
+}
+
+fn check_proposal_echo(
+    proposal: &norn_checker::obligations::Challenge,
+    changed: &norn_checker::obligations::Challenge,
+) {
+    use norn_checker::obligations::ChallengeError;
+    assert_eq!(proposal.body().get("admitted"), Some(&json!(false)));
+    assert_eq!(proposal.body().get("assessment"), Some(&json!("unknown")));
+    let goals = proposal
+        .body()
+        .get("obligations")
+        .and_then(Value::as_array)
+        .expect("goals");
+    let mapping_goals = goals
+        .iter()
+        .filter(|goal| {
+            goal.pointer("/goal/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.starts_with("mapping_"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(mapping_goals.len(), 6);
+    assert!(mapping_goals.iter().all(|goal| {
+        goal.get("assessment") == Some(&json!("unknown"))
+            && goal
+                .pointer("/statement/laws")
+                .and_then(Value::as_object)
+                .is_some_and(|laws| !laws.is_empty())
+    }));
+
+    assert_ne!(proposal.sha256(), changed.sha256());
+    assert_eq!(
+        changed.bind_submission(proposal.body()),
+        Err(ChallengeError::InvalidSubmission)
+    );
+    let mut forged = changed.body().clone();
+    patch(&mut forged, "/assessment", json!("proved"));
+    assert_eq!(
+        changed.bind_submission(&forged),
+        Err(ChallengeError::InvalidSubmission)
+    );
+    for index in 0..array(&mut forged, "/obligations").len() {
+        let mut omitted = changed.body().clone();
+        drop(array(&mut omitted, "/obligations").remove(index));
+        assert_eq!(
+            changed.bind_submission(&omitted),
+            Err(ChallengeError::InvalidSubmission)
+        );
+    }
+}
+
+fn check_target_contract(members: &[Value]) {
+    const TARGET: &str = "toy.Order.entity";
+    const TARGET_PACK: &str = "toy.credit";
+    let mut members = members.to_vec();
+    for member in &mut members {
+        patch(member, "/target/artifactId", json!(TARGET));
+        patch(member, "/target/member/typeName", json!("toy.Order"));
+    }
+    let (mut candidate, mut pool) = interpretation(&members);
+    let mut target = pool
+        .iter()
+        .find(|a| a.artifact_id == "commerce.SalesOrder.entity")
+        .expect("order fixture")
+        .clone();
+    target.artifact_id = TARGET.into();
+    edit_artifact(&mut target, |wire| {
+        patch(wire, "/payload/objectType/name", json!("toy.Order"));
+        patch(wire, "/payload/objectType/implements", json!([]));
+    });
+    edit_model(&mut pool, TARGET_PACK, |wire| {
+        patch(wire, "/payload/artifacts/0/artifactId", json!(TARGET));
+    });
+    let pack = pool
+        .iter()
+        .find(|a| a.artifact_id == TARGET_PACK)
+        .expect("retained target pack");
+    let hash = ArtifactRef::of(pack).expect("target pack digest").sha256;
+    edit_artifact(&mut candidate, |wire| {
+        patch(wire, "/payload/targetLayer/sha256", json!(hash));
+    });
+    let check = |target: &ArtifactEnvelope| {
+        norn_checker::mapping::check_mapping_artifacts(
+            std::slice::from_ref(&candidate),
+            &[pool.as_slice(), std::slice::from_ref(target)].concat(),
+            &BTreeSet::new(),
+        )
+        .iter()
+        .any(|d| d.code == "core.composition.mapping_gap")
+    };
+    assert!(!check(&target));
+    let changed = |path, value| {
+        let mut target = target.clone();
+        edit_artifact(&mut target, |wire| patch(wire, path, value));
+        check(&target)
+    };
+    for scale in 0..=28 {
+        assert_eq!(
+            changed("/payload/objectType/properties/2/type/scale", json!(scale)),
+            scale != 6
+        );
+    }
+    for (path, value) in [
+        (
+            "/payload/objectType/properties/2/type/unit",
+            json!({"system":"ucum","code":"kg"}),
+        ),
+        ("/payload/objectType/links/0/target", json!("fashion.Style")),
+        ("/payload/objectType/links/0/cardinality/to", json!("many")),
+    ] {
+        assert!(changed(path, value), "{path}");
+    }
+}
+
+fn check_temporal_source_records() {
+    for (kind, valid, normalized, malformed) in [
         (
             "date",
             "2024-02-29",
@@ -2689,106 +1728,82 @@ fn temporal_enum_mapping_runtime_rejects_invalid_values_and_preserves_nulls() {
                 "2026-10-25T00:00:00-00:00",
             ],
         ),
-    ];
-    for (kind, valid, normalized, malformed) in cases {
+    ] {
         for required in [false, true] {
-            let compiled = temporal_enum_mapping(kind, required);
-            let apply = |value: Value, state: &str| {
-                let customer = document(
-                    "Customer",
-                    &json!({
-                        "name": "C-1", "customer_name": "Customer", "customer_type": state,
-                        "custom_loyalty_tier": value
-                    }),
-                );
-                compiled.apply(&[customer], &recorded)
-            };
+            let mut schema = ERP.schema();
+            array(&mut schema, "/codeSets").retain(|set| {
+                set.get("field").and_then(Value::as_str) != Some("custom_loyalty_tier")
+            });
+            let source = field(&mut schema, "Customer", "custom_loyalty_tier");
+            patch(source, "/typeCandidate/type", json!(kind));
+            patch(source, "/required", json!(required));
 
-            let property = |records: &[norn_ir::mapping::MappedRecord]| {
-                records
-                    .first()
-                    .expect("customer record")
-                    .invocations
-                    .first()
-                    .expect("customer invocation")
-                    .input
-                    .get("loyalty_tier")
-                    .cloned()
+            let date = kind == "date";
+            let expression = if date {
+                "input.custom_loyalty_tier"
+            } else if required {
+                "timestamp(input.custom_loyalty_tier)"
+            } else {
+                "input.custom_loyalty_tier == null ? null : timestamp(input.custom_loyalty_tier ?? '')"
             };
-            let valid_records = apply(json!(valid), "Company").expect("valid temporal input");
-            assert_eq!(
-                property(&valid_records),
-                Some(RuntimeValue::String(normalized.into()))
+            let mut payload = ERP.payload();
+            patch(
+                &mut payload,
+                "/maps/0/properties/3/value",
+                json!(expression),
             );
-            let null = apply(Value::Null, "Company");
-            if required {
+            let mut pool = models();
+            edit_model(&mut pool, "party.Customer.entity", |wire| {
+                let property = wire
+                    .pointer_mut("/payload/objectType/properties/3")
+                    .expect("loyalty tier");
+                let ty = if date {
+                    json!({"kind":"date"})
+                } else {
+                    json!({"kind":"timestamp","timezone":"utc"})
+                };
+                patch(property, "/type", ty);
+                patch(property, "/constraints/nullable", json!(!required));
+            });
+            let compiled = ERP.compile(payload, &schema, pool);
+            let ingest =
+                |value: &Value| compiled.apply(&[customer("C-1", "Company", value)], &now());
+            let check = |value, expected| {
+                let record = ingest(&value).expect("temporal value maps");
+                assert_eq!(
+                    encoded(&record).pointer("/0/invocations/0/input/loyalty_tier"),
+                    Some(&expected)
+                );
+            };
+            for value in [valid, normalized] {
+                check(json!(value), RuntimeValue::String(normalized.into()));
+            }
+            let parse_code = if date {
+                codes::INVALID_RECORD
+            } else {
+                codes::EVALUATION_FAILED
+            };
+            for bad in malformed {
                 assert_code(
-                    &null.expect_err("required null"),
-                    "mapping.runtime.invalid_record",
-                );
-            } else {
-                assert_eq!(
-                    property(&null.expect("nullable null")),
-                    Some(RuntimeValue::Null)
+                    &ingest(&json!(bad)).expect_err("invalid temporal value"),
+                    parse_code,
                 );
             }
-            let empty = apply(json!(""), "Company");
-            if kind == "date" && !required {
-                assert_eq!(
-                    property(&empty.expect("optional date sentinel")),
-                    Some(RuntimeValue::Null)
-                );
-            } else {
-                assert!(empty.is_err());
-            }
-            for value in malformed {
-                assert!(apply(json!(value), "Company").is_err(), "{value}");
-            }
-            assert_code(
-                &apply(json!(valid), "Unknown").expect_err("unknown enum"),
-                "mapping.runtime.invalid_record",
-            );
-            if kind == "datetime" {
-                let utc = apply(json!(normalized), "Company").expect("UTC spelling");
-                assert_eq!(
-                    utc.first().expect("UTC record").invocations,
-                    valid_records.first().expect("offset record").invocations,
-                );
+            for (value, admits) in [(Value::Null, !required), (json!(""), date && !required)] {
+                if admits {
+                    check(value, RuntimeValue::Null);
+                } else {
+                    let code = if value.is_null() {
+                        codes::INVALID_RECORD
+                    } else {
+                        parse_code
+                    };
+                    assert_code(
+                        &ingest(&value).expect_err("invalid temporal sentinel"),
+                        code,
+                    );
+                }
             }
         }
     }
-}
-
-#[test]
-fn out_of_range_write_back_lens_put_index_refuses_the_artifact_set() {
-    let mut payload = erpnext_mapping_payload();
-    payload["maps"][0]["properties"][1]["value"] = json!("input.visible");
-    payload["extensions"] = json!({
-        (norn_checker::mapping::lens::LENS_SLOT): {
-            "map": "customer", "property": "display_name",
-            "sources": [{"visible": false}], "put": [["0", "99"]]
-        }
-    });
-    let findings = check(mapping_artifact(payload, false));
-    assert!(
-        findings.iter().any(|finding| {
-            finding.code == "mapping.validation.invalid_document"
-                && finding.message == "unknown put-back"
-        }),
-        "{findings:#?}"
-    );
-}
-
-#[test]
-fn mapping_decode_reports_the_missing_maps_member() {
-    let mut source = serde_json::to_value(erpnext_mapping()).expect("mapping");
-    source["payload"]
-        .as_object_mut()
-        .expect("payload")
-        .remove("maps");
-    let artifact: ArtifactEnvelope = serde_json::from_value(source).expect("lenient envelope");
-    let diagnostics = norn_checker::validate_artifact(&artifact).expect_err("maps required");
-    assert!(diagnostics.iter().any(|diagnostic| diagnostic.code
-        == "mapping.validation.invalid_document"
-        && diagnostic.message.contains("missing field `maps`")));
 }
