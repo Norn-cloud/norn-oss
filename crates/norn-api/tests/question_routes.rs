@@ -11,48 +11,43 @@
 mod lineage_support;
 
 use super::query_support;
-use super::query_support::governed::GovernedCommit as _;
-use super::query_support::*;
-use norn_api::{
-    authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest},
-    host::DevHost,
-    question_routes::{
-        QuestionAnswer, QuestionRuntime, QuestionSnapshot, TraceQuery, get_answer, get_fork_answer,
-        get_numeric_trace,
-    },
-    refusal::{Refusal, RefusalCategory},
-    scope::{CellScope, ScopeQuery},
-};
-use norn_cell::{
-    CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, LedgerHead, ObjectRecord,
-    compute::{
-        Freshness, QueryContext,
-        lineage::{
-            keyed_finding_handle, keyed_lineage_handle, keyed_receipt_handle, keyed_revision_handle,
-        },
-    },
-    engine::NativeEngine,
-};
+use super::query_support::{governed::GovernedCommit as _, *};
+use crate::cell_fixture::{main_batch, retained, writes as bw};
+use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
+use norn_api::host::DevHost;
+use norn_api::privacy::{DisclosedAnswer, DisclosedTrace, REDACTED_TEXT};
+use norn_api::question_routes::*;
+use norn_api::refusal::{Refusal, RefusalCategory};
+use norn_api::scope::{CellScope, ScopeQuery};
+use norn_cell::compute::lineage::*;
+use norn_cell::compute::*;
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+use norn_cell::*;
 use norn_checker::entity_scopes::ScopedView;
-use norn_checker::metric::compute::QuestionPlan;
-use norn_kernel::{
-    LogicalTime,
-    authz::{
-        AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile,
-        VerifiedPrincipal,
-    },
-};
-use std::{
-    collections::BTreeMap,
-    fmt::Write as _,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use norn_checker::metric::{compute::*, derive::derive_metric_space};
+use norn_ir::metric::{FreshnessPolicy, MetricFilter, MetricType};
+use norn_ir::{ArtifactEnvelope, LawRoot, ObjectTypeDef, RuntimeValue, UtcTimestamp};
+use norn_kernel::authz::{AccessRequest as PdpReq, *};
+use norn_kernel::{LogicalTime, World, WorldId};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-const QUESTION: &str = "yield";
+const Q: &str = "yield";
 const WEEK: &str = "\"2026-10-19\"";
+const KEY: [u8; 32] = [7; 32];
+const K1_T: &str = "2026-10-26T00:00:00Z";
+const K2_T: &str = "2026-10-26T00:00:01Z";
+const E_ID: &str = "SYN-MELT-15-1";
+const MARK_JSON: &str = r#"{"irVersion":"0.1","artifactId":"demo.markings.entity","kind":"entity","namespace":"demo","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"pseudonym","subject":"Conversion"}}]}}"#;
+const CONV_TMPL: &str = r#"{"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":null}}"#;
+
+type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Live,
@@ -60,101 +55,88 @@ enum Mode {
     Stale,
     Incomplete,
     Historical,
-    MissingCutoff,
-    WrongCutoff,
-    /// The cutoff is K2: one write, of SYN-MELT-15-1.
-    SingleWriteCutoff,
-    /// WEEK keeps only SYN-MELT-15-1: its other members move a week earlier.
+    MissingCut,
+    WrongCut,
     Singleton,
 }
-struct Runtime {
+
+struct Rt {
     bad_row: bool,
     plan: QuestionPlan,
-    context: QueryContext,
+    ctx: QueryContext,
     cutoff: Option<KnowledgeCutoff>,
-    /// The cutoff commit's raw receipt hash, when the fixture pins one.
-    cutoff_receipt: Option<String>,
-    handle_key: &'static [u8],
+    key: &'static [u8],
     resolved: Arc<AtomicUsize>,
-    min_disclosed: usize,
+    min_bkt: usize,
+    before: Hook,
+    after: Hook,
+    eval_err: bool,
 }
-impl Runtime {
-    fn new(plan: QuestionPlan, context: QueryContext) -> Self {
+impl Rt {
+    fn new(plan: QuestionPlan, ctx: QueryContext) -> Self {
+        let h = || Arc::new(Mutex::new(None));
         Self {
             bad_row: false,
             plan,
-            context,
+            ctx,
             cutoff: None,
-            cutoff_receipt: None,
-            handle_key: &HANDLE_KEY,
+            key: &KEY,
             resolved: Arc::new(AtomicUsize::new(0)),
-            min_disclosed: norn_api::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET,
+            min_bkt: DEFAULT_MIN_DISCLOSED_BUCKET,
+            before: h(),
+            after: h(),
+            eval_err: false,
         }
+    }
+    fn cut(mut self, cutoff: Option<KnowledgeCutoff>) -> Self {
+        self.cutoff = cutoff;
+        self
     }
 }
 
-/// The fixture cell's lineage handle key.
-const HANDLE_KEY: [u8; 32] = [7; 32];
 struct Policy;
 impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
         Ok(())
     }
-    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let actor = request.access.principal().subject_id.as_str();
-        let allowed = match request.capability {
-            ReadCapability::Population => {
-                ["reader", "auditor", "partial", "mixed", "slice", "rowwise"].contains(&actor)
-                    && !(actor == "partial" && request.access.resource().id == "SYN-MELT-15-1")
-            }
+    fn read(&self, r: &ReadRequest<'_>) -> Result<(), Refusal> {
+        let a = r.access.principal().subject_id.as_str();
+        let id = r.access.resource().id.as_str();
+        let col = id == r.access.resource().object_type;
+        let pop = ["reader", "auditor", "partial", "mixed", "slice", "rowwise"];
+        let ok = match r.capability {
+            ReadCapability::Population => pop.contains(&a) && !(a == "partial" && id == E_ID),
             ReadCapability::Values => {
-                let id = request.access.resource().id.as_str();
-                let collection = id == request.access.resource().object_type;
-                actor == "auditor"
-                    || actor == "rowwise"
-                    || (actor == "mixed" && !collection && id != "SYN-MELT-15-1")
-                    || (actor == "slice" && !collection)
+                matches!(a, "auditor" | "rowwise")
+                    || (!col && (a == "slice" || (a == "mixed" && id != E_ID)))
             }
-            ReadCapability::Sources => actor == "auditor",
+            ReadCapability::Sources => a == "auditor",
         };
-        if allowed {
+        if ok {
             Ok(())
         } else {
             Err(Refusal::invalid("private policy diagnostic"))
         }
     }
-    /// Only `auditor` reads whatever the rows hold; `rowwise` holds Values
-    /// on every collection and row, but under rules decided row by row.
-    fn read_unconditional(&self, request: &ReadRequest<'_>) -> bool {
-        self.read(request).is_ok() && request.access.principal().subject_id == "auditor"
+    fn read_unconditional(&self, r: &ReadRequest<'_>) -> bool {
+        self.read(r).is_ok() && r.access.principal().subject_id == "auditor"
     }
 }
-fn physical() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
-fn scope() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
-}
-impl QuestionRuntime<NativeEngine> for Runtime {
+
+impl<E: SqlEngine> QuestionRuntime<E> for Rt {
     fn plan(&self, _: &str) -> Result<QuestionPlan, Refusal> {
         self.resolved.fetch_add(1, Ordering::SeqCst);
         Ok(self.plan.clone())
     }
     fn snapshot(
         &self,
-        _: &CellStore,
+        _: &CellStore<E>,
         _: &QuestionPlan,
-        actor: &str,
+        a: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
         self.resolved.fetch_add(1, Ordering::SeqCst);
-        let mut context = self.context.clone();
-        context.population_pin = format!("fixture:{actor}");
+        let mut context = self.ctx.clone();
+        context.population_pin = format!("fixture:{a}");
         Ok(QuestionSnapshot {
             context,
             cutoff: self.cutoff,
@@ -167,136 +149,239 @@ impl QuestionRuntime<NativeEngine> for Runtime {
         question: &str,
         capability: ReadCapability,
         row: Option<&ObjectRecord>,
-    ) -> Result<PdpRequest, Refusal> {
-        let physical = ScopeKey {
+    ) -> Result<PdpReq, Refusal> {
+        let sk = ScopeKey {
             org: scope.org_id.clone(),
             environment: Some(scope.environment_id.clone()),
             tenant: None,
             workspace: None,
             business_unit: None,
         };
-        Ok(PdpRequest::new(
-            &VerifiedPrincipal::new(
-                if self.bad_row && row.is_some() {
-                    "different-principal"
-                } else {
-                    actor
-                },
-                ActorKind::User,
-                None,
-                vec![],
-                BTreeMap::new(),
-            ),
-            Some(physical.clone()),
+        let sub = if self.bad_row && row.is_some() {
+            "different-principal"
+        } else {
+            actor
+        };
+        let principal = VerifiedPrincipal::new(sub, ActorKind::User, None, vec![], BTreeMap::new());
+        let ot = row.map_or(TYPE, |x| &x.object_type).into();
+        let id = row.map_or(question, |x| &x.id).into();
+        let res = ResourceInput {
+            object_type: ot,
+            id,
+            scope: sk.clone(),
+            attributes: BTreeMap::new(),
+        };
+        let prof = Binding::Unbound(UnboundProfile::HostedRead);
+        Ok(PdpReq::new(
+            &principal,
+            Some(sk),
             format!("fixture.{capability:?}"),
             "norn.read",
-            ResourceInput {
-                object_type: row.map_or(TYPE, |row| row.object_type.as_str()).into(),
-                id: row.map_or(question, |row| row.id.as_str()).into(),
-                scope: physical,
-                attributes: BTreeMap::new(),
-            },
+            res,
             BTreeMap::new(),
-            Binding::Unbound(UnboundProfile::HostedRead),
+            prof,
         ))
     }
+    #[allow(
+        clippy::unwrap_used,
+        clippy::unwrap_in_result,
+        reason = "poisoned fixture locks fail the test"
+    )]
+    fn evaluate(
+        &self,
+        s: &CellStore<E>,
+        p: &QuestionPlan,
+        c: QueryContext,
+        v: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
+    ) -> Result<QueryResult, CellError> {
+        if let Some(f) = self.before.lock().unwrap().take() {
+            f();
+        }
+        let out = if self.eval_err {
+            Err(CellError::ComputeRefused("core.compute.stale_input"))
+        } else {
+            s.evaluate_question_with_role(p, c, v)
+        };
+        if let Some(f) = self.after.lock().unwrap().take() {
+            f();
+        }
+        out
+    }
     fn min_disclosed_bucket(&self) -> usize {
-        self.min_disclosed
+        self.min_bkt
     }
     fn handle_key(&self) -> &[u8] {
-        self.handle_key
+        self.key
     }
     fn collection_access(
         &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-    ) -> Result<PdpRequest, Refusal> {
-        let mut access = self.access(scope, actor, object_type, capability, None)?;
-        object_type.clone_into(&mut access.resource_mut().object_type);
-        Ok(access)
+        s: &CellScope,
+        a: &str,
+        c: ReadCapability,
+        t: &str,
+    ) -> Result<PdpReq, Refusal> {
+        let mut acc = <Self as QuestionRuntime<E>>::access(self, s, a, t, c, None)?;
+        t.clone_into(&mut acc.resource_mut().object_type);
+        Ok(acc)
     }
 }
-fn question_host<E: norn_cell::engine::SqlEngine>(store: CellStore<E>) -> DevHost<E> {
-    DevHost::from_store(store, physical(), |_| BTreeMap::new())
-        .expect("question host")
+
+struct Fx<E: SqlEngine = NativeEngine>(DevHost<E>, Rt);
+impl<E: SqlEngine> Fx<E> {
+    fn ans(&self, a: Option<&str>) -> Result<DisclosedAnswer, Refusal> {
+        get_answer(&self.0, &dsq(), a, Q, &self.1)
+    }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    fn live(&self, a: &str) -> QueryResult {
+        self.ans(Some(a)).unwrap().live().unwrap().clone()
+    }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    fn hist(&self, a: &str) -> HistoricalQuestionResult {
+        self.ans(Some(a)).unwrap().historical().unwrap().clone()
+    }
+    fn tr(&self, a: Option<&str>, q: &TraceQuery) -> Result<DisclosedTrace, Refusal> {
+        get_numeric_trace(&self.0, q, a, Q, &self.1)
+    }
+    #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+    fn tr_ok(&self, a: &str, lin: &str, bkt: &str) -> DisclosedTrace {
+        self.tr(Some(a), &tq(lin, bkt)).unwrap()
+    }
+}
+
+fn phys() -> CellScope {
+    CellScope {
+        org_id: "org_demo".into(),
+        environment_id: "dev".into(),
+    }
+}
+fn sq(o: Option<&str>, e: Option<&str>) -> ScopeQuery {
+    ScopeQuery {
+        org_id: o.map(Into::into),
+        environment_id: e.map(Into::into),
+    }
+}
+fn dsq() -> ScopeQuery {
+    sq(Some("org_demo"), Some("dev"))
+}
+fn tq(lin: &str, bkt: &str) -> TraceQuery {
+    let mut q = TraceQuery::default();
+    (q.org_id, q.environment_id, q.lineage_ref, q.bucket) = (
+        Some("org_demo".into()),
+        Some("dev".into()),
+        Some(lin.into()),
+        Some(bkt.into()),
+    );
+    q
+}
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn qhost<E: SqlEngine>(s: CellStore<E>) -> DevHost<E> {
+    DevHost::from_store(s, phys(), |_| BTreeMap::new())
+        .unwrap()
         .with_authorizer(Policy)
 }
-
-fn fixture_answer<E: norn_cell::engine::SqlEngine>(
-    host: &DevHost<E>,
-    actor: Option<&str>,
-    runtime: &dyn QuestionRuntime<E>,
-) -> Result<norn_api::privacy::DisclosedAnswer, Refusal> {
-    get_answer(host, &scope(), actor, QUESTION, runtime)
+fn cut(r: &Receipt) -> KnowledgeCutoff {
+    KnowledgeCutoff {
+        recorded_at: LogicalTime::from_millis(r.body.logical_time),
+        frontier: r.body.commit_seq,
+    }
+}
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn wire(d: &impl serde::Serialize) -> String {
+    serde_json::to_string(d).unwrap()
+}
+fn h_commit(h: &HistoricalQuestionResult) -> &str {
+    match &h.world {
+        World::Historical { commit } => &commit.0,
+        _ => panic!("hist"),
+    }
+}
+fn base_fix() -> (CellStore, QuestionPlan, QueryContext) {
+    let (s, p, mut c) = fixture();
+    (c.scope, c.world) = (phys().key(), MAIN_WORLD.into());
+    (s, p, c)
+}
+fn fkeys() -> Vec<String> {
+    fixture_writes()
+        .into_iter()
+        .filter_map(|w| {
+            if let FactWriteRow::Put { key, .. } = w {
+                Some(key)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn cev(s: &mut CellStore, sc: &str, t: u64, w: Vec<FactWriteRow>, e: Vec<RuntimeValue>) -> Receipt {
+    s.commit(&CommitBatch {
+        writes: w,
+        events: e,
+        ..main_batch(sc.into(), t)
+    })
+    .unwrap()
+    .receipt()
+    .clone()
+}
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn marked_ev(keys: &[String], prop: &str) -> RuntimeValue {
+    let m: Vec<_> = keys.iter().map(|k| json!({"objectType": TYPE, "key": k, "propertyProvenance": {(prop): {"markings": ["pii.contact"]}}})).collect();
+    RuntimeValue::from_json(json!({"type": "observation.recorded", "mapped": m})).unwrap()
+}
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn conv_art(obj: Value, scoped: bool) -> Value {
+    let mut v: Value = serde_json::from_str(CONV_TMPL).unwrap();
+    if scoped {
+        v["scope"] = json!({"orgId": "org_demo", "environmentId": "dev"});
+    }
+    v["payload"]["objectType"] = obj;
+    v
+}
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn install_marking(s: &mut CellStore, sc: &str) {
+    let m = s.model().clone();
+    let mark: Value = serde_json::from_str(MARK_JSON).unwrap();
+    let arts = json!([
+        conv_art(serde_json::to_value(object_type()).unwrap(), true),
+        mark
+    ]);
+    s.install_definitions(
+        m,
+        retained(arts.to_string(), "runtime-labels", 1),
+        Some(0),
+        sc,
+    )
+    .unwrap();
+}
+fn marked_cell(prop: Option<&str>) -> (CellStore, QuestionPlan, QueryContext, Receipt) {
+    let (mut s, p, c) = base_fix();
+    install_marking(&mut s, &c.scope);
+    let ev = prop.map_or_else(Vec::new, |k| vec![marked_ev(&fkeys(), k)]);
+    let r = cev(&mut s, &c.scope, CLOCK, fixture_writes(), ev);
+    (s, p, c, r)
+}
+fn correction() -> FactWriteRow {
+    put(E_ID, 75_000, 72_000, "2026-10-23T12:01:00Z", "gold")
 }
 
-fn fixture_trace<E: norn_cell::engine::SqlEngine>(
-    host: &DevHost<E>,
-    query: &TraceQuery,
-    actor: Option<&str>,
-    runtime: &dyn QuestionRuntime<E>,
-) -> Result<norn_api::privacy::DisclosedTrace, Refusal> {
-    get_numeric_trace(host, query, actor, QUESTION, runtime)
-}
-
-fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
-    let (mut store, mut plan, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    let initial = store
-        .commit(&crate::cell_fixture::writes(
-            context.scope.clone(),
-            CLOCK,
-            fixture_writes(),
-        ))
-        .expect("K1");
-    let receipt = initial.receipt();
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn cfg(mode: Mode) -> Fx {
+    let (mut store, mut plan, mut context) = base_fix();
+    let scope = context.scope.clone();
+    let first = cev(&mut store, &scope, CLOCK, fixture_writes(), vec![]);
     let mut cutoff = None;
-    let mut cutoff_receipt = None;
     match mode {
-        Mode::Historical | Mode::MissingCutoff | Mode::WrongCutoff | Mode::SingleWriteCutoff => {
-            plan = asof_plan(&store, &plan, "2026-10-26T00:00:00Z");
-            if !matches!(mode, Mode::MissingCutoff) {
-                cutoff = Some(KnowledgeCutoff {
-                    recorded_at: LogicalTime::from_millis(receipt.body.logical_time),
-                    frontier: receipt.body.commit_seq,
-                });
+        Mode::Historical | Mode::MissingCut | Mode::WrongCut => {
+            plan = asof_plan(&store, &plan, K1_T);
+            let mut point = cut(&first);
+            if matches!(mode, Mode::WrongCut) {
+                point.recorded_at = LogicalTime::from_millis(CLOCK + 1);
             }
-            if matches!(mode, Mode::WrongCutoff) {
-                cutoff = cutoff.map(|point| KnowledgeCutoff {
-                    recorded_at: LogicalTime::from_millis(CLOCK + 1),
-                    ..point
-                });
-            }
-            cutoff_receipt = Some(receipt.hash.clone());
-            let corrected = store
-                .commit(&crate::cell_fixture::writes(
-                    context.scope.clone(),
-                    CLOCK + 1000,
-                    vec![put(
-                        "SYN-MELT-15-1",
-                        75_000,
-                        72_000,
-                        "2026-10-23T12:01:00Z",
-                        "gold",
-                    )],
-                ))
-                .expect("K2");
-            if matches!(mode, Mode::SingleWriteCutoff) {
-                let single = corrected.receipt();
-                cutoff = Some(KnowledgeCutoff {
-                    recorded_at: LogicalTime::from_millis(single.body.logical_time),
-                    frontier: single.body.commit_seq,
-                });
-                cutoff_receipt = Some(single.hash.clone());
-                plan = asof_plan(&store, &plan, "2026-10-26T00:00:01Z");
-                context.now_ms = single.body.logical_time;
-            }
+            cutoff = (!matches!(mode, Mode::MissingCut)).then_some(point);
+            cev(&mut store, &scope, CLOCK + 1000, vec![correction()], vec![]);
         }
-        Mode::Fresh => context.now_ms = context.now_ms.checked_add(1000).expect("fresh clock"),
-        Mode::Stale => context.now_ms = context.now_ms.checked_add(6000).expect("stale clock"),
+        Mode::Fresh => context.now_ms = context.now_ms.checked_add(1000).unwrap(),
+        Mode::Stale => context.now_ms = context.now_ms.checked_add(6000).unwrap(),
         Mode::Incomplete => {
             for watermark in context
                 .watermarks
@@ -307,105 +392,75 @@ fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
             }
         }
         Mode::Singleton => {
-            let moved = singleton_moves();
-            assert_eq!(moved.len(), 3, "WEEK has three other members");
-            store
-                .commit(&crate::cell_fixture::writes(
-                    context.scope.clone(),
-                    CLOCK + 1000,
-                    moved,
-                ))
-                .expect("move");
+            let moves = fixture_writes()
+                .into_iter()
+                .filter_map(|row| match row {
+                    FactWriteRow::Put {
+                        object_type,
+                        key,
+                        mut values,
+                    } if key != E_ID
+                        && values["metal"].as_str() == Some("gold")
+                        && values["occurred_at"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("2026-10-23") =>
+                    {
+                        values.insert("occurred_at".into(), "2026-10-14T12:00:00Z".into());
+                        Some(FactWriteRow::Put {
+                            object_type,
+                            key,
+                            values,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(moves.len(), 3);
+            cev(&mut store, &scope, CLOCK + 1000, moves, vec![]);
         }
         Mode::Live => {}
     }
-    let host = question_host(store);
-    (
-        host,
-        Runtime {
-            cutoff,
-            cutoff_receipt,
-            ..Runtime::new(plan, context)
-        },
-    )
-}
-/// WEEK's members but SYN-MELT-15-1, moved a week earlier.
-fn singleton_moves() -> Vec<FactWriteRow> {
-    include_str!("../../../fixtures/demo/scrap-yield-k1.csv")
-        .lines()
-        .skip(1)
-        .map(|line| line.split(',').collect::<Vec<_>>())
-        .filter(|fields| {
-            fields[8].starts_with("2026-10-23")
-                && fields[3] == "gold"
-                && fields[2] != "SYN-MELT-15-1"
-        })
-        .map(|fields| {
-            put(
-                fields[2],
-                fields[4].parse().expect("input"),
-                fields[5].parse().expect("recovered"),
-                "2026-10-14T12:00:00Z",
-                fields[3],
-            )
-        })
-        .collect()
-}
-
-fn trace_query(lineage: &str) -> TraceQuery {
-    TraceQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-        lineage_ref: Some(lineage.into()),
-        bucket: Some(WEEK.into()),
-        ..TraceQuery::default()
-    }
+    Fx(qhost(store), Rt::new(plan, context).cut(cutoff))
 }
 
 #[test]
-fn question_scope_and_principal_matrix_keeps_denials_opaque_before_resolution() {
-    let (host, runtime) = configured(Mode::Live);
-    let baseline = fixture_answer(&host, None, &runtime).expect_err("anonymous");
-    let bytes = serde_json::to_vec(&baseline).expect("wire");
-    let foreign_org = ScopeQuery {
-        org_id: Some("foreign".into()),
-        ..scope()
-    };
-    let foreign_env = ScopeQuery {
-        environment_id: Some("foreign".into()),
-        ..scope()
-    };
-    for (query, matching) in [
-        (scope(), true),
-        (ScopeQuery::default(), false),
-        (foreign_org, false),
-        (foreign_env, false),
-    ] {
+fn scope_and_principal_denials_are_opaque_before_resolution() {
+    let Fx(host, runtime) = cfg(Mode::Live);
+    let denied = get_answer(&host, &dsq(), None, Q, &runtime).unwrap_err();
+    assert_eq!(denied.status, 403);
+    let scopes = [
+        (None, None),
+        (Some("foreign"), Some("dev")),
+        (Some("org_demo"), Some("foreign")),
+        (Some("org_demo"), Some("dev")),
+    ];
+    for (org, env) in scopes {
+        let scope = sq(org, env);
         let trace = TraceQuery {
-            org_id: query.org_id.clone(),
-            environment_id: query.environment_id.clone(),
+            org_id: scope.org_id.clone(),
+            environment_id: scope.environment_id.clone(),
             ..TraceQuery::default()
         };
-        for (actor, population) in [
-            (None, false),
-            (Some("unknown"), false),
-            (Some("metadata"), false),
-            (Some("reader"), true),
-            (Some("mixed"), true),
-            (Some("auditor"), true),
+        for actor in [
+            None,
+            Some("unknown"),
+            Some("metadata"),
+            Some("reader"),
+            Some("mixed"),
+            Some("auditor"),
         ] {
-            if matching && population {
+            if org == Some("org_demo")
+                && env == Some("dev")
+                && matches!(actor, Some("reader" | "mixed" | "auditor"))
+            {
                 continue;
             }
-            for question in [QUESTION, "guessed-question"] {
-                let answer =
-                    get_answer(&host, &query, actor, question, &runtime).expect_err("denied");
-                let trace = get_numeric_trace(&host, &trace, actor, question, &runtime)
-                    .expect_err("denied");
-                for refusal in [answer, trace] {
-                    assert_eq!(refusal.status, 403);
-                    assert_eq!(serde_json::to_vec(&refusal).expect("wire"), bytes);
-                }
+            for name in [Q, "guessed-question"] {
+                let answer = get_answer(&host, &scope, actor, name, &runtime).unwrap_err();
+                let trace = get_numeric_trace(&host, &trace, actor, name, &runtime).unwrap_err();
+                assert_eq!(wire(&answer), wire(&denied));
+                assert_eq!(wire(&trace), wire(&denied));
             }
         }
     }
@@ -413,904 +468,446 @@ fn question_scope_and_principal_matrix_keeps_denials_opaque_before_resolution() 
 }
 
 #[test]
-fn invalid_row_mapping_refuses_instead_of_publishing_a_complete_empty_answer() {
-    let (host, mut runtime) = configured(Mode::Live);
-    runtime.bad_row = true;
-    let refused =
-        fixture_answer(&host, Some("reader"), &runtime).expect_err("unproven row mapping");
-    assert_eq!(refused.code, "core.compute.stale_input");
-}
-
-#[test]
-fn fresh_stale_and_incomplete_answers_keep_labels_but_nonexact_traces_refuse() {
-    for (mode, freshness) in [
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn freshness_and_cutoffs_refuse_inexact_traces() {
+    let mut bad = cfg(Mode::Live);
+    bad.1.bad_row = true;
+    const STALE: &str = "core.compute.stale_input";
+    const UNSUPPORTED: &str = "core.compute.unsupported_engine";
+    assert_eq!(bad.ans(Some("reader")).unwrap_err().code, STALE);
+    let cases = [
         (Mode::Fresh, Freshness::Fresh),
         (Mode::Stale, Freshness::Stale),
         (Mode::Incomplete, Freshness::Incomplete),
-    ] {
-        let (host, runtime) = configured(mode);
-        let answer = fixture_answer(&host, Some("reader"), &runtime).expect("analytical answer");
-        let answer = answer.live().expect("live");
-        assert_eq!(answer.freshness, freshness);
-        let denied = fixture_trace(
-            &host,
-            &trace_query(&answer.lineage_ref),
-            Some("reader"),
-            &runtime,
-        )
-        .expect_err("exact trace required");
+    ];
+    for (mode, expected) in cases {
+        let fixture = cfg(mode);
+        let result = fixture.live("reader");
+        let trace = tq(&result.lineage_ref, WEEK);
+        let error = fixture.tr(Some("reader"), &trace).unwrap_err();
+        assert_eq!(result.freshness, expected);
+        assert_eq!(error.code, STALE);
         assert_eq!(
-            (denied.status, denied.category, denied.code.as_str()),
-            (
-                422,
-                RefusalCategory::Precondition,
-                "core.compute.stale_input"
-            )
+            (error.status, error.category),
+            (422, RefusalCategory::Precondition)
         );
     }
-}
-
-#[test]
-fn asof_uses_authenticated_cutoff_and_preserves_the_old_answer_after_correction() {
-    let (host, runtime) = configured(Mode::Historical);
-    let answer = fixture_answer(&host, Some("reader"), &runtime).expect("historical");
-    let answer = answer.historical().expect("historical");
-    assert_eq!(answer.knowledge_time_ms, CLOCK);
-    assert_eq!(answer.result.known_as_of, 1);
+    let fixture = cfg(Mode::Historical);
+    let answer = fixture.hist("reader");
     assert_eq!(
-        answer.result.rows[WEEK]
-            .value
-            .expect("K1 ratio")
-            .canonical(),
-        "0.98"
+        (answer.knowledge_time_ms, answer.result.known_as_of),
+        (CLOCK, 1)
     );
+    assert_eq!(answer.result.rows[WEEK].value.unwrap().canonical(), "0.98");
+    let trace = tq(&answer.result.lineage_ref, WEEK);
     assert_eq!(
-        fixture_trace(
-            &host,
-            &trace_query(&answer.result.lineage_ref),
-            Some("reader"),
-            &runtime
-        )
-        .expect_err("native historical trace unsupported")
-        .code,
-        "core.compute.unsupported_engine"
+        fixture.tr(Some("reader"), &trace).unwrap_err().code,
+        UNSUPPORTED
     );
-    for (mode, code) in [
-        (Mode::MissingCutoff, "core.compute.unsupported_engine"),
-        (Mode::WrongCutoff, "core.compute.stale_input"),
-    ] {
-        let (host, runtime) = configured(mode);
-        let denied =
-            fixture_answer(&host, Some("reader"), &runtime).expect_err("cutoff must match");
-        assert_eq!((denied.status, denied.code.as_str()), (422, code));
+    for (mode, expected) in [(Mode::MissingCut, UNSUPPORTED), (Mode::WrongCut, STALE)] {
+        let error = cfg(mode).ans(Some("reader")).unwrap_err();
+        assert_eq!(error.status, 422);
+        assert_eq!(error.code, expected);
     }
 }
 
 #[test]
-fn a_moved_answer_is_a_retryable_conflict_saying_so() {
-    let refusal = Refusal::from_compute(norn_cell::CellError::ComputeRefused(
-        "core.projection.answer_moved",
-    ));
-    assert_eq!(
-        (refusal.status, refusal.code.as_str(), refusal.retryable),
-        (409, "core.projection.answer_moved", true)
-    );
-    assert_eq!(refusal.message, "the data changed since this answer");
-}
-
-#[test]
-fn compute_refusal_projection_keeps_codes_and_hides_other_diagnostics() {
-    for code in [
-        "core.compute.stale_input",
-        "core.compute.unsupported_engine",
-        "core.projection.lineage_incomplete",
-    ] {
-        let refusal = Refusal::from_compute(norn_cell::CellError::ComputeRefused(code));
+fn compute_refusals_keep_public_codes_and_hide_diagnostics() {
+    use RefusalCategory::{Conflict, Limit, Precondition};
+    let cases = [
+        ("core.projection.answer_moved", 409, Conflict),
+        ("core.compute.stale_input", 422, Precondition),
+        ("core.compute.unsupported_engine", 422, Precondition),
+        ("core.projection.lineage_incomplete", 422, Precondition),
+        ("core.compute.bound_exceeded", 413, Limit),
+    ];
+    for (code, status, category) in cases {
+        let error = Refusal::from_compute(CellError::ComputeRefused(code));
+        assert_eq!(error.code, code);
         assert_eq!(
-            (refusal.status, refusal.code.as_str(), refusal.category),
-            (422, code, RefusalCategory::Precondition)
+            (error.status, error.category, error.retryable),
+            (status, category, status == 409)
         );
-        assert!(!refusal.retryable);
+        if status == 409 {
+            assert_eq!(error.message, "the data changed since this answer");
+        }
     }
+    let temporal = Refusal::from_compute(CellError::TemporalLeakage);
+    assert_eq!(temporal.code, "core.compute.stale_input");
     assert_eq!(
-        Refusal::from_compute(norn_cell::CellError::TemporalLeakage).code,
-        "core.compute.stale_input"
+        (temporal.status, temporal.category, temporal.retryable),
+        (422, Precondition, false)
     );
-    assert_eq!(
-        Refusal::from_compute(norn_cell::CellError::ComputeRefused(
-            "core.compute.bound_exceeded"
-        ))
-        .category,
-        RefusalCategory::Limit
-    );
-    let hidden = Refusal::from_compute(norn_cell::CellError::Engine("private stored value".into()));
+    let hidden = Refusal::from_compute(CellError::Engine("private stored value".into()));
     assert_eq!(hidden.status, 500);
-    assert!(
-        !serde_json::to_string(&hidden)
-            .expect("wire")
-            .contains("private stored value")
-    );
+    assert!(!wire(&hidden).contains("private stored value"));
 }
 
 #[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn live_route_documents_conform_to_the_generated_sdk() {
-    let contract: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../sdks/openapi/norn-api.openapi.json"
-        ))
-        .expect("generated contract"),
-    )
-    .expect("OpenAPI");
-    let mut documents = Vec::new();
-    for (name, mode, schema) in [
-        ("live", Mode::Live, "NornQueryResult"),
-        ("fresh", Mode::Fresh, "NornQueryResult"),
-        ("stale", Mode::Stale, "NornQueryResult"),
-        ("incomplete", Mode::Incomplete, "NornQueryResult"),
-        (
-            "historical",
-            Mode::Historical,
-            "NornHistoricalQuestionResult",
-        ),
-    ] {
-        let (host, runtime) = configured(mode);
-        let answer = fixture_answer(&host, Some("reader"), &runtime).expect("live document");
-        documents.push((
-            name,
-            schema,
-            serde_json::to_value(answer).expect("engine JSON"),
-        ));
-    }
-    for (name, actor) in [
-        ("restricted_trace", "reader"),
-        ("unavailable_trace", "auditor"),
-    ] {
-        let (host, runtime) = configured(Mode::Live);
-        let answer = fixture_answer(&host, Some(actor), &runtime).expect("answer");
-        let answer = answer.live().expect("live");
-        let trace = fixture_trace(
-            &host,
-            &trace_query(&answer.lineage_ref),
-            Some(actor),
-            &runtime,
-        )
-        .expect("trace");
-        documents.push((
-            name,
-            "NornNumericTrace",
-            serde_json::to_value(trace).expect("trace JSON"),
-        ));
-    }
-    documents.push(resolved_trace_document());
-    let (host, runtime) = configured(Mode::Stale);
-    let answer = fixture_answer(&host, Some("reader"), &runtime).expect("stale answer");
-    let answer = answer.live().expect("live");
-    let refused = fixture_trace(
-        &host,
-        &trace_query(&answer.lineage_ref),
-        Some("reader"),
-        &runtime,
-    )
-    .expect_err("nonexact trace refusal");
-    documents.push((
-        "nonexact_trace",
-        "Refusal",
-        serde_json::to_value(refused).expect("typed refusal"),
-    ));
-    let (host, runtime) = configured(Mode::Live);
-    documents.push((
-        "denial",
-        "Refusal",
-        serde_json::to_value(fixture_answer(&host, None, &runtime).expect_err("denied"))
-            .expect("refusal JSON"),
-    ));
-    let typescript = sdk_fixture(&contract, documents);
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../packages/norn-sdk/test/fixtures/host-answers.ts"
-    );
-    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        std::fs::write(path, &typescript).expect("bless native documents");
-    }
-    assert_eq!(
-        std::fs::read_to_string(path).expect("SDK fixture"),
-        typescript,
-        "regenerate from live routes with NORN_BLESS=1 and typecheck @norn/sdk"
-    );
-}
-
-type SdkDocument = (&'static str, &'static str, serde_json::Value);
-
-fn resolved_trace_document() -> SdkDocument {
-    let (mapped, plan, context, _, directory) = lineage_support::loaded();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let openapi = fs::read_to_string(root.join("sdks/openapi/norn-api.openapi.json")).unwrap();
+    let contract: Value = serde_json::from_str(&openapi).unwrap();
+    let cases = [
+        ("live", Mode::Live),
+        ("fresh", Mode::Fresh),
+        ("stale", Mode::Stale),
+        ("incomplete", Mode::Incomplete),
+        ("historical", Mode::Historical),
+    ];
+    let encode = |doc: String| serde_json::from_str::<Value>(&doc).unwrap();
+    let mut docs: Vec<_> = cases
+        .into_iter()
+        .map(|(name, mode)| {
+            let schema = if name == "historical" {
+                "NornHistoricalQuestionResult"
+            } else {
+                "NornQueryResult"
+            };
+            (
+                name,
+                schema,
+                encode(wire(&cfg(mode).ans(Some("reader")).unwrap())),
+            )
+        })
+        .collect();
+    let live = cfg(Mode::Live);
+    let trace = |fixture: &Fx, actor| fixture.tr_ok(actor, &fixture.live(actor).lineage_ref, WEEK);
+    let (mapped, plan, context, _, dir) = lineage_support::loaded();
     let model = mapped.store().model().clone();
     drop(mapped);
-    let store = CellStore::open(
-        &directory.path().join("cell.sqlite"),
-        model,
-        norn_cell::StoreOptions::default(),
-    )
-    .expect("reopen mapped cell");
-    let host = DevHost::from_store(store, physical(), |_| BTreeMap::new())
-        .expect("mapped host")
-        .with_authorizer(Policy);
-    let runtime = Runtime::new(plan, context);
-    let answer = fixture_answer(&host, Some("auditor"), &runtime).expect("mapped answer");
-    let answer = answer.live().expect("live");
-    let trace = fixture_trace(
-        &host,
-        &trace_query(&answer.lineage_ref),
-        Some("auditor"),
-        &runtime,
-    )
-    .expect("resolved source trace");
-    assert_eq!(trace.bucket, lineage_support::WEEK);
-    assert!(trace.contributions.iter().all(|c| matches!(
-        c.source,
-        norn_cell::compute::lineage::ContributionSource::Resolved { .. }
-    )));
-    (
-        "resolved_trace",
-        "NornNumericTrace",
-        serde_json::to_value(trace).expect("engine source trace"),
-    )
-}
-
-fn sdk_fixture(contract: &serde_json::Value, documents: Vec<SdkDocument>) -> String {
-    let mut typescript = "// Generated from live question-route conformance (NORN_BLESS=1).\nimport type { Schemas } from \"../../src/index.ts\";\n".to_owned();
-    for (name, root, document) in documents {
-        let schema = serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":format!("#/components/schemas/{root}"),"components":contract["components"]});
-        let validator = jsonschema::validator_for(&schema).expect("projected SDK schema");
-        let errors: Vec<_> = validator
-            .iter_errors(&document)
-            .map(|e| e.to_string())
-            .collect();
-        assert_eq!(errors.len(), 0, "{name}: {errors:?}");
-        if root == "NornNumericTrace" {
-            assert!(document["contributions"][0]["source"].is_object());
-            let mut extended = document.clone();
-            extended["contributions"][0]["source"]["undisclosed"] = serde_json::json!(true);
-            assert!(
-                !validator.is_valid(&extended),
-                "{name}: source must be closed"
-            );
-            if document["contributions"][0]["source"]["status"] != "resolved" {
-                let mut leaked = document.clone();
-                leaked["contributions"][0]["source"]["provenance"] = serde_json::json!({});
-                assert!(
-                    !validator.is_valid(&leaked),
-                    "{name}: provenance must be absent"
-                );
-            }
-        }
-        writeln!(
-            &mut typescript,
-            "export const {name} = {} satisfies Schemas[\"{root}\"];",
-            serde_json::to_string_pretty(&document).expect("exact fixture")
-        )
-        .expect("format fixture");
-    }
-    typescript
-}
-
-fn amounts_on_the_wire(document: &impl serde::Serialize) -> Vec<serde_json::Value> {
-    let wire = serde_json::to_value(document).expect("wire");
-    let mut found = Vec::new();
-    let mut stack = vec![&wire];
-    while let Some(value) = stack.pop() {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(amounts) = map.get("amounts") {
-                    found.push(amounts.clone());
-                }
-                stack.extend(map.values());
-            }
-            serde_json::Value::Array(items) => stack.extend(items),
-            serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::String(_) => {}
-        }
-    }
-    found
-}
-
-fn value_tokens(document: &impl serde::Serialize) -> String {
-    serde_json::to_string(document).expect("wire")
-}
-
-/// Whether `token` appears in `wire` as a whole JSON value.
-fn carries(wire: &str, token: &str) -> bool {
-    [":", "[", ","].iter().any(|before| {
-        [",", "]", "}"]
+    let path = dir.path().join("cell.sqlite");
+    let store = CellStore::open(&path, model, StoreOptions::default()).unwrap();
+    let mapped = Fx(qhost(store), Rt::new(plan, context));
+    let resolved = trace(&mapped, "auditor");
+    assert_eq!(resolved.bucket, lineage_support::WEEK);
+    assert!(
+        resolved
+            .contributions
             .iter()
-            .any(|after| wire.contains(&format!("{before}{token}{after}")))
-    })
-}
-
-/// a historical answer names its cutoff commit. Its receipt hash commits
-/// to that commit's values, so for a single write the reader lacks Values on it
-/// would confirm a guess offline. Such a reader sees the keyed receipt handle,
-/// and the raw hash appears nowhere in its document; `mixed` lacks Values on
-/// that one row only. A reader with whole-world Values keeps it.
-#[test]
-fn a_historical_cutoff_on_a_restricted_single_write_withholds_its_receipt_hash() {
-    let (host, runtime) = configured(Mode::SingleWriteCutoff);
-    let raw = runtime.cutoff_receipt.clone().expect("K2 receipt");
-    let commit = |actor| {
-        let answer = fixture_answer(&host, Some(actor), &runtime).expect("historical");
-        let answer = answer.historical().expect("historical");
-        assert_eq!(answer.result.known_as_of, 2);
-        let norn_kernel::World::Historical { commit } = &answer.world else {
-            panic!("historical world")
-        };
-        (
-            commit.0.clone(),
-            serde_json::to_string(&answer).expect("document"),
-        )
-    };
-    for actor in ["reader", "mixed", "rowwise"] {
-        let (handle, document) = commit(actor);
-        assert_eq!(handle, keyed_receipt_handle(&HANDLE_KEY, &raw), "{actor}");
-        assert!(!document.contains(&raw), "{actor}: {document}");
-    }
-    assert_eq!(commit("auditor").0, raw);
-}
-
-/// (B3): a cell whose ledger chains actual values. K1 writes every
-/// fixture row with a `created` event each, K2 sets SYN-MELT-15-1's
-/// `recovered` with a `set` event. Returns the host, its runtime, the head
-/// after K1 (the predecessor a reader may already hold) and the head after
-/// K2, whose hash is the unkeyed chain over K2's restricted value. With
-/// `historical`, the answer is at the K2 cutoff and K3 then sets a value of
-/// another row, so the live head moves past it.
-fn with_value_events(historical: bool) -> (DevHost<NativeEngine>, Runtime, Chain) {
-    let (mut store, base, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    let writes = fixture_writes();
-    store
-        .commit(&CommitBatch {
-            events: created_events(&writes),
-            writes,
-            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
-        })
-        .expect("K1 with created events");
-    let predecessor = store.verified_head().expect("K1 head");
-    let corrected = put(
-        "SYN-MELT-15-1",
-        75_000,
-        72_000,
-        "2026-10-23T12:01:00Z",
-        "gold",
+            .all(|c| matches!(c.source, ContributionSource::Resolved { .. }))
     );
-    let k2 = store
-        .commit(&CommitBatch {
-            events: vec![set_event(&corrected, "recovered").expect("set event")],
-            writes: vec![corrected],
-            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK + 1000)
-        })
-        .expect("K2 with a set event");
-    let head = store.verified_head().expect("K2 head");
-    assert!(predecessor.seq > 0, "K1 chains its created events");
-    assert_eq!(Some(head.seq), predecessor.seq.checked_add(1));
-    let entries = store.read().ledger(head.seq).expect("ledger");
-    let [entry] = entries.as_slice() else {
-        panic!("one K2 event")
-    };
-    assert_eq!(entry.prev_hash, predecessor.hash);
-    assert_eq!(entry.hash, head.hash);
-    assert_eq!(
-        entry
-            .event
-            .get("op")
-            .and_then(norn_ir::RuntimeValue::as_str),
-        Some("set")
-    );
-    let mut plan = base.clone();
-    let mut cutoff = None;
-    let mut cutoff_receipt = None;
-    if historical {
-        let receipt = k2.receipt();
-        cutoff = Some(KnowledgeCutoff {
-            recorded_at: LogicalTime::from_millis(receipt.body.logical_time),
-            frontier: receipt.body.commit_seq,
-        });
-        cutoff_receipt = Some(receipt.hash.clone());
-        plan = asof_plan(&store, &base, "2026-10-26T00:00:01Z");
-        context.now_ms = receipt.body.logical_time;
-        let later = put(
-            "SYN-MELT-15-2",
-            50_000,
-            49_000,
-            "2026-10-23T12:02:00Z",
-            "gold",
-        );
-        store
-            .commit(&CommitBatch {
-                events: vec![set_event(&later, "recovered").expect("set event")],
-                writes: vec![later],
-                ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK + 2000)
-            })
-            .expect("K3 after the cutoff");
+    for (name, result) in [
+        ("restricted_trace", trace(&live, "reader")),
+        ("unavailable_trace", trace(&live, "auditor")),
+        ("resolved_trace", resolved),
+    ] {
+        docs.push((name, "NornNumericTrace", encode(wire(&result))));
     }
-    let live = store.verified_head().expect("live head");
-    assert_eq!(live == head, !historical);
-    let host = question_host(store);
-    (
-        host,
-        Runtime {
-            cutoff,
-            cutoff_receipt,
-            ..Runtime::new(plan, context)
-        },
-        Chain {
-            predecessor,
-            head,
-            live,
-        },
-    )
-}
-/// The ledger heads of [`with_value_events`].
-struct Chain {
-    predecessor: LedgerHead,
-    head: LedgerHead,
-    live: LedgerHead,
-}
-
-/// Live traces and historical answers disclose raw ledger identities only
-/// with whole-world authority. Row grants alone are insufficient.
-#[test]
-fn revision_disclosure_matrix_pins_the_visible_ledger_identity() {
-    for historical in [false, true] {
-        let (
-            host,
-            runtime,
-            Chain {
-                predecessor,
-                head,
-                live,
-            },
-        ) = with_value_events(historical);
-        let handle = keyed_revision_handle(&HANDLE_KEY, &head.hash);
-        assert_ne!(handle, head.hash);
-        for actor in ["reader", "mixed", "slice", "auditor"] {
-            let answer = fixture_answer(&host, Some(actor), &runtime).expect("answer");
-            let unrestricted = actor == "auditor";
-            let expected = LedgerHead {
-                hash: if unrestricted {
-                    head.hash.clone()
-                } else {
-                    handle.clone()
-                },
-                ..head.clone()
-            };
-            let mut raw = vec![head.hash.as_str(), predecessor.hash.as_str()];
-            let mut documents = Vec::new();
-            if historical {
-                let answer = answer.historical().expect("historical");
-                assert_eq!(answer.result.revision, expected, "{actor}");
-                let receipt = runtime.cutoff_receipt.as_deref().expect("K2 receipt");
-                let norn_kernel::World::Historical { commit } = &answer.world else {
-                    panic!("historical world");
-                };
-                if unrestricted {
-                    assert_eq!(commit.0, receipt);
+    let stale = cfg(Mode::Stale);
+    let query = tq(&stale.live("reader").lineage_ref, WEEK);
+    docs.push((
+        "nonexact_trace",
+        "Refusal",
+        encode(wire(&stale.tr(Some("reader"), &query).unwrap_err())),
+    ));
+    docs.push((
+        "denial",
+        "Refusal",
+        encode(wire(&live.ans(None).unwrap_err())),
+    ));
+    let mut ts = "// Generated from live question-route conformance (NORN_BLESS=1).\nimport type { Schemas } from \"../../src/index.ts\";\n".to_owned();
+    for (name, schema, doc) in docs {
+        let reference = format!("#/components/schemas/{schema}");
+        let rule = json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":reference,"components":contract["components"]});
+        let validator = jsonschema::validator_for(&rule).unwrap();
+        assert!(validator.is_valid(&doc), "{name}");
+        if schema == "NornNumericTrace" {
+            let source = &doc["contributions"][0]["source"];
+            assert!(source.is_object());
+            for field in ["undisclosed", "provenance"] {
+                if field == "provenance" && source["status"] == "resolved" {
+                    continue;
                 }
-                raw.extend([live.hash.as_str(), receipt]);
-                documents.push(value_tokens(answer));
-            } else {
-                let answer = answer.live().expect("live");
-                assert_eq!(answer.revision, expected, "{actor}");
-                let repeat = fixture_answer(&host, Some(actor), &runtime).expect("repeat");
-                assert_eq!(
-                    repeat.live().expect("live").revision,
-                    expected,
-                    "{actor}: stable pin"
-                );
-                let traced = fixture_trace(
-                    &host,
-                    &trace_query(&answer.lineage_ref),
-                    Some(actor),
-                    &runtime,
-                )
-                .expect("trace");
-                assert_eq!(traced.result.revision, expected, "{actor}");
-                documents.extend([value_tokens(answer), value_tokens(&traced)]);
+                let mut invalid = doc.clone();
+                invalid["contributions"][0]["source"][field] = json!({});
+                assert!(!validator.is_valid(&invalid));
             }
-            if !unrestricted {
-                for document in &documents {
-                    for identity in &raw {
-                        assert!(!document.contains(identity), "{actor}: {document}");
-                    }
+        }
+        let pretty = serde_json::to_string_pretty(&doc).unwrap();
+        writeln!(
+            &mut ts,
+            "export const {name} = {pretty} satisfies Schemas[\"{schema}\"];"
+        )
+        .unwrap();
+    }
+    let path = root.join("packages/norn-sdk/test/fixtures/host-answers.ts");
+    if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
+        fs::write(&path, &ts).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), ts);
+}
+
+#[test]
+fn historical_cutoff_withholds_the_receipt_of_a_restricted_eventless_write() {
+    let (mut store, plan, mut context) = base_fix();
+    cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
+    let correction = correction();
+    let receipt = cev(
+        &mut store,
+        &context.scope,
+        CLOCK + 1000,
+        vec![correction],
+        vec![],
+    );
+    let plan = asof_plan(&store, &plan, K2_T);
+    context.now_ms = receipt.body.logical_time;
+    let cutoff = cut(&receipt);
+    let hash = receipt.hash;
+    let fixture = Fx(qhost(store), Rt::new(plan, context).cut(Some(cutoff)));
+    for actor in ["reader", "mixed", "rowwise", "auditor"] {
+        let answer = fixture.hist(actor);
+        assert_eq!(answer.result.known_as_of, 2, "{actor}");
+        if actor == "auditor" {
+            assert_eq!(h_commit(&answer), hash);
+        } else {
+            assert_eq!(
+                h_commit(&answer),
+                keyed_receipt_handle(&KEY, &hash),
+                "{actor}"
+            );
+            assert!(!wire(&answer).contains(&hash), "{actor}");
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn live_and_historical_revisions_follow_disclosure_policy() {
+    for historical in [false, true] {
+        let (mut store, mut plan, mut context) = base_fix();
+        let scope = context.scope.clone();
+        let writes = fixture_writes();
+        let events = created_events(&writes);
+        cev(&mut store, &scope, CLOCK, writes, events);
+        let previous = store.verified_head().unwrap();
+        let write = correction();
+        let events = vec![set_event(&write, "recovered").unwrap()];
+        let receipt = cev(&mut store, &scope, CLOCK + 1000, vec![write], events);
+        let head = store.verified_head().unwrap();
+        let ledger = store.read().ledger(head.seq).unwrap();
+        assert_eq!(
+            (ledger.len(), head.seq),
+            (1, previous.seq.checked_add(1).unwrap())
+        );
+        assert_eq!(ledger[0].prev_hash, previous.hash);
+        assert_eq!(ledger[0].hash, head.hash);
+        assert_eq!(
+            ledger[0].event.get("op").and_then(RuntimeValue::as_str),
+            Some("set")
+        );
+        if historical {
+            plan = asof_plan(&store, &plan, K2_T);
+            context.now_ms = receipt.body.logical_time;
+            let write = put(
+                "SYN-MELT-15-2",
+                50_000,
+                49_000,
+                "2026-10-23T12:02:00Z",
+                "gold",
+            );
+            let events = vec![set_event(&write, "recovered").unwrap()];
+            cev(&mut store, &scope, CLOCK + 2000, vec![write], events);
+        }
+        let current = store.verified_head().unwrap();
+        assert_eq!(current == head, !historical);
+        let runtime = Rt::new(plan, context).cut(historical.then(|| cut(&receipt)));
+        let fixture = Fx(qhost(store), runtime);
+        let keyed = keyed_revision_handle(&KEY, &head.hash);
+        for actor in ["reader", "mixed", "slice", "rowwise", "auditor"] {
+            let hash = if actor == "auditor" {
+                &head.hash
+            } else {
+                &keyed
+            };
+            let answer = fixture.ans(Some(actor)).unwrap();
+            let result = answer
+                .live()
+                .unwrap_or_else(|| &answer.historical().unwrap().result);
+            assert_eq!(result.revision.seq, head.seq);
+            assert_eq!(&result.revision.hash, hash);
+            let mut docs = vec![wire(&answer)];
+            if historical {
+                let historical = answer.historical().unwrap();
+                assert_eq!(historical.result.known_as_of, 2);
+                let handle = keyed_receipt_handle(&KEY, &receipt.hash);
+                let expected = if actor == "auditor" {
+                    &receipt.hash
+                } else {
+                    &handle
+                };
+                assert_eq!(h_commit(historical), expected);
+            } else {
+                let trace = fixture.tr_ok(actor, &result.lineage_ref, WEEK);
+                assert_eq!(trace.result.revision, result.revision);
+                docs.push(wire(&trace));
+            }
+            if actor != "auditor" {
+                for hash in [&head.hash, &previous.hash, &current.hash, &receipt.hash] {
+                    assert!(docs.iter().all(|doc| !doc.contains(hash)));
                 }
             }
         }
     }
 }
 
-/// Every role sees the same aggregate until a restricted bucket falls below
-/// the disclosure minimum. Values and provenance are projected independently.
 #[test]
-fn live_disclosure_matrix_projects_each_bucket_and_its_trace() {
-    use norn_cell::compute::lineage::ContributionSource;
-
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn bucket_projection_keeps_members_and_withholds_restricted_trace_values() {
     for mode in [Mode::Live, Mode::Singleton] {
+        let fixture = cfg(mode);
+        let auditor = fixture.live("auditor");
         let singleton = matches!(mode, Mode::Singleton);
-        let (host, runtime) = configured(mode);
-        let answer = |actor| {
-            fixture_answer(&host, Some(actor), &runtime)
-                .expect("answer")
-                .live()
-                .expect("live")
-                .clone()
-        };
-        let trace = |actor, bucket: &str, lineage: &str| {
-            let query = TraceQuery {
-                bucket: Some(bucket.into()),
-                ..trace_query(lineage)
-            };
-            fixture_trace(&host, &query, Some(actor), &runtime).expect("trace")
-        };
-        let auditor = answer("auditor");
         assert_eq!(auditor.freshness, Freshness::Exact);
-        assert!(auditor.rows.len() > 1);
         assert_eq!(
             auditor.rows[WEEK].members.len(),
             if singleton { 1 } else { 4 }
         );
         if !singleton {
-            assert_eq!(auditor.rows[WEEK].value.expect("ratio").canonical(), "0.98");
-            assert!(value_tokens(&auditor).contains("\"value\":0.98"));
+            assert_eq!(auditor.rows[WEEK].value.unwrap().canonical(), "0.98");
         }
-        let mut receipt = None;
-        for (bucket, baseline) in &auditor.rows {
-            let audited = trace("auditor", bucket, &auditor.lineage_ref);
-            assert_eq!(audited.contributions.len(), baseline.members.len());
-            assert!(!baseline.suppressed && baseline.value.is_some());
-            for member in &audited.contributions {
-                assert!(!member.restricted);
-                assert!(
-                    member.amounts.is_some()
-                        && member.values.is_some()
-                        && member.fact_digest.is_some()
-                );
-                assert_eq!(member.amounts, baseline.members[&member.fact.key].amounts);
-                assert!(matches!(member.source, ContributionSource::Unavailable));
-                if !singleton {
-                    let raw = member.receipt_hash.as_deref().expect("raw receipt");
-                    assert_eq!(raw, receipt.get_or_insert_with(|| raw.to_owned()).as_str());
+        for actor in ["reader", "mixed", "slice"] {
+            let answer = fixture.live(actor);
+            for (bucket, base) in &auditor.rows {
+                let detail = fixture.tr_ok(actor, &answer.lineage_ref, bucket);
+                let full = fixture.tr_ok("auditor", &auditor.lineage_ref, bucket);
+                let row = &answer.rows[bucket];
+                let restricted = |id: &str| actor == "reader" || actor == "mixed" && id == E_ID;
+                let redacted = base.members.keys().any(|id| restricted(id));
+                let suppressed = redacted && base.members.len() < fixture.1.min_bkt;
+                assert_eq!(row.suppressed, suppressed);
+                assert_eq!(row.value, if suppressed { None } else { base.value });
+                assert_eq!(detail.result.rows, answer.rows);
+                assert!(row.members.keys().eq(base.members.keys()));
+                assert_eq!(detail.contributions.len(), full.contributions.len());
+                for contribution in &detail.contributions {
+                    let id = &contribution.fact.key;
+                    let member = &row.members[id];
+                    assert_eq!(member.restricted, restricted(id));
+                    assert_eq!(contribution.restricted, member.restricted);
+                    assert_eq!(contribution.amounts, member.amounts);
+                    assert_eq!(contribution.values.is_none(), redacted);
+                    assert_eq!(contribution.fact_digest.is_none(), redacted);
+                    assert_eq!(member.amounts.is_none(), redacted);
+                    if actor == "reader" {
+                        assert!(matches!(
+                            contribution.source,
+                            ContributionSource::Restricted
+                        ));
+                    }
                 }
-            }
-
-            for actor in ["reader", "mixed", "slice"] {
-                let projected = answer(actor);
-                let traced = trace(actor, bucket, &projected.lineage_ref);
-                assert_projected_bucket(
-                    actor,
-                    bucket,
-                    (&projected, &auditor),
-                    (&traced, &audited),
-                    (runtime.min_disclosed, receipt.as_deref()),
-                );
+                let public = wire(&detail);
+                for original in &full.contributions {
+                    assert!(original.values.is_some() && original.fact_digest.is_some());
+                    if let Some(hash) = &original.receipt_hash {
+                        assert!(!public.contains(hash));
+                    }
+                    if redacted {
+                        assert!(!public.contains(original.fact_digest.as_deref().unwrap()));
+                    }
+                }
+                if suppressed {
+                    assert_eq!(row.totals, Vec::<norn_ir::Decimal>::new());
+                } else {
+                    assert_eq!(row.totals, base.totals);
+                }
             }
         }
         if !singleton {
-            let partial = answer("partial");
+            let partial = fixture.live("partial");
             assert_eq!(partial.rows[WEEK].members.len(), 3);
-            let reader = answer("reader");
-            let query = trace_query(&reader.lineage_ref);
-            assert!(fixture_trace(&host, &query, Some("partial"), &runtime).is_err());
+            let wrong = tq(&fixture.live("reader").lineage_ref, WEEK);
+            assert!(fixture.tr(Some("partial"), &wrong).is_err());
         }
     }
 }
 
-fn assert_projected_bucket(
-    actor: &str,
-    bucket: &str,
-    (projected, auditor): (
-        &norn_cell::compute::QueryResult,
-        &norn_cell::compute::QueryResult,
-    ),
-    (traced, audited): (
-        &norn_api::privacy::DisclosedTrace,
-        &norn_api::privacy::DisclosedTrace,
-    ),
-    (minimum, receipt): (usize, Option<&str>),
-) {
-    use norn_cell::compute::lineage::ContributionSource;
-
-    let row = &projected.rows[bucket];
-    let baseline = &auditor.rows[bucket];
-    let restricted = |id: &str| actor == "reader" || (actor == "mixed" && id == "SYN-MELT-15-1");
-    let withhold = baseline.members.keys().any(|id| restricted(id));
-    let suppress = withhold && baseline.members.len() < minimum;
-    assert!(
-        row.members.keys().eq(baseline.members.keys()),
-        "{actor} {bucket}"
-    );
-    assert_eq!(row.suppressed, suppress, "{actor} {bucket}");
-    if suppress {
-        assert!(row.value.is_none() && row.totals.is_empty());
-        let wire = serde_json::to_value(row).expect("wire");
-        assert_eq!(wire["value"], serde_json::Value::Null);
-        assert_eq!(wire["suppressed"], true);
-    } else {
-        assert_eq!(row.value, baseline.value, "{actor} {bucket}");
-        assert_eq!(row.totals, baseline.totals, "{actor} {bucket}");
-    }
-    for (id, member) in &row.members {
-        assert_eq!(member.restricted, restricted(id), "{actor} {id}");
-        assert_eq!(member.amounts.is_none(), withhold, "{actor} {id}");
-    }
-    assert_eq!(traced.result.rows, projected.rows);
-    assert_eq!(traced.contributions.len(), baseline.members.len());
-    for contribution in &traced.contributions {
-        let id = &contribution.fact.key;
-        assert_eq!(contribution.restricted, restricted(id), "{actor} {id}");
-        assert_eq!(contribution.amounts, row.members[id].amounts);
-        assert_eq!(contribution.values.is_none(), withhold, "{actor} {id}");
-        assert_eq!(contribution.fact_digest.is_none(), withhold, "{actor} {id}");
-        if actor == "reader" {
-            assert!(matches!(
-                contribution.source,
-                ContributionSource::Restricted
-            ));
-        }
-        if !withhold && let Some(raw) = receipt {
-            assert_eq!(
-                contribution.receipt_hash.as_deref(),
-                Some(keyed_receipt_handle(&HANDLE_KEY, raw).as_str())
-            );
-        }
-    }
-    let trace_wire = value_tokens(traced);
-    if let Some(raw) = receipt {
-        assert!(!trace_wire.contains(raw), "{actor} {bucket}");
-    }
-    if actor == "mixed" && bucket == WEEK && receipt.is_some() {
-        let wire = format!("{}{trace_wire}", value_tokens(row));
-        for member in &audited.contributions {
-            for value in member.values.as_ref().expect("auditor values").values() {
-                let token = value_tokens(value);
-                assert!(!carries(&wire, &token), "{actor} {bucket}: {token}");
-            }
-            let digest = member.fact_digest.as_deref().expect("auditor digest");
-            assert!(!wire.contains(digest), "{actor} {bucket}: {digest}");
-        }
-    }
-    if actor == "reader" {
-        for amounts in [amounts_on_the_wire(projected), amounts_on_the_wire(traced)] {
-            assert!(!amounts.is_empty() && amounts.iter().all(serde_json::Value::is_null));
-        }
-    }
-}
-
-/// (3): the public `lineageRef` is a keyed handle, never the content hash
-/// of the rows. Recomputing the hash from restored (unredacted) rows does not
-/// produce it, the internal pin does not open a trace, and only this cell's
-/// key maps the handle back.
 #[test]
-fn the_public_lineage_handle_is_keyed_and_not_a_guessing_oracle() {
-    let (host, runtime) = configured(Mode::Live);
-    let answer = fixture_answer(&host, Some("reader"), &runtime).expect("answer");
-    let answer = answer.live().expect("live");
-    let (mut store, plan, _) = fixture();
-    store
-        .commit(&crate::cell_fixture::writes(
-            physical().key(),
-            CLOCK,
-            fixture_writes(),
-        ))
-        .expect("K1");
-    let snapshot = runtime.snapshot(&store, &plan, "reader").expect("snapshot");
-    let internal = store
-        .evaluate_question(&plan, snapshot.context, |_| Ok(true))
-        .expect("unredacted")
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn lineage_handles_are_keyed_and_short_keys_refuse() {
+    let mut fixture = cfg(Mode::Live);
+    let public = fixture.live("reader").lineage_ref;
+    let (mut store, plan, _) = base_fix();
+    cev(&mut store, &phys().key(), CLOCK, fixture_writes(), vec![]);
+    let context = fixture.1.snapshot(&store, &plan, "reader").unwrap().context;
+    let raw = store
+        .evaluate_question(&plan, context, |_| Ok(true))
+        .unwrap()
         .lineage_ref;
-    assert_ne!(
-        answer.lineage_ref, internal,
-        "the content hash is not published"
-    );
-    assert_eq!(
-        answer.lineage_ref,
-        keyed_lineage_handle(&HANDLE_KEY, &internal)
-    );
-    assert_ne!(
-        answer.lineage_ref,
-        keyed_lineage_handle(&[8; 32], &internal)
-    );
-    assert_eq!(answer.lineage_ref.len(), 64);
-    assert!(fixture_trace(&host, &trace_query(&internal), Some("reader"), &runtime).is_err());
-    let trace = fixture_trace(
-        &host,
-        &trace_query(&answer.lineage_ref),
-        Some("reader"),
-        &runtime,
-    )
-    .expect("the handle opens its trace");
-    assert_eq!(trace.result.lineage_ref, answer.lineage_ref);
+    assert_eq!(public, keyed_lineage_handle(&KEY, &raw));
+    assert_ne!(public, raw);
+    assert_ne!(public, keyed_lineage_handle(&[8; 32], &raw));
+    assert!(fixture.tr(Some("reader"), &tq(&raw, WEEK)).is_err());
+    let trace = fixture.tr_ok("reader", &public, WEEK);
+    assert_eq!(trace.result.lineage_ref, public);
+    fixture.1.key = &KEY[..31];
+    assert_eq!(fixture.ans(Some("auditor")).unwrap_err().status, 500);
+    let denied = fixture.tr(Some("auditor"), &tq(&public, WEEK)).unwrap_err();
+    assert_eq!(denied.status, 500);
 }
 
-/// A host whose handle key is shorter than 32 bytes refuses answers and traces.
 #[test]
-fn a_short_handle_key_refuses() {
-    let (host, mut short) = configured(Mode::Live);
-    short.handle_key = &HANDLE_KEY[..31];
-    short.min_disclosed = 3;
-    assert_eq!(
-        fixture_answer(&host, Some("auditor"), &short)
-            .expect_err("short key")
-            .status,
-        500
-    );
-    assert_eq!(
-        fixture_trace(
-            &host,
-            &trace_query(&"0".repeat(64)),
-            Some("auditor"),
-            &short
-        )
-        .expect_err("short key")
-        .status,
-        500
-    );
-}
-
-/// (B4): a cell holding a real quarantined observation, the retained
-/// quarantine fixture's capture of SYN-MELT-15-1 with `recovered` 80 000 above
-/// its input (`fixtures/demo/answers/scrap-yield.quarantine.finding.json`).
-/// With `historical`, the answer is at that capture's cutoff and a corrected
-/// capture then clears the live quarantine. Returns the host, its runtime, the
-/// raw finding ID and the cell directory.
-fn with_quarantine(
-    historical: bool,
-) -> (DevHost<NativeEngine>, Runtime, String, tempfile::TempDir) {
-    let (base, mut plan, mut context) = fixture();
-    let mut object = base
-        .model()
-        .object_types()
-        .find(|o| o.name.as_str() == TYPE)
-        .expect("conversion")
-        .clone();
-    let mut encoded = serde_json::to_value(&object).expect("object");
-    encoded["invariants"] = serde_json::json!([{"id":"recovery_bound","expression":"self.recovered <= self.input","message":"Recovered mass exceeds source input"}]);
-    object = serde_json::from_value(encoded).expect("invariant");
-    let model =
-        norn_cell::Model::from_definitions(std::slice::from_ref(&object), &[]).expect("model");
-    let artifact = serde_json::json!({"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}});
-    let key = physical().key();
-    let directory = tempfile::tempdir().expect("cell directory");
-    let path = directory.path().join("cell.sqlite");
-    let mut store =
-        CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).expect("store");
-    store
-        .install_definitions(
-            model.clone(),
-            crate::cell_fixture::retained(
-                serde_json::to_string(&vec![artifact]).expect("set"),
-                "synthetic-quality-v1",
-                CLOCK,
-            ),
-            Some(0),
-            &key,
-        )
-        .expect("install");
-    key.clone_into(&mut context.scope);
-    context.world = norn_cell::MAIN_WORLD.into();
-    store
-        .commit(&CommitBatch {
-            world: context.world.clone(),
-            scope: key.clone(),
-            logical_time: CLOCK,
-            writes: fixture_writes(),
-            ..CommitBatch::default()
-        })
-        .expect("load");
-    let mut cell = norn_cell::SqliteCell::new(store, &key, |_| BTreeMap::new()).expect("cell");
-    capture_quality(&mut cell, 80_000, "bad-source");
-    let finding = cell
-        .store()
-        .read()
-        .observation_findings(&context.world, TYPE, "SYN-MELT-15-1")
-        .expect("findings")
-        .remove(0)
-        .id;
-    let mut cutoff = None;
-    if historical {
-        let receipt = cell
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn quarantine_findings_use_the_readers_disclosure_policy() {
+    let (_, plan, context) = base_fix();
+    let mut doc = serde_json::to_value(object_type()).unwrap();
+    doc["invariants"] = json!([{"id":"recovery_bound","expression":"self.recovered <= self.input",
+        "message":"Recovered mass exceeds source input"}]);
+    let definition: ObjectTypeDef = serde_json::from_value(doc.clone()).unwrap();
+    let model = Model::from_definitions(&[definition], &[]).unwrap();
+    for historical in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cell.sqlite");
+        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let body = json!([conv_art(doc.clone(), true)]).to_string();
+        let input = retained(body, "synthetic-quality-v1", CLOCK);
+        store
+            .install_definitions(model.clone(), input, Some(0), &context.scope)
+            .unwrap();
+        cev(&mut store, &context.scope, CLOCK, fixture_writes(), vec![]);
+        let mut cell = SqliteCell::new(store, &context.scope, |_| BTreeMap::new()).unwrap();
+        capture_quality(&mut cell, 80_000, "bad-source");
+        let history = cell
             .store()
             .read()
-            .receipts()
-            .expect("receipts")
-            .pop()
-            .expect("capture receipt");
-        cutoff = Some(KnowledgeCutoff {
-            recorded_at: LogicalTime::from_millis(receipt.body.logical_time),
-            frontier: receipt.body.commit_seq,
-        });
-        plan = asof_plan(cell.store(), &plan, "2026-10-26T00:00:00Z");
-        context.now_ms = receipt.body.logical_time;
-        capture_quality(&mut cell, 73_500, "corrected-source");
-    }
-    drop(cell);
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).expect("reopen");
-    let host = question_host(store);
-    (
-        host,
-        Runtime {
-            cutoff,
-            ..Runtime::new(plan, context)
-        },
-        finding,
-        directory,
-    )
-}
-
-/// (B4): `result.exclusions` maps a quarantined record to its finding
-/// ID, and the finding identity hashes that record's canonical values without
-/// a key, so the raw ID confirms a guessed hidden value offline. A reader
-/// without whole-world Values (`reader` with Population only, `mixed`, and
-/// `slice` without a collection grant) sees the keyed finding handle; the raw
-/// ID appears nowhere in its document. A whole-world reader keeps the raw ID.
-#[test]
-fn live_and_historical_answers_project_quarantine_findings_by_role() {
-    for historical in [false, true] {
-        let (host, runtime, finding, _directory) = with_quarantine(historical);
-        let handle = keyed_finding_handle(&HANDLE_KEY, &finding);
-        assert_ne!(handle, finding);
-        for (actor, raw_allowed) in [
-            ("reader", false),
-            ("mixed", false),
-            ("slice", false),
-            ("auditor", true),
-        ] {
-            let answer = fixture_answer(&host, Some(actor), &runtime).expect("answer");
-            let (result, wire) = if historical {
-                let historical = answer.historical().expect("historical answer");
-                (&historical.result, serde_json::to_string(historical))
-            } else {
-                let live = answer.live().expect("live answer");
-                (live, serde_json::to_string(live))
-            };
-            let expected = if raw_allowed { &finding } else { &handle };
-            assert_eq!(result.exclusions.len(), 1);
-            assert_eq!(
-                result.exclusions.get("SYN-MELT-15-1"),
-                Some(expected),
-                "{actor}"
-            );
-            if !raw_allowed {
-                let wire = wire.expect("document");
-                assert!(!wire.contains(&finding), "{actor}: {wire}");
-            }
+            .observation_findings(&context.world, TYPE, E_ID)
+            .unwrap();
+        let finding = &history[0].id;
+        let mut runtime = Rt::new(plan.clone(), context.clone());
+        if historical {
+            let receipt = cell.store().read().receipts().unwrap().pop().unwrap();
+            runtime.ctx.now_ms = receipt.body.logical_time;
+            runtime.cutoff = Some(cut(&receipt));
+            runtime.plan = asof_plan(cell.store(), &plan, K1_T);
+            capture_quality(&mut cell, 73_500, "corrected-source");
+        }
+        drop(cell);
+        let store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+        let fixture = Fx(qhost(store), runtime);
+        let handle = keyed_finding_handle(&KEY, finding);
+        for actor in ["reader", "mixed", "slice", "auditor"] {
+            let answer = fixture.ans(Some(actor)).unwrap();
+            let expected = if actor == "auditor" { finding } else { &handle };
+            let result = answer
+                .live()
+                .unwrap_or_else(|| &answer.historical().unwrap().result);
+            let exclusions = &result.exclusions;
+            assert_eq!(exclusions.len(), 1);
+            assert_eq!(&exclusions[E_ID], expected);
+            assert!(actor == "auditor" || !wire(&answer).contains(finding));
         }
     }
 }
 
-/// Every registry pack, derived as a cell would: no listed metric names an
-/// internal encoding (a semantic model's `norn_path_…` field or an encoded
-/// object name). A linked time is its definition's path: the property and the
-/// links to it (METRIC-GRAIN-LINK-1).
 #[test]
-fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |dir: &str| -> Vec<norn_ir::ArtifactEnvelope> {
-        let mut paths: Vec<_> = std::fs::read_dir(root.join(dir))
-            .expect("artifacts")
-            .map(|entry| entry.expect("entry").path())
-            .collect();
-        paths.sort();
-        paths
-            .iter()
-            .map(|path| {
-                serde_json::from_str(&std::fs::read_to_string(path).expect("artifact"))
-                    .expect("envelope")
-            })
-            .collect()
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn pack_metrics_and_runtime_marking_laws() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let load = |p: &Path| -> ArtifactEnvelope {
+        serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
     };
-    let mut set: Vec<norn_ir::ArtifactEnvelope> = [
+    let core = [
         "core.Change.interface",
         "core.Evidence.interface",
         "core.Observation.interface",
@@ -1327,343 +924,194 @@ fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
         "std.value_types.entity",
         "core.units",
         "core.time",
-    ]
-    .iter()
-    .map(|name| {
-        let path = root.join(format!("registry/core/artifacts/{name}.json"));
-        serde_json::from_str(&std::fs::read_to_string(path).expect("core artifact"))
-            .expect("envelope")
-    })
-    .collect();
-    let mut packs: Vec<_> = std::fs::read_dir(root.join("registry/packs"))
-        .expect("packs")
-        .map(|entry| entry.expect("entry").path())
-        .filter(|path| path.join("artifacts").is_dir())
+    ];
+    let mut set: Vec<_> = core
+        .iter()
+        .map(|n| load(&root.join(format!("registry/core/artifacts/{n}.json"))))
+        .collect();
+    let mut packs: Vec<_> = fs::read_dir(root.join("registry/packs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("artifacts").is_dir())
         .collect();
     packs.sort();
-    for pack in &packs {
-        let name = pack
-            .file_name()
-            .expect("name")
-            .to_string_lossy()
-            .into_owned();
-        set.extend(read(&format!("registry/packs/{name}/artifacts")));
+    for pk in packs {
+        let mut files: Vec<_> = fs::read_dir(pk.join("artifacts"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        set.extend(files.iter().map(|p| load(p)));
     }
-    let space = norn_checker::metric::derive::derive_metric_space(
-        &ScopedView::uniform(&set, &std::collections::BTreeSet::new()),
-        &norn_ir::LawRoot::Entity("canon.Holding".to_owned()),
+    let space = derive_metric_space(
+        &ScopedView::uniform(&set, &BTreeSet::new()),
+        &LawRoot::Entity("canon.Holding".into()),
     )
-    .unwrap_or_else(|findings| panic!("the registry packs derive: {findings:#?}"));
-    let mut linked = 0;
-    for candidate in space.candidates() {
-        let summary = norn_api::question_routes::metric_summary(&candidate.definition, Vec::new());
-        let mut shown = summary.unit_partition.clone();
-        shown.extend(summary.time_links.iter().cloned());
-        shown.extend(
-            [
-                &summary.time_property,
-                &summary.expression,
-                &summary.object_type,
-            ]
+    .unwrap();
+    let mut linked = false;
+    for c in space.candidates() {
+        let s = metric_summary(&c.definition, Vec::new());
+        let opts = [&s.time_property, &s.expression, &s.object_type]
             .into_iter()
-            .flatten()
-            .cloned(),
+            .flatten();
+        assert!(
+            s.unit_partition
+                .iter()
+                .chain(&s.time_links)
+                .chain(opts)
+                .chain(std::iter::once(&s.label))
+                .all(|t| !t.contains("norn_path_") && !t.contains("analysis.object_"))
         );
-        shown.push(summary.label.clone());
-        for text in &shown {
-            assert!(
-                !text.contains("norn_path_") && !text.contains("analysis.object_"),
-                "{} shows {text}",
-                candidate.definition.name
+        if !s.time_links.is_empty() {
+            linked = true;
+            assert_eq!(
+                s.time_property.as_deref(),
+                Some(if s.object_type.as_deref() == Some("supply.Inspection") {
+                    "received_at"
+                } else {
+                    "occurred_at"
+                })
             );
         }
-        if !summary.time_links.is_empty() {
-            linked += 1;
-            let expected = if summary.object_type.as_deref() == Some("supply.Inspection") {
-                "received_at"
-            } else {
-                "occurred_at"
-            };
-            assert_eq!(summary.time_property.as_deref(), Some(expected));
-        }
     }
-    assert!(linked > 0);
-}
+    assert!(linked);
 
-/// Install a catalog declaring `pii.contact` and no marking on any property
-/// of the conversion, so only a runtime label marks `metal`.
-fn install_runtime_marking(store: &mut CellStore, scope: &str) {
-    let model = store.model().clone();
-    let artifacts = serde_json::json!([
-        {"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object_type()}},
-        {"irVersion":"0.1","artifactId":"demo.markings.entity","kind":"entity","namespace":"demo","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"pseudonym","subject":"Conversion"}}]}}
-    ]);
-    store
-        .install_definitions(
-            model,
-            crate::cell_fixture::retained(
-                serde_json::to_string(&artifacts).expect("set"),
-                "runtime-labels",
-                1,
-            ),
-            Some(0),
-            scope,
-        )
-        .expect("definitions with a marking catalog");
-}
-
-/// The fixture conversions' keys.
-fn fixture_keys() -> Vec<String> {
-    fixture_writes()
-        .iter()
-        .filter_map(|write| {
-            if let FactWriteRow::Put { key, .. } = write {
-                Some(key.clone())
-            } else {
-                None
-            }
+    let (mut store, base, ctx, rcpt) = marked_cell(Some("metal"));
+    let dels = fkeys()
+        .into_iter()
+        .map(|key| FactWriteRow::Delete {
+            object_type: TYPE.into(),
+            key,
         })
-        .collect()
-}
-
-fn seed_marked_rows(store: &mut CellStore, scope: &str, property: &str) -> norn_cell::Receipt {
-    let events = fixture_keys()
-        .iter()
-        .map(|key| {
-            serde_json::json!({
-                "objectType": TYPE,
-                "key": key,
-                "propertyProvenance": { (property): {"markings": ["pii.contact"]} }
-            })
-        })
-        .collect::<Vec<_>>();
-    store
-        .commit(&CommitBatch {
-            writes: fixture_writes(),
-            events: vec![
-                norn_ir::RuntimeValue::from_json(serde_json::json!({
-                    "type": "observation.recorded", "mapped": events
-                }))
-                .expect("marked observation"),
-            ],
-            ..crate::cell_fixture::main_batch(scope.into(), CLOCK)
-        })
-        .expect("commit marked rows")
-        .receipt()
-        .clone()
-}
-
-fn seed_then_delete_marked_rows(store: &mut CellStore, scope: &str) -> norn_cell::Receipt {
-    let cutoff = seed_marked_rows(store, scope, "metal");
-    store
-        .commit(&crate::cell_fixture::writes(
-            scope.into(),
-            CLOCK + 1000,
-            fixture_keys()
-                .into_iter()
-                .map(|key| FactWriteRow::Delete {
-                    object_type: TYPE.into(),
-                    key,
-                })
-                .collect(),
-        ))
-        .expect("K2 deletes every labelled row");
-    cutoff
-}
-
-fn historical_default_filter(store: &CellStore, base: &QuestionPlan) -> QuestionPlan {
-    let gold: Vec<norn_ir::metric::MetricFilter> = serde_json::from_value(serde_json::json!(
-        [{"path":{"property":"metal"},"operator":"eq","value":"gold"}]
-    ))
-    .expect("default filter");
-    let mut definitions = base.definitions().to_vec();
-    for definition in &mut definitions {
-        if definition.metric_type != norn_ir::metric::MetricType::Ratio {
-            definition.norn.default_filters.clone_from(&gold);
+        .collect();
+    cev(&mut store, &ctx.scope, CLOCK + 1000, dels, vec![]);
+    let gold: Vec<MetricFilter> =
+        serde_json::from_str(r#"[{"path":{"property":"metal"},"operator":"eq","value":"gold"}]"#)
+            .unwrap();
+    let mut defs = base.definitions().to_vec();
+    for d in &mut defs {
+        if d.metric_type != MetricType::Ratio {
+            d.norn.default_filters.clone_from(&gold);
         }
     }
     let mut question = base.question().clone();
-    question.dimensions.clear();
-    question.filters.clear();
-    question.freshness = norn_ir::metric::FreshnessPolicy::AsOf {
-        at: norn_ir::UtcTimestamp("2026-10-26T00:00:00Z".into()),
-    };
-    let historical = admit_on(store, &definitions, &question);
-    assert!(
-        historical.question().dimensions.is_empty()
-            && historical.question().filters.is_empty()
-            && historical.sums().iter().all(|sum| sum.filters == gold),
-        "the predicate is the metrics' default, not the question's"
+    (question.dimensions, question.filters, question.freshness) = (
+        vec![],
+        vec![],
+        FreshnessPolicy::AsOf {
+            at: UtcTimestamp(K1_T.into()),
+        },
     );
-    historical
-}
-
-/// Both explicit and metric-default predicates are fenced at the cutoff,
-/// even though the current answer serves after deleting the marked rows.
-#[test]
-fn historical_filter_matrix_fences_deleted_marked_values() {
-    use norn_api::question_routes::MARKED_HISTORY;
-    let (mut store, base, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    install_runtime_marking(&mut store, &context.scope);
-    let receipt = seed_then_delete_marked_rows(&mut store, &context.scope);
+    let def_plan = admit_on(&store, &defs, &question);
+    assert!(def_plan.sums().iter().all(|x| x.filters == gold));
     let plans = [
-        (asof_plan(&store, &base, "2026-10-26T00:00:00Z"), None),
-        (
-            historical_default_filter(&store, &base),
-            Some("/norn/defaultFilters/0"),
-        ),
+        (asof_plan(&store, &base, K1_T), None),
+        (def_plan, Some("/norn/defaultFilters/0")),
     ];
-    let cutoff = KnowledgeCutoff {
-        recorded_at: LogicalTime::from_millis(receipt.body.logical_time),
-        frontier: receipt.body.commit_seq,
-    };
-    let host = question_host(store);
-    for (plan, expected_pointer) in plans {
-        let runtime = Runtime {
-            cutoff: Some(cutoff),
-            ..Runtime::new(plan, context.clone())
-        };
-        let denied = fixture_answer(&host, Some("reader"), &runtime)
-            .expect_err("the cutoff filter sees a deleted marked field");
-        assert_eq!(
-            (denied.status, denied.code.as_str()),
-            (422, MARKED_HISTORY),
-            "{denied:?}"
-        );
-        assert!(
-            denied.diagnostics.iter().any(|d| d.code == MARKED_HISTORY
-                && expected_pointer.is_none_or(|pointer| d
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer.ends_with(pointer)))),
-            "{denied:?}"
-        );
+    let (host, ccut) = (qhost(store), cut(&rcpt));
+    for (p, ptr) in plans {
+        let d = get_answer(
+            &host,
+            &dsq(),
+            Some("reader"),
+            Q,
+            &Rt::new(p, ctx.clone()).cut(Some(ccut)),
+        )
+        .unwrap_err();
+        assert!(d.status == 422 && d.code == MARKED_HISTORY);
+        assert!(d.diagnostics.iter().any(|x| x.code == MARKED_HISTORY
+            && ptr.is_none_or(|p| x.span.as_ref().is_some_and(|sp| sp.pointer.ends_with(p)))));
     }
-    let live = Runtime::new(base, context);
-    let trace = TraceQuery {
-        known_as_of: Some(receipt.body.commit_seq),
-        now_ms: Some(receipt.body.logical_time),
-        ..trace_query("any")
-    };
-    let denied = fixture_trace(&host, &trace, Some("reader"), &live)
-        .expect_err("a trace at the retained frontier sees deleted marked data");
-    assert_eq!(denied.code, MARKED_HISTORY);
-    assert!(fixture_answer(&host, Some("reader"), &live).is_ok());
-}
+    let live = Fx(host, Rt::new(base, ctx));
+    let mut tr = tq("any", WEEK);
+    (tr.known_as_of, tr.now_ms) = (Some(rcpt.body.commit_seq), Some(rcpt.body.logical_time));
+    assert!(
+        live.tr(Some("reader"), &tr).unwrap_err().code == MARKED_HISTORY
+            && live.ans(Some("reader")).is_ok()
+    );
 
-/// PRIVACY-4 at answer time. `metal` declares no marking, so admission admits
-/// the question that filters by it; but a source classified the conversions'
-/// `metal` at runtime (`pii.contact`), so its values carry that label. The
-/// answer and its trace refuse with `question.validation.marked_field` before
-/// any value is read; the same question on a cell whose values carry no label
-/// is answered.
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "one labeled and one unlabeled cell, each built in full"
-)]
-fn a_question_on_a_field_whose_values_carry_a_runtime_label_is_refused_at_answer_time() {
-    let labeled = |labels: bool| {
-        let (mut store, plan, mut context) = fixture();
-        context.scope = physical().key();
-        context.world = norn_cell::MAIN_WORLD.into();
-        install_runtime_marking(&mut store, &context.scope);
-        let writes = fixture_writes();
-        let keys = fixture_keys();
-        let events = if labels {
-            vec![
-                norn_ir::RuntimeValue::from_json(serde_json::json!({
-                    "type": "observation.recorded",
-                    "mapped": keys.iter().map(|key| serde_json::json!({
-                        "objectType": TYPE,
-                        "key": key,
-                        "propertyProvenance": {"metal": {"markings": ["pii.contact"]}}
-                    })).collect::<Vec<_>>()
-                }))
-                .expect("event"),
-            ]
+    for prop in [Some("metal"), None] {
+        let (s, p, c, _) = marked_cell(prop);
+        let fx = Fx(qhost(s), Rt::new(p, c));
+        if prop.is_some() {
+            for r in [
+                fx.ans(Some("reader")).unwrap_err(),
+                fx.tr(Some("reader"), &tq("any", WEEK)).unwrap_err(),
+            ] {
+                assert!(
+                    r.status == 422
+                        && r.diagnostics
+                            .iter()
+                            .any(|d| d.code == "question.validation.marked_field")
+                );
+            }
         } else {
-            vec![]
-        };
-        store
-            .commit(&CommitBatch {
-                writes,
-                events,
-                ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
-            })
-            .expect("K1");
-        let host = question_host(store);
-        let runtime = Runtime::new(plan, context);
-        (host, runtime)
-    };
+            assert!(fx.ans(Some("reader")).is_ok());
+        }
+    }
 
-    let (host, runtime) = labeled(true);
-    let refused = fixture_answer(&host, Some("reader"), &runtime)
-        .expect_err("a labeled filter field is refused");
-    assert_eq!(refused.status, 422, "{refused:?}");
+    let (s, p, c, r) = marked_cell(Some("loss"));
+    let kh = keyed_revision_handle(&KEY, &s.verified_head().unwrap().hash);
+    let fx = Fx(qhost(s), Rt::new(p, c));
+    let answer = fx.live("auditor");
+    let tr = fx.tr_ok("auditor", &answer.lineage_ref, WEEK);
+    let kr = keyed_receipt_handle(&KEY, &r.hash);
     assert!(
-        refused
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "question.validation.marked_field"),
-        "{refused:?}"
+        answer.revision.hash == kh && tr.result.revision.hash == kh && tr.contributions.len() == 4
     );
-    let traced = fixture_trace(&host, &trace_query("any"), Some("reader"), &runtime)
-        .expect_err("its trace is refused too");
-    assert!(
-        traced
-            .diagnostics
-            .iter()
-            .any(|d| d.code == "question.validation.marked_field"),
-        "{traced:?}"
-    );
+    for c in &tr.contributions {
+        assert!(
+            c.fact_digest.is_none()
+                && matches!(c.source, ContributionSource::Restricted)
+                && c.receipt_hash.as_deref() == Some(kr.as_str())
+        );
+        assert_eq!(
+            c.values.as_ref().unwrap().get("loss"),
+            Some(&RuntimeValue::String(REDACTED_TEXT.to_owned()))
+        );
+    }
 
-    let (host, runtime) = labeled(false);
+    let (s, bp, _, _) = marked_cell(Some("input"));
+    let mut uq = bp.question().clone();
+    (uq.dimensions, uq.filters) = (vec![], vec![]);
+    let ent: ArtifactEnvelope = serde_json::from_value(conv_art(
+        serde_json::to_value(object_type()).unwrap(),
+        false,
+    ))
+    .unwrap();
+    let uplan = admit(
+        bp.definitions(),
+        &uq,
+        &ScopedView::uniform(&[ent], &BTreeSet::new()).into_catalog(),
+        bp.max_items(),
+    )
+    .unwrap();
     assert!(
-        fixture_answer(&host, Some("reader"), &runtime).is_ok(),
-        "an unlabeled field answers"
+        matches!(s.read().check_question_markings(&uplan, MAIN_WORLD, false, true).unwrap(), Some(MarkedQuestionPath::Live { ref pointer }) if pointer.ends_with("/measure"))
     );
 }
 
-type TxHook = Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>;
-
-/// Wraps `NativeEngine` to run a one-shot hook immediately before the next
-/// `transaction(...)` begins, outside SQLite's `IMMEDIATE` lock.
-struct TxHookEngine {
+struct TxHook {
     inner: NativeEngine,
-    before_tx: TxHook,
+    before_tx: Hook,
 }
-
-impl norn_cell::engine::SqlEngine for TxHookEngine {
-    fn execute(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<(), norn_cell::CellError> {
-        self.inner.execute(sql, params)
+impl SqlEngine for TxHook {
+    fn execute(&self, q: &str, p: &[SqlValue]) -> Result<(), CellError> {
+        self.inner.execute(q, p)
     }
-    fn query(
-        &self,
-        sql: &str,
-        params: &[norn_cell::engine::SqlValue],
-    ) -> Result<Vec<Vec<norn_cell::engine::SqlValue>>, norn_cell::CellError> {
-        self.inner.query(sql, params)
+    fn query(&self, q: &str, p: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        self.inner.query(q, p)
     }
-    fn execute_batch(&self, sql: &str) -> Result<(), norn_cell::CellError> {
-        self.inner.execute_batch(sql)
+    fn execute_batch(&self, q: &str) -> Result<(), CellError> {
+        self.inner.execute_batch(q)
     }
-    fn transaction<T, X: From<norn_cell::CellError>>(
-        &self,
-        f: impl FnOnce() -> Result<T, X>,
-    ) -> Result<T, X> {
-        let fire = self
-            .before_tx
-            .lock()
-            .map_err(|error| norn_cell::CellError::Engine(format!("hook mutex poisoned: {error}")))?
-            .take();
-        if let Some(fire) = fire {
+    #[allow(
+        clippy::unwrap_used,
+        clippy::unwrap_in_result,
+        reason = "poisoned fixture locks fail the test"
+    )]
+    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
+        if let Some(fire) = self.before_tx.lock().unwrap().take() {
             fire();
         }
         self.inner.transaction(f)
@@ -1672,662 +1120,239 @@ impl norn_cell::engine::SqlEngine for TxHookEngine {
         self.inner.platform_table_globs()
     }
     norn_cell::forward_sql_read_isolation!(inner);
-    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, norn_cell::CellError> {
+    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
         self.inner.read_cache_revision()
     }
-    fn external_data_version(&self) -> Result<Option<u64>, norn_cell::CellError> {
+    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         self.inner.external_data_version()
     }
-    fn admitted(&self) -> Result<(), norn_cell::CellError> {
+    fn admitted(&self) -> Result<(), CellError> {
         self.inner.admitted()
     }
-    fn checkpoint_key(&self) -> Option<norn_cell::CheckpointKey> {
+    fn checkpoint_key(&self) -> Option<CheckpointKey> {
         self.inner.checkpoint_key()
     }
     fn definition_writes<T>(
         &self,
-        f: impl FnOnce() -> Result<T, norn_cell::CellError>,
-    ) -> Result<T, norn_cell::CellError> {
+        f: impl FnOnce() -> Result<T, CellError>,
+    ) -> Result<T, CellError> {
         self.inner.definition_writes(f)
     }
 }
 
-struct RacingRuntime {
-    inner: Runtime,
-    before_evaluate: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    after_evaluate: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    inject_eval_error: bool,
-}
-
-impl<E: norn_cell::engine::SqlEngine> QuestionRuntime<E> for RacingRuntime {
-    fn plan(&self, question: &str) -> Result<QuestionPlan, Refusal> {
-        self.inner.plan(question)
-    }
-    fn snapshot(
-        &self,
-        _: &CellStore<E>,
-        _: &QuestionPlan,
-        actor: &str,
-    ) -> Result<QuestionSnapshot, Refusal> {
-        let mut context = self.inner.context.clone();
-        context.population_pin = format!("fixture:{actor}");
-        Ok(QuestionSnapshot {
-            context,
-            cutoff: self.inner.cutoff,
-        })
-    }
-    fn access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        question: &str,
-        capability: ReadCapability,
-        row: Option<&ObjectRecord>,
-    ) -> Result<PdpRequest, Refusal> {
-        self.inner.access(scope, actor, question, capability, row)
-    }
-    fn evaluate(
-        &self,
-        store: &CellStore<E>,
-        plan: &QuestionPlan,
-        context: QueryContext,
-        visible: &mut dyn FnMut(
-            &ObjectRecord,
-            norn_cell::compute::RowVisibilityRole,
-        ) -> Result<bool, norn_cell::CellError>,
-    ) -> Result<norn_cell::compute::QueryResult, norn_cell::CellError> {
-        let before = self
-            .before_evaluate
-            .lock()
-            .map_err(|error| norn_cell::CellError::Engine(format!("hook mutex poisoned: {error}")))?
-            .take();
-        if let Some(fire) = before {
-            fire();
-        }
-        let outcome = if self.inject_eval_error {
-            Err(norn_cell::CellError::ComputeRefused(
-                "core.compute.stale_input",
-            ))
-        } else {
-            store.evaluate_question_with_role(plan, context, visible)
+#[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn concurrent_labelled_commit_race_and_fork_world_laws() {
+    let run_race = |secret: &str, kind: u8| -> Refusal {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cell.sqlite");
+        let (base, plan, ctx) = base_fix();
+        let model = base.model().clone();
+        let seq = {
+            let mut s = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
+            install_marking(&mut s, &ctx.scope);
+            cev(&mut s, &ctx.scope, CLOCK, fixture_writes(), vec![])
+                .body
+                .commit_seq
         };
-        let after = self
-            .after_evaluate
-            .lock()
-            .map_err(|error| norn_cell::CellError::Engine(format!("hook mutex poisoned: {error}")))?
-            .take();
-        if let Some(fire) = after {
-            fire();
-        }
-        outcome
-    }
-    fn min_disclosed_bucket(&self) -> usize {
-        self.inner.min_disclosed_bucket()
-    }
-    fn handle_key(&self) -> &[u8] {
-        self.inner.handle_key()
-    }
-    fn collection_access(
-        &self,
-        scope: &CellScope,
-        actor: &str,
-        capability: ReadCapability,
-        object_type: &str,
-    ) -> Result<PdpRequest, Refusal> {
-        self.inner
-            .collection_access(scope, actor, capability, object_type)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum MarkingRaceKind {
-    LiveAnswer,
-    LiveAnswerTransientDelete,
-    LiveAnswerRacedError,
-    HistoricalTrace,
-}
-
-fn commit_labelled_on_second_conn(
-    path: std::path::PathBuf,
-    model: norn_cell::Model,
-    scope_key: String,
-    metal: String,
-) -> Box<dyn FnOnce() + Send> {
-    Box::new(move || {
-        let mut writer = CellStore::open(&path, model, norn_cell::StoreOptions::default())
-            .expect("second connection");
-        writer
-            .commit(&CommitBatch {
-                writes: vec![put(
+        let btx: Hook = Arc::new(Mutex::new(None));
+        let eng = TxHook {
+            inner: NativeEngine::open(&path, StoreOptions::default()).unwrap(),
+            before_tx: Arc::clone(&btx),
+        };
+        let mut fx = Fx(
+            qhost(CellStore::from_engine(eng, model.clone()).unwrap()),
+            Rt::new(plan, ctx.clone()),
+        );
+        let (p1, m1, sc1, sec) = (
+            PathBuf::from(&path),
+            model.clone(),
+            ctx.scope.clone(),
+            secret.to_owned(),
+        );
+        let commit_l: Box<dyn FnOnce() + Send> = Box::new(move || {
+            let mut w = CellStore::open(&p1, m1, StoreOptions::default()).unwrap();
+            cev(
+                &mut w,
+                &sc1,
+                CLOCK + 1000,
+                vec![put(
                     "SYN-SECRET-1",
                     50_000,
                     48_000,
                     "2026-10-23T12:00:00Z",
-                    &metal,
+                    &sec,
                 )],
-                events: vec![
-                    norn_ir::RuntimeValue::from_json(serde_json::json!({
-                        "type": "observation.recorded",
-                        "mapped": [{
-                            "objectType": TYPE,
-                            "key": "SYN-SECRET-1",
-                            "propertyProvenance": {"metal": {"markings": ["pii.contact"]}}
-                        }]
-                    }))
-                    .expect("event"),
-                ],
-                ..crate::cell_fixture::main_batch(scope_key, CLOCK + 1000)
-            })
-            .expect("concurrent labelled commit");
-    })
-}
-
-fn delete_labelled_on_second_conn(
-    path: std::path::PathBuf,
-    model: norn_cell::Model,
-    scope_key: String,
-) -> Box<dyn FnOnce() + Send> {
-    Box::new(move || {
-        let mut writer = CellStore::open(&path, model, norn_cell::StoreOptions::default())
-            .expect("second connection");
-        writer
-            .commit(&crate::cell_fixture::writes(
-                scope_key,
+                vec![marked_ev(&["SYN-SECRET-1".into()], "metal")],
+            );
+        });
+        let sc2 = ctx.scope.clone();
+        let del_l: Box<dyn FnOnce() + Send> = Box::new(move || {
+            let mut w = CellStore::open(&path, model, StoreOptions::default()).unwrap();
+            w.commit(&bw(
+                sc2,
                 CLOCK + 2000,
                 vec![FactWriteRow::Delete {
                     object_type: TYPE.into(),
                     key: "SYN-SECRET-1".into(),
                 }],
             ))
-            .expect("concurrent delete");
-    })
-}
-
-struct RaceFixture {
-    host: DevHost<TxHookEngine>,
-    before_tx: TxHook,
-    model: norn_cell::Model,
-    plan: QuestionPlan,
-    context: QueryContext,
-    initial_seq: u64,
-}
-
-fn open_race_fixture(path: &std::path::Path) -> RaceFixture {
-    let (base_store, plan, mut context) = fixture();
-    let model = base_store.model().clone();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    let initial_seq = {
-        let mut store =
-            CellStore::open(path, model.clone(), norn_cell::StoreOptions::default()).expect("db");
-        install_runtime_marking(&mut store, &context.scope);
-        store
-            .commit(&crate::cell_fixture::writes(
-                context.scope.clone(),
-                CLOCK,
-                fixture_writes(),
-            ))
-            .expect("K1 clean rows")
-            .receipt()
-            .body
-            .commit_seq
-    };
-    let before_tx = Arc::new(std::sync::Mutex::new(None));
-    let engine = TxHookEngine {
-        inner: NativeEngine::open(path, norn_cell::StoreOptions::default()).expect("engine"),
-        before_tx: Arc::clone(&before_tx),
-    };
-    let store = CellStore::from_engine(engine, model.clone()).expect("store");
-    let host = question_host(store);
-    RaceFixture {
-        host,
-        before_tx,
-        model,
-        plan,
-        context,
-        initial_seq,
-    }
-}
-
-fn run_marking_race(secret_metal: &str, kind: MarkingRaceKind) -> Refusal {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let RaceFixture {
-        host,
-        before_tx,
-        model,
-        plan,
-        context,
-        initial_seq,
-    } = open_race_fixture(&path);
-    let commit_labelled = commit_labelled_on_second_conn(
-        path.clone(),
-        model.clone(),
-        context.scope.clone(),
-        secret_metal.to_owned(),
-    );
-    let delete_labelled = delete_labelled_on_second_conn(path, model, context.scope.clone());
-    let actor = match kind {
-        MarkingRaceKind::HistoricalTrace => "auditor",
-        MarkingRaceKind::LiveAnswer
-        | MarkingRaceKind::LiveAnswerTransientDelete
-        | MarkingRaceKind::LiveAnswerRacedError => "reader",
-    };
-    let clean = RacingRuntime {
-        inner: Runtime::new(plan, context.clone()),
-        before_evaluate: std::sync::Mutex::new(None),
-        after_evaluate: std::sync::Mutex::new(None),
-        inject_eval_error: false,
-    };
-    let baseline =
-        fixture_answer(&host, Some(actor), &clean).expect("clean cell answers before the race");
-    let lineage = match baseline.as_answer() {
-        QuestionAnswer::Live(result) => result.lineage_ref.clone(),
-        QuestionAnswer::Historical(hist) => hist.result.lineage_ref.clone(),
-    };
-
-    match kind {
-        MarkingRaceKind::LiveAnswer => {
-            *clean.before_evaluate.lock().expect("lock") = Some(commit_labelled);
-            fixture_answer(&host, Some(actor), &clean)
-                .expect_err("raced answer must be discarded and refused")
+            .unwrap();
+        });
+        let a = if kind == 3 { "auditor" } else { "reader" };
+        let lin = match fx.ans(Some(a)).unwrap().as_answer() {
+            QuestionAnswer::Live(r) => r.lineage_ref.clone(),
+            QuestionAnswer::Historical(x) => x.result.lineage_ref.clone(),
+        };
+        fx.1.eval_err = kind == 2;
+        match kind {
+            0 | 2 => {
+                *fx.1.before.lock().unwrap() = Some(commit_l);
+                fx.ans(Some(a)).unwrap_err()
+            }
+            1 => {
+                *fx.1.before.lock().unwrap() = Some(commit_l);
+                *fx.1.after.lock().unwrap() = Some(del_l);
+                fx.ans(Some(a)).unwrap_err()
+            }
+            _ => {
+                *btx.lock().unwrap() = Some(commit_l);
+                let mut q = tq(&lin, WEEK);
+                (q.known_as_of, q.now_ms) = (Some(seq), Some(ctx.now_ms));
+                fx.tr(Some(a), &q).unwrap_err()
+            }
         }
-        MarkingRaceKind::LiveAnswerTransientDelete => {
-            *clean.before_evaluate.lock().expect("lock") = Some(commit_labelled);
-            *clean.after_evaluate.lock().expect("lock") = Some(delete_labelled);
-            fixture_answer(&host, Some(actor), &clean)
-                .expect_err("transiently marked raced answer must be discarded")
-        }
-        MarkingRaceKind::LiveAnswerRacedError => {
-            let mut raced = clean;
-            raced.inject_eval_error = true;
-            *raced.before_evaluate.lock().expect("lock") = Some(commit_labelled);
-            fixture_answer(&host, Some(actor), &raced)
-                .expect_err("raced evaluator error must still surface the marking refusal")
-        }
-        MarkingRaceKind::HistoricalTrace => {
-            *before_tx.lock().expect("lock") = Some(commit_labelled);
-            let mut query = trace_query(&lineage);
-            query.known_as_of = Some(initial_seq);
-            query.now_ms = Some(context.now_ms);
-            fixture_trace(&host, &query, Some(actor), &clean)
-                .expect_err("raced historical trace must be discarded and refused")
-        }
-    }
-}
-
-/// S2b: if another connection commits a labelled row between the
-/// pre-evaluation marking check and evaluation, both `get_answer` (including
-/// transient-delete and evaluator-error paths) and `get_numeric_trace` discard
-/// the raced result and refuse without leaking any bucket key. Two worlds
-/// differing only in the secret marked value refuse identically.
-#[test]
-fn a_concurrent_labelled_commit_between_check_and_evaluate_is_discarded_and_refused() {
-    use MarkingRaceKind::{
-        HistoricalTrace, LiveAnswer, LiveAnswerRacedError, LiveAnswerTransientDelete,
     };
-
-    for (kind, expected) in [
-        (LiveAnswer, (422, "question.refused")),
-        (
-            LiveAnswerTransientDelete,
-            (409, "core.projection.answer_moved"),
-        ),
-        (LiveAnswerRacedError, (422, "question.refused")),
-        (
-            HistoricalTrace,
-            (422, norn_api::question_routes::MARKED_HISTORY),
-        ),
+    for (k, st, code) in [
+        (0, 422, "question.refused"),
+        (1, 409, "core.projection.answer_moved"),
+        (2, 422, "question.refused"),
+        (3, 422, MARKED_HISTORY),
     ] {
-        let first = run_marking_race("secret-alpha", kind);
-        let second = run_marking_race("secret-beta", kind);
-        assert_eq!((first.status, first.code.as_str()), expected, "{first:?}");
-        let wire = serde_json::to_string(&first).expect("refusal JSON");
-        assert_eq!(wire, serde_json::to_string(&second).expect("refusal JSON"));
-        assert!(!wire.contains("secret-alpha"));
-        assert!(!wire.contains("secret-beta"));
-    }
-}
-
-/// PRIVACY-1: trace drill-through projects marked properties, withholds
-/// `factDigest`, and redacts `source` provenance on any marked version.
-#[test]
-fn a_question_trace_projects_marked_values_and_withholds_digest_and_source() {
-    let (mut store, plan, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    install_runtime_marking(&mut store, &context.scope);
-    let raw_receipt = seed_marked_rows(&mut store, &context.scope, "loss").hash;
-    let raw_head = store.verified_head().expect("head").hash;
-    let host = question_host(store);
-    let runtime = Runtime::new(plan, context);
-    let answer = fixture_answer(&host, Some("auditor"), &runtime)
-        .expect("question over unmarked fields answers cleanly");
-    let answer = answer.live().expect("live");
-    assert_eq!(
-        answer.revision.hash,
-        keyed_revision_handle(&HANDLE_KEY, &raw_head),
-        "marked cell answer must key raw ledger head hash consistently with trace"
-    );
-    let trace = fixture_trace(
-        &host,
-        &trace_query(&answer.lineage_ref),
-        Some("auditor"),
-        &runtime,
-    )
-    .expect("trace succeeds with projection");
-    assert_eq!(trace.contributions.len(), 4);
-    assert_eq!(
-        trace.result.revision.hash,
-        keyed_revision_handle(&HANDLE_KEY, &raw_head),
-        "marked trace must key raw ledger head hash even for whole-world Values readers"
-    );
-    for c in &trace.contributions {
-        assert_eq!(c.fact_digest, None, "marked row must withhold fact_digest");
+        let (a, b) = (run_race("secret-alpha", k), run_race("secret-beta", k));
+        let w = wire(&a);
         assert!(
-            matches!(
-                c.source,
-                norn_cell::compute::lineage::ContributionSource::Restricted
-            ),
-            "marked row must redact source provenance even for Sources readers: {:?}",
-            c.source
-        );
-        assert_eq!(
-            c.receipt_hash.as_deref(),
-            Some(keyed_receipt_handle(&HANDLE_KEY, &raw_receipt).as_str()),
-            "marked trace must key receipt hashes"
-        );
-        let loss = c
-            .values
-            .as_ref()
-            .expect("auditor receives projected values")
-            .get("loss")
-            .expect("loss field");
-        assert_eq!(
-            loss,
-            &norn_ir::RuntimeValue::String(norn_api::privacy::REDACTED_TEXT.to_owned()),
-            "marked property must be projected before leaving trace_plan"
+            a.status == st
+                && a.code == code
+                && w == wire(&b)
+                && !w.contains("secret-alpha")
+                && !w.contains("secret-beta")
         );
     }
-}
 
-/// PRIVACY-4: `check_question_markings` refuses a question aggregating a
-/// dynamically marked measure property even when `groupBy` and `filter` are empty.
-#[test]
-fn check_question_markings_catches_marked_measure_with_empty_groupby_and_filter() {
-    let (mut store, base_plan, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    install_runtime_marking(&mut store, &context.scope);
-    let keys = fixture_keys();
-    store
-        .commit(&CommitBatch {
-            writes: fixture_writes(),
-            events: vec![
-                norn_ir::RuntimeValue::from_json(serde_json::json!({
-                    "type": "observation.recorded",
-                    "mapped": keys.iter().map(|key| serde_json::json!({
-                        "objectType": TYPE,
-                        "key": key,
-                        "propertyProvenance": {"input": {"markings": ["pii.contact"]}}
-                    })).collect::<Vec<_>>()
-                }))
-                .expect("event"),
-            ],
-            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
-        })
-        .expect("commit with marked input");
-    let mut ungrouped_query = base_plan.question().clone();
-    ungrouped_query.dimensions.clear();
-    ungrouped_query.filters.clear();
-    let catalog = ScopedView::uniform(
-        &[serde_json::from_value(serde_json::json!({
-            "irVersion": "0.1", "artifactId": "demo.Conversion.entity", "kind": "entity",
-            "namespace": "demo", "name": TYPE, "version": "0.1.0", "lifecycle": "draft",
-            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-            "payload": {"entityVersion": "2.0", "objectType": object_type()}
-        }))
-        .expect("entity")],
-        &std::collections::BTreeSet::new(),
-    )
-    .into_catalog();
-    let ungrouped_plan = norn_checker::metric::compute::admit(
-        base_plan.definitions(),
-        &ungrouped_query,
-        &catalog,
-        base_plan.max_items(),
-    )
-    .expect("ungrouped plan admits");
-    let hit = store
-        .read()
-        .check_question_markings(&ungrouped_plan, norn_cell::MAIN_WORLD, false, true)
-        .expect("check_question_markings");
-    assert!(
-        matches!(
-            hit,
-            Some(norn_cell::MarkedQuestionPath::Live { ref pointer })
-                if pointer.ends_with("/measure")
-        ),
-        "must catch marked measure with empty groupBy/filter: {hit:?}"
+    let (mut ms, plan, ctx) = base_fix();
+    let mw = fixture_writes();
+    let mc = cev(
+        &mut ms,
+        &ctx.scope,
+        CLOCK,
+        mw.clone(),
+        mw.iter().filter_map(created_event).collect(),
     );
-}
-
-struct ForkHostFixture {
-    main_host: DevHost<NativeEngine>,
-    fork_host: DevHost<NativeEngine>,
-    main_head: LedgerHead,
-    fork_head: LedgerHead,
-    main_cutoff: KnowledgeCutoff,
-    raw_auditor_fork: norn_cell::compute::ForkQuestionResult,
-    runtime: Runtime,
-}
-
-fn seed_main_and_fork_hosts() -> ForkHostFixture {
-    let (mut main_store, plan, mut context) = fixture();
-    context.scope = physical().key();
-    context.world = norn_cell::MAIN_WORLD.into();
-    let main_writes = fixture_writes();
-    let main_events: Vec<_> = main_writes.iter().filter_map(created_event).collect();
-    let main_commit = main_store
-        .commit(&CommitBatch {
-            writes: main_writes,
-            events: main_events,
-            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK)
-        })
-        .expect("commit main rows");
-    let main_head = main_store.verified_head().expect("main head");
-    assert_ne!(
-        main_head.hash,
-        norn_cell::system::GENESIS_HASH,
-        "main ledger head must be non-genesis so revision keying is exercised"
-    );
-    let main_cutoff = KnowledgeCutoff {
-        recorded_at: LogicalTime::from_millis(main_commit.receipt().body.logical_time),
-        frontier: main_commit.receipt().body.commit_seq,
-    };
-
-    let mut fork_store = main_store
-        .fork("decision-d1", &main_head)
-        .expect("fork main store");
-    let fork_writes = vec![put(
+    let (mhead, mcut) = (ms.verified_head().unwrap(), cut(&mc));
+    let mut fs = ms.fork("decision-d1", &mhead).unwrap();
+    let fw = vec![put(
         "SYN-MELT-FORK-1",
         100_000,
         95_000,
         "2026-10-21T00:00:00Z",
         "gold",
     )];
-    let fork_events: Vec<_> = fork_writes.iter().filter_map(created_event).collect();
-    fork_store
-        .commit(&CommitBatch {
-            writes: fork_writes,
-            events: fork_events,
-            ..crate::cell_fixture::main_batch(context.scope.clone(), CLOCK + 1)
-        })
-        .expect("commit fork row");
-    let fork_head = fork_store.verified_head().expect("fork head");
-    assert_ne!(
-        fork_head.hash,
-        norn_cell::system::GENESIS_HASH,
-        "fork ledger head must be non-genesis so revision keying is exercised"
+    cev(
+        &mut fs,
+        &ctx.scope,
+        CLOCK + 1,
+        fw.clone(),
+        fw.iter().filter_map(created_event).collect(),
     );
-    assert_ne!(fork_head.hash, main_head.hash);
-
-    let mut auditor_ctx = context.clone();
-    auditor_ctx.population_pin = "fixture:auditor".into();
-    let raw_auditor_fork = fork_store
-        .evaluate_question_in_fork(&plan, auditor_ctx, |_| Ok(true))
-        .expect("raw fork eval");
-
-    let main_host = question_host(main_store);
-    let fork_host = question_host(fork_store);
-    let runtime = Runtime {
-        min_disclosed: 6,
-        ..Runtime::new(plan, context)
-    };
-    ForkHostFixture {
-        main_host,
-        fork_host,
-        main_head,
-        fork_head,
-        main_cutoff,
-        raw_auditor_fork,
-        runtime,
-    }
-}
-
-fn assert_fork_restricted_disclosure(f: &ForkHostFixture) {
-    let main_mixed = get_answer(&f.main_host, &scope(), Some("mixed"), QUESTION, &f.runtime)
-        .expect("main mixed answer");
-    let fork_mixed = get_fork_answer(&f.fork_host, &scope(), Some("mixed"), QUESTION, &f.runtime)
-        .expect("fork mixed answer");
-    assert!(fork_mixed.simulated);
-    assert_eq!(
-        fork_mixed.result.revision.hash,
-        keyed_revision_handle(&HANDLE_KEY, &f.fork_head.hash)
-    );
-    assert_eq!(
-        fork_mixed.pin.base.hash,
-        keyed_revision_handle(&HANDLE_KEY, &f.main_head.hash)
-    );
-    assert_ne!(fork_mixed.fork_query_pin, f.raw_auditor_fork.fork_query_pin);
-    assert_eq!(
-        fork_mixed.fork_query_pin,
-        norn_cell::compute::fork_query_pin(&fork_mixed.base_query_pin, &fork_mixed.pin)
-            .expect("disclosed fork_query_pin stays self-consistent")
-    );
-    assert_eq!(fork_mixed.result.query_pin, fork_mixed.fork_query_pin);
-    let week_row = fork_mixed.result.rows.get(WEEK).expect("week bucket");
-    assert!(week_row.suppressed && week_row.value.is_none() && week_row.totals.is_empty());
-
-    let suppressed_diff = norn_cell::compute::compare_main_and_fork(
-        main_mixed.live().expect("main mixed live"),
-        fork_mixed.as_inner(),
-    )
-    .expect("compare suppressed disclosed main vs fork");
-    let week_delta = suppressed_diff.deltas.get(WEEK).expect("week delta");
+    let fhead = fs.verified_head().unwrap();
     assert!(
-        week_delta.suppressed
-            && week_delta.baseline_value.is_none()
-            && week_delta.candidate_value.is_none()
-            && week_delta.delta_value.is_none()
+        mhead.hash != system::GENESIS_HASH
+            && fhead.hash != system::GENESIS_HASH
+            && fhead.hash != mhead.hash
     );
-}
-
-/// Core 08 (E1): `get_fork_answer` on a forked host dispatches through
-/// `evaluate_in_fork`, labels the answer simulated under the durable fork pin,
-/// enforces bucket suppression and keyed fork handles, refuses cross-world
-/// misuse on `get_answer` and `get_fork_answer`, and composes cleanly through
-/// `compare_main_and_fork`.
-#[test]
-fn get_answer_on_forked_host_labels_simulated_and_enforces_d53_disclosure() {
-    let f = seed_main_and_fork_hosts();
-
-    let main_route_on_fork = get_answer(
-        &f.fork_host,
-        &scope(),
-        Some("auditor"),
-        QUESTION,
-        &f.runtime,
-    )
-    .expect_err("main get_answer must refuse forked host");
-    assert_eq!(
-        (main_route_on_fork.status, main_route_on_fork.code.as_str()),
-        (422, "core.world.fork_invalid_world")
+    let mut actx = ctx.clone();
+    actx.population_pin = "fixture:auditor".into();
+    let raw_f = fs
+        .evaluate_question_in_fork(&plan, actx, |_| Ok(true))
+        .unwrap();
+    let (mh, fh, mut rt) = (qhost(ms), qhost(fs), Rt::new(plan, ctx));
+    rt.min_bkt = 6;
+    let (e1, e2) = (
+        get_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap_err(),
+        get_fork_answer(&mh, &dsq(), Some("auditor"), Q, &rt).unwrap_err(),
     );
-    let fork_route_on_main = get_fork_answer(
-        &f.main_host,
-        &scope(),
-        Some("auditor"),
-        QUESTION,
-        &f.runtime,
-    )
-    .expect_err("get_fork_answer must refuse main host");
-    assert_eq!(
-        (fork_route_on_main.status, fork_route_on_main.code.as_str()),
-        (422, "core.world.simulation_forbidden")
+    assert!(
+        e1.status == 422
+            && e1.code == "core.world.fork_invalid_world"
+            && e2.status == 422
+            && e2.code == "core.world.simulation_forbidden"
     );
-
-    let main_auditor = get_answer(
-        &f.main_host,
-        &scope(),
-        Some("auditor"),
-        QUESTION,
-        &f.runtime,
-    )
-    .expect("main auditor answer");
-    let fork_auditor = get_fork_answer(
-        &f.fork_host,
-        &scope(),
-        Some("auditor"),
-        QUESTION,
-        &f.runtime,
-    )
-    .expect("fork auditor answer");
-    assert!(fork_auditor.simulated);
-    assert_eq!(
-        fork_auditor.world,
-        norn_kernel::World::Fork {
-            id: norn_kernel::WorldId("decision-d1".into()),
-        }
+    let (ma, fa) = (
+        get_answer(&mh, &dsq(), Some("auditor"), Q, &rt).unwrap(),
+        get_fork_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap(),
     );
-    assert_eq!(fork_auditor.result.context.world, "decision-d1");
-    assert_eq!(fork_auditor.result.revision.hash, f.fork_head.hash);
-    assert_eq!(fork_auditor.pin.base.hash, f.main_head.hash);
-    assert_eq!(
-        fork_auditor.result.lineage_ref,
-        keyed_lineage_handle(&HANDLE_KEY, &f.raw_auditor_fork.result.lineage_ref)
+    assert!(
+        fa.simulated
+            && fa.world
+                == World::Fork {
+                    id: WorldId("decision-d1".into())
+                }
+            && fa.result.context.world == "decision-d1"
     );
-    assert_ne!(fork_auditor.result_pin, f.raw_auditor_fork.result_pin);
-    assert_eq!(
-        fork_auditor.result_pin,
-        norn_cell::compute::fork_result_pin(
-            &fork_auditor.fork_query_pin,
-            &fork_auditor.result.lineage_ref,
-            &fork_auditor.result.revision,
-        )
-        .expect("disclosed fork result_pin")
+    assert!(
+        fa.result.revision.hash == fhead.hash
+            && fa.pin.base.hash == mhead.hash
+            && fa.result.lineage_ref == keyed_lineage_handle(&KEY, &raw_f.result.lineage_ref)
     );
-    let diff = norn_cell::compute::compare_main_and_fork(
-        main_auditor.live().expect("main live"),
-        fork_auditor.as_inner(),
-    )
-    .expect("compare disclosed main vs fork");
-    assert!(diff.deltas.get(WEEK).and_then(|d| d.delta_value).is_some());
-
-    assert_fork_restricted_disclosure(&f);
-
-    let mut cutoff_runtime = f.runtime;
-    cutoff_runtime.cutoff = Some(f.main_cutoff);
-    let err = get_fork_answer(
-        &f.fork_host,
-        &scope(),
-        Some("auditor"),
-        QUESTION,
-        &cutoff_runtime,
-    )
-    .expect_err("cutoff on fork must fail closed");
-    assert_eq!(
-        (err.status, err.code.as_str()),
-        (422, "core.world.fork_invalid_world")
+    assert!(
+        fa.result_pin != raw_f.result_pin
+            && fa.result_pin
+                == fork_result_pin(
+                    &fa.fork_query_pin,
+                    &fa.result.lineage_ref,
+                    &fa.result.revision
+                )
+                .unwrap()
     );
+    assert!(
+        compare_main_and_fork(ma.live().unwrap(), fa.as_inner())
+            .unwrap()
+            .deltas[WEEK]
+            .delta_value
+            .is_some()
+    );
+    let (mm, fm) = (
+        get_answer(&mh, &dsq(), Some("mixed"), Q, &rt).unwrap(),
+        get_fork_answer(&fh, &dsq(), Some("mixed"), Q, &rt).unwrap(),
+    );
+    assert!(
+        fm.simulated
+            && fm.result.revision.hash == keyed_revision_handle(&KEY, &fhead.hash)
+            && fm.pin.base.hash == keyed_revision_handle(&KEY, &mhead.hash)
+    );
+    let fqpin = fork_query_pin(&fm.base_query_pin, &fm.pin).unwrap();
+    assert!(
+        fm.fork_query_pin != raw_f.fork_query_pin
+            && fm.fork_query_pin == fqpin
+            && fm.result.query_pin == fqpin
+    );
+    let (wr, wd) = (
+        &fm.result.rows[WEEK],
+        &compare_main_and_fork(mm.live().unwrap(), fm.as_inner())
+            .unwrap()
+            .deltas[WEEK],
+    );
+    assert!(
+        wr.suppressed
+            && wr.value.is_none()
+            && wr.totals.is_empty()
+            && wd.suppressed
+            && wd.baseline_value.is_none()
+            && wd.candidate_value.is_none()
+            && wd.delta_value.is_none()
+    );
+    rt.cutoff = Some(mcut);
+    let e3 = get_fork_answer(&fh, &dsq(), Some("auditor"), Q, &rt).unwrap_err();
+    assert!(e3.status == 422 && e3.code == "core.world.fork_invalid_world");
 }

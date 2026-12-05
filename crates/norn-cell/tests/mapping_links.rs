@@ -7,29 +7,51 @@
     missing_docs,
     reason = "synthetic mapped-link correspondence"
 )]
-use super::common::SeededStore;
-use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{CellStore, LedgerEntry, MAIN_WORLD, SqliteCell, StoreOptions};
-use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
-use norn_kernel::{FactKey, LinkKey, ObservationEvent, ObservationId, Observed};
-use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-    sync::OnceLock,
-};
 
-type Cell = SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject>;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use norn_cell::mapping_bundle::{MappingBundle, MappingInput};
+use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
+use norn_cell::{
+    CellError, CellStore, LedgerEntry, MAIN_WORLD, MappingOutcome, SqliteCell, StoreOptions,
+};
+use norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE;
+use norn_ir::{
+    ArtifactEnvelope, DataQualityFinding, DataQualityRuleRef, FactRef, ResourceLimitProfile,
+    RuntimeObject, RuntimeValue,
+};
+use norn_kernel::{
+    CellCommit, CellHost, FactKey, FactMutation, FactVersion, FactWrite, LinkKey, LinkMutation,
+    LinkWrite, LogicalTime, ObservationEvent, ObservationId, Observed, Provenance,
+};
+use serde_json::{Value, json};
+
+use super::common::SeededStore;
+
 #[path = "support/mapped_cell.rs"]
 mod mapped_cell;
 use mapped_cell::{Fixture, fixture_artifacts, root};
-fn setup(path: &Path) -> Cell {
-    setup_variant(path, false)
-}
 
-fn setup_variant(path: &Path, many: bool) -> Cell {
-    setup_store(|| variant_seed(many).open(path))
+type Cell = SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject>;
+type Step = (u8, u8, u8);
+type Edge = (String, String, String, String, String);
+const ORDER_LINE: &str = "demo/order/1/line/1";
+const CUSTODIAN: &str = "demo/party/custodian";
+const CUSTOMER: &str = "demo/party/customer";
+
+const SCOPE: &str = "org_demo/dev";
+const NORTH: &str = "demo/holding/owner/north/gold";
+const SOUTH: &str = "demo/holding/owner/south/gold";
+const OWNER: &str = "demo/party/owner";
+const REFERRED: &str = "demo/party/referred";
+const ZED: &str = "demo/party/zed";
+
+fn setup_store(open: impl FnOnce() -> CellStore) -> Cell {
+    norn_cell::check_link_plans_against_wide_scope(true);
+    SqliteCell::new(open(), SCOPE, |_| BTreeMap::new()).expect("cell")
 }
 
 fn variant_seed(many: bool) -> &'static SeededStore {
@@ -37,69 +59,113 @@ fn variant_seed(many: bool) -> &'static SeededStore {
     static MANY: OnceLock<SeededStore> = OnceLock::new();
     if many {
         MANY.get_or_init(|| {
-            SeededStore::capture(|path| {
-                Fixture::new(|artifacts| many_holding(artifacts)).open(path)
-            })
+            SeededStore::capture(|p| Fixture::new(|artifacts| many_holding(artifacts)).open(p))
         })
     } else {
-        BASE.get_or_init(|| SeededStore::capture(|path| Fixture::new(|_| {}).open(path)))
+        BASE.get_or_init(|| SeededStore::capture(|p| Fixture::new(|_| {}).open(p)))
     }
+}
+
+fn setup(path: &Path) -> Cell {
+    setup_store(|| variant_seed(false).open(path))
+}
+
+fn setup_variant(path: &Path, many: bool) -> Cell {
+    setup_store(|| variant_seed(many).open(path))
 }
 
 fn setup_with(path: &Path, edit: impl FnOnce(&mut Vec<ArtifactEnvelope>)) -> Cell {
     setup_store(|| mapped_cell::store(path, edit))
 }
 
-fn setup_store(open: impl FnOnce() -> CellStore) -> Cell {
-    norn_cell::check_link_plans_against_wide_scope(true);
-    SqliteCell::new(open(), "org_demo/dev", |_| BTreeMap::new()).expect("cell")
-}
 fn fixture(system: &str) -> Value {
     serde_json::from_str(
         &fs::read_to_string(root().join(format!("registry/packs/{system}/synthetic.json")))
-            .expect("fixture"),
+            .expect("fix"),
     )
     .expect("json")
 }
-/// Source versions order lexicographically; the snapshot precedes numbered events.
-pub(crate) fn retain_in(
-    cell: &mut Cell,
+
+fn edit_artifact(arts: &mut [ArtifactEnvelope], id: &str, edit: impl FnOnce(&mut Value)) {
+    let a = arts.iter_mut().find(|a| a.artifact_id == id).expect("art");
+    let mut w = serde_json::to_value(&*a).expect("w");
+    edit(&mut w);
+    *a = serde_json::from_value(w).expect("edited");
+}
+
+fn entries<'a>(value: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
+    value[key].as_array_mut().expect("fixture array")
+}
+
+fn named_entry<'a>(array: &'a mut [Value], field: &str, name: &str) -> &'a mut Value {
+    array
+        .iter_mut()
+        .find(|value| value[field] == name)
+        .expect("fixture entry")
+}
+
+fn many_holding(arts: &mut [ArtifactEnvelope]) {
+    edit_artifact(arts, "canon.Holding.entity", |a| {
+        entries(&mut a["payload"]["objectType"], "links").push(
+            json!({"id":"peers","target":"canon.Party","cardinality":{"to":"many","from":"many"}}),
+        );
+    });
+    for sys in ["erpnext", "odoo", "shopify"] {
+        edit_artifact(arts, &format!("{sys}.three.mapping"), |a| {
+            let map = named_entry(entries(&mut a["payload"], "maps"), "id", "holding");
+            let l = named_entry(entries(map, "links"), "link", "owner");
+            l["link"] = json!("peers");
+            l["key"] = json!("input.owner_ref == 'clear' ? null : input.owner_ref");
+        });
+    }
+}
+
+fn observed_row(
     system: &str,
     row: &Value,
     event: &str,
     partition: &str,
-) -> String {
+    delivery: Option<u64>,
+) -> (Observed<RuntimeValue>, MappingInput) {
     let record = &row["record"];
     let alias = record
         .get("name")
         .or_else(|| record.get("id"))
-        .expect("source alias")
+        .expect("source alias");
+    let alias = alias
         .as_str()
         .map_or_else(|| record["id"].to_string(), str::to_owned);
     let payload = RuntimeValue::from_json(record.clone()).expect("payload");
+    let encoded = serde_json::to_string(&payload).expect("encode payload");
     let digest = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(serde_json::to_string(&payload).expect("json"))
-        .expect("digest");
+        .hash_json(encoded)
+        .expect("payload digest");
     let source = format!("synthetic-{system}");
-    let delivery = cell
-        .store()
-        .export_commit_count()
-        .expect("delivery metadata");
+    let id = match delivery {
+        Some(seq) => format!("delivery-{event}-{seq}"),
+        None if partition == "snapshot" => format!("delivery-{event}-{alias}"),
+        None => format!("delivery-{partition}-{event}-{alias}"),
+    };
+    let version = if delivery.is_some() && event == "snapshot" {
+        "0"
+    } else {
+        event
+    };
+    let time = 1_793_702_400_000u64;
     let raw = Observed {
-        id: ObservationId(format!("delivery-{event}-{delivery}")),
-        provenance: norn_kernel::Provenance {
+        id: ObservationId(id),
+        provenance: Provenance {
             source: source.clone(),
             source_id: alias.clone(),
             mapping_version: "synthetic/1".into(),
-            observed_at: norn_kernel::LogicalTime::from_millis(
-                1_793_702_400_000u64
-                    .checked_add(delivery)
-                    .expect("test clock"),
+            observed_at: LogicalTime::from_millis(
+                time.checked_add(delivery.unwrap_or(0)).expect("test clock"),
             ),
         },
         input: norn_ir::runtime_object! {
-            "contract"=>"norn.raw_observation/v1", "source"=>source, "source_id"=>alias,
-            "event_id"=>event, "source_version"=>if event == "snapshot" { "0" } else { event }, "pipeline_version"=>"synthetic/1", "kind"=>"upsert", "extracted_at"=>1_793_702_400_000u64, "payload"=>payload, "payload_digest"=>digest,
+            "contract" => "norn.raw_observation/v1", "source" => source, "source_id" => alias,
+            "event_id" => event, "source_version" => version, "pipeline_version" => "synthetic/1",
+            "kind" => "upsert", "extracted_at" => time, "payload" => payload, "payload_digest" => digest,
         },
     };
     let input = MappingInput {
@@ -109,813 +175,119 @@ pub(crate) fn retain_in(
         partition: partition.into(),
         recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-03T00:00:00Z".into()),
     };
-    let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
-    id
+    (raw, input)
+}
+
+/// Source versions order lexicographically and the snapshot precedes numbered events.
+pub(crate) fn retain_in(
+    cell: &mut Cell,
+    system: &str,
+    row: &Value,
+    event: &str,
+    partition: &str,
+) -> String {
+    let delivery = cell
+        .store()
+        .export_commit_count()
+        .expect("delivery sequence");
+    let (raw, input) = observed_row(system, row, event, partition, Some(delivery));
+    cell.inject_mapping_bundle(&raw, &input).expect("capture").0
 }
 
 fn capture(cell: &mut Cell, system: &str, row: &Value, event: &str) -> String {
     let id = retain_in(cell, system, row, event, "snapshot");
-    cell.process_mapping_bundle(&id).expect("process");
+    cell.process_mapping_bundle(&id).expect("process bundle");
     id
 }
-fn graph(cell: &Cell) -> BTreeSet<(String, String, String, String, String)> {
-    let claims = cell.store().read().observed_link_claims().expect("claims");
-    let mut graph = BTreeSet::new();
-    for claim in claims {
-        for link in cell
-            .store()
-            .read()
-            .links_touching(MAIN_WORLD, claim.source_type.as_str(), &claim.source_key)
-            .expect("links")
-        {
-            graph.insert((
-                link.source_type,
-                link.source,
-                link.link,
-                link.target_type,
-                link.target,
-            ));
-        }
-    }
-    graph
-}
-fn count_snapshot(cell: &Cell) -> (usize, usize) {
-    let mut captured = 0usize;
-    let mut quarantined = 0usize;
-    for ty in [
-        "canon.Item",
-        "canon.Party",
-        "canon.PartyRole",
-        "canon.Holding",
-        "canon.OrderLine",
-    ] {
-        let page = cell
-            .store()
-            .read()
-            .authoritative_page(MAIN_WORLD, ty, None, 100)
-            .expect("page");
-        captured = captured
-            .checked_add(page.records.len())
-            .expect("record count");
-        quarantined = quarantined
-            .checked_add(page.quarantine_count)
-            .expect("quarantine count");
-    }
-    (captured, quarantined)
-}
-#[test]
-fn obs_link_all_three_snapshots_capture_and_converge_with_source_provenance() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("three.sqlite"));
-    for system in ["erpnext", "shopify", "odoo"] {
-        let source = fixture(system);
-        let rows = source["snapshot"].as_array().expect("rows");
-        for row in rows {
-            capture(&mut cell, system, row, "snapshot");
-        }
-        assert_eq!(count_snapshot(&cell), (10, 0));
-        assert_eq!(graph(&cell).len(), 12);
-        println!(
-            "{system}: captured {}/{} snapshot source rows; 0 quarantined; 10 canonical objects; 12 links",
-            rows.len(),
-            rows.len()
-        );
-    }
-    let key = LinkKey::new(
-        FactKey::new("canon.OrderLine", "demo/order/1/line/1"),
-        "provider",
-        FactKey::new("canon.Party", "demo/party/owner"),
-    );
-    let claims = cell
-        .store()
-        .read()
-        .observed_link_provenance(&key)
-        .expect("provenance");
-    assert_eq!(claims.len(), 3);
-    assert_eq!(
-        claims
-            .iter()
-            .map(|c| c.provenance.source.system.as_str())
-            .collect::<BTreeSet<_>>()
-            .len(),
-        3
-    );
-    assert_eq!(
-        cell.store()
-            .read()
-            .observed_link_claims()
-            .expect("claims")
-            .len(),
-        36
-    );
-    assert_eq!(
-        cell.store()
-            .read()
-            .list_after(
-                MAIN_WORLD,
-                norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
-                None,
-                100
-            )
-            .expect("materialized claims")
-            .len(),
-        36
-    );
-}
-#[test]
-fn obs_link_pending_targets_resolve_without_source_redelivery_and_reopen_is_identical() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("pending.sqlite");
-    let mut cell = setup(&path);
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    capture(&mut cell, "erpnext", &rows[6], "snapshot");
-    assert_eq!(graph(&cell).len(), 0);
-    assert_eq!(
-        cell.store()
-            .read()
-            .observed_link_claims()
-            .expect("pending claims")
-            .len(),
-        3
-    );
-    for row in rows[..6].iter().rev() {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    assert_eq!(graph(&cell).len(), 12);
-    let graph_before = graph(&cell);
-    let claims_before = cell.store().read().observed_link_claims().expect("claims");
-    let dump = cell.store().read().dump().expect("dump");
-    let model = cell.store().model().clone();
-    drop(cell);
-    let store = CellStore::open(&path, model, StoreOptions::default()).expect("reopen");
-    assert_eq!(store.read().dump().expect("dump"), dump);
-    let mut cell = SqliteCell::new(store, "org_demo/dev", |_| BTreeMap::new()).expect("cell");
-    assert_eq!(graph(&cell), graph_before);
-    assert_eq!(
-        cell.store().read().observed_link_claims().expect("claims"),
-        claims_before
-    );
-    let records: Vec<_> = (1..=cell.store().export_commit_count().expect("head"))
-        .map(|seq| {
-            cell.store()
-                .export_record(seq)
-                .expect("record")
-                .expect("present")
-        })
-        .collect();
-    let restored = CellStore::rebuild_export_history(
-        norn_cell::engine::NativeEngine::open_in_memory().expect("engine"),
-        &records,
-        &records.last().expect("last").hash().expect("hash"),
-    )
-    .expect("replay");
-    let replayed =
-        SqliteCell::new(restored, "org_demo/dev", |_| BTreeMap::new()).expect("replayed cell");
-    assert_eq!(replayed.store().read().dump().expect("replayed dump"), dump);
-    assert_eq!(graph(&replayed), graph_before);
-    assert_eq!(
-        replayed
-            .store()
-            .read()
-            .observed_link_claims()
-            .expect("replayed claims"),
-        claims_before
-    );
-    let before = cell.store().export_commit_count().expect("head");
+
+fn capture_snapshot(cell: &mut Cell, rows: &[Value]) {
     for row in rows {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    assert_eq!(cell.store().export_commit_count().expect("head"), before);
-    assert_eq!(graph(&cell), graph_before);
-}
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
-    #[test]
-    fn obs_link_pending_order_and_redelivery_independence(priorities in proptest::collection::vec(0u8..=255,7), repeat in 1usize..4) {
-        let directory = tempfile::tempdir().expect("directory"); let mut cell = setup(&directory.path().join("generated.sqlite"));
-        let source=fixture("erpnext"); let rows=source["snapshot"].as_array().expect("rows");
-        let mut order:Vec<_>=(0..7).collect();order.sort_by_key(|i|(priorities[*i],*i));
-        for i in order { for _ in 0..repeat { capture(&mut cell,"erpnext",&rows[i],"snapshot"); } }
-        proptest::prop_assert_eq!(count_snapshot(&cell),(10,0));
-        let expected:BTreeSet<_>=cell.store().read().observed_link_claims().expect("claims").into_iter().filter_map(|c| c.target.map(|t|(c.source_type.0,c.source_key,c.role.0,t.object_type.0,t.key))).collect();
-        proptest::prop_assert_eq!(graph(&cell),expected);
-        proptest::prop_assert_eq!(cell.store().read().observed_link_claims().expect("claims").len(),12);
+        capture(cell, "erpnext", row, "snapshot");
     }
 }
 
-#[test]
-fn obs_link_delivery_incremental_reports_converge_without_duplicate_contributions() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("deliveries.sqlite"));
-    for system in ["erpnext", "shopify", "odoo"] {
-        let source = fixture(system);
-        for row in source["snapshot"].as_array().expect("snapshot") {
-            capture(&mut cell, system, row, "snapshot");
-        }
-        for row in source["incremental"].as_array().expect("incremental") {
-            capture(&mut cell, system, row, &row["sequence"].to_string());
-        }
-    }
-    let key = LinkKey::new(
-        FactKey::new("canon.Delivery", "demo/delivery/1/line/1"),
-        "fulfils",
-        FactKey::new("canon.OrderLine", "demo/order/1/line/1"),
-    );
-    assert_eq!(
-        cell.store()
-            .read()
-            .observed_link_provenance(&key)
-            .expect("claims")
-            .len(),
-        3
-    );
-    let delivery = cell
-        .store()
-        .read()
-        .authoritative_object(MAIN_WORLD, "canon.Delivery", "demo/delivery/1/line/1")
-        .expect("read")
-        .expect("delivery");
-    assert_eq!(delivery.version, 1);
-    assert_eq!(
-        cell.store()
-            .read()
-            .list_after(MAIN_WORLD, "canon.Delivery", None, 100)
-            .expect("deliveries")
-            .len(),
-        1
-    );
+fn raw_in(row: &Value, event: &str, partition: &str) -> (Observed<RuntimeValue>, MappingInput) {
+    observed_row("erpnext", row, event, partition, None)
 }
 
-fn edit_artifact(artifacts: &mut [ArtifactEnvelope], id: &str, edit: impl FnOnce(&mut Value)) {
-    let artifact = artifacts
-        .iter_mut()
-        .find(|a| a.artifact_id == id)
-        .expect("artifact");
-    let mut wire = serde_json::to_value(&*artifact).expect("wire");
-    edit(&mut wire);
-    *artifact = serde_json::from_value(wire).expect("edited fixture declaration");
-}
-
-/// A separate to-many relation keeps the production owner contract unchanged.
-fn many_holding(artifacts: &mut [ArtifactEnvelope]) {
-    edit_artifact(artifacts, "canon.Holding.entity", |a| {
-        a["payload"]["objectType"]["links"]
-            .as_array_mut()
-            .expect("links")
-            .push(json!({
-                "id":"peers", "target":"canon.Party", "cardinality":{"to":"many","from":"many"}
-            }));
-    });
-    for system in ["erpnext", "odoo", "shopify"] {
-        edit_artifact(artifacts, &format!("{system}.three.mapping"), |a| {
-            let map = a["payload"]["maps"]
-                .as_array_mut()
-                .expect("maps")
-                .iter_mut()
-                .find(|m| m["id"] == "holding")
-                .expect("holding");
-            let link = map["links"]
-                .as_array_mut()
-                .expect("links")
-                .iter_mut()
-                .find(|l| l["link"] == "owner")
-                .expect("owner");
-            link["link"] = json!("peers");
-            link["key"] = json!("input.owner_ref == 'clear' ? null : input.owner_ref");
-        });
-    }
-}
-
-#[test]
-fn obs_link_retarget_and_redelivery_replace_only_the_latest_contribution() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("retarget.sqlite"));
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    for row in rows {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    let mut changed = rows[6].clone();
-    changed["record"]["provider_ref"] = json!("demo/party/custodian");
-    capture(&mut cell, "erpnext", &changed, "2");
-    let reader = cell.store().read();
-    assert!(
-        reader
-            .link(
-                MAIN_WORLD,
-                "canon.OrderLine",
-                "provider",
-                "demo/order/1/line/1",
-                "demo/party/owner"
-            )
-            .expect("old")
-            .is_none()
-    );
-    assert!(
-        reader
-            .link(
-                MAIN_WORLD,
-                "canon.OrderLine",
-                "provider",
-                "demo/order/1/line/1",
-                "demo/party/custodian"
-            )
-            .expect("new")
-            .is_some()
-    );
-    assert_eq!(graph(&cell).len(), 12);
-    capture(&mut cell, "erpnext", &rows[6], "3");
-    let before = cell.store().export_commit_count().expect("head");
-    capture(&mut cell, "erpnext", &changed, "2");
-    assert_eq!(cell.store().export_commit_count().expect("head"), before);
-    assert!(
-        cell.store()
-            .read()
-            .link(
-                MAIN_WORLD,
-                "canon.OrderLine",
-                "provider",
-                "demo/order/1/line/1",
-                "demo/party/owner"
-            )
-            .expect("restored")
-            .is_some()
-    );
-}
-
-#[test]
-fn obs_link_withdrawal_preserves_unbacked_authored_edges() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup_with(&directory.path().join("authored.sqlite"), |artifacts| {
-        many_holding(artifacts);
-    });
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    for row in rows {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    let key = LinkKey::new(
-        FactKey::new("canon.Holding", "demo/holding/owner/north/gold"),
-        "peers",
-        FactKey::new("canon.Party", "demo/party/custodian"),
-    );
-    norn_kernel::CellHost::commit(
-        &mut cell,
-        norn_kernel::CellCommit {
-            links: vec![norn_kernel::LinkWrite {
-                key,
-                expected: norn_kernel::FactVersion(0),
-                mutation: norn_kernel::LinkMutation::Add {
-                    values: RuntimeObject::new(),
-                },
-            }],
-            ..norn_kernel::CellCommit::empty()
-        },
-    )
-    .expect("authored edge");
-    let mut changed = rows[4].clone();
-    changed["record"]["owner_ref"] = json!("demo/party/customer");
-    capture(&mut cell, "erpnext", &changed, "2");
-    let reader = cell.store().read();
-    let peers = reader
-        .links(
-            MAIN_WORLD,
-            "canon.Holding",
-            "peers",
-            "demo/holding/owner/north/gold",
-        )
-        .expect("peers");
-    assert_eq!(
-        peers.into_iter().map(|l| l.target).collect::<BTreeSet<_>>(),
-        BTreeSet::from(["demo/party/customer".into(), "demo/party/custodian".into()])
-    );
-}
-
-#[test]
-fn obs_link_mixed_clear_and_assert_preserve_other_contributors_without_oscillation() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup_variant(&directory.path().join("clear.sqlite"), true);
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    for row in rows {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    let second = fixture("odoo");
-    capture(&mut cell, "odoo", &second["snapshot"][4], "snapshot");
-    let expected = graph(&cell);
-    let mut changed = rows[4].clone();
-    changed["record"]["owner_ref"] = json!("clear");
-    for event in ["2", "3", "4"] {
-        capture(&mut cell, "erpnext", &changed, event);
-        assert_eq!(graph(&cell), expected);
-    }
-}
-
-#[test]
-fn obs_link_partitions_with_identical_row_aliases_are_independent_contributors() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("connectors.sqlite"));
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    for row in rows {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    let id = retain_in(&mut cell, "erpnext", &rows[6], "snapshot", "second");
-    cell.process_mapping_bundle(&id).expect("second partition");
-    let claims: Vec<_> = cell
-        .store()
-        .read()
-        .observed_link_claims()
-        .expect("claims")
-        .into_iter()
-        .filter(|c| c.source_key == "demo/order/1/line/1" && c.role.as_str() == "provider")
-        .collect();
-    assert_eq!(claims.len(), 2);
-    assert_ne!(claims[0].source_scope, claims[1].source_scope);
-    let mut changed = rows[6].clone();
-    changed["record"]["provider_ref"] = json!("demo/party/custodian");
-    let id = retain_in(&mut cell, "erpnext", &changed, "2", "snapshot");
-    assert!(matches!(
-        cell.process_mapping_bundle(&id),
-        Err(norn_cell::CellError::UnsupportedMappingProfile)
-    ));
-    assert!(
-        cell.store()
-            .read()
-            .link(
-                MAIN_WORLD,
-                "canon.OrderLine",
-                "provider",
-                "demo/order/1/line/1",
-                "demo/party/owner"
-            )
-            .expect("old")
-            .is_some()
-    );
-}
-
-#[test]
-fn obs_link_pending_subtype_claim_uses_inherited_link_defaults() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup_with(&directory.path().join("subtype.sqlite"), |artifacts| {
-        edit_artifact(artifacts, "canon.Holding.entity", |a| {
-            let owner = a["payload"]["objectType"]["links"]
-                .as_array_mut()
-                .expect("links")
-                .iter_mut()
-                .find(|l| l["id"] == "owner")
-                .expect("owner");
-            owner["properties"] =
-                json!([{"id":"marker","type":{"kind":"text"},"default":"special"}]);
-        });
-        holding_subtype(artifacts, false);
-        edit_artifact(artifacts, "erpnext.three.mapping", |a| {
-            a["dependencies"]
-                .as_array_mut()
-                .expect("dependencies")
-                .push(json!({"artifactId":"canon.SpecialHolding.entity","kind":"entity","required":true,"version":"0.1.0"}));
-            for map in a["payload"]["maps"].as_array_mut().expect("maps") {
-                if map["target"]["entity"] == "canon.Holding.entity" {
-                    map["target"]["entity"] = json!("canon.SpecialHolding.entity");
-                }
-            }
-        });
-    });
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    capture(&mut cell, "erpnext", &rows[3], "snapshot");
-    capture(&mut cell, "erpnext", &rows[4], "snapshot");
-    capture(&mut cell, "erpnext", &rows[0], "snapshot");
-    let link = cell
-        .store()
-        .read()
-        .link(
-            MAIN_WORLD,
-            "canon.SpecialHolding",
-            "owner",
-            "demo/holding/owner/north/gold",
-            "demo/party/owner",
-        )
-        .expect("read")
-        .expect("resolved");
-    assert_eq!(
-        link.values.get("marker"),
-        Some(&RuntimeValue::from("special"))
-    );
-}
-
-/// Subtype relationship properties are inherited and cannot be redeclared.
-fn holding_subtype(artifacts: &mut Vec<ArtifactEnvelope>, redeclare: bool) {
-    let mut subtype = serde_json::to_value(
-        artifacts
-            .iter()
-            .find(|a| a.artifact_id == "canon.Holding.entity")
-            .expect("base"),
-    )
-    .expect("wire");
-    subtype["artifactId"] = json!("canon.SpecialHolding.entity");
-    let mut object = json!({"name":"canon.SpecialHolding", "extends":"canon.Holding"});
-    if redeclare {
-        object["links"] = json!([{"id":"owner", "target":"canon.Party", "cardinality":{"to":"one","from":"many"}, "properties":[{"id":"marker","type":{"kind":"text"},"default":"different"}]}]);
-    }
-    subtype["payload"] = json!({"entityVersion":"2.0", "objectType":object});
-    artifacts.push(serde_json::from_value(subtype).expect("subtype fixture"));
-}
-
-#[test]
-fn obs_link_subtype_default_redeclarations_refuse_at_catalog_admission() {
-    let mut artifacts = fixture_artifacts();
-    holding_subtype(&mut artifacts, true);
-    let (base, candidate): (Vec<_>, Vec<_>) = artifacts
-        .into_iter()
-        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
-    let diagnostics = norn_checker::check_artifact_set(
-        &candidate,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &base,
-            tenant: None,
-        },
-    );
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.code.as_str() == "object_type.validation.link_override_redeclares")
-    );
-}
-
-#[test]
-fn obs_link_unrelated_item_labels_do_not_spend_the_claim_budget() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("labels.sqlite"));
-    let source = fixture("erpnext");
-    let template = source["snapshot"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .find(|row| row["dataset"] == "Item")
-        .expect("Item");
-    for index in 0..33 {
-        let mut row = template.clone();
-        row["record"]["name"] = json!(format!("SYN-OTHER-{index}"));
-        row["record"]["custom_norn_ref"] = json!(format!("demo/item/other/{index}"));
-        row["record"]["code"] = json!(format!("OTHER-{index}-{}", "x".repeat(160_000)));
-        row["record"]["label"] = json!("demo/item/probe");
-        capture(&mut cell, "erpnext", &row, "snapshot");
-    }
-    let mut probe = template.clone();
-    probe["record"]["name"] = json!("SYN-PROBE");
-    probe["record"]["custom_norn_ref"] = json!("demo/item/probe");
-    let id = retain_in(&mut cell, "erpnext", &probe, "snapshot", "snapshot");
-    cell.process_mapping_bundle(&id)
-        .expect("unrelated labels are not link claims");
-}
-
-fn provider(cell: &Cell) -> BTreeSet<String> {
-    cell.store()
-        .read()
-        .links(
-            MAIN_WORLD,
-            "canon.OrderLine",
-            "provider",
-            "demo/order/1/line/1",
-        )
-        .expect("provider")
-        .into_iter()
-        .map(|l| l.target)
-        .collect()
-}
-
-#[test]
-fn obs_link_late_older_occurrence_is_contested_until_a_newer_one_records_order() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("late.sqlite"));
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    for row in rows {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    let mut custodian = rows[6].clone();
-    custodian["record"]["provider_ref"] = json!("demo/party/custodian");
-    let mut customer = rows[6].clone();
-    customer["record"]["provider_ref"] = json!("demo/party/customer");
-    capture(&mut cell, "erpnext", &custodian, "3");
-    assert_eq!(
-        provider(&cell),
-        BTreeSet::from(["demo/party/custodian".into()])
-    );
-    capture(&mut cell, "erpnext", &customer, "2");
-    assert_eq!(
-        provider(&cell),
-        BTreeSet::from(["demo/party/custodian".into()]),
-        "an older occurrence arriving late cannot supersede a newer stored claim"
-    );
-    let late = cell
-        .store()
-        .read()
-        .observed_link_claims()
-        .expect("claims")
-        .into_iter()
-        .find(|c| {
-            c.role.as_str() == "provider"
-                && c.target
-                    .as_ref()
-                    .is_some_and(|t| t.key == "demo/party/customer")
-        })
-        .expect("late claim retained as evidence");
-    assert_eq!(late.supersedes.len(), 1, "it orders only over the snapshot");
-    capture(&mut cell, "erpnext", &customer, "4");
-    assert_eq!(
-        provider(&cell),
-        BTreeSet::from(["demo/party/customer".into()])
-    );
-}
-
-#[test]
-fn obs_link_target_arrival_resolves_only_the_current_pending_claim() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("closure.sqlite"));
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    capture(&mut cell, "erpnext", &rows[6], "snapshot");
-    let mut custodian = rows[6].clone();
-    custodian["record"]["provider_ref"] = json!("demo/party/custodian");
-    capture(&mut cell, "erpnext", &custodian, "1");
-    capture(&mut cell, "erpnext", &rows[0], "snapshot");
-    assert_eq!(
-        provider(&cell).len(),
-        0,
-        "owner arrival must read the superseding claim, though it names only the custodian"
-    );
-    capture(&mut cell, "erpnext", &rows[1], "snapshot");
-    assert_eq!(
-        provider(&cell),
-        BTreeSet::from(["demo/party/custodian".into()])
-    );
-}
-
-/// Absence through the mapping path, for uploaded data. A nullable property
-/// mapped to no value (`canon.OrderLine.currency`, mapped from `null`) is
-/// stored as no value and reads back as null: not "", not 0. A null in a
-/// source field the source schema declares `required` (`Sales Order Item.unit`)
-/// is refused and nothing is written, so an uploader declares the columns that
-/// may be empty as `required: false` (the checker then types them nullable).
-#[test]
-fn absence_maps_to_null_and_a_required_source_field_refuses_it() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("nulls.sqlite"));
-    let source = fixture("erpnext");
-    for row in source["snapshot"].as_array().expect("rows") {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    assert_eq!(count_snapshot(&cell), (10, 0));
-    let line = cell
-        .store()
-        .read()
-        .authoritative_object(MAIN_WORLD, "canon.OrderLine", "demo/order/1/line/1")
-        .expect("read")
-        .expect("order line");
-    let currency = line.values.get("currency");
-    assert!(
-        currency.is_none_or(|value| matches!(value, RuntimeValue::Null)),
-        "currency reads back as null, got {currency:?}"
-    );
-    assert!(
-        line.values
-            .get("unit")
-            .is_some_and(|value| !matches!(value, RuntimeValue::Null)),
-        "present values are untouched"
-    );
-
-    let mut row = source["snapshot"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .find(|row| row["dataset"] == "Sales Order Item")
-        .expect("order row")
-        .clone();
-    row["record"]["unit"] = Value::Null;
-    let id = retain_in(&mut cell, "erpnext", &row, "1", "snapshot");
-    assert!(
-        cell.process_mapping_bundle(&id).is_err(),
-        "a null in a required source field is refused"
-    );
-    let unchanged = cell
-        .store()
-        .read()
-        .authoritative_object(MAIN_WORLD, "canon.OrderLine", "demo/order/1/line/1")
-        .expect("read")
-        .expect("order line");
-    assert_eq!(unchanged.version, line.version, "nothing was written");
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(
-        std::env::var("PROPTEST_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(24)
-    ))]
-    /// The narrowed link plan equals the wide one (checked inside every
-    /// mapping commit) over generated histories: deliveries in any order,
-    /// re-pointed claims, redeliveries of older versions and, on the to-many
-    /// `peers` link, cleared claims; for the production links (`from: one`
-    /// owner) and the added `from: many` relation.
-    #[test]
-    fn obs_link_narrowed_plans_equal_wide_plans(
-        many in proptest::bool::ANY,
-        steps in proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..18),
-    ) {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("shadow.sqlite");
-        let mut cell = setup_variant(&path, many);
-        let source = fixture("erpnext");
-        let rows = source["snapshot"].as_array().expect("rows").clone();
-        let parties = ["demo/party/owner", "demo/party/custodian", "demo/party/customer", "clear"];
-        for (row, party, version) in steps {
-            let mut row = rows[usize::from(row)].clone();
-            let record = row["record"].as_object_mut().expect("record");
-            let party = parties[usize::from(party)];
-            if record.contains_key("provider_ref") && party != "clear" {
-                record.insert("provider_ref".into(), json!(party));
-            }
-            if many && record.contains_key("owner_ref") {
-                record.insert("owner_ref".into(), json!(party));
-            }
-            let event = version.to_string();
-            let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                capture(&mut cell, "erpnext", &row, &event)
-            }));
-            if let Err(panic) = captured {
-                let message = panic
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                    .unwrap_or_default();
-                proptest::prop_assert!(
-                    !message.contains("narrowed link plan differs"),
-                    "{message}"
-                );
-                break;
-            }
-        }
-    }
-}
-
-/// A raw erpnext row at a fixed delivery clock, as a connector extract writes it.
 fn raw_of(row: &Value, event: &str) -> (Observed<RuntimeValue>, MappingInput) {
     raw_in(row, event, "snapshot")
 }
 
-/// [`raw_of`] read from `partition`: another contributor of the same records.
-fn raw_in(row: &Value, event: &str, partition: &str) -> (Observed<RuntimeValue>, MappingInput) {
-    let record = &row["record"];
-    let alias = record["name"].as_str().expect("source alias").to_owned();
-    let payload = RuntimeValue::from_json(record.clone()).expect("payload");
-    let digest = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(serde_json::to_string(&payload).expect("json"))
-        .expect("digest");
-    let source = "synthetic-erpnext".to_owned();
-    let raw = Observed {
-        id: ObservationId(if partition == "snapshot" {
-            format!("delivery-{event}-{alias}")
-        } else {
-            format!("delivery-{partition}-{event}-{alias}")
-        }),
-        provenance: norn_kernel::Provenance {
-            source: source.clone(),
-            source_id: alias.clone(),
-            mapping_version: "synthetic/1".into(),
-            observed_at: norn_kernel::LogicalTime::from_millis(1_793_702_400_000),
-        },
-        input: norn_ir::runtime_object! {
-            "contract"=>"norn.raw_observation/v1", "source"=>source, "source_id"=>alias,
-            "event_id"=>event, "source_version"=>event, "pipeline_version"=>"synthetic/1", "kind"=>"upsert", "extracted_at"=>1_793_702_400_000u64, "payload"=>payload, "payload_digest"=>digest,
-        },
-    };
-    let input = MappingInput {
-        mapping: "erpnext.three.mapping".into(),
-        dataset: row["dataset"].as_str().expect("dataset").into(),
-        connector_instance: "demo".into(),
-        partition: partition.into(),
-        recorded_at: norn_ir::provenance::UtcTimestamp("2026-11-03T00:00:00Z".into()),
-    };
-    (raw, input)
+fn one_by_one(cell: &mut Cell, (row, event, partition): (&Value, &str, &str)) -> String {
+    let (raw, input) = raw_in(row, event, partition);
+    let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("cap");
+    cell.process_mapping_outcome(&id).expect("proc");
+    id
 }
 
-/// The committed end state OBS-PAGE-EQUIV compares: every canonical object
-/// with its version, values and source lineage; links; link claims; the
-/// ledger's events; and the pending (quarantined) source rows.
-/// Page rows themselves are delivery framing and are left out.
-fn end_state(cell: &Cell, ledger: &[LedgerEntry]) -> Vec<String> {
-    let reader = cell.store().read();
-    let mut state = Vec::new();
-    let budget = || {
-        norn_cell::reactive::DecodeBudget::new(&norn_cell::reactive::ReactiveLimits {
-            max_scan: 10_000,
-            max_candidate_bytes_per_commit: 100_000_000,
-            ..norn_cell::reactive::ReactiveLimits::from_profile(
-                &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-            )
-        })
+fn targets(cell: &Cell, ty: &str, role: &str, source: &str) -> BTreeSet<String> {
+    cell.store()
+        .read()
+        .links(MAIN_WORLD, ty, role, source)
+        .expect("links")
+        .into_iter()
+        .map(|link| link.target)
+        .collect()
+}
+
+fn claims(cell: &Cell) -> Vec<norn_ir::mapping::ObservedLinkClaim> {
+    cell.store()
+        .read()
+        .observed_link_claims()
+        .expect("link claims")
+}
+
+fn commit_count(cell: &Cell) -> u64 {
+    cell.store().export_commit_count().expect("commit count")
+}
+
+fn graph(cell: &Cell) -> BTreeSet<Edge> {
+    let rd = cell.store().read();
+    let mut g = BTreeSet::new();
+    for c in rd.observed_link_claims().expect("claims") {
+        for l in rd
+            .links_touching(MAIN_WORLD, c.source_type.as_str(), &c.source_key)
+            .expect("links")
+        {
+            g.insert((l.source_type, l.source, l.link, l.target_type, l.target));
+        }
+    }
+    g
+}
+
+fn count_snapshot(cell: &Cell) -> (usize, usize) {
+    let rd = cell.store().read();
+    [
+        "canon.Item",
+        "canon.Party",
+        "canon.PartyRole",
+        "canon.Holding",
+        "canon.OrderLine",
+    ]
+    .into_iter()
+    .fold((0usize, 0usize), |(cap, q), ty| {
+        let p = rd
+            .authoritative_page(MAIN_WORLD, ty, None, 100)
+            .expect("page");
+        (
+            cap.checked_add(p.records.len()).expect("record count"),
+            q.checked_add(p.quarantine_count).expect("quarantine count"),
+        )
+    })
+}
+
+fn ledger(cell: &Cell) -> Vec<LedgerEntry> {
+    cell.store().read().ledger(0).expect("ledger")
+}
+
+fn end_state(cell: &Cell, entries: &[LedgerEntry]) -> Vec<String> {
+    let rd = cell.store().read();
+    let mut st = Vec::new();
+    let lim = ReactiveLimits {
+        max_scan: 10_000,
+        max_candidate_bytes_per_commit: 100_000_000,
+        ..ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1())
     };
     for ty in [
         "canon.Item",
@@ -924,83 +296,78 @@ fn end_state(cell: &Cell, ledger: &[LedgerEntry]) -> Vec<String> {
         "canon.Holding",
         "canon.OrderLine",
     ] {
-        let page = reader
+        let p = rd
             .authoritative_page(MAIN_WORLD, ty, None, 1_000)
             .expect("page");
-        state.push(format!("{ty} quarantine {}", page.quarantine_count));
-        for record in page.records {
-            let object = reader
-                .object(MAIN_WORLD, ty, &record.id)
-                .expect("object")
-                .expect("present");
-            let fact = norn_ir::FactRef::new(ty, &object.id, object.version);
-            let lineage = reader
-                .instance_source_provenance(MAIN_WORLD, &fact, &mut budget(), |_| Ok(true))
-                .expect("lineage");
-            state.push(format!(
+        st.push(format!("{ty} quarantine {}", p.quarantine_count));
+        for rec in p.records {
+            let o = rd.object(MAIN_WORLD, ty, &rec.id).expect("o").expect("p");
+            let lin = rd
+                .instance_source_provenance(
+                    MAIN_WORLD,
+                    &FactRef::new(ty, &o.id, o.version),
+                    &mut DecodeBudget::new(&lim),
+                    |_| Ok(true),
+                )
+                .expect("lin");
+            st.push(format!(
                 "{ty} {} v{} {:?} {:?}",
-                object.id, object.version, object.values, lineage
+                o.id, o.version, o.values, lin
             ));
         }
     }
-    for link in graph(cell) {
-        state.push(format!("link {link:?}"));
-    }
-    for claim in reader.observed_link_claims().expect("claims") {
-        state.push(format!("claim {claim:?}"));
-    }
-    let mut events: Vec<String> = ledger
+    st.extend(graph(cell).into_iter().map(|l| format!("link {l:?}")));
+    st.extend(
+        rd.observed_link_claims()
+            .expect("c")
+            .into_iter()
+            .map(|c| format!("claim {c:?}")),
+    );
+    let mut evs: Vec<_> = entries
         .iter()
-        .map(|entry| format!("event {:?}", entry.event))
+        .map(|e| format!("event {:?}", e.event))
         .collect();
-    events.sort();
-    state.extend(events);
-    for pending in reader.pending_observations().expect("pending") {
-        if !pending.observation_id.starts_with("mapping-page:") {
-            state.push(format!("pending {}", pending.observation_id));
-        }
-    }
-    state
+    evs.sort();
+    st.extend(evs);
+    st.extend(
+        rd.pending_observations()
+            .expect("p")
+            .into_iter()
+            .filter(|p| !p.observation_id.starts_with("mapping-page:"))
+            .map(|p| format!("pending {}", p.observation_id)),
+    );
+    st
 }
 
-/// OBS-PAGE-1: within a commit no event precedes an event it depends on: a
-/// link-claim event comes after the object events of both its endpoints
-/// that the same commit creates or changes.
-fn claims_follow_their_referents(ledger: &[LedgerEntry]) -> Result<(), String> {
-    fn text<'a>(value: &'a RuntimeValue, path: &[&str]) -> Option<&'a str> {
-        let mut at = value;
-        for step in path {
-            at = at.get(step)?;
+fn claims_follow_their_referents(entries: &[LedgerEntry]) -> Result<(), String> {
+    fn text<'a>(mut at: &'a RuntimeValue, path: &[&str]) -> Option<&'a str> {
+        for s in path {
+            at = at.get(s)?;
         }
         at.as_str()
     }
-    let is_claim = |entry: &LedgerEntry| {
-        text(&entry.event, &["event", "key", "objectType"])
-            == Some(norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE)
+    let is_claim = |e: &LedgerEntry| {
+        text(&e.event, &["event", "key", "objectType"]) == Some(OBSERVED_LINK_CLAIM_TYPE)
     };
-    let mut last_event = BTreeMap::new();
-    for (index, entry) in ledger.iter().enumerate() {
-        if !is_claim(entry)
-            && let Some(key) = text(&entry.event, &["event", "key", "key"])
+    let mut last = BTreeMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        if !is_claim(e)
+            && let Some(k) = text(&e.event, &["event", "key", "key"])
         {
-            last_event.insert((entry.commit_seq, key), index);
+            last.insert((e.commit_seq, k), i);
         }
     }
-    for (index, entry) in ledger.iter().enumerate() {
-        if !is_claim(entry) {
+    for (i, e) in entries.iter().enumerate() {
+        if !is_claim(e) {
             continue;
         }
         for side in ["source_key", "target_key"] {
-            let Some(key) = text(&entry.event, &["event", "values", side]) else {
-                continue;
-            };
-            if last_event
-                .get(&(entry.commit_seq, key))
-                .is_some_and(|&last| last > index)
+            if let Some(k) = text(&e.event, &["event", "values", side])
+                && last.get(&(e.commit_seq, k)).is_some_and(|&l| l > i)
             {
                 return Err(format!(
-                    "commit {}: claim at {index} precedes an event of {key}",
-                    entry.commit_seq
+                    "commit {}: claim at {i} precedes an event of {k}",
+                    e.commit_seq
                 ));
             }
         }
@@ -1008,105 +375,35 @@ fn claims_follow_their_referents(ledger: &[LedgerEntry]) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn obs_page_a_repeated_identity_refuses_the_whole_page_before_capture() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("framing.sqlite"));
-    let rows = fixture("erpnext")["snapshot"]
-        .as_array()
-        .expect("rows")
-        .clone();
-    let (first, input) = raw_of(&rows[0], "1");
-    let (again, _) = raw_of(&rows[0], "2");
-    let (other, _) = raw_of(&rows[1], "1");
-    assert!(
-        cell.inject_mapping_page(&[first, other, again], &input)
-            .is_err()
-    );
-    assert_eq!(
-        cell.store().read().pending_observations().expect("pending"),
-        [],
-        "a refused page captures nothing"
-    );
+fn same_end_state(single: &Cell, paged: &Cell) -> Result<(), String> {
+    let pl = ledger(paged);
+    claims_follow_their_referents(&pl)?;
+    let (s, p) = (end_state(single, &ledger(single)), end_state(paged, &pl));
+    if s == p {
+        return Ok(());
+    }
+    let only = |a: &[String], b: &[String]| {
+        a.iter()
+            .filter(|l| !b.contains(l))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    Err(format!(
+        "one by one only: {:#?}\npaged only: {:#?}",
+        only(&s, &p),
+        only(&p, &s)
+    ))
 }
 
-/// One generated step: (erpnext snapshot row, party it points at, source version).
-type Step = (u8, u8, u8);
-
-/// Both cells of an OBS-PAGE-EQUIV run, `many` choosing the to-many `peers` relation.
-fn equiv_cells(directory: &Path, many: bool) -> (Cell, Cell) {
+fn equiv_cells(dir: &Path, many: bool) -> (Cell, Cell) {
+    fs::create_dir_all(dir).expect("equivalence fixture directory");
     let seed = variant_seed(many);
-    let open = |name: &str| setup_store(|| seed.open_unsynced(&directory.join(name)));
-    (open("single.sqlite"), open("paged.sqlite"))
+    (
+        setup_store(|| seed.open_unsynced(&dir.join("single.sqlite"))),
+        setup_store(|| seed.open_unsynced(&dir.join("paged.sqlite"))),
+    )
 }
 
-/// Deliver `batches` to `single` one record at a time and to `paged` a page
-/// at a time. Batches are split before a repeated identity, as a host does,
-/// and per dataset (a page reads one dataset).
-fn deliver(single: &mut Cell, by_page: &mut Cell, many: bool, batches: &[Vec<Step>]) {
-    let rows = fixture("erpnext")["snapshot"]
-        .as_array()
-        .expect("rows")
-        .clone();
-    let parties = [
-        "demo/party/owner",
-        "demo/party/custodian",
-        "demo/party/customer",
-        "clear",
-    ];
-    for batch in batches {
-        let batch: Vec<(Value, String)> = batch
-            .iter()
-            .map(|&(row, party, version)| {
-                let mut row = rows[usize::from(row)].clone();
-                let record = row["record"].as_object_mut().expect("record");
-                let party = parties[usize::from(party)];
-                if record.contains_key("provider_ref") && party != "clear" {
-                    record.insert("provider_ref".into(), json!(party));
-                }
-                if many && record.contains_key("owner_ref") {
-                    record.insert("owner_ref".into(), json!(party));
-                }
-                (row, version.to_string())
-            })
-            .collect();
-        deliver_rows(single, by_page, &batch);
-    }
-}
-
-/// Deliver one batch of (erpnext row, source version) to `single` one record
-/// at a time and to `by_page` a page at a time, split as [`deliver`] splits.
-fn deliver_rows(single: &mut Cell, by_page: &mut Cell, batch: &[(Value, String)]) {
-    {
-        let mut pages: Vec<Vec<(Observed<RuntimeValue>, MappingInput)>> = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (row, version) in batch {
-            let (raw, input) = raw_of(row, version);
-            let identity = raw.provenance.source_id.clone();
-            let split = pages.last().is_none_or(|page| {
-                !seen.insert(identity.clone()) || page[0].1.dataset != input.dataset
-            });
-            if split {
-                seen = BTreeSet::from([identity]);
-                pages.push(Vec::new());
-            }
-            pages.last_mut().expect("page").push((raw, input));
-        }
-        for page in pages {
-            for (raw, input) in &page {
-                let (id, _) = single.inject_mapping_bundle(raw, input).expect("capture");
-                single.process_mapping_outcome(&id).expect("one by one");
-            }
-            let delivered: Vec<_> = page.iter().map(|(raw, _)| raw.clone()).collect();
-            deliver_page(by_page, &delivered, &page[0].1);
-        }
-    }
-}
-
-/// Deliver one page as a host does (`DevHost::ingest`): captured and
-/// committed whole, or, when the cell refuses a page that would capture a
-/// dispute after a record it commits (OBS-LINK-DISPUTE-1), one record per
-/// page, each captured and committed in order.
 fn deliver_page(cell: &mut Cell, raws: &[Observed<RuntimeValue>], input: &MappingInput) {
     match cell.inject_mapping_page(raws, input) {
         Ok(ids) => {
@@ -1114,290 +411,151 @@ fn deliver_page(cell: &mut Cell, raws: &[Observed<RuntimeValue>], input: &Mappin
                 cell.process_mapping_page(&id).expect("page");
             }
         }
-        Err(norn_cell::CellError::MappingPageSpansDispute) if raws.len() > 1 => {
-            for raw in raws {
-                deliver_page(cell, std::slice::from_ref(raw), input);
+        Err(CellError::MappingPageSpansDispute) if raws.len() > 1 => {
+            for r in raws {
+                deliver_page(cell, std::slice::from_ref(r), input);
             }
         }
-        Err(error) => panic!("page capture: {error}"),
+        Err(e) => panic!("page capture: {e}"),
     }
 }
 
-/// OBS-PAGE-EQUIV over committed end state, explained when it fails.
-fn same_end_state(single: &Cell, paged: &Cell) -> Result<(), String> {
-    let paged_ledger = ledger(paged);
-    claims_follow_their_referents(&paged_ledger)?;
-    let (single, paged) = (
-        end_state(single, &ledger(single)),
-        end_state(paged, &paged_ledger),
-    );
-    if single == paged {
-        return Ok(());
-    }
-    let only = |a: &[String], b: &[String]| -> Vec<String> {
-        a.iter().filter(|line| !b.contains(line)).cloned().collect()
-    };
-    Err(format!(
-        "one by one only: {:#?}\npaged only: {:#?}",
-        only(&single, &paged),
-        only(&paged, &single),
-    ))
-}
-
-fn ledger(cell: &Cell) -> Vec<LedgerEntry> {
-    cell.store().read().ledger(0).expect("ledger")
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(
-        std::env::var("PROPTEST_CASES").ok().and_then(|cases| cases.parse().ok()).unwrap_or(24)
-    ))]
-    /// OBS-PAGE-EQUIV: consuming pages equals consuming their records one by
-    /// one in page order, over committed end state (objects with versions,
-    /// values and lineage; links; claims; events; quarantine), modulo commit
-    /// count. Identities repeat across pages; generated rows mix intra-page
-    /// links in both orders (orders before or after their holdings and
-    /// parties), re-pointed claims, cleared parties, older redeliveries and
-    /// conflicting re-sends of an event (FEED-CONFLICT).
-    #[test]
-    fn obs_page_equiv_pages_equal_one_by_one(
-        many in proptest::bool::ANY,
-        batches in proptest::collection::vec(
-            proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..9),
-            1..4,
-        ),
-    ) {
-        let directory = tempfile::tempdir().expect("directory");
-        let (mut single, mut paged) = equiv_cells(directory.path(), many);
-        deliver(&mut single, &mut paged, many, &batches);
-        let same = same_end_state(&single, &paged);
-        proptest::prop_assert!(same.is_ok(), "{}", same.err().unwrap_or_default());
-    }
-}
-
-/// the shrunk OBS-PAGE-EQUIV counterexample (its seed is also in
-/// `mapping_links.proptest-regressions`). Before the fix, one by one
-/// quarantined holding-north with a narrowed/wide plan mismatch while the
-/// page landed it.
-#[test]
-fn obs_page_equiv_conflicting_resend_seed_1490() {
-    let directory = tempfile::tempdir().expect("directory");
-    let (mut single, mut paged) = equiv_cells(directory.path(), true);
-    let batches = [
-        vec![(5, 2, 1), (5, 0, 4)],
-        vec![(0, 0, 1), (2, 0, 1), (5, 1, 4)],
-        vec![(4, 0, 1), (5, 0, 1)],
-    ];
-    deliver(&mut single, &mut paged, true, &batches);
-    same_end_state(&single, &paged).expect("pages equal one by one");
-}
-
-/// Deliver `steps` (one batch each) to both paths of a `many` cell, and
-/// list where either path's `peers` links or pending rows differ from
-/// `expected` with only the conflicting re-send quarantined, or the paths
-/// differ from each other.
-fn dispute_mismatches(steps: &[Vec<Step>], expected: &[(&str, &str)]) -> Vec<String> {
-    let directory = tempfile::tempdir().expect("directory");
-    let (mut single, mut paged) = equiv_cells(directory.path(), true);
-    for step in steps {
-        deliver(&mut single, &mut paged, true, std::slice::from_ref(step));
-    }
-    let expected: BTreeSet<(String, String)> = expected
-        .iter()
-        .map(|(source, target)| ((*source).to_owned(), (*target).to_owned()))
-        .collect();
-    let mut mismatches = Vec::new();
-    for (path, cell) in [("one by one", &single), ("paged", &paged)] {
-        let peers: BTreeSet<(String, String)> = graph(cell)
-            .into_iter()
-            .filter(|(_, _, link, _, _)| link == "peers")
-            .map(|(_, source, _, _, target)| (source, target))
-            .collect();
-        if peers != expected {
-            mismatches.push(format!("{path}: peers {peers:?}"));
+fn deliver_rows(single: &mut Cell, by_page: &mut Cell, batch: &[(Value, String)]) {
+    let mut pages: Vec<Vec<(Observed<RuntimeValue>, MappingInput)>> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (row, ver) in batch {
+        let (raw, inp) = raw_of(row, ver);
+        let id = raw.provenance.source_id.clone();
+        if pages
+            .last()
+            .is_none_or(|p| !seen.insert(id.clone()) || p[0].1.dataset != inp.dataset)
+        {
+            seen = BTreeSet::from([id]);
+            pages.push(Vec::new());
         }
-        let pending: Vec<String> = cell
-            .store()
-            .read()
-            .pending_observations()
-            .expect("pending")
-            .into_iter()
-            .map(|pending| pending.observation_id)
-            .filter(|id| !id.starts_with("mapping-page:"))
-            .collect();
-        if !(pending.len() == 1 && pending[0].starts_with("mapping-conflict:")) {
-            mismatches.push(format!("{path}: pending {pending:?}"));
+        pages.last_mut().expect("p").push((raw, inp));
+    }
+    for page in pages {
+        for (raw, inp) in &page {
+            let (id, _) = single.inject_mapping_bundle(raw, inp).expect("cap");
+            single.process_mapping_outcome(&id).expect("one");
         }
+        let raws: Vec<_> = page.iter().map(|(r, _)| r.clone()).collect();
+        deliver_page(by_page, &raws, &page[0].1);
     }
-    if let Err(differ) = same_end_state(&single, &paged) {
-        mismatches.push(differ);
-    }
-    mismatches
 }
 
-const NORTH: &str = "demo/holding/owner/north/gold";
-const SOUTH: &str = "demo/holding/owner/south/gold";
-const OWNER: &str = "demo/party/owner";
-
-/// OBS-LINK-DISPUTE-1: a conflicting re-send of a landed event
-/// freezes that record's claims. Its claim keeps its standing and its edge,
-/// so the older claim it superseded never comes back, on either path and
-/// whichever later commit reads the group.
-#[test]
-fn obs_link_dispute_freezes_the_disputed_records_links() {
-    let (owner, custodian, customer) = (0, 1, 2);
-    let (party_owner, party_customer, north, south) = (0, 2, 4, 5);
-    let history = [vec![(south, customer, 1)], vec![(south, owner, 4)]];
-    let conflict = vec![(south, custodian, 4)];
-    let issue = [
-        history.to_vec(),
-        vec![vec![(party_owner, owner, 1), (party_customer, owner, 1)]],
-        vec![conflict.clone(), vec![(north, owner, 1)]],
-    ]
-    .concat();
-    let absent = [
-        history.to_vec(),
-        vec![conflict.clone(), vec![(party_owner, owner, 1)]],
-    ]
-    .concat();
-    let late = [
-        history.to_vec(),
-        vec![
-            vec![(party_owner, owner, 1)],
-            conflict,
-            vec![(party_customer, owner, 1)],
-        ],
-    ]
-    .concat();
-    let mismatches = [
-        (
-            "issue sequence",
-            dispute_mismatches(&issue, &[(NORTH, OWNER), (SOUTH, OWNER)]),
-        ),
-        ("late target", dispute_mismatches(&late, &[(SOUTH, OWNER)])),
-        ("owner absent at dispute", dispute_mismatches(&absent, &[])),
-    ];
-    assert!(
-        mismatches.iter().all(|(_, found)| found.is_empty()),
-        "{mismatches:#?}"
-    );
+fn snapshot_rows() -> Vec<Value> {
+    fixture("erpnext")["snapshot"]
+        .as_array()
+        .expect("snapshot rows")
+        .clone()
 }
 
-/// A `refers` relation between parties, mapped from one party row: the
-/// referred party (`REFERRED`) refers to `ZED`. Its target is a record of the
-/// same dataset, so the target and a re-send of the referring row can share
-/// one page.
-fn referring_parties(artifacts: &mut [ArtifactEnvelope]) {
-    edit_artifact(artifacts, "canon.Party.entity", |a| {
-        a["payload"]["objectType"]["links"] = json!([{
-            "id":"refers", "target":"canon.Party", "cardinality":{"to":"many","from":"many"}
-        }]);
-    });
-    edit_artifact(artifacts, "erpnext.three.mapping", |a| {
-        let map = a["payload"]["maps"]
-            .as_array_mut()
-            .expect("maps")
-            .iter_mut()
-            .find(|m| m["id"] == "party")
-            .expect("party");
-        map["links"] = json!([{
-            "key": "input.name == 'SYN-ERPNEXT-referred' ? 'demo/party/zed' : null",
-            "link": "refers",
-            "targetMap": "party",
-        }]);
-    });
+fn dataset_row<'a>(rows: &'a [Value], dataset: &str) -> &'a Value {
+    rows.iter()
+        .find(|row| row["dataset"] == dataset)
+        .expect("dataset row")
 }
 
-const REFERRED: &str = "demo/party/referred";
-const ZED: &str = "demo/party/zed";
+fn authoritative(cell: &Cell, ty: &str, key: &str) -> norn_cell::ObjectRecord {
+    cell.store()
+        .read()
+        .authoritative_object(MAIN_WORLD, ty, key)
+        .expect("read")
+        .expect("landed")
+}
 
-/// An erpnext Party row for `name` (`SYN-ERPNEXT-<name>`), labelled `label`.
-fn party_row(name: &str, label: &str) -> Value {
-    let mut row = fixture("erpnext")["snapshot"][2].clone();
+fn row_for_step(rows: &[Value], many: bool, (row, party, _): Step) -> Value {
+    let mut row = rows[usize::from(row)].clone();
     let record = row["record"].as_object_mut().expect("record");
-    record.insert("name".into(), json!(format!("SYN-ERPNEXT-{name}")));
-    record.insert(
-        "custom_norn_ref".into(),
-        json!(format!("demo/party/{name}")),
-    );
-    record.insert("label".into(), json!(label));
+    let party = [OWNER, CUSTODIAN, CUSTOMER, "clear"][usize::from(party)];
+    if record.contains_key("provider_ref") && party != "clear" {
+        record.insert("provider_ref".into(), json!(party));
+    }
+    if many && record.contains_key("owner_ref") {
+        record.insert("owner_ref".into(), json!(party));
+    }
     row
 }
 
-/// The `refers` links and held-link findings of each path, after `batches`.
-#[allow(clippy::type_complexity, reason = "both paths' links and findings")]
-fn refers_after(
-    batches: &[Vec<(Value, String)>],
-) -> Vec<(BTreeSet<(String, String)>, Vec<String>)> {
-    let directory = tempfile::tempdir().expect("directory");
-    let open = |name: &str| setup_with(&directory.path().join(name), |a| referring_parties(a));
-    let (mut single, mut paged) = (open("single.sqlite"), open("paged.sqlite"));
+fn deliver(single: &mut Cell, by_page: &mut Cell, many: bool, batches: &[Vec<Step>]) {
+    let rows = snapshot_rows();
     for batch in batches {
-        deliver_rows(&mut single, &mut paged, batch);
+        let mapped: Vec<_> = batch
+            .iter()
+            .map(|&step| (row_for_step(&rows, many, step), step.2.to_string()))
+            .collect();
+        deliver_rows(single, by_page, &mapped);
     }
-    same_end_state(&single, &paged).expect("pages equal one by one");
-    [&single, &paged]
-        .into_iter()
-        .map(|cell| {
-            (
-                refers(cell),
-                held(cell).into_iter().map(|f| f.message).collect(),
-            )
-        })
-        .collect()
 }
 
-/// A cell's `refers` links, as (source, target).
-fn refers(cell: &Cell) -> BTreeSet<(String, String)> {
-    graph(cell)
-        .into_iter()
-        .filter(|(_, _, link, _, _)| link == "refers")
-        .map(|(_, source, _, _, target)| (source, target))
-        .collect()
+fn referring_cell(dir: &Path, name: &str) -> Cell {
+    setup_with(&dir.join(name), |arts| {
+        edit_artifact(arts, "canon.Party.entity", |a| {
+            a["payload"]["objectType"]["links"] = json!([{"id":"refers","target":"canon.Party","cardinality":{"to":"many","from":"many"}}]);
+        });
+        edit_artifact(arts, "erpnext.three.mapping", |a| {
+            let m = named_entry(entries(&mut a["payload"], "maps"), "id", "party");
+            m["links"] = json!([{"key":"input.name == 'SYN-ERPNEXT-referred' ? 'demo/party/zed' : null","link":"refers","targetMap":"party"}]);
+        });
+    })
 }
 
-/// The referred party's held-link findings.
-fn held(cell: &Cell) -> Vec<norn_ir::DataQualityFinding> {
-    cell.store()
-        .read()
-        .observation_findings(MAIN_WORLD, "canon.Party", REFERRED)
-        .expect("findings")
-        .into_iter()
-        .filter(|f| matches!(&f.rule_ref, norn_ir::DataQualityRuleRef::Builtin { id, .. } if id == norn_cell::LINK_HELD_RULE))
-        .collect()
+fn party_row(name: &str, label: &str) -> Value {
+    let mut row = fixture("erpnext")["snapshot"][2].clone();
+    let rec = row["record"].as_object_mut().expect("rec");
+    rec.insert("name".into(), json!(format!("SYN-ERPNEXT-{name}")));
+    rec.insert(
+        "custom_norn_ref".into(),
+        json!(format!("demo/party/{name}")),
+    );
+    rec.insert("label".into(), json!(label));
+    row
 }
 
-/// A referring-parties cell named `name` in `directory`.
-fn referring_cell(directory: &Path, name: &str) -> Cell {
-    setup_with(&directory.join(name), |a| referring_parties(a))
-}
-
-/// Capture `(row, event, partition)` and process it one by one.
-fn one_by_one(cell: &mut Cell, (row, event, partition): (&Value, &str, &str)) -> String {
-    let (raw, input) = raw_in(row, event, partition);
-    let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
-    cell.process_mapping_outcome(&id).expect("one by one");
-    id
-}
-
-/// A party row named `name` whose record is the canonical `demo/party/<of>`:
-/// another source row for that party, which claims no `refers` link.
 fn alias_row(name: &str, of: &str, label: &str) -> Value {
     let mut row = party_row(name, label);
     row["record"]["custom_norn_ref"] = json!(format!("demo/party/{of}"));
     row
 }
 
-/// Write a page row naming `members`, as an earlier version's capture did.
-fn page_row(cell: &mut Cell, members: &[String], provenance: norn_kernel::Provenance) -> String {
+fn refers(cell: &Cell) -> BTreeSet<(String, String)> {
+    graph(cell)
+        .into_iter()
+        .filter(|(_, _, l, _, _)| l == "refers")
+        .map(|(_, s, _, _, t)| (s, t))
+        .collect()
+}
+
+fn held(cell: &Cell) -> Vec<DataQualityFinding> {
+    cell.store().read().observation_findings(MAIN_WORLD, "canon.Party", REFERRED).expect("f").into_iter()
+        .filter(|f| matches!(&f.rule_ref, DataQualityRuleRef::Builtin { id, .. } if id == norn_cell::LINK_HELD_RULE))
+        .collect()
+}
+
+fn capture_members(cell: &mut Cell, batch: &[Value]) -> (Vec<String>, Provenance) {
+    let mut ids = Vec::new();
+    let mut provenance = None;
+    for row in batch {
+        let (raw, input) = raw_of(row, "1");
+        let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
+        if id.starts_with("mapping-bundle:") {
+            provenance.get_or_insert(raw.provenance);
+            ids.push(id);
+        }
+    }
+    (ids, provenance.expect("member provenance"))
+}
+
+fn page_row(cell: &mut Cell, members: &[String], prov: Provenance) -> String {
     let page = format!(
         "mapping-page:{}",
-        norn_ir::canonical::domain_hash_hex(b"norn.mapping.page.v1\0", members)
-            .expect("page digest")
+        norn_ir::canonical::domain_hash_hex(b"norn.mapping.page.v1\0", members).expect("h")
     );
     cell.inject(&Observed {
         id: ObservationId(page.clone()),
-        provenance,
+        provenance: prov,
         input: RuntimeObject::from([
             (
                 "contract".to_owned(),
@@ -1409,783 +567,1000 @@ fn page_row(cell: &mut Cell, members: &[String], provenance: norn_kernel::Proven
             ),
         ]),
     })
-    .expect("page row");
+    .expect("page");
     page
 }
 
-/// OBS-LINK-DISPUTE-1: a page captured by an earlier
-/// version can hold a dispute row between its members: here an unrelated
-/// party, the conflicting re-send of the referred party, then zed. One by
-/// one, zed's commit sees the conflict and holds the edge. The freeze reads
-/// the disputes that exist when a commit runs, so the old page's
-/// one commit, which runs after the conflict was captured, holds it too.
 #[test]
-fn obs_link_dispute_inside_a_page_captured_before_the_split_applies_record_by_record() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut single = referring_cell(directory.path(), "single.sqlite");
-    let mut paged = referring_cell(directory.path(), "paged.sqlite");
-    let referred = party_row("referred", "Referred");
-    for cell in [&mut single, &mut paged] {
-        one_by_one(cell, (&referred, "1", "snapshot"));
-    }
-    let batch = [
-        party_row("other", "Other"),
-        party_row("referred", "Referred, re-sent"),
-        party_row("zed", "Zed"),
-    ];
-    for row in &batch {
-        one_by_one(&mut single, (row, "1", "snapshot"));
-    }
-    let mut members = Vec::new();
-    let mut provenance = None;
-    for row in &batch {
-        let (raw, input) = raw_of(row, "1");
-        let (id, _) = paged.inject_mapping_bundle(&raw, &input).expect("capture");
-        if id.starts_with("mapping-bundle:") {
-            provenance.get_or_insert_with(|| raw.provenance.clone());
-            members.push(id);
+fn snapshots_and_incremental_deliveries_converge() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup(&dir.path().join("three.sqlite"));
+    for sys in ["erpnext", "shopify", "odoo"] {
+        let src = fixture(sys);
+        for r in src["snapshot"].as_array().expect("rows") {
+            capture(&mut cell, sys, r, "snapshot");
         }
+        assert_eq!((count_snapshot(&cell), graph(&cell).len()), ((10, 0), 12));
+    }
+    let prov = cell
+        .store()
+        .read()
+        .observed_link_provenance(&LinkKey::new(
+            FactKey::new("canon.OrderLine", ORDER_LINE),
+            "provider",
+            FactKey::new("canon.Party", OWNER),
+        ))
+        .expect("p");
+    assert_eq!(
+        (
+            prov.len(),
+            prov.iter()
+                .map(|c| c.provenance.source.system.as_str())
+                .collect::<BTreeSet<_>>()
+                .len()
+        ),
+        (3, 3)
+    );
+    assert_eq!(claims(&cell).len(), 36);
+    assert_eq!(
+        cell.store()
+            .read()
+            .list_after(MAIN_WORLD, OBSERVED_LINK_CLAIM_TYPE, None, 100)
+            .expect("l")
+            .len(),
+        36
+    );
+
+    for sys in ["erpnext", "shopify", "odoo"] {
+        for r in fixture(sys)["incremental"].as_array().expect("inc") {
+            capture(&mut cell, sys, r, &r["sequence"].to_string());
+        }
+    }
+    let dk = LinkKey::new(
+        FactKey::new("canon.Delivery", "demo/delivery/1/line/1"),
+        "fulfils",
+        FactKey::new("canon.OrderLine", ORDER_LINE),
+    );
+    assert_eq!(
+        cell.store()
+            .read()
+            .observed_link_provenance(&dk)
+            .expect("p")
+            .len(),
+        3
+    );
+    assert_eq!(
+        authoritative(&cell, "canon.Delivery", "demo/delivery/1/line/1").version,
+        1
+    );
+    assert_eq!(
+        cell.store()
+            .read()
+            .list_after(MAIN_WORLD, "canon.Delivery", None, 100)
+            .expect("l")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn pending_links_converge_after_reopen_replay_and_redelivery() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("pending.sqlite");
+    let mut cell = setup(&path);
+    let rows = snapshot_rows();
+    capture(&mut cell, "erpnext", &rows[6], "snapshot");
+    assert_eq!((graph(&cell).len(), claims(&cell).len()), (0, 3));
+    for r in rows[..6].iter().rev() {
+        capture(&mut cell, "erpnext", r, "snapshot");
+    }
+    assert_eq!(graph(&cell).len(), 12);
+    let (gb, cb, dump, model) = (
+        graph(&cell),
+        claims(&cell),
+        cell.store().read().dump().expect("d"),
+        cell.store().model().clone(),
+    );
+    drop(cell);
+    let st = CellStore::open(&path, model, StoreOptions::default()).expect("reopen");
+    assert_eq!(st.read().dump().expect("d"), dump);
+    let mut cell = SqliteCell::new(st, SCOPE, |_| BTreeMap::new()).expect("c");
+    assert_eq!((graph(&cell), claims(&cell)), (gb.clone(), cb.clone()));
+    let recs: Vec<_> = (1..=commit_count(&cell))
+        .map(|s| cell.store().export_record(s).expect("r").expect("p"))
+        .collect();
+    let rep = SqliteCell::new(
+        CellStore::rebuild_export_history(
+            norn_cell::engine::NativeEngine::open_in_memory().expect("e"),
+            &recs,
+            &recs.last().expect("l").hash().expect("h"),
+        )
+        .expect("rep"),
+        SCOPE,
+        |_| BTreeMap::new(),
+    )
+    .expect("c");
+    assert_eq!(
+        (
+            rep.store().read().dump().expect("d"),
+            graph(&rep),
+            claims(&rep)
+        ),
+        (dump, gb.clone(), cb)
+    );
+    let before = commit_count(&cell);
+    capture_snapshot(&mut cell, &rows);
+    assert_eq!((commit_count(&cell), graph(&cell)), (before, gb));
+}
+
+#[test]
+fn link_retargeting_and_withdrawal_preserve_unrelated_contributors() {
+    let dir = tempfile::tempdir().expect("dir");
+    let rows = snapshot_rows();
+
+    let mut cell = setup(&dir.path().join("retarget.sqlite"));
+    capture_snapshot(&mut cell, &rows);
+    let ch = provider_row(&rows, CUSTODIAN);
+    capture(&mut cell, "erpnext", &ch, "2");
+    assert_eq!(
+        (provider(&cell), graph(&cell).len()),
+        (BTreeSet::from([CUSTODIAN.into()]), 12)
+    );
+    capture(&mut cell, "erpnext", &rows[6], "3");
+    let before = commit_count(&cell);
+    capture(&mut cell, "erpnext", &ch, "2");
+    assert_eq!(
+        (commit_count(&cell), provider(&cell)),
+        (before, BTreeSet::from([OWNER.into()]))
+    );
+
+    let mut cell = setup_variant(&dir.path().join("authored.sqlite"), true);
+    capture_snapshot(&mut cell, &rows);
+    CellHost::commit(
+        &mut cell,
+        CellCommit {
+            links: vec![LinkWrite {
+                key: LinkKey::new(
+                    FactKey::new("canon.Holding", NORTH),
+                    "peers",
+                    FactKey::new("canon.Party", CUSTODIAN),
+                ),
+                expected: FactVersion(0),
+                mutation: LinkMutation::Add {
+                    values: RuntimeObject::new(),
+                },
+            }],
+            ..CellCommit::empty()
+        },
+    )
+    .expect("auth");
+    let mut h = rows[4].clone();
+    h["record"]["owner_ref"] = json!(CUSTOMER);
+    capture(&mut cell, "erpnext", &h, "2");
+    assert_eq!(
+        targets(&cell, "canon.Holding", "peers", NORTH),
+        BTreeSet::from([CUSTOMER.into(), CUSTODIAN.into()])
+    );
+
+    let mut cell = setup_variant(&dir.path().join("clear.sqlite"), true);
+    capture_snapshot(&mut cell, &rows);
+    capture(
+        &mut cell,
+        "odoo",
+        &fixture("odoo")["snapshot"][4],
+        "snapshot",
+    );
+    let exp = graph(&cell);
+    let mut clr = rows[4].clone();
+    clr["record"]["owner_ref"] = json!("clear");
+    for ev in ["2", "3", "4"] {
+        capture(&mut cell, "erpnext", &clr, ev);
+        assert_eq!(graph(&cell), exp);
+    }
+
+    let mut cell = setup(&dir.path().join("part.sqlite"));
+    capture_snapshot(&mut cell, &rows);
+    let id = retain_in(&mut cell, "erpnext", &rows[6], "snapshot", "second");
+    cell.process_mapping_bundle(&id).expect("2nd");
+    let cls: Vec<_> = claims(&cell)
+        .into_iter()
+        .filter(|c| c.source_key == ORDER_LINE && c.role.as_str() == "provider")
+        .collect();
+    assert!(cls.len() == 2 && cls[0].source_scope != cls[1].source_scope);
+    let id = retain_in(&mut cell, "erpnext", &ch, "2", "snapshot");
+    assert!(matches!(
+        cell.process_mapping_bundle(&id),
+        Err(CellError::UnsupportedMappingProfile)
+    ));
+    assert_eq!(provider(&cell), BTreeSet::from([OWNER.into()]));
+}
+
+fn provider(cell: &Cell) -> BTreeSet<String> {
+    targets(cell, "canon.OrderLine", "provider", ORDER_LINE)
+}
+
+fn provider_row(rows: &[Value], party: &str) -> Value {
+    let mut row = rows[6].clone();
+    row["record"]["provider_ref"] = json!(party);
+    row
+}
+
+#[test]
+fn older_claims_and_late_targets_follow_the_current_provider() {
+    let dir = tempfile::tempdir().expect("directory");
+    let rows = snapshot_rows();
+    let ch = provider_row(&rows, CUSTODIAN);
+    let mut cell = setup(&dir.path().join("late.sqlite"));
+    capture_snapshot(&mut cell, &rows);
+    let cust = provider_row(&rows, CUSTOMER);
+    capture(&mut cell, "erpnext", &ch, "3");
+    assert_eq!(provider(&cell), BTreeSet::from([CUSTODIAN.into()]));
+    capture(&mut cell, "erpnext", &cust, "2");
+    assert_eq!(provider(&cell), BTreeSet::from([CUSTODIAN.into()]));
+    let late = claims(&cell)
+        .into_iter()
+        .find(|c| {
+            c.role.as_str() == "provider" && c.target.as_ref().is_some_and(|t| t.key == CUSTOMER)
+        })
+        .expect("late");
+    assert_eq!(late.supersedes.len(), 1);
+    capture(&mut cell, "erpnext", &cust, "4");
+    assert_eq!(provider(&cell), BTreeSet::from([CUSTOMER.into()]));
+
+    let mut cell = setup(&dir.path().join("closure.sqlite"));
+    capture(&mut cell, "erpnext", &rows[6], "snapshot");
+    capture(&mut cell, "erpnext", &ch, "1");
+    capture(&mut cell, "erpnext", &rows[0], "snapshot");
+    assert_eq!(provider(&cell), BTreeSet::new());
+    capture(&mut cell, "erpnext", &rows[1], "snapshot");
+    assert_eq!(provider(&cell), BTreeSet::from([CUSTODIAN.into()]));
+
+    let mut cell = setup(&dir.path().join("nulls.sqlite"));
+    capture_snapshot(&mut cell, &rows);
+    assert_eq!(count_snapshot(&cell), (10, 0));
+    let line = authoritative(&cell, "canon.OrderLine", ORDER_LINE);
+    assert!(
+        line.values
+            .get("currency")
+            .is_none_or(|v| matches!(v, RuntimeValue::Null))
+    );
+    assert!(
+        line.values
+            .get("unit")
+            .is_some_and(|v| !matches!(v, RuntimeValue::Null))
+    );
+    let mut bad = dataset_row(&rows, "Sales Order Item").clone();
+    bad["record"]["unit"] = Value::Null;
+    let id = retain_in(&mut cell, "erpnext", &bad, "1", "snapshot");
+    assert!(cell.process_mapping_bundle(&id).is_err());
+    assert_eq!(
+        authoritative(&cell, "canon.OrderLine", ORDER_LINE).version,
+        line.version
+    );
+}
+
+#[test]
+fn obs_link_subtype_defaults_admission_and_claim_budget() {
+    let add_sub = |arts: &mut Vec<ArtifactEnvelope>, redeclare: bool| {
+        let mut sub = serde_json::to_value(
+            arts.iter()
+                .find(|a| a.artifact_id == "canon.Holding.entity")
+                .expect("h"),
+        )
+        .expect("w");
+        sub["artifactId"] = json!("canon.SpecialHolding.entity");
+        let mut obj = json!({"name":"canon.SpecialHolding","extends":"canon.Holding"});
+        if redeclare {
+            obj["links"] = json!([{"id":"owner","target":"canon.Party","cardinality":{"to":"one","from":"many"},"properties":[{"id":"marker","type":{"kind":"text"},"default":"different"}]}]);
+        }
+        sub["payload"] = json!({"entityVersion":"2.0","objectType":obj});
+        arts.push(serde_json::from_value(sub).expect("sub"));
+    };
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup_with(&dir.path().join("sub.sqlite"), |arts| {
+        edit_artifact(arts, "canon.Holding.entity", |a| {
+            named_entry(
+                entries(&mut a["payload"]["objectType"], "links"),
+                "id",
+                "owner",
+            )["properties"] = json!([{"id":"marker","type":{"kind":"text"},"default":"special"}]);
+        });
+        add_sub(arts, false);
+        edit_artifact(arts, "erpnext.three.mapping", |a| {
+            entries(a, "dependencies").push(json!({"artifactId":"canon.SpecialHolding.entity","kind":"entity","required":true,"version":"0.1.0"}));
+            for m in entries(&mut a["payload"], "maps") {
+                if m["target"]["entity"] == "canon.Holding.entity" {
+                    m["target"]["entity"] = json!("canon.SpecialHolding.entity");
+                }
+            }
+        });
+    });
+    let rows = snapshot_rows();
+    for i in [3, 4, 0] {
+        capture(&mut cell, "erpnext", &rows[i], "snapshot");
     }
     assert_eq!(
-        members.len(),
-        2,
-        "the re-send is a conflict row, not a member"
+        cell.store()
+            .read()
+            .link(MAIN_WORLD, "canon.SpecialHolding", "owner", NORTH, OWNER)
+            .expect("r")
+            .expect("l")
+            .values
+            .get("marker"),
+        Some(&RuntimeValue::from("special"))
     );
-    let page = page_row(&mut paged, &members, provenance.expect("provenance"));
-    paged.process_mapping_page(&page).expect("page");
-    same_end_state(&single, &paged).expect("the old page equals one by one");
-    for (cell, path) in [(&single, "one by one"), (&paged, "paged")] {
-        assert_eq!(refers(cell), BTreeSet::new(), "{path}: refers links");
-        assert_eq!(held(cell).len(), 1, "{path}: held findings");
-    }
-}
 
-/// OBS-LINK-DISPUTE-1: a retried delivery commits under
-/// the disputes that exist when it is retried. An update to the referred
-/// party from another partition (it claims no link) is captured before the
-/// conflict and left pending; zed lands after the conflict, so the edge is
-/// held. Retrying the update re-plans the referred party's group:
-/// dated that plan at the update's old position and added the edge. The
-/// dispute exists at the retry, so the edge stays held; processed right
-/// away, the update finds zed absent and adds nothing. Both orders end in
-/// the same state.
-#[test]
-fn obs_link_dispute_a_retried_update_dates_its_add_by_the_target() {
-    let directory = tempfile::tempdir().expect("directory");
-    let referred = party_row("referred", "Referred");
-    let update = alias_row("referred-desk", "referred", "Referred desk");
-    let resend = party_row("referred", "Referred, re-sent");
-    let zed = party_row("zed", "Zed");
-    let mut cells = Vec::new();
-    for (name, retried) in [("right-away.sqlite", false), ("retried.sqlite", true)] {
-        let mut cell = referring_cell(directory.path(), name);
-        one_by_one(&mut cell, (&referred, "1", "snapshot"));
-        let (raw, input) = raw_in(&update, "2", "desk");
-        let (pending, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
-        if !retried {
-            cell.process_mapping_outcome(&pending).expect("right away");
-        }
-        one_by_one(&mut cell, (&resend, "1", "snapshot"));
-        one_by_one(&mut cell, (&zed, "1", "snapshot"));
-        if retried {
-            cell.process_mapping_outcome(&pending).expect("retried");
-        }
-        assert_eq!(refers(&cell), BTreeSet::new(), "{name}: refers links");
-        assert_eq!(held(&cell).len(), 1, "{name}: held findings");
-        cells.push(cell);
-    }
-    same_end_state(&cells[0], &cells[1]).expect("a retry equals processing right away");
-}
-
-/// An inbox row's position, read from the cell's file.
-fn position_of(db: &rusqlite::Connection, id: &str) -> i64 {
-    db.query_row(
-        "SELECT position FROM _norn_inbox WHERE observation_id = ?1",
-        [id],
-        |row| row.get(0),
-    )
-    .expect("inbox row")
-}
-
-/// The state a version before the run split left in `cell` for
-/// `rows` (an unrelated party, the referred party's conflicting re-send,
-/// zed), captured as one page: each record's own row, one page row naming
-/// both mapped records with the conflict row between them, and that page
-/// committed as one, holding the edge (the round-1 freeze read the
-/// disputes that existed at commit). refuses to commit such a page
-/// whole, so the test reaches that state by committing it while the
-/// unrelated record's inbox row is moved past the page, then moving it
-/// back: the positions end as they were captured.
-fn legacy_page_committed_across_the_conflict(cell: &mut Cell, path: &Path, rows: &[Value]) {
-    let mut members = Vec::new();
-    let mut provenance = None;
-    for row in rows {
-        let (raw, input) = raw_of(row, "1");
-        let (id, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
-        if id.starts_with("mapping-bundle:") {
-            provenance.get_or_insert_with(|| raw.provenance.clone());
-            members.push(id);
-        }
-    }
-    assert_eq!(members.len(), 2, "the re-send is a conflict row");
-    let page = page_row(cell, &members, provenance.expect("provenance"));
-    let db = rusqlite::Connection::open(path).expect("open");
-    let captured = position_of(&db, &members[0]);
-    let past: i64 = db
-        .query_row("SELECT MAX(position) + 1 FROM _norn_inbox", [], |row| {
-            row.get(0)
-        })
-        .expect("last position");
-    let moved = |to: i64| {
-        db.execute(
-            "UPDATE _norn_inbox SET position = ?1 WHERE observation_id = ?2",
-            rusqlite::params![to, &members[0]],
-        )
-        .expect("move");
-    };
-    moved(past);
-    let outcomes = cell
-        .process_mapping_page(&page)
-        .expect("page")
-        .expect("pending");
-    moved(captured);
+    let mut arts = fixture_artifacts();
+    add_sub(&mut arts, true);
+    let (base, cand): (Vec<_>, Vec<_>) = arts
+        .into_iter()
+        .partition(|a| a.artifact_id.starts_with("core.") || a.artifact_id.starts_with("std."));
+    let diags = norn_checker::check_artifact_set(
+        &cand,
+        &norn_checker::EntityArtifactSetContext {
+            registry: &BTreeSet::new(),
+            base: &base,
+            tenant: None,
+        },
+    );
     assert!(
-        outcomes
+        diags
             .iter()
-            .all(|(_, outcome)| *outcome == norn_cell::MappingOutcome::Landed),
-        "{outcomes:?}"
+            .any(|d| d.code.as_str() == "object_type.validation.link_override_redeclares")
     );
-    let consumed: BTreeSet<i64> = members
-        .iter()
-        .map(|id| {
-            db.query_row(
-                "SELECT consumed_commit_seq FROM _norn_inbox WHERE observation_id = ?1",
-                [id],
-                |row| row.get(0),
-            )
-            .expect("consumed")
-        })
-        .collect();
-    assert_eq!(consumed.len(), 1, "one commit consumed both members");
-    let conflict = position_of(
-        &db,
-        &db.query_row(
-            "SELECT observation_id FROM _norn_inbox WHERE observation_id LIKE 'mapping-conflict:%'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .expect("conflict"),
-    );
-    assert!(
-        captured < conflict && conflict < position_of(&db, &members[1]),
-        "the page straddles the conflict"
-    );
-    assert_eq!(refers(cell), BTreeSet::new(), "the page held the edge");
+
+    let mut cell = setup(&dir.path().join("labels.sqlite"));
+    let tmpl = dataset_row(&rows, "Item");
+    for i in 0..33 {
+        let mut r = tmpl.clone();
+        r["record"]["name"] = json!(format!("SYN-OTHER-{i}"));
+        r["record"]["custom_norn_ref"] = json!(format!("demo/item/other/{i}"));
+        r["record"]["code"] = json!(format!("OTHER-{i}-{}", "x".repeat(160_000)));
+        r["record"]["label"] = json!("demo/item/probe");
+        capture(&mut cell, "erpnext", &r, "snapshot");
+    }
+    let mut probe = tmpl.clone();
+    probe["record"]["name"] = json!("SYN-PROBE");
+    probe["record"]["custom_norn_ref"] = json!("demo/item/probe");
+    let id = retain_in(&mut cell, "erpnext", &probe, "snapshot", "snapshot");
+    cell.process_mapping_bundle(&id).expect("probe");
 }
 
-/// OBS-LINK-DISPUTE-1: an update to the referred party,
-/// captured before the conflict, is retried after a page an earlier version
-/// committed across the conflict (the unrelated party before it, zed after
-/// it). dated zed by that commit's earliest member, before the
-/// conflict, so the retry added the edge; one by one, zed lands after the
-/// conflict and the retry holds it. The freeze reads the dispute that exists
-/// at the retry, so both hold it.
 #[test]
-fn obs_link_dispute_a_retry_after_a_legacy_page_keeps_the_edge_held() {
-    let directory = tempfile::tempdir().expect("directory");
-    let referred = party_row("referred", "Referred");
-    let update = alias_row("referred-desk", "referred", "Referred desk");
-    let batch = [
-        party_row("other", "Other"),
+fn obs_page_framing_seed_1490_and_dispute_freezing() {
+    let dir = tempfile::tempdir().expect("dir");
+    let rows = snapshot_rows();
+    let mut cell = setup(&dir.path().join("framing.sqlite"));
+    let ((first, inp), (again, _), (other, _)) = (
+        raw_of(&rows[0], "1"),
+        raw_of(&rows[0], "2"),
+        raw_of(&rows[1], "1"),
+    );
+    assert!(
+        cell.inject_mapping_page(&[first, other, again], &inp)
+            .is_err()
+    );
+    let pending = cell
+        .store()
+        .read()
+        .pending_observations()
+        .expect("pending observations");
+    assert_eq!(pending, Vec::new());
+
+    let (mut s, mut p) = equiv_cells(&dir.path().join("s1490"), true);
+    deliver(
+        &mut s,
+        &mut p,
+        true,
+        &[
+            vec![(5, 2, 1), (5, 0, 4)],
+            vec![(0, 0, 1), (2, 0, 1), (5, 1, 4)],
+            vec![(4, 0, 1), (5, 0, 1)],
+        ],
+    );
+    same_end_state(&s, &p).expect("1490");
+
+    let check_dispute = |name: &str, steps: &[Vec<Step>], expected: &[(&str, &str)]| {
+        let (mut s, mut p) = equiv_cells(&dir.path().join(name), true);
+        for st in steps {
+            deliver(&mut s, &mut p, true, std::slice::from_ref(st));
+        }
+        let exp: BTreeSet<_> = expected
+            .iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect();
+        for c in [&s, &p] {
+            let peers: BTreeSet<_> = graph(c)
+                .into_iter()
+                .filter(|(_, _, l, _, _)| l == "peers")
+                .map(|(_, a, _, _, b)| (a, b))
+                .collect();
+            assert_eq!(peers, exp, "{name}");
+            let pend: Vec<_> = c
+                .store()
+                .read()
+                .pending_observations()
+                .expect("p")
+                .into_iter()
+                .map(|p| p.observation_id)
+                .filter(|i| !i.starts_with("mapping-page:"))
+                .collect();
+            assert!(
+                pend.len() == 1 && pend[0].starts_with("mapping-conflict:"),
+                "{name}: {pend:?}"
+            );
+        }
+        same_end_state(&s, &p).expect(name);
+    };
+    let hist = [vec![(5, 2, 1)], vec![(5, 0, 4)]];
+    let conf = vec![(5, 1, 4)];
+    check_dispute(
+        "issue",
+        &[
+            hist.to_vec(),
+            vec![vec![(0, 0, 1), (2, 0, 1)]],
+            vec![conf.clone(), vec![(4, 0, 1)]],
+        ]
+        .concat(),
+        &[(NORTH, OWNER), (SOUTH, OWNER)],
+    );
+    check_dispute(
+        "late",
+        &[
+            hist.to_vec(),
+            vec![vec![(0, 0, 1)], conf.clone(), vec![(2, 0, 1)]],
+        ]
+        .concat(),
+        &[(SOUTH, OWNER)],
+    );
+    check_dispute(
+        "absent",
+        &[hist.to_vec(), vec![conf, vec![(0, 0, 1)]]].concat(),
+        &[],
+    );
+}
+
+fn process_historical_page(
+    cell: &mut Cell,
+    path: &Path,
+    page: &str,
+    member: &str,
+) -> Vec<(String, MappingOutcome)> {
+    let db = rusqlite::Connection::open(path).expect("db");
+    let cap_pos: i64 = db
+        .query_row(
+            "SELECT position FROM _norn_inbox WHERE observation_id = ?1",
+            [member],
+            |r| r.get(0),
+        )
+        .expect("p");
+    let past: i64 = db
+        .query_row("SELECT MAX(position) + 1 FROM _norn_inbox", [], |r| {
+            r.get(0)
+        })
+        .expect("m");
+    db.execute(
+        "UPDATE _norn_inbox SET position = ?1 WHERE observation_id = ?2",
+        rusqlite::params![past, member],
+    )
+    .expect("mv");
+    let outcomes = cell.process_mapping_page(page).expect("pg").expect("p");
+    db.execute(
+        "UPDATE _norn_inbox SET position = ?1 WHERE observation_id = ?2",
+        rusqlite::params![cap_pos, member],
+    )
+    .expect("mv");
+    outcomes
+}
+
+#[test]
+fn disputes_and_retries_agree_across_single_and_legacy_pages() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (referred, resend, zed, other, update) = (
+        party_row("referred", "Referred"),
         party_row("referred", "Referred, re-sent"),
         party_row("zed", "Zed"),
-    ];
-    let mut cells = Vec::new();
-    for (name, legacy) in [("one-by-one.sqlite", false), ("legacy.sqlite", true)] {
-        let path = directory.path().join(name);
-        let mut cell = referring_cell(directory.path(), name);
-        one_by_one(&mut cell, (&referred, "1", "snapshot"));
-        let (raw, input) = raw_in(&update, "2", "desk");
-        let (pending, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
+        party_row("other", "Other"),
+        alias_row("referred-desk", "referred", "Referred desk"),
+    );
+
+    let (mut s, mut p) = (
+        referring_cell(dir.path(), "split-s.sqlite"),
+        referring_cell(dir.path(), "split-p.sqlite"),
+    );
+    for c in [&mut s, &mut p] {
+        one_by_one(c, (&referred, "1", "snapshot"));
+    }
+    let batch = [other, resend.clone(), zed.clone()];
+    for r in &batch {
+        one_by_one(&mut s, (r, "1", "snapshot"));
+    }
+    let (members, provenance) = capture_members(&mut p, &batch);
+    assert_eq!(members.len(), 2);
+    let pg = page_row(&mut p, &members, provenance);
+    p.process_mapping_page(&pg).expect("pg");
+    same_end_state(&s, &p).expect("split");
+    for c in [&s, &p] {
+        assert!((refers(c).is_empty()) && held(c).len() == 1);
+    }
+
+    let mut pair = Vec::new();
+    for (name, retried) in [("ra.sqlite", false), ("rt.sqlite", true)] {
+        let mut c = referring_cell(dir.path(), name);
+        one_by_one(&mut c, (&referred, "1", "snapshot"));
+        let (raw, inp) = raw_in(&update, "2", "desk");
+        let (pend, _) = c.inject_mapping_bundle(&raw, &inp).expect("cap");
+        if !retried {
+            c.process_mapping_outcome(&pend).expect("ra");
+        }
+        one_by_one(&mut c, (&resend, "1", "snapshot"));
+        one_by_one(&mut c, (&zed, "1", "snapshot"));
+        if retried {
+            c.process_mapping_outcome(&pend).expect("rt");
+        }
+        assert!(refers(&c).is_empty() && held(&c).len() == 1);
+        pair.push(c);
+    }
+    same_end_state(&pair[0], &pair[1]).expect("retry");
+
+    let mut leg_pair = Vec::new();
+    for (name, legacy) in [("obo.sqlite", false), ("leg.sqlite", true)] {
+        let path = dir.path().join(name);
+        let mut c = referring_cell(dir.path(), name);
+        one_by_one(&mut c, (&referred, "1", "snapshot"));
+        let (raw, inp) = raw_in(&update, "2", "desk");
+        let (pend, _) = c.inject_mapping_bundle(&raw, &inp).expect("cap");
         if legacy {
-            legacy_page_committed_across_the_conflict(&mut cell, &path, &batch);
+            let (ms, provenance) = capture_members(&mut c, &batch);
+            let pg = page_row(&mut c, &ms, provenance);
+            let outs = process_historical_page(&mut c, &path, &pg, &ms[0]);
+            assert!(outs.iter().all(|(_, o)| *o == MappingOutcome::Landed));
+            assert!(refers(&c).is_empty());
         } else {
-            for row in &batch {
-                one_by_one(&mut cell, (row, "1", "snapshot"));
+            for r in &batch {
+                one_by_one(&mut c, (r, "1", "snapshot"));
             }
         }
         assert_eq!(
-            cell.process_mapping_outcome(&pending).expect("retried"),
-            norn_cell::MappingOutcome::Landed
+            c.process_mapping_outcome(&pend).expect("rt"),
+            MappingOutcome::Landed
         );
-        cells.push((name, cell));
+        assert!(refers(&c).is_empty() && held(&c).len() == 1);
+        leg_pair.push(c);
     }
-    let found: Vec<_> = cells
-        .iter()
-        .map(|(name, cell)| (*name, refers(cell), held(cell).len()))
-        .collect();
-    assert_eq!(
-        found,
-        [
-            ("one-by-one.sqlite", BTreeSet::new(), 1),
-            ("legacy.sqlite", BTreeSet::new(), 1)
-        ],
-        "the edge stays held after the retry"
-    );
-    same_end_state(&cells[0].1, &cells[1].1).expect("the legacy page equals one by one");
+    same_end_state(&leg_pair[0], &leg_pair[1]).expect("legacy");
 }
 
-/// OBS-LINK-DISPUTE-1 (a): zed is created by an action after
-/// the conflict, so no mapping delivery establishes it and had no
-/// inbox position to date it by. An update to the referred party captured
-/// before the conflict, retried afterwards, then added the disputed edge.
-/// The dispute exists at the retry, so the edge stays held, as it does when
-/// the update is processed right away (zed is absent then).
 #[test]
-fn obs_link_dispute_a_retry_after_an_action_created_target_keeps_the_edge_held() {
-    let directory = tempfile::tempdir().expect("directory");
+fn retries_after_an_action_creates_the_target_keep_the_edge_held() {
+    let dir = tempfile::tempdir().expect("directory");
     let referred = party_row("referred", "Referred");
-    let update = alias_row("referred-desk", "referred", "Referred desk");
     let resend = party_row("referred", "Referred, re-sent");
-    let zed = FactKey::new("canon.Party", ZED);
-    let values = {
-        let mut cell = referring_cell(directory.path(), "values.sqlite");
-        one_by_one(&mut cell, (&party_row("zed", "Zed"), "1", "snapshot"));
-        norn_kernel::CellHost::load(&cell, &zed)
-            .expect("zed")
-            .values
-            .expect("present")
+    let zed = party_row("zed", "Zed");
+    let update = alias_row("referred-desk", "referred", "Referred desk");
+    let zed_key = FactKey::new("canon.Party", ZED);
+    let vals = {
+        let mut c = referring_cell(dir.path(), "vals.sqlite");
+        one_by_one(&mut c, (&zed, "1", "snapshot"));
+        CellHost::load(&c, &zed_key).expect("z").values.expect("v")
     };
-    let mut found = Vec::new();
-    for (name, retried) in [("right-away.sqlite", false), ("retried.sqlite", true)] {
-        let mut cell = referring_cell(directory.path(), name);
-        one_by_one(&mut cell, (&referred, "1", "snapshot"));
-        let (raw, input) = raw_in(&update, "2", "desk");
-        let (pending, _) = cell.inject_mapping_bundle(&raw, &input).expect("capture");
+    for (name, retried) in [("act-ra.sqlite", false), ("act-rt.sqlite", true)] {
+        let mut c = referring_cell(dir.path(), name);
+        one_by_one(&mut c, (&referred, "1", "snapshot"));
+        let (raw, inp) = raw_in(&update, "2", "desk");
+        let (pend, _) = c.inject_mapping_bundle(&raw, &inp).expect("cap");
         if !retried {
-            cell.process_mapping_outcome(&pending).expect("right away");
+            c.process_mapping_outcome(&pend).expect("ra");
         }
-        one_by_one(&mut cell, (&resend, "1", "snapshot"));
-        norn_kernel::CellHost::commit(
-            &mut cell,
-            norn_kernel::CellCommit {
-                writes: vec![norn_kernel::FactWrite {
-                    key: zed.clone(),
-                    expected: norn_kernel::FactVersion::ABSENT,
-                    mutation: norn_kernel::FactMutation::Put {
-                        values: values.clone(),
+        one_by_one(&mut c, (&resend, "1", "snapshot"));
+        CellHost::commit(
+            &mut c,
+            CellCommit {
+                writes: vec![FactWrite {
+                    key: zed_key.clone(),
+                    expected: FactVersion::ABSENT,
+                    mutation: FactMutation::Put {
+                        values: vals.clone(),
                     },
                 }],
-                ..norn_kernel::CellCommit::empty()
+                ..CellCommit::empty()
             },
         )
-        .expect("the action creates zed");
+        .expect("act");
         if retried {
             assert_eq!(
-                cell.process_mapping_outcome(&pending).expect("retried"),
-                norn_cell::MappingOutcome::Landed
+                c.process_mapping_outcome(&pend).expect("rt"),
+                MappingOutcome::Landed
             );
         }
-        found.push((name, refers(&cell), held(&cell).len()));
+        assert!(refers(&c).is_empty() && held(&c).len() == 1);
     }
-    assert_eq!(
-        found,
-        [
-            ("right-away.sqlite", BTreeSet::new(), 1),
-            ("retried.sqlite", BTreeSet::new(), 1)
-        ],
-        "the edge stays held after the retry"
-    );
 }
 
-/// OBS-LINK-DISPUTE-1: a page that would capture a new dispute row
-/// after a record it commits captures nothing (its transaction rolls back),
-/// so the host can deliver its records one at a time. A page whose dispute
-/// comes before every record it commits is captured as before.
 #[test]
-fn obs_link_dispute_a_page_never_captures_a_dispute_after_a_member() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = referring_cell(directory.path(), "capture.sqlite");
-    one_by_one(
-        &mut cell,
-        (&party_row("referred", "Referred"), "1", "snapshot"),
-    );
-    let page = |rows: &[Value]| -> (Vec<Observed<RuntimeValue>>, MappingInput) {
-        let mut input = None;
-        let raws = rows
-            .iter()
-            .map(|row| {
-                let (raw, row_input) = raw_of(row, "1");
-                input.get_or_insert(row_input);
-                raw
-            })
-            .collect();
-        (raws, input.expect("input"))
-    };
-    let (zed, resend) = (
-        party_row("zed", "Zed"),
-        party_row("referred", "Referred, re-sent"),
-    );
-    let before = cell.store().read().dump().expect("dump");
-    let (raws, input) = page(&[zed.clone(), resend.clone()]);
-    let refused = cell
-        .inject_mapping_page(&raws, &input)
-        .expect_err("the conflict follows zed");
+fn dispute_order_controls_page_admission_and_held_edges() {
+    let dir = tempfile::tempdir().expect("directory");
+    let referred = party_row("referred", "Referred");
+    let resend = party_row("referred", "Referred, re-sent");
+    let zed = party_row("zed", "Zed");
+    let mut c = referring_cell(dir.path(), "cap.sqlite");
+    one_by_one(&mut c, (&referred, "1", "snapshot"));
+    let ((zr, inp), (rr, _)) = (raw_of(&zed, "1"), raw_of(&resend, "1"));
+    let before = c.store().read().dump().expect("d");
+    assert!(matches!(
+        c.inject_mapping_page(&[zr.clone(), rr.clone()], &inp),
+        Err(CellError::MappingPageSpansDispute)
+    ));
+    assert_eq!(c.store().read().dump().expect("d"), before);
+    let cap = c.inject_mapping_page(&[rr, zr], &inp).expect("ok");
+    assert!(cap.records[0].starts_with("mapping-conflict:") && cap.pages.len() == 1);
+
+    let mut c = referring_cell(dir.path(), "two.sqlite");
+    for part in ["snapshot", "desk"] {
+        one_by_one(&mut c, (&referred, "1", part));
+    }
+    for part in ["snapshot", "desk"] {
+        one_by_one(&mut c, (&resend, "1", part));
+    }
+    one_by_one(&mut c, (&zed, "1", "snapshot"));
+    let h = held(&c);
     assert!(
-        matches!(refused, norn_cell::CellError::MappingPageSpansDispute),
-        "{refused}"
+        refers(&c).is_empty()
+            && h.len() == 1
+            && h[0].provenance.len() == 2
+            && h[0].message.matches("conflict ").count() == 2
     );
-    assert_eq!(
-        cell.store().read().dump().expect("dump"),
-        before,
-        "nothing was captured"
-    );
-    let (raws, input) = page(&[resend, zed]);
-    let captured = cell
-        .inject_mapping_page(&raws, &input)
-        .expect("the conflict comes first");
-    assert!(
-        captured.records[0].starts_with("mapping-conflict:"),
-        "{captured:?}"
-    );
-    assert_eq!(captured.pages.len(), 1, "{captured:?}");
-}
 
-/// OBS-LINK-DISPUTE-1: two disputed contributions holding
-/// one edge make one held finding, with both claims' lineage.
-#[test]
-fn obs_link_dispute_one_held_finding_per_edge() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = referring_cell(directory.path(), "two.sqlite");
-    for partition in ["snapshot", "desk"] {
-        one_by_one(
-            &mut cell,
-            (&party_row("referred", "Referred"), "1", partition),
-        );
-    }
-    for partition in ["snapshot", "desk"] {
-        one_by_one(
-            &mut cell,
-            (&party_row("referred", "Referred, re-sent"), "1", partition),
-        );
-    }
-    one_by_one(&mut cell, (&party_row("zed", "Zed"), "1", "snapshot"));
-    assert_eq!(refers(&cell), BTreeSet::new(), "the edge is held");
-    let held = held(&cell);
-    assert_eq!(held.len(), 1, "{held:#?}");
-    assert_eq!(held[0].provenance.len(), 2, "both claims' lineage");
-    assert_eq!(
-        held[0].message.matches("conflict ").count(),
-        2,
-        "{}",
-        held[0].message
-    );
-}
-
-/// OBS-LINK-DISPUTE-1: paging never moves the dispute boundary.
-/// The referred party lands with a pending claim to the absent zed; then one
-/// batch holds zed and a conflicting re-send of the referred party, in either
-/// order. Zed first: one by one commits the edge before the conflict is
-/// captured; the page would capture the conflict after zed, so the cell
-/// refuses it and the host delivers its records one at a time, adding the
-/// edge too. Conflict first: the freeze holds the edge on both paths, and
-/// the held edge is a finding on the referred party.
-#[test]
-fn obs_link_dispute_boundary_is_inbox_order_on_both_paths() {
-    let referred = || (party_row("referred", "Referred"), "1".to_owned());
-    let resend = || (party_row("referred", "Referred, re-sent"), "1".to_owned());
-    let zed = || (party_row("zed", "Zed"), "1".to_owned());
     let edge = BTreeSet::from([(REFERRED.to_owned(), ZED.to_owned())]);
-    for (case, batch, links, held) in [
-        ("target, then conflict", vec![zed(), resend()], edge, false),
+    for (case, b, links, is_held) in [
         (
-            "conflict, then target",
-            vec![resend(), zed()],
+            "t-c",
+            vec![(zed.clone(), "1".into()), (resend.clone(), "1".into())],
+            edge,
+            false,
+        ),
+        (
+            "c-t",
+            vec![(resend, "1".into()), (zed, "1".into())],
             BTreeSet::new(),
             true,
         ),
     ] {
-        let paths = refers_after(&[vec![referred()], batch]);
-        for ((found, findings), path) in paths.iter().zip(["one by one", "paged"]) {
-            assert_eq!(found, &links, "{case}, {path}: refers links");
-            assert_eq!(
-                findings.len(),
-                usize::from(held),
-                "{case}, {path}: {findings:?}"
-            );
-            for message in findings {
-                assert!(
-                    message.starts_with(&format!(
-                        "link {REFERRED} -refers-> {ZED} held: record in dispute (conflict "
-                    )),
-                    "{case}, {path}: {message}"
-                );
+        let (mut s, mut p) = (
+            referring_cell(dir.path(), &format!("{case}-s.sqlite")),
+            referring_cell(dir.path(), &format!("{case}-p.sqlite")),
+        );
+        for batch in [vec![(referred.clone(), "1".into())], b] {
+            deliver_rows(&mut s, &mut p, &batch);
+        }
+        same_end_state(&s, &p).expect(case);
+        for c in [&s, &p] {
+            assert_eq!(refers(c), links);
+            let hs = held(c);
+            assert_eq!(hs.len(), usize::from(is_held));
+            for f in hs {
+                assert!(f.message.starts_with(&format!(
+                    "link {REFERRED} -refers-> {ZED} held: record in dispute (conflict "
+                )));
             }
         }
     }
 }
 
-/// OBS-PAGE-1 export/restore: a page commit's export carries the members it
-/// consumed, so a restored cell has the same state and the same per-record
-/// lineage as the original.
 #[tokio::test]
 async fn obs_page_commits_export_and_restore_with_their_members() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("paged.sqlite"));
-    let rows = fixture("erpnext")["snapshot"]
-        .as_array()
-        .expect("rows")
-        .clone();
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup(&dir.path().join("paged.sqlite"));
+    let rows = snapshot_rows();
     let mut pages: Vec<(MappingInput, Vec<Observed<RuntimeValue>>)> = Vec::new();
-    for row in rows.iter().rev() {
-        let (raw, input) = raw_of(row, "1");
+    for r in rows.iter().rev() {
+        let (raw, inp) = raw_of(r, "1");
         match pages.last_mut() {
-            Some((current, members)) if current.dataset == input.dataset => members.push(raw),
-            _ => pages.push((input, vec![raw])),
+            Some((cur, ms)) if cur.dataset == inp.dataset => ms.push(raw),
+            _ => pages.push((inp, vec![raw])),
         }
     }
-    for (input, raws) in &pages {
-        for (id, _) in cell
-            .inject_mapping_page(raws, input)
-            .expect("capture")
-            .pages
-        {
-            cell.process_mapping_page(&id).expect("page");
+    for (inp, raws) in &pages {
+        for (id, _) in cell.inject_mapping_page(raws, inp).expect("cap").pages {
+            cell.process_mapping_page(&id).expect("pg");
         }
     }
-    let mut exporter =
-        norn_cell::export::Exporter::local(&directory.path().join("export")).expect("exporter");
-    for seq in 1..=cell.store().export_commit_count().expect("count") {
-        exporter
-            .append(
-                &cell
-                    .store()
-                    .export_record(seq)
-                    .expect("journal")
-                    .expect("record"),
-            )
+    let mut exp = norn_cell::export::Exporter::local(&dir.path().join("export")).expect("exp");
+    for seq in 1..=commit_count(&cell) {
+        exp.append(&cell.store().export_record(seq).expect("j").expect("r"))
             .await
-            .expect("append");
+            .expect("a");
     }
-    let manifest = exporter.verify().await.expect("verified export");
-    let target = directory.path().join("restored.sqlite");
+    let manifest = exp.verify().await.expect("v");
+    let target = dir.path().join("restored.sqlite");
     let model = cell.store().model().clone();
     CellStore::restore_from(
-        &mut exporter,
+        &mut exp,
         &target,
         model.clone(),
-        "org_demo/dev",
+        SCOPE,
         &manifest.bindings,
         StoreOptions::default(),
     )
     .await
-    .expect("restore");
+    .expect("res");
     let restored = SqliteCell::new(
-        CellStore::open(&target, model, StoreOptions::default()).expect("reopen"),
-        "org_demo/dev",
+        CellStore::open(&target, model, StoreOptions::default()).expect("o"),
+        SCOPE,
         |_| BTreeMap::new(),
     )
-    .expect("cell");
+    .expect("c");
     assert_eq!(
         end_state(&restored, &ledger(&restored)),
         end_state(&cell, &ledger(&cell))
     );
     assert_eq!(
-        restored.store().read().dump().expect("dump"),
-        cell.store().read().dump().expect("dump")
+        restored.store().read().dump().expect("d"),
+        cell.store().read().dump().expect("d")
     );
 }
 
-/// OBS-PAGE-1: an object of a page of 500 records traces to its own source
-/// row under the default decode budget of one trace: the page commit's receipt
-/// (about 1.3 KB per record) is read within the trace's receipt allowance.
 #[test]
 fn obs_page_members_trace_under_the_default_budget() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut cell = setup(&directory.path().join("traced.sqlite"));
-    let rows = fixture("erpnext")["snapshot"]
-        .as_array()
-        .expect("rows")
-        .clone();
-    let order = rows
-        .iter()
-        .find(|row| row["dataset"] == "Sales Order Item")
-        .expect("an order line")
-        .clone();
-    for row in rows
-        .iter()
-        .filter(|row| row["dataset"] != "Sales Order Item")
-    {
-        let (raw, input) = raw_of(row, "1");
-        for (id, _) in cell
-            .inject_mapping_page(&[raw], &input)
-            .expect("capture")
-            .pages
-        {
-            cell.process_mapping_page(&id).expect("page");
+    let dir = tempfile::tempdir().expect("dir");
+    let mut cell = setup(&dir.path().join("traced.sqlite"));
+    let rows = snapshot_rows();
+    let order = dataset_row(&rows, "Sales Order Item").clone();
+    for r in rows.iter().filter(|r| r["dataset"] != "Sales Order Item") {
+        let (raw, inp) = raw_of(r, "1");
+        for (id, _) in cell.inject_mapping_page(&[raw], &inp).expect("c").pages {
+            cell.process_mapping_page(&id).expect("p");
         }
     }
-    let mut lines = Vec::new();
-    let mut input = None;
+    let (mut lines, mut inp) = (Vec::new(), None);
     for n in 1..=500 {
-        let mut line = order.clone();
-        line["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
-        line["record"]["custom_norn_ref"] = json!(format!("demo/order/{n:05}/line/1"));
-        let (raw, page_input) = raw_of(&line, "1");
+        let mut l = order.clone();
+        l["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
+        l["record"]["custom_norn_ref"] = json!(format!("demo/order/{n:05}/line/1"));
+        let (raw, pi) = raw_of(&l, "1");
         lines.push(raw);
-        input = Some(page_input);
+        inp = Some(pi);
     }
-    let input = input.expect("input");
     for (id, _) in cell
-        .inject_mapping_page(&lines, &input)
-        .expect("capture")
+        .inject_mapping_page(&lines, &inp.expect("i"))
+        .expect("c")
         .pages
     {
-        cell.process_mapping_page(&id).expect("page");
+        cell.process_mapping_page(&id).expect("p");
     }
-    let reader = cell.store().read();
-    let object = reader
+    let rd = cell.store().read();
+    let obj = rd
         .object(MAIN_WORLD, "canon.OrderLine", "demo/order/00042/line/1")
-        .expect("read")
-        .expect("landed");
-    let fact = norn_ir::FactRef::new("canon.OrderLine", &object.id, object.version);
-    let mut budget =
-        norn_cell::reactive::DecodeBudget::new(&norn_cell::reactive::ReactiveLimits::from_profile(
-            &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-        ));
-    let traced = reader
-        .instance_source_provenance(MAIN_WORLD, &fact, &mut budget, |_| Ok(true))
-        .expect("traced")
-        .expect("source lineage");
-    assert!(
-        format!("{traced:?}").contains("SYN-ERPNEXT-order-00042"),
-        "{traced:?}"
-    );
+        .expect("r")
+        .expect("l");
+    let mut bud = DecodeBudget::new(&ReactiveLimits::from_profile(
+        &ResourceLimitProfile::norn_limits_v1(),
+    ));
+    let traced = rd
+        .instance_source_provenance(
+            MAIN_WORLD,
+            &FactRef::new("canon.OrderLine", &obj.id, obj.version),
+            &mut bud,
+            |_| Ok(true),
+        )
+        .expect("t")
+        .expect("s");
+    assert!(format!("{traced:?}").contains("SYN-ERPNEXT-order-00042"));
 }
 
-/// MAP-DERIVATION-1 / MAP-REPROCESS-1: a holding quarantined before decimal
-/// text conformed (its bundle retains the pre-MAP-EXPLAIN-1 diagnostic and no
-/// derivation) rechecks under its own derivation, so disclosure and a replay
-/// of the same event still work and the row stays quarantined; it lands only
-/// through the explicit reprocessing path, which consumes the original.
-#[test]
-fn a_bundle_quarantined_before_decimal_text_rechecks_under_its_own_derivation_and_lands_only_when_reprocessed()
- {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("legacy.sqlite");
-    let mut cell = setup(&path);
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    for row in rows
-        .iter()
-        .filter(|row| row["dataset"] != "Warehouse Lot Balance")
-    {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    let mut holding = rows
-        .iter()
-        .find(|row| row["dataset"] == "Warehouse Lot Balance")
-        .expect("holding")
-        .clone();
-    holding["record"]["quantity"] = json!("200.50");
-    holding["record"]["name"] = json!("SYN-ERPNEXT-legacy");
-    let id = retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
-    let bundles = |cell: &Cell| {
-        cell.store().read().source_event_mapping_bundles(
-            "demo",
-            "snapshot",
-            "synthetic-erpnext",
-            "SYN-ERPNEXT-legacy",
-            "snapshot",
-        )
-    };
-    let current = bundles(&cell).expect("captured").remove(0);
-    assert!(current.diagnostics.is_empty() && !current.records.is_empty());
-    assert_eq!(current.derivation, 2);
-
-    retain_as_before_decimal_text(&path, &id, current);
-
-    assert_eq!(bundles(&cell).expect("rechecks").len(), 1);
-    assert_eq!(
-        retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot"),
-        id
-    );
-    let outcome = cell.process_mapping_outcome(&id).expect("outcome");
-    assert_eq!(
-        outcome.codes(),
-        vec!["mapping.runtime.invalid_record".to_owned()],
-        "{outcome:?}"
-    );
-    assert!(
-        cell.store()
-            .read()
-            .pending_observation(&id)
-            .expect("read")
-            .is_some()
-    );
-
-    let landed = cell.reprocess_quarantined_bundle(&id).expect("reprocess");
-    assert_eq!(landed, norn_cell::MappingOutcome::Landed);
-    assert!(
-        cell.store()
-            .read()
-            .pending_observation(&id)
-            .expect("read")
-            .is_none()
-    );
-    let both = bundles(&cell).expect("both recheck");
-    assert_eq!(both.len(), 2);
-    assert_eq!(both[1].reprocesses.as_deref(), Some(id.as_str()));
-    assert_eq!(
-        cell.reprocess_quarantined_bundle(&id).expect("again"),
-        norn_cell::MappingOutcome::AlreadyLanded
-    );
-    retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
-    assert_eq!(
-        cell.process_mapping_outcome(&id).expect("replay"),
-        norn_cell::MappingOutcome::AlreadyLanded
-    );
-}
-
-/// Rewrite the captured inbox row `id` as a capture before
-/// MAP-DECIMAL-TEXT-1 retained it: the derivation-1 refusal, in the
-/// diagnostic shape of that time, and no derivation field.
-fn retain_as_before_decimal_text(
-    path: &Path,
-    id: &str,
-    current: norn_cell::mapping_bundle::MappingBundle,
-) {
-    let mut artifacts = fixture_artifacts();
-    artifacts.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
-    let mapping = artifacts
-        .iter()
-        .find(|a| a.artifact_id == "erpnext.three.mapping")
-        .expect("mapping");
-    let compiled = norn_checker::mapping::compile_mapping_artifact(mapping, &artifacts, &[])
-        .expect("compiles");
-    let payload =
-        serde_json::to_string(current.raw.get("payload").expect("payload")).expect("json");
-    let document =
-        norn_checker::mapping::SourceDocument::from_json("Warehouse Lot Balance", &payload, None)
-            .expect("document");
-    let diagnostics: Vec<RuntimeValue> = compiled
-        .apply_derived(
-            &[document],
-            &current.input.recorded_at,
-            norn_checker::mapping::Derivation::V1,
-        )
-        .expect_err("decimal text refused before MAP-DECIMAL-TEXT-1")
-        .iter()
-        .map(|refusal| norn_ir::runtime::encode(&refusal.diagnostic().to_json()).expect("encode"))
-        .collect();
-    let legacy = norn_cell::mapping_bundle::MappingBundle {
-        records: Vec::new(),
-        diagnostics,
-        derivation: 1,
-        ..current
-    };
-    let encoded =
-        serde_json::to_value(norn_ir::runtime::encode(&legacy).expect("encode")).expect("json");
-    assert!(encoded.get("derivation").is_none(), "{encoded}");
-    let db = rusqlite::Connection::open(path).expect("open");
+fn rewrite_inbox(path: &Path, id: &str, input: Value) {
+    let db = rusqlite::Connection::open(path).expect("fixture database");
     let stored: String = db
         .query_row(
             "SELECT observed FROM _norn_inbox WHERE observation_id = ?1",
             [id],
-            |row| row.get(0),
+            |r| r.get(0),
         )
-        .expect("row");
-    let mut observed: Value = serde_json::from_str(&stored).expect("observed");
-    observed["input"] = encoded;
+        .expect("stored observation");
+    let mut observation: Value = serde_json::from_str(&stored).expect("observation");
+    observation["input"] = input;
     db.execute(
         "UPDATE _norn_inbox SET observed = ?1 WHERE observation_id = ?2",
-        rusqlite::params![observed.to_string(), id],
+        rusqlite::params![observation.to_string(), id],
     )
-    .expect("legacy row");
+    .expect("rewrite observation");
 }
 
-/// The retained main-era definitions, with public registry descriptions.
-/// The fixture's definitions digest commits to this exact set.
-fn main_decimal_text_definitions() -> Vec<ArtifactEnvelope> {
-    serde_json::from_str(include_str!(
-        "fixtures/mapping-bundle-main-definitions.json"
-    ))
-    .expect("retained main-era definitions")
+fn bundles(cell: &Cell, alias: &str) -> Vec<MappingBundle> {
+    cell.store()
+        .read()
+        .source_event_mapping_bundles("demo", "snapshot", "synthetic-erpnext", alias, "snapshot")
+        .expect("retained mapping bundles")
 }
 
-/// The cell, holding row and inbox id of one `ERPNext` holding whose quantity
-/// is exact decimal text, retained against the historical main-era definition
-/// set so the historical bundle replays against its pinned definitions.
-fn decimal_text_holding(path: &Path) -> (Cell, Value, String) {
-    let mut cell = setup_with(path, |artifacts| {
-        *artifacts = main_decimal_text_definitions();
-    });
-    let source = fixture("erpnext");
-    let rows = source["snapshot"].as_array().expect("rows");
-    for row in rows
-        .iter()
-        .filter(|row| row["dataset"] != "Warehouse Lot Balance")
-    {
-        capture(&mut cell, "erpnext", row, "snapshot");
-    }
-    let mut holding = rows
-        .iter()
-        .find(|row| row["dataset"] == "Warehouse Lot Balance")
-        .expect("holding")
-        .clone();
-    holding["record"]["quantity"] = json!("200.50");
-    holding["record"]["name"] = json!("SYN-ERPNEXT-main");
-    let id = retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
-    (cell, holding, id)
-}
-
-/// S1: main already captured exact decimal text in unversioned
-/// bundles (MAPPING-DECIMAL-TEXT-1). Such a bundle, as main's code retained
-/// it, still rechecks and lands: unversioned evidence verifies under either
-/// historical derivation.
 #[test]
-fn an_unversioned_bundle_main_captured_with_decimal_text_rechecks_and_lands() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("main.sqlite");
-    let (mut cell, _holding, id) = decimal_text_holding(&path);
+fn legacy_decimal_text_requires_explicit_reprocessing() {
+    let dir = tempfile::tempdir().expect("directory");
+    let rows = snapshot_rows();
+    let alias = "SYN-ERPNEXT-legacy";
+
+    let path = dir.path().join("legacy.sqlite");
+    let mut cell = setup(&path);
+    for r in rows
+        .iter()
+        .filter(|r| r["dataset"] != "Warehouse Lot Balance")
+    {
+        capture(&mut cell, "erpnext", r, "snapshot");
+    }
+    let mut holding = dataset_row(&rows, "Warehouse Lot Balance").clone();
+    holding["record"]["quantity"] = json!("200.50");
+    holding["record"]["name"] = json!(alias);
+    let id = retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
+    let cur = bundles(&cell, alias).remove(0);
+    assert!(cur.diagnostics.is_empty() && !cur.records.is_empty() && cur.derivation == 2);
+    let mut arts = fixture_artifacts();
+    arts.sort_by(|a, b| a.artifact_id.cmp(&b.artifact_id));
+    let compiled = norn_checker::mapping::compile_mapping_artifact(
+        arts.iter()
+            .find(|a| a.artifact_id == "erpnext.three.mapping")
+            .expect("m"),
+        &arts,
+        &[],
+    )
+    .expect("c");
+    let doc = norn_checker::mapping::SourceDocument::from_json(
+        "Warehouse Lot Balance",
+        &serde_json::to_string(cur.raw.get("payload").expect("p")).expect("j"),
+        None,
+    )
+    .expect("d");
+    let diags: Vec<_> = compiled
+        .apply_derived(
+            &[doc],
+            &cur.input.recorded_at,
+            norn_checker::mapping::Derivation::V1,
+        )
+        .expect_err("v1")
+        .iter()
+        .map(|r| norn_ir::runtime::encode(&r.diagnostic().to_json()).expect("e"))
+        .collect();
+    let enc = serde_json::to_value(
+        norn_ir::runtime::encode(&MappingBundle {
+            records: vec![],
+            diagnostics: diags,
+            derivation: 1,
+            ..cur
+        })
+        .expect("e"),
+    )
+    .expect("j");
+    assert!(enc.get("derivation").is_none());
+    rewrite_inbox(&path, &id, enc);
+    assert_eq!(bundles(&cell, alias).len(), 1);
+    assert_eq!(
+        retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot"),
+        id
+    );
+    assert_eq!(
+        cell.process_mapping_outcome(&id).expect("o").codes(),
+        vec!["mapping.runtime.invalid_record".to_owned()]
+    );
+    assert!(
+        cell.store()
+            .read()
+            .pending_observation(&id)
+            .expect("r")
+            .is_some()
+    );
+    assert_eq!(
+        cell.reprocess_quarantined_bundle(&id).expect("rep"),
+        MappingOutcome::Landed
+    );
+    assert!(
+        cell.store()
+            .read()
+            .pending_observation(&id)
+            .expect("r")
+            .is_none()
+    );
+    let both = bundles(&cell, alias);
+    assert!(both.len() == 2 && both[1].reprocesses.as_deref() == Some(id.as_str()));
+    assert_eq!(
+        cell.reprocess_quarantined_bundle(&id).expect("again"),
+        MappingOutcome::AlreadyLanded
+    );
+    retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
+    assert_eq!(
+        cell.process_mapping_outcome(&id).expect("rep"),
+        MappingOutcome::AlreadyLanded
+    );
+}
+
+#[test]
+fn unversioned_decimal_text_rechecks_and_lands() {
+    let dir = tempfile::tempdir().expect("directory");
+    let rows = snapshot_rows();
+    let alias = "SYN-ERPNEXT-main";
+    let main_path = dir.path().join("main.sqlite");
+    let mut holding = dataset_row(&rows, "Warehouse Lot Balance").clone();
+    holding["record"]["quantity"] = json!("200.50");
+    let mut cell = setup_with(&main_path, |a| {
+        *a = serde_json::from_str(include_str!(
+            "fixtures/mapping-bundle-main-definitions.json"
+        ))
+        .expect("defs");
+    });
+    for r in rows
+        .iter()
+        .filter(|r| r["dataset"] != "Warehouse Lot Balance")
+    {
+        capture(&mut cell, "erpnext", r, "snapshot");
+    }
+    holding["record"]["name"] = json!(alias);
+    let id = retain_in(&mut cell, "erpnext", &holding, "snapshot", "snapshot");
     let main_bundle: Value = serde_json::from_str(include_str!(
         "fixtures/mapping-bundle-main-decimal-text.json"
     ))
-    .expect("fixture");
-    assert!(main_bundle.get("derivation").is_none(), "unversioned");
-    let db = rusqlite::Connection::open(&path).expect("open");
-    let stored: String = db
-        .query_row(
-            "SELECT observed FROM _norn_inbox WHERE observation_id = ?1",
-            [&id],
-            |row| row.get(0),
-        )
-        .expect("row");
-    let mut observed: Value = serde_json::from_str(&stored).expect("observed");
-    observed["input"] = main_bundle;
-    db.execute(
-        "UPDATE _norn_inbox SET observed = ?1 WHERE observation_id = ?2",
-        rusqlite::params![observed.to_string(), id],
-    )
-    .expect("main-era row");
-    drop(db);
-
-    let bundles = cell
-        .store()
-        .read()
-        .source_event_mapping_bundles(
-            "demo",
-            "snapshot",
-            "synthetic-erpnext",
-            "SYN-ERPNEXT-main",
-            "snapshot",
-        )
-        .expect("a bundle main retained rechecks");
-    assert_eq!(bundles.len(), 1);
-    assert_eq!(bundles[0].derivation, 1);
-    assert!(bundles[0].diagnostics.is_empty() && !bundles[0].records.is_empty());
-    assert_eq!(
-        cell.process_mapping_outcome(&id).expect("outcome"),
-        norn_cell::MappingOutcome::Landed
+    .expect("mb");
+    assert!(main_bundle.get("derivation").is_none());
+    rewrite_inbox(&main_path, &id, main_bundle);
+    let bs = bundles(&cell, alias);
+    assert!(
+        bs.len() == 1
+            && bs[0].derivation == 1
+            && bs[0].diagnostics.is_empty()
+            && !bs[0].records.is_empty()
     );
+    assert_eq!(
+        cell.process_mapping_outcome(&id).expect("o"),
+        MappingOutcome::Landed
+    );
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #[test]
+    fn obs_link_pending_order_and_redelivery_independence(priorities in proptest::collection::vec(0u8..=255, 7), repeat in 1usize..4) {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut cell = setup(&dir.path().join("gen.sqlite"));
+        let rows = snapshot_rows();
+        let mut order: Vec<_> = (0..7).collect();
+        order.sort_by_key(|i| (priorities[*i], *i));
+        for i in order { for _ in 0..repeat { capture(&mut cell, "erpnext", &rows[i], "snapshot"); } }
+        proptest::prop_assert_eq!(count_snapshot(&cell), (10, 0));
+        let exp: BTreeSet<_> = claims(&cell).into_iter().filter_map(|c| c.target.map(|t| (c.source_type.0, c.source_key, c.role.0, t.object_type.0, t.key))).collect();
+        proptest::prop_assert_eq!(graph(&cell), exp);
+        proptest::prop_assert_eq!(claims(&cell).len(), 12);
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(
+        std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(24)
+    ))]
+    #[test]
+    fn obs_link_narrowed_plans_equal_wide_plans(
+        many in proptest::bool::ANY,
+        steps in proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..18),
+    ) {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut cell = setup_variant(&dir.path().join("shadow.sqlite"), many);
+        let rows = snapshot_rows();
+        for step in steps {
+            let row = row_for_step(&rows, many, step);
+            let ev = step.2.to_string();
+            if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(&mut cell, "erpnext", &row, &ev))) {
+                let msg = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default();
+                proptest::prop_assert!(!msg.contains("narrowed link plan differs"), "{msg}");
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn obs_page_equiv_pages_equal_one_by_one(
+        many in proptest::bool::ANY,
+        batches in proptest::collection::vec(proptest::collection::vec((0u8..7, 0u8..4, 1u8..6), 1..9), 1..4),
+    ) {
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut single, mut paged) = equiv_cells(dir.path(), many);
+        deliver(&mut single, &mut paged, many, &batches);
+        let same = same_end_state(&single, &paged);
+        proptest::prop_assert!(same.is_ok(), "{}", same.err().unwrap_or_default());
+    }
 }

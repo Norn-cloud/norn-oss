@@ -1,2375 +1,795 @@
-#![allow(
-    clippy::arithmetic_side_effects,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    missing_docs,
-    reason = "integration-test crate"
-)]
-#![deny(
-    clippy::match_wildcard_for_single_variants,
-    clippy::format_collect,
-    clippy::format_push_string,
-    clippy::inefficient_to_string,
-    clippy::large_types_passed_by_value,
-    clippy::needless_pass_by_value,
-    clippy::large_futures
-)]
-
-//! `norn-decisions` behaviour beyond the corpus: determinism and replay,
-//! insertion-independent map order, exact numeric goldens,
-//! typed strict-error and budget details, input binding and schema checks,
-//! sub-decision closure admission, and the engine pin.
-
-use super::support;
-
-use std::collections::BTreeMap;
-
-use super::support::{admit_fixture, binding, member, num, read_json, repo_root, rule, run, value};
-use norn_decisions::{
-    AdmissionError, AdmittedDecision, DecisionError, ENGINE_TAG, StrictSite, evaluate,
-    evaluate_explained_with_fact_check,
-};
-#[cfg(not(target_arch = "wasm32"))]
-use norn_expr::{EnvOptions, Type, ZenTypeEnv};
-use norn_expr::{EvaluationBudget, Expression, Value};
-use norn_ir::{PropertyAdditivity, PropertyType, Rounding, RuntimeValue, WholeNumber};
+#![allow(clippy::pedantic, missing_docs, reason = "")]
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, reason = "")]
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing, reason = "")]
+#![deny(clippy::match_wildcard_for_single_variants, clippy::format_collect)]
+#![deny(clippy::format_push_string, clippy::inefficient_to_string)]
+#![deny(clippy::large_types_passed_by_value, clippy::needless_pass_by_value)]
+#![deny(clippy::large_futures)]
+//! `norn-decisions` behavioral, fold, exact arithmetic, admission, and tzdb tests.
+use super::support::*;
+use norn_decisions::{AdmittedDecision as AD, DecisionError as DE, *};
+use norn_expr::{temporal::TzdbBundle as Tz, *};
+use norn_ir::{Rounding as R, RuntimeValue as RV, *};
 #[cfg(not(target_arch = "wasm32"))]
 use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde_json::{Value as Json, json};
-#[cfg(not(target_arch = "wasm32"))]
-use zen_engine::scaled::Rounding as EngineRounding;
-
-#[cfg(not(target_arch = "wasm32"))]
-fn generated(property: impl FnMut(TestCase)) {
-    Hegel::new(property)
-        .settings(Settings::new().test_cases(256))
-        .run();
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn integers<T: gs::Integer>(range: std::ops::RangeInclusive<T>) -> gs::IntegerGenerator<T> {
-    gs::integers::<T>()
-        .min_value(*range.start())
-        .max_value(*range.end())
-}
-
-fn run_default(decision: &AdmittedDecision, slice: Value) -> Outcome {
-    run(decision, slice, event(), EvaluationBudget::default())
-}
-
-fn corpus(name: &str) -> Json {
-    read_json(
-        &repo_root()
-            .join("crates/norn-decisions/tests/zen_corpus")
-            .join(name),
-    )
-}
-
-fn closed(properties: &Json) -> Json {
-    let required: Vec<Json> = properties
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(|key| Json::String(key.clone()))
-        .collect();
-    json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false })
-}
-
-/// A decide rule whose single expression node emits `commands` (items
-/// `{actionId: string, value?: number}`).
-fn decision_node(id: &str, content: Json) -> Json {
-    let mut node = json!({ "id": id, "name": id, "type": "decisionNode" });
-    node["content"] = content;
-    node
-}
-
-fn insert_call(root: &mut Json, id: &str, content: Json) {
-    root["graph"]["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .insert(1, decision_node(id, content));
-    root["graph"]["edges"][0]["targetId"] = json!(id);
-    root["graph"]["edges"].as_array_mut().unwrap().push(json!({
-        "id": format!("e_{id}"), "sourceId": id, "targetId": "x"
-    }));
-}
-
-fn commands_rule(rule_id: &str, slice: &Json, commands: &str) -> Json {
-    let command = json!({
-        "type": "object",
-        "properties": { "actionId": { "type": "string" }, "value": { "type": "number" } },
-        "required": ["actionId"],
-        "additionalProperties": false
-    });
-    let record = closed(&json!({ "id": { "type": "string" } }));
-    json!({
-        "ruleId": rule_id,
-        "ruleVersion": "2.0",
-        "contract": "decide",
-        "inputSchema": closed(&json!({ "slice": slice, "event": closed(&json!({ "kind": { "type": "string" } })) })),
-        "outputSchema": closed(&json!({
-            "facts": { "type": "array", "items": record },
-            "commands": { "type": "array", "items": command },
-            "timers": { "type": "array", "items": record }
-        })),
-        "scopeRequired": [],
-        "graph": {
-            "nodes": [
-                { "id": "in", "name": "in", "type": "inputNode" },
-                { "id": "x", "name": "x", "type": "expressionNode", "content": { "expressions": [
-                    { "id": "f", "key": "facts", "value": "[]" },
-                    { "id": "c", "key": "commands", "value": commands },
-                    { "id": "t", "key": "timers", "value": "[]" }
-                ] } },
-                { "id": "out", "name": "out", "type": "outputNode" }
-            ],
-            "edges": [
-                { "id": "e1", "sourceId": "in", "targetId": "x" },
-                { "id": "e2", "sourceId": "x", "targetId": "out" }
-            ]
-        }
-    })
-}
-
-/// A record parsed exactly from JSON text.
-fn exact_record(text: &str) -> norn_ir::RuntimeObject {
-    match RuntimeValue::from_json_text(text).unwrap() {
-        RuntimeValue::Object(record) => record,
-        other @ (RuntimeValue::Null
-        | RuntimeValue::Bool(_)
-        | RuntimeValue::Number(_)
-        | RuntimeValue::String(_)
-        | RuntimeValue::Array(_)) => panic!("not a record: {other:?}"),
-    }
-}
-
-fn admit_inline(rule_json: &Json) -> AdmittedDecision {
-    AdmittedDecision::admit(&rule(rule_json), &BTreeMap::new(), binding()).unwrap()
-}
-
-fn event() -> Value {
-    Value::object([("kind", Value::from("k"))])
-}
-
-#[test]
-fn a_host_fact_refusal_happens_before_patch_lowering_and_returns_no_effects() {
-    let mut source = commands_rule(
-        "demo.checked_patch",
-        &closed(&json!({})),
-        "[{actionId: 'notify'}]",
-    );
-    source["outputSchema"]["properties"]["facts"]["items"] = closed(&json!({
-        "op": {"type": "string", "enum": ["patch"]},
-        "objectType": {"type": "string", "enum": ["demo.Order"]},
-        "key": {"type": "string"},
-        "patch": closed(&json!({"half": {"type": "number"}}))
-    }));
-    source["graph"]["nodes"][1]["content"]["expressions"][0]["value"] =
-        json!("[{op: 'patch', objectType: 'demo.Order', key: 'o1', patch: {half: 1.25}}]");
-    let decision = admit_inline(&source);
-    let slice = decision
-        .validate_slice(Value::object(std::iter::empty::<(&str, Value)>()))
-        .unwrap();
-    let event = decision.type_event(event()).unwrap();
-    let mut checked = 0;
-    let result = evaluate_explained_with_fact_check(
-        &decision,
-        &slice,
-        &event,
-        EvaluationBudget::default(),
-        |record| {
-            checked += 1;
-            assert_eq!(
-                record.get("op").and_then(RuntimeValue::as_str),
-                Some("patch")
-            );
-            assert_eq!(
-                record.get("patch").unwrap().get("half"),
-                Some(&RuntimeValue::from_json_text("1.25").unwrap())
-            );
-            Err("effective property refused".to_owned())
-        },
-    );
-    assert_eq!(checked, 1);
-    assert_eq!(
-        result,
-        Err(DecisionError::FactContract {
-            path: "output.facts[0]".to_owned(),
-            reason: "effective property refused".to_owned(),
-        })
-    );
-}
-
-#[test]
-fn reorder_replays_with_exact_fuel() {
-    let fixture = corpus("reorder_decision.json");
-    let decision = admit_fixture(&fixture).unwrap();
-    let readmitted = admit_fixture(&fixture).unwrap();
-    assert_eq!(readmitted.binding(), decision.binding());
-    assert_eq!(readmitted.engine_tag(), ENGINE_TAG);
-    let event = value(&json!({"quantity":100,"unitCost":50}));
-    for on_hand in 0..=20 {
-        for reorder_point in 0..=20 {
-            let slice = value(
-                &json!({"sku":{"skuId":"sku-1","onHand":on_hand,"reorderPoint":reorder_point,"status":"active"}}),
-            );
-            let evaluate = |decision, budget| run(decision, slice.clone(), event.clone(), budget);
-            let first = evaluate(&decision, EvaluationBudget::default()).unwrap();
-            let limit = first
-                .units_used
-                .checked_sub(1)
-                .expect("positive fuel usage");
-            for admission in [&decision, &readmitted] {
-                assert_eq!(
-                    evaluate(admission, EvaluationBudget::new(first.units_used)).as_ref(),
-                    Ok(&first)
-                );
-                let refused = evaluate(admission, EvaluationBudget::new(limit));
-                assert!(
-                    matches!(refused, Err(DecisionError::BudgetExhausted { limit: bound, used: needed }) if bound == limit && needed > limit),
-                    "{refused:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn map_order_does_not_depend_on_hash_seeds_above_the_small_map_threshold() {
-    let keys: Vec<String> = (0..40).rev().map(|index| format!("k{index:02}")).collect();
-    let properties: serde_json::Map<String, Json> = keys
-        .iter()
-        .map(|key| (key.clone(), json!({ "type": "integer" })))
-        .collect();
-    let slice_schema = closed(&json!({ "big": closed(&Json::Object(properties)) }));
-    let decision = admit_inline(&commands_rule(
-        "demo.rule.keys",
-        &slice_schema,
-        "map(keys(slice.big), {actionId: #})",
-    ));
-    let big = Value::Object(
-        keys.iter()
-            .enumerate()
-            .map(|(index, key)| (key.clone(), Value::from(i64::try_from(index).unwrap())))
-            .collect(),
-    );
-    let slice = Value::object([("big", big)]);
-    let mut sorted = keys;
-    sorted.sort();
-    let expected: Vec<Value> = sorted
-        .iter()
-        .map(|key| Value::object([("actionId", Value::from(key.as_str()))]))
-        .collect();
-    for _ in 0..4 {
-        let output = run_default(&decision, slice.clone()).unwrap();
-        assert_eq!(member(&output, "commands"), expected);
-    }
-}
-
-#[test]
-fn numeric_goldens_are_exact() {
-    let slice_schema = closed(&json!({ "a": { "type": "number" }, "b": { "type": "number" } }));
-    let decision = admit_inline(&commands_rule(
-        "demo.rule.numbers",
-        &slice_schema,
-        "[{actionId: 'sum', value: slice.a + slice.b}, {actionId: 'product', value: slice.a * slice.b}, {actionId: 'quotient', value: slice.a / slice.b}]",
-    ));
-    let cases = [
-        ("0.1", "0.2", "0.3", "0.02", "0.5"),
-        ("12.50", "4", "16.5", "50", "3.125"),
-        ("7", "2", "9", "14", "3.5"),
-        (
-            "9007199254740991",
-            "1",
-            "9007199254740992",
-            "9007199254740991",
-            "9007199254740991",
-        ),
-        ("-1.5", "0.5", "-1", "-0.75", "-3"),
-    ];
-    for (a, b, sum, product, quotient) in cases {
-        let slice = Value::object([("a", num(a)), ("b", num(b))]);
-        let output = run_default(&decision, slice).unwrap();
-        let expected: Vec<Value> = [("sum", sum), ("product", product), ("quotient", quotient)]
-            .into_iter()
-            .map(|(id, number)| {
-                Value::object([("actionId", Value::from(id)), ("value", num(number))])
-            })
-            .collect();
-        assert_eq!(member(&output, "commands"), expected, "a = {a}, b = {b}");
-    }
-}
-
-#[test]
-fn outputs_beyond_f64_are_exact() {
-    let decision = admit_inline(&commands_rule(
-        "demo.rule.exact",
-        &closed(&json!({ "a": { "type": "number" } })),
-        "[{actionId: 'sum', value: slice.a + 1}, {actionId: 'money', value: slice.a / 4 + 0.01}]",
-    ));
-    let slice = Value::object([("a", num("9007199254740992"))]);
-    let output = run_default(&decision, slice).unwrap();
-    assert_eq!(
-        member(&output, "commands"),
-        vec![
-            Value::object([
-                ("actionId", Value::from("sum")),
-                ("value", num("9007199254740993")),
-            ]),
-            Value::object([
-                ("actionId", Value::from("money")),
-                ("value", num("2251799813685248.01")),
-            ]),
-        ]
-    );
-    assert_eq!(
-        output.output.commands[0]["value"],
-        RuntimeValue::Number("9007199254740993".parse().unwrap())
-    );
-}
-
-#[test]
-fn strict_refusal_identifies_its_decision_site() {
-    for (fixture, expected) in [
-        (
-            "strict_table_deny_row.json",
-            (StrictSite::DecisionTableInput, "gate", "c_over"),
-        ),
-        (
-            "strict_switch.json",
-            (StrictSite::SwitchCondition, "route", "big"),
-        ),
-    ] {
-        let decision = admit_fixture(&corpus(fixture)).unwrap();
-        let slice = Value::object([("amount", num("5")), ("limit", num("0"))]);
-        let err = run_default(&decision, slice).unwrap_err();
-        let DecisionError::Strict {
-            site, node_id, id, ..
-        } = err
-        else {
-            panic!("{fixture}: expected strict refusal, got {err:?}");
-        };
-        assert_eq!((site, node_id.as_str(), id.as_str()), expected, "{fixture}");
-    }
-}
-
-#[test]
-fn inputs_are_bound_to_their_decision_and_schema() {
-    let numbers = admit_fixture(&corpus("expression_node.json")).unwrap();
-    let defaults = admit_fixture(&corpus("defaults.json")).unwrap();
-    let slice = numbers
-        .validate_slice(Value::object([("amount", num("1"))]))
-        .unwrap();
-    let event = numbers
-        .type_event(Value::object([("kind", Value::from("k"))]))
-        .unwrap();
-    assert!(matches!(
-        evaluate(&defaults, &slice, &event, EvaluationBudget::default()),
-        Err(DecisionError::InputBinding { .. })
-    ));
-    for bad in [
-        Value::object([("amount", Value::from("1"))]),
-        Value::object([("amount", num("1")), ("extra", Value::Null)]),
-        Value::object::<&str>([]),
-    ] {
-        assert!(
-            matches!(
-                numbers.validate_slice(bad.clone()),
-                Err(DecisionError::InputSchema {
-                    member: "slice",
-                    ..
-                })
-            ),
-            "{bad:?}"
-        );
-    }
-}
-
-fn sub_decision(rule_id: &str, calls: Option<&str>) -> Json {
-    let record = closed(&json!({ "n": { "type": "number" } }));
-    let mut nodes = vec![json!({ "id": "in", "name": "in", "type": "inputNode" })];
-    let mut edges = Vec::new();
-    let mut last = "in";
-    if let Some(key) = calls {
-        nodes.push(json!({ "id": "call", "name": "call", "type": "decisionNode", "content": { "key": key } }));
-        edges.push(json!({ "id": "e_call", "sourceId": "in", "targetId": "call" }));
-        last = "call";
-    }
-    nodes.push(json!({ "id": "out", "name": "out", "type": "outputNode" }));
-    edges.push(json!({ "id": "e_out", "sourceId": last, "targetId": "out" }));
-    json!({
-        "ruleId": rule_id,
-        "ruleVersion": "2.0",
-        "contract": "sub_decision",
-        "inputSchema": record,
-        "outputSchema": record,
-        "scopeRequired": [],
-        "graph": { "nodes": nodes, "edges": edges }
-    })
-}
-
-type Outcome = Result<norn_decisions::Evaluated, DecisionError>;
+use std::collections::BTreeMap;
 type Built<T> = Result<T, Box<dyn std::error::Error>>;
-
-/// A decide graph over `slice` that calls the ordinary helper `demo.helper`
-/// on `input_field`, binds its result to `called`, and emits `commands`.
-fn caller(slice: &Json, input_field: &str, commands: &str) -> Built<Json> {
-    let mut root = commands_rule("demo.rule.caller", slice, commands);
-    insert_call(
-        &mut root,
-        "call",
-        json!({
-            "key": "demo.helper", "inputField": input_field, "outputPath": "called", "passThrough": true
-        }),
-    );
-    Ok(root)
+type Subs = BTreeMap<String, RuleRoot>;
+type Eb = EvaluationBudget;
+#[cfg(not(target_arch = "wasm32"))]
+fn heg(f: impl FnMut(TestCase)) {
+    let s = Settings::new().test_cases(256);
+    Hegel::new(f).settings(s).run();
 }
-
-/// The helper `demo.helper`: one expression node computing `expressions`
-/// (passing its input through when `pass_through`) between closed `input`
-/// and `output` records.
-fn helper(input: &Json, output: &Json, expressions: &Json, pass_through: bool) -> Built<Json> {
-    let mut helper = sub_decision("demo.rule.helper", None);
-    helper["inputSchema"] = closed(input);
-    helper["outputSchema"] = closed(output);
-    helper["graph"]["nodes"]
-        .as_array_mut()
-        .ok_or("helper nodes")?
-        .insert(
-            1,
-            json!({ "id": "body", "name": "body", "type": "expressionNode", "content": {
-                "expressions": expressions, "passThrough": pass_through
-            } }),
-        );
-    helper["graph"]["edges"] = json!([
-        { "id": "e_in", "sourceId": "in", "targetId": "body" },
-        { "id": "e_out", "sourceId": "body", "targetId": "out" }
-    ]);
-    Ok(helper)
+#[cfg(not(target_arch = "wasm32"))]
+fn di<T: gs::Integer + std::fmt::Debug>(tc: &TestCase, lo: T, hi: T) -> T {
+    tc.draw(gs::integers::<T>().min_value(lo).max_value(hi))
 }
-
-/// Admits `root` with `helper` as `demo.helper` and evaluates it on `slice`.
-fn call_outcome(root: &Json, helper: &Json, slice: &Json) -> Built<Outcome> {
-    let subs = BTreeMap::from([("demo.helper".to_owned(), rule(helper))]);
-    let decision = AdmittedDecision::admit(&rule(root), &subs, binding())?;
-    Ok(run_default(&decision, value(slice)))
+fn j(s: &str) -> Json {
+    serde_json::from_str(s).unwrap()
 }
-
-/// `{n: 2}` passed on `input_field` to a helper declaring
-/// `{n: number} -> {approved: boolean}` that computes `approved` as
-/// `approved`.
-fn approval_outcome(input_field: &str, approved: &str, pass_through: bool) -> Built<Outcome> {
-    let n = json!({ "n": { "type": "number" } });
-    call_outcome(
-        &caller(&closed(&n), input_field, "[]")?,
-        &helper(
-            &n,
-            &json!({ "approved": { "type": "boolean" } }),
-            &json!([{ "id": "a", "key": "approved", "value": approved }]),
-            pass_through,
-        )?,
-        &json!({ "n": 2 }),
-    )
+fn s0(v: &Json) -> &str {
+    v.as_str().unwrap()
 }
-
-/// The `actionId` of the single command an evaluation emitted.
-fn action_id(outcome: &Outcome) -> Option<String> {
-    match outcome
-        .as_ref()
-        .ok()?
-        .output
-        .commands
-        .first()?
-        .get("actionId")?
-    {
-        RuntimeValue::String(id) => Some(id.clone()),
-        RuntimeValue::Null
-        | RuntimeValue::Bool(_)
-        | RuntimeValue::Number(_)
-        | RuntimeValue::Array(_)
-        | RuntimeValue::Object(_) => None,
+fn rv(s: &str) -> RV {
+    RV::from_json_text(s).unwrap()
+}
+fn vo<const N: usize>(xs: [(&str, Value); N]) -> Value {
+    Value::object(xs)
+}
+fn sub1(k: &str, r: RuleRoot) -> Subs {
+    BTreeMap::from([(k.into(), r)])
+}
+fn rows(s: &str) -> Vec<Vec<&str>> {
+    s.lines().map(|r| r.split('|').collect()).collect()
+}
+fn ru(d: &AD, sl: Value, u: u64) -> Result<Evaluated, DE> {
+    let b = if u == 0 { Eb::default() } else { Eb::new(u) };
+    run(d, sl, vo([("kind", "k".into())]), b)
+}
+fn c0<'a>(e: &'a Evaluated, k: &str) -> &'a RV {
+    &e.output.commands[0][k]
+}
+fn cs(s: &str) -> Json {
+    let p = j(s);
+    let r: Vec<_> = p.as_object().unwrap().keys().cloned().collect();
+    json!({"type": "object", "properties": p, "required": r, "additionalProperties": false})
+}
+fn jdm_g(mid: Vec<Json>) -> Json {
+    let mut ns = vec![json!({"id": "in", "name": "in", "type": "inputNode"})];
+    let (mut es, mut p) = (Vec::new(), "in".to_owned());
+    for (i, nd) in mid.into_iter().enumerate() {
+        let id = s0(&nd["id"]).to_owned();
+        es.push(json!({"id": format!("e{i}"), "sourceId": p, "targetId": id}));
+        p = id;
+        ns.push(nd);
     }
+    ns.push(json!({"id": "out", "name": "out", "type": "outputNode"}));
+    es.push(json!({"id": "eo", "sourceId": p, "targetId": "out"}));
+    json!({"nodes": ns, "edges": es})
 }
-
-/// Whether the evaluation was refused at the root's `call` node.
-fn refused_at_call(outcome: &Outcome) -> bool {
-    let Err(DecisionError::Engine { node_id, .. }) = outcome else {
-        return false;
+fn mk_r(id: &str, ct: &str, ins: &Json, outs: &Json, mid: Vec<Json>) -> Json {
+    json!({"ruleId": id, "ruleVersion": "2.0", "contract": ct, "scopeRequired": [], "inputSchema": ins, "outputSchema": outs, "graph": jdm_g(mid)})
+}
+fn cmd_r(id: &str, sl: &Json, cmds: &str) -> Json {
+    let rec = cs(r#"{"id":{"type":"string"}}"#);
+    let ins = json!({"type":"object","properties":{"slice":sl,"event":cs(r#"{"kind":{"type":"string"}}"#)},"required":["slice","event"],"additionalProperties":false});
+    let os = json!({"type":"object","properties":{"facts":{"type":"array","items":rec},"commands":{"type":"array","items":{"type":"object","properties":{"actionId":{"type":"string"},"value":{"type":"number"}},"required":["actionId"],"additionalProperties":false}},"timers":{"type":"array","items":rec}},"required":["facts","commands","timers"],"additionalProperties":false});
+    let ex = json!({"id":"x","name":"x","type":"expressionNode","content":{"expressions":[{"id":"f","key":"facts","value":"[]"},{"id":"c","key":"commands","value":cmds},{"id":"t","key":"timers","value":"[]"}]}});
+    mk_r(id, "decide", &ins, &os, vec![ex])
+}
+fn ins_call(r: &mut Json, id: &str, c: &Json) {
+    let mut mid = r["graph"]["nodes"].as_array().unwrap().clone();
+    mid.pop();
+    mid.remove(0);
+    let n = json!({"id": id, "name": id, "type": "decisionNode", "content": c});
+    mid.insert(0, n);
+    r["graph"] = jdm_g(mid);
+}
+fn admit(r: &RuleRoot, s: &Subs) -> Result<AD, AdmissionError> {
+    AD::admit(r, s, binding())
+}
+fn eh<T: std::fmt::Debug, E: std::fmt::Debug>(r: Result<T, E>, pats: &str) {
+    let e = format!("{:?}", r.unwrap_err());
+    assert!(pats.split('|').all(|p| e.contains(p)), "{e}");
+}
+fn dn(r: &mut RuleRoot, i: usize) -> &mut jdm::JdmSubDecisionContent {
+    let JdmNode::DecisionNode { content, .. } = &mut r.graph.as_mut().unwrap().nodes[i] else {
+        panic!()
     };
-    node_id == "call"
+    content
 }
-
-/// an ordinary (non-fold) sub-decision is held to its declared
-/// input and output records at every invocation, not only fold steps.
-#[test]
-fn ordinary_sub_decisions_are_held_to_their_declared_schemas() -> Built<()> {
-    for (input, expression, pass_through, accepts) in [
-        ("slice", "n > 0", false, true),
-        ("", "true", false, false),
-        ("{n: 'two'}", "true", false, false),
-        ("slice", "'yes'", false, false),
-        ("slice", "n > 0", true, false),
-    ] {
-        let outcome = approval_outcome(input, expression, pass_through)?;
-        if accepts {
-            assert!(outcome.is_ok(), "{outcome:?}");
-        } else {
-            assert!(
-                refused_at_call(&outcome),
-                "{input} -> {expression}, {pass_through}: {outcome:?}"
-            );
+fn fold_stages(it: &Json, st: &Json, g: &str, ex: Option<&Json>, oe: &str) -> (RuleRoot, Subs) {
+    let mut sl = json!({"type":"object","properties":{"items":{"type":"array","items":it},"initial":st},"required":["items","initial"],"additionalProperties":false});
+    if let Some(e) = ex {
+        sl["properties"]["expected"] = e.clone();
+    }
+    let mut r = cmd_r("example.fold", &sl, oe);
+    r["outputSchema"]["properties"]["commands"]["items"] = json!({"type":"object","properties":{"actionId":{"type":"string"},"state":st},"required":["actionId","state"],"additionalProperties":false});
+    let fc = json!({"key":"example.step","inputField":"slice.items","outputPath":"result","passThrough":true});
+    ins_call(&mut r, "fold", &fc);
+    let mut root = rule(&r);
+    let of = json!({"semanticsVersion":"1.0","identity":"id","order":[{"property":"id","kind":"string"}],"itemSchema":it,"accumulatorSchema":st,"initial":"slice.initial","maxItems":4096,"maxAccumulatorBytes":1048576,"arithmetic":{"scale":0,"rounding":"half_away_from_zero"}});
+    dn(&mut root, 1).ordered_fold = Some(serde_json::from_value(of).unwrap());
+    let (stgs, mut mid) = (g.split("\n---\n").collect::<Vec<_>>(), Vec::new());
+    for (i, s) in stgs.iter().enumerate() {
+        let mut ex = Vec::new();
+        for kv in s.split(";;") {
+            let (k, v) = kv.trim().split_once('=').unwrap();
+            ex.push(json!({"id": k, "key": k, "value": v}));
         }
+        mid.push(json!({"id": format!("s{i}"), "name": format!("s{i}"), "type": "expressionNode", "content": {"expressions": ex, "passThrough": i + 1 < stgs.len()}}));
     }
-
-    Ok(())
+    let ins = json!({"type":"object","properties":{"accumulator":st,"item":it,"index":{"type":"integer"}},"required":["accumulator","item","index"],"additionalProperties":false});
+    let h = mk_r("example.step", "sub_decision", &ins, st, mid);
+    (root, sub1("example.step", rule(&h)))
 }
-
-/// a helper runs on its declared members only. An undeclared caller
-/// member is absent inside the helper, so no value of it can change the
-/// helper's result; declared members still flow through.
-#[test]
-fn an_undeclared_caller_member_cannot_reach_a_helper() -> Built<()> {
-    let root = caller(
-        &closed(&json!({ "n": { "type": "number" }, "extra": { "type": "string" } })),
-        "slice",
-        "[{actionId: called.seen}]",
-    )?;
-    let helper = helper(
-        &json!({ "n": { "type": "number" } }),
-        &json!({ "seen": { "type": "string" } }),
-        &json!([{
-            "id": "s",
-            "key": "seen",
-            "value": "extra == null and n == 2 ? 'declared only' : 'leaked'"
-        }]),
-        false,
-    )?;
-    for extra in ["a", "b"] {
-        let outcome = call_outcome(&root, &helper, &json!({ "n": 2, "extra": extra }))?;
-        assert_eq!(
-            action_id(&outcome).as_deref(),
-            Some("declared only"),
-            "{extra}"
-        );
-    }
-    Ok(())
+fn fold_res(d: &AD, init: &Json, items: &Json) -> Built<RV> {
+    let sl = value(&json!({"items": items, "initial": init}));
+    Ok(c0(&ru(d, sl, 2_000_000)?, "state").clone())
 }
-
-/// a temporal value crosses a helper boundary in the canonical string
-/// form its `string` schema checked, in both directions: the helper and its
-/// caller apply string operations to it.
 #[test]
-fn temporal_values_cross_helper_boundaries_as_checked_strings() -> Built<()> {
-    let day = json!({ "day": { "type": "string" } });
-    let root = caller(
-        &closed(&json!({})),
-        "{day: date('2026-01-02')}",
-        "[{actionId: called.day + '|' + called.tag}]",
-    )?;
-    let helper = helper(
-        &day,
-        &json!({ "day": { "type": "string" }, "tag": { "type": "string" } }),
-        &json!([
-            { "id": "d", "key": "day", "value": "date(day)" },
-            { "id": "t", "key": "tag", "value": "day + '!'" }
-        ]),
-        false,
-    )?;
-    let outcome = call_outcome(&root, &helper, &json!({}))?;
-    assert_eq!(
-        action_id(&outcome).as_deref(),
-        Some("2026-01-02|2026-01-02!")
-    );
-    Ok(())
-}
-
-#[test]
-fn malformed_fold_is_refused_instead_of_an_ordinary_sub_decision() {
-    let fixture = corpus("reorder_decision.json");
-    let mut root = rule(&fixture);
-    let node = root
-        .graph
-        .as_mut()
-        .unwrap()
-        .nodes
-        .iter_mut()
-        .find_map(|node| {
-            if let norn_ir::JdmNode::DecisionNode { content, .. } = node {
-                Some(content)
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    node.ordered_fold = Some(norn_ir::jdm::OrderedFold {
-        semantics_version: "1.0".to_owned(),
-        order: vec![],
-        identity: "id".to_owned(),
-        item_schema: BTreeMap::new(),
-        accumulator_schema: BTreeMap::new(),
-        initial: norn_ir::ZenExpression("{}".to_owned()),
-        max_items: 1,
-        max_accumulator_bytes: 100,
-        arithmetic: norn_ir::jdm::FoldArithmetic {
-            scale: 0,
-            rounding: norn_ir::Rounding::Refuse,
-        },
+#[allow(clippy::unwrap_in_result, reason = "")]
+fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
+    let zp = repo_root().join("crates/norn-decisions/tests/zen_corpus");
+    let af = |n: &str| admit_fixture(&read_json(&zp.join(n))).unwrap();
+    let (em, no, b) = (cs("{}"), Subs::new(), Eb::default());
+    let ev = vo([("kind", "k".into())]);
+    let ad = |r: &Json| admit(&rule(r), &no).unwrap();
+    let mut src = cmd_r("demo.checked_patch", &em, "[{actionId: 'notify'}]");
+    src["outputSchema"]["properties"]["facts"]["items"] = json!({"type":"object","properties":{"op":{"type":"string","enum":["patch"]},"objectType":{"type":"string","enum":["demo.Order"]},"key":{"type":"string"},"patch":{"type":"object","properties":{"half":{"type":"number"}},"required":["half"],"additionalProperties":false}},"required":["op","objectType","key","patch"],"additionalProperties":false});
+    src["graph"]["nodes"][1]["content"]["expressions"][0]["value"] =
+        json!("[{op:'patch',objectType:'demo.Order',key:'o1',patch:{half:1.25}}]");
+    let (d, mut n) = (ad(&src), 0);
+    let (sl, e) = (d.validate_slice(vo([]))?, d.type_event(ev.clone())?);
+    let res = evaluate_explained_with_fact_check(&d, &sl, &e, b, |r| {
+        n += 1;
+        let op = r.get("op").and_then(RV::as_str);
+        assert!(op == Some("patch") && r.get("patch").unwrap().get("half") == Some(&rv("1.25")));
+        Err("effective property refused".into())
     });
-    let subs = BTreeMap::from([(
-        "retail.reorder_priority.rule".to_owned(),
-        rule(&fixture["subDecisions"]["retail.reorder_priority.rule"]),
-    )]);
-    assert!(matches!(
-        AdmittedDecision::admit(&root, &subs, binding()),
-        Err(AdmissionError::InvalidSchema { .. })
-    ));
-}
-
-#[test]
-fn the_sub_decision_closure_is_exact_and_bounded() {
-    let fixture = corpus("reorder_decision.json");
-    let root = rule(&fixture);
-    let priority = rule(&fixture["subDecisions"]["retail.reorder_priority.rule"]);
-    let admit = |subs: &[(&str, &Json)]| {
-        let subs: BTreeMap<String, norn_ir::RuleRoot> = subs
-            .iter()
-            .map(|(key, sub)| ((*key).to_owned(), rule(sub)))
-            .collect();
-        AdmittedDecision::admit(&root, &subs, binding())
-    };
-
-    assert!(matches!(
-        admit(&[]),
-        Err(AdmissionError::UnresolvedSubDecision { .. })
-    ));
-    let unused = sub_decision("demo.rule.unused", None);
-    let mut subs = BTreeMap::new();
-    subs.insert("retail.reorder_priority.rule".to_owned(), priority.clone());
-    subs.insert("demo.unused".to_owned(), rule(&unused));
-    assert!(matches!(
-        AdmittedDecision::admit(&root, &subs, binding()),
-        Err(AdmissionError::UnusedSubDecision { key }) if key == "demo.unused"
-    ));
-
-    assert!(matches!(
-        AdmittedDecision::admit(&priority, &BTreeMap::new(), binding()),
-        Err(AdmissionError::WrongContract {
-            expected: "decide",
-            ..
-        })
-    ));
-    let mut wrong = BTreeMap::new();
-    wrong.insert("retail.reorder_priority.rule".to_owned(), root.clone());
-    assert!(matches!(
-        AdmittedDecision::admit(&root, &wrong, binding()),
-        Err(AdmissionError::WrongContract {
-            expected: "sub_decision",
-            ..
-        })
-    ));
-
-    let mut looped = root.clone();
-    let graph = looped.graph.as_mut().unwrap();
-    for node in &mut graph.nodes {
-        if let norn_ir::jdm::JdmNode::DecisionNode { content, .. } = node {
-            content.key = "demo.loop".to_owned();
-        }
-    }
-    let looping = sub_decision("demo.rule.loop", Some("demo.loop"));
-    let mut subs = BTreeMap::new();
-    subs.insert("demo.loop".to_owned(), rule(&looping));
-    assert!(matches!(
-        AdmittedDecision::admit(&looped, &subs, binding()),
-        Err(AdmissionError::SubDecisionBound { .. })
-    ));
-}
-
-#[test]
-fn engine_tag_is_the_qualified_pin() {
+    let path = "output.facts[0]".into();
+    let reason = "effective property refused".into();
+    assert!(n == 1 && res == Err(DE::FactContract { path, reason }));
     let pin = read_json(&repo_root().join("crates/norn-skeleton-guard/zen-pin.json"));
-    assert_eq!(pin["fork"]["tag"].as_str(), Some(ENGINE_TAG));
-}
-
-#[test]
-fn admission_rechecks_bounded_string_literals_at_syntax_only_sites() {
-    let baseline = |source| commands_rule("demo.rule.string_budget", &closed(&json!({})), source);
-    let valid = "[{actionId: 'x', value: len(tokens(input.s, 'alnum', 8, 16))}]";
-    assert!(AdmittedDecision::admit(&rule(&baseline(valid)), &BTreeMap::new(), binding()).is_ok());
-
-    let dynamic = "take(input.s, input.limit)";
-    let invalid_table = |field: Option<&str>, input_field: Option<&str>| {
-        let mut table = json!({
-            "id": "x", "name": "x", "type": "decisionTableNode",
-            "content": {
-                "hitPolicy": "first",
-                "inputs": [{ "id": "i", "name": "Input" }],
-                "outputs": [{ "id": "o", "name": "Output", "field": "commands" }],
-                "rules": [{ "_id": "r", "i": "true", "o": "[]" }]
-            }
-        });
-        if let Some(field) = field {
-            table["content"]["inputs"][0]["field"] = json!(field);
+    let (d1, d2) = (af("reorder_decision.json"), af("reorder_decision.json"));
+    assert!(pin["fork"]["tag"].as_str() == Some(ENGINE_TAG) && d2.engine_tag() == ENGINE_TAG);
+    assert!(d2.binding() == d1.binding());
+    let rev = value(&json!({"quantity": 100, "unitCost": 50}));
+    for k in 0..441 {
+        let sj =
+            json!({"sku":{"skuId":"sku-1","onHand":k/21,"reorderPoint":k%21,"status":"active"}});
+        let s = value(&sj);
+        let f = run(&d1, s.clone(), rev.clone(), b)?;
+        let l = f.units_used - 1;
+        for adm in [&d1, &d2] {
+            assert!(run(adm, s.clone(), rev.clone(), Eb::new(f.units_used)).as_ref() == Ok(&f));
+            let r = run(adm, s.clone(), rev.clone(), Eb::new(l));
+            assert!(matches!(r, Err(DE::BudgetExhausted { limit: a, used: u }) if a == l && u > l));
         }
-        if let Some(field) = input_field {
-            table["content"]["inputField"] = json!(field);
-        }
-        table
+    }
+    let mut keys: Vec<_> = (0..40).rev().map(|i| format!("k{i:02}")).collect();
+    let mut km = Json::Object(Default::default());
+    keys.iter().for_each(|k| km[k] = j(r#"{"type":"integer"}"#));
+    let ksl = cs(&format!(r#"{{"big":{}}}"#, cs(&km.to_string())));
+    let kc = "map(keys(slice.big), {actionId: #})";
+    let kd = ad(&cmd_r("demo.rule.keys", &ksl, kc));
+    let f2 = |(i, k): (usize, &String)| (k.clone(), Value::from(i64::try_from(i).unwrap()));
+    let bo = Value::Object(keys.iter().enumerate().map(f2).collect());
+    let (big, _) = (vo([("big", bo)]), keys.sort());
+    let fk = |k: &String| vo([("actionId", k.as_str().into())]);
+    let kw: Vec<_> = keys.iter().map(fk).collect();
+    assert!((0..4).all(|_| member(&ru(&kd, big.clone(), 0).unwrap(), "commands") == kw));
+    let mk_c = |id: &str, v: &str| vo([("actionId", id.into()), ("value", num(v))]);
+    let n_sl = cs(r#"{"a":{"type":"number"},"b":{"type":"number"}}"#);
+    let nc = "[{actionId:'sum',value:slice.a+slice.b},{actionId:'product',value:slice.a*slice.b},{actionId:'quotient',value:slice.a/slice.b},{actionId:'money',value:slice.a/4+0.01}]";
+    let nd = ad(&cmd_r("demo.rule.numbers", &n_sl, nc));
+    let nt = "0.1|0.2|0.3|0.02|0.5|0.035\n12.50|4|16.5|50|3.125|3.135\n7|2|9|14|3.5|1.76\n9007199254740991|1|9007199254740992|9007199254740991|9007199254740991|2251799813685247.76\n9007199254740992|1|9007199254740993|9007199254740992|9007199254740992|2251799813685248.01\n-1.5|0.5|-1|-0.75|-3|-0.365";
+    for p in rows(nt) {
+        let o = ru(&nd, vo([("a", num(p[0])), ("b", num(p[1]))]), 0)?;
+        let (c1, c2) = (mk_c("sum", p[2]), mk_c("product", p[3]));
+        let (c3, c4) = (mk_c("quotient", p[4]), mk_c("money", p[5]));
+        assert!(member(&o, "commands") == vec![c1, c2, c3, c4] && c0(&o, "value") == &rv(p[2]));
+    }
+    let st = "strict_table_deny_row.json|DecisionTableInput|\"gate\"|\"c_over\"\nstrict_switch.json|SwitchCondition|\"route\"|\"big\"";
+    let sl5 = vo([("amount", num("5")), ("limit", num("0"))]);
+    for r in st.lines() {
+        let (f, pat) = r.split_once('|').unwrap();
+        eh(ru(&af(f), sl5.clone(), 0), &format!("Strict|{pat}"));
+    }
+    let (nums, defs) = (af("expression_node.json"), af("defaults.json"));
+    let sl = nums.validate_slice(vo([("amount", num("1"))]))?;
+    let e = nums.type_event(ev.clone())?;
+    eh(evaluate(&defs, &sl, &e, b), "InputBinding");
+    for s in [r#"{"amount":"1"}"#, r#"{"amount":1,"extra":null}"#, "{}"] {
+        eh(nums.validate_slice(value(&j(s))), "InputSchema|\"slice\"");
+    }
+    let sl_a = cs(r#"{"a":{"type":"number"}}"#);
+    let v1j = cmd_r("demo.rule.versioned", &sl_a, "[]");
+    let mut v2j = v1j.clone();
+    v2j["inputSchema"]["properties"]["slice"] = cs(r#"{"a":{"type":"integer"}}"#);
+    let (v1, v2, same) = (ad(&v1j), ad(&v2j), ad(&v1j));
+    let sl = v1.validate_slice(vo([("a", num("1.5"))]))?;
+    let e = v1.type_event(ev)?;
+    assert!(evaluate(&v1, &sl, &e, b).is_ok() && evaluate(&same, &sl, &e, b).is_ok());
+    eh(evaluate(&v2, &sl, &e, b), "InputBinding");
+    let sr = |id: &str, i: &Json, o: &Json, m: Vec<Json>| rule(&mk_r(id, "sub_decision", i, o, m));
+    let hcall = |spec: &str, pt: bool| -> Built<Result<Evaluated, DE>> {
+        let p: Vec<_> = spec.split('§').collect();
+        let mut root = cmd_r("demo.rule.caller", &cs(p[0]), p[2]);
+        let c =
+            json!({"key":"demo.helper","inputField":p[1],"outputPath":"called","passThrough":true});
+        ins_call(&mut root, "call", &c);
+        let bn = json!({"id":"body","name":"body","type":"expressionNode","content":{"expressions":j(p[5]),"passThrough":pt}});
+        let h = sr("demo.rule.helper", &cs(p[3]), &cs(p[4]), vec![bn]);
+        let adm = admit(&rule(&root), &sub1("demo.helper", h))?;
+        Ok(ru(&adm, value(&j(p[6])), 0))
     };
-    let mut expression = baseline("[]")["graph"]["nodes"][1].clone();
-    expression["content"]["inputField"] = json!(dynamic);
-    let mut child = baseline("[]");
-    child["ruleId"] = json!("demo.rule.bounded_child");
-    child["contract"] = json!("sub_decision");
-    let helper = BTreeMap::from([("demo.rule.bounded_child".to_owned(), rule(&child))]);
-    for (site, node, subs) in [
-        ("expression input", expression, BTreeMap::new()),
-        (
-            "table column",
-            invalid_table(Some("tokens(input.s, 'alnum', input.limit, 16)"), None),
-            BTreeMap::new(),
-        ),
-        (
-            "table input",
-            invalid_table(None, Some(dynamic)),
-            BTreeMap::new(),
-        ),
-        (
-            "helper input",
-            decision_node(
-                "x",
-                json!({"key": "demo.rule.bounded_child", "inputField": dynamic}),
-            ),
-            helper,
-        ),
-    ] {
-        let mut root = baseline("[]");
-        root["graph"]["nodes"][1] = node;
-        let verdict = AdmittedDecision::admit(&rule(&root), &subs, binding());
-        assert!(
-            matches!(verdict, Err(AdmissionError::InvalidExpression { .. })),
-            "{site}: {verdict:?}"
-        );
+    let ns = r#"{"n":{"type":"number"}}"#;
+    let ap = r#"{"approved":{"type":"boolean"}}"#;
+    let ts = "slice|n > 0|0|1\n|true|0|0\n{n: 'two'}|true|0|0\nslice|'yes'|0|0\nslice|n > 0|1|0";
+    for p in rows(ts) {
+        let ex = format!(r#"[{{"id":"a","key":"approved","value":"{}"}}]"#, p[1]);
+        let sp = format!(r#"{ns}§{}§[]§{ns}§{ap}§{ex}§{{"n":2}}"#, p[0]);
+        let o = hcall(&sp, p[2] == "1")?;
+        assert!(o.is_ok() == (p[3] == "1"));
+        (p[3] == "0").then(|| eh(o, "Engine|\"call\""));
     }
-    for source in [
-        "[{actionId: 'x', value: len(tokens(input.s, 'alnum', input.limit, 16))}]",
-        "[{actionId: 'x', value: len(tokens(input.s, 'alnum', 257, 16))}]",
-        "[{actionId: 'x', value: take(input.s, 16385)}]",
-    ] {
-        let verdict =
-            AdmittedDecision::admit(&rule(&baseline(source)), &BTreeMap::new(), binding());
-        assert!(
-            matches!(verdict, Err(AdmissionError::InvalidExpression { .. })),
-            "{source}: {verdict:?}"
-        );
+    let s2 = r#"{"n":{"type":"number"},"extra":{"type":"string"}}"#;
+    let lex = r#"[{"id":"s","key":"seen","value":"extra == null and n == 2 ? 'declared only' : 'leaked'"}]"#;
+    let se = r#"{"seen":{"type":"string"}}"#;
+    let h = format!("{s2}§slice§[{{actionId:called.seen}}]§{ns}§{se}§{lex}");
+    for ex in ["a", "b"] {
+        let sp = format!(r#"{h}§{{"n":2,"extra":"{ex}"}}"#);
+        assert!(c0(&hcall(&sp, false)??, "actionId").as_str() == Some("declared only"));
     }
-}
-
-#[test]
-fn inputs_validated_under_another_version_of_the_rule_are_refused() {
-    let v1 = commands_rule(
-        "demo.rule.versioned",
-        &closed(&json!({ "a": { "type": "number" } })),
-        "[]",
-    );
-    let mut v2 = v1.clone();
-    v2["inputSchema"]["properties"]["slice"] = closed(&json!({ "a": { "type": "integer" } }));
-    let (v1, v2) = (admit_inline(&v1), admit_inline(&v2));
-    let slice = v1
-        .validate_slice(Value::object([("a", num("1.5"))]))
-        .unwrap();
-    let event = v1.type_event(event()).unwrap();
-    assert!(evaluate(&v1, &slice, &event, EvaluationBudget::default()).is_ok());
-    assert!(matches!(
-        evaluate(&v2, &slice, &event, EvaluationBudget::default()),
-        Err(DecisionError::InputBinding { .. })
-    ));
-    let same = admit_inline(&commands_rule(
-        "demo.rule.versioned",
-        &closed(&json!({ "a": { "type": "number" } })),
-        "[]",
-    ));
-    assert!(evaluate(&same, &slice, &event, EvaluationBudget::default()).is_ok());
-}
-
-#[test]
-fn decide_members_must_be_required_and_sub_decision_schemas_closed() {
-    let mut optional = commands_rule("demo.rule.optional", &closed(&json!({})), "[]");
-    optional["outputSchema"]["required"] = json!(["facts", "commands"]);
-    assert!(matches!(
-        AdmittedDecision::admit(&rule(&optional), &BTreeMap::new(), binding()),
-        Err(AdmissionError::InvalidSchema { .. })
-    ));
-
-    let fixture = corpus("reorder_decision.json");
-    let root = rule(&fixture);
-    let mut priority = fixture["subDecisions"]["retail.reorder_priority.rule"].clone();
-    let path = repo_root().join(priority["ruleFile"].as_str().unwrap());
-    priority = read_json(&path)["payload"].clone();
-    priority["inputSchema"]["additionalProperties"] = json!(true);
-    let mut subs = BTreeMap::new();
-    subs.insert("retail.reorder_priority.rule".to_owned(), rule(&priority));
-    assert!(matches!(
-        AdmittedDecision::admit(&root, &subs, binding()),
-        Err(AdmissionError::InvalidSchema { .. })
-    ));
-}
-
-#[test]
-fn numeric_defaults_come_from_source_text() {
-    let mut root = commands_rule("demo.rule.big_default", &closed(&json!({})), "[]");
-    root["graph"]["nodes"][1]["content"]["expressions"]
-        .as_array_mut()
-        .unwrap()
-        .remove(1);
-    let no_helpers = BTreeMap::new();
-    for number in [
-        json!(10000000000000001_u64),
-        serde_json::from_str::<Json>("1.00000000000000001").unwrap(),
-        json!(12.5),
-    ] {
-        root["defaults"] = json!({"commands": [{"actionId": "x", "value": number}]});
-        let refusal = AdmittedDecision::admit(&rule(&root), &no_helpers, binding());
-        assert!(
-            matches!(refusal, Err(AdmissionError::InvalidDefault { .. })),
-            "{number}"
-        );
+    let dt_sp = r#"{}§{day: date('2026-01-02')}§[{actionId: called.day + '|' + called.tag}]§{"day":{"type":"string"}}§{"day":{"type":"string"},"tag":{"type":"string"}}§[{"id":"d","key":"day","value":"date(day)"},{"id":"t","key":"tag","value":"day + '!'"}]§{}"#;
+    assert!(c0(&hcall(dt_sp, false)??, "actionId").as_str() == Some("2026-01-02|2026-01-02!"));
+    let fix = read_json(&zp.join("reorder_decision.json"));
+    let pk = "retail.reorder_priority.rule";
+    let (root, prio) = (rule(&fix), rule(&fix["subDecisions"][pk]));
+    let (mut bf, mut lp) = (root.clone(), root.clone());
+    let of_s = r#"{"semanticsVersion":"1.0","order":[],"identity":"id","itemSchema":{},"accumulatorSchema":{},"initial":"{}","maxItems":1,"maxAccumulatorBytes":100,"arithmetic":{"scale":0,"rounding":"refuse"}}"#;
+    dn(&mut bf, 2).ordered_fold = serde_json::from_str(of_s)?;
+    dn(&mut lp, 2).key = "demo.loop".into();
+    let (psub, rec_s) = (sub1(pk, prio.clone()), cs(ns));
+    let mut ext = psub.clone();
+    let ur = sr("demo.rule.unused", &rec_s, &rec_s, vec![]);
+    ext.insert("demo.unused".into(), ur);
+    let ls = r#"{"id":"call","name":"call","type":"decisionNode","content":{"key":"demo.loop"}}"#;
+    let lr = sr("demo.rule.loop", &rec_s, &rec_s, vec![j(ls)]);
+    let mut opt = cmd_r("demo.rule.optional", &em, "[]");
+    opt["outputSchema"]["required"] = j(r#"["facts","commands"]"#);
+    let mut op =
+        read_json(&repo_root().join(s0(&fix["subDecisions"][pk]["ruleFile"])))["payload"].clone();
+    op["inputSchema"]["additionalProperties"] = json!(true);
+    let chk = |r: &RuleRoot, s: &Subs, p: &str| eh(admit(r, s), p);
+    let (sr1, slp) = (sub1(pk, root.clone()), sub1("demo.loop", lr));
+    chk(&bf, &psub, "InvalidSchema");
+    chk(&root, &no, "UnresolvedSubDecision");
+    chk(&root, &ext, "UnusedSubDecision|\"demo.unused\"");
+    chk(&prio, &no, "WrongContract|\"decide\"");
+    chk(&root, &sr1, "WrongContract|\"sub_decision\"");
+    chk(&lp, &slp, "SubDecisionBound");
+    chk(&rule(&opt), &no, "InvalidSchema");
+    chk(&root, &sub1(pk, rule(&op)), "InvalidSchema");
+    let base = |s| cmd_r("demo.rule.string_budget", &em, s);
+    let ok_t = "[{actionId: 'x', value: len(tokens(input.s, 'alnum', 8, 16))}]";
+    assert!(admit(&rule(&base(ok_t)), &no).is_ok());
+    let mut ch = base("[]");
+    (ch["ruleId"], ch["contract"]) = (json!("demo.rule.bounded_child"), json!("sub_decision"));
+    let hm = sub1("demo.rule.bounded_child", rule(&ch));
+    let bad_n = "{\"id\":\"x\",\"name\":\"x\",\"type\":\"expressionNode\",\"content\":{\"inputField\":\"take(input.s, input.limit)\",\"expressions\":[{\"id\":\"f\",\"key\":\"facts\",\"value\":\"[]\"},{\"id\":\"c\",\"key\":\"commands\",\"value\":\"[]\"},{\"id\":\"t\",\"key\":\"timers\",\"value\":\"[]\"}]}}\n{\"id\":\"x\",\"name\":\"x\",\"type\":\"decisionTableNode\",\"content\":{\"hitPolicy\":\"first\",\"inputs\":[{\"id\":\"i\",\"name\":\"Input\",\"field\":\"tokens(input.s, 'alnum', input.limit, 16)\"}],\"outputs\":[{\"id\":\"o\",\"name\":\"Output\",\"field\":\"commands\"}],\"rules\":[{\"_id\":\"r\",\"i\":\"true\",\"o\":\"[]\"}]}}\n{\"id\":\"x\",\"name\":\"x\",\"type\":\"decisionTableNode\",\"content\":{\"hitPolicy\":\"first\",\"inputField\":\"take(input.s, input.limit)\",\"inputs\":[{\"id\":\"i\",\"name\":\"Input\"}],\"outputs\":[{\"id\":\"o\",\"name\":\"Output\",\"field\":\"commands\"}],\"rules\":[{\"_id\":\"r\",\"i\":\"true\",\"o\":\"[]\"}]}}\n{\"id\":\"x\",\"name\":\"x\",\"type\":\"decisionNode\",\"content\":{\"key\":\"demo.rule.bounded_child\",\"inputField\":\"take(input.s, input.limit)\"}}";
+    for (i, ns) in bad_n.lines().enumerate() {
+        let mut r = base("[]");
+        r["graph"]["nodes"][1] = j(ns);
+        let s = if i == 3 { &hm } else { &no };
+        chk(&rule(&r), s, "InvalidExpression");
     }
-
-    for number in ["10000000000000001", "0.9999999999999999"] {
-        let authored = format!(r#"{{"commands":[{{"actionId":"x","value":{number}}}]}}"#);
-        root["defaults"] = serde_json::from_str(&authored).unwrap();
-        let admit = |text| {
-            AdmittedDecision::admit_with_defaults(
-                &rule(&root),
-                &no_helpers,
-                binding(),
-                Some(&exact_record(text)),
-            )
-        };
-        let decision = admit(&authored).unwrap();
-        let output = run_default(&decision, Value::object::<&str>([])).unwrap();
-        assert_eq!(
-            output.output.commands[0]["value"],
-            RuntimeValue::from_json_text(number).unwrap()
-        );
-        assert!(matches!(
-            admit(r#"{"commands":[{"actionId":"x","value":2}]}"#),
-            Err(AdmissionError::InvalidDefault { .. })
-        ));
+    let bad_s = "[{actionId: 'x', value: len(tokens(input.s, 'alnum', input.limit, 16))}]\n[{actionId: 'x', value: len(tokens(input.s, 'alnum', 257, 16))}]\n[{actionId: 'x', value: take(input.s, 16385)}]";
+    let b_s = |s| chk(&rule(&base(s)), &no, "InvalidExpression");
+    bad_s.lines().for_each(b_s);
+    let mut dr = cmd_r("demo.rule.big_default", &em, "[]");
+    let exs = &mut dr["graph"]["nodes"][1]["content"]["expressions"];
+    exs.as_array_mut().unwrap().remove(1);
+    let df = |n: &str| format!(r#"{{"commands":[{{"actionId":"x","value":{n}}}]}}"#);
+    for n in ["10000000000000001", "1.00000000000000001", "12.5"] {
+        dr["defaults"] = j(&df(n));
+        chk(&rule(&dr), &no, "InvalidDefault");
     }
-
-    root["defaults"] = json!({"commands": [{"actionId": "x"}]});
-    let output = run_default(&admit_inline(&root), Value::object::<&str>([])).unwrap();
-    assert_eq!(
-        member(&output, "commands"),
-        vec![Value::object([("actionId", Value::from("x"))])]
-    );
-}
-
-fn fold_rules(item: &Json, state: &Json, stages: &[Vec<(&str, &str)>]) -> FoldRules {
-    let mut root = commands_rule(
-        "example.fold",
-        &closed(&json!({"items":{"type":"array","items":item},"initial":state})),
-        "[{actionId: 'result', state: result}]",
-    );
-    root["outputSchema"]["properties"]["commands"]["items"] =
-        closed(&json!({"actionId":{"type":"string"},"state":state}));
-    insert_call(
-        &mut root,
-        "fold",
-        json!({
-            "key": "example.step", "inputField": "slice.items", "outputPath": "result", "passThrough": true
-        }),
-    );
-    let mut root = rule(&root);
-    if let norn_ir::JdmNode::DecisionNode { content, .. } =
-        &mut root.graph.as_mut().unwrap().nodes[1]
-    {
-        content.ordered_fold = Some(norn_ir::jdm::OrderedFold {
-            semantics_version: "1.0".into(),
-            identity: "id".into(),
-            order: vec![norn_ir::jdm::FoldOrderKey {
-                property: "id".into(),
-                kind: norn_ir::jdm::FoldOrderKind::String,
-            }],
-            item_schema: serde_json::from_value(item.clone()).unwrap(),
-            accumulator_schema: serde_json::from_value(state.clone()).unwrap(),
-            initial: norn_ir::ZenExpression("slice.initial".into()),
-            max_items: 4096,
-            max_accumulator_bytes: 1048576,
-            arithmetic: norn_ir::jdm::FoldArithmetic {
-                scale: 0,
-                rounding: norn_ir::Rounding::HalfAwayFromZero,
-            },
-        });
+    let bv = rv(r#"{"commands":[{"actionId":"x","value":2}]}"#);
+    let (bad_d, awd) = (bv.as_object().unwrap(), AD::admit_with_defaults);
+    for n in ["10000000000000001", "0.9999999999999999"] {
+        let txt = df(n);
+        dr["defaults"] = j(&txt);
+        let r = rule(&dr);
+        let d = awd(&r, &no, binding(), Some(rv(&txt).as_object().unwrap()))?;
+        assert!(c0(&ru(&d, vo([]), 0)?, "value") == &rv(n));
+        eh(awd(&r, &no, binding(), Some(bad_d)), "InvalidDefault");
     }
-    let mut helper = sub_decision("example.step", None);
-    helper["inputSchema"] =
-        closed(&json!({"accumulator":state,"item":item,"index":{"type":"integer"}}));
-    helper["outputSchema"] = state.clone();
-    let mut nodes = vec![json!({"id":"in","name":"in","type":"inputNode"})];
-    let mut edges = Vec::new();
-    let mut previous = "in".to_owned();
-    for (i, assignments) in stages.iter().enumerate() {
-        let id = format!("s{i}");
-        let expressions: Vec<Json> = assignments
-            .iter()
-            .map(|(key, expression)| json!({"id":key,"key":key,"value":expression}))
-            .collect();
-        nodes.push(json!({"id":id,"name":id,"type":"expressionNode","content":{"expressions":expressions,"passThrough":i+1<stages.len()}}));
-        edges.push(json!({"id":format!("e{i}"),"sourceId":previous,"targetId":id}));
-        previous = id;
+    dr["defaults"] = json!({"commands": [{"actionId": "x"}]});
+    let d = admit(&rule(&dr), &no)?;
+    assert!(member(&ru(&d, vo([]), 0)?, "commands") == vec![vo([("actionId", "x".into())])]);
+    let folded = |r: &(RuleRoot, Subs), i: &Json, xs: &Json| fold_res(&admit(&r.0, &r.1)?, i, xs);
+    let oe = "[{actionId:'result',state:result}]";
+    let fs = |i: &Json, s: &Json, g: &str| fold_stages(i, s, g, None, oe);
+    let id_s = cs(r#"{"id":{"type":"string"}}"#);
+    let lb_s = cs(r#"{"label":{"type":"string"}}"#);
+    let mut dr = fs(&id_s, &lb_s, "label='e\u{301}'");
+    let di_ = ZenExpression("{label: 'e\u{301}'}".into());
+    dn(&mut dr.0, 1).ordered_fold.as_mut().unwrap().initial = di_;
+    for its in [j("[]"), j(r#"[{"id":"a"},{"id":"b"}]"#)] {
+        assert!(folded(&dr, &j(r#"{"label":"unused"}"#), &its)? == rv(r#"{"label":"e\u0301"}"#));
     }
-    nodes.push(json!({"id":"out","name":"out","type":"outputNode"}));
-    edges.push(json!({"id":"eo","sourceId":previous,"targetId":"out"}));
-    helper["graph"] = json!({"nodes":nodes,"edges":edges});
-    (
-        root,
-        BTreeMap::from([("example.step".into(), rule(&helper))]),
-    )
-}
-
-type FoldRules = (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>);
-
-fn folded(rules: &FoldRules, initial: Json, items: Json) -> Built<RuntimeValue> {
-    let admitted = AdmittedDecision::admit(&rules.0, &rules.1, binding())?;
-    fold_result(&admitted, initial, items)
-}
-
-fn fold_output(decision: &AdmittedDecision, initial: Json, items: Json) -> Outcome {
-    let fields = [("items".into(), items), ("initial".into(), initial)];
-    let slice = value(&Json::Object(fields.into_iter().collect()));
-    run(decision, slice, event(), EvaluationBudget::new(2_000_000))
-}
-
-fn fold_result(decision: &AdmittedDecision, initial: Json, items: Json) -> Built<RuntimeValue> {
-    Ok(fold_output(decision, initial, items)?.output.commands[0]["state"].clone())
-}
-
-/// a fold carries its accumulator in the exact spelling its schema
-/// checked: a decomposed string survives the initial value (an empty fold
-/// returns it) and every step (each step returns it as a literal; fold
-/// arithmetic is numeric, so a step cannot concatenate).
-#[test]
-fn folds_keep_a_decomposed_accumulator_string_as_spelled() -> Built<()> {
-    let decomposed = "e\u{301}";
-    let mut rules = fold_rules(
-        &closed(&json!({ "id": { "type": "string" } })),
-        &closed(&json!({ "label": { "type": "string" } })),
-        &[vec![("label", "'e\u{301}'")]],
-    );
-    let Some(norn_ir::JdmNode::DecisionNode { content, .. }) = rules
-        .0
-        .graph
-        .as_mut()
-        .and_then(|graph| graph.nodes.get_mut(1))
-    else {
-        return Err("the fold node".into());
-    };
-    content.ordered_fold.as_mut().ok_or("the fold")?.initial =
-        norn_ir::ZenExpression("{label: 'e\u{301}'}".into());
-    for items in [json!([]), json!([{ "id": "a" }, { "id": "b" }])] {
-        let state = folded(&rules, json!({ "label": "unused" }), items)?;
-        let label = RuntimeValue::String(decomposed.to_owned());
-        let expected = BTreeMap::from([("label".to_owned(), label)]);
-        assert_eq!(state, RuntimeValue::Object(expected));
-    }
-    Ok(())
-}
-
-fn capacity_fold() -> FoldRules {
-    let item = closed(&json!({"id":{"type":"string"},"capacity":{"type":"integer"}}));
-    let state = closed(
-        &json!({"demand":{"type":"integer"},"residual":{"type":"integer"},"allocated":{"type":"array","items":{"type":"integer"}}}),
-    );
-    fold_rules(
-        &item,
-        &state,
-        &[
-            vec![(
-                "taken",
-                "item.capacity > 0 ? (accumulator.demand < item.capacity ? accumulator.demand : item.capacity) : null",
-            )],
-            vec![
-                ("demand", "accumulator.demand - taken"),
-                ("residual", "accumulator.residual + item.capacity - taken"),
-                ("allocated", "flatten([accumulator.allocated, [taken]])"),
-            ],
-        ],
-    )
-}
-
-fn assert_capacity(decision: &AdmittedDecision, demand: i64, capacities: [i64; 2]) {
-    let [a, b] = capacities;
-    let first = demand.min(a);
-    let second = (demand - first).min(b);
-    let initial = json!({"demand":demand,"residual":0,"allocated":[]});
-    let expected = exact_record(
-        &json!({
-            "demand":demand-first-second, "residual":a+b-first-second, "allocated":[first,second]
-        })
-        .to_string(),
-    );
-    let mut items = [
-        json!({"id":"a","capacity":a}),
-        json!({"id":"b","capacity":b}),
-    ];
-    for _ in 0..2 {
-        assert_eq!(
-            fold_result(decision, initial.clone(), json!(items)).unwrap(),
-            RuntimeValue::Object(expected.clone()),
-        );
-        items.reverse();
-    }
-}
-
-#[test]
-fn allocation_uses_sorted_capacity_and_preserves_residuals() {
-    let rules = capacity_fold();
-    let decision = AdmittedDecision::admit(&rules.0, &rules.1, binding()).unwrap();
-    assert_capacity(&decision, 7, [5, 5]);
-    assert_capacity(&decision, 4, [2, 3]);
-    #[cfg(not(target_arch = "wasm32"))]
-    generated(|tc| {
-        let demand = tc.draw(integers(0_i64..=30));
-        let capacity = || integers(1_i64..=20);
-        assert_capacity(
-            &decision,
-            demand,
-            [tc.draw(capacity()), tc.draw(capacity())],
-        );
-    });
-}
-
-#[test]
-fn capacity_refuses_nonpositive_grants_after_a_successful_step() {
-    let rules = capacity_fold();
-    for capacity in [0, -1] {
-        assert!(folded(
-            &rules,
-            json!({"demand":4,"residual":0,"allocated":[]}),
-            json!([{"id":"a","capacity":2},{"id":"b","capacity":capacity},{"id":"c","capacity":8}]),
-        ).is_err());
-    }
-}
-
-fn fifo_fold() -> FoldRules {
-    let layer = closed(
-        &json!({"id":{"type":"string"},"quantity":{"type":"integer"},"value":{"type":"integer"}}),
-    );
-    let state = closed(
-        &json!({"demand":{"type":"integer"},"value":{"type":"integer"},"layers":{"type":"array","items":layer},"allocations":{"type":"array","items":layer}}),
-    );
-    let mut rules = fold_rules(
-        &layer,
-        &state,
-        &[
-            vec![(
-                "taken",
-                "accumulator.demand < item.quantity ? accumulator.demand : item.quantity",
-            )],
-            vec![(
-                "cost",
-                "taken == item.quantity ? item.value : taken * item.value / item.quantity",
-            )],
-            vec![
-                (
-                    "demand",
-                    "item.quantity > 0 and item.value >= 0 and accumulator.demand >= 0 ? accumulator.demand - taken : null",
-                ),
-                ("value", "accumulator.value + cost"),
-                (
-                    "layers",
-                    "flatten([accumulator.layers, taken == item.quantity ? [] : [{id:item.id,quantity:item.quantity-taken,value:item.value-cost}]])",
-                ),
-                (
-                    "allocations",
-                    "flatten([accumulator.allocations, taken == 0 ? [] : [{id:item.id,quantity:taken,value:cost}]])",
-                ),
-            ],
-        ],
-    );
-    let expected: norn_ir::JsonValue =
-        serde_json::from_value(json!({"type":"array","items":layer})).unwrap();
-    if let Some(norn_ir::JsonValue::Object(properties)) = rules.0.input_schema.get_mut("properties")
-        && let Some(norn_ir::JsonValue::Object(slice)) = properties.get_mut("slice")
-        && let Some(norn_ir::JsonValue::Object(fields)) = slice.get_mut("properties")
-    {
-        fields.insert("expected".into(), expected);
-    }
-    if let norn_ir::JdmNode::ExpressionNode { content, .. } =
-        &mut rules.0.graph.as_mut().unwrap().nodes[2]
-    {
-        content.expressions[1].value=norn_ir::ZenExpression("slice.initial.demand > 0 and result.demand == 0 and (slice.expected == null or result.allocations == slice.expected) ? [{actionId:'result',state:result}] : null".into());
-    }
-    rules
-}
-
-#[test]
-fn declared_fifo_matches_all_retained_reference_histories_and_cp1() {
-    let (root, helpers) = fifo_fold();
-    let admitted = AdmittedDecision::admit(&root, &helpers, binding()).unwrap();
-    let cases: Vec<Json> =
-        serde_json::from_str(include_str!("fixtures/fold-fifo-oracle.json")).unwrap();
-    assert_eq!(cases.len(), 1008);
-    for case in cases {
-        let mut layers = json!([]);
-        let mut last = None;
-        for event in case["history"].as_array().unwrap() {
-            let quantity = event["quantity"].as_str().unwrap().parse::<i64>().unwrap();
-            if event["kind"] == "receipt" {
-                layers.as_array_mut().unwrap().push(json!({"id":event["id"],"quantity":quantity,"value":event["value"].as_str().unwrap().parse::<i64>().unwrap()}));
-            } else {
-                let result = fold_result(
-                    &admitted,
-                    json!({"demand":quantity,"value":0,"layers":[],"allocations":[]}),
-                    layers,
-                )
-                .unwrap();
-                let result: Json =
-                    serde_json::from_slice(&result.canonical_json().unwrap()).unwrap();
-                assert_eq!(result["demand"], 0);
-                layers = result["layers"].clone();
-                last = Some(result);
-            }
-        }
-        for (actual, field) in [
-            (layers, "layers"),
-            (last.unwrap()["allocations"].clone(), "allocations"),
-        ] {
-            let expected:Vec<Json>=case[field].as_array().unwrap().iter().map(|l|json!({"id":l["receipt"],"quantity":l["quantity"].as_str().unwrap().parse::<i64>().unwrap(),"value":l["value"].as_str().unwrap().parse::<i64>().unwrap()})).collect();
-            assert_eq!(actual, json!(expected));
-        }
-    }
-    let result = fold_result(
-        &admitted,
-        json!({"demand":4,"value":0,"layers":[],"allocations":[]}),
-        json!([{"id":"a","quantity":2,"value":20},{"id":"b","quantity":3,"value":60}]),
-    )
-    .unwrap();
-    assert_eq!(result, norn_decisions::value_to_runtime(&value(&json!({"demand":0,"value":60,"layers":[{"id":"b","quantity":1,"value":20}],"allocations":[{"id":"a","quantity":2,"value":20},{"id":"b","quantity":2,"value":40}]}))).unwrap());
-}
-
-fn average_fold() -> FoldRules {
-    let number = json!({"type":"integer"});
-    let issue = closed(
-        &json!({"id":{"type":"string"},"quantity":number,"value":number,"rq":number,"rv":number}),
-    );
-    let item = closed(
-        &json!({"id":{"type":"string"},"eventId":{"type":"string"},"kind":{"type":"string","enum":["receipt","delivery","return","transfer"]},"reference":{"type":"string"},"expected":{"type":["integer","null"]},"quantity":number,"value":number}),
-    );
-    let state = closed(
-        &json!({"quantity":number,"value":number,"allocation":number,"issues":{"type":"array","items":issue}}),
-    );
-    fold_rules(
-        &item,
-        &state,
-        &[
-            vec![(
-                "prior",
-                "item.kind == 'return' ? filter(accumulator.issues, #.id == item.reference)[0] : {id:'',quantity:0,value:0,rq:0,rv:0}",
-            )],
-            vec![(
-                "share",
-                "item.kind == 'receipt' ? item.value : item.kind == 'return' ? (item.quantity == prior.quantity-prior.rq ? prior.value-prior.rv : item.quantity*prior.value/prior.quantity) : (item.quantity == accumulator.quantity ? accumulator.value : item.quantity*accumulator.value/accumulator.quantity)",
-            )],
-            vec![
-                (
-                    "cost",
-                    "item.kind == 'return' and share > prior.value-prior.rv ? prior.value-prior.rv : share",
-                ),
-                (
-                    "valid",
-                    "item.quantity > 0 and (item.kind == 'receipt' ? item.value >= 0 : item.kind == 'return' ? item.quantity <= prior.quantity-prior.rq : item.quantity <= accumulator.quantity and len(filter(accumulator.issues, #.id == item.eventId)) == 0)",
-                ),
-            ],
-            vec![
-                (
-                    "quantity",
-                    "valid and (item.expected == null or cost == item.expected) ? accumulator.quantity + (item.kind == 'delivery' or item.kind == 'transfer' ? -item.quantity : item.quantity) : null",
-                ),
-                (
-                    "value",
-                    "accumulator.value + (item.kind == 'delivery' or item.kind == 'transfer' ? -cost : cost)",
-                ),
-                ("allocation", "cost"),
-                (
-                    "issues",
-                    "item.kind == 'delivery' or item.kind == 'transfer' ? flatten([accumulator.issues,[{id:item.eventId,quantity:item.kind == 'transfer' ? 0 : item.quantity,value:cost,rq:0,rv:0}]]) : item.kind == 'return' ? map(accumulator.issues, #.id == item.reference ? {id:#.id,quantity:#.quantity,value:#.value,rq:#.rq+item.quantity,rv:#.rv+cost} : #) : accumulator.issues",
-                ),
-            ],
-        ],
-    )
-}
-
-#[test]
-fn declared_average_matches_every_retained_prefix_with_original_cost_returns() {
-    let (root, helpers) = average_fold();
-    let admitted = AdmittedDecision::admit(&root, &helpers, binding()).unwrap();
-    let cases: Vec<Vec<Json>> =
-        serde_json::from_str(include_str!("fixtures/fold-average-oracle.json")).unwrap();
-    assert_eq!(cases.len(), 648);
-    for history in cases {
-        let mut items = Vec::new();
-        for (i, step) in history.iter().enumerate() {
-            let event = &step["event"];
-            items.push(json!({"id":format!("{i:03}"),"eventId":event["id"],"expected":null,"reference":event.get("delivery").and_then(Json::as_str).unwrap_or(""),"kind":event["kind"],"quantity":event["quantity"].as_str().unwrap().parse::<i64>().unwrap(),"value":event.get("value").and_then(Json::as_str).unwrap_or("0").parse::<i64>().unwrap()}));
-            let result = fold_result(
-                &admitted,
-                json!({"quantity":0,"value":0,"allocation":0,"issues":[]}),
-                json!(items),
-            )
-            .unwrap();
-            let result: Json = serde_json::from_slice(&result.canonical_json().unwrap()).unwrap();
-            for (field, expected) in [
-                ("quantity", &step["balance"]["quantity"]),
-                ("value", &step["balance"]["value"]),
-                ("allocation", &step["allocation"]["value"]),
-            ] {
-                assert_eq!(
-                    result[field],
-                    expected.as_str().unwrap().parse::<i64>().unwrap(),
-                    "{i}: {items:?}"
-                );
-            }
-        }
-    }
-}
-
-fn movement(
-    index: usize,
-    id: &str,
-    kind: &str,
-    quantity: i64,
-    amount: i64,
-    reference: &str,
-) -> Json {
-    json!({"id":format!("{index:03}"),"eventId":id,"expected":null,"kind":kind,"quantity":quantity,"value":amount,"reference":reference})
-}
-fn average_result(items: Vec<Json>) -> Result<Json, Box<dyn std::error::Error>> {
-    let result = folded(
-        &average_fold(),
-        json!({"quantity":0,"value":0,"allocation":0,"issues":[]}),
-        Json::Array(items),
-    )?;
-    Ok(serde_json::from_slice(&result.canonical_json()?)?)
-}
-
-#[test]
-fn declared_transfer_return_and_cancellation_vectors_preserve_original_allocations() {
-    for quantity in 1..=6 {
-        for amount in 0..=6 {
-            for moved in 1..=quantity {
-                let receipt = movement(0, "r", "receipt", quantity, amount, "");
-                let transfer = movement(1, "t", "transfer", moved, 0, "");
-                let source = average_result(vec![receipt.clone(), transfer.clone()]).unwrap();
-                let carried = source["allocation"].as_i64().unwrap();
-                let destination =
-                    average_result(vec![movement(0, "t", "receipt", moved, carried, "")]).unwrap();
-                assert_eq!(
-                    source["quantity"].as_i64().unwrap()
-                        + destination["quantity"].as_i64().unwrap(),
-                    quantity
-                );
-                assert_eq!(
-                    source["value"].as_i64().unwrap() + destination["value"].as_i64().unwrap(),
-                    amount
-                );
-                assert!(
-                    average_result(vec![
-                        receipt.clone(),
-                        transfer.clone(),
-                        movement(2, "ret", "return", moved, 0, "t")
-                    ])
-                    .is_err()
-                );
-                assert!(
-                    average_result(vec![
-                        receipt.clone(),
-                        transfer,
-                        movement(2, "more", "receipt", quantity, amount, ""),
-                        movement(3, "t", "delivery", 1, 0, "")
-                    ])
-                    .is_err()
-                );
-                let restored = average_result(vec![receipt]).unwrap();
-                assert_eq!(restored["quantity"], quantity);
-                assert_eq!(restored["value"], amount);
-            }
-        }
-    }
-    let receipt = movement(0, "r", "receipt", 5, 3, "");
-    let delivery = movement(1, "d", "delivery", 3, 0, "");
-    let returned = movement(2, "ret", "return", 1, 0, "d");
-    let before = average_result(vec![receipt.clone(), delivery.clone(), returned.clone()]).unwrap();
-    assert_eq!(before["allocation"], 1);
-    assert!(average_result(vec![receipt.clone(), returned]).is_err());
-    let after_return_cancel = average_result(vec![receipt.clone(), delivery]).unwrap();
-    assert_eq!(after_return_cancel["quantity"], 2);
-    assert_eq!(after_return_cancel["value"], 1);
-    let restored = average_result(vec![receipt]).unwrap();
-    assert_eq!(restored["quantity"], 5);
-    assert_eq!(restored["value"], 3);
-}
-
-#[test]
-fn declared_live_allocation_guards_refuse_changed_cost_or_receipt_identity() {
-    let receipt = movement(0, "r", "receipt", 5, 3, "");
-    let later = movement(1, "r2", "receipt", 1, 100, "");
-    let mut delivery = movement(2, "d", "delivery", 1, 0, "");
-    delivery["expected"] = json!(17);
-    assert!(average_result(vec![receipt.clone(), later, delivery.clone()]).is_ok());
-    assert!(average_result(vec![receipt, delivery]).is_err());
-    let rules = fifo_fold();
-    let admitted = AdmittedDecision::admit(&rules.0, &rules.1, binding()).unwrap();
-    let input = value(
-        &json!({"items":[{"id":"b","quantity":1,"value":10}],"initial":{"demand":1,"value":0,"layers":[],"allocations":[]},"expected":[{"id":"a","quantity":1,"value":10}]}),
-    );
-    assert!(run(&admitted, input, event(), EvaluationBudget::new(100_000)).is_err());
-    for a in 0..=6 {
-        for b in 0..=6 {
-            for moved in 1..=5 {
-                let source = folded(
-                    &rules,
-                    json!({"demand":moved,"value":0,"layers":[],"allocations":[]}),
-                    json!([{"id":"a","quantity":2,"value":a},{"id":"b","quantity":3,"value":b}]),
-                )
-                .unwrap();
-                let source: Json =
-                    serde_json::from_slice(&source.canonical_json().unwrap()).unwrap();
-                let carried = source["value"].as_i64().unwrap();
-                let residual: i64 = source["layers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|layer| layer["value"].as_i64().unwrap())
-                    .sum();
-                assert_eq!(carried + residual, a + b);
-                let destination = movement(0, "t", "receipt", moved, carried, "");
-                let issued = movement(1, "d", "delivery", moved, 0, "");
-                assert_eq!(
-                    average_result(vec![destination, issued.clone()]).unwrap()["allocation"],
-                    carried
-                );
-                assert!(average_result(vec![issued]).is_err());
-            }
-        }
-    }
-}
-
-#[test]
-fn fold_boundaries_refuse_without_a_partial_decision() {
-    let item = closed(&json!({"id":{"type":"string"},"n":{"type":"integer"}}));
-    let state = closed(&json!({"total":{"type":"integer"}}));
-    let rules = fold_rules(
-        &item,
-        &state,
-        &[vec![("total", "accumulator.total + item.n")]],
-    );
-    let initial = json!({"total":0});
-    assert_eq!(
-        folded(&rules, initial.clone(), json!([])).unwrap(),
-        norn_decisions::value_to_runtime(&value(&initial)).unwrap()
-    );
-    for items in [
-        json!([{"id":"a","n":1},{"id":"a","n":2}]),
-        json!([{"id":"é","n":1},{"id":"e\u{301}","n":2}]),
-        json!([{"id":null,"n":1}]),
-        json!([{"n":1}]),
-    ] {
-        assert!(folded(&rules, initial.clone(), items).is_err());
-    }
-    let items = json!([{"id":"a","n":8},{"id":"b","n":8}]);
-    for (max_items, max_bytes) in [(1, 100), (2, 11)] {
-        let mut bad = rules.clone();
-        if let norn_ir::JdmNode::DecisionNode { content, .. } =
-            &mut bad.0.graph.as_mut().unwrap().nodes[1]
-        {
-            let fold = content.ordered_fold.as_mut().unwrap();
-            fold.max_items = max_items;
-            fold.max_accumulator_bytes = max_bytes;
-        }
-        assert!(folded(&bad, initial.clone(), items.clone()).is_err());
-    }
-    for expression in [
-        "index == 0 ? accumulator.total + item.n : null",
-        "index == 0 ? 1 : 1 / 0",
-        "sum([item.n, accumulator.total])",
-    ] {
-        let bad = fold_rules(&item, &state, &[vec![("total", expression)]]);
-        assert!(folded(&bad, initial.clone(), items.clone()).is_err());
-    }
-    let admitted = AdmittedDecision::admit(&rules.0, &rules.1, binding()).unwrap();
-    let slice = value(&json!({"initial":initial,"items":items}));
-    let used = run(
-        &admitted,
-        slice.clone(),
-        event(),
-        EvaluationBudget::new(100_000),
-    )
-    .unwrap()
-    .units_used;
-    assert!(matches!(
-        run(&admitted, slice, event(), EvaluationBudget::new(used - 1)),
-        Err(DecisionError::BudgetExhausted { .. })
-    ));
-    let mut bad = rules;
-    bad.1.get_mut("example.step").unwrap().output_schema =
-        serde_json::from_value(closed(&json!({"other":{"type":"integer"}}))).unwrap();
-    assert!(matches!(
-        AdmittedDecision::admit(&bad.0, &bad.1, binding()),
-        Err(AdmissionError::InvalidSchema { .. })
-    ));
-}
-
-#[test]
-fn fold_order_is_numeric_with_identity_ties_and_independent_of_enumeration() {
-    let item =
-        closed(&json!({"id":{"type":"string"},"rank":{"type":"integer"},"n":{"type":"integer"}}));
-    let state = closed(&json!({"total":{"type":"integer"}}));
-    let mut rules = fold_rules(
-        &item,
-        &state,
-        &[vec![("total", "accumulator.total*10 + item.n")]],
-    );
-    if let norn_ir::JdmNode::DecisionNode { content, .. } =
-        &mut rules.0.graph.as_mut().unwrap().nodes[1]
-    {
-        content.ordered_fold.as_mut().unwrap().order.insert(
-            0,
-            norn_ir::jdm::FoldOrderKey {
-                property: "rank".into(),
-                kind: norn_ir::jdm::FoldOrderKind::Integer,
-            },
-        );
-    }
-    for (rank_a, rank_b, expected) in [(10, 2, 21), (2, 2, 12)] {
-        let mut items = [
-            json!({"id":"a","rank":rank_a,"n":1}),
-            json!({"id":"b","rank":rank_b,"n":2}),
-        ];
+    let ci = cs(r#"{"id":{"type":"string"},"capacity":{"type":"integer"}}"#);
+    let cp_s = r#"{"demand":{"type":"integer"},"residual":{"type":"integer"},"allocated":{"type":"array","items":{"type":"integer"}}}"#;
+    let cst = "taken=item.capacity > 0 ? (accumulator.demand < item.capacity ? accumulator.demand : item.capacity) : null\n---\ndemand=accumulator.demand - taken;;residual=accumulator.residual + item.capacity - taken;;allocated=flatten([accumulator.allocated, [taken]])";
+    let cr = fs(&ci, &cs(cp_s), cst);
+    let cd = admit(&cr.0, &cr.1)?;
+    let chk_cap = |d: i64, [a, b]: [i64; 2]| {
+        let (f, s) = (d.min(a), (d - d.min(a)).min(b));
+        let es = json!({"demand": d - f - s, "residual": a + b - f - s, "allocated": [f, s]});
+        let ini = json!({"demand": d, "residual": 0, "allocated": []});
+        let mut its = json!([{"id": "a", "capacity": a}, {"id": "b", "capacity": b}]);
         for _ in 0..2 {
-            assert_eq!(
-                folded(&rules, json!({"total":0}), json!(items)).unwrap(),
-                RuntimeValue::Object(exact_record(&format!(r#"{{"total":{expected}}}"#))),
-            );
-            items.reverse();
+            assert!(fold_res(&cd, &ini, &its).unwrap() == rv(&es.to_string()));
+            its.as_array_mut().unwrap().reverse();
         }
-    }
-}
-
-fn two_calls(left: &str, right: &str) -> norn_ir::RuleRoot {
-    let mut root = commands_rule("example.root", &closed(&json!({})), "[]");
-    let graph = &mut root["graph"];
-    graph["nodes"] = json!([
-        {"id":"in","name":"in","type":"inputNode"},
-        decision_node("x", json!({"key":left})),
-        decision_node("y", json!({"key":right})),
-        {"id":"out","name":"out","type":"outputNode"},
-    ]);
-    graph["edges"] = json!([
-        {"id":"e1","sourceId":"in","targetId":"x"},
-        {"id":"e2","sourceId":"x","targetId":"y"},
-        {"id":"ey","sourceId":"y","targetId":"out"},
-    ]);
-    rule(&root)
-}
-
-#[test]
-fn ambiguous_fold_namespaces_and_nested_loops_refuse_at_admission() {
-    let mut nested = fifo_fold();
-    if let norn_ir::JdmNode::ExpressionNode { content, .. } = &mut nested
-        .1
-        .get_mut("example.step")
-        .unwrap()
-        .graph
-        .as_mut()
-        .unwrap()
-        .nodes[1]
-    {
-        content.execution_mode = Some(norn_ir::jdm::JdmExecutionMode::Loop);
-    }
-    assert!(matches!(
-        AdmittedDecision::admit(&nested.0, &nested.1, binding()),
-        Err(AdmissionError::InvalidSchema { .. })
-    ));
-    let (mut parent, mut subs) = fifo_fold();
-    parent.contract = Some(norn_ir::RuleContractV2::SubDecision);
-    let mut other = parent.clone();
-    other.rule_id = "example.shared".into();
-    parent.rule_id = "example.shared".into();
-    subs.insert("example.parentA".into(), parent);
-    subs.insert("example.parentB".into(), other);
-    let root = two_calls("example.parentA", "example.parentB");
-    let refusal = AdmittedDecision::admit(&root, &subs, binding());
-    assert!(
-        matches!(refusal, Err(AdmissionError::InvalidSchema { reason, .. }) if reason.contains("ambiguous fold"))
-    );
-}
-
-#[test]
-fn declared_average_cp1_and_delivery_to_transfer_identity_collision() {
-    let result = average_result(vec![
-        movement(0, "a", "receipt", 2, 20, ""),
-        movement(1, "b", "receipt", 3, 60, ""),
-        movement(2, "d", "delivery", 4, 0, ""),
-    ])
-    .unwrap();
-    assert_eq!(
-        (
-            result["quantity"].as_i64(),
-            result["value"].as_i64(),
-            result["allocation"].as_i64()
-        ),
-        (Some(1), Some(16), Some(64))
-    );
-    assert!(
-        average_result(vec![
-            movement(0, "r", "receipt", 5, 3, ""),
-            movement(1, "d", "delivery", 1, 0, ""),
-            movement(2, "d", "transfer", 1, 0, "")
-        ])
-        .is_err()
-    );
-}
-
-#[test]
-fn allocation_declarations_refuse_oversell_nonpositive_and_invalid_source_amounts() {
-    let rules = fifo_fold();
-    for (demand, quantity, amount) in [(2, 1, 10), (0, 1, 10), (-1, 1, 10), (1, 0, 10), (1, 1, -1)]
-    {
-        assert!(
-            folded(
-                &rules,
-                json!({"demand":demand,"value":0,"layers":[],"allocations":[]}),
-                json!([{"id":"a","quantity":quantity,"value":amount}])
-            )
-            .is_err()
-        );
-    }
-    assert!(
-        "340282366920938463463374607431768211455"
-            .parse::<norn_expr::Number>()
-            .is_err()
-    );
-}
-
-#[test]
-fn helper_validation_memo_uses_artifact_identity_instead_of_payload_rule_id() {
-    let (mut left, mut base) = fifo_fold();
-    left.contract = Some(norn_ir::RuleContractV2::SubDecision);
-    left.rule_id = "example.leftParent".into();
-    let mut right = left.clone();
-    right.rule_id = "example.rightParent".into();
-    if let norn_ir::JdmNode::DecisionNode { content, .. } =
-        &mut left.graph.as_mut().unwrap().nodes[1]
-    {
-        content.key = "example.leftStep".into();
-    }
-    if let norn_ir::JdmNode::DecisionNode { content, .. } =
-        &mut right.graph.as_mut().unwrap().nodes[1]
-    {
-        content.key = "example.rightStep".into();
-    }
-    let valid = base.remove("example.step").unwrap();
-    let mut invalid = valid.clone();
-    if let norn_ir::JdmNode::ExpressionNode { content, .. } =
-        &mut invalid.graph.as_mut().unwrap().nodes[1]
-    {
-        content.execution_mode = Some(norn_ir::jdm::JdmExecutionMode::Loop);
-    }
-    let subs = BTreeMap::from([
-        ("example.leftParent".into(), left),
-        ("example.rightParent".into(), right),
-        ("example.leftStep".into(), valid),
-        ("example.rightStep".into(), invalid),
-    ]);
-    let root = two_calls("example.leftParent", "example.rightParent");
-    let refusal = AdmittedDecision::admit(&root, &subs, binding());
-    assert!(
-        matches!(refusal, Err(AdmissionError::InvalidSchema { reason, .. }) if reason.contains("unsupported nested step graph"))
-    );
-}
-
-#[test]
-fn numeric_result_boundary_refuses_an_invalid_profile_without_numeric_inputs() {
-    use zen_engine::{
-        Isolate, Variable,
-        meter::Meter,
-        scaled::{Rounding, ScaledArithmetic},
     };
-    let mut isolate = Isolate::with_environment(Variable::from_object(
-        [(Variable::key("x"), Variable::empty_array())]
-            .into_iter()
-            .collect(),
-    ));
-    assert_eq!(
-        isolate.run_standard("len(x)").unwrap(),
-        Variable::Number(0.into())
-    );
-    isolate.set_meter(Some(Meter::new(1000).with_arithmetic(ScaledArithmetic {
-        scale: 19,
-        rounding: Rounding::Refuse,
-    })));
-    assert!(isolate.run_standard("len(x)").is_err());
-}
-
-/// FOLD-SCALED: aligned and derived operations agree with signed integer arithmetic.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn scaled_and_derived_arithmetic_matches_integer_reference() {
-    use zen_engine::scaled::{Rounding as Mode, ScaledArithmetic};
-
-    generated(|tc| {
-        let scale = tc.draw(integers(0_u32..=18));
-        let a = tc.draw(integers(-1_000_000_i64..=1_000_000));
-        let b = tc.draw(integers(-1_000_000_i64..=1_000_000));
-        let profile = ScaledArithmetic {
-            scale,
-            rounding: Mode::Refuse,
-        };
-        for (op, exact) in [("Add", a + b), ("Subtract", a - b)] {
-            let actual = profile.binary(op, a.into(), b.into()).unwrap();
-            assert_eq!(
-                profile.coefficient(actual).unwrap(),
-                i128::from(exact) * 10_i128.pow(scale)
-            );
+    chk_cap(7, [5, 5]);
+    chk_cap(4, [2, 3]);
+    #[cfg(not(target_arch = "wasm32"))]
+    heg(|tc| chk_cap(di(&tc, 0, 30), [di(&tc, 1, 20), di(&tc, 1, 20)]));
+    let c0j = json!({"demand": 4, "residual": 0, "allocated": []});
+    let x0 = json!([{"id":"a","capacity":2},{"id":"b","capacity":0},{"id":"c","capacity":8}]);
+    let x1 = json!([{"id":"a","capacity":2},{"id":"b","capacity":-1},{"id":"c","capacity":8}]);
+    assert!(fold_res(&cd, &c0j, &x0).is_err() && fold_res(&cd, &c0j, &x1).is_err());
+    let it = cs(r#"{"id":{"type":"string"},"n":{"type":"integer"}}"#);
+    let (st, init) = (cs(r#"{"total":{"type":"integer"}}"#), json!({"total": 0}));
+    let mut rules = fs(&it, &st, "total=accumulator.total + item.n");
+    assert!(folded(&rules, &init, &j("[]"))? == rv(r#"{"total":0}"#));
+    let bad_it = "[{\"id\":\"a\",\"n\":1},{\"id\":\"a\",\"n\":2}]\n[{\"id\":\"é\",\"n\":1},{\"id\":\"e\\u0301\",\"n\":2}]\n[{\"id\":null,\"n\":1}]\n[{\"n\":1}]";
+    let bi = |s| folded(&rules, &init, &j(s)).is_err();
+    assert!(bad_it.lines().all(bi));
+    let two = j(r#"[{"id":"a","n":8},{"id":"b","n":8}]"#);
+    for (mi, mb) in [(1, 100), (2, 11)] {
+        let mut bad = rules.clone();
+        let cfg = dn(&mut bad.0, 1).ordered_fold.as_mut().unwrap();
+        (cfg.max_items, cfg.max_accumulator_bytes) = (mi, mb);
+        assert!(folded(&bad, &init, &two).is_err());
+    }
+    let bad_ex = "index == 0 ? accumulator.total + item.n : null\nindex == 0 ? 1 : 1 / 0\nsum([item.n, accumulator.total])";
+    let bx = |ex| folded(&fs(&it, &st, &format!("total={ex}")), &init, &two).is_err();
+    assert!(bad_ex.lines().all(bx));
+    let adm = admit(&rules.0, &rules.1)?;
+    let sl = value(&j(&format!(r#"{{"initial":{init},"items":{two}}}"#)));
+    let used = ru(&adm, sl.clone(), 100_000)?.units_used;
+    eh(ru(&adm, sl, used - 1), "BudgetExhausted");
+    let os = serde_json::from_value(cs(r#"{"other":{"type":"integer"}}"#))?;
+    rules.1.get_mut("example.step").unwrap().output_schema = os;
+    eh(admit(&rules.0, &rules.1), "InvalidSchema");
+    let oi = cs(r#"{"id":{"type":"string"},"rank":{"type":"integer"},"n":{"type":"integer"}}"#);
+    let mut ord = fs(&oi, &st, "total=accumulator.total*10 + item.n");
+    let rk = serde_json::from_str(r#"{"property":"rank","kind":"integer"}"#)?;
+    let ocfg = dn(&mut ord.0, 1).ordered_fold.as_mut().unwrap();
+    ocfg.order.insert(0, rk);
+    for (ra, rb, exp) in [(10, 2, 21), (2, 2, 12)] {
+        let mut its = json!([{"id": "a", "rank": ra, "n": 1}, {"id": "b", "rank": rb, "n": 2}]);
+        for _ in 0..2 {
+            assert!(folded(&ord, &init, &its)? == rv(&format!(r#"{{"total":{exp}}}"#)));
+            its.as_array_mut().unwrap().reverse();
         }
-
-        let a = i128::from(tc.draw(gs::integers::<i32>()));
-        let b = i128::from(tc.draw(gs::integers::<i32>()));
-        let sa = tc.draw(integers(0_u32..=9));
-        let sb = tc.draw(integers(0_u32..=9));
-        let (left, right) = (
-            decimal_text(a, sa).parse().unwrap(),
-            decimal_text(b, sb).parse().unwrap(),
-        );
-        let scale = sa.max(sb);
-        let (x, y) = (a * 10_i128.pow(scale - sa), b * 10_i128.pow(scale - sb));
-        assert_eq!(
-            ScaledArithmetic::exact_compare(left, right).unwrap(),
-            x.cmp(&y)
-        );
-        for (op, expected, scale) in [
-            ("Add", x + y, scale),
-            ("Subtract", x - y, scale),
-            ("Multiply", a * b, sa + sb),
-        ] {
-            let result = ScaledArithmetic::exact_binary(op, left, right).unwrap();
-            assert_eq!((result.mantissa(), result.scale()), (expected, scale));
-        }
-    });
-}
-
-/// FOLD-BOUNDS / FOLD-METER-EXACT: arithmetic policy shares sticky fuel exhaustion.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn shared_meter_matches_budget() {
-    use zen_engine::{
-        meter::Meter,
-        scaled::{Rounding as Mode, ScaledArithmetic},
+    }
+    let two_c = |l: &str, r: &str| {
+        let mut root = cmd_r("example.root", &cs("{}"), "[]");
+        let n1 = json!({"id":"x","name":"x","type":"decisionNode","content":{"key":l}});
+        let n2 = json!({"id":"y","name":"y","type":"decisionNode","content":{"key":r}});
+        (root["graph"] = jdm_g(vec![n1, n2]), rule(&root)).1
     };
-
-    let check = |limit, first, second, numeric| {
-        let meter = Meter::new(limit);
-        let profile = ScaledArithmetic {
-            scale: 2,
-            rounding: Mode::Refuse,
-        };
-        let local = if numeric {
-            meter.with_arithmetic(profile)
-        } else {
-            meter.clone()
-        };
-        let result = local.charge(first);
-        assert_eq!(result.is_ok(), first <= limit);
-        if let Err(error) = result {
-            assert_eq!(meter.charge(second), Err(error));
-            assert_eq!(meter.charge(0), Err(error));
-            assert_eq!(local.charge(1), Err(error));
-        } else {
-            assert_eq!(meter.used(), first);
-            let sum = u128::from(first) + u128::from(second);
-            let result = meter.charge(second);
-            assert_eq!(result.is_ok(), sum <= u128::from(limit));
-            if let Err(error) = result {
-                assert_eq!(meter.charge(0), Err(error));
-                assert_eq!(meter.used(), first);
+    let fl = json!({"type":"object","properties":{"id":{"type":"string"},"quantity":{"type":"integer"},"value":{"type":"integer"}},"required":["id","quantity","value"],"additionalProperties":false});
+    let fls = json!({"type": "array", "items": fl});
+    let fst = json!({"type":"object","properties":{"demand":{"type":"integer"},"value":{"type":"integer"},"layers":fls,"allocations":fls},"required":["demand","value","layers","allocations"],"additionalProperties":false});
+    let fstg = "taken=accumulator.demand < item.quantity ? accumulator.demand : item.quantity\n---\ncost=taken == item.quantity ? item.value : taken * item.value / item.quantity\n---\ndemand=item.quantity > 0 and item.value >= 0 and accumulator.demand >= 0 ? accumulator.demand - taken : null;;value=accumulator.value + cost;;layers=flatten([accumulator.layers, taken == item.quantity ? [] : [{id:item.id,quantity:item.quantity-taken,value:item.value-cost}]]);;allocations=flatten([accumulator.allocations, taken == 0 ? [] : [{id:item.id,quantity:taken,value:cost}]])";
+    let foe = "slice.initial.demand > 0 and result.demand == 0 and (slice.expected == null or result.allocations == slice.expected) ? [{actionId:'result',state:result}] : null";
+    let ff = fold_stages(&fl, &fst, fstg, Some(&fls), foe);
+    let sub_p = |id: &str, k: &str| {
+        let mut p = ff.0.clone();
+        (p.contract, p.rule_id) = (Some(RuleContractV2::SubDecision), id.into());
+        dn(&mut p, 1).key = k.into();
+        p
+    };
+    let mut nested = ff.clone();
+    let step = nested.1.get_mut("example.step").unwrap();
+    if let JdmNode::ExpressionNode { content, .. } = &mut step.graph.as_mut().unwrap().nodes[1] {
+        content.execution_mode = Some(jdm::JdmExecutionMode::Loop);
+    }
+    eh(admit(&nested.0, &nested.1), "InvalidSchema");
+    let mut subs = ff.1.clone();
+    let sh = sub_p("example.shared", "example.step");
+    let (pa, pb) = ("example.parentA", "example.parentB");
+    subs.insert(pa.into(), sh.clone());
+    subs.insert(pb.into(), sh);
+    let tc1 = two_c(pa, pb);
+    eh(admit(&tc1, &subs), "InvalidSchema|ambiguous fold");
+    let (lk, rk_) = ("example.leftParent", "example.rightParent");
+    let (ls, rs) = ("example.leftStep", "example.rightStep");
+    let mut ms = sub1(lk, sub_p(lk, ls));
+    ms.insert(rk_.into(), sub_p(rk_, rs));
+    ms.insert(ls.into(), ff.1["example.step"].clone());
+    ms.insert(rs.into(), nested.1.remove("example.step").unwrap());
+    let tc2 = two_c(lk, rk_);
+    let msg = "InvalidSchema|unsupported nested step graph";
+    eh(admit(&tc2, &ms), msg);
+    let fifo = admit(&ff.0, &ff.1)?;
+    let fcases = j(include_str!("fixtures/fold-fifo-oracle.json"));
+    assert!(fcases.as_array().unwrap().len() == 1008);
+    let pi = |v: &Json| s0(v).parse::<i64>().unwrap();
+    let gi = |v: &Json| v.as_i64().unwrap();
+    let fi = |d: i64| json!({"demand": d, "value": 0, "layers": [], "allocations": []});
+    let tj = |v: RV| serde_json::from_slice::<Json>(&v.canonical_json().unwrap()).unwrap();
+    let mk_l = |id: &str, q: i64, v: i64| json!({"id": id, "quantity": q, "value": v});
+    for c in fcases.as_array().unwrap() {
+        let (mut ls, mut last) = (json!([]), None);
+        for e in c["history"].as_array().unwrap() {
+            let q = pi(&e["quantity"]);
+            if e["kind"] == "receipt" {
+                let it = mk_l(s0(&e["id"]), q, pi(&e["value"]));
+                ls.as_array_mut().unwrap().push(it);
             } else {
-                assert_eq!(u128::from(meter.used()), sum);
+                let r = tj(fold_res(&fifo, &fi(q), &ls).unwrap());
+                assert!(r["demand"] == 0);
+                (ls, last) = (r["layers"].clone(), Some(r));
             }
         }
-        assert!(meter.arithmetic().is_none());
-    };
-    check(u64::MAX, u64::MAX, 1, false);
-    generated(|tc| {
-        let limit = tc.draw(gs::integers::<u64>().max_value(9_999));
-        let charge = tc.draw(gs::integers::<u64>().max_value(19_999));
-        check(limit, charge, 0, true);
-        let full_width = || tc.draw(gs::integers::<u64>());
-        check(full_width(), full_width(), full_width(), false);
-    });
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decimal_text(coefficient: i128, scale: u32) -> String {
-    if scale == 0 {
-        return coefficient.to_string();
+        let al = last.unwrap()["allocations"].clone();
+        let to_l = |l: &Json| mk_l(s0(&l["receipt"]), pi(&l["quantity"]), pi(&l["value"]));
+        for (act, f) in [(ls, "layers"), (al, "allocations")] {
+            let exp: Vec<_> = c[f].as_array().unwrap().iter().map(to_l).collect();
+            assert!(act == Json::Array(exp));
+        }
     }
-    let factor = 10_u128.pow(scale);
-    let (whole, fraction) = (
-        coefficient.unsigned_abs() / factor,
-        coefficient.unsigned_abs() % factor,
-    );
-    let sign = if coefficient < 0 { "-" } else { "" };
-    let width = usize::try_from(scale).unwrap();
-    format!("{sign}{whole}.{fraction:0width$}")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn rounded_ratio(n: i128, d: i128, mode: Rounding) -> Option<i128> {
-    let q = n / d;
-    let r = (n % d).abs();
-    let adjust = match mode {
-        Rounding::Refuse if r != 0 => return None,
-        Rounding::Refuse | Rounding::TowardZero => false,
-        Rounding::HalfEven => 2 * r > d || (2 * r == d && q % 2 != 0),
-        Rounding::HalfAwayFromZero => 2 * r >= d,
-        Rounding::Floor => r != 0 && n < 0,
-    };
-    Some(q + if adjust { n.signum() } else { 0 })
-}
-
-fn scale_two_site(rounding: Option<Rounding>) -> PropertyType {
-    PropertyType::Decimal {
-        additivity: PropertyAdditivity::Undeclared {},
-        scale: WholeNumber(2),
-        rounding,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        unit_source: Vec::new(),
+    let fg = j(r#"[{"id":"a","quantity":2,"value":20},{"id":"b","quantity":3,"value":60}]"#);
+    let fw = r#"{"demand":0,"value":60,"layers":[{"id":"b","quantity":1,"value":20}],"allocations":[{"id":"a","quantity":2,"value":20},{"id":"b","quantity":2,"value":40}]}"#;
+    assert!(fold_res(&fifo, &fi(4), &fg).unwrap() == rv(fw));
+    for (d, q, a) in [(2, 1, 10), (0, 1, 10), (-1, 1, 10), (1, 0, 10), (1, 1, -1)] {
+        assert!(fold_res(&fifo, &fi(d), &Json::Array(vec![mk_l("a", q, a)])).is_err());
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-const ROUNDING_MODES: &[(Rounding, EngineRounding)] = &[
-    (Rounding::Refuse, EngineRounding::Refuse),
-    (Rounding::TowardZero, EngineRounding::TowardZero),
-    (Rounding::HalfEven, EngineRounding::HalfEven),
-    (Rounding::HalfAwayFromZero, EngineRounding::HalfAwayFromZero),
-    (Rounding::Floor, EngineRounding::Floor),
-];
-
-fn eval_exact(source: &str, site: Option<&PropertyType>) -> Result<Value, norn_expr::ExprError> {
-    let Ok(expression) = Expression::compile(source) else {
-        panic!("compile {source}")
+    let ov = "340282366920938463463374607431768211455";
+    let mis_s = r#"{"items":[{"id":"b","quantity":1,"value":10}],"initial":{"demand":1,"value":0,"layers":[],"allocations":[]},"expected":[{"id":"a","quantity":1,"value":10}]}"#;
+    assert!(ov.parse::<Number>().is_err() && ru(&fifo, value(&j(mis_s)), 100_000).is_err());
+    let iss = json!({"type":"object","properties":{"id":{"type":"string"},"quantity":{"type":"integer"},"value":{"type":"integer"},"rq":{"type":"integer"},"rv":{"type":"integer"}},"required":["id","quantity","value","rq","rv"],"additionalProperties":false});
+    let ai_s = json!({"type":"object","properties":{"id":{"type":"string"},"eventId":{"type":"string"},"kind":{"type":"string","enum":["receipt","delivery","return","transfer"]},"reference":{"type":"string"},"expected":{"type":["integer","null"]},"quantity":{"type":"integer"},"value":{"type":"integer"}},"required":["id","eventId","kind","reference","expected","quantity","value"],"additionalProperties":false});
+    let as_s = json!({"type":"object","properties":{"quantity":{"type":"integer"},"value":{"type":"integer"},"allocation":{"type":"integer"},"issues":{"type":"array","items":iss}},"required":["quantity","value","allocation","issues"],"additionalProperties":false});
+    let astg = "prior=item.kind == 'return' ? filter(accumulator.issues, #.id == item.reference)[0] : {id:'',quantity:0,value:0,rq:0,rv:0}\n---\nshare=item.kind == 'receipt' ? item.value : item.kind == 'return' ? (item.quantity == prior.quantity-prior.rq ? prior.value-prior.rv : item.quantity*prior.value/prior.quantity) : (item.quantity == accumulator.quantity ? accumulator.value : item.quantity*accumulator.value/accumulator.quantity)\n---\ncost=item.kind == 'return' and share > prior.value-prior.rv ? prior.value-prior.rv : share;;valid=item.quantity > 0 and (item.kind == 'receipt' ? item.value >= 0 : item.kind == 'return' ? item.quantity <= prior.quantity-prior.rq : item.quantity <= accumulator.quantity and len(filter(accumulator.issues, #.id == item.eventId)) == 0)\n---\nquantity=valid and (item.expected == null or cost == item.expected) ? accumulator.quantity + (item.kind == 'delivery' or item.kind == 'transfer' ? -item.quantity : item.quantity) : null;;value=accumulator.value + (item.kind == 'delivery' or item.kind == 'transfer' ? -cost : cost);;allocation=cost;;issues=item.kind == 'delivery' or item.kind == 'transfer' ? flatten([accumulator.issues,[{id:item.eventId,quantity:item.kind == 'transfer' ? 0 : item.quantity,value:cost,rq:0,rv:0}]]) : item.kind == 'return' ? map(accumulator.issues, #.id == item.reference ? {id:#.id,quantity:#.quantity,value:#.value,rq:#.rq+item.quantity,rv:#.rv+cost} : #) : accumulator.issues";
+    let ar = fs(&ai_s, &as_s, astg);
+    let avg = admit(&ar.0, &ar.1)?;
+    let mv = |i: usize, (id, k, q, a, rf, ex): (&str, &str, i64, i64, &str, Option<i64>)| json!({"id":format!("{i:03}"),"eventId":id,"expected":ex,"kind":k,"quantity":q,"value":a,"reference":rf});
+    let aini = j(r#"{"quantity":0,"value":0,"allocation":0,"issues":[]}"#);
+    let av = |xs: Vec<Json>| fold_res(&avg, &aini, &Json::Array(xs)).map(tj);
+    let rm = |spec: &str| -> Built<Json> {
+        let mut xs = Vec::new();
+        for (i, tok) in spec.split(',').enumerate() {
+            let p: Vec<_> = tok.trim().split(':').collect();
+            let (q, a) = (p[2].parse().unwrap(), p[3].parse().unwrap());
+            let ex = p.get(5).map(|x| x.parse::<i64>().unwrap());
+            let t = (p[0], p[1], q, a, p.get(4).copied().unwrap_or(""), ex);
+            xs.push(mv(i, t));
+        }
+        av(xs)
     };
-    expression
-        .evaluate_exact_metered(&Value::Null, EvaluationBudget::default(), site)
-        .result
-        .map(|value| value.into_value())
-}
-
-#[test]
-fn val_exact_runtime_preserves_predicates_intermediates_and_explicit_stores() {
-    for source in [
-        "1.25 * 0.1 > 0",
-        "1.25 == 1.20 + 0.05",
-        "'a' + 'b' == 'ab' and 1.25 * 0.1 > 0",
-    ] {
-        let result = eval_exact(source, None).unwrap();
-        assert_eq!(result, Value::Bool(true), "{source}");
+    let acases = j(include_str!("fixtures/fold-average-oracle.json"));
+    assert!(acases.as_array().unwrap().len() == 648);
+    for hist in acases.as_array().unwrap() {
+        let mut its = Vec::new();
+        for (i, st) in hist.as_array().unwrap().iter().enumerate() {
+            let e = &st["event"];
+            let g0 = |k, d| e.get(k).and_then(Json::as_str).unwrap_or(d);
+            let (q, v) = (pi(&e["quantity"]), g0("value", "0").parse().unwrap());
+            let t = (s0(&e["id"]), s0(&e["kind"]), q, v, g0("delivery", ""), None);
+            its.push(mv(i, t));
+            let r = av(its.clone()).unwrap();
+            let (bq, bv) = (pi(&st["balance"]["quantity"]), pi(&st["balance"]["value"]));
+            assert!(r["quantity"] == bq && r["value"] == bv);
+            assert!(r["allocation"] == pi(&st["allocation"]["value"]));
+        }
     }
-    for (source, mode, expected) in [
-        ("(1.25 * 0.1) * 100", Some(Rounding::HalfEven), "12.5"),
-        ("1.005 / 1", Some(Rounding::HalfAwayFromZero), "1.01"),
-        ("-1.005 / 1", Some(Rounding::HalfAwayFromZero), "-1.01"),
-        ("1 / 2", None, "0.5"),
-    ] {
-        let result = eval_exact(source, Some(&scale_two_site(mode))).unwrap();
-        assert_eq!(result, num(expected), "{source}");
+    for x in 0..294 {
+        let (q, amt, m) = (x / 49 + 1, (x / 7) % 7, x % 7 + 1);
+        if m <= q {
+            let s_ = format!("r:receipt:{q}:{amt}, t:transfer:{m}:0");
+            let s = rm(&s_)?;
+            let d = rm(&format!("t:receipt:{m}:{}", gi(&s["allocation"])))?;
+            let b1 = format!("{s_}, ret:return:{m}:0:t");
+            let b2 = format!("{s_}, more:receipt:{q}:{amt}, t:delivery:1:0");
+            let rest = rm(&format!("r:receipt:{q}:{amt}"))?;
+            assert!(gi(&s["quantity"]) + gi(&d["quantity"]) == q && rest["quantity"] == q);
+            assert!(gi(&s["value"]) + gi(&d["value"]) == amt && rest["value"] == amt);
+            assert!(rm(&b1).is_err() && rm(&b2).is_err());
+        }
     }
-    let exact = scale_two_site(None);
-    let half_even = scale_two_site(Some(Rounding::HalfEven));
-    for (source, site) in [
-        ("1 / 3", None),
-        ("1 / 0", None),
-        ("round(1.005, 2)", None),
-        ("1e-18 * 0.1", None),
-        ("79228162514264337593543950335 + 1", None),
-        ("1 / 3", Some(&exact)),
-        ("1.005", Some(&exact)),
-        ("(1 / 3) * 3", Some(&half_even)),
-    ] {
-        assert!(eval_exact(source, site).is_err(), "{source}");
+    let ok_rm = "r:receipt:5:3, d:delivery:3:0, ret:return:1:0:d|3|2|1\nr:receipt:5:3, d:delivery:3:0|2|1|2\nr:receipt:5:3|5|3|3\nr:receipt:5:3, r2:receipt:1:100, d:delivery:1:0::17|5|86|17\na:receipt:2:20, b:receipt:3:60, d:delivery:4:0|1|16|64";
+    for p in rows(ok_rm) {
+        let (r, p_) = (rm(p[0])?, |k: usize| p[k].parse::<i64>().unwrap());
+        assert!(r["quantity"] == p_(1) && r["value"] == p_(2) && r["allocation"] == p_(3));
     }
-    let input = Value::Null;
-    let budget = EvaluationBudget::default();
-    let expression = Expression::compile("1 / 3").unwrap();
-    assert!(expression.evaluate(&input, budget).is_ok());
-    let failed = expression.evaluate_exact_metered(&input, budget, None);
-    assert!(failed.result.is_err() && failed.units_used > 0);
-    let probe = Expression::compile("1.25 * 0.1 > 0").unwrap();
-    let legacy = probe.evaluate(&input, budget).unwrap();
-    let replay =
-        probe.evaluate_exact_metered(&input, EvaluationBudget::new(legacy.units_used()), None);
-    assert!(replay.result.is_ok());
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn division_and_rescale_match_integer_reference() {
-    use zen_engine::scaled::ScaledArithmetic;
-    generated(|tc| {
-        let n = i128::from(tc.draw(integers(-1_000_000_i64..=1_000_000)));
-        let source = tc.draw(integers(0_u32..=18));
-        let scale = tc.draw(integers(0_u32..=18));
-        let (mode, rounding) = tc.draw(gs::sampled_from(ROUNDING_MODES));
-        let profile = ScaledArithmetic { scale, rounding };
-        let actual = profile
-            .rescale(decimal_text(n, source).parse().unwrap())
-            .ok()
-            .map(|value| profile.coefficient(value).unwrap());
-        assert_eq!(
-            actual,
-            rounded_ratio(n * 10_i128.pow(scale), 10_i128.pow(source), mode)
-        );
-        let a = i128::from(tc.draw(integers(-10_000_i32..=9_999)));
-        let b = i128::from(tc.draw(integers(1_i32..=99)));
-        let actual = eval_exact(&format!("{a} / {b}"), Some(&scale_two_site(Some(mode)))).ok();
-        let expected = rounded_ratio(a * 100, b, mode).map(|n| num(&decimal_text(n, 2)));
-        assert_eq!(actual, expected);
-    });
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn eval_typed(source: &str, input: &Value, env: &ZenTypeEnv, ty: &Type) -> Option<Value> {
-    Expression::compile(source)
-        .unwrap()
-        .evaluate_typed_metered(input, EvaluationBudget::default(), env, ty)
-        .result
-        .ok()
-        .map(|value| value.into_value())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn typed_exact_arithmetic_preserves_products_and_explicit_rounding() {
-    let x = Type::Decimal {
-        scale: 2,
-        unit: None,
-        rounding: Rounding::Refuse,
-        currency_source: None,
-        per_unit: None,
-    };
-    let fields = BTreeMap::from([("x".to_owned(), x)]);
-    let number_env = ZenTypeEnv::input_only(fields, EnvOptions::default()).unwrap();
-    let constant_env = ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).unwrap();
-    generated(|tc| {
-        let operand = || tc.draw(integers(-1_000_i32..=999));
-        let (a, b) = (operand(), operand());
-        let x = num(&decimal_text(i128::from(a), 2));
-        let input = Value::object([("input", Value::object([("x", x)]))]);
-        let result = eval_typed(
-            &format!("input.x * {b} > 0"),
-            &input,
-            &number_env,
-            &Type::Bool,
-        );
-        assert_eq!(result, Some(Value::Bool(a * b > 0)));
-
-        let a = tc.draw(integers(-10_000_i32..=9_999));
-        let (mode, _) = tc.draw(gs::sampled_from(ROUNDING_MODES));
-        let scale = tc.draw(gs::integers::<u32>().max_value(28));
-        let spelling = mode.canonical_field().unwrap_or("refuse");
-        let number = decimal_text(i128::from(a), scale).parse().unwrap();
-        let expected = norn_expr::rescale_decimal(&scale_two_site(Some(mode)), &number)
-            .ok()
-            .map(Value::Number);
-        let source = format!("round({}, 2, '{spelling}')", number.as_str());
-        let actual = eval_typed(&source, &Value::Null, &constant_env, &Type::Number);
-        assert_eq!(actual, expected);
-    });
-}
-
-fn bounded_rate_rule(denominator: &str, output_currency: &str) -> Json {
-    use norn_ir::{
-        PropertyId, PropertyType, Rounding, UnitRef, UnitSystem, WholeNumber, metric::DimensionPath,
-    };
-    let unit = |code: &str| UnitRef {
-        system: UnitSystem::Ucum,
-        code: code.into(),
-    };
-    let currency = Some(DimensionPath {
-        links: Vec::new(),
-        property: PropertyId("currency".into()),
-    });
-    let site = |scale, unit, currency_source, per_unit| {
-        json!({"type":"number","nornType":serde_json::to_value(PropertyType::Decimal {
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
-scale:WholeNumber(scale),unit,currency_source,per_unit,rounding:Some(Rounding::Refuse),
-unit_source: Vec::new(),
-}).unwrap()})
-    };
-    let slice = closed(
-        &json!({"currency":{"type":"string","enum":["USD"]},"rate":site(6,None,currency.clone(),Some(unit(denominator))),"grams":site(3,Some(unit("g")),None,None)}),
-    );
-    let mut root = commands_rule(
-        "demo.rate_pricing",
-        &slice,
-        "[{actionId:'quote',currency:'USD',value:slice.rate * slice.grams}]",
-    );
-    root["outputSchema"]["properties"]["commands"]["items"] = closed(
-        &json!({"actionId":{"type":"string"},"currency":{"type":"string","enum":[output_currency]},"value":site(2,None,currency,None)}),
-    );
-    root
-}
-
-#[test]
-fn val_rate_graph_uses_shared_exact_vm_and_refuses_mixed_currency_or_unit() {
-    let decision = admit_inline(&bounded_rate_rule("g", "USD"));
-    assert_ne!(decision.assignment_fuel(), []);
-    for assignment in decision.assignment_fuel() {
-        assert!(assignment.fuel.units > 0);
-        assert_eq!(assignment.fuel.semantics.len(), 64);
-        assert_ne!(assignment.source.len(), 0);
+    let bad_rm = "r:receipt:5:3, ret:return:1:0:d\nr:receipt:5:3, d:delivery:1:0::17\nr:receipt:5:3, d:delivery:1:0, d:transfer:1:0";
+    assert!(bad_rm.lines().all(|s| rm(s).is_err()));
+    for x in 0..245 {
+        let (a, b, m) = (x / 35, (x / 5) % 7, x % 5 + 1);
+        let arr = json!([mk_l("a", 2, a), mk_l("b", 3, b)]);
+        let s = tj(fold_res(&fifo, &fi(m), &arr)?);
+        let (car, ls) = (gi(&s["value"]), s["layers"].as_array().unwrap());
+        let res: i64 = ls.iter().map(|l| gi(&l["value"])).sum();
+        let got = rm(&format!("t:receipt:{m}:{car}, d:delivery:{m}:0"))?;
+        assert!(car + res == a + b && got["allocation"] == car);
+        assert!(rm(&format!("d:delivery:{m}:0")).is_err());
     }
-    let evaluate = |rate, grams| {
-        run_default(
-            &decision,
-            Value::object([
-                ("currency", Value::from("USD")),
-                ("rate", rate),
-                ("grams", grams),
-            ]),
-        )
+    use zen_engine::scaled::{Rounding as ER, ScaledArithmetic};
+    use zen_engine::{Isolate, Variable, meter::Meter};
+    let sa = |scale, rounding| ScaledArithmetic { scale, rounding };
+    let s2 = |r: Option<R>| -> PropertyType {
+        let f = r.and_then(R::canonical_field);
+        let rs = f.map_or(String::new(), |s| format!(r#","rounding":"{s}""#));
+        serde_json::from_str(&format!(r#"{{"kind":"decimal","scale":2{rs}}}"#)).unwrap()
     };
-    let assert_quote = |rate: i32, grams: i32| {
-        let result = evaluate(Value::from(i64::from(rate)), Value::from(i64::from(grams))).unwrap();
-        let expected = RuntimeValue::from_json_text((rate * grams).to_string()).unwrap();
-        assert_eq!(result.output.commands[0].get("value"), Some(&expected));
+    let eval_ex = |src: &str, site: Option<&PropertyType>| {
+        let ex = Expression::compile(src).unwrap();
+        let r = ex.evaluate_exact_metered(&Value::Null, b, site);
+        r.result.map(|v| v.into_value())
     };
-    assert_quote(15, 20);
-    for (unit, currency) in [("mg", "USD"), ("g", "EUR")] {
-        let result = AdmittedDecision::admit(
-            &rule(&bounded_rate_rule(unit, currency)),
-            &BTreeMap::new(),
-            binding(),
-        );
-        assert!(result.is_err());
+    let kv = [(Variable::key("x"), Variable::empty_array())];
+    let mut iso = Isolate::with_environment(Variable::from_object(kv.into_iter().collect()));
+    assert!(iso.run_standard("len(x)").unwrap() == Variable::Number(0.into()));
+    iso.set_meter(Some(Meter::new(1000).with_arithmetic(sa(19, ER::Refuse))));
+    assert!(iso.run_standard("len(x)").is_err());
+    let (s_x, s_e) = (s2(None), s2(Some(R::HalfEven)));
+    let ss = [s_x, s_e, s2(Some(R::HalfAwayFromZero))];
+    let ex_tbl = "1.25 * 0.1 > 0|-|T\n1.25 == 1.20 + 0.05|-|T\n'a' + 'b' == 'ab' and 1.25 * 0.1 > 0|-|T\n(1.25 * 0.1) * 100|e|12.5\n1.005 / 1|a|1.01\n-1.005 / 1|a|-1.01\n1 / 2|x|0.5\n1 / 3|-|E\n1 / 0|-|E\nround(1.005, 2)|-|E\n1e-18 * 0.1|-|E\n79228162514264337593543950335 + 1|-|E\n1 / 3|x|E\n1.005|x|E\n(1 / 3) * 3|e|E";
+    for p in rows(ex_tbl) {
+        let res = eval_ex(p[0], "xea".find(p[1]).map(|i| &ss[i])).ok();
+        let w = (p[2] != "E").then(|| if p[2] == "T" { true.into() } else { num(p[2]) });
+        assert!(res == w);
     }
-    assert!(evaluate(num("1.005"), num("1")).is_err());
+    let r_n = |s: &str| Expression::compile(s).unwrap();
+    let (div, pr) = (r_n("1 / 3"), r_n("1.25 * 0.1 > 0"));
+    let f = div.evaluate_exact_metered(&Value::Null, b, None);
+    let bu = Eb::new(pr.evaluate(&Value::Null, b).unwrap().units_used());
+    let pr_r = pr.evaluate_exact_metered(&Value::Null, bu, None);
+    assert!(div.evaluate(&Value::Null, b).is_ok() && f.result.is_err() && f.units_used > 0);
+    assert!(pr_r.result.is_ok());
+    let mut fi = Isolate::with_environment(Variable::Null);
+    let fm = Meter::new(1_000).with_arithmetic(sa(2, ER::HalfAwayFromZero));
+    fi.set_meter(Some(fm));
+    let f_ok = "round((1 / 2 > 0) ? 1 : 2, 2)|1\nround((1 / 3 > 0) ? 1 : 2, 2)|1\nround(len([1 / 2]), 2)|1\nround(len([1 / 3]), 2)|1\nround(1 / 3, 2)|0.33\nround(1.005, 2)|1.01\nround(-1.005, 2)|-1.01\nround((1 / 3 > 0) ? -1.005 : 1.005, 2)|-1.01\nround((round(1.25, 1) > 1) ? 1 : 2, 2)|1";
+    let fn_ = |s: &str| Variable::Number(s.parse().unwrap());
+    let fok = |p: Vec<&str>| fi.run_standard(p[0]).unwrap() == fn_(p[1]);
+    assert!(rows(f_ok).into_iter().all(fok));
+    let f_bad = "1.005;;-1.005;;round((1.005 > 0) ? 1 : 2, 2);;round(len([1.005]), 2);;round((1 / 2 > 0) ? 1 : 2, 2, 'half_even');;round((1 / 3 > 0) ? 1 : 2, 2, 'half_even');;round((round(1.25, 1) > 1) ? 1 : 2, 2, 'half_even');;round(len([1 / 2]), 2, 'half_even');;round(len([1 / 3]), 2, 'half_even')";
+    assert!(f_bad.split(";;").all(|s| fi.run_standard(s).is_err()));
+    let rate_r = |dn: &str, oc: &str| {
+        let sl = json!({"type":"object","properties":{"currency":{"type":"string","enum":["USD"]},"rate":{"type":"number","nornType":{"kind":"decimal","scale":6,"rounding":"refuse","currencySource":{"links":[],"property":"currency"},"perUnit":{"system":"ucum","code":dn}}},"grams":{"type":"number","nornType":{"kind":"decimal","scale":3,"rounding":"refuse","unit":{"system":"ucum","code":"g"}}}},"required":["currency","rate","grams"],"additionalProperties":false});
+        let rc = "[{actionId:'quote',currency:'USD',value:slice.rate * slice.grams}]";
+        let mut r = cmd_r("demo.rate_pricing", &sl, rc);
+        r["outputSchema"]["properties"]["commands"]["items"] = json!({"type":"object","properties":{"actionId":{"type":"string"},"currency":{"type":"string","enum":[oc]},"value":{"type":"number","nornType":{"kind":"decimal","scale":2,"rounding":"refuse","currencySource":{"links":[],"property":"currency"}}}},"required":["actionId","currency","value"],"additionalProperties":false});
+        r
+    };
+    let rd = admit(&rule(&rate_r("g", "USD")), &no).unwrap();
+    assert!(!rd.assignment_fuel().is_empty());
+    for a in rd.assignment_fuel() {
+        assert!(a.fuel.units > 0 && a.fuel.semantics.len() == 64 && !a.source.is_empty());
+    }
+    let eval_r = |rt, gr| {
+        let sl = vo([("currency", "USD".into()), ("rate", rt), ("grams", gr)]);
+        ru(&rd, sl, 0)
+    };
+    let chk_q = |rt: i32, gr: i32| {
+        let o = eval_r(Value::from(i64::from(rt)), Value::from(i64::from(gr))).unwrap();
+        assert!(c0(&o, "value") == &rv(&(rt * gr).to_string()));
+    };
+    chk_q(15, 20);
+    let bad_r = |u, c| admit(&rule(&rate_r(u, c)), &no).is_err();
+    assert!(bad_r("mg", "USD") && bad_r("g", "EUR") && eval_r(num("1.005"), num("1")).is_err());
+    let admit_gen = |fix: &str, root: &str| {
+        let mut rs = generated_rules(&format!("crates/norn-decisions/tests/fixtures/{fix}.json"));
+        let rt = rs.remove(root).unwrap();
+        rs.retain(|_, r| r.contract == Some(RuleContractV2::SubDecision));
+        admit(&rt, &rs).unwrap()
+    };
     #[cfg(not(target_arch = "wasm32"))]
-    generated(|tc| {
-        let rate = tc.draw(integers(-1_000_i32..=999));
-        let grams = tc.draw(integers(0_i32..=999));
-        assert_quote(rate, grams);
-    });
-}
-
-fn admit_generated_fold(fixture: &str, root: &str) -> AdmittedDecision {
-    let path = format!("crates/norn-decisions/tests/fixtures/{fixture}.json");
-    let rules = support::generated_rules(&path);
-    let helpers = rules
-        .iter()
-        .filter(|(_, rule)| rule.contract == Some(norn_ir::RuleContractV2::SubDecision))
-        .map(|(id, rule)| (id.clone(), rule.clone()))
-        .collect();
-    AdmittedDecision::admit(&rules[root], &helpers, binding()).unwrap()
-}
-
-/// FOLD-AUTHORING-LINEAGE: generated typed folds preserve nested array elements.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn typed_authoring_ordered_fold_executes_the_declared_helper() {
-    let admitted = admit_generated_fold("typed-ordered-fold", "example.fold.total.rule");
-    generated(|tc| {
-        let amounts = tc.draw(gs::vecs(integers(-1000_i64..=1000)).max_size(32));
-        let ids: Vec<_> = (0..amounts.len()).map(|n| format!("id{n:02}")).collect();
-        let items: Vec<_> = ids
-            .iter()
-            .zip(&amounts)
-            .rev()
-            .map(|(id, n)| json!({"id":id,"amount":n}))
-            .collect();
-        let initial = json!({"total":0,"count":0,"ids":[],"segments":[]});
-        let result = fold_output(&admitted, initial, json!(items)).unwrap();
-        let segments: Vec<_> = amounts.iter().map(|n| [n]).collect();
-        let expected = json!({"actionId":"total","state":{"total":amounts.iter().sum::<i64>(), "count":amounts.len(), "ids":ids, "segments":segments}});
-        assert_eq!(
-            result.output.commands[0],
-            exact_record(&expected.to_string())
-        );
-    });
-}
-
-#[test]
-fn cp3_typed_declarations_preserve_sale_scrap_and_melt_allocations() {
-    let admitted = admit_generated_fold("jewelry-folds", "jewelry.fold.plan.rule");
-    let input = json!({
-        "opening":{"resource_code":"a","quantity":100,"unit":"g","currency":null,"valuation_method":"fifo","gross_quantity":100,"purity":1000,"valuation_currency":"USD","book_value":1000},
-        "scrap":{"resource_code":"b","gross":25,"purity":800,"value":180,"unit":"g","currency":"USD"},
-        "sell_quantity":20,"sale_price":300,"threshold":0.005,
-        "products":[
-            {"resource_code":"a-output","gross":99.2,"purity":1000,"kind":"output","unit":"g","currency":"USD"},
-            {"resource_code":"b-loss","gross":0.8,"purity":1000,"kind":"loss","unit":"g","currency":"USD"},
-            {"resource_code":"c-byproduct","gross":5,"purity":0,"kind":"byproduct","unit":"g","currency":"USD"}
-        ]
-    });
-    let evaluate = |input: &Json| {
-        run(
-            &admitted,
-            value(input),
-            event(),
-            EvaluationBudget::new(2_000_000),
-        )
+    {
+        let dec_txt = |c: i128, s: u32| {
+            if s == 0 {
+                return c.to_string();
+            }
+            let (f, a) = (10_u128.pow(s), c.unsigned_abs());
+            let w = usize::try_from(s).unwrap();
+            format!("{}{}.{:0w$}", if c < 0 { "-" } else { "" }, a / f, a % f)
+        };
+        let r_ratio = |n: i128, d: i128, m: R| -> Option<i128> {
+            let (q, r) = (n / d, (n % d).abs());
+            let adj = match m {
+                R::Refuse if r != 0 => return None,
+                R::Refuse | R::TowardZero => false,
+                R::HalfEven => 2 * r > d || (2 * r == d && q % 2 != 0),
+                R::HalfAwayFromZero => 2 * r >= d,
+                R::Floor => r != 0 && n < 0,
+            };
+            Some(q + if adj { n.signum() } else { 0 })
+        };
+        const M: &[(R, ER)] = &[
+            (R::Refuse, ER::Refuse),
+            (R::TowardZero, ER::TowardZero),
+            (R::HalfEven, ER::HalfEven),
+            (R::HalfAwayFromZero, ER::HalfAwayFromZero),
+            (R::Floor, ER::Floor),
+        ];
+        let chk_m = |lim, f1, f2, nm| {
+            let m = Meter::new(lim);
+            let mut loc = m.clone();
+            if nm {
+                loc = m.with_arithmetic(sa(2, ER::Refuse));
+            }
+            let r = loc.charge(f1);
+            assert!(r.is_ok() == (f1 <= lim) && m.arithmetic().is_none());
+            if let Err(e) = r {
+                assert!(m.charge(f2) == Err(e) && m.charge(0) == Err(e) && loc.charge(1) == Err(e));
+            } else {
+                let (sum, r2) = (u128::from(f1) + u128::from(f2), m.charge(f2));
+                assert!(m.used() >= f1 && r2.is_ok() == (sum <= u128::from(lim)));
+                match r2 {
+                    Err(e) => assert!(m.charge(0) == Err(e) && m.used() == f1),
+                    Ok(()) => assert!(u128::from(m.used()) == sum),
+                }
+            }
+        };
+        chk_m(u64::MAX, u64::MAX, 1, false);
+        let xty = Type::Decimal {
+            scale: 2,
+            unit: None,
+            rounding: R::Refuse,
+            currency_source: None,
+            per_unit: None,
+        };
+        let o = EnvOptions::default();
+        let ne = ZenTypeEnv::input_only(BTreeMap::from([("x".into(), xty)]), o).unwrap();
+        let ce = ZenTypeEnv::input_only(BTreeMap::new(), o).unwrap();
+        let ev_t = |s: &str, i: &Value, e: &ZenTypeEnv, t: &Type| {
+            let ex = Expression::compile(s).unwrap();
+            let r = ex.evaluate_typed_metered(i, b, e, t);
+            r.result.ok().map(|v| v.into_value())
+        };
+        heg(|tc| {
+            let d = |lo: i32, hi: i32| i128::from(di(&tc, lo, hi));
+            let (u, du) = (|hi: u32| di(&tc, 0_u32, hi), |hi: u64| di(&tc, 0_u64, hi));
+            let d6 = || di(&tc, -1_000_000_i64, 1_000_000);
+            let pd = |c, s| dec_txt(c, s).parse().unwrap();
+            chk_q(di(&tc, -1_000_i32, 999), di(&tc, 0_i32, 999));
+            chk_m(du(9_999), du(19_999), 0, true);
+            chk_m(du(u64::MAX), du(u64::MAX), du(u64::MAX), false);
+            let (sc_, a, b_) = (u(18), d6(), d6());
+            let p = sa(sc_, ER::Refuse);
+            for (op, ex) in [("Add", a + b_), ("Subtract", a - b_)] {
+                let v = p.binary(op, a.into(), b_.into()).unwrap();
+                assert!(p.coefficient(v).unwrap() == i128::from(ex) * 10_i128.pow(sc_));
+            }
+            let (ai, bi, sa_, sb) = (d(i32::MIN, i32::MAX), d(i32::MIN, i32::MAX), u(9), u(9));
+            let (l, r, sm) = (pd(ai, sa_), pd(bi, sb), sa_.max(sb));
+            let (x, y) = (ai * 10_i128.pow(sm - sa_), bi * 10_i128.pow(sm - sb));
+            assert!(ScaledArithmetic::exact_compare(l, r).unwrap() == x.cmp(&y));
+            let (o1, o2) = (("Add", x + y, sm), ("Subtract", x - y, sm));
+            for (op, ex, s) in [o1, o2, ("Multiply", ai * bi, sa_ + sb)] {
+                let res = ScaledArithmetic::exact_binary(op, l, r).unwrap();
+                assert!(res.mantissa() == ex && res.scale() == s);
+            }
+            let (n, ss_, ds, (mode, er)) = (i128::from(d6()), u(18), u(18), M[di(&tc, 0_usize, 4)]);
+            let rp_ = sa(ds, er);
+            let r1 = rp_.rescale(pd(n, ss_)).ok();
+            let got = r1.map(|v| rp_.coefficient(v).unwrap());
+            assert!(got == r_ratio(n * 10_i128.pow(ds), 10_i128.pow(ss_), mode));
+            let (da, db) = (d(-10_000, 9_999), d(1, 99));
+            let wd = r_ratio(da * 100, db, mode).map(|v| num(&dec_txt(v, 2)));
+            assert!(eval_ex(&format!("{da} / {db}"), Some(&s2(Some(mode)))).ok() == wd);
+            let (pa, pb) = (d(-1_000, 999), d(-1_000, 999));
+            let inp = vo([("input", vo([("x", num(&dec_txt(pa, 2)))]))]);
+            let gp = ev_t(&format!("input.x * {pb} > 0"), &inp, &ne, &Type::Bool);
+            assert!(gp == Some(Value::Bool(pa * pb > 0)));
+            let rnum: Number = dec_txt(d(-10_000, 9_999), u(28)).parse().unwrap();
+            let sp = mode.canonical_field().unwrap_or("refuse");
+            let wr = rescale_decimal(&s2(Some(mode)), &rnum).ok();
+            let expr = format!("round({}, 2, '{sp}')", rnum.as_str());
+            assert!(ev_t(&expr, &Value::Null, &ce, &Type::Number) == wr.map(Value::Number));
+        });
+        let adm = admit_gen("typed-ordered-fold", "example.fold.total.rule");
+        heg(|tc| {
+            let g = gs::vecs(gs::integers::<i64>().min_value(-1000).max_value(1000)).max_size(32);
+            let amts = tc.draw(g);
+            let ids: Vec<_> = (0..amts.len()).map(|n| format!("id{n:02}")).collect();
+            let f = |(id, n): (&String, &i64)| json!({"id": id, "amount": n});
+            let its: Vec<_> = ids.iter().zip(&amts).rev().map(f).collect();
+            let sj = json!({"items":its,"initial":{"total":0,"count":0,"ids":[],"segments":[]}});
+            let res = ru(&adm, value(&sj), 2_000_000).unwrap();
+            let ej = json!({"actionId":"total","state":{"total":amts.iter().sum::<i64>(),"count":amts.len(),"ids":ids,"segments":amts.iter().map(|n| [n]).collect::<Vec<_>>()}});
+            assert!(RV::Object(res.output.commands[0].clone()) == rv(&ej.to_string()));
+        });
+    }
+    let jw = admit_gen("jewelry-folds", "jewelry.fold.plan.rule");
+    let inp = json!({"opening":{"resource_code":"a","quantity":100,"unit":"g","currency":null,"valuation_method":"fifo","gross_quantity":100,"purity":1000,"valuation_currency":"USD","book_value":1000},"scrap":{"resource_code":"b","gross":25,"purity":800,"value":180,"unit":"g","currency":"USD"},"sell_quantity":20,"sale_price":300,"threshold":0.005,"products":[{"resource_code":"a-output","gross":99.2,"purity":1000,"kind":"output","unit":"g","currency":"USD"},{"resource_code":"b-loss","gross":0.8,"purity":1000,"kind":"loss","unit":"g","currency":"USD"},{"resource_code":"c-byproduct","gross":5,"purity":0,"kind":"byproduct","unit":"g","currency":"USD"}]});
+    let eval_j = |x: &Json| ru(&jw, value(x), 2_000_000);
+    let res = eval_j(&inp)?;
+    assert!(res.output.facts.is_empty() && res.output.timers.is_empty());
+    let plan = RV::Object(res.output.commands[0].clone());
+    let ptrs = "/complete=true /needs_approval=true /sale_price=300 /sale/fine=20 /sale/value=200 /sale/residual=80 /sale/residual_value=800 /receipt/fine=20 /receipt/gross=25 /receipt/value=180 /funding/fine=100 /funding/gross=105 /funding/value=980 /funding/residual=0 /funding/residual_value=0 /melt/remaining_fine=0 /melt/remaining_gross=0 /melt/remaining_value=0 /melt/allocations/0/value=972.16 /melt/allocations/1/value=7.84 /melt/allocations/2/value=0 /melt/loss=0.8";
+    for kv in ptrs.split_whitespace() {
+        let (p, v) = kv.split_once('=').unwrap();
+        assert!(plan.pointer(p) == Some(&rv(v)));
+    }
+    let (mut reord, mut bnd, mut miss) = (inp.clone(), inp.clone(), inp.clone());
+    reord["products"].as_array_mut().unwrap().reverse();
+    assert!(eval_j(&reord)?.output == res.output);
+    (bnd["products"][0]["gross"], bnd["products"][1]["gross"]) = (json!(99.5), json!(0.5));
+    let (bo, ab) = (eval_j(&bnd)?, |e: &Evaluated, k| c0(e, k).as_bool());
+    assert!(ab(&bo, "needs_approval") == Some(false) && ab(&bo, "complete") == Some(true));
+    let chg = |p: &str, v: Json| {
+        let mut s = inp.clone();
+        (*s.pointer_mut(p).unwrap() = v, s).1
     };
-    let result = evaluate(&input).unwrap();
-    assert!(result.output.facts.is_empty() && result.output.timers.is_empty());
-    let plan = RuntimeValue::Object(result.output.commands[0].clone());
-    for (path, expected) in [
-        ("/complete", "true"),
-        ("/needs_approval", "true"),
-        ("/sale_price", "300"),
-        ("/sale/fine", "20"),
-        ("/sale/value", "200"),
-        ("/sale/residual", "80"),
-        ("/sale/residual_value", "800"),
-        ("/receipt/fine", "20"),
-        ("/receipt/gross", "25"),
-        ("/receipt/value", "180"),
-        ("/funding/fine", "100"),
-        ("/funding/gross", "105"),
-        ("/funding/value", "980"),
-        ("/funding/residual", "0"),
-        ("/funding/residual_value", "0"),
-        ("/melt/remaining_fine", "0"),
-        ("/melt/remaining_gross", "0"),
-        ("/melt/remaining_value", "0"),
-        ("/melt/allocations/0/value", "972.16"),
-        ("/melt/allocations/1/value", "7.84"),
-        ("/melt/allocations/2/value", "0"),
-        ("/melt/loss", "0.8"),
-    ] {
-        assert_eq!(
-            plan.pointer(path),
-            Some(&RuntimeValue::from_json_text(expected).unwrap()),
-            "{path}"
-        );
+    miss["products"].as_array_mut().unwrap().remove(1);
+    assert!(ab(&eval_j(&miss)?, "complete") == Some(false));
+    assert!(ab(&eval_j(&chg("/opening/purity", json!(1100)))?, "complete") == Some(false));
+    let ov_s = r#"{"opening":{"resource_code":"a","quantity":2,"unit":"g","currency":null,"valuation_method":"fifo","gross_quantity":2,"purity":1000,"valuation_currency":"USD","book_value":2},"scrap":{"resource_code":"b","gross":2,"purity":1000,"value":2,"unit":"g","currency":"USD"},"sell_quantity":1,"sale_price":300,"threshold":0.005,"products":[{"resource_code":"a-output","gross":2,"purity":1000,"kind":"output","unit":"g","currency":"USD"},{"resource_code":"b-loss","gross":1,"purity":1000,"kind":"loss","unit":"g","currency":"USD"}]}"#;
+    assert!(eval_j(&chg("/opening/unit", json!("kg"))).is_err() && eval_j(&j(ov_s)).is_err());
+    let sp_r = eval_j(&chg("/scrap/purity", json!(1100)));
+    assert!(sp_r.map_or(true, |r| ab(&r, "complete") == Some(false)));
+    let sl_s = r#"{"flag":{"type":"boolean"},"hours":{"type":"number","nornType":{"kind":"decimal","scale":2,"rounding":"refuse"}},"start_date":{"type":"string"},"end_date":{"type":"string"},"start_ts":{"type":"string"},"end_ts":{"type":"string"},"divisor":{"type":"integer"}}"#;
+    let tc = "[{actionId:'allocate',valid:(slice.hours >= 0.00) and (date(slice.start_date) < date(slice.end_date)),value:slice.flag ? seconds_between(timestamp(slice.start_ts), timestamp(slice.end_ts)) / slice.divisor : slice.hours}]";
+    let mut tr = cmd_r("demo.temporal_decimal_assignment", &cs(sl_s), tc);
+    tr["outputSchema"]["properties"]["commands"]["items"] = json!({"type":"object","properties":{"actionId":{"type":"string"},"valid":{"type":"boolean"},"value":{"type":"number","nornType":{"kind":"decimal","scale":2,"rounding":"half_even"}}},"required":["actionId","valid","value"],"additionalProperties":false});
+    let td = admit(&rule(&tr), &no)?;
+    let t_rows = "true|2026-01-01|2026-01-05|3|1|0.33\nfalse|2026-01-05|2026-01-01|3|0|8.5\ntrue|2026-01-01|2026-01-05|0|-|-";
+    let to_p = |e: Evaluated| (c0(&e, "valid").as_bool(), c0(&e, "value").clone());
+    for p in rows(t_rows) {
+        let sj = json!({"flag":p[0]=="true","hours":8.5,"start_date":p[1],"end_date":p[2],"start_ts":"2026-03-09T14:00:00Z","end_ts":"2026-03-09T14:00:01Z","divisor":p[3].parse::<i64>().unwrap()});
+        let exp = (p[5] != "-").then(|| (Some(p[4] == "1"), rv(p[5])));
+        assert!(ru(&td, value(&sj), 0).ok().map(to_p) == exp);
     }
-    let mut reordered = input.clone();
-    reordered["products"].as_array_mut().unwrap().reverse();
-    assert_eq!(evaluate(&reordered).unwrap().output, result.output);
-    let mut boundary = input.clone();
-    boundary["products"][0]["gross"] = json!(99.5);
-    boundary["products"][1]["gross"] = json!(0.5);
-    let command = &evaluate(&boundary).unwrap().output.commands[0];
-    assert_eq!(command["needs_approval"].as_bool(), Some(false));
-    assert_eq!(command["complete"].as_bool(), Some(true));
-    let changed = |path, value| {
-        let mut sample = input.clone();
-        *sample.pointer_mut(path).unwrap() = value;
-        sample
-    };
-    let mut missing_loss = input.clone();
-    missing_loss["products"].as_array_mut().unwrap().remove(1);
-    for sample in [missing_loss, changed("/opening/purity", json!(1100))] {
-        let result = evaluate(&sample).unwrap();
-        assert_eq!(result.output.commands[0]["complete"].as_bool(), Some(false));
+    let rf = r#"{"ruleFile":"registry/packs/time/artifacts/time.window.materialize.rule.json"}"#;
+    let wsl_s = r#"{"start_local_at":{"type":"string"},"end_local_at":{"type":"string"},"iana_timezone":{"type":"string"},"dst_policy":{"type":"string","enum":["reject","earlier","later"]}}"#;
+    let wc = "[{actionId: 'time.window.materialize_interval', starts_at: window.starts_at, ends_at: window.ends_at, duration_seconds: window.duration_seconds, proper_interval: window.proper_interval}]";
+    let cc = json!({"key":"time.window.materialize.rule","inputField":"slice","outputPath":"window","passThrough":true});
+    let mut wr = cmd_r("time.window.materialize_harness", &cs(wsl_s), wc);
+    wr["outputSchema"]["properties"]["commands"]["items"] = json!({"type":"object","properties":{"actionId":{"type":"string"},"starts_at":{"type":"string"},"ends_at":{"type":"string"},"duration_seconds":{"type":"number"},"proper_interval":{"type":"boolean"}},"required":["actionId","starts_at","ends_at","duration_seconds","proper_interval"],"additionalProperties":false});
+    ins_call(&mut wr, "call", &cc);
+    let wroot = rule(&wr);
+    let wsubs = sub1("time.window.materialize.rule", rule(&j(rf)));
+    let wd = admit(&wroot, &wsubs)?;
+    let wj = |s, e, p| json!({"start_local_at":s,"end_local_at":e,"iana_timezone":"America/New_York","dst_policy":p});
+    let eval_w = |s, e, p| ru(&wd, value(&wj(s, e, p)), 0);
+    let w_ok = "2026-06-15T09:00:00|2026-06-15T17:00:00|reject|2026-06-15T13:00:00Z|2026-06-15T21:00:00Z|28800|1\n2026-06-15T17:00:00|2026-06-15T09:00:00|reject|2026-06-15T21:00:00Z|2026-06-15T13:00:00Z|-28800|0\n2026-11-01T01:30:00|2026-11-01T09:30:00|earlier|2026-11-01T05:30:00Z|2026-11-01T14:30:00Z|32400|1\n2026-11-01T01:30:00|2026-11-01T09:30:00|later|2026-11-01T06:30:00Z|2026-11-01T14:30:00Z|28800|1";
+    for p in rows(w_ok) {
+        let wo = eval_w(p[0], p[1], p[2])?;
+        let (a, b_) = (c0(&wo, "starts_at").as_str(), c0(&wo, "ends_at").as_str());
+        assert!(a == Some(p[3]) && b_ == Some(p[4]) && c0(&wo, "duration_seconds") == &rv(p[5]));
+        assert!(c0(&wo, "proper_interval").as_bool() == Some(p[6] == "1"));
     }
-    assert!(evaluate(&changed("/opening/unit", json!("kg"))).is_err());
-    let mut inexact_ratio = input.clone();
-    inexact_ratio["opening"]["quantity"] = json!(2);
-    inexact_ratio["opening"]["gross_quantity"] = json!(2);
-    inexact_ratio["opening"]["book_value"] = json!(2);
-    inexact_ratio["sell_quantity"] = json!(1);
-    inexact_ratio["scrap"]["gross"] = json!(2);
-    inexact_ratio["scrap"]["purity"] = json!(1000);
-    inexact_ratio["scrap"]["value"] = json!(2);
-    inexact_ratio["products"] = json!([
-        {"resource_code":"a-output","gross":2,"purity":1000,"kind":"output","unit":"g","currency":"USD"},
-        {"resource_code":"b-loss","gross":1,"purity":1000,"kind":"loss","unit":"g","currency":"USD"}
-    ]);
-    assert!(evaluate(&inexact_ratio).is_err());
-    if let Ok(result) = evaluate(&changed("/scrap/purity", json!(1100))) {
-        assert_eq!(result.output.commands[0]["complete"].as_bool(), Some(false));
+    let w_bad = "2026-03-08T02:30:00|2026-03-08T10:30:00|reject|gap\n2026-03-08T02:30:00|2026-03-08T10:30:00|earlier|gap\n2026-03-08T02:30:00|2026-03-08T10:30:00|later|gap\n2026-11-01T01:30:00|2026-11-01T09:30:00|reject|ambiguous";
+    for p in rows(w_bad) {
+        let o = eval_w(p[0], p[1], p[2]);
+        let ok = matches!(o, Err(DE::Strict { site: StrictSite::DecisionTableOutput, message, .. }) if message.to_lowercase().contains(p[3]));
+        assert!(ok);
     }
-}
-
-#[test]
-fn val_exact_decision_assignment_admits_and_evaluates_temporal_and_decimal_expressions()
--> Result<(), Box<dyn std::error::Error>> {
-    let decimal_site = |mode| json!({"type":"number", "nornType":scale_two_site(Some(mode))});
-    let slice = closed(&json!({
-        "flag": { "type": "boolean" },
-        "hours": decimal_site(Rounding::Refuse),
-        "start_date": { "type": "string" },
-        "end_date": { "type": "string" },
-        "start_ts": { "type": "string" },
-        "end_ts": { "type": "string" },
-        "divisor": { "type": "integer" }
-    }));
-    let mut root = commands_rule(
-        "demo.temporal_decimal_assignment",
-        &slice,
-        "[{actionId:'allocate',valid:(slice.hours >= 0.00) and (date(slice.start_date) < date(slice.end_date)),value:slice.flag ? seconds_between(timestamp(slice.start_ts), timestamp(slice.end_ts)) / slice.divisor : slice.hours}]",
-    );
-    root["outputSchema"]["properties"]["commands"]["items"] = closed(&json!({
-        "actionId": { "type": "string" },
-        "valid": { "type": "boolean" },
-        "value": decimal_site(Rounding::HalfEven)
-    }));
-
-    let parsed_rule: norn_ir::RuleRoot = serde_json::from_value(root)?;
-    let decision = AdmittedDecision::admit(&parsed_rule, &BTreeMap::new(), binding())
-        .map_err(|err| format!("admit temporal/decimal decision: {err:?}"))?;
-
-    for (flag, start_date, end_date, divisor, expected) in [
-        (true, "2026-01-01", "2026-01-05", 3, Some((true, "0.33"))),
-        (false, "2026-01-05", "2026-01-01", 3, Some((false, "8.5"))),
-        (true, "2026-01-01", "2026-01-05", 0, None),
-    ] {
-        let slice = Value::object([
-            ("flag", Value::Bool(flag)),
-            ("hours", num("8.50")),
-            ("start_date", Value::from(start_date)),
-            ("end_date", Value::from(end_date)),
-            ("start_ts", Value::from("2026-03-09T14:00:00Z")),
-            ("end_ts", Value::from("2026-03-09T14:00:01Z")),
-            ("divisor", Value::from(i64::from(divisor))),
-        ]);
-        let outcome = run_default(&decision, slice);
-        if let Some((valid, amount)) = expected {
-            let evaluated = outcome?;
-            let command = evaluated
-                .output
-                .commands
-                .first()
-                .ok_or("expected one command")?;
-            assert_eq!(
-                command.get("valid").and_then(RuntimeValue::as_bool),
-                Some(valid)
-            );
-            assert_eq!(
-                command.get("value"),
-                Some(&RuntimeValue::from_json_text(amount)?)
-            );
-        } else {
-            assert!(outcome.is_err(), "zero divisor");
-        }
-    }
-
-    Ok(())
-}
-
-#[test]
-fn ordered_fold_two_arg_round_preserves_fold_policy_in_conditions_and_call_args()
--> Result<(), Box<dyn std::error::Error>> {
-    use zen_engine::{
-        Isolate, Variable,
-        meter::Meter,
-        scaled::{Rounding, ScaledArithmetic},
-    };
-
-    let mut isolate = Isolate::with_environment(Variable::Null);
-    let profile = ScaledArithmetic {
-        scale: 2,
-        rounding: Rounding::HalfAwayFromZero,
-    };
-    isolate.set_meter(Some(Meter::new(1_000).with_arithmetic(profile)));
-
-    for (source, expected) in [
-        ("round((1 / 2 > 0) ? 1 : 2, 2)", "1"),
-        ("round((1 / 3 > 0) ? 1 : 2, 2)", "1"),
-        ("round(len([1 / 2]), 2)", "1"),
-        ("round(len([1 / 3]), 2)", "1"),
-        ("round(1 / 3, 2)", "0.33"),
-        ("round(1.005, 2)", "1.01"),
-        ("round(-1.005, 2)", "-1.01"),
-        ("round((1 / 3 > 0) ? -1.005 : 1.005, 2)", "-1.01"),
-        ("round((round(1.25, 1) > 1) ? 1 : 2, 2)", "1"),
-    ] {
-        let actual = isolate
-            .run_standard(source)
-            .map_err(|error| format!("{source}: {error:?}"))?;
-        assert_eq!(actual, Variable::Number(expected.parse()?), "{source}");
-    }
-
-    for overscale_refusal in [
-        "1.005",
-        "-1.005",
-        "round((1.005 > 0) ? 1 : 2, 2)",
-        "round(len([1.005]), 2)",
-    ] {
-        assert!(
-            isolate.run_standard(overscale_refusal).is_err(),
-            "fold meter must refuse non-rescale over-scale literal `{overscale_refusal}`"
-        );
-    }
-
-    for isolated_refusal in [
-        "round((1 / 2 > 0) ? 1 : 2, 2, 'half_even')",
-        "round((1 / 3 > 0) ? 1 : 2, 2, 'half_even')",
-        "round((round(1.25, 1) > 1) ? 1 : 2, 2, 'half_even')",
-        "round(len([1 / 2]), 2, 'half_even')",
-        "round(len([1 / 3]), 2, 'half_even')",
-    ] {
-        assert!(
-            isolate.run_standard(isolated_refusal).is_err(),
-            "explicit 3-arg round must isolate `{isolated_refusal}` even under fold meter"
-        );
-    }
-
-    Ok(())
-}
-
-fn window_rules() -> (norn_ir::RuleRoot, BTreeMap<String, norn_ir::RuleRoot>) {
-    const KEY: &str = "time.window.materialize.rule";
-    let sub = rule(
-        &json!({"ruleFile": "registry/packs/time/artifacts/time.window.materialize.rule.json"}),
-    );
-    let string = json!({"type": "string"});
-    let mut root = commands_rule(
-        "time.window.materialize_harness",
-        &closed(&json!({
-            "start_local_at": string, "end_local_at": string, "iana_timezone": string,
-            "dst_policy": {"type": "string", "enum": ["reject", "earlier", "later"]}
-        })),
-        "[{actionId: 'time.window.materialize_interval', starts_at: window.starts_at, ends_at: window.ends_at, duration_seconds: window.duration_seconds, proper_interval: window.proper_interval}]",
-    );
-    root["outputSchema"]["properties"]["commands"]["items"] = closed(&json!({
-        "actionId": string, "starts_at": string, "ends_at": string,
-        "duration_seconds": {"type": "number"}, "proper_interval": {"type": "boolean"}
-    }));
-    insert_call(
-        &mut root,
-        "call",
-        json!({
-            "key": KEY, "inputField": "slice", "outputPath": "window", "passThrough": true
-        }),
-    );
-    (rule(&root), BTreeMap::from([(KEY.to_owned(), sub)]))
-}
-
-#[test]
-fn time_window_decision_truth_table() {
-    let (root, subs) = window_rules();
-    let decision = AdmittedDecision::admit(&root, &subs, binding()).unwrap();
-    let eval = |start, end, policy| {
-        run(
-            &decision,
-            value(&json!({
-                "start_local_at": start, "end_local_at": end, "iana_timezone": "America/New_York", "dst_policy": policy
-            })),
-            event(),
-            EvaluationBudget::default(),
-        )
-    };
-
-    let workday = ("2026-06-15T09:00:00", "2026-06-15T17:00:00");
-    let fold = ("2026-11-01T01:30:00", "2026-11-01T09:30:00");
-    for ((start, end), policy, starts, ends, seconds, proper) in [
-        (
-            workday,
-            "reject",
-            "2026-06-15T13:00:00Z",
-            "2026-06-15T21:00:00Z",
-            "28800",
-            true,
-        ),
-        (
-            (workday.1, workday.0),
-            "reject",
-            "2026-06-15T21:00:00Z",
-            "2026-06-15T13:00:00Z",
-            "-28800",
-            false,
-        ),
-        (
-            fold,
-            "earlier",
-            "2026-11-01T05:30:00Z",
-            "2026-11-01T14:30:00Z",
-            "32400",
-            true,
-        ),
-        (
-            fold,
-            "later",
-            "2026-11-01T06:30:00Z",
-            "2026-11-01T14:30:00Z",
-            "28800",
-            true,
-        ),
-    ] {
-        let output = eval(start, end, policy).unwrap();
-        let command = &output.output.commands[0];
-        assert_eq!(command["starts_at"].as_str(), Some(starts));
-        assert_eq!(command["ends_at"].as_str(), Some(ends));
-        assert_eq!(
-            command["duration_seconds"],
-            RuntimeValue::from_json_text(seconds).unwrap()
-        );
-        assert_eq!(command["proper_interval"].as_bool(), Some(proper));
-    }
-
-    let gap = ("2026-03-08T02:30:00", "2026-03-08T10:30:00");
-    for ((start, end), policy, text) in [
-        (gap, "reject", "gap"),
-        (gap, "earlier", "gap"),
-        (gap, "later", "gap"),
-        (fold, "reject", "ambiguous"),
-    ] {
-        let refusal = eval(start, end, policy).unwrap_err();
-        assert!(
-            matches!(&refusal, DecisionError::Strict { site: StrictSite::DecisionTableOutput, message, .. }
-                if message.to_lowercase().contains(text)),
-            "{start}, {policy}: {refusal:?}"
-        );
-    }
-}
-
-#[test]
-fn edmonton_2025b_and_2026c_decision_evaluation_and_mismatch_refusal() -> Built<()> {
-    use norn_decisions::evaluate_in;
-    use norn_expr::temporal::TzdbBundle;
-
-    let (root, subs) = window_rules();
-    let older = TzdbBundle::v2025b();
-    let newer = TzdbBundle::v2026c();
-    let input = value(&json!({
-        "start_local_at": "2026-12-31T23:30:00", "end_local_at": "2027-01-01T00:30:00",
-        "iana_timezone": "America/Edmonton", "dst_policy": "reject"
-    }));
-    let budget = EvaluationBudget::default();
-    for (bundle, wrong_bundle, expected) in [
-        (older, newer, "2027-01-01T06:30:00Z"),
-        (newer, older, "2027-01-01T05:30:00Z"),
-    ] {
-        let decision = AdmittedDecision::admit_in(&root, &subs, binding(), bundle)?;
-        assert_eq!(decision.tzdb_sha256(), bundle.sha256());
-        let slice = decision.validate_slice(input.clone())?;
-        let event = decision.type_event(event())?;
-        let output = evaluate_in(&decision, &slice, &event, budget, bundle)?;
-        let command = output.output.commands.first().ok_or("missing command")?;
-        assert_eq!(
-            command.get("starts_at").and_then(RuntimeValue::as_str),
-            Some(expected)
-        );
-        assert!(matches!(
-            evaluate_in(&decision, &slice, &event, budget, wrong_bundle),
-            Err(DecisionError::TzdbMismatch { .. })
-        ));
-        if bundle.sha256() == newer.sha256() {
-            assert!(matches!(
-                evaluate(&decision, &slice, &event, budget),
-                Err(DecisionError::TzdbMismatch { .. })
-            ));
-        }
+    let (older, newer) = (Tz::v2025b(), Tz::v2026c());
+    let ej = json!({"start_local_at":"2026-12-31T23:30:00","end_local_at":"2027-01-01T00:30:00","iana_timezone":"America/Edmonton","dst_policy":"reject"});
+    let ed_in = value(&ej);
+    let (ea, eb) = ("2027-01-01T06:30:00Z", "2027-01-01T05:30:00Z");
+    for (bundle, wrong, exp) in [(older, newer, ea), (newer, older, eb)] {
+        let d = AD::admit_in(&wroot, &wsubs, binding(), bundle)?;
+        let sl = d.validate_slice(ed_in.clone())?;
+        let e = d.type_event(vo([("kind", "k".into())]))?;
+        let o = evaluate_in(&d, &sl, &e, b, bundle)?;
+        assert!(d.tzdb_sha256() == bundle.sha256() && c0(&o, "starts_at").as_str() == Some(exp));
+        eh(evaluate_in(&d, &sl, &e, b, wrong), "TzdbMismatch");
+        (bundle.sha256() == newer.sha256()).then(|| eh(evaluate(&d, &sl, &e, b), "TzdbMismatch"));
     }
     Ok(())
 }

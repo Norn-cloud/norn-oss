@@ -1,1868 +1,628 @@
+//! Regression checks for protected obligation challenges, frames, specialisation, and retained layers.
 #![allow(
     clippy::expect_used,
     clippy::indexing_slicing,
     missing_docs,
     reason = "protected challenge regression tests"
 )]
+
 use crate::ir_fixture as ir;
-use norn_checker::obligations::specialisation::{PriorEvidence, SpecialisationChallenge};
-use norn_checker::obligations::{ApprovedContract, Challenge, ChallengeError, DefinitionSource};
-use norn_checker::verification::LawWriter;
+use norn_checker::obligations::evidence::{EvidencePins, EvidenceRecord, EvidenceTool};
+use norn_checker::obligations::specialisation::{PROJECTED_RULE, PriorEvidence, RULE as SPEC_RULE};
+use norn_checker::obligations::{
+    ApprovedContract as App, Challenge, ChallengeError as E, DefinitionSource as Src,
+    GENERATOR_PROFILE, RetainedLayer, RetainedLayers,
+};
+use norn_checker::verification::LawWriter as W;
+use norn_ir::ArtifactEnvelope as Env;
+use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::collections::BTreeSet;
 
-fn pool() -> Vec<Value> {
-    let mut entities: Vec<Value> =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json"))
-            .expect("entities");
-    entities.extend(
-        serde_json::from_str::<Vec<Value>>(include_str!("../../../fixtures/law-ir/laws.json"))
-            .expect("laws"),
-    );
-    entities
+type Reg = BTreeSet<norn_ir::PropertyTypeName>;
+
+const SHIP: &str = "erpnext.no_unpaid_ship.law";
+const AMT: &str = "erpnext.approved_amount.law";
+const RULE_P: &str = r#"{"ruleId":"erpnext.identity","ruleVersion":"2.0","contract":"sub_decision","scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"approved":{"type":"boolean"}},"required":["approved"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"approved":{"type":"boolean"}},"required":["approved"]},"graph":{"nodes":[{"id":"input","name":"input","type":"inputNode"},{"id":"output","name":"output","type":"outputNode"}],"edges":[{"id":"edge","sourceId":"input","targetId":"output"}]}}"#;
+const ACT_P: &str = r#"{"actionId":"A","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"targetId":{"type":"string"}},"required":["targetId"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"targetId":{"type":"string"}},"required":["targetId"]},"writes":[{"entityKind":"K","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"targetId","objectKind":"K","entityArtifactId":"E","entityArtifactVersion":"0.1.0","lifecycle":"status","transition":"T"}}"#;
+
+fn j(s: &str) -> Value {
+    serde_json::from_str(s).expect("j")
 }
-fn source(pool: &[Value]) -> DefinitionSource {
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> = pool
-        .iter()
-        .map(|v| serde_json::from_value(v.clone()).expect("artifact"))
-        .collect();
-    let findings = crate::checker_fixture::check_set(&artifacts, &[]);
-    assert_eq!(
-        findings,
-        [],
-        "fixture must be admitted: {:?}",
-        findings
-            .iter()
-            .map(|d| (&d.code, &d.message))
-            .collect::<Vec<_>>()
-    );
-    DefinitionSource::parse(&serde_json::to_string(pool).expect("source"), "[]")
-        .expect("exact source")
+fn ts(v: &(impl serde::Serialize + ?Sized)) -> String {
+    serde_json::to_string(v).expect("s")
 }
-fn approve(source: &DefinitionSource) -> ApprovedContract {
-    ApprovedContract::approve(source,&BTreeSet::new(),json!({"expression":"norn-zen/6","numeric":"exact-decimal","time":"logical-millis","missing":"distinct-null","refusal":"atomic"}),json!({"axioms":[],"host":"single-cell"}),json!({"required":"checked-proof","checker":"not-yet-qualified"})).expect("approved admitted set")
-}
-#[test]
-fn required_inventory_is_reconstructed_and_every_mutated_echo_is_rejected() {
-    let source = source(&pool());
-    let authority = approve(&source);
-    let challenge = authority
-        .challenge(&source, &BTreeSet::new())
-        .expect("challenge");
-    assert!(challenge.writers().contains(&LawWriter::Transition {
-        object_type: "erpnext.SalesOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into()
-    }));
-    assert!(challenge.writers().contains(&LawWriter::Transition {
-        object_type: "erpnext.PurchaseOrder".into(),
-        property: "status".into(),
-        transition: "approved".into()
-    }));
-    challenge
-        .bind_submission(challenge.body())
-        .expect("exact echo binds");
-    let goals = challenge.body()["obligations"].as_array().expect("goals");
-    for i in 0..goals.len() {
-        let mut omitted = challenge.body().clone();
-        omitted["obligations"]
-            .as_array_mut()
-            .expect("goals")
-            .remove(i);
-        assert_eq!(
-            challenge.bind_submission(&omitted),
-            Err(ChallengeError::InvalidSubmission)
-        );
+fn set(v: &mut Value, ptr: &str, val: Value) {
+    if let Some(s) = v.pointer_mut(ptr) {
+        *s = val;
+    } else {
+        let (p, k) = ptr.rsplit_once('/').expect("ptr");
+        v.pointer_mut(p).expect("p")[k] = val;
     }
-    for (path, value) in [
-        ("/assumptions/axioms", json!(["false"])),
+}
+fn patch(base: &[Value], i: usize, ptr: &str, val: Value) -> Vec<Value> {
+    let mut d = base.to_vec();
+    set(&mut d[i], ptr, val);
+    d
+}
+#[rustfmt::skip]
+fn pool() -> Vec<Value> {
+    let mut d = j(include_str!("../../../fixtures/law-ir/entities.json")).as_array().expect("e").clone();
+    d.extend(j(include_str!("../../../fixtures/law-ir/laws.json")).as_array().expect("l").clone());
+    d
+}
+fn ds(c: &[Value], b: &[Value]) -> Src {
+    Src::parse(&ts(c), &ts(b)).expect("s")
+}
+fn dsc(d: &[Value]) -> Src {
+    let a: Vec<Env> = serde_json::from_value(json!(d)).expect("a");
+    assert_eq!(crate::checker_fixture::check_set(&a, &[]), []);
+    ds(d, &[])
+}
+#[rustfmt::skip]
+fn app(s: &Src) -> App {
+    let p = j(r#"{"expression":"norn-zen/6","numeric":"exact-decimal","time":"logical-millis","missing":"distinct-null","refusal":"atomic"}"#);
+    App::approve(s, &Reg::new(), p, j(r#"{"axioms":[],"host":"single-cell"}"#), j(r#"{"required":"checked-proof"}"#)).expect("a")
+}
+#[rustfmt::skip]
+fn app_err(s: &Src, reg: &Reg) -> Option<E> {
+    App::approve(s, reg, j(r#"{"expression":"norn-zen/6"}"#), j(r#"{"axioms":[]}"#), j(r#"{"required":"checked-proof"}"#)).err()
+}
+fn ch_of(d: &[Value]) -> Challenge {
+    let s = dsc(d);
+    app(&s).challenge(&s, &Reg::new()).expect("c")
+}
+fn goals(c: &Challenge) -> &[Value] {
+    c.body()["obligations"].as_array().expect("g")
+}
+fn writers(c: &Challenge) -> &[Value] {
+    c.body()["writerStatements"].as_array().expect("w")
+}
+fn tr_w(ty: &str, tr: &str) -> W {
+    W::Transition {
+        object_type: ty.into(),
+        property: "status".into(),
+        transition: tr.into(),
+    }
+}
+#[rustfmt::skip]
+fn gpos(c: &Challenge, law: &str, kind: &str, w: Option<&W>) -> usize {
+    let li = c.body()["lawStatements"].as_array().expect("l").iter().position(|r| r["artifactId"] == law).expect("l");
+    let wi = w.map(|w| writers(c).iter().position(|r| r["identity"] == w.to_json()).expect("w"));
+    goals(c).iter().position(|g| g["law"] == json!(li) && g["goal"]["kind"] == kind && wi.is_none_or(|i| g["goal"]["writer"] == json!(i))).expect("g")
+}
+fn inv(c: &Challenge, b: &Value) {
+    assert_eq!(c.bind_submission(b), Err(E::InvalidSubmission));
+}
+fn diff(a: &Challenge, b: &Challenge) {
+    assert_ne!(a.sha256(), b.sha256());
+    inv(a, b.body());
+    inv(b, a.body());
+}
+#[rustfmt::skip]
+fn rule(id: &str) -> Value {
+    let mut r = pool()[3].clone();
+    (r["artifactId"], r["kind"], r["dependencies"], r["payload"]) = (json!(id), json!("rule"), json!([]), j(RULE_P));
+    r
+}
+#[rustfmt::skip]
+fn v2_ext(b0: &Value, ns: &str, prop: &str) -> Value {
+    let mut e = b0.clone();
+    (e["artifactId"], e["namespace"]) = (json!(format!("{ns}.SalesOrder.extension")), json!(ns));
+    let p = json!({"namespace":ns,"target":"erpnext.SalesOrder","properties":[ir::primitive_property(prop,"boolean")]});
+    e["payload"] = ir::entity_extension(p);
+    e
+}
+
+#[test]
+#[rustfmt::skip]
+fn inventory_mutations_registry_weakening_literals_and_limits() {
+    let (docs, r0, so) = (pool(), Reg::new(), tr_w("erpnext.SalesOrder", "shipped"));
+    let s0 = dsc(&docs);
+    let auth = app(&s0);
+    let c0 = auth.challenge(&s0, &r0).expect("ch");
+    assert!(c0.writers().contains(&so) && c0.writers().contains(&tr_w("erpnext.PurchaseOrder", "approved")));
+    c0.bind_submission(c0.body()).expect("echo");
+    for i in 0..goals(&c0).len() {
+        let mut o = c0.body().clone();
+        o["obligations"].as_array_mut().expect("g").remove(i);
+        inv(&c0, &o);
+    }
+    for (p, v) in [
+        ("/assumptions/axioms", j(r#"["false"]"#)),
         ("/semantics/numeric", json!("float")),
         ("/assurance/required", json!("sampled")),
-        ("/obligations/0/goal", json!({"kind":"trivial"})),
+        ("/obligations/0/goal", j(r#"{"kind":"trivial"}"#)),
         ("/obligations/0/statement/rule", json!("trivial")),
         ("/obligations/0/assessment", json!("proven")),
     ] {
-        let mut altered = challenge.body().clone();
-        *altered.pointer_mut(path).expect("path") = value;
-        assert_eq!(
-            challenge.bind_submission(&altered),
-            Err(ChallengeError::InvalidSubmission)
-        );
+        let mut a = c0.body().clone();
+        set(&mut a, p, v);
+        inv(&c0, &a);
     }
-    let mut duplicate = challenge.body().clone();
-    duplicate["obligations"]
-        .as_array_mut()
-        .expect("goals")
-        .push(goals[0].clone());
-    assert_eq!(
-        challenge.bind_submission(&duplicate),
-        Err(ChallengeError::InvalidSubmission)
-    );
-}
+    let mut dup = c0.body().clone();
+    dup["obligations"].as_array_mut().expect("g").push(goals(&c0)[0].clone());
+    inv(&c0, &dup);
 
-#[test]
-fn registry_closure_does_not_bypass_the_existing_receipt_environment_refusal() {
-    let mut pool = pool();
-    pool[0]["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties")
-        .push(json!({"id":"currency", "type":{"kind":"ref", "name":"iso4217.currency_code"}}));
-    let source = DefinitionSource::parse(&serde_json::to_string(&pool).expect("source"), "[]")
-        .expect("exact source");
-    let registry = BTreeSet::from([norn_ir::PropertyTypeName("iso4217.currency_code".into())]);
-    assert_eq!(
-        ApprovedContract::approve(
-            &source,
-            &registry,
-            json!({"expression":"norn-zen/6"}),
-            json!({"axioms":[]}),
-            json!({"required":"checked-proof"}),
-        )
-        .err(),
-        Some(ChallengeError::NotAdmitted)
-    );
-}
-#[test]
-fn laws_and_resolved_reference_contracts_cannot_be_weakened() {
-    let pool = pool();
-    let authority = approve(&source(&pool));
-    for (index, path, value) in [
+    let mut rp = docs.clone();
+    let cur = j(r#"{"id":"currency","type":{"kind":"ref","name":"iso4217.currency_code"}}"#);
+    rp[0]["payload"]["objectType"]["properties"].as_array_mut().expect("p").push(cur);
+    let reg = Reg::from([norn_ir::PropertyTypeName("iso4217.currency_code".into())]);
+    assert_eq!(app_err(&ds(&rp, &[]), &reg), Some(E::NotAdmitted));
+
+    for (i, p, v) in [
         (3, "/payload/response/expression", json!("false")),
         (3, "/payload/condition", json!("false")),
-        (
-            1,
-            "/payload/objectType/invariants/0/expression",
-            json!("true"),
-        ),
+        (1, "/payload/objectType/invariants/0/expression", json!("true")),
     ] {
-        let mut candidate = pool.clone();
-        if path.ends_with("condition") {
-            candidate[index]["payload"]["condition"] = value;
-        } else {
-            *candidate[index].pointer_mut(path).expect("path") = value;
-        }
-        assert_eq!(
-            authority.challenge(&source(&candidate), &BTreeSet::new()),
-            Err(ChallengeError::LawChanged)
-        );
+        assert_eq!(auth.challenge(&dsc(&patch(&docs, i, p, v)), &r0), Err(E::LawChanged));
     }
-    let mut removed = pool;
-    removed.remove(3);
-    assert_eq!(
-        authority.challenge(&source(&removed), &BTreeSet::new()),
-        Err(ChallengeError::LawChanged)
-    );
-}
-#[test]
-fn exact_raw_literals_survive_or_are_refused_before_projection() {
-    let pool = pool();
-    let make = |literal: &str| {
-        let mut candidate = pool.clone();
-        candidate[1]["payload"]["objectType"]["properties"][1]["defaultValue"] =
-            json!("RAW_NUMBER");
-        serde_json::to_string(&candidate)
-            .expect("source")
-            .replace("\"RAW_NUMBER\"", literal)
+    let mut rem = docs.clone();
+    rem.remove(3);
+    assert_eq!(auth.challenge(&dsc(&rem), &r0), Err(E::LawChanged));
+
+    let raw = |lit: &str| {
+        ts(&patch(&docs, 1, "/payload/objectType/properties/1/defaultValue", json!("RAW"))).replace("\"RAW\"", lit)
     };
-    assert!(DefinitionSource::parse(&make("9007199254740992"), "[]").is_ok());
-    for literal in [
-        "1e-999999",
-        "9007199254740993",
-        "1.0000000000000000000000000001",
-    ] {
-        assert_eq!(
-            DefinitionSource::parse(&make(literal), "[]").err(),
-            Some(ChallengeError::LossyInput),
-            "{literal}"
-        );
+    assert!(Src::parse(&raw("9007199254740992"), "[]").is_ok());
+    for lit in ["1e-999999", "9007199254740993", "1.0000000000000000000000000001"] {
+        assert_eq!(Src::parse(&raw(lit), "[]").err(), Some(E::LossyInput));
     }
-    assert_eq!(
-        DefinitionSource::parse("[]", &make("9007199254740993")).err(),
-        Some(ChallengeError::LossyInput)
-    );
-}
-#[test]
-fn stale_source_or_base_and_aggregate_exhaustion_are_not_success() {
-    let mut pool = pool();
-    let initial = source(&pool);
-    let authority = approve(&initial);
-    let old = authority
-        .challenge(&initial, &BTreeSet::new())
-        .expect("old");
-    pool.reverse();
-    let reordered = authority
-        .challenge(&source(&pool), &BTreeSet::new())
-        .expect("new source");
-    assert_ne!(old.sha256(), reordered.sha256());
-    assert_eq!(
-        reordered.bind_submission(old.body()),
-        Err(ChallengeError::InvalidSubmission)
-    );
-    let split = DefinitionSource::parse(
-        &serde_json::to_string(&pool[..pool.len() - 3]).expect("candidate"),
-        &serde_json::to_string(&pool[pool.len() - 3..]).expect("base"),
-    )
-    .expect("split");
-    let based = authority
-        .challenge(&split, &BTreeSet::new())
-        .expect("new base");
-    assert_ne!(based.sha256(), reordered.sha256());
-    assert_eq!(
-        DefinitionSource::parse(&" ".repeat(8_388_609), "[]").err(),
-        Some(ChallengeError::Limit)
-    );
-}
-/// The first three fixture artifacts plus `count` renamed copies of the fourth (a law).
-fn many_laws(count: usize) -> Vec<Value> {
-    let original = pool();
-    let mut laws = original[..3].to_vec();
-    for index in 0..count {
-        let mut law = original[3].clone();
-        law["artifactId"] = json!(format!("erpnext.law_{index}"));
-        law["payload"]["id"] = json!(format!("erpnext.law_{index}"));
-        laws.push(law);
-    }
-    laws
-}
+    assert_eq!(Src::parse("[]", &raw("9007199254740993")).err(), Some(E::LossyInput));
 
-#[test]
-fn aggregate_goal_budget_refuses_before_materializing_per_law_inventory() {
-    let large = many_laws(1_000);
-    let source = source(&large);
-    let authority = approve(&source);
-    assert_eq!(
-        authority.challenge(&source, &BTreeSet::new()),
-        Err(ChallengeError::Limit)
-    );
-}
-fn rule(artifact_id: &str) -> Value {
-    let mut rule = pool()[3].clone();
-    rule["artifactId"] = json!(artifact_id);
-    rule["kind"] = json!("rule");
-    rule["dependencies"] = json!([]);
-    let schema = ir::closed_schema(json!({"approved":{"type":"boolean"}}), &["approved"]);
-    rule["payload"] = json!({"ruleId":"erpnext.identity","ruleVersion":"2.0","contract":"sub_decision","scopeRequired":["orgId","environmentId"],"inputSchema":schema,"outputSchema":schema,"graph":{"nodes":[{"id":"input","name":"input","type":"inputNode"},{"id":"output","name":"output","type":"outputNode"}],"edges":[{"id":"edge","sourceId":"input","targetId":"output"}]}});
-    rule
-}
-#[test]
-fn an_artifact_and_a_transition_with_the_same_display_name_remain_distinct_writers() {
-    let mut pool = pool();
-    let authority = approve(&source(&pool));
-    let id = "erpnext.SalesOrder:status:shipped";
-    pool.push(rule(id));
-    let challenge = authority
-        .challenge(&source(&pool), &BTreeSet::new())
-        .expect("admitted new writer");
-    assert!(challenge.writers().contains(&LawWriter::Artifact {
-        artifact_id: id.into()
-    }));
-    assert!(challenge.writers().contains(&LawWriter::Transition {
-        object_type: "erpnext.SalesOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into()
-    }));
-    let goals = challenge.body()["obligations"].as_array().expect("goals");
-    let writers = challenge.body()["writerStatements"]
-        .as_array()
-        .expect("writer statements");
-    assert!(
-        goals
-            .iter()
-            .any(|g| g["goal"]["writer"].as_u64().is_some_and(|index| writers
-                [usize::try_from(index).expect("writer index")]["identity"]["kind"]
-                == "artifact"))
-    );
-    assert!(
-        goals
-            .iter()
-            .any(|g| g["goal"]["writer"].as_u64().is_some_and(|index| writers
-                [usize::try_from(index).expect("writer index")]["identity"]["kind"]
-                == "transition"))
-    );
-}
-#[test]
-fn huge_writer_ids_cannot_multiply_into_unbounded_goal_allocations() {
-    let mut pool = many_laws(500);
-    pool.push(rule(&"w".repeat(4_194_304)));
-    assert_eq!(
-        DefinitionSource::parse(&serde_json::to_string(&pool).expect("source"), "[]").err(),
-        Some(ChallengeError::Limit)
-    );
-}
-#[test]
-fn dependency_fanout_does_not_copy_a_large_source_id_per_edge() {
-    let mut pool = pool();
-    let mut large = rule(&"w".repeat(4_194_304));
-    let mut dependencies = Vec::new();
-    for index in 0..500 {
-        let id = format!("erpnext.writer_{index}");
-        dependencies.push(json!({"artifactId":id,"kind":"rule","version":"0.1.0","required":true}));
-        pool.push(rule(&id));
-    }
-    large["dependencies"] = json!(dependencies);
-    pool.push(large);
-    let typed: Vec<norn_ir::ArtifactEnvelope> = pool
-        .iter()
-        .map(|v| serde_json::from_value(v.clone()).expect("artifact"))
-        .collect();
-    let closure = norn_checker::verification::conservative_closure(
-        &typed[3],
-        &typed,
-        &BTreeSet::new(),
-        norn_datalog::graph::Budget {
-            max_nodes: 1024,
-            max_edges: 4096,
-            max_steps: 65_536,
-        },
-    )
-    .expect("borrowed dependency graph");
-    assert_eq!(closure.artifacts.len(), typed.len());
-    assert_eq!(
-        DefinitionSource::parse(&serde_json::to_string(&pool).expect("source"), "[]").err(),
-        Some(ChallengeError::Limit)
-    );
-}
+    let mut rev = docs.clone();
+    rev.reverse();
+    let rch = auth.challenge(&dsc(&rev), &r0).expect("r");
+    diff(&c0, &rch);
+    let split = rev.len().checked_sub(3).expect("three base artifacts");
+    let (candidate, base) = rev.split_at(split);
+    let sp = ds(candidate, base);
+    assert_ne!(auth.challenge(&sp, &r0).expect("s").sha256(), rch.sha256());
 
-#[test]
-fn goal_byte_preflight_is_independent_of_goal_count_and_ingress_limits() {
-    let mut pool = many_laws(50);
-    let authority = approve(&source(&pool));
-    for index in 0..100 {
-        pool.push(rule(&format!("writer_{index}_{}", "w".repeat(256))));
-    }
-    assert_eq!(
-        authority.challenge(&source(&pool), &BTreeSet::new()),
-        Err(ChallengeError::Limit)
-    );
-}
-
-fn frame_pool() -> Vec<Value> {
-    let mut pool = pool();
-    pool[3]["payload"]["modality"] = json!({"kind":"always"});
-    pool[3]["payload"]["response"]["expression"] = json!("self.paid == true");
-    pool
-}
-
-fn sales_transition() -> LawWriter {
-    LawWriter::Transition {
-        object_type: "erpnext.SalesOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into(),
-    }
-}
-
-fn goal<'a>(
-    challenge: &'a Challenge,
-    law: &str,
-    kind: &str,
-    writer: Option<&LawWriter>,
-) -> &'a Value {
-    let law_index = challenge.body()["lawStatements"]
-        .as_array()
-        .expect("laws")
-        .iter()
-        .position(|record| record["artifactId"] == law)
-        .expect("law index");
-    let writer_index = writer.map(|writer| {
-        challenge.body()["writerStatements"]
-            .as_array()
-            .expect("writers")
-            .iter()
-            .position(|record| record["identity"] == writer.to_json())
-            .expect("writer index")
-    });
-    challenge.body()["obligations"]
-        .as_array()
-        .expect("goals")
-        .iter()
-        .find(|goal| {
-            goal["law"] == json!(law_index)
-                && goal["goal"]["kind"] == kind
-                && writer_index.is_none_or(|index| goal["goal"]["writer"] == json!(index))
-        })
-        .expect("required goal")
-}
-
-fn challenge(pool: &[Value]) -> Challenge {
-    let source = source(pool);
-    approve(&source)
-        .challenge(&source, &BTreeSet::new())
-        .expect("challenge")
-}
-
-#[test]
-fn property_condition_and_scope_reads_block_transition_frame() {
-    let law = "erpnext.no_unpaid_ship.law";
-    let baseline = challenge(&pool());
-    assert_eq!(
-        goal(&baseline, law, "preservation", Some(&sales_transition()))["assessment"],
-        "unknown"
-    );
-    let mut condition = frame_pool();
-    condition[3]["payload"]["condition"] = json!("self.status == 'open'");
-    let mut scope = frame_pool();
-    scope[3]["payload"]["scope"]["lifecycleStates"] =
-        json!([{"objectType":"erpnext.SalesOrder","property":"status","states":["open"]}]);
-    let mut computed = frame_pool();
-    computed[0]["payload"]["objectType"]["properties"].as_array_mut().expect("properties")
-        .push(json!({"id":"derived_paid","type":{"kind":"boolean"},"computed":"self.status == 'open'"}));
-    computed[3]["payload"]["response"]["expression"] = json!("self.derived_paid");
-    let mut actor = frame_pool();
-    actor[3]["payload"]["response"]["expression"] = json!("actor.subjectId == 'operator'");
-    for pool in [condition, scope, actor, computed] {
-        assert_eq!(
-            goal(
-                &challenge(&pool),
-                law,
-                "preservation",
-                Some(&sales_transition())
-            )["assessment"],
-            "unknown"
-        );
-    }
-}
-
-#[test]
-fn never_can_frame_but_temporal_and_invariant_responses_stay_unknown() {
-    let mut never = frame_pool();
-    never[3]["payload"]["modality"] = json!({"kind":"never"});
-    assert_eq!(
-        goal(
-            &challenge(&never),
-            "erpnext.no_unpaid_ship.law",
-            "preservation",
-            Some(&sales_transition())
-        )["assessment"],
-        "transition_frame"
-    );
-    for modality in [
-        json!({"kind":"eventually"}),
-        json!({"kind":"until","predicate":"self.paid == true"}),
-    ] {
-        let mut temporal = frame_pool();
-        temporal[3]["payload"]["modality"] = modality;
-        assert_eq!(
-            goal(
-                &challenge(&temporal),
-                "erpnext.no_unpaid_ship.law",
-                "preservation",
-                Some(&sales_transition())
-            )["assessment"],
-            "unknown"
-        );
-    }
-    let challenge = challenge(&pool());
-    assert!(
-        challenge.body()["obligations"]
-            .as_array()
-            .expect("goals")
-            .iter()
-            .all(|goal| goal["assessment"] == "unknown")
-    );
-}
-
-#[test]
-fn guard_and_transition_relation_digests_bind_effective_semantics() {
-    let initial = source(&frame_pool());
-    let authority = approve(&initial);
-    let baseline = authority
-        .challenge(&initial, &BTreeSet::new())
-        .expect("initial challenge");
-    let mut guarded = frame_pool();
-    guarded[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
-        json!(["self.paid == true"]);
-    let changed = challenge(&guarded);
-    assert_eq!(
-        authority.challenge(&source(&guarded), &BTreeSet::new()),
-        Err(ChallengeError::LawChanged)
-    );
-    let writer = |challenge: &Challenge| {
-        challenge.body()["writerStatements"]
-            .as_array()
-            .expect("writers")
-            .iter()
-            .find(|record| record["identity"] == sales_transition().to_json())
-            .expect("transition")
-            .clone()
-    };
-    assert_ne!(
-        writer(&baseline)["relation"]["transitionDigest"],
-        writer(&changed)["relation"]["transitionDigest"]
-    );
-    assert_eq!(writer(&changed)["relation"]["rule"], "transition_only");
-    assert_eq!(
-        goal(
-            &changed,
-            "erpnext.no_unpaid_ship.law",
-            "preservation",
-            Some(&sales_transition())
-        )["assessment"],
-        "transition_frame"
-    );
-    assert_eq!(
-        changed.bind_submission(baseline.body()),
-        Err(ChallengeError::InvalidSubmission)
-    );
-    for field in [
-        "lawStatements",
-        "writerStatements",
-        "inductionRules",
-        "closure",
-    ] {
-        let mut altered = changed.body().clone();
-        altered[field] = json!({"replacement":"unbound"});
-        assert_eq!(
-            changed.bind_submission(&altered),
-            Err(ChallengeError::InvalidSubmission)
-        );
-    }
-    let frame = goal(
-        &changed,
-        "erpnext.no_unpaid_ship.law",
-        "preservation",
-        Some(&sales_transition()),
-    );
-    let index = changed.body()["obligations"]
-        .as_array()
-        .expect("goals")
-        .iter()
-        .position(|goal| goal == frame)
-        .expect("frame index");
-    for field in ["law", "writer"] {
-        let mut altered = changed.body().clone();
-        altered["obligations"][index]["statement"][field] = json!(9999);
-        assert_eq!(
-            changed.bind_submission(&altered),
-            Err(ChallengeError::InvalidSubmission)
-        );
-    }
-}
-
-#[test]
-fn inherited_guards_are_bound_on_each_concrete_transition_writer() {
-    let mut pool = frame_pool();
-    pool[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
-        json!(["self.paid == true"]);
-    let mut child = pool[0].clone();
-    child["artifactId"] = json!("erpnext.SpecialOrder.entity");
-    child["dependencies"] = json!([ir::dependency(
-        "erpnext.SalesOrder.entity",
-        "entity",
-        "0.1.0"
-    )]);
-    child["payload"]["objectType"] =
-        json!({"name":"erpnext.SpecialOrder","extends":"erpnext.SalesOrder"});
-    pool.push(child);
-    let challenge = challenge(&pool);
-    let writers = challenge.body()["writerStatements"]
-        .as_array()
-        .expect("writers");
-    let child = LawWriter::Transition {
-        object_type: "erpnext.SpecialOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into(),
-    };
-    let relation = |writer: &LawWriter| {
-        writers
-            .iter()
-            .find(|record| record["identity"] == writer.to_json())
-            .expect("writer")["relation"]
-            .clone()
-    };
-    assert_eq!(relation(&child), relation(&sales_transition()));
-    assert_eq!(
-        goal(
-            &challenge,
-            "erpnext.no_unpaid_ship.law",
-            "preservation",
-            Some(&child)
-        )["assessment"],
-        "unknown"
-    );
-    assert_eq!(challenge.writers().len(), writers.len());
-}
-
-#[test]
-fn initialization_and_reachable_witness_are_not_discharged_by_constant_true() {
-    let mut pool = frame_pool();
-    pool[3]["payload"]["response"]["expression"] = json!("true");
-    let challenge = challenge(&pool);
-    assert_eq!(
-        goal(
-            &challenge,
-            "erpnext.no_unpaid_ship.law",
-            "initialization",
-            None
-        )["assessment"],
-        "unknown"
-    );
-    assert_eq!(
-        goal(
-            &challenge,
-            "erpnext.no_unpaid_ship.law",
-            "non_vacuity",
-            None
-        )["assessment"],
-        "unknown"
-    );
-}
-
-fn source_in_layer(text: &str, in_base: bool) -> DefinitionSource {
-    let (candidate, base) = if in_base { ("[]", text) } else { (text, "[]") };
-    DefinitionSource::parse(candidate, base).expect("verbatim source")
-}
-
-fn assert_distinct_challenges(left: &Challenge, right: &Challenge) {
-    assert_ne!(left.sha256(), right.sha256());
-    assert_eq!(
-        left.bind_submission(right.body()),
-        Err(ChallengeError::InvalidSubmission)
-    );
-    assert_eq!(
-        right.bind_submission(left.body()),
-        Err(ChallengeError::InvalidSubmission)
-    );
-}
-
-fn assert_protected_literal_encodings(
-    artifact_id: &str,
-    original: &str,
-    edited: &str,
-    escaped: &str,
-) {
-    for in_base in [false, true] {
-        let source = source_in_layer(original, in_base);
-        let authority = approve(&source);
-        let original = authority
-            .challenge(&source, &BTreeSet::new())
-            .expect("original");
-        let read = |text| {
-            let changed_source = source_in_layer(text, in_base);
-            assert_eq!(
-                authority.challenge(&changed_source, &BTreeSet::new()),
-                Err(ChallengeError::LawChanged)
-            );
-            let changed = approve(&changed_source)
-                .challenge(&changed_source, &BTreeSet::new())
-                .expect("new challenge");
-            assert_ne!(
-                original.body()["exactSourceDigest"],
-                changed.body()["exactSourceDigest"]
-            );
-            assert_ne!(
-                original.body()["closure"][artifact_id],
-                changed.body()["closure"][artifact_id]
-            );
-            assert_distinct_challenges(&original, &changed);
-            changed
-        };
-        let literal = read(edited);
-        let escaped = read(escaped);
-        assert_eq!(
-            literal.body()["closure"],
-            escaped.body()["closure"],
-            "same decoded artifacts"
-        );
-        assert_ne!(
-            literal.body()["exactSourceDigest"],
-            escaped.body()["exactSourceDigest"],
-            "different source bytes"
-        );
-        assert_distinct_challenges(&literal, &escaped);
-    }
-}
-
-#[test]
-fn protecting_expressions_and_nested_metadata_preserves_exact_unicode_in_each_layer() {
-    for (composed, decomposed, escaped) in [
-        ("é", "e\u{301}", r"e\u0301"),
-        ("أ", "ا\u{654}", r"\u0627\u0654"),
-    ] {
-        for (index, parent, field) in [
-            (3, "/payload/response", "expression"),
-            (3, "/payload", "condition"),
-            (1, "/payload/objectType/invariants/0", "expression"),
-        ] {
-            let mut documents = pool();
-            documents[index]
-                .pointer_mut(parent)
-                .expect("expression parent")[field] = json!(format!("len('{composed}') == 2"));
-            let raw = serde_json::to_string(&documents).expect("source");
-            let edited = raw.replace(composed, decomposed);
-            let changed: Vec<Value> = serde_json::from_str(&edited).expect("changed documents");
-            let [original, changed] = [&documents[index], &changed[index]].map(|wire| {
-                serde_json::from_value::<norn_ir::ArtifactEnvelope>(wire.clone())
-                    .expect("typed artifact")
-            });
-            assert_eq!(
-                norn_checker::ArtifactRef::of(&original).expect("ordinary"),
-                norn_checker::ArtifactRef::of(&changed).expect("ordinary")
-            );
-            assert_protected_literal_encodings(
-                &original.artifact_id,
-                &raw,
-                &edited,
-                &edited.replace(decomposed, escaped),
-            );
-        }
-    }
-
-    let mut documents = pool();
-    documents[0]["payload"]["extensions"] =
-        json!({"test.unicode/0.1.0":{"é":{"nested":[{"أ":"أ"}]}}});
-    let raw = serde_json::to_string(&documents).expect("source");
-    let edited = raw.replace('é', "e\u{301}").replace('أ', "ا\u{654}");
-    let escaped = edited
-        .replace("e\u{301}", r"e\u0301")
-        .replace("ا\u{654}", r"\u0627\u0654");
-    assert_protected_literal_encodings("erpnext.SalesOrder.entity", &raw, &edited, &escaped);
-}
-
-#[test]
-fn all_authority_profiles_retain_non_nfc_keys_and_text_in_actual_challenges() {
-    let source = source(&pool());
-    for index in 0..3 {
-        let mut profiles = [
-            json!({"expression":"norn-zen/6"}),
-            json!({"axioms":[]}),
-            json!({"proof":"checked"}),
-        ];
-        profiles[index] = json!({"é":{"nested":[{"أ":"أ"}]}});
-        let make = |profiles: &[Value; 3]| {
-            ApprovedContract::approve(
-                &source,
-                &BTreeSet::new(),
-                profiles[0].clone(),
-                profiles[1].clone(),
-                profiles[2].clone(),
-            )
-            .expect("profile approval")
-            .challenge(&source, &BTreeSet::new())
-            .expect("profile challenge")
-        };
-        let original = make(&profiles);
-        let mut seen = vec![original.clone()];
-        for profile in [
-            json!({"e\u{301}":{"nested":[{"أ":"أ"}]}}),
-            json!({"é":{"nested":[{"ا\u{654}":"ا\u{654}"}]}}),
-            json!({"é":"أ","e\u{301}":"ا\u{654}"}),
-        ] {
-            profiles[index] = profile.clone();
-            let changed = make(&profiles);
-            assert_eq!(
-                changed.body()[["semantics", "assumptions", "assurance"][index]],
-                profile
-            );
-            assert_eq!(
-                original.body()["exactSourceDigest"],
-                changed.body()["exactSourceDigest"]
-            );
-            for previous in &seen {
-                assert_distinct_challenges(previous, &changed);
-            }
-            seen.push(changed);
-        }
-    }
-}
-
-#[test]
-fn verbatim_profiles_still_enforce_retained_byte_and_json_safety_limits() {
-    let source = source(&pool());
-    let approve_profile = |profile| {
-        ApprovedContract::approve(
-            &source,
-            &BTreeSet::new(),
-            profile,
-            json!({"axioms":[]}),
-            json!({"proof":"checked"}),
-        )
-    };
-    assert!(approve_profile(json!({"text":"a".repeat(65_525)})).is_ok());
-    for text in ["a".repeat(65_526), "e\u{301}".repeat(22_000)] {
-        assert_eq!(
-            approve_profile(json!({"text":text})).err(),
-            Some(ChallengeError::Limit)
-        );
-    }
-    let mut nested = json!("e\u{301}");
-    for _ in 0..=norn_canonical::MAX_JSON_NESTING_DEPTH {
-        nested = json!([nested]);
-    }
-    assert_eq!(
-        approve_profile(json!({"nested":nested})).err(),
-        Some(ChallengeError::LossyInput)
-    );
-}
-
-#[test]
-fn verbatim_source_preserves_existing_json_and_ordinary_receipt_refusals() {
-    use ChallengeError::{Limit, NotAdmitted};
-    let costly = format!("[{}]", vec!["1e400"; 22_000].join(","));
-    for (text, error) in [("{}", NotAdmitted), (costly.as_str(), Limit)] {
-        for (candidate, base) in [(text, "[]"), ("[]", text)] {
-            let refusal = DefinitionSource::parse(candidate, base).err();
-            assert_eq!(refusal, Some(error.clone()));
-        }
-    }
-    let mut documents = pool();
-    documents[0]["payload"]["extensions"] = json!({"test.unicode/0.1.0":{"é":"value"}});
-    let raw = serde_json::to_string(&documents).expect("source");
-    for invalid in [
-        raw.replace(r#""é":"value""#, r#""é":"value","\u00e9":"duplicate""#),
-        format!("{raw} trailing"),
-        format!("{}0{}", "[".repeat(257), "]".repeat(257)),
-    ] {
-        for (candidate, base) in [(invalid.as_str(), "[]"), ("[]", invalid.as_str())] {
-            assert_eq!(
-                DefinitionSource::parse(candidate, base).err(),
-                Some(ChallengeError::LossyInput)
-            );
-        }
-    }
-    documents[0]["payload"]["extensions"] =
-        json!({"test.unicode/0.1.0":{"é":"one","e\u{301}":"two"}});
-    let raw = serde_json::to_string(&documents).expect("source");
-    for in_base in [false, true] {
-        let source = source_in_layer(&raw, in_base);
-        assert_eq!(
-            ApprovedContract::approve(
-                &source,
-                &BTreeSet::new(),
-                json!({"expression":"norn-zen/6"}),
-                json!({"axioms":[]}),
-                json!({"proof":"checked"}),
-            )
-            .err(),
-            Some(ChallengeError::NotAdmitted)
-        );
-    }
-}
-
-#[test]
-fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions() {
-    let original = pool();
-    let base = vec![original[0].clone()];
-    let mut extension = original[0].clone();
-    extension["artifactId"] = json!("acme.SalesOrder.extension");
-    extension["namespace"] = json!("acme");
-    extension["payload"] = ir::entity_extension(json!({
-        "namespace":"acme", "target":"erpnext.SalesOrder",
-        "properties":[ir::primitive_property("acme__flag", "boolean")]
-    }));
-    let parse = |candidate: &[Value], base: &[Value]| {
-        DefinitionSource::parse(
-            &serde_json::to_string(candidate).expect("candidate"),
-            &serde_json::to_string(base).expect("base"),
-        )
-        .expect("source")
-    };
-    let source = parse(&[extension.clone()], &base);
-    let authority = approve(&source);
-    authority
-        .challenge(&source, &BTreeSet::new())
-        .expect("extension challenge");
-    let refuses = |candidate: &[Value], base: &[Value], expected: ChallengeError| {
-        let source = parse(candidate, base);
-        assert_eq!(
-            ApprovedContract::approve(
-                &source,
-                &BTreeSet::new(),
-                json!({"zen":"6"}),
-                json!({"axioms":[]}),
-                json!({"proof":"checked"})
-            )
-            .err(),
-            Some(expected.clone())
-        );
-        assert_eq!(
-            authority.challenge(&source, &BTreeSet::new()).err(),
-            Some(expected)
-        );
-    };
-    let mut local = base.clone();
-    local.push(extension.clone());
-    refuses(&local, &[], ChallengeError::NotAdmitted);
-    for candidate in [vec![], vec![original[1].clone()]] {
-        refuses(
-            &candidate,
-            &local,
-            ChallengeError::MultiLayerBaseRequiresRetainedInput,
-        );
-    }
-    assert_eq!(
-        ChallengeError::MultiLayerBaseRequiresRetainedInput.to_string(),
-        "multi-layer base requires a verified retained-layer input"
-    );
-    let mut malformed = base.clone();
-    malformed[0]["payload"]["objectType"]["properties"][0]["type"] = json!({"kind":"unknown"});
-    refuses(&[extension], &malformed, ChallengeError::NotAdmitted);
-    let mut mixed = local;
-    mixed[1]["payload"]["objectTypeExtension"]["properties"] = json!([
-        ir::primitive_property("acme__flag", "boolean"),
-        ir::primitive_property("acme__flag", "boolean")
-    ]);
-    refuses(&[], &mixed, ChallengeError::NotAdmitted);
-    mixed.reverse();
-    refuses(&[], &mixed, ChallengeError::NotAdmitted);
-    refuses(&base, &[original[3].clone()], ChallengeError::NotAdmitted);
-}
-
-#[test]
-fn public_challenges_bind_original_source_bytes_and_accepted_law_edits() {
-    let mut documents = pool();
-    documents[3]["payload"]["response"]["expression"] = json!("len('é') == 2");
-    let raw = serde_json::to_string(&documents).expect("source");
-    let initial = DefinitionSource::parse(&raw, "[]").expect("source");
-    let authority = approve(&initial);
-    let challenge = authority
-        .challenge(&initial, &BTreeSet::new())
-        .expect("challenge");
-    for equivalent in [raw.replace('é', r"\u00e9"), format!(" {raw}\n")] {
-        let source = DefinitionSource::parse(&equivalent, "[]").expect("accepted source");
-        let changed = authority
-            .challenge(&source, &BTreeSet::new())
-            .expect("challenge");
-        assert_eq!(
-            challenge.body()["admissionReceipt"],
-            changed.body()["admissionReceipt"]
-        );
-        assert_eq!(challenge.body()["closure"], changed.body()["closure"]);
-        assert_ne!(
-            challenge.body()["exactSourceDigest"],
-            changed.body()["exactSourceDigest"]
-        );
-        assert_ne!(challenge.sha256(), changed.sha256());
-        assert_eq!(
-            changed.bind_submission(challenge.body()),
-            Err(ChallengeError::InvalidSubmission)
-        );
-    }
-    documents[3]["payload"]["response"]["expression"] = json!("len('é') == 3");
-    let edited = source(&documents);
-    assert_eq!(
-        authority.challenge(&edited, &BTreeSet::new()),
-        Err(ChallengeError::LawChanged)
-    );
-    let changed = approve(&edited)
-        .challenge(&edited, &BTreeSet::new())
-        .expect("new approval");
-    assert_ne!(
-        challenge.body()["closure"]["erpnext.no_unpaid_ship.law"],
-        changed.body()["closure"]["erpnext.no_unpaid_ship.law"]
-    );
-    assert_ne!(challenge.sha256(), changed.sha256());
-    for stale in [
-        "norn.application-obligations/1",
-        "norn.application-obligations/2",
-        "norn.application-obligations/3",
-        "norn.application-obligations/4",
-        "norn.application-obligations/5",
-        "norn.application-obligations/6",
-        "norn.application-obligations/7",
-    ] {
-        let mut body = challenge.body().clone();
-        body["generator"] = json!(stale);
-        assert_eq!(
-            challenge.bind_submission(&body),
-            Err(ChallengeError::InvalidSubmission)
-        );
-    }
-}
-
-#[test]
-fn public_induction_goals_bind_exact_law_and_transition_commitments() {
-    let make = |expression: &str| {
-        let mut documents = frame_pool();
-        documents[3]["payload"]["response"]["expression"] = json!(expression);
-        documents[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
-            json!([expression]);
-        challenge(&documents)
-    };
-    let left = make("len('é') == 2");
-    for expression in ["len('é') == 3", "len('e\u{301}') == 2"] {
-        let right = make(expression);
-        let statement = |challenge: &Challenge, table: &str, key: &str, value: &Value| {
-            challenge.body()[table]
-                .as_array()
-                .expect("table")
-                .iter()
-                .find(|record| &record[key] == value)
-                .expect("statement")
-                .clone()
-        };
-        let law_id = json!("erpnext.no_unpaid_ship.law");
-        let left_law = statement(&left, "lawStatements", "artifactId", &law_id);
-        let right_law = statement(&right, "lawStatements", "artifactId", &law_id);
-        assert_eq!(
-            left_law["sha256"],
-            left.body()["closure"]["erpnext.no_unpaid_ship.law"]
-        );
-        assert_ne!(left_law["sha256"], right_law["sha256"]);
-        let writer_id = sales_transition().to_json();
-        assert_ne!(
-            statement(&left, "writerStatements", "identity", &writer_id)["relation"]["transitionDigest"],
-            statement(&right, "writerStatements", "identity", &writer_id)["relation"]["transitionDigest"]
-        );
-        assert_ne!(left.sha256(), right.sha256());
-        assert_eq!(
-            right.bind_submission(left.body()),
-            Err(ChallengeError::InvalidSubmission)
-        );
-        assert_eq!(left.body()["generator"], "norn.application-obligations/9");
-        assert_eq!(
-            left.body()["inductionRules"]["profile"],
-            "norn.induction-statements/2"
-        );
-    }
-}
-
-#[test]
-fn transition_frames_only_assess_conditional_preservation() {
-    let mut documents = pool();
-    documents[3]["payload"]["modality"] = json!({"kind":"always"});
-    documents[3]["payload"]["response"]["expression"] = json!("self.paid == true");
-    let definitions = source(&documents);
-    let challenge = approve(&definitions)
-        .challenge(&definitions, &BTreeSet::new())
-        .expect("challenge");
-    let body = challenge.body();
-    let law = body["lawStatements"]
-        .as_array()
-        .expect("laws")
-        .iter()
-        .position(|entry| entry["artifactId"] == documents[3]["artifactId"])
-        .expect("law");
-    let transition = LawWriter::Transition {
-        object_type: "erpnext.SalesOrder".into(),
-        property: "status".into(),
-        transition: "shipped".into(),
-    };
-    let writer = body["writerStatements"]
-        .as_array()
-        .expect("writers")
-        .iter()
-        .position(|entry| entry["identity"] == transition.to_json())
-        .expect("writer");
-    let mut preservation = false;
-    for goal in body["obligations"]
-        .as_array()
-        .expect("goals")
-        .iter()
-        .filter(|entry| entry["law"] == json!(law))
-    {
-        if goal["goal"]["kind"] == "preservation" && goal["goal"]["writer"] == json!(writer) {
-            assert_eq!(goal["assessment"], "transition_frame");
-            preservation = true;
-        } else {
-            assert_eq!(goal["assessment"], "unknown");
-        }
-    }
-    assert!(preservation);
-}
-
-#[test]
-fn conjunctive_layer_reuses_only_current_safety_records() {
-    use norn_checker::obligations::evidence::EvidenceTool;
-    let documents = pool();
-    let base_source = source(&documents);
-    let base_contract = approve(&base_source);
-    let base = base_contract
-        .challenge(&base_source, &BTreeSet::new())
-        .expect("base");
-    let pins = base
-        .evidence_pins(
-            0,
-            EvidenceTool {
-                id: "test-driver".into(),
-                version: "1".into(),
-                implementation_sha256: "a".repeat(64),
-            },
-            "{\"steps\":1}",
-            0,
-        )
-        .expect("pins");
-    let record = base
-        .record_evidence(&pins, "{\"status\":\"unknown\"}")
-        .expect("record");
-    let mut extra = documents[3].clone();
-    extra["artifactId"] = json!("jewelry.extra.law");
-    extra["payload"]["id"] = json!("jewelry.extra");
-    let make = |extensions: &[Value]| {
-        DefinitionSource::parse(
-            &serde_json::to_string(extensions).expect("extensions"),
-            &serde_json::to_string(&documents).expect("base"),
-        )
-        .expect("source")
-    };
-    let extension = make(&[extra.clone()]);
-    let contract = approve(&extension);
-    let prior = [PriorEvidence {
-        pins: &pins,
-        result_sha256: &record.result_sha256,
-        record: &record,
-    }];
-    let run = |extension: &DefinitionSource, prior: &[PriorEvidence<'_>]| {
-        approve(extension)
-            .challenge_under_specialisation(
-                extension,
-                &BTreeSet::new(),
-                &base_contract,
-                &base_source,
-                prior,
-            )
-            .expect("admitted")
-    };
-    let reused = contract
-        .challenge_under_specialisation(
-            &extension,
-            &BTreeSet::new(),
-            &base_contract,
-            &base_source,
-            &prior,
-        )
-        .expect("reuse");
-    assert_eq!(reused.reused.len(), 1);
-    assert_eq!(
-        reused.reused[0].rule,
-        norn_checker::obligations::specialisation::RULE
-    );
-    assert_eq!(
-        reused.recheck.len().saturating_add(1),
-        reused.challenge.body()["obligations"]
-            .as_array()
-            .expect("goals")
-            .len()
-    );
-    assert_eq!(run(&extension, &[]).reused.len(), 0);
-    let stale = [PriorEvidence {
-        pins: &pins,
-        result_sha256: &"b".repeat(64),
-        record: &record,
-    }];
-    assert_eq!(run(&extension, &stale).reused, []);
-    let changed = make(&[extra, rule("jewelry.opaque_writer")]);
-    assert_eq!(
-        approve(&changed)
-            .challenge_under_specialisation(
-                &changed,
-                &BTreeSet::new(),
-                &base_contract,
-                &base_source,
-                &prior
-            )
-            .expect("fallback")
-            .reused,
-        []
-    );
-}
-
-#[test]
-fn conjunctive_layer_cannot_weaken_a_protected_base_law() {
-    let documents = pool();
-    let mut law = documents[3].clone();
-    law["payload"]["response"]["expression"] = json!("true");
-    let source = DefinitionSource::parse(
-        &serde_json::to_string(&[law]).expect("extension"),
-        &serde_json::to_string(&documents).expect("base"),
-    )
-    .expect("source");
-    assert!(
-        ApprovedContract::approve(
-            &source,
-            &BTreeSet::new(),
-            json!({"zen":"6"}),
-            json!({"axioms":[]}),
-            json!({"proof":"checked"})
-        )
-        .is_err()
-    );
-}
-
-fn fire_transition_action(
-    artifact_id: &str,
-    action_id: &str,
-    entity_artifact_id: &str,
-    object_kind: &str,
-    lifecycle: &str,
-    transition: &str,
-) -> Value {
-    ir::Envelope::draft(artifact_id, "action", "jewelry", action_id, "0.1.0").scoped(ir::demo_scope()).authored(Some("tests/obligations.rs")).payload(json!({
-            "actionId": action_id,
-            "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": false,
-            "ledgered": true,
-            "inputSchema": ir::closed_schema(json!({"targetId": {"type": "string"}}), &["targetId"]),
-            "outputSchema": ir::closed_schema(json!({"targetId": {"type": "string"}}), &["targetId"]),
-            "writes": [{"entityKind": object_kind, "change": "modified"}],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectIdField": "targetId",
-                "objectKind": object_kind,
-                "entityArtifactId": entity_artifact_id,
-                "entityArtifactVersion": "0.1.0",
-                "lifecycle": lifecycle,
-                "transition": transition
-            }
-        }))
-}
-
-type GoalEvidence = (
-    norn_checker::obligations::evidence::EvidencePins,
-    norn_checker::obligations::evidence::EvidenceRecord,
-);
-
-fn record_goal_evidence(challenge: &Challenge, goal_index: usize) -> GoalEvidence {
-    use norn_checker::obligations::evidence::EvidenceTool;
-    let pins = challenge
-        .evidence_pins(
-            u32::try_from(goal_index).expect("goal index fits u32"),
-            EvidenceTool {
-                id: "projected-test-driver".into(),
-                version: "1".into(),
-                implementation_sha256: "a".repeat(64),
-            },
-            "{\"steps\":1}",
-            0,
-        )
-        .expect("pins");
-    let record = challenge
-        .record_evidence(&pins, "{\"status\":\"unknown\"}")
-        .expect("record");
-    (pins, record)
-}
-
-fn goal_index(challenge: &Challenge, law: &str, kind: &str, writer: Option<&LawWriter>) -> usize {
-    let target = goal(challenge, law, kind, writer);
-    challenge.body()["obligations"]
-        .as_array()
-        .expect("goals")
-        .iter()
-        .position(|entry| entry == target)
-        .expect("goal index")
-}
-
-fn priors(records: &[GoalEvidence]) -> Vec<PriorEvidence<'_>> {
-    records
-        .iter()
-        .map(|(pins, record)| PriorEvidence {
-            pins,
-            result_sha256: &record.result_sha256,
-            record,
-        })
-        .collect()
-}
-
-/// Approves `extension` over `base_docs` and challenges it against the
-/// approved base under specialisation.
-fn specialise(
-    extension: &[Value],
-    base_docs: &[Value],
-    (base_contract, base_source): (&ApprovedContract, &DefinitionSource),
-    prior: &[PriorEvidence<'_>],
-) -> SpecialisationChallenge {
-    let source = DefinitionSource::parse(
-        &serde_json::to_string(extension).expect("extension"),
-        &serde_json::to_string(base_docs).expect("base"),
-    )
-    .expect("specialised source");
-    approve(&source)
-        .challenge_under_specialisation(
-            &source,
-            &BTreeSet::new(),
-            base_contract,
-            base_source,
-            prior,
-        )
-        .expect("projected specialisation")
-}
-
-fn multilayer_projected_base() -> (
-    Vec<Value>,
-    DefinitionSource,
-    ApprovedContract,
-    Vec<GoalEvidence>,
-) {
-    let documents = pool();
-    let layer1 = documents[..3].to_vec();
-    let layer2 = documents[3..].to_vec();
-    let base_source = DefinitionSource::parse(
-        &serde_json::to_string(&layer2).expect("layer2"),
-        &serde_json::to_string(&layer1).expect("layer1"),
-    )
-    .expect("multi-layer base source");
-    let base_contract = approve(&base_source);
-    let base = base_contract
-        .challenge(&base_source, &BTreeSet::new())
-        .expect("base challenge");
-    let indices = [
-        goal_index(&base, "erpnext.no_unpaid_ship.law", "initialization", None),
-        goal_index(
-            &base,
-            "erpnext.no_unpaid_ship.law",
-            "preservation",
-            Some(&sales_transition()),
-        ),
-        goal_index(&base, "erpnext.approved_amount.law", "initialization", None),
-    ];
-    let records = indices
-        .into_iter()
-        .map(|idx| record_goal_evidence(&base, idx))
-        .collect();
-    let flattened: Vec<Value> = layer1.into_iter().chain(layer2).collect();
-    (flattened, base_source, base_contract, records)
-}
-
-fn disjoint_lot_artifacts() -> (Value, Value) {
-    let mut lot = pool()[2].clone();
-    lot["artifactId"] = json!("jewelry.Lot.entity");
-    lot["namespace"] = json!("jewelry");
-    lot["payload"]["objectType"]["name"] = json!("jewelry.Lot");
-    let lot_action = fire_transition_action(
-        "jewelry.accept_lot.action",
-        "jewelry.accept_lot",
-        "jewelry.Lot.entity",
-        "jewelry.Lot",
-        "status",
-        "accepted",
-    );
-    (lot, lot_action)
-}
-
-#[test]
-fn projected_safety_reuses_disjoint_entity_and_action_across_multilayer_base() {
-    use norn_checker::obligations::specialisation::PROJECTED_RULE;
-
-    let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
-    let prior = priors(&records);
-
-    let (lot, lot_action) = disjoint_lot_artifacts();
-    let disjoint_result = specialise(
-        &[lot, lot_action],
-        &flattened_base,
-        (&base_contract, &base_source),
-        &prior,
-    );
-    assert_eq!(disjoint_result.reused.len(), 3);
-    assert!(
-        disjoint_result
-            .reused
-            .iter()
-            .all(|entry| entry.rule == PROJECTED_RULE)
-    );
-    let expected_sales_pres = goal_index(
-        &disjoint_result.challenge,
-        "erpnext.no_unpaid_ship.law",
-        "preservation",
-        Some(&sales_transition()),
-    );
-    assert!(
-        disjoint_result
-            .reused
-            .iter()
-            .any(|entry| entry.goal_index == expected_sales_pres)
-    );
-    assert_eq!(
-        disjoint_result
-            .reused
-            .len()
-            .saturating_add(disjoint_result.recheck.len()),
-        disjoint_result.challenge.body()["obligations"]
-            .as_array()
-            .expect("goals")
-            .len()
-    );
-}
-
-#[test]
-fn projected_safety_forces_recheck_when_new_writer_touches_base_law_subject() {
-    use norn_checker::obligations::specialisation::PROJECTED_RULE;
-
-    let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
-    let prior = priors(&records);
-
-    let (lot, lot_action) = disjoint_lot_artifacts();
-    let sales_action = fire_transition_action(
-        "jewelry.ship_sales_order.action",
-        "jewelry.ship_sales_order",
-        "erpnext.SalesOrder.entity",
-        "erpnext.SalesOrder",
-        "status",
-        "shipped",
-    );
-    let touching_result = specialise(
-        &[lot, lot_action, sales_action],
-        &flattened_base,
-        (&base_contract, &base_source),
-        &prior,
-    );
-    let expected_po_init = goal_index(
-        &touching_result.challenge,
-        "erpnext.approved_amount.law",
-        "initialization",
-        None,
-    );
-    assert_eq!(touching_result.reused.len(), 1);
-    assert_eq!(touching_result.reused[0].rule, PROJECTED_RULE);
-    assert_eq!(touching_result.reused[0].goal_index, expected_po_init);
-    let touched_sales_init = goal_index(
-        &touching_result.challenge,
-        "erpnext.no_unpaid_ship.law",
-        "initialization",
-        None,
-    );
-    assert!(touching_result.recheck.contains(&touched_sales_init));
-}
-
-fn interface_projected_base() -> (Vec<Value>, Value, Value) {
-    let order_iface: Value = serde_json::from_str(include_str!(
-        "fixtures/mapping/model/core.order.interface.json"
-    ))
-    .expect("order interface");
-    let party_iface: Value = serde_json::from_str(include_str!(
-        "fixtures/mapping/model/core.party.interface.json"
-    ))
-    .expect("party interface");
-    let customer: Value = serde_json::from_str(include_str!(
-        "fixtures/mapping/model/party.customer.entity.json"
-    ))
-    .expect("customer");
-    let sales_order: Value = serde_json::from_str(include_str!(
-        "fixtures/mapping/model/commerce.sales-order.entity.json"
-    ))
-    .expect("sales order");
-    let mut iface_law = pool()[3].clone();
-    iface_law["artifactId"] = json!("core.order_nonnegative.law");
-    iface_law["dependencies"] = json!([ir::dependency("core.Order.interface", "entity", "0.1.0")]);
-    iface_law["payload"]["id"] = json!("core.order_nonnegative");
-    iface_law["payload"]["subject"] = json!("core.Order");
-    iface_law["payload"]["modality"] = json!({"kind": "always"});
-    iface_law["payload"]["response"] =
-        json!({"kind": "predicate", "expression": "self.total_amount >= 0"});
-    iface_law["payload"]["scope"] = json!({
-        "root": {"kind": "company", "id": "org_demo"},
-        "objectTypes": ["core.Order"]
-    });
-    let base_docs = vec![
-        order_iface,
-        party_iface,
-        customer,
-        sales_order.clone(),
-        iface_law.clone(),
-    ];
-    (base_docs, sales_order, iface_law)
-}
-
-#[test]
-fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weakening() {
-    use norn_checker::obligations::specialisation::PROJECTED_RULE;
-
-    let (base_docs, sales_order, iface_law) = interface_projected_base();
-    let base_source = source(&base_docs);
-    let base_contract = approve(&base_source);
-    let base = base_contract
-        .challenge(&base_source, &BTreeSet::new())
-        .expect("interface base challenge");
-    let init_idx = goal_index(&base, "core.order_nonnegative.law", "initialization", None);
-    let (pins, rec) = record_goal_evidence(&base, init_idx);
-    let prior = [PriorEvidence {
-        pins: &pins,
-        result_sha256: &rec.result_sha256,
-        record: &rec,
-    }];
-
-    let mut unrelated = pool()[2].clone();
-    unrelated["artifactId"] = json!("jewelry.Assay.entity");
-    unrelated["namespace"] = json!("jewelry");
-    unrelated["payload"]["objectType"]["name"] = json!("jewelry.Assay");
-    let control_result = specialise(
-        &[unrelated],
-        &base_docs,
-        (&base_contract, &base_source),
-        &prior,
-    );
-    assert_eq!(control_result.reused.len(), 1);
-    assert_eq!(control_result.reused[0].rule, PROJECTED_RULE);
-
-    let mut gold_order = sales_order;
-    gold_order["artifactId"] = json!("jewelry.GoldOrder.entity");
-    gold_order["namespace"] = json!("jewelry");
-    gold_order["payload"]["objectType"]["name"] = json!("jewelry.GoldOrder");
-    let gold_action = fire_transition_action(
-        "jewelry.submit_gold_order.action",
-        "jewelry.submit_gold_order",
-        "jewelry.GoldOrder.entity",
-        "jewelry.GoldOrder",
-        "status",
-        "submit",
-    );
-    let impl_result = specialise(
-        &[gold_order, gold_action],
-        &base_docs,
-        (&base_contract, &base_source),
-        &prior,
-    );
-    assert_eq!(impl_result.reused, []);
-
-    let mut weakened = iface_law;
-    weakened["payload"]["response"]["expression"] = json!("true");
-    let weak_source = DefinitionSource::parse(
-        &serde_json::to_string(&[weakened]).expect("weakened"),
-        &serde_json::to_string(&base_docs).expect("base"),
-    )
-    .expect("weak source");
-    assert!(
-        ApprovedContract::approve(
-            &weak_source,
-            &BTreeSet::new(),
-            json!({"expression":"norn-zen/6"}),
-            json!({"axioms":[]}),
-            json!({"required":"checked-proof"}),
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn projected_safety_forces_recheck_on_v2_extension_targeting_base_law_subject() {
-    use norn_checker::obligations::specialisation::PROJECTED_RULE;
-
-    let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
-    let prior = priors(&records);
-
-    let mut ext = pool()[0].clone();
-    ext["artifactId"] = json!("jewelry.SalesOrder.extension");
-    ext["namespace"] = json!("jewelry");
-    ext["payload"] = ir::entity_extension(json!({
-        "namespace": "jewelry",
-        "target": "erpnext.SalesOrder",
-        "properties": [ir::primitive_property("jewelry__tag", "boolean")]
-    }));
-    let result = specialise(
-        &[ext],
-        &flattened_base,
-        (&base_contract, &base_source),
-        &prior,
-    );
-    let expected_po_init = goal_index(
-        &result.challenge,
-        "erpnext.approved_amount.law",
-        "initialization",
-        None,
-    );
-    assert_eq!(result.reused.len(), 1);
-    assert_eq!(result.reused[0].rule, PROJECTED_RULE);
-    assert_eq!(result.reused[0].goal_index, expected_po_init);
-}
-
-struct LayerFixture {
-    source: DefinitionSource,
-    source_sha256: String,
-    receipt: String,
-    receipt_sha256: String,
-}
-
-fn retained_fixture() -> Vec<LayerFixture> {
-    let mut base = Vec::new();
-    let original = pool();
-    let mut candidates = vec![vec![original[0].clone()]];
-    for namespace in ["acme", "other"] {
-        let mut extension = original[0].clone();
-        extension["artifactId"] = json!(format!("{namespace}.SalesOrder.extension"));
-        extension["namespace"] = json!(namespace);
-        extension["payload"] = ir::entity_extension(json!({
-            "namespace":namespace, "target":"erpnext.SalesOrder",
-            "properties":[ir::primitive_property(&format!("{namespace}__flag"), "boolean")]
+    let mut sn = docs.clone();
+    let did = "erpnext.SalesOrder:status:shipped";
+    sn.push(rule(did));
+    let sch = auth.challenge(&dsc(&sn), &r0).expect("sn");
+    assert!(sch.writers().contains(&W::Artifact { artifact_id: did.into() }) && sch.writers().contains(&so));
+    for k in ["artifact", "transition"] {
+        assert!(goals(&sch).iter().any(|g| {
+            g["goal"]["writer"].as_u64().and_then(|u| usize::try_from(u).ok()).is_some_and(|i| writers(&sch)[i]["identity"]["kind"] == k)
         }));
-        candidates.push(vec![extension]);
     }
-    candidates
-        .into_iter()
-        .map(|candidate| {
-            let artifacts: Vec<norn_ir::ArtifactEnvelope> =
-                serde_json::from_value(json!(candidate)).expect("typed");
-            let source =
-                DefinitionSource::parse(&json!(candidate).to_string(), &json!(base).to_string())
-                    .expect("exact");
-            let checked = norn_checker::check_artifact_set_with_receipt(
-                &norn_checker::ReceiptSources::new(
-                    &artifacts
-                        .iter()
-                        .map(|a| norn_ir::runtime::encode(a).expect("native source"))
-                        .collect::<Vec<_>>(),
-                    &base
-                        .iter()
-                        .map(|a| norn_ir::runtime::encode(a).expect("native base"))
-                        .collect::<Vec<_>>(),
-                )
-                .expect("receipt sources"),
-                &norn_checker::EntityArtifactSetContext {
-                    registry: &BTreeSet::new(),
-                    base: &base,
-                    tenant: None,
-                },
-                &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-            )
-            .expect("receipt");
-            assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
-            base.extend(artifacts);
-            LayerFixture {
-                source_sha256: source.exact_digest().to_owned(),
-                source,
-                receipt: String::from_utf8(checked.receipt.canonical_json().expect("canonical"))
-                    .expect("UTF-8"),
-                receipt_sha256: checked.receipt.content_sha256().expect("hash"),
-            }
-        })
-        .collect()
-}
 
-fn verify_layers(
-    layers: &[LayerFixture],
-) -> Result<norn_checker::obligations::RetainedLayers, ChallengeError> {
-    let retained: Vec<_> = layers
-        .iter()
-        .map(|layer| norn_checker::obligations::RetainedLayer {
-            source: &layer.source,
-            source_sha256: &layer.source_sha256,
-            receipt: &layer.receipt,
-            receipt_sha256: &layer.receipt_sha256,
-        })
-        .collect();
-    norn_checker::obligations::RetainedLayers::verify(&retained, &BTreeSet::new())
+    let many = |n: usize| -> Vec<Value> {
+        let mut out = docs[..3].to_vec();
+        for i in 0..n {
+            let mut l = docs[3].clone();
+            (l["artifactId"], l["payload"]["id"]) = (json!(format!("erpnext.law_{i}")), json!(format!("erpnext.law_{i}")));
+            out.push(l);
+        }
+        out
+    };
+    assert_eq!(Src::parse(&" ".repeat(8_388_609), "[]").err(), Some(E::Limit));
+    let lg = dsc(&many(1_000));
+    assert_eq!(app(&lg).challenge(&lg, &r0), Err(E::Limit));
+
+    let mut fan = docs.clone();
+    let mut big = rule(&"w".repeat(4_194_304));
+    let deps: Vec<_> = (0..500).map(|i| {
+        let id = format!("erpnext.writer_{i}");
+        fan.push(rule(&id));
+        json!({"artifactId":id,"kind":"rule","version":"0.1.0","required":true})
+    }).collect();
+    big["dependencies"] = json!(deps);
+    fan.push(big);
+    let typed: Vec<Env> = serde_json::from_value(json!(fan)).expect("a");
+    let bud = norn_datalog::graph::Budget { max_nodes: 1024, max_edges: 4096, max_steps: 65_536 };
+    let cl = norn_checker::verification::conservative_closure(&typed[3], &typed, &r0, bud).expect("c");
+    assert_eq!(cl.artifacts.len(), typed.len());
+    assert_eq!(Src::parse(&ts(&fan), "[]").err(), Some(E::Limit));
+
+    let mut pre = many(50);
+    let pa = app(&dsc(&pre));
+    for i in 0..100 {
+        pre.push(rule(&format!("writer_{i}_{}", "w".repeat(256))));
+    }
+    assert_eq!(pa.challenge(&dsc(&pre), &r0), Err(E::Limit));
 }
 
 #[test]
-fn layers_chain_retains_exact_order_without_enabling_flat_challenges() {
-    let layers = retained_fixture();
-    let checked = verify_layers(&layers).expect("three retained layers");
-    assert_eq!(checked.artifacts().len(), 3);
-    assert_eq!(checked.registry().len(), 0);
-    assert_eq!(checked.exact_digest().len(), 64);
-    assert_eq!(
-        checked.exact_digest(),
-        verify_layers(&layers).expect("repeat").exact_digest()
+#[rustfmt::skip]
+fn transition_frames_guards_inheritance_and_vacuity() {
+    let (so, r0) = (tr_w("erpnext.SalesOrder", "shipped"), Reg::new());
+    let fp = patch(&patch(&pool(), 3, "/payload/modality", j(r#"{"kind":"always"}"#)), 3, "/payload/response/expression", json!("self.paid == true"));
+    let asmt = |c: &Challenge, k: &str, w: Option<&W>| goals(c)[gpos(c, SHIP, k, w)]["assessment"].as_str().expect("a").to_owned();
+    assert!(goals(&ch_of(&pool())).iter().all(|g| g["assessment"] == "unknown"));
+    for (p, v, exp) in [
+        ("/payload/condition", json!("self.status == 'open'"), "unknown"),
+        ("/payload/scope/lifecycleStates", j(r#"[{"objectType":"erpnext.SalesOrder","property":"status","states":["open"]}]"#), "unknown"),
+        ("/payload/response/expression", json!("actor.subjectId == 'operator'"), "unknown"),
+        ("/payload/modality", j(r#"{"kind":"never"}"#), "transition_frame"),
+        ("/payload/modality", j(r#"{"kind":"eventually"}"#), "unknown"),
+        ("/payload/modality", j(r#"{"kind":"until","predicate":"self.paid == true"}"#), "unknown"),
+    ] {
+        assert_eq!(asmt(&ch_of(&patch(&fp, 3, p, v)), "preservation", Some(&so)), exp);
+    }
+    let mut cmp = patch(&fp, 3, "/payload/response/expression", json!("self.derived_paid"));
+    let dp = j(r#"{"id":"derived_paid","type":{"kind":"boolean"},"computed":"self.status == 'open'"}"#);
+    cmp[0]["payload"]["objectType"]["properties"].as_array_mut().expect("p").push(dp);
+    assert_eq!(asmt(&ch_of(&cmp), "preservation", Some(&so)), "unknown");
+
+    let init = dsc(&fp);
+    let auth = app(&init);
+    let bch = auth.challenge(&init, &r0).expect("b");
+    let mut grd = patch(&fp, 0, "/payload/objectType/lifecycles/0/transitions/0/guards", j(r#"["self.paid == true"]"#));
+    let c1 = ch_of(&grd);
+    assert_eq!(auth.challenge(&dsc(&grd), &r0), Err(E::LawChanged));
+    let wrel = |c: &Challenge, w: &W| writers(c).iter().find(|r| r["identity"] == w.to_json()).expect("w")["relation"].clone();
+    assert_ne!(wrel(&bch, &so)["transitionDigest"], wrel(&c1, &so)["transitionDigest"]);
+    assert_eq!(wrel(&c1, &so)["rule"], "transition_only");
+    assert_eq!(asmt(&c1, "preservation", Some(&so)), "transition_frame");
+    inv(&c1, bch.body());
+    for f in ["lawStatements", "writerStatements", "inductionRules", "closure"] {
+        let mut a = c1.body().clone();
+        a[f] = j(r#"{"replacement":"unbound"}"#);
+        inv(&c1, &a);
+    }
+    let idx = gpos(&c1, SHIP, "preservation", Some(&so));
+    for f in ["law", "writer"] {
+        let mut a = c1.body().clone();
+        a["obligations"][idx]["statement"][f] = json!(9999);
+        inv(&c1, &a);
+    }
+
+    let mut child = grd[0].clone();
+    (child["artifactId"], child["dependencies"], child["payload"]["objectType"]) = (
+        json!("erpnext.SpecialOrder.entity"),
+        json!([ir::dependency("erpnext.SalesOrder.entity", "entity", "0.1.0")]),
+        j(r#"{"name":"erpnext.SpecialOrder","extends":"erpnext.SalesOrder"}"#),
     );
-    let source =
-        DefinitionSource::parse("[]", &json!(checked.artifacts()).to_string()).expect("source");
-    assert_eq!(
-        ApprovedContract::approve(
-            &source,
-            &BTreeSet::new(),
-            json!({"semantics":1}),
-            json!({"assumptions":1}),
-            json!({"assurance":1})
-        )
-        .err(),
-        Some(ChallengeError::MultiLayerBaseRequiresRetainedInput)
-    );
+    grd.push(child);
+    let inh = ch_of(&grd);
+    let cw = tr_w("erpnext.SpecialOrder", "shipped");
+    assert!(wrel(&inh, &cw) == wrel(&inh, &so) && asmt(&inh, "preservation", Some(&cw)) == "unknown" && inh.writers().len() == writers(&inh).len());
+
+    let ctc = ch_of(&patch(&fp, 3, "/payload/response/expression", json!("true")));
+    assert!(asmt(&ctc, "initialization", None) == "unknown" && asmt(&ctc, "non_vacuity", None) == "unknown");
+
+    let fch = ch_of(&fp);
+    let li = fch.body()["lawStatements"].as_array().expect("l").iter().position(|e| e["artifactId"] == SHIP).expect("l");
+    let wi = writers(&fch).iter().position(|e| e["identity"] == so.to_json()).expect("w");
+    let mut saw = false;
+    for g in goals(&fch).iter().filter(|e| e["law"] == json!(li)) {
+        let is_p = g["goal"]["kind"] == "preservation" && g["goal"]["writer"] == json!(wi);
+        assert_eq!(g["assessment"], if is_p { "transition_frame" } else { "unknown" });
+        saw |= is_p;
+    }
+    assert!(saw);
 }
 
 #[test]
-fn layers_exact_source_bytes_are_retained_separately_from_receipt_semantics() {
-    let mut layers = retained_fixture();
-    let original = verify_layers(&layers)
-        .expect("original")
-        .exact_digest()
-        .to_owned();
-    let candidate = format!(" {}", json!([pool()[0].clone()]));
-    layers[0].source = DefinitionSource::parse(&candidate, "[]").expect("whitespace source");
-    assert!(
-        verify_layers(&layers).is_err(),
-        "old exact commitment refuses byte edit"
-    );
-    layers[0].source_sha256 = layers[0].source.exact_digest().to_owned();
-    assert_ne!(
-        verify_layers(&layers)
-            .expect("new authority retains source edit")
-            .exact_digest(),
-        original
-    );
-}
-
-#[test]
-fn layers_forged_reordered_missing_receipts_never_construct_authority() {
-    for index in 0usize..3 {
-        for mutation in 0u8..5 {
-            let mut layers = retained_fixture();
-            match mutation {
-                0 => layers[index].receipt.clear(),
-                1 => layers.swap(0, if index == 0 { 1 } else { 2 }),
-                2 => layers[index].receipt_sha256 = "0".repeat(64),
-                3 => {
-                    let mut receipt: Value =
-                        serde_json::from_str(&layers[index].receipt).expect("receipt");
-                    receipt["admitted"] = json!(false);
-                    let bytes = norn_canonical::canonical_json_of(&receipt).expect("canonical");
-                    layers[index].receipt_sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
-                    layers[index].receipt = String::from_utf8(bytes).expect("UTF-8");
-                }
-                4 => {
-                    layers.remove(0);
-                }
-                _ => unreachable!(),
-            }
-            assert!(
-                verify_layers(&layers).is_err(),
-                "index {index} mutation {mutation} must not construct authority"
-            );
+#[rustfmt::skip]
+fn unicode_verbatim_profiles_sources_and_public_challenges() {
+    let r0 = Reg::new();
+    let layer = |txt: &str, base: bool| Src::parse(if base { "[]" } else { txt }, if base { txt } else { "[]" }).expect("s");
+    let chk_u = |aid: &str, orig: &str, ed: &str, esc: &str| {
+        for base in [false, true] {
+            let s = layer(orig, base);
+            let auth = app(&s);
+            let o = auth.challenge(&s, &r0).expect("o");
+            let read = |txt: &str| {
+                let cs = layer(txt, base);
+                assert_eq!(auth.challenge(&cs, &r0), Err(E::LawChanged));
+                let c = app(&cs).challenge(&cs, &r0).expect("c");
+                assert!(o.body()["exactSourceDigest"] != c.body()["exactSourceDigest"] && o.body()["closure"][aid] != c.body()["closure"][aid]);
+                diff(&o, &c);
+                c
+            };
+            let (lt, ec) = (read(ed), read(esc));
+            assert!(lt.body()["closure"] == ec.body()["closure"] && lt.body()["exactSourceDigest"] != ec.body()["exactSourceDigest"]);
+            diff(&lt, &ec);
+        }
+    };
+    for (composed, decomposed, escaped) in [("é", "e\u{301}", r"e\u0301"), ("أ", "ا\u{654}", r"\u0627\u0654")] {
+        for (i, ptr) in [
+            (3, "/payload/response/expression"), (3, "/payload/condition"),
+            (1, "/payload/objectType/invariants/0/expression"),
+        ] {
+            let docs = patch(&pool(), i, ptr, json!(format!("len('{composed}') == 2")));
+            let raw = ts(&docs);
+            let edited = raw.replace(composed, decomposed);
+            let edited_docs: Vec<Value> = serde_json::from_str(&edited).expect("edited source");
+            let original: Env = serde_json::from_value(docs[i].clone()).expect("original artifact");
+            let changed: Env = serde_json::from_value(edited_docs[i].clone()).expect("edited artifact");
+            assert_eq!(norn_checker::ArtifactRef::of(&original).expect("ref"), norn_checker::ArtifactRef::of(&changed).expect("ref"));
+            chk_u(&original.artifact_id, &raw, &edited, &edited.replace(decomposed, escaped));
         }
     }
+    let raw = ts(&patch(&pool(), 0, "/payload/extensions", j(r#"{"test.unicode/0.1.0":{"é":{"nested":[{"أ":"أ"}]}}}"#)));
+    let ed = raw.replace('é', "e\u{301}").replace('أ', "ا\u{654}");
+    chk_u("erpnext.SalesOrder.entity", &raw, &ed, &ed.replace("e\u{301}", r"e\u0301").replace("ا\u{654}", r"\u0627\u0654"));
+
+    let s0 = dsc(&pool());
+    let vars = [json!({"e\u{301}":{"nested":[{"أ":"أ"}]}}), json!({"é":{"nested":[{"ا\u{654}":"ا\u{654}"}]}}), json!({"é":"أ","e\u{301}":"ا\u{654}"})];
+    for (idx, key) in ["semantics", "assumptions", "assurance"].into_iter().enumerate() {
+        let mut ps = [j(r#"{"expression":"norn-zen/6"}"#), j(r#"{"axioms":[]}"#), j(r#"{"proof":"checked"}"#)];
+        ps[idx] = j(r#"{"é":{"nested":[{"أ":"أ"}]}}"#);
+        let mk = |p: &[Value; 3]| App::approve(&s0, &r0, p[0].clone(), p[1].clone(), p[2].clone()).expect("a").challenge(&s0, &r0).expect("c");
+        let orig = mk(&ps);
+        let mut seen = vec![orig.clone()];
+        for p in &vars {
+            ps[idx] = p.clone();
+            let c = mk(&ps);
+            assert!(&c.body()[key] == p && orig.body()["exactSourceDigest"] == c.body()["exactSourceDigest"]);
+            for previous in &seen { diff(previous, &c); }
+            seen.push(c);
+        }
+    }
+    let app_p = |p| App::approve(&s0, &r0, p, j(r#"{"axioms":[]}"#), j(r#"{"proof":"checked"}"#));
+    assert!(app_p(json!({"text":"a".repeat(65_525)})).is_ok());
+    for t in ["a".repeat(65_526), "e\u{301}".repeat(22_000)] {
+        assert_eq!(app_p(json!({"text":t})).err(), Some(E::Limit));
+    }
+    let mut deep = json!("e\u{301}");
+    for _ in 0..=norn_canonical::MAX_JSON_NESTING_DEPTH {
+        deep = json!([deep]);
+    }
+    assert_eq!(app_p(json!({"nested":deep})).err(), Some(E::LossyInput));
+
+    let ur = ts(&patch(&pool(), 0, "/payload/extensions", j(r#"{"test.unicode/0.1.0":{"é":"value"}}"#)));
+    for (t, e) in [
+        ("{}".to_owned(), E::NotAdmitted),
+        (format!("[{}]", vec!["1e400"; 22_000].join(",")), E::Limit),
+        (ur.replace(r#""é":"value""#, r#""é":"value","\u00e9":"duplicate""#), E::LossyInput),
+        (format!("{ur} trailing"), E::LossyInput),
+        (format!("{}0{}", "[".repeat(257), "]".repeat(257)), E::LossyInput),
+    ] {
+        assert!(Src::parse(&t, "[]").err() == Some(e.clone()) && Src::parse("[]", &t).err() == Some(e));
+    }
+    let nr = ts(&patch(&pool(), 0, "/payload/extensions", json!({"test.unicode/0.1.0":{"é":"one","e\u{301}":"two"}})));
+    for b in [false, true] {
+        assert_eq!(app_err(&layer(&nr, b), &r0), Some(E::NotAdmitted));
+    }
+
+    let pd = patch(&pool(), 3, "/payload/response/expression", json!("len('é') == 2"));
+    let pr = ts(&pd);
+    let pi = Src::parse(&pr, "[]").expect("s");
+    let pa = app(&pi);
+    let pc = pa.challenge(&pi, &r0).expect("c");
+    for eq in [pr.replace('é', r"\u00e9"), format!(" {pr}\n")] {
+        let c = pa.challenge(&Src::parse(&eq, "[]").expect("s"), &r0).expect("c");
+        assert!(pc.body()["admissionReceipt"] == c.body()["admissionReceipt"] && pc.body()["closure"] == c.body()["closure"] && pc.body()["exactSourceDigest"] != c.body()["exactSourceDigest"]);
+        diff(&pc, &c);
+    }
+    let pe = dsc(&patch(&pd, 3, "/payload/response/expression", json!("len('é') == 3")));
+    assert_eq!(pa.challenge(&pe, &r0), Err(E::LawChanged));
+    assert_ne!(pc.body()["closure"][SHIP], app(&pe).challenge(&pe, &r0).expect("c").body()["closure"][SHIP]);
+    for v in 1..=7 {
+        let mut b = pc.body().clone();
+        b["generator"] = json!(format!("norn.application-obligations/{v}"));
+        inv(&pc, &b);
+    }
+
+    let mk_ind = |expr: &str| {
+        let d = patch(&patch(&pool(), 3, "/payload/modality", j(r#"{"kind":"always"}"#)), 3, "/payload/response/expression", json!(expr));
+        ch_of(&patch(&d, 0, "/payload/objectType/lifecycles/0/transitions/0/guards", json!([expr])))
+    };
+    let left = mk_ind("len('é') == 2");
+    let stmt = |c: &Challenge, t: &str, k: &str, v: &Value| c.body()[t].as_array().expect("t").iter().find(|r| &r[k] == v).expect("s").clone();
+    let wid = tr_w("erpnext.SalesOrder", "shipped").to_json();
+    for expr in ["len('é') == 3", "len('e\u{301}') == 2"] {
+        let right = mk_ind(expr);
+        let ll = stmt(&left, "lawStatements", "artifactId", &json!(SHIP));
+        assert!(ll["sha256"] == left.body()["closure"][SHIP] && ll["sha256"] != stmt(&right, "lawStatements", "artifactId", &json!(SHIP))["sha256"]);
+        assert_ne!(stmt(&left, "writerStatements", "identity", &wid)["relation"]["transitionDigest"], stmt(&right, "writerStatements", "identity", &wid)["relation"]["transitionDigest"]);
+        diff(&left, &right);
+    }
+    assert!(left.body()["generator"] == "norn.application-obligations/9" && left.body()["inductionRules"]["profile"] == "norn.induction-statements/2");
 }
 
-fn retained_candidate(
-    candidate: &[Value],
-    retained: &norn_checker::obligations::RetainedLayers,
-) -> DefinitionSource {
-    DefinitionSource::parse(
-        &json!(candidate).to_string(),
-        &json!(retained.artifacts()).to_string(),
-    )
-    .expect("candidate")
-}
-
-fn retained_law() -> Value {
-    let mut law = pool()[3].clone();
-    law["payload"]["scope"]["root"] = json!({"kind":"company", "id":"org_demo"});
-    law
-}
-
-fn approve_layers(
-    source: &DefinitionSource,
-    retained: &norn_checker::obligations::RetainedLayers,
-) -> ApprovedContract {
-    ApprovedContract::approve_retained(
-        source,
-        retained,
-        json!({"semantics":1}),
-        json!({"assumptions":1}),
-        json!({"assurance":"unknown"}),
-    )
-    .expect("retained approval")
+#[rustfmt::skip]
+fn prior_evidence(records: &[(EvidencePins, EvidenceRecord)]) -> Vec<PriorEvidence<'_>> {
+    records.iter().map(|(pins, record)| PriorEvidence { pins, result_sha256: &record.result_sha256, record }).collect()
 }
 
 #[test]
-fn layers_challenge_binds_checked_authority_and_refuses_substituted_base() {
-    let layers = retained_fixture();
-    let retained = verify_layers(&layers).expect("authority");
-    let source = retained_candidate(&[retained_law()], &retained);
-    let approved = approve_layers(&source, &retained);
-    let challenge = approved
-        .challenge_retained(&source, &retained)
-        .expect("retained challenge");
-    assert_eq!(
-        challenge.body()["retainedLayers"],
-        json!(retained.exact_digest())
-    );
-    assert_eq!(
-        challenge.body()["generator"],
-        json!(norn_checker::obligations::GENERATOR_PROFILE)
-    );
-    assert!(approved.challenge(&source, &BTreeSet::new()).is_err());
-    let other = verify_layers(&layers[..2]).expect("checked prefix");
-    assert_eq!(
-        approved.challenge_retained(&source, &other).err(),
-        Some(ChallengeError::InvalidSubmission)
-    );
-    let substituted =
-        DefinitionSource::parse(&json!([retained_law()]).to_string(), "[]").expect("source");
-    assert!(
-        ApprovedContract::approve_retained(
-            &substituted,
-            &retained,
-            json!({"s":1}),
-            json!({"a":1}),
-            json!({"p":1})
-        )
-        .is_err()
-    );
-    let unsupported = retained_candidate(&[pool()[3].clone()], &retained);
-    assert_eq!(
-        ApprovedContract::approve_retained(
-            &unsupported,
-            &retained,
-            json!({"s":1}),
-            json!({"a":1}),
-            json!({"p":1})
-        )
-        .err(),
-        Some(ChallengeError::NotAdmitted),
-        "unresolved app refuses"
-    );
+#[rustfmt::skip]
+fn conjunctive_and_projected_specialisation_reuse_and_recheck() {
+    let (docs, r0) = (pool(), Reg::new());
+    let rec = |c: &Challenge, i: usize| -> (EvidencePins, EvidenceRecord) {
+        let t = EvidenceTool { id: "projected-test-driver".into(), version: "1".into(), implementation_sha256: "a".repeat(64) };
+        let p = c.evidence_pins(u32::try_from(i).expect("u"), t, "{\"steps\":1}", 0).expect("p");
+        let r = c.record_evidence(&p, "{\"status\":\"unknown\"}").expect("r");
+        (p, r)
+    };
+    let spec = |ext: &[Value], base: &[Value], bc: &App, bs: &Src, p: &[PriorEvidence<'_>]| {
+        let s = ds(ext, base);
+        app(&s).challenge_under_specialisation(&s, &r0, bc, bs, p).expect("spec")
+    };
+    let ren = |base: &Value, aid: &str, name: &str| {
+        let mut e = base.clone();
+        (e["artifactId"], e["namespace"], e["payload"]["objectType"]["name"]) = (json!(aid), json!("jewelry"), json!(name));
+        e
+    };
+    let act = |aid: &str, a: &str, ent: &str, k: &str, tr: &str| {
+        let mut p = j(ACT_P);
+        (p["actionId"], p["writes"][0]["entityKind"]) = (json!(a), json!(k));
+        let effect = &mut p["effectProgram"];
+        (effect["objectKind"], effect["entityArtifactId"], effect["transition"]) = (json!(k), json!(ent), json!(tr));
+        ir::Envelope::draft(aid, "action", "jewelry", a, "0.1.0").scoped(ir::demo_scope()).authored(Some("tests/obligations.rs")).payload(p)
+    };
+
+    let bs = dsc(&docs);
+    let bc = app(&bs);
+    let ev0 = [rec(&bc.challenge(&bs, &r0).expect("b"), 0)];
+    let p0 = prior_evidence(&ev0);
+    let mut ex = docs[3].clone();
+    (ex["artifactId"], ex["payload"]["id"]) = (json!("jewelry.extra.law"), json!("jewelry.extra"));
+    let r = spec(std::slice::from_ref(&ex), &docs, &bc, &bs, &p0);
+    assert!(r.reused.len() == 1 && r.reused[0].rule == SPEC_RULE && r.recheck.len().checked_add(1) == Some(goals(&r.challenge).len()));
+    let sh = "b".repeat(64);
+    assert_eq!(spec(std::slice::from_ref(&ex), &docs, &bc, &bs, &[]).reused, []);
+    assert_eq!(spec(std::slice::from_ref(&ex), &docs, &bc, &bs, &[PriorEvidence { pins: &ev0[0].0, result_sha256: &sh, record: &ev0[0].1 }]).reused, []);
+    assert_eq!(spec(&[ex, rule("jewelry.opaque_writer")], &docs, &bc, &bs, &p0).reused, []);
+    assert!(app_err(&ds(&[patch(&docs, 3, "/payload/response/expression", json!("true"))[3].clone()], &docs), &r0).is_some());
+
+    let ml_s = ds(&docs[3..], &docs[..3]);
+    let layered_authority = app(&ml_s);
+    let layered_challenge = layered_authority.challenge(&ml_s, &r0).expect("ml");
+    let so = tr_w("erpnext.SalesOrder", "shipped");
+    let recs: Vec<_> = [gpos(&layered_challenge, SHIP, "initialization", None), gpos(&layered_challenge, SHIP, "preservation", Some(&so)), gpos(&layered_challenge, AMT, "initialization", None)].into_iter().map(|i| rec(&layered_challenge, i)).collect();
+    let mp = prior_evidence(&recs);
+    let lot = ren(&docs[2], "jewelry.Lot.entity", "jewelry.Lot");
+    let la = act("jewelry.accept_lot.action", "jewelry.accept_lot", "jewelry.Lot.entity", "jewelry.Lot", "accepted");
+    let dj = spec(&[lot.clone(), la.clone()], &docs, &layered_authority, &ml_s, &mp);
+    let sp = gpos(&dj.challenge, SHIP, "preservation", Some(&so));
+    assert!(dj.reused.len() == 3 && dj.reused.iter().all(|e| e.rule == PROJECTED_RULE) && dj.reused.iter().any(|e| e.goal_index == sp) && dj.reused.len().checked_add(dj.recheck.len()) == Some(goals(&dj.challenge).len()));
+    let sa = act("jewelry.ship_sales_order.action", "jewelry.ship_sales_order", "erpnext.SalesOrder.entity", "erpnext.SalesOrder", "shipped");
+    for (ext, rechk) in [(vec![lot, la, sa], true), (vec![v2_ext(&docs[0], "jewelry", "jewelry__tag")], false)] {
+        let tc = spec(&ext, &docs, &layered_authority, &ml_s, &mp);
+        assert!(tc.reused.len() == 1 && tc.reused[0].rule == PROJECTED_RULE && tc.reused[0].goal_index == gpos(&tc.challenge, AMT, "initialization", None));
+        if rechk {
+            assert!(tc.recheck.contains(&gpos(&tc.challenge, SHIP, "initialization", None)));
+        }
+    }
+
+    let so_e = j(include_str!("fixtures/mapping/model/commerce.sales-order.entity.json"));
+    let mut il = docs[3].clone();
+    (il["artifactId"], il["dependencies"]) = (json!("core.order_nonnegative.law"), json!([ir::dependency("core.Order.interface", "entity", "0.1.0")]));
+    il["payload"] = j(r#"{"lawVersion":"0.1","id":"core.order_nonnegative","owner":"erpnext","severity":"error","rationale":"nonneg","provenance":{"source":"authoring_sdk"},"subject":"core.Order","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.total_amount >= 0"},"scope":{"root":{"kind":"company","id":"org_demo"},"objectTypes":["core.Order"]}}"#);
+    let idocs = vec![
+        j(include_str!("fixtures/mapping/model/core.order.interface.json")),
+        j(include_str!("fixtures/mapping/model/core.party.interface.json")),
+        j(include_str!("fixtures/mapping/model/party.customer.entity.json")),
+        so_e.clone(),
+        il.clone(),
+    ];
+    let is = dsc(&idocs);
+    let ibc = app(&is);
+    let ic = ibc.challenge(&is, &r0).expect("ic");
+    let irec = [rec(&ic, gpos(&ic, "core.order_nonnegative.law", "initialization", None))];
+    let ip = prior_evidence(&irec);
+    let ctrl = spec(&[ren(&docs[2], "jewelry.Assay.entity", "jewelry.Assay")], &idocs, &ibc, &is, &ip);
+    assert!(ctrl.reused.len() == 1 && ctrl.reused[0].rule == PROJECTED_RULE);
+    let ga = act("jewelry.submit_gold_order.action", "jewelry.submit_gold_order", "jewelry.GoldOrder.entity", "jewelry.GoldOrder", "submit");
+    assert_eq!(spec(&[ren(&so_e, "jewelry.GoldOrder.entity", "jewelry.GoldOrder"), ga], &idocs, &ibc, &is, &ip).reused, []);
+    let mut wl = il;
+    set(&mut wl, "/payload/response/expression", json!("true"));
+    assert!(app_err(&ds(&[wl], &idocs), &r0).is_some());
 }
 
 #[test]
-fn writer_new_regenerates_retained_goals_and_omissions_refuse() {
-    let retained = verify_layers(&retained_fixture()).expect("authority");
-    let source = retained_candidate(&[retained_law()], &retained);
-    let approved = approve_layers(&source, &retained);
-    let original = approved
-        .challenge_retained(&source, &retained)
-        .expect("challenge");
-    let source = retained_candidate(&[retained_law(), rule("erpnext.new_writer")], &retained);
-    let changed = approved
-        .challenge_retained(&source, &retained)
-        .expect("new writer");
-    assert_ne!(original.sha256(), changed.sha256());
-    assert!(changed.writers().contains(&LawWriter::Artifact {
-        artifact_id: "erpnext.new_writer".into()
-    }));
-    assert!(
-        changed.body()["obligations"]
-            .as_array()
-            .expect("goals")
-            .len()
-            > original.body()["obligations"]
-                .as_array()
-                .expect("goals")
-                .len()
-    );
-    assert_eq!(
-        changed.bind_submission(original.body()),
-        Err(ChallengeError::InvalidSubmission)
-    );
-    let count = changed.body()["obligations"]
-        .as_array()
-        .expect("goals")
-        .len();
-    for index in 0..count {
-        let mut omitted = changed.body().clone();
-        omitted["obligations"]
-            .as_array_mut()
-            .expect("goals")
-            .remove(index);
-        assert_eq!(
-            changed.bind_submission(&omitted),
-            Err(ChallengeError::InvalidSubmission)
-        );
+#[rustfmt::skip]
+fn protected_base_retained_layers_and_source_spellings() {
+    struct Lf { s: Src, ss: String, r: String, rs: String }
+    let (orig, r0) = (pool(), Reg::new());
+    let (base, ext) = (vec![orig[0].clone()], v2_ext(&orig[0], "acme", "acme__flag"));
+    let esrc = ds(std::slice::from_ref(&ext), &base);
+    let eauth = app(&esrc);
+    eauth.challenge(&esrc, &r0).expect("ext");
+    let ref_e = |c: &[Value], b: &[Value], exp: E| {
+        let s = ds(c, b);
+        assert!(app_err(&s, &r0) == Some(exp.clone()) && eauth.challenge(&s, &r0).err() == Some(exp));
+    };
+    let local = vec![orig[0].clone(), ext.clone()];
+    ref_e(&local, &[], E::NotAdmitted);
+    for c in [vec![], vec![orig[1].clone()]] {
+        ref_e(&c, &local, E::MultiLayerBaseRequiresRetainedInput);
     }
-    let mut forged = changed.body().clone();
-    forged["obligations"][0]["assessment"] = json!("proved");
-    assert_eq!(
-        changed.bind_submission(&forged),
-        Err(ChallengeError::InvalidSubmission)
-    );
-    let mut weakened = retained_law();
-    weakened["payload"]["response"]["expression"] = json!("false");
-    let changed_law = retained_candidate(&[weakened], &retained);
-    assert_eq!(
-        approved.challenge_retained(&changed_law, &retained).err(),
-        Some(ChallengeError::LawChanged)
-    );
-}
+    assert_eq!(E::MultiLayerBaseRequiresRetainedInput.to_string(), "multi-layer base requires a verified retained-layer input");
+    ref_e(&[ext], &patch(&base, 0, "/payload/objectType/properties/0/type", j(r#"{"kind":"unknown"}"#)), E::NotAdmitted);
+    let p = ir::primitive_property("acme__flag", "boolean");
+    let mut mixed = patch(&local, 1, "/payload/objectTypeExtension/properties", json!([p, p]));
+    ref_e(&[], &mixed, E::NotAdmitted);
+    mixed.reverse();
+    ref_e(&[], &mixed, E::NotAdmitted);
+    ref_e(&base, &[orig[3].clone()], E::NotAdmitted);
 
-proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
-    #[test]
-    fn retained_challenge_source_spellings_change_commitment_without_changing_goals(padding in "[ \n\t]{1,8}") {
-        let retained = verify_layers(&retained_fixture()).expect("authority");
-        let source = retained_candidate(&[retained_law()], &retained);
-        let approved = approve_layers(&source, &retained);
-        let original = approved.challenge_retained(&source, &retained).expect("original");
-        let edited = DefinitionSource::parse(&(padding + &json!([retained_law()]).to_string()), &json!(retained.artifacts()).to_string()).expect("source bytes");
-        let changed = approved.challenge_retained(&edited, &retained).expect("same typed definitions");
-        proptest::prop_assert_ne!(original.sha256(), changed.sha256());
-        proptest::prop_assert_eq!(&original.body()["obligations"], &changed.body()["obligations"]);
-        proptest::prop_assert_eq!(changed.bind_submission(original.body()), Err(ChallengeError::InvalidSubmission));
+    let ret_fix = || -> Vec<Lf> {
+        let mut b = Vec::new();
+        [vec![orig[0].clone()], vec![v2_ext(&orig[0], "acme", "acme__flag")], vec![v2_ext(&orig[0], "other", "other__flag")]]
+            .into_iter()
+            .map(|cand| {
+                let arts: Vec<Env> = serde_json::from_value(json!(cand)).expect("t");
+                let s = Src::parse(&ts(&cand), &ts(&b)).expect("s");
+                let ca: Vec<_> = arts.iter().map(|a| norn_ir::runtime::encode(a).expect("e")).collect();
+                let cb: Vec<_> = b.iter().map(|a| norn_ir::runtime::encode(a).expect("e")).collect();
+                let rs = norn_checker::ReceiptSources::new(&ca, &cb).expect("rs");
+                let ctx = norn_checker::EntityArtifactSetContext { registry: &r0, base: &b, tenant: None };
+                let chk = norn_checker::check_artifact_set_with_receipt(&rs, &ctx, &norn_ir::ResourceLimitProfile::norn_limits_v1()).expect("r");
+                assert!(chk.receipt.admitted, "{:?}", chk.diagnostics);
+                b.extend(arts);
+                Lf { ss: s.exact_digest().to_owned(), s, r: String::from_utf8(chk.receipt.canonical_json().expect("c")).expect("u"), rs: chk.receipt.content_sha256().expect("h") }
+            })
+            .collect()
+    };
+    let vlayers = |ls: &[Lf]| {
+        let r: Vec<_> = ls.iter().map(|l| RetainedLayer { source: &l.s, source_sha256: &l.ss, receipt: &l.r, receipt_sha256: &l.rs }).collect();
+        RetainedLayers::verify(&r, &r0)
+    };
+    let layers = ret_fix();
+    let ret = vlayers(&layers).expect("3");
+    assert!(ret.artifacts().len() == 3 && ret.registry().is_empty() && ret.exact_digest().len() == 64 && ret.exact_digest() == vlayers(&layers).expect("r").exact_digest());
+    assert_eq!(app_err(&Src::parse("[]", &ts(ret.artifacts())).expect("s"), &r0), Some(E::MultiLayerBaseRequiresRetainedInput));
+
+    let mut ws = ret_fix();
+    ws[0].s = Src::parse(&format!(" {}", ts(&[&orig[0]])), "[]").expect("ws");
+    assert!(vlayers(&ws).is_err());
+    ws[0].ss = ws[0].s.exact_digest().to_owned();
+    assert_ne!(vlayers(&ws).expect("n").exact_digest(), ret.exact_digest());
+
+    for idx in 0..3 {
+        for m in 0u8..5 {
+            let mut ls = ret_fix();
+            match m {
+                0 => ls[idx].r.clear(),
+                1 => ls.swap(0, if idx == 0 { 1 } else { 2 }),
+                2 => ls[idx].rs = "0".repeat(64),
+                3 => {
+                    let mut r = j(&ls[idx].r);
+                    r["admitted"] = json!(false);
+                    let bytes = norn_canonical::canonical_json_of(&r).expect("c");
+                    ls[idx].rs = format!("{:x}", sha2::Sha256::digest(&bytes));
+                    ls[idx].r = String::from_utf8(bytes).expect("u");
+                }
+                _ => {
+                    ls.remove(0);
+                }
+            }
+            assert!(vlayers(&ls).is_err(), "{idx}/{m}");
+        }
     }
+
+    let rlaw = patch(&orig, 3, "/payload/scope/root", j(r#"{"kind":"company","id":"org_demo"}"#))[3].clone();
+    let rcand = |cand: &[Value]| Src::parse(&ts(cand), &ts(ret.artifacts())).expect("c");
+    let app_ret = |s: &Src| App::approve_retained(s, &ret, j(r#"{"s":1}"#), j(r#"{"a":1}"#), j(r#"{"p":1}"#));
+    let rsrc = rcand(std::slice::from_ref(&rlaw));
+    let rapp = app_ret(&rsrc).expect("app");
+    let rch = rapp.challenge_retained(&rsrc, &ret).expect("rch");
+    assert!(rch.body()["retainedLayers"] == json!(ret.exact_digest()) && rch.body()["generator"] == json!(GENERATOR_PROFILE) && rapp.challenge(&rsrc, &r0).is_err());
+    assert_eq!(rapp.challenge_retained(&rsrc, &vlayers(&layers[..2]).expect("p")).err(), Some(E::InvalidSubmission));
+    assert!(app_ret(&Src::parse(&ts(&[&rlaw]), "[]").expect("s")).is_err() && app_ret(&rcand(&[orig[3].clone()])).err() == Some(E::NotAdmitted));
+
+    let nw = rapp.challenge_retained(&rcand(&[rlaw.clone(), rule("erpnext.new_writer")]), &ret).expect("nw");
+    assert!(rch.sha256() != nw.sha256() && nw.writers().contains(&W::Artifact { artifact_id: "erpnext.new_writer".into() }) && goals(&nw).len() > goals(&rch).len());
+    inv(&nw, rch.body());
+    for i in 0..goals(&nw).len() {
+        let mut o = nw.body().clone();
+        o["obligations"].as_array_mut().expect("g").remove(i);
+        inv(&nw, &o);
+    }
+    let mut fg = nw.body().clone();
+    fg["obligations"][0]["assessment"] = json!("proved");
+    inv(&nw, &fg);
+    let mut wk = rlaw.clone();
+    set(&mut wk, "/payload/response/expression", json!("false"));
+    assert_eq!(rapp.challenge_retained(&rcand(&[wk]), &ret).err(), Some(E::LawChanged));
+
+    let (bs, cs) = (ts(ret.artifacts()), ts(&[rlaw]));
+    hegel::Hegel::new(|tc| {
+        let pad = tc.draw(gs::from_regex("[ \n\t]{1,8}"));
+        let c = rapp.challenge_retained(&Src::parse(&(pad + &cs), &bs).expect("e"), &ret).expect("c");
+        assert!(rch.sha256() != c.sha256() && rch.body()["obligations"] == c.body()["obligations"]);
+        inv(&c, rch.body());
+    })
+    .settings(hegel::Settings::new().test_cases(8).derandomize(true).database(None))
+    .run();
 }

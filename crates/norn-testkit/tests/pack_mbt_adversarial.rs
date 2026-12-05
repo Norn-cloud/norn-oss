@@ -1,17 +1,4 @@
 //! Adversarial and direct-observer tests for `pack_mbt` and `ObservedSqliteCell`.
-//!
-//! Covers every negative and edge-case invariant:
-//! - Multi-object commits, creations (not counted as transitions), and self-loop
-//!   transitions (`from == to`) on [`ObservedSqliteCell`].
-//! - Quarantined observed ingestion (`commit_observed`) recording violated laws
-//!   as violations and never as holds.
-//! - Typed `DecisionRefusal::ImmutableStateWrite` recording.
-//! - Real SQLite `LAW-EXAMPLE-1` runtime parity failure (checker vs cell model
-//!   disagreement).
-//! - Fault-injected DST catching dropped mutations with a minimized trace.
-//! - Virtual-time due timer delivery across clean reopen.
-//! - Static gap edge cases: dangling compensation, name-only reversal question,
-//!   and dual-rule `SoD` bypass.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,9 +8,8 @@ use norn_cell::{
     StoreOptions, TransitionKey,
 };
 use norn_ir::{
-    ArtifactEnvelope, Decimal, DecisionOutput, FactChange, InstanceProvenance, MappingVersion,
-    ObjectTypeName, PropertyId, RuntimeObject, RuntimeValue, SourceRecordRef, TransitionId,
-    UtcTimestamp,
+    ArtifactEnvelope, Decimal, DecisionOutput, FactChange, InstanceProvenance, ObjectTypeName,
+    PropertyId, RuntimeObject, RuntimeValue, TransitionId,
 };
 use norn_kernel::cell_host::{
     FactKey, FactMutation, FactState, FactVersion, FactWrite, JsonObject, LinkMutation, LinkWrite,
@@ -37,485 +23,253 @@ use norn_kernel::{
 };
 use norn_testkit::pack_mbt::driver::run_pack_mbt;
 use norn_testkit::pack_mbt::dst::{PackDstConfig, run_pack_dst};
-use norn_testkit::pack_mbt::static_gaps::{GapSeverity, StructuralGap, analyze_static_gaps};
+use norn_testkit::pack_mbt::static_gaps::{GapSeverity, StructuralGap as G, analyze_static_gaps};
 use norn_testkit::pack_mbt::{
     AdmittedPack, EvidenceLevel, LawExampleCase, PackHost, action_call_object_type,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-type FactSqliteCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
-type ObsSqliteCell = SqliteCell<ObservationEvent, JsonObject, JsonObject>;
-type ObservedFactCell = ObservedSqliteCell<FactEvent, JsonObject, JsonObject>;
+type FactCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
+type ObsCell = SqliteCell<ObservationEvent, JsonObject, JsonObject>;
+type ObsFact = ObservedSqliteCell<FactEvent, JsonObject, JsonObject>;
 
-fn build_pack_model(pack: &AdmittedPack) -> Result<Model, String> {
-    Model::from_definitions_with_interfaces(
-        &pack.object_types,
-        &pack.property_types,
-        &pack.interfaces,
+const TICKET: &str = r#"obs_test|[{"k":"e","ns":"obs","n":"Ticket","o":{"name":"obs.Ticket","identity":[{"name":"primary","properties":["ticket_id"]}],"properties":[{"id":"ticket_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"touch","from":["open"],"to":"open"},{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"l","ns":"obs","a":"obs.Ticket.positive_amount.law","id":"obs.Ticket.positive_amount","s":"obs.Ticket","c":"self.status == 'open'","r":{"kind":"predicate","expression":"self.amount > 0"}}]"#;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
+fn rv(js: &str, dks: &[&str]) -> RuntimeObject {
+    let mut m: RuntimeObject = serde_json::from_str(js).expect("fixture object");
+    for &k in dks {
+        if let Some(RuntimeValue::String(s)) = m.get(k) {
+            let d = RuntimeValue::Number(Decimal::parse_wire(s).expect("dec"));
+            m.insert(k.to_owned(), d);
+        }
+    }
+    m
+}
+fn fk(ty: &str, k: &str) -> FactKey {
+    FactKey::new(ty, k)
+}
+fn dst_cfg(seed: u8, cases: u32, max_steps: usize) -> PackDstConfig {
+    PackDstConfig {
+        seed: [seed; 32],
+        cases,
+        max_steps,
+        entities_per_type: 1,
+    }
+}
+fn cnt(r: &DomainCoverageRecorder, id: &str) -> (u64, u64) {
+    let s = r.snapshot();
+    (
+        s.law_holds.get(id).copied().unwrap_or(0),
+        s.law_violations.get(id).copied().unwrap_or(0),
     )
-    .map_err(|e| format!("model: {e}"))?
-    .with_governing_laws(&pack.law_envelopes)
-    .map_err(|e| format!("laws: {e}"))
 }
 
-fn open_observed_fact_cell(
-    pack: &AdmittedPack,
-) -> Result<(ObservedFactCell, Arc<DomainCoverageRecorder>), String> {
-    let model = build_pack_model(pack)?;
-    let recorder = Arc::new(DomainCoverageRecorder::new());
-    let cell = FactSqliteCell::open_in_memory(model, "org/dev", |cmd| cmd.payload.clone())
-        .map_err(|e| format!("open: {e}"))?
-        .into_observed(Arc::clone(&recorder));
-    Ok((cell, recorder))
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
+fn fixture_text<'a>(row: &'a Value, key: &str) -> &'a str {
+    row.get(key).and_then(Value::as_str).expect(key)
 }
 
-fn runtime_obj(pairs: &[(&str, RuntimeValue)]) -> RuntimeObject {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), v.clone()))
-        .collect()
-}
-
-fn dec(text: &str) -> Result<RuntimeValue, String> {
-    Decimal::parse_wire(text)
-        .map(RuntimeValue::Number)
-        .map_err(|err| format!("decimal {text}: {err}"))
-}
-
-fn env_val(
-    kind: &str,
-    id: &str,
-    ns: &str,
-    name: &str,
-    payload: &serde_json::Value,
-) -> serde_json::Value {
-    json!({
-        "irVersion": "0.1",
-        "artifactId": id,
-        "version": "1.0.0",
-        "kind": kind,
-        "namespace": ns,
-        "name": name,
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": {"source": "system"},
-        "payload": payload
-    })
-}
-
-fn ent(raw_obj: &str) -> Result<serde_json::Value, String> {
-    let obj: serde_json::Value = serde_json::from_str(raw_obj).map_err(|e| format!("{e}"))?;
-    let full = obj
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("entity name")?;
-    let (ns, name) = full.split_once('.').ok_or("entity ns.Name")?;
-    Ok(env_val(
-        "entity",
-        &format!("{full}.entity"),
-        ns,
-        name,
-        &json!({"entityVersion": "2.0", "objectType": obj}),
-    ))
-}
-
-fn law(raw_spec: &str) -> Result<serde_json::Value, String> {
-    let mut spec: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(raw_spec).map_err(|e| format!("{e}"))?;
-    let id = spec
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("law id")?
-        .to_owned();
-    let name = spec
-        .remove("name")
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .ok_or("law name")?;
-    let subject = spec
-        .get("subject")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("law subject")?
-        .to_owned();
-    let (ns, _) = subject.split_once('.').ok_or("law ns")?;
-    spec.insert("lawVersion".to_owned(), json!("0.1"));
-    spec.insert("owner".to_owned(), json!(ns));
-    spec.insert("severity".to_owned(), json!("error"));
-    spec.insert("provenance".to_owned(), json!({"source": "authoring_sdk"}));
-    spec.insert(
-        "scope".to_owned(),
-        json!({"root": {"kind": "entity", "id": &subject}, "objectTypes": [&subject]}),
-    );
-    spec.insert("modality".to_owned(), json!({"kind": "always"}));
-    Ok(env_val(
-        "law",
-        &format!("{id}.law"),
-        ns,
-        &name,
-        &serde_json::Value::Object(spec),
-    ))
-}
-
-fn parse_pack(name: &str, raw: Vec<serde_json::Value>) -> Result<AdmittedPack, String> {
-    let envelopes: Vec<ArtifactEnvelope> = raw
-        .into_iter()
-        .map(|val| serde_json::from_value(val).map_err(|e| format!("{e}")))
-        .collect::<Result<Vec<_>, _>>()?;
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
+fn pack_spec(spec: &str) -> Result<AdmittedPack, String> {
+    let (name, body) = spec.split_once('|').expect("name|json");
+    let mut envelopes = vec![];
+    for row in serde_json::from_str::<Vec<Value>>(body).map_err(err)? {
+        let ns = fixture_text(&row, "ns");
+        let (id, kind, name, payload) = match fixture_text(&row, "k") {
+            "e" => {
+                let name = fixture_text(&row, "n");
+                (
+                    format!("{ns}.{name}.entity"),
+                    "entity",
+                    name,
+                    json!({"entityVersion":"2.0","objectType":row.get("o")}),
+                )
+            }
+            "l" => {
+                let (id, subject) = (fixture_text(&row, "id"), fixture_text(&row, "s"));
+                let mut payload = json!({"lawVersion":"0.1","id":id,"owner":ns,"severity":"error","rationale":id,"provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"entity","id":subject},"objectTypes":[subject]},"subject":subject,"modality":{"kind":"always"},"response":row.get("r")});
+                if let Some(condition) = row.get("c") {
+                    payload
+                        .as_object_mut()
+                        .ok_or("law fixture payload")?
+                        .insert("condition".into(), condition.clone());
+                }
+                (fixture_text(&row, "a").to_owned(), "law", id, payload)
+            }
+            kind => (
+                fixture_text(&row, "a").to_owned(),
+                kind,
+                fixture_text(&row, "n"),
+                row.get("p").cloned().ok_or("fixture payload")?,
+            ),
+        };
+        let wire = json!({"irVersion":"0.1","artifactId":id,"version":"1.0.0","kind":kind,"namespace":ns,"name":name,"lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":payload});
+        envelopes.push(serde_json::from_value(wire).map_err(err)?);
+    }
     AdmittedPack::from_envelopes(name, &envelopes)
 }
 
-fn parse_pack_specs(name: &str, ents: &[&str], laws: &[&str]) -> Result<AdmittedPack, String> {
-    let mut raw = Vec::with_capacity(ents.len().saturating_add(laws.len()));
-    for item in ents {
-        raw.push(ent(item)?);
+fn build_model(p: &AdmittedPack) -> Result<Model, String> {
+    let m =
+        Model::from_definitions_with_interfaces(&p.object_types, &p.property_types, &p.interfaces)
+            .map_err(err)?;
+    m.with_governing_laws(&p.law_envelopes).map_err(err)
+}
+fn open_obs(p: &AdmittedPack) -> Result<(ObsFact, Arc<DomainCoverageRecorder>), String> {
+    let r = Arc::new(DomainCoverageRecorder::new());
+    let c =
+        FactCell::open_in_memory(build_model(p)?, "org/dev", |x| x.payload.clone()).map_err(err)?;
+    Ok((c.into_observed(Arc::clone(&r)), r))
+}
+fn cm_spec(c: &mut ObsFact, spec: &str) -> Result<(), String> {
+    let v: Value = serde_json::from_str(spec).map_err(err)?;
+    let (mut writes, mut links) = (vec![], vec![]);
+    for e in v.get("w").and_then(Value::as_array).into_iter().flatten() {
+        let d: Vec<_> = e
+            .get("d")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let key = fk(fixture_text(e, "t"), fixture_text(e, "k"));
+        let values = rv(&e.get("v").ok_or("fixture values")?.to_string(), &d);
+        writes.push(FactWrite {
+            key,
+            expected: FactVersion::ABSENT,
+            mutation: FactMutation::Put { values },
+        });
     }
-    for item in laws {
-        raw.push(law(item)?);
+    for e in v.get("l").and_then(Value::as_array).into_iter().flatten() {
+        let f = fk(fixture_text(e, "ft"), fixture_text(e, "fk"));
+        let t = fk(fixture_text(e, "tt"), fixture_text(e, "tk"));
+        let key = LinkKey::new(f, fixture_text(e, "r"), t);
+        links.push(LinkWrite {
+            key,
+            expected: FactVersion::ABSENT,
+            mutation: LinkMutation::Add {
+                values: JsonObject::new(),
+            },
+        });
     }
-    parse_pack(name, raw)
+    c.commit(CellCommit {
+        writes,
+        links,
+        ..CellCommit::empty()
+    })
+    .map(|_| ())
+    .map_err(err)
 }
-
-fn self_loop_entity_envelope() -> Result<ArtifactEnvelope, String> {
-    let val = ent(
-        r#"{"name":"obs.Ticket","identity":[{"name":"primary","properties":["ticket_id"]}],"properties":[{"id":"ticket_id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"touch","from":["open"],"to":"open"},{"id":"close","from":["open"],"to":"closed"}]}]}"#,
-    )?;
-    serde_json::from_value(val).map_err(|err| format!("ticket entity: {err}"))
+#[allow(
+    clippy::expect_used,
+    reason = "the fixture declares the required values"
+)]
+fn fixture_slice<H: CellHost>(
+    cell: &H,
+    keys: &[FactKey],
+) -> norn_kernel::decision_commit::FactSlice {
+    load_slice(cell, keys.iter().cloned()).expect("fixture facts")
 }
-
-fn positive_amount_law_envelope() -> Result<ArtifactEnvelope, String> {
-    let val = law(
-        r#"{"id":"obs.Ticket.positive_amount","name":"Positive amount","subject":"obs.Ticket","condition":"self.status == 'open'","rationale":"Open tickets carry a positive amount.","response":{"kind":"predicate","expression":"self.amount > 0"}}"#,
-    )?;
-    serde_json::from_value(val).map_err(|err| format!("ticket law: {err}"))
-}
-
-fn seed_two_open_tickets(
-    cell: &mut ObservedSqliteCell<FactEvent, JsonObject, JsonObject>,
-    catalog: &TypeCatalog<'_>,
-) -> Result<(FactKey, FactKey), String> {
-    let k1 = FactKey::new("obs.Ticket", "t-1");
-    let k2 = FactKey::new("obs.Ticket", "t-2");
-    let slice = load_slice(cell, [k1.clone(), k2.clone()]).map_err(|e| format!("{e}"))?;
-    let create_out = DecisionOutput {
-        facts: vec![
-            FactChange::Create {
-                object_type: ObjectTypeName("obs.Ticket".to_owned()),
-                key: "t-1".to_owned(),
-                values: runtime_obj(&[
-                    ("ticket_id", RuntimeValue::String("t-1".to_owned())),
-                    ("amount", dec("10.00")?),
-                    ("status", RuntimeValue::String("open".to_owned())),
-                ]),
-            },
-            FactChange::Create {
-                object_type: ObjectTypeName("obs.Ticket".to_owned()),
-                key: "t-2".to_owned(),
-                values: runtime_obj(&[
-                    ("ticket_id", RuntimeValue::String("t-2".to_owned())),
-                    ("amount", dec("20.00")?),
-                    ("status", RuntimeValue::String("open".to_owned())),
-                ]),
-            },
-        ],
-        links: Vec::new(),
-        commands: Vec::new(),
-        timers: Vec::new(),
-    };
-    let turn1 = DecisionTurn {
-        id: "t-create".to_owned(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
-    commit_decision(cell, catalog, &slice, &turn1, &create_out)
-        .map_err(|e| format!("create: {e}"))?;
-    Ok((k1, k2))
-}
-
-fn commit_self_loop_and_close(
-    cell: &mut ObservedSqliteCell<FactEvent, JsonObject, JsonObject>,
-    catalog: &TypeCatalog<'_>,
-    k1: &FactKey,
-    k2: &FactKey,
-) -> Result<(), String> {
-    let slice2 = load_slice(cell, [k1.clone(), k2.clone()]).map_err(|e| format!("{e}"))?;
-    let tr_out = DecisionOutput {
-        facts: vec![
-            FactChange::Transition {
-                object_type: ObjectTypeName("obs.Ticket".to_owned()),
-                key: "t-1".to_owned(),
-                lifecycle: PropertyId("status".to_owned()),
-                transition: TransitionId("touch".to_owned()),
-            },
-            FactChange::Transition {
-                object_type: ObjectTypeName("obs.Ticket".to_owned()),
-                key: "t-2".to_owned(),
-                lifecycle: PropertyId("status".to_owned()),
-                transition: TransitionId("close".to_owned()),
-            },
-        ],
-        links: Vec::new(),
-        commands: Vec::new(),
-        timers: Vec::new(),
-    };
-    let turn2 = DecisionTurn {
-        id: "t-tr".to_owned(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
-    commit_decision(cell, catalog, &slice2, &turn2, &tr_out)
-        .map_err(|e| format!("transitions: {e}"))?;
-    Ok(())
-}
-
-#[test]
-fn observed_sqlite_cell_handles_multi_object_self_loop_and_immutable_refusal() -> Result<(), String>
-{
-    let envelopes = vec![
-        self_loop_entity_envelope()?,
-        positive_amount_law_envelope()?,
-    ];
-    let pack = AdmittedPack::from_envelopes("obs_test", &envelopes)?;
-    let extra = [action_call_object_type()];
-    let catalog = pack.type_catalog(&extra);
-    let (mut cell, recorder) = open_observed_fact_cell(&pack)?;
-
-    let (k1, k2) = seed_two_open_tickets(&mut cell, &catalog)?;
-    assert!(
-        recorder.snapshot().transitions.is_empty(),
-        "creations must never be credited as lifecycle transitions"
-    );
-    assert_eq!(
-        recorder
-            .snapshot()
-            .law_holds
-            .get("obs.Ticket.positive_amount"),
-        Some(&2)
-    );
-
-    commit_self_loop_and_close(&mut cell, &catalog, &k1, &k2)?;
-    let snap = recorder.snapshot();
-    assert_eq!(
-        snap.transitions.get(&TransitionKey {
-            object_type: "obs.Ticket".to_owned(),
-            lifecycle: "status".to_owned(),
-            transition: "touch".to_owned(),
-            from: "open".to_owned(),
-            to: "open".to_owned(),
-        }),
-        Some(&1),
-        "self-loop transition must be recorded"
-    );
-    assert_eq!(
-        snap.transitions.get(&TransitionKey {
-            object_type: "obs.Ticket".to_owned(),
-            lifecycle: "status".to_owned(),
-            transition: "close".to_owned(),
-            from: "open".to_owned(),
-            to: "closed".to_owned(),
-        }),
-        Some(&1),
-    );
-    assert_eq!(snap.law_holds.get("obs.Ticket.positive_amount"), Some(&3));
-
-    let slice3 = load_slice(&cell, [k2]).map_err(|e| format!("{e}"))?;
-    let bad_set = DecisionOutput {
-        facts: vec![FactChange::Set {
-            object_type: ObjectTypeName("obs.Ticket".to_owned()),
-            key: "t-2".to_owned(),
-            property: PropertyId("amount".to_owned()),
-            value: dec("99.00")?,
-        }],
-        links: Vec::new(),
-        commands: Vec::new(),
-        timers: Vec::new(),
-    };
-    let turn3 = DecisionTurn {
-        id: "t-imm".to_owned(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
-    let Err(refusal) = commit_decision(&mut cell, &catalog, &slice3, &turn3, &bad_set) else {
-        return Err("expected ImmutableStateWrite refusal".to_owned());
-    };
-    recorder.record_decision_refusal(&refusal);
-    assert_eq!(
-        recorder
-            .snapshot()
-            .immutable_refusals
-            .get(&ImmutableRefusalKey {
-                object_type: "obs.Ticket".to_owned(),
-                lifecycle: "status".to_owned(),
-                state: "closed".to_owned(),
-            }),
-        Some(&1)
-    );
-    Ok(())
-}
-
-#[test]
-fn observed_sqlite_cell_records_quarantined_observation_violation_not_hold() -> Result<(), String> {
-    let envelopes = vec![
-        self_loop_entity_envelope()?,
-        positive_amount_law_envelope()?,
-    ];
-    let pack = AdmittedPack::from_envelopes("obs_quarantine", &envelopes)?;
-    let extra = [action_call_object_type()];
-    let catalog = pack.type_catalog(&extra);
-    let model = build_pack_model(&pack)?;
-    let recorder = Arc::new(DomainCoverageRecorder::new());
-    let mut cell = ObsSqliteCell::open_in_memory(model, "org/dev", |cmd| cmd.payload.clone())
-        .map_err(|e| format!("open: {e}"))?
-        .into_observed(Arc::clone(&recorder));
-
-    let key = FactKey::new("obs.Ticket", "t-bad");
-    let slice = load_slice(&cell, [key.clone()]).map_err(|e| format!("{e}"))?;
-    let values = runtime_obj(&[
-        ("ticket_id", RuntimeValue::String("t-bad".to_owned())),
-        ("amount", dec("0.00")?),
-    ]);
-    let provenance = InstanceProvenance {
-        source: SourceRecordRef::new("Jira", "TICKET-1"),
-        mapping_version: MappingVersion("jira.ticket@1".to_owned()),
-        transform: None,
-        observed_at: None,
-        recorded_at: UtcTimestamp("2026-01-15T12:00:00Z".to_owned()),
-        source_fields: Vec::new(),
-        markings: Vec::new(),
-        upstream: Vec::new(),
-    };
+fn dec_run<H: CellHost<Event = FactEvent, Command = JsonObject, Input = JsonObject>>(
+    h: &mut H,
+    cat: &TypeCatalog<'_>,
+    ks: &[FactKey],
+    facts: Vec<FactChange>,
+    timers: Vec<RuntimeObject>,
+) -> Result<CommitReceipt, norn_kernel::decision_commit::DecisionRefusal<H::Error>> {
+    let sl = fixture_slice(h, ks);
     let turn = DecisionTurn {
-        id: "obs-1".to_owned(),
+        id: "t".into(),
         now: LogicalTime::EPOCH,
         world: World::Main,
         consumes: None,
     };
-    commit_observed_snapshot(
-        &mut cell,
-        &catalog,
-        &slice,
-        &turn,
-        ObservedSnapshot {
-            key: &key,
-            values: &values,
-            lifecycles: &[],
-            provenance: &provenance,
-        },
-    )
-    .map_err(|e| format!("commit_observed_snapshot: {e}"))?;
-
-    let snap = recorder.snapshot();
-    assert_eq!(
-        snap.law_violations.get("obs.Ticket.positive_amount"),
-        Some(&1),
-        "quarantined law violation must be recorded as a violation"
-    );
-    assert!(
-        !snap.law_holds.contains_key("obs.Ticket.positive_amount"),
-        "quarantined law violation must NEVER be credited as a hold"
-    );
-    Ok(())
+    let out = DecisionOutput {
+        facts,
+        links: vec![],
+        commands: vec![],
+        timers,
+    };
+    commit_decision(h, cat, &sl, &turn, &out)
 }
 
 struct BareHost {
     _dir: TempDir,
     db_path: PathBuf,
     model: Model,
-    cell: Option<ObservedSqliteCell<FactEvent, JsonObject, JsonObject>>,
+    cell: Option<ObsFact>,
     recorder: Arc<DomainCoverageRecorder>,
-    drop_set_mutations: bool,
-    corrupt_linked_create: bool,
+    drop_set: bool,
+    corrupt_link: bool,
 }
 
 impl BareHost {
-    fn open(
-        pack: &AdmittedPack,
-        attach_laws: bool,
-        drop_set_mutations: bool,
-    ) -> Result<Self, String> {
-        let laws: &[ArtifactEnvelope] = if attach_laws {
-            &pack.law_envelopes
-        } else {
-            &[]
-        };
-        Self::open_with_laws(pack, laws, drop_set_mutations)
+    fn open(p: &AdmittedPack, with_laws: bool, drop_set: bool) -> Result<Self, String> {
+        let l: &[ArtifactEnvelope] = if with_laws { &p.law_envelopes } else { &[] };
+        Self::open_with(p, l, drop_set, Arc::new(DomainCoverageRecorder::new()))
     }
-
-    fn open_with_laws(
-        pack: &AdmittedPack,
+    fn open_with(
+        p: &AdmittedPack,
         laws: &[ArtifactEnvelope],
-        drop_set_mutations: bool,
+        drop_set: bool,
+        rec: Arc<DomainCoverageRecorder>,
     ) -> Result<Self, String> {
-        Self::open_with_laws_and_recorder(
-            pack,
-            laws,
-            drop_set_mutations,
-            Arc::new(DomainCoverageRecorder::new()),
-        )
-    }
-
-    fn open_with_laws_and_recorder(
-        pack: &AdmittedPack,
-        laws: &[ArtifactEnvelope],
-        drop_set_mutations: bool,
-        recorder: Arc<DomainCoverageRecorder>,
-    ) -> Result<Self, String> {
-        let dir = tempfile::tempdir().map_err(|e| format!("{e}"))?;
+        let dir = tempfile::tempdir().map_err(err)?;
         let db_path = dir.path().join("adv.sqlite");
-        let mut all_types = pack.object_types.clone();
-        all_types.push(action_call_object_type());
-        let base = Model::from_definitions_with_interfaces(
-            &all_types,
-            &pack.property_types,
-            &pack.interfaces,
-        )
-        .map_err(|e| format!("{e}"))?;
+        let mut tys = p.object_types.clone();
+        tys.push(action_call_object_type());
+        let b = Model::from_definitions_with_interfaces(&tys, &p.property_types, &p.interfaces)
+            .map_err(err)?;
         let model = if laws.is_empty() {
-            base
+            b
         } else {
-            base.with_governing_laws(laws).map_err(|e| format!("{e}"))?
+            b.with_governing_laws(laws).map_err(err)?
         };
-        let inner = FactSqliteCell::open(
+        let c = FactCell::open(
             &db_path,
             model.clone(),
             StoreOptions::default(),
             "org/dev",
-            |cmd| cmd.payload.clone(),
+            |x| x.payload.clone(),
         )
-        .map_err(|e| format!("{e}"))?;
+        .map_err(err)?;
         Ok(Self {
             _dir: dir,
             db_path,
             model,
-            cell: Some(inner.into_observed(Arc::clone(&recorder))),
-            recorder,
-            drop_set_mutations,
-            corrupt_linked_create: false,
+            cell: Some(c.into_observed(Arc::clone(&rec))),
+            recorder: rec,
+            drop_set,
+            corrupt_link: false,
         })
     }
-
-    fn with_corrupt_linked_create(mut self) -> Self {
-        self.corrupt_linked_create = true;
+    fn corrupt_linked(mut self) -> Self {
+        self.corrupt_link = true;
         self
     }
-
-    fn cell_ref(
-        &self,
-    ) -> Result<&ObservedSqliteCell<FactEvent, JsonObject, JsonObject>, CellError> {
+    fn cref(&self) -> Result<&ObsFact, CellError> {
         self.cell
             .as_ref()
-            .ok_or_else(|| CellError::Engine("closed".to_owned()))
+            .ok_or_else(|| CellError::Engine("closed".into()))
     }
-
-    fn cell_mut(
-        &mut self,
-    ) -> Result<&mut ObservedSqliteCell<FactEvent, JsonObject, JsonObject>, CellError> {
+    fn cmut(&mut self) -> Result<&mut ObsFact, CellError> {
         self.cell
             .as_mut()
-            .ok_or_else(|| CellError::Engine("closed".to_owned()))
+            .ok_or_else(|| CellError::Engine("closed".into()))
     }
 }
 
@@ -524,53 +278,43 @@ impl CellHost for BareHost {
     type Command = JsonObject;
     type Input = JsonObject;
     type Error = CellError;
-
-    fn load(&self, key: &FactKey) -> Result<FactState, CellError> {
-        self.cell_ref()?.load(key)
+    fn load(&self, k: &FactKey) -> Result<FactState, CellError> {
+        self.cref()?.load(k)
     }
-    fn load_link(&self, key: &LinkKey) -> Result<LinkState, CellError> {
-        self.cell_ref()?.load_link(key)
+    fn load_link(&self, k: &LinkKey) -> Result<LinkState, CellError> {
+        self.cref()?.load_link(k)
     }
     fn commit(
         &mut self,
-        mut commit: CellCommit<FactEvent, JsonObject, JsonObject>,
+        mut c: CellCommit<FactEvent, JsonObject, JsonObject>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        if self.drop_set_mutations
-            && commit
-                .events
-                .iter()
-                .any(|ev| matches!(ev, FactEvent::Set { .. }))
-        {
-            commit.writes.clear();
-            commit
-                .events
-                .retain(|ev| !matches!(ev, FactEvent::Modified { .. }));
+        if self.drop_set && c.events.iter().any(|e| matches!(e, FactEvent::Set { .. })) {
+            c.writes.clear();
+            c.events
+                .retain(|e| !matches!(e, FactEvent::Modified { .. }));
         }
-        if self.corrupt_linked_create && !commit.links.is_empty() {
-            for write in &mut commit.writes {
-                if write.key.object_type.as_str() == "lnk.Child"
-                    && let FactMutation::Put { values } = &mut write.mutation
+        if self.corrupt_link && !c.links.is_empty() {
+            for w in &mut c.writes {
+                if w.key.object_type.as_str() == "lnk.Child"
+                    && let FactMutation::Put { values } = &mut w.mutation
                 {
-                    values.insert(
-                        "note".to_owned(),
-                        RuntimeValue::String("CORRUPTED".to_owned()),
-                    );
+                    values.insert("note".into(), RuntimeValue::String("CORRUPTED".into()));
                 }
             }
         }
-        self.cell_mut().map_err(CommitError::Host)?.commit(commit)
+        self.cmut().map_err(CommitError::Host)?.commit(c)
     }
     fn perform(&mut self) -> Result<Option<Performed<JsonObject>>, CellError> {
-        self.cell_mut()?.perform()
+        self.cmut()?.perform()
     }
     fn observe(&mut self) -> Result<Option<Observed<JsonObject>>, CellError> {
-        self.cell_mut()?.observe()
+        self.cmut()?.observe()
     }
     fn clock(&mut self) -> Result<Option<DueTimer<JsonObject>>, CellError> {
-        self.cell_mut()?.clock()
+        self.cmut()?.clock()
     }
-    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), CellError> {
-        self.cell_mut()?.publish(receipt)
+    fn publish(&mut self, r: &CommitReceipt) -> Result<(), CellError> {
+        self.cmut()?.publish(r)
     }
 }
 
@@ -586,829 +330,380 @@ impl PackHost for BareHost {
             .as_ref()
             .map_or(LogicalTime::EPOCH, |c| c.inner().now())
     }
-    fn advance_clock(&mut self, delta_millis: u64) {
-        if let Some(cell) = self.cell.as_mut() {
-            let next = cell.inner().now().as_millis().saturating_add(delta_millis);
-            cell.inner_mut().advance_to(LogicalTime::from_millis(next));
+    fn advance_clock(&mut self, d: u64) {
+        if let Some(c) = self.cell.as_mut() {
+            let next = c.inner().now().as_millis().saturating_add(d);
+            c.inner_mut().advance_to(LogicalTime::from_millis(next));
         }
     }
     fn verify_ledger(&self) -> Result<(), String> {
-        self.cell_ref()
-            .map_err(|e| format!("{e}"))?
+        self.cref()
+            .map_err(err)?
             .inner()
             .store()
             .read()
             .verify_ledger()
             .map(|_| ())
-            .map_err(|e| format!("{e}"))
+            .map_err(err)
     }
     fn reopen(&mut self) -> Result<(), String> {
         let prev = self.logical_now();
         self.cell = None;
-        let mut reopened = FactSqliteCell::open(
+        let mut re = FactCell::open(
             &self.db_path,
             self.model.clone(),
             StoreOptions::default(),
             "org/dev",
-            |cmd| cmd.payload.clone(),
+            |c| c.payload.clone(),
         )
-        .map_err(|e| format!("{e}"))?;
-        reopened.advance_to(prev);
-        reopened
-            .store()
-            .read()
-            .verify_ledger()
-            .map_err(|e| format!("{e}"))?;
-        self.cell = Some(reopened.into_observed(Arc::clone(&self.recorder)));
+        .map_err(err)?;
+        re.advance_to(prev);
+        re.store().read().verify_ledger().map_err(err)?;
+        self.cell = Some(re.into_observed(Arc::clone(&self.recorder)));
         Ok(())
     }
-    fn governing_law_pin(&self, object_type: &str, artifact_id: &str) -> Option<String> {
-        let cell = self.cell.as_ref()?;
-        let laws = cell
+    fn governing_law_pin(&self, ty: &str, aid: &str) -> Option<String> {
+        let laws = self
+            .cell
+            .as_ref()?
             .inner()
             .store()
             .model()
-            .governing_laws(object_type)
+            .governing_laws(ty)
             .ok()?;
-        let env = laws.iter().find(|env| env.artifact_id == artifact_id)?;
-        let text = serde_json::to_string(&env.payload.to_json_value()).ok()?;
-        let law: LawIR = serde_json::from_str(&text).ok()?;
+        let env = laws.iter().find(|e| e.artifact_id == aid)?;
+        let law: LawIR =
+            serde_json::from_slice(&serde_json::to_vec(&env.payload.to_json_value()).ok()?).ok()?;
         law_content_pin(&law).ok()
     }
 }
 
 #[test]
-fn law_example_parity_catches_real_sqlite_runtime_disagreement() -> Result<(), String> {
-    let envelopes = vec![
-        self_loop_entity_envelope()?,
-        positive_amount_law_envelope()?,
-    ];
-    let pack =
-        AdmittedPack::from_envelopes("runtime_mismatch", &envelopes)?.with_law_examples(vec![
-            LawExampleCase {
-                name: "zero amount should violate in runtime too".to_owned(),
-                law_id: "obs.Ticket.positive_amount".to_owned(),
-                subject: runtime_obj(&[
-                    ("ticket_id", RuntimeValue::String("T-BAD".to_owned())),
-                    ("amount", dec("0.00")?),
-                    ("status", RuntimeValue::String("open".to_owned())),
-                ]),
-                expected: Verdict::Violated,
-            },
-        ]);
-    let err = run_pack_mbt(&pack, |_| BareHost::open(&pack, false, false));
-    let msg = err
-        .err()
-        .ok_or_else(|| "expected runtime parity mismatch error".to_owned())?;
-    assert!(
-        msg.contains("parity mismatch"),
-        "expected parity mismatch diagnostic, got: {msg}"
-    );
-    Ok(())
-}
-
-#[test]
-fn dst_oracle_catches_fault_injected_dropped_mutation_and_shrinks() -> Result<(), String> {
-    let envelopes = vec![
-        self_loop_entity_envelope()?,
-        positive_amount_law_envelope()?,
-    ];
-    let pack = AdmittedPack::from_envelopes("fault_dst", &envelopes)?;
-    let err = run_pack_dst(
-        &pack,
-        PackDstConfig {
-            seed: [0x11; 32],
-            cases: 24,
-            max_steps: 12,
-            entities_per_type: 1,
-        },
-        |_| BareHost::open(&pack, true, true),
-    );
-    let msg = err
-        .err()
-        .ok_or_else(|| "expected fault-injected dropped mutation to fail DST".to_owned())?;
-    assert!(
-        (msg.contains("did not persist") || msg.contains("did not bump version"))
-            && msg.contains("minimal sequence"),
-        "expected minimized persistence/version failure, got: {msg}"
-    );
-    Ok(())
-}
-
-#[test]
-fn virtual_clock_delivers_due_timer_across_clean_reopen() -> Result<(), String> {
-    let envelopes = vec![self_loop_entity_envelope()?];
-    let pack = AdmittedPack::from_envelopes("timer_reopen", &envelopes)?;
+fn observed_cell_self_loop_immutable_quarantine_and_invariants() -> Result<(), String> {
+    let pack = pack_spec(TICKET)?;
     let extra = [action_call_object_type()];
-    let catalog = pack.type_catalog(&extra);
-    let mut host = BareHost::open(&pack, false, false)?;
-
-    let key = FactKey::new("obs.Ticket", "t-timer");
-    let slice = load_slice(&host, [key]).map_err(|e| format!("{e}"))?;
-    let output = DecisionOutput {
-        facts: vec![FactChange::Create {
-            object_type: ObjectTypeName("obs.Ticket".to_owned()),
-            key: "t-timer".to_owned(),
-            values: runtime_obj(&[
-                ("ticket_id", RuntimeValue::String("t-timer".to_owned())),
-                ("amount", dec("15.00")?),
-                ("status", RuntimeValue::String("open".to_owned())),
-            ]),
-        }],
-        links: Vec::new(),
-        commands: Vec::new(),
-        timers: vec![runtime_obj(&[
-            ("timerId", RuntimeValue::String("escalate-1".to_owned())),
-            ("afterMillis", RuntimeValue::from(5_000_i64)),
-        ])],
+    let cat = pack.type_catalog(&extra);
+    let (mut cell, rec) = open_obs(&pack)?;
+    let (k1, k2) = (fk("obs.Ticket", "t-1"), fk("obs.Ticket", "t-2"));
+    let cr = |t: &str, k: &str, jv: &str, d: &[&str]| FactChange::Create {
+        object_type: ObjectTypeName(t.into()),
+        key: k.into(),
+        values: rv(jv, d),
     };
+    let tr = |k: &str, t: &str| FactChange::Transition {
+        object_type: ObjectTypeName("obs.Ticket".into()),
+        key: k.into(),
+        lifecycle: PropertyId("status".into()),
+        transition: TransitionId(t.into()),
+    };
+    let f1 = vec![
+        cr(
+            "obs.Ticket",
+            "t-1",
+            r#"{"ticket_id":"t-1","amount":"10.00","status":"open"}"#,
+            &["amount"],
+        ),
+        cr(
+            "obs.Ticket",
+            "t-2",
+            r#"{"ticket_id":"t-2","amount":"20.00","status":"open"}"#,
+            &["amount"],
+        ),
+    ];
+    dec_run(&mut cell, &cat, &[k1.clone(), k2.clone()], f1, vec![]).map_err(err)?;
+    assert!(rec.snapshot().transitions.is_empty());
+    assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 2);
+
+    let f2 = vec![tr("t-1", "touch"), tr("t-2", "close")];
+    dec_run(&mut cell, &cat, &[k1, k2.clone()], f2, vec![]).map_err(err)?;
+    let sn = rec.snapshot();
+    for (t, to) in [("touch", "open"), ("close", "closed")] {
+        let tk = TransitionKey {
+            object_type: "obs.Ticket".into(),
+            lifecycle: "status".into(),
+            transition: t.into(),
+            from: "open".into(),
+            to: to.into(),
+        };
+        assert_eq!(sn.transitions.get(&tk), Some(&1));
+    }
+    assert_eq!(cnt(&rec, "obs.Ticket.positive_amount").0, 3);
+
+    let v99 = RuntimeValue::Number(Decimal::parse_wire("99.00").map_err(err)?);
+    let bad = vec![FactChange::Set {
+        object_type: ObjectTypeName("obs.Ticket".into()),
+        key: "t-2".into(),
+        property: PropertyId("amount".into()),
+        value: v99,
+    }];
+    let Err(refusal) = dec_run(&mut cell, &cat, &[k2], bad, vec![]) else {
+        return Err("refusal".into());
+    };
+    rec.record_decision_refusal(&refusal);
+    let ik = ImmutableRefusalKey {
+        object_type: "obs.Ticket".into(),
+        lifecycle: "status".into(),
+        state: "closed".into(),
+    };
+    assert_eq!(rec.snapshot().immutable_refusals.get(&ik), Some(&1));
+
+    let qrec = Arc::new(DomainCoverageRecorder::new());
+    let mut qc = ObsCell::open_in_memory(build_model(&pack)?, "org/dev", |c| c.payload.clone())
+        .map_err(err)?
+        .into_observed(Arc::clone(&qrec));
+    let kb = fk("obs.Ticket", "t-bad");
+    let qsl = load_slice(&qc, [kb.clone()]).map_err(err)?;
+    let vals = rv(r#"{"ticket_id":"t-bad","amount":"0.00"}"#, &["amount"]);
+    let prov: InstanceProvenance = serde_json::from_str(
+        r#"{"source":{"system":"Jira","record":"TICKET-1"},"mappingVersion":"jira.ticket@1","recordedAt":"2026-01-15T12:00:00Z"}"#,
+    ).map_err(err)?;
     let turn = DecisionTurn {
-        id: "timer-create".to_owned(),
-        now: host.logical_now(),
+        id: "o".into(),
+        now: LogicalTime::EPOCH,
         world: World::Main,
         consumes: None,
     };
-    commit_decision(&mut host, &catalog, &slice, &turn, &output).map_err(|e| format!("{e}"))?;
-    assert!(host.clock().map_err(|e| format!("{e}"))?.is_none());
+    let sin = ObservedSnapshot {
+        key: &kb,
+        values: &vals,
+        lifecycles: &[],
+        provenance: &prov,
+    };
+    commit_observed_snapshot(&mut qc, &cat, &qsl, &turn, sin).map_err(err)?;
+    let coverage = qrec.snapshot();
+    let positive_amount = "obs.Ticket.positive_amount";
+    assert_eq!(coverage.law_violations.get(positive_amount), Some(&1));
+    assert!(!coverage.law_holds.contains_key(positive_amount));
 
+    let inv = pack_spec(
+        r#"inv_law|[{"k":"e","ns":"obs","n":"Order","o":{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}},{"k":"l","ns":"obs","a":"obs.Order.positive_total_law.law","id":"obs.Order.positive_total_law","s":"obs.Order","r":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}]"#,
+    )?;
+    let icat = inv.type_catalog(&extra);
+    let (mut icell, irec) = open_obs(&inv)?;
+    for (k, jv, ok) in [
+        (
+            "o-1",
+            r#"{"order_id":"o-1","total":"10.00","status":"open"}"#,
+            true,
+        ),
+        (
+            "o-2",
+            r#"{"order_id":"o-2","total":"0.00","status":"open"}"#,
+            false,
+        ),
+    ] {
+        let f = vec![cr("obs.Order", k, jv, &["total"])];
+        assert_eq!(
+            dec_run(&mut icell, &icat, &[fk("obs.Order", k)], f, vec![]).is_ok(),
+            ok
+        );
+        assert_eq!(cnt(&irec, "obs.Order.positive_total_law").0, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn law_example_parity_dst_faults_and_virtual_clock_reopen() -> Result<(), String> {
+    let stale = pack_spec(&TICKET.replace("self.status == 'open'", "self.status == 'closed'"))?;
+    for (name, jv, exp, use_stale, needle) in [
+        (
+            "viol",
+            r#"{"ticket_id":"T-BAD","amount":"0.00","status":"open"}"#,
+            Verdict::Violated,
+            false,
+            "parity mismatch",
+        ),
+        (
+            "miss",
+            r#"{"ticket_id":"T-OK","amount":"25.00","status":"open"}"#,
+            Verdict::Holds,
+            false,
+            "does not attach exact law pin",
+        ),
+        (
+            "stale",
+            r#"{"ticket_id":"T-STALE","amount":"25.00","status":"open"}"#,
+            Verdict::Holds,
+            true,
+            "does not attach exact law pin",
+        ),
+    ] {
+        let ex = vec![LawExampleCase {
+            name: name.into(),
+            law_id: "obs.Ticket.positive_amount".into(),
+            subject: rv(jv, &["amount"]),
+            expected: exp,
+        }];
+        let p = pack_spec(TICKET)?.with_law_examples(ex);
+        let laws: &[ArtifactEnvelope] = if use_stale { &stale.law_envelopes } else { &[] };
+        let m = run_pack_mbt(&p, |_| {
+            BareHost::open_with(&p, laws, false, Arc::new(DomainCoverageRecorder::new()))
+        })
+        .err()
+        .ok_or(name)?;
+        assert!(m.contains(needle), "{name}: {m}");
+    }
+    let pd = pack_spec(TICKET)?;
+    let m4 = run_pack_dst(&pd, dst_cfg(0x11, 24, 12), |_| {
+        BareHost::open(&pd, true, true)
+    })
+    .err()
+    .ok_or("dst")?;
+    assert!(m4.contains("did not persist") || m4.contains("did not bump version"));
+    assert!(m4.contains("minimal sequence"));
+
+    let extra = [action_call_object_type()];
+    let cat = pd.type_catalog(&extra);
+    let mut host = BareHost::open(&pd, false, false)?;
+    let cr = vec![FactChange::Create {
+        object_type: ObjectTypeName("obs.Ticket".into()),
+        key: "t-timer".into(),
+        values: rv(
+            r#"{"ticket_id":"t-timer","amount":"15.00","status":"open"}"#,
+            &["amount"],
+        ),
+    }];
+    let tm = vec![rv(r#"{"timerId":"escalate-1","afterMillis":5000}"#, &[])];
+    dec_run(&mut host, &cat, &[fk("obs.Ticket", "t-timer")], cr, tm).map_err(err)?;
+    assert!(host.clock().map_err(err)?.is_none());
     host.reopen()?;
     host.advance_clock(4_999);
-    assert!(host.clock().map_err(|e| format!("{e}"))?.is_none());
+    assert!(host.clock().map_err(err)?.is_none());
     host.advance_clock(1);
-    let due = host.clock().map_err(|e| format!("{e}"))?.ok_or_else(|| {
-        "expected due timer after clean reopen and exact clock advance".to_owned()
-    })?;
-    assert_eq!(due.timer.id.0, "escalate-1");
+    assert_eq!(
+        host.clock().map_err(err)?.ok_or("due")?.timer.id.0,
+        "escalate-1"
+    );
     host.verify_ledger()
 }
 
 #[test]
-fn static_gap_detector_catches_dangling_comp_heuristic_reversal_and_dual_rule_sod_bypass()
--> Result<(), String> {
-    let pack = parse_pack(
-        "fin_edge",
-        vec![
-            ent(
-                r#"{"name":"fin.Payout","immutable":true,"properties":[{"id":"payout_id","type":{"kind":"text"}},{"id":"requester","type":{"kind":"text"}},{"id":"region","type":{"kind":"text"}}]}"#,
-            )?,
-            env_val(
-                "action",
-                "fin.payout.reverse.action",
-                "fin",
-                "Reverse payout",
-                &serde_json::from_str(
-                    r#"{"actionId":"fin.payout.reverse","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"outputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"writes":[{"entityKind":"fin.Payout","change":"created"}],"compensation":{"actionId":"fin.payout.nonexistent"}}"#,
-                )
-                .map_err(|e| format!("{e}"))?,
-            ),
-            env_val(
-                "policy",
-                "fin.access.policy",
-                "fin",
-                "Dual rule bypass",
-                &serde_json::from_str(
-                    r#"{"accessVersion":"0.1","policyId":"fin.access","rules":[{"ruleId":"reverse_with_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["treasury"]}},{"resource":{"name":"requester","op":"ne","value":{"principalAttribute":"subject_id"}}}]},{"ruleId":"admin_bypass_without_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["admin"]}},{"resource":{"name":"region","op":"ne","value":{"principalAttribute":"department"}}}]}]}"#,
-                )
-                .map_err(|e| format!("{e}"))?,
-            ),
-        ],
+fn static_gaps_guard_fallback_and_corrupt_linked_dst() -> Result<(), String> {
+    let fin = pack_spec(
+        r#"fin_edge|[{"k":"e","ns":"fin","n":"Payout","o":{"name":"fin.Payout","immutable":true,"properties":[{"id":"payout_id","type":{"kind":"text"}},{"id":"requester","type":{"kind":"text"}},{"id":"region","type":{"kind":"text"}}]}},{"k":"action","ns":"fin","a":"fin.payout.reverse.action","n":"Reverse payout","p":{"actionId":"fin.payout.reverse","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"outputSchema":{"type":"object","properties":{"payout_id":{"type":"string"}},"required":["payout_id"]},"writes":[{"entityKind":"fin.Payout","change":"created"}],"compensation":{"actionId":"fin.payout.nonexistent"}}},{"k":"policy","ns":"fin","a":"fin.access.policy","n":"Dual rule bypass","p":{"accessVersion":"0.1","policyId":"fin.access","rules":[{"ruleId":"reverse_with_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["treasury"]}},{"resource":{"name":"requester","op":"ne","value":{"principalAttribute":"subject_id"}}}]},{"ruleId":"admin_bypass_without_sod","actions":["fin.payout.reverse"],"resourceType":"fin.Payout","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["admin"]}},{"resource":{"name":"region","op":"ne","value":{"principalAttribute":"department"}}}]}]}}]"#,
     )?;
-    let report = analyze_static_gaps(&pack);
+    let fr = analyze_static_gaps(&fin).gaps;
+    assert!(fr.iter().any(|g| matches!(g, G::ImmutableFinancialUnverifiedReversal { object_type: t, .. } if t == "fin.Payout" && g.severity() == GapSeverity::Question)));
+    assert!(fr.iter().any(|g| matches!(g, G::HighImpactActionMissingSod { action_id: a, .. } if a == "fin.payout.reverse")));
 
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::ImmutableFinancialUnverifiedReversal { object_type, .. }
-            if object_type == "fin.Payout" && g.severity() == GapSeverity::Question
-    )));
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::HighImpactActionMissingSod { action_id, .. }
-            if action_id == "fin.payout.reverse"
-    )));
-    Ok(())
-}
-
-fn build_gap_pack() -> Result<AdmittedPack, String> {
-    parse_pack(
-        "gap_pack",
-        vec![
-            ent(
-                r#"{"name":"gap.JournalEntry","immutable":true,"properties":[{"id":"entry_id","type":{"kind":"text"}},{"id":"orphan_flag","type":{"kind":"boolean"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"stuck"},{"value":"ghost"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"stall","from":["open"],"to":"stuck","guards":["self.orphan_flag"]},{"id":"close","from":["open"],"to":"closed"}]}]}"#,
-            )?,
-            env_val(
-                "action",
-                "gap.journal.post.action",
-                "gap",
-                "Post journal",
-                &serde_json::from_str(
-                    r#"{"actionId":"gap.journal.post","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"effectProgram":{"kind":"upsert_input_object","objectIdField":"entry_id","objectKind":"gap.JournalEntry","entityArtifactId":"gap.JournalEntry.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"writes":[{"entityKind":"gap.JournalEntry","change":"created"}]}"#,
-                )
-                .map_err(|e| format!("{e}"))?,
-            ),
-        ],
-    )
-}
-
-#[test]
-fn static_gap_detector_catches_every_structural_gap_class() -> Result<(), String> {
-    let pack = build_gap_pack()?;
-    let report = analyze_static_gaps(&pack);
-
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::DeadEndNonTerminalState { state, .. } if state == "stuck"
-    )));
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::UnreachableState { state, .. } if state == "ghost"
-    )));
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::OrphanField { property, .. } if property == "orphan_flag"
-    )));
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::ImmutableFinancialMissingReversal { object_type, .. }
-            if object_type == "gap.JournalEntry"
-    )));
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::HighImpactActionMissingSod { action_id, .. }
-            if action_id == "gap.journal.post" && g.severity() == GapSeverity::Question
-    )));
-    assert!(report.gaps.iter().any(|g| matches!(
-        g,
-        StructuralGap::TransitionWithoutAction { transition_id, .. } if transition_id == "close"
-    )));
-    Ok(())
-}
-
-#[test]
-fn law_example_parity_positive_case_fails_when_law_missing_from_host() -> Result<(), String> {
-    let envelopes = vec![
-        self_loop_entity_envelope()?,
-        positive_amount_law_envelope()?,
-    ];
-    let pack =
-        AdmittedPack::from_envelopes("positive_missing_law", &envelopes)?.with_law_examples(vec![
-            LawExampleCase {
-                name: "positive holds must fail when host lacks law".to_owned(),
-                law_id: "obs.Ticket.positive_amount".to_owned(),
-                subject: runtime_obj(&[
-                    ("ticket_id", RuntimeValue::String("T-OK".to_owned())),
-                    ("amount", dec("25.00")?),
-                    ("status", RuntimeValue::String("open".to_owned())),
-                ]),
-                expected: Verdict::Holds,
-            },
-        ]);
-    let err = run_pack_mbt(&pack, |_| BareHost::open(&pack, false, false));
-    let msg = err
-        .err()
-        .ok_or_else(|| "expected positive-case parity failure when host lacks law".to_owned())?;
-    assert!(
-        msg.contains("does not attach exact law pin"),
-        "expected host missing-law pin diagnostic, got: {msg}"
-    );
-    Ok(())
-}
-
-#[test]
-fn law_example_parity_positive_case_fails_on_stale_law_revision() -> Result<(), String> {
-    let envelopes = vec![
-        self_loop_entity_envelope()?,
-        positive_amount_law_envelope()?,
-    ];
-    let pack = AdmittedPack::from_envelopes("stale_law_rev", &envelopes)?.with_law_examples(vec![
-        LawExampleCase {
-            name: "positive holds must fail when host runs a stale revision under same id"
-                .to_owned(),
-            law_id: "obs.Ticket.positive_amount".to_owned(),
-            subject: runtime_obj(&[
-                ("ticket_id", RuntimeValue::String("T-STALE".to_owned())),
-                ("amount", dec("25.00")?),
-                ("status", RuntimeValue::String("open".to_owned())),
-            ]),
-            expected: Verdict::Holds,
-        },
-    ]);
-    let stale_law: ArtifactEnvelope = serde_json::from_value(law(
-        r#"{"id":"obs.Ticket.positive_amount","name":"Positive amount (stale)","subject":"obs.Ticket","condition":"self.status == 'closed'","rationale":"Stale revision with different activation condition.","response":{"kind":"predicate","expression":"self.amount > 0"}}"#,
-    )?)
-    .map_err(|err| format!("stale law: {err}"))?;
-    let host_laws = vec![stale_law];
-    let err = run_pack_mbt(&pack, |_| {
-        BareHost::open_with_laws(&pack, &host_laws, false)
-    });
-    let msg = err.err().ok_or_else(|| {
-        "expected positive-case parity failure when host runs a stale law revision".to_owned()
-    })?;
-    assert!(
-        msg.contains("does not attach exact law pin"),
-        "expected exact law pin mismatch diagnostic, got: {msg}"
-    );
-    Ok(())
-}
-
-fn invariant_order_pack() -> Result<AdmittedPack, String> {
-    parse_pack_specs(
-        "inv_law",
-        &[
-            r#"{"name":"obs.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}"#,
-        ],
-        &[
-            r#"{"id":"obs.Order.positive_total_law","name":"Invariant-backed law","subject":"obs.Order","rationale":"All orders satisfy positive_total.","response":{"kind":"invariant","objectType":"obs.Order","invariantId":"positive_total"}}"#,
-        ],
-    )
-}
-
-#[test]
-fn observed_sqlite_cell_credits_invariant_backed_law_holds() -> Result<(), String> {
-    let pack = invariant_order_pack()?;
-    let extra = [action_call_object_type()];
-    let catalog = pack.type_catalog(&extra);
-    let (mut cell, recorder) = open_observed_fact_cell(&pack)?;
-
-    let k_open = FactKey::new("obs.Order", "o-1");
-    let slice1 = load_slice(&cell, [k_open]).map_err(|e| format!("{e}"))?;
-    let out1 = DecisionOutput {
-        facts: vec![FactChange::Create {
-            object_type: ObjectTypeName("obs.Order".to_owned()),
-            key: "o-1".to_owned(),
-            values: runtime_obj(&[
-                ("order_id", RuntimeValue::String("o-1".to_owned())),
-                ("total", dec("10.00")?),
-                ("status", RuntimeValue::String("open".to_owned())),
-            ]),
-        }],
-        links: Vec::new(),
-        commands: Vec::new(),
-        timers: Vec::new(),
-    };
-    let turn1 = DecisionTurn {
-        id: "inv-1".to_owned(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
-    commit_decision(&mut cell, &catalog, &slice1, &turn1, &out1).map_err(|e| format!("{e}"))?;
-    assert_eq!(
-        recorder
-            .snapshot()
-            .law_holds
-            .get("obs.Order.positive_total_law"),
-        Some(&1),
-        "active satisfied invariant-backed law must credit law_holds"
-    );
-
-    let k_bad = FactKey::new("obs.Order", "o-2");
-    let slice2 = load_slice(&cell, [k_bad]).map_err(|e| format!("{e}"))?;
-    let out2 = DecisionOutput {
-        facts: vec![FactChange::Create {
-            object_type: ObjectTypeName("obs.Order".to_owned()),
-            key: "o-2".to_owned(),
-            values: runtime_obj(&[
-                ("order_id", RuntimeValue::String("o-2".to_owned())),
-                ("total", dec("0.00")?),
-                ("status", RuntimeValue::String("open".to_owned())),
-            ]),
-        }],
-        links: Vec::new(),
-        commands: Vec::new(),
-        timers: Vec::new(),
-    };
-    let turn2 = DecisionTurn {
-        id: "inv-2".to_owned(),
-        now: LogicalTime::EPOCH,
-        world: World::Main,
-        consumes: None,
-    };
-    let bad_res = commit_decision(&mut cell, &catalog, &slice2, &turn2, &out2);
-    assert!(bad_res.is_err(), "violating invariant-backed law must fail");
-    assert_eq!(
-        recorder
-            .snapshot()
-            .law_holds
-            .get("obs.Order.positive_total_law"),
-        Some(&1),
-        "violated invariant-backed law must not increment law_holds"
-    );
-    Ok(())
-}
-
-#[test]
-fn guard_fallback_succeeds_after_law_blocked_prefix_walk() -> Result<(), String> {
-    let pack = parse_pack_specs(
-        "guard_fallback",
-        &[
-            r#"{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":["self.ready"]}]}]}"#,
-        ],
-        &[
-            r#"{"id":"fb.Job.mid_ready","name":"Mid requires ready","subject":"fb.Job","condition":"self.status == 'mid'","rationale":"mid requires ready=true (so direct walk with ready=false fails on to_mid after seeding draft).","response":{"kind":"predicate","expression":"self.ready"}}"#,
-        ],
+    let gp = pack_spec(
+        r#"gap_pack|[{"k":"e","ns":"gap","n":"JournalEntry","o":{"name":"gap.JournalEntry","immutable":true,"properties":[{"id":"entry_id","type":{"kind":"text"}},{"id":"orphan_flag","type":{"kind":"boolean"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"stuck"},{"value":"ghost"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["closed"],"transitions":[{"id":"stall","from":["open"],"to":"stuck","guards":["self.orphan_flag"]},{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"action","ns":"gap","a":"gap.journal.post.action","n":"Post journal","p":{"actionId":"gap.journal.post","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"entry_id":{"type":"string"}},"required":["entry_id"]},"effectProgram":{"kind":"upsert_input_object","objectIdField":"entry_id","objectKind":"gap.JournalEntry","entityArtifactId":"gap.JournalEntry.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"writes":[{"entityKind":"gap.JournalEntry","change":"created"}]}}]"#,
     )?;
-    let report = run_pack_mbt(&pack, |_| BareHost::open(&pack, true, false))?;
-    assert_eq!(report.uncovered_guard_refusals, Vec::<String>::new());
-    assert!(report.evidence.contains(&(
+    let gr = analyze_static_gaps(&gp).gaps;
+    #[rustfmt::skip]
+    let expected = [
+        ("dead end", gr.iter().any(|g| matches!(g, G::DeadEndNonTerminalState {state, ..} if state == "stuck"))),
+        ("unreachable state", gr.iter().any(|g| matches!(g, G::UnreachableState {state, ..} if state == "ghost"))),
+        ("orphan field", gr.iter().any(|g| matches!(g, G::OrphanField {property, ..} if property == "orphan_flag"))),
+        ("missing reversal", gr.iter().any(|g| matches!(g, G::ImmutableFinancialMissingReversal {object_type, ..} if object_type == "gap.JournalEntry"))),
+        ("missing segregation of duties", gr.iter().any(|g| matches!(g, G::HighImpactActionMissingSod {action_id, ..} if action_id == "gap.journal.post" && g.severity() == GapSeverity::Question))),
+        ("transition without action", gr.iter().any(|g| matches!(g, G::TransitionWithoutAction {transition_id, ..} if transition_id == "close"))),
+    ];
+    for (name, found) in expected {
+        assert!(found, "missing static gap {name}");
+    }
+
+    let fb = pack_spec(
+        r#"guard_fallback|[{"k":"e","ns":"fb","n":"Job","o":{"name":"fb.Job","properties":[{"id":"job_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"status","default":"draft","type":{"kind":"enum","values":[{"value":"draft"},{"value":"mid"},{"value":"staged"},{"value":"done"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"to_mid","from":["draft"],"to":"mid"},{"id":"to_staged","from":["mid"],"to":"staged"},{"id":"finish","from":["staged"],"to":"done","guards":["self.ready"]}]}]}},{"k":"l","ns":"fb","a":"fb.Job.mid_ready.law","id":"fb.Job.mid_ready","s":"fb.Job","c":"self.status == 'mid'","r":{"kind":"predicate","expression":"self.ready"}}]"#,
+    )?;
+    let fbr = run_pack_mbt(&fb, |_| BareHost::open(&fb, true, false))?;
+    assert_eq!(fbr.uncovered_guard_refusals, Vec::<String>::new());
+    let ev = (
         "lifecycle_walks_and_refusals",
-        EvidenceLevel::ExhaustiveFinite
-    )));
-    Ok(())
-}
+        EvidenceLevel::ExhaustiveFinite,
+    );
+    assert!(fbr.evidence.contains(&ev));
 
-#[test]
-fn dst_oracle_catches_fault_injected_corrupted_linked_create() -> Result<(), String> {
-    let pack = parse_pack_specs(
-        "linked_fault_dst",
-        &[
-            r#"{"name":"lnk.Parent","properties":[{"id":"parent_id","type":{"kind":"text"}}]}"#,
-            r#"{"name":"lnk.Child","properties":[{"id":"child_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"links":[{"id":"parent","target":"lnk.Parent","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}"#,
-        ],
-        &[],
+    let lnk = pack_spec(
+        r#"linked_fault_dst|[{"k":"e","ns":"lnk","n":"Parent","o":{"name":"lnk.Parent","properties":[{"id":"parent_id","type":{"kind":"text"}}]}},{"k":"e","ns":"lnk","n":"Child","o":{"name":"lnk.Child","properties":[{"id":"child_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"links":[{"id":"parent","target":"lnk.Parent","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}}]"#,
     )?;
-    let err = run_pack_dst(
-        &pack,
-        PackDstConfig {
-            seed: [0x22; 32],
-            cases: 16,
-            max_steps: 8,
-            entities_per_type: 1,
-        },
-        |_| Ok(BareHost::open(&pack, false, false)?.with_corrupt_linked_create()),
-    );
-    let msg = err
-        .err()
-        .ok_or_else(|| "expected DST to catch corrupted linked create".to_owned())?;
-    assert!(
-        msg.contains("oracle divergence")
-            && msg.contains("CORRUPTED")
-            && msg.contains("minimal sequence"),
-        "expected minimized linked-create corruption diagnostic, got: {msg}"
-    );
-    Ok(())
-}
-
-fn linked_and_invariant_pack() -> Result<AdmittedPack, String> {
-    parse_pack_specs(
-        "linked_and_inv",
-        &[
-            r#"{"name":"mix.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}"#,
-            r#"{"name":"mix.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"mix.Account","cardinality":{"from":"many","to":"one","required":true}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}"#,
-        ],
-        &[
-            r#"{"id":"mix.Charge.active_account","name":"Linked active account","subject":"mix.Charge","rationale":"Charges require an active linked account.","response":{"kind":"predicate","expression":"self.account.active == true"}}"#,
-            r#"{"id":"mix.Charge.positive_total_law","name":"Invariant total positive","subject":"mix.Charge","rationale":"All charges satisfy positive_total.","response":{"kind":"invariant","objectType":"mix.Charge","invariantId":"positive_total"}}"#,
-        ],
-    )
-}
-
-#[test]
-fn observed_sqlite_cell_credits_invariant_law_alongside_linked_predicate_law() -> Result<(), String>
-{
-    let pack = linked_and_invariant_pack()?;
-    let (mut cell, recorder) = open_observed_fact_cell(&pack)?;
-
-    let account_key = FactKey::new("mix.Account", "acct-1");
-    let charge_key = FactKey::new("mix.Charge", "chg-1");
-    let commit = CellCommit {
-        writes: vec![
-            FactWrite {
-                key: account_key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: runtime_obj(&[
-                        ("account_id", RuntimeValue::String("acct-1".to_owned())),
-                        ("active", RuntimeValue::Bool(true)),
-                    ]),
-                },
-            },
-            FactWrite {
-                key: charge_key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: runtime_obj(&[
-                        ("charge_id", RuntimeValue::String("chg-1".to_owned())),
-                        ("total", dec("42.00")?),
-                    ]),
-                },
-            },
-        ],
-        links: vec![LinkWrite {
-            key: LinkKey::new(charge_key, "account", account_key),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    };
-    cell.commit(commit).map_err(|e| format!("commit: {e}"))?;
-
-    let snap = recorder.snapshot();
-    assert_eq!(
-        snap.law_holds.get("mix.Charge.positive_total_law"),
-        Some(&1),
-        "unrelated invariant-backed law must still be credited alongside a linked predicate law"
-    );
-    assert_eq!(
-        snap.law_holds.get("mix.Charge.active_account"),
-        Some(&1),
-        "linked predicate law with satisfied committed link must also be credited"
-    );
-    Ok(())
-}
-
-fn link_only_recheck_pack() -> Result<AdmittedPack, String> {
-    parse_pack_specs(
-        "link_only_recheck",
-        &[
-            r#"{"name":"lo.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}"#,
-            r#"{"name":"lo.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}},{"id":"memo_ref","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}"#,
-            r#"{"name":"lo.PremiumCharge","extends":"lo.Charge","properties":[{"id":"tier","type":{"kind":"text"}}]}"#,
-        ],
-        &[
-            r#"{"id":"lo.Charge.active_account","name":"Linked active account","subject":"lo.Charge","condition":"self.account != null","rationale":"When linked to an account, that account must be active.","response":{"kind":"predicate","expression":"self.account.active == true"}}"#,
-            r#"{"id":"lo.Charge.positive_total_law","name":"Invariant total positive","subject":"lo.Charge","rationale":"All charges satisfy positive_total.","response":{"kind":"invariant","objectType":"lo.Charge","invariantId":"positive_total"}}"#,
-            r#"{"id":"lo.PremiumCharge.subtype_active","name":"Subtype active account","subject":"lo.PremiumCharge","condition":"self.account != null","rationale":"Premium charges linked to an account require it to be active.","response":{"kind":"predicate","expression":"self.account.active == true"}}"#,
-        ],
-    )
-}
-
-#[test]
-fn observed_sqlite_cell_records_hold_on_link_only_commit() -> Result<(), String> {
-    let pack = link_only_recheck_pack()?;
-    let (mut cell, recorder) = open_observed_fact_cell(&pack)?;
-
-    let account_key = FactKey::new("lo.Account", "acct-1");
-    let charge_key = FactKey::new("lo.Charge", "chg-1");
-    cell.commit(CellCommit {
-        writes: vec![
-            FactWrite {
-                key: account_key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: runtime_obj(&[
-                        ("account_id", RuntimeValue::String("acct-1".to_owned())),
-                        ("active", RuntimeValue::Bool(true)),
-                    ]),
-                },
-            },
-            FactWrite {
-                key: charge_key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: runtime_obj(&[
-                        ("charge_id", RuntimeValue::String("chg-1".to_owned())),
-                        ("total", dec("15.00")?),
-                    ]),
-                },
-            },
-        ],
-        ..CellCommit::empty()
+    let lm = run_pack_dst(&lnk, dst_cfg(0x22, 16, 8), |_| {
+        Ok(BareHost::open(&lnk, false, false)?.corrupt_linked())
     })
-    .map_err(|e| format!("seed commit: {e}"))?;
-    assert_eq!(
-        recorder
-            .snapshot()
-            .law_holds
-            .get("lo.Charge.active_account"),
-        None
-    );
-    assert_eq!(
-        recorder
-            .snapshot()
-            .law_holds
-            .get("lo.Charge.positive_total_law"),
-        Some(&1)
-    );
-
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: LinkKey::new(charge_key.clone(), "account", account_key.clone()),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("link-only commit: {e}"))?;
-    let snap = recorder.snapshot();
-    assert_eq!(
-        snap.law_holds.get("lo.Charge.active_account"),
-        Some(&1),
-        "link-only commit activating a linked law must credit law_holds"
-    );
-    assert_eq!(
-        snap.law_holds.get("lo.Charge.positive_total_law"),
-        Some(&1),
-        "link-only commit must not double-credit unrelated non-linked laws"
-    );
-
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: LinkKey::new(charge_key, "memo_ref", account_key),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("unrelated link commit: {e}"))?;
-    assert_eq!(
-        recorder
-            .snapshot()
-            .law_holds
-            .get("lo.Charge.active_account"),
-        Some(&1),
-        "unrelated edge must not increment a law reading only `account`"
-    );
+    .err()
+    .ok_or("corrupt")?;
+    assert!(lm.contains("oracle divergence") && lm.contains("CORRUPTED"));
+    assert!(lm.contains("minimal sequence"));
     Ok(())
 }
 
 #[test]
-fn observed_sqlite_cell_records_subtype_hold_on_ancestor_addressed_link() -> Result<(), String> {
-    let pack = link_only_recheck_pack()?;
-    let (mut cell, recorder) = open_observed_fact_cell(&pack)?;
-
-    let account_key = FactKey::new("lo.Account", "acct-sub");
-    let prem_key = FactKey::new("lo.PremiumCharge", "prem-1");
-    cell.commit(CellCommit {
-        writes: vec![
-            FactWrite {
-                key: account_key.clone(),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: runtime_obj(&[
-                        ("account_id", RuntimeValue::String("acct-sub".to_owned())),
-                        ("active", RuntimeValue::Bool(true)),
-                    ]),
-                },
-            },
-            FactWrite {
-                key: prem_key,
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: runtime_obj(&[
-                        ("charge_id", RuntimeValue::String("prem-1".to_owned())),
-                        ("total", dec("25.00")?),
-                        ("tier", RuntimeValue::String("gold".to_owned())),
-                    ]),
-                },
-            },
-        ],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("seed subtype commit: {e}"))?;
-    assert_eq!(
-        recorder
-            .snapshot()
-            .law_holds
-            .get("lo.PremiumCharge.subtype_active"),
-        None
-    );
-
-    let ancestor_key = FactKey::new("lo.Charge", "prem-1");
-    cell.commit(CellCommit {
-        links: vec![LinkWrite {
-            key: LinkKey::new(ancestor_key, "account", account_key),
-            expected: FactVersion::ABSENT,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        }],
-        ..CellCommit::empty()
-    })
-    .map_err(|e| format!("ancestor-addressed link commit: {e}"))?;
-    let snap = recorder.snapshot();
-    assert_eq!(
-        snap.law_holds.get("lo.PremiumCharge.subtype_active"),
-        Some(&1),
-        "ancestor-addressed link commit must resolve concrete subtype and credit subtype law hold"
-    );
-    assert_eq!(
-        snap.law_holds.get("lo.Charge.active_account"),
-        Some(&1),
-        "inherited parent linked law must also be credited on the subtype"
-    );
-    Ok(())
-}
-
-fn inherited_links_and_immutability_pack() -> Result<AdmittedPack, String> {
-    parse_pack_specs(
-        "inh_pack",
-        &[
-            r#"{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}"#,
-            r#"{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}"#,
-            r#"{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}"#,
-            r#"{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}"#,
-            r#"{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}"#,
-        ],
-        &[
-            r#"{"id":"inh.BaseOrder.audit_note","name":"Base order audit note","subject":"inh.BaseOrder","rationale":"Base orders and subtypes must carry a non-empty audit note.","response":{"kind":"predicate","expression":"self.audit_note != ''"}}"#,
-        ],
-    )
-}
-
-#[test]
-fn inherited_required_links_laws_and_immutability_pass_mbt_dst_and_gaps() -> Result<(), String> {
-    let pack = inherited_links_and_immutability_pack()?;
-    let mbt = run_pack_mbt(&pack, |_| BareHost::open(&pack, true, false))?;
-    assert!(mbt.valid_transitions_run >= 2);
-    let dst = run_pack_dst(
-        &pack,
-        PackDstConfig {
-            seed: [0x33; 32],
-            cases: 12,
-            max_steps: 10,
-            entities_per_type: 1,
-        },
-        |_| BareHost::open(&pack, true, false),
+fn observed_cell_linked_laws_subtypes_inheritance_and_shadow_dst() -> Result<(), String> {
+    let mix = pack_spec(
+        r#"linked_and_inv|[{"k":"e","ns":"mix","n":"Account","o":{"name":"mix.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"mix","n":"Charge","o":{"name":"mix.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"mix.Account","cardinality":{"from":"many","to":"one","required":true}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}},{"k":"l","ns":"mix","a":"mix.Charge.active_account.law","id":"mix.Charge.active_account","s":"mix.Charge","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"mix","a":"mix.Charge.positive_total.law","id":"mix.Charge.positive_total_law","s":"mix.Charge","r":{"kind":"invariant","objectType":"mix.Charge","invariantId":"positive_total"}}]"#,
     )?;
-    assert_eq!(dst.cases_run, 12);
-
-    let gaps = analyze_static_gaps(&pack);
-    assert!(
-        gaps.defects().iter().any(|g| matches!(
-            g,
-            StructuralGap::OrphanField { object_type, property, .. }
-                if object_type == "inh.SpecialOrder" && property == "audit_note"
-        )),
-        "inherited parent-type law reading audit_note must report OrphanField on subtype:\n{gaps}"
-    );
-    Ok(())
-}
-
-fn shadow_link_dst_pack() -> Result<AdmittedPack, String> {
-    parse_pack_specs(
-        "shadow_link_dst",
-        &[
-            r#"{"name":"shd.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}}]}"#,
-            r#"{"name":"shd.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"shd.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}"#,
-            r#"{"name":"shd.Locked","immutable":true,"properties":[{"id":"locked_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["open","closed"],"transitions":[{"id":"reopen","from":["closed"],"to":"open"}]}]}"#,
-        ],
-        &[
-            r#"{"id":"shd.Order.has_account_id","name":"Open order has linked account id","subject":"shd.Order","condition":"self.status == 'open'","rationale":"Open orders must link to an account with a non-empty account_id.","response":{"kind":"predicate","expression":"self.account.account_id != ''"}}"#,
-            r#"{"id":"shd.Order.enterprise_done","name":"Done order requires enterprise tier","subject":"shd.Order","condition":"self.status == 'done'","rationale":"Completed orders require an enterprise-tier linked account.","response":{"kind":"predicate","expression":"self.account.tier == 'enterprise'"}}"#,
-        ],
-    )
-}
-
-#[test]
-fn dst_exercises_shadow_link_resolution_and_object_immutability_precedence() -> Result<(), String> {
-    let pack = shadow_link_dst_pack()?;
-    let recorder = Arc::new(DomainCoverageRecorder::new());
-    let dst = run_pack_dst(
-        &pack,
-        PackDstConfig {
-            seed: [0x44; 32],
-            cases: 24,
-            max_steps: 18,
-            entities_per_type: 1,
-        },
-        |_| {
-            BareHost::open_with_laws_and_recorder(
-                &pack,
-                &pack.law_envelopes,
-                false,
-                Arc::clone(&recorder),
-            )
-        },
+    let (mut cell, rec) = open_obs(&mix)?;
+    cm_spec(
+        &mut cell,
+        r#"{"w":[{"t":"mix.Account","k":"acct-1","v":{"account_id":"acct-1","active":true}},{"t":"mix.Charge","k":"chg-1","v":{"charge_id":"chg-1","total":"42.00"},"d":["total"]}],"l":[{"ft":"mix.Charge","fk":"chg-1","r":"account","tt":"mix.Account","tk":"acct-1"}]}"#,
     )?;
-    assert_eq!(dst.cases_run, 24);
-    assert!(dst.steps_run >= 24);
-    let snap = recorder.snapshot();
-    assert!(
-        snap.law_holds
-            .get("shd.Order.has_account_id")
-            .copied()
-            .unwrap_or(0)
-            >= 1,
-        "DST must exercise holding linked create via shadow links: {snap:?}"
+    assert_eq!(cnt(&rec, "mix.Charge.positive_total_law").0, 1);
+    assert_eq!(cnt(&rec, "mix.Charge.active_account").0, 1);
+
+    let lo = pack_spec(
+        r#"link_only_recheck|[{"k":"e","ns":"lo","n":"Account","o":{"name":"lo.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"lo","n":"Charge","o":{"name":"lo.Charge","properties":[{"id":"charge_id","type":{"kind":"text"}},{"id":"total","type":{"kind":"decimal","scale":2}}],"links":[{"id":"account","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}},{"id":"memo_ref","target":"lo.Account","cardinality":{"from":"many","to":"one","required":false}}],"invariants":[{"id":"positive_total","expression":"self.total > 0","message":"total must be positive"}]}},{"k":"l","ns":"lo","a":"lo.Charge.active_account.law","id":"lo.Charge.active_account","s":"lo.Charge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}},{"k":"l","ns":"lo","a":"lo.Charge.positive_total.law","id":"lo.Charge.positive_total_law","s":"lo.Charge","r":{"kind":"invariant","objectType":"lo.Charge","invariantId":"positive_total"}},{"k":"e","ns":"lo","n":"PremiumCharge","o":{"name":"lo.PremiumCharge","extends":"lo.Charge","properties":[{"id":"tier","type":{"kind":"text"}}]}},{"k":"l","ns":"lo","a":"lo.PremiumCharge.subtype_active.law","id":"lo.PremiumCharge.subtype_active","s":"lo.PremiumCharge","c":"self.account != null","r":{"kind":"predicate","expression":"self.account.active == true"}}]"#,
+    )?;
+    let (mut c1, r1) = open_obs(&lo)?;
+    let (la, lp, ls) = (
+        "lo.Charge.active_account",
+        "lo.Charge.positive_total_law",
+        "lo.PremiumCharge.subtype_active",
     );
-    assert!(
-        snap.law_violations
-            .get("shd.Order.enterprise_done")
-            .copied()
-            .unwrap_or(0)
-            >= 1,
-        "DST must exercise refused `complete` transition via shadow links: {snap:?}"
+    cm_spec(
+        &mut c1,
+        r#"{"w":[{"t":"lo.Account","k":"acct-1","v":{"account_id":"acct-1","active":true}},{"t":"lo.Charge","k":"chg-1","v":{"charge_id":"chg-1","total":"15.00"},"d":["total"]}]}"#,
+    )?;
+    let seeded = r1.snapshot();
+    assert!(!seeded.law_holds.contains_key(la));
+    assert_eq!(seeded.law_holds.get(lp), Some(&1));
+    cm_spec(
+        &mut c1,
+        r#"{"l":[{"ft":"lo.Charge","fk":"chg-1","r":"account","tt":"lo.Account","tk":"acct-1"}]}"#,
+    )?;
+    assert_eq!((cnt(&r1, la).0, cnt(&r1, lp).0), (1, 1));
+    cm_spec(
+        &mut c1,
+        r#"{"l":[{"ft":"lo.Charge","fk":"chg-1","r":"memo_ref","tt":"lo.Account","tk":"acct-1"}]}"#,
+    )?;
+    assert_eq!(cnt(&r1, la).0, 1);
+    let (mut c2, r2) = open_obs(&lo)?;
+    cm_spec(
+        &mut c2,
+        r#"{"w":[{"t":"lo.Account","k":"acct-sub","v":{"account_id":"acct-sub","active":true}},{"t":"lo.PremiumCharge","k":"prem-1","v":{"charge_id":"prem-1","total":"25.00","tier":"gold"},"d":["total"]}]}"#,
+    )?;
+    assert!(!r2.snapshot().law_holds.contains_key(ls));
+    cm_spec(
+        &mut c2,
+        r#"{"l":[{"ft":"lo.Charge","fk":"prem-1","r":"account","tt":"lo.Account","tk":"acct-sub"}]}"#,
+    )?;
+    assert_eq!((cnt(&r2, ls).0, cnt(&r2, la).0), (1, 1));
+
+    let inh = pack_spec(
+        r#"inh_pack|[{"k":"e","ns":"inh","n":"Account","o":{"name":"inh.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]}},{"k":"e","ns":"inh","n":"BaseOrder","o":{"name":"inh.BaseOrder","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"audit_note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"inh.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"inh","n":"SpecialOrder","o":{"name":"inh.SpecialOrder","extends":"inh.BaseOrder","properties":[{"id":"priority","type":{"kind":"text"}}]}},{"k":"l","ns":"inh","a":"inh.BaseOrder.audit_note.law","id":"inh.BaseOrder.audit_note","s":"inh.BaseOrder","r":{"kind":"predicate","expression":"self.audit_note != ''"}},{"k":"e","ns":"inh","n":"ImmParent","o":{"name":"inh.ImmParent","immutable":true,"properties":[{"id":"imm_id","type":{"kind":"text"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":"close","from":["open"],"to":"closed"}]}]}},{"k":"e","ns":"inh","n":"ImmChild","o":{"name":"inh.ImmChild","extends":"inh.ImmParent","properties":[{"id":"tag","type":{"kind":"text"}}]}}]"#,
+    )?;
+    assert!(run_pack_mbt(&inh, |_| BareHost::open(&inh, true, false))?.valid_transitions_run >= 2);
+    assert_eq!(
+        run_pack_dst(&inh, dst_cfg(0x33, 12, 10), |_| BareHost::open(
+            &inh, true, false
+        ))?
+        .cases_run,
+        12
     );
-    assert!(
-        dst.immutable_object_transition_refusals >= 1,
-        "DST must exercise wrong-source `reopen` refusal on object-immutable `shd.Locked`"
-    );
-    assert!(
-        dst.immutable_object_mutation_refusals >= 1,
-        "DST must exercise mutation refusal when both object and lifecycle immutability apply"
-    );
-    assert!(
-        dst.coverage
-            .disallowed_transitions
-            .keys()
-            .all(|k| k.object_type != "shd.Locked"),
-        "wrong-source `reopen` on object-immutable `shd.Locked` must not classify as NotFromState"
-    );
+    assert!(analyze_static_gaps(&inh).defects().iter().any(|g| matches!(g, G::OrphanField { object_type, property, .. } if object_type == "inh.SpecialOrder" && property == "audit_note")));
+
+    let shd = pack_spec(
+        r#"shadow_link_dst|[{"k":"e","ns":"shd","n":"Account","o":{"name":"shd.Account","properties":[{"id":"account_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}}]}},{"k":"e","ns":"shd","n":"Order","o":{"name":"shd.Order","properties":[{"id":"order_id","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"done"}]}}],"links":[{"id":"account","target":"shd.Account","cardinality":{"from":"many","to":"one","required":true}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["done"],"transitions":[{"id":"complete","from":["open"],"to":"done"}]}]}},{"k":"e","ns":"shd","n":"Locked","o":{"name":"shd.Locked","immutable":true,"properties":[{"id":"locked_id","type":{"kind":"text"}},{"id":"ready","type":{"kind":"boolean"}},{"id":"memo","type":{"kind":"text"}},{"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}}],"lifecycles":[{"property":"status","initial":["open"],"terminal":["closed"],"immutable":["open","closed"],"transitions":[{"id":"reopen","from":["closed"],"to":"open"}]}]}},{"k":"l","ns":"shd","a":"shd.Order.has_account_id.law","id":"shd.Order.has_account_id","s":"shd.Order","c":"self.status == 'open'","r":{"kind":"predicate","expression":"self.account.account_id != ''"}},{"k":"l","ns":"shd","a":"shd.Order.enterprise_done.law","id":"shd.Order.enterprise_done","s":"shd.Order","c":"self.status == 'done'","r":{"kind":"predicate","expression":"self.account.tier == 'enterprise'"}}]"#,
+    )?;
+    let srec = Arc::new(DomainCoverageRecorder::new());
+    let sdst = run_pack_dst(&shd, dst_cfg(0x44, 24, 18), |_| {
+        BareHost::open_with(&shd, &shd.law_envelopes, false, Arc::clone(&srec))
+    })?;
+    assert!(sdst.cases_run == 24 && sdst.steps_run >= 24);
+    assert!(cnt(&srec, "shd.Order.has_account_id").0 >= 1);
+    assert!(cnt(&srec, "shd.Order.enterprise_done").1 >= 1);
+    assert!(sdst.immutable_object_transition_refusals >= 1);
+    assert!(sdst.immutable_object_mutation_refusals >= 1);
+    let dis = &sdst.coverage.disallowed_transitions;
+    assert!(dis.keys().all(|k| k.object_type != "shd.Locked"));
     Ok(())
 }
