@@ -412,10 +412,10 @@ fn correct(
     if let Some((field, value)) = extra {
         input[field] = json!(value);
     }
-    call(host, CORRECT, key, input)
+    call(host, CORRECT, key, &input)
 }
 
-fn call(host: &Host, action: &str, key: &str, input: Value) -> Result<ActionReceipt, Refusal> {
+fn call(host: &Host, action: &str, key: &str, input: &Value) -> Result<ActionReceipt, Refusal> {
     let at = scope_query();
     let query = ActionQuery {
         org_id: at.org_id,
@@ -737,8 +737,8 @@ fn corrected_with_history(host: &Host, slipped: u64) {
     let total = |version: &object_review::NornObjectVersion| {
         version.values.as_ref().unwrap()["total"].clone()
     };
-    assert_eq!(total(&new), V::Number(72_i64.into()));
-    assert_eq!(total(&old), V::Number(720_i64.into()));
+    assert_eq!(total(new), V::Number(72_i64.into()));
+    assert_eq!(total(old), V::Number(720_i64.into()));
     assert_ne!(total(&later.versions[0]), V::Number(720_i64.into()));
     let target = (DOCUMENT, REPORT, slipped);
     for access in [Full, UncorrectedOnly] {
@@ -805,7 +805,7 @@ fn valid_time_reads(host: &Host, newest: u64) {
         );
     }
     for (date, property) in [
-        (&issued[..], Some("total")),
+        (issued.as_str(), Some("total")),
         ("yesterday", valid),
         (&issued, None),
     ] {
@@ -947,7 +947,7 @@ fn correct_line(
     if let Some(total) = total {
         input["document_total"] = json!(total);
     }
-    call(host, CORRECT_LINE, key, input)
+    call(host, CORRECT_LINE, key, &input)
 }
 
 fn patch(
