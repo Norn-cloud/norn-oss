@@ -482,7 +482,10 @@ mod tests {
                 let reopened = native(&[], Some((db.path(), false)));
                 let summary = sync(&reopened, ERP, &mut retry, now, false);
                 assert_eq!(summary.rows_landed, count);
-                assert_eq!(reopened.pending_source_captures(ERP).unwrap().as_slice(), []);
+                assert_eq!(
+                    reopened.pending_source_captures(ERP).unwrap().as_slice(),
+                    []
+                );
                 assert!(
                     reopened
                         .host_object("canon.Party", "demo/party/owner")
@@ -636,7 +639,10 @@ mod tests {
                     now_ms: T0 + 2,
                     ..advance
                 };
-                assert_eq!(host.ingest_source_page(&[], &advance).unwrap().as_slice(), []);
+                assert_eq!(
+                    host.ingest_source_page(&[], &advance).unwrap().as_slice(),
+                    []
+                );
             } else if !dispute {
                 assert_terminal_page_conflicts(&host, &advance, &rows);
             }
