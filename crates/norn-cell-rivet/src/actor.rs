@@ -28,7 +28,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use async_trait::async_trait;
@@ -44,7 +43,8 @@ use tokio::sync::{Mutex, MutexGuard};
 use crate::alarm::{Alarm, WAKE_ACTION};
 use crate::config::{FIXTURE_STAGES, HostConfig, HostProfile};
 use crate::core::{Call, CellCore, OpenArgs, Reply};
-use crate::egress::{perform, read_bounded};
+use crate::egress::perform;
+use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
 
 /// The cell actor's name in the registry.
@@ -69,10 +69,6 @@ pub(crate) const OPEN_RETRY_MS: u64 = 60_000;
 const ENGINE_STEPS: usize = 64;
 /// Continuation steps (`reply.then`) one request may take.
 const MAX_THEN_STEPS: usize = 16;
-/// A hung engine call must not hold the cell.
-const ENGINE_TIMEOUT: Duration = Duration::from_mins(2);
-/// The largest engine answer read back, in bytes.
-const MAX_ENGINE_BODY: usize = 64 * 1024 * 1024;
 const FIRST_STEP_ROWS: usize = 8;
 const MAX_STEP_ROWS: usize = 500;
 
@@ -239,6 +235,7 @@ pub struct CellActor {
     deadline: Mutex<()>,
     live: crate::live::Sockets,
     http: crate::egress::Outbound,
+    olap: Option<Arc<EmbeddedOlap>>,
     /// The wake's conformance seams.
     #[cfg(feature = "conformance")]
     pub(crate) seam: crate::conformance::WakeSeam,
@@ -277,6 +274,7 @@ impl Actor for CellActor {
             .transpose()
             .map_err(|error| anyhow!("NORN_CHECKPOINT_KEY: {error}"))?;
         let http = crate::egress::Outbound::new(&config.connect_vars)?;
+        let olap = crate::olap::shared(&config)?;
         let cell = CellThread::spawn(
             ctx.actor_id(),
             ctx.sql().clone(),
@@ -293,6 +291,7 @@ impl Actor for CellActor {
             deadline: Mutex::new(()),
             live: crate::live::Sockets::default(),
             http,
+            olap,
             #[cfg(feature = "conformance")]
             seam: crate::conformance::WakeSeam::default(),
             instance: uuid::Uuid::new_v4().to_string(),
@@ -675,8 +674,11 @@ impl CellActor {
         };
         let sources = self.config.sources.clone();
         let vars = self.config.connect_vars.clone();
-        let analytics = self.config.olap_url.is_some();
-        let olap = self.config.olap();
+        let olap = if self.config.olap_url.is_some() {
+            Some(self.config.olap())
+        } else {
+            self.olap.as_deref().map(EmbeddedOlap::olap)
+        };
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
@@ -686,7 +688,9 @@ impl CellActor {
                 if let Err(error) = core.configure_connect(&sources, &vars) {
                     tracing::error!(error = %error, "source connections not configured");
                 }
-                if analytics && let Err(error) = core.enable_analytics(&olap) {
+                if let Some(olap) = olap
+                    && let Err(error) = core.enable_analytics(&olap)
+                {
                     tracing::error!(error = %error, "analytics not enabled");
                 }
                 let serving = core.serving();
@@ -981,7 +985,20 @@ impl CellActor {
             }
             steps = steps.saturating_add(1);
             let parsed: Value = serde_json::from_str(&engine).context("a malformed engine call")?;
-            let (status, body) = match self.engine_call(&parsed).await {
+            let credential_now = if self.config.conformance {
+                call.now_ms
+            } else {
+                now_ms()
+            };
+            let (status, body) = match crate::olap::execute(
+                &self.config,
+                self.olap.as_deref(),
+                &self.http.any,
+                &parsed,
+                credential_now,
+            )
+            .await
+            {
                 EngineAnswer::Answer(status, body) => (status, body),
                 EngineAnswer::Stream(response) => return Ok(Settled::Stream(response)),
             };
@@ -1005,78 +1022,6 @@ impl CellActor {
                 .await?;
         }
         Ok(Settled::Reply(reply))
-    }
-
-    /// One engine call the cell asked for; a `stream` call (an export
-    /// the cell authorized) answers the caller with the engine's file.
-    async fn engine_call(&self, call: &Value) -> EngineAnswer {
-        let unreachable = || {
-            EngineAnswer::Answer(503, json!({"code": "analytics.unavailable", "detail": "the analytics engine is unreachable"}).to_string())
-        };
-        let (Some(url), Some(op)) = (
-            self.config.olap_url.as_deref(),
-            call.get("op").and_then(Value::as_str),
-        ) else {
-            return unreachable();
-        };
-        let body = call
-            .get("body")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let sent = self
-            .http
-            .any
-            .post(format!("{url}/v1/{op}"))
-            .bearer_auth(
-                call.get("credential")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            )
-            .header("content-type", "application/json")
-            .body(body)
-            .timeout(ENGINE_TIMEOUT)
-            .send()
-            .await;
-        let response = match sent {
-            Ok(response) => response,
-            Err(error) => {
-                tracing::error!(error = %error, "analytics engine call failed");
-                return unreachable();
-            }
-        };
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("application/octet-stream")
-            .to_owned();
-        let Some(bytes) = read_bounded(response, MAX_ENGINE_BODY).await else {
-            return unreachable();
-        };
-        if status != 200 {
-            tracing::error!(op, status, "analytics engine answered");
-        }
-        match call.get("stream").and_then(Value::as_object) {
-            Some(stream) if status == 200 => {
-                let mut headers: std::collections::HashMap<String, String> = stream
-                    .iter()
-                    .filter_map(|(name, value)| {
-                        value.as_str().map(|value| (name.clone(), value.to_owned()))
-                    })
-                    .collect();
-                headers.insert("content-type".to_owned(), content_type);
-                headers.insert("cache-control".to_owned(), "no-store".to_owned());
-                EngineAnswer::Stream(
-                    Response::from_parts(200, headers, bytes)
-                        .unwrap_or_else(|_error| Response::new(Vec::new())),
-                )
-            }
-            Some(_) | None => {
-                EngineAnswer::Answer(status, String::from_utf8_lossy(&bytes).into_owned())
-            }
-        }
     }
 
     /// After a commit, every live subscription on this actor is answered again.
@@ -1197,11 +1142,6 @@ enum Settled {
     Stream(Response),
 }
 
-enum EngineAnswer {
-    Answer(u16, String),
-    Stream(Response),
-}
-
 /// ENGINE-UPGRADE-1 on this host: what it does with a cell whose metadata
 /// says `stored`, within [`RIVET_ENGINE`](crate::config::RIVET_ENGINE). A
 /// stamp below the retained `RivetKit` channel's floor is refused like one
@@ -1216,83 +1156,77 @@ fn admit(stored: &engine_release::StoredVersion) -> Result<engine_release::Admis
 
 #[cfg(test)]
 mod tests {
-    use norn_cell::engine_release::{
-        Admission, EngineStamp, EngineVersion, STAMP_FORMAT, STORAGE_VERSION, StoredVersion,
-    };
+    use norn_cell::engine_release as er;
 
     use super::*;
-    use crate::config::{
-        ADMISSION_FLOOR, RIVET_ENGINE, RIVETKIT_CHANNEL, RivetkitRelease, admission_floor,
-    };
+    use crate::config as cfg;
 
-    fn stamped(storage: u32) -> StoredVersion {
-        let stamp = EngineStamp {
-            format: STAMP_FORMAT.to_owned(),
+    fn stamped(storage: u32) -> er::StoredVersion {
+        let s = er::EngineStamp {
+            format: er::STAMP_FORMAT.to_owned(),
             storage,
             writer: "drop-1".to_owned(),
         };
-        StoredVersion::Stamped(serde_json::to_string(&stamp).expect("stamp"))
+        er::StoredVersion::Stamped(serde_json::to_string(&s).expect("stamp"))
     }
 
     #[test]
     fn startup_and_retired_channel_admission() {
-        let floor = RIVET_ENGINE.upgrades_from;
-        assert_eq!(floor, ADMISSION_FLOOR.max(engine_release::UPGRADES_FROM));
-        assert_eq!(RIVET_ENGINE.storage, STORAGE_VERSION);
-        let retired = floor.saturating_sub(1);
-        if ADMISSION_FLOOR > engine_release::UPGRADES_FROM {
-            assert!(matches!(
-                engine_release::admit(&stamped(retired), engine_release::THIS_ENGINE),
-                Ok(Admission::Upgrade { .. })
-            ));
+        let fl = cfg::RIVET_ENGINE.upgrades_from;
+        assert_eq!(fl, cfg::ADMISSION_FLOOR.max(er::UPGRADES_FROM));
+        assert_eq!(cfg::RIVET_ENGINE.storage, er::STORAGE_VERSION);
+        let ret = fl.saturating_sub(1);
+        if cfg::ADMISSION_FLOOR > er::UPGRADES_FROM {
+            let up = er::admit(&stamped(ret), er::THIS_ENGINE);
+            assert!(matches!(up, Ok(er::Admission::Upgrade { .. })));
         }
+        let r_err = admit(&stamped(ret));
         assert!(
-            matches!(admit(&stamped(retired)), Err(CellError::EngineUpgradeUnsupported { cell, .. }) if cell == retired)
+            matches!(r_err, Err(CellError::EngineUpgradeUnsupported { cell, .. }) if cell == ret)
         );
-        if floor > 1 {
+        if fl > 1 {
+            let u_err = admit(&er::StoredVersion::Unstamped);
             assert!(matches!(
-                admit(&StoredVersion::Unstamped),
+                u_err,
                 Err(CellError::EngineUpgradeUnsupported { cell: 1, .. })
             ));
         }
-        assert!((floor..=STORAGE_VERSION).all(|v| admit(&stamped(v)).is_ok()));
-        assert_eq!(admit(&StoredVersion::Fresh).ok(), Some(Admission::Fresh));
-        assert!(matches!(
-            admit(&stamped(STORAGE_VERSION.saturating_add(1))),
-            Err(CellError::EngineDowngrade { .. })
-        ));
-        let both = [
-            RivetkitRelease {
-                rivetkit: "3.1.1",
-                from_storage: 4,
-            },
-            RivetkitRelease {
-                rivetkit: "3.2.0",
-                from_storage: 5,
-            },
-        ];
-        let win = |ch: &[RivetkitRelease]| EngineVersion {
-            storage: 5,
-            upgrades_from: admission_floor(ch),
-        };
-        let (_, retained) = both.split_at(1);
+        assert!((fl..=er::STORAGE_VERSION).all(|v| admit(&stamped(v)).is_ok()));
         assert_eq!(
-            (
-                admission_floor(&both),
-                admission_floor(retained),
-                admission_floor(&[])
-            ),
-            (4, 5, u32::MAX)
+            admit(&er::StoredVersion::Fresh).ok(),
+            Some(er::Admission::Fresh)
         );
-        assert!(engine_release::admit(&stamped(4), win(&both)).is_ok());
+        let dg = admit(&stamped(er::STORAGE_VERSION.saturating_add(1)));
+        assert!(matches!(dg, Err(CellError::EngineDowngrade { .. })));
+        let r = |rivetkit, from_storage| cfg::RivetkitRelease {
+            rivetkit,
+            from_storage,
+        };
+        let both = [r("3.1.1", 4), r("3.2.0", 5)];
+        let win = |ch: &[cfg::RivetkitRelease]| er::EngineVersion {
+            storage: 5,
+            upgrades_from: cfg::admission_floor(ch),
+        };
+        let (_, kept) = both.split_at(1);
+        let floors = (
+            cfg::admission_floor(&both),
+            cfg::admission_floor(kept),
+            cfg::admission_floor(&[]),
+        );
+        assert_eq!(floors, (4, 5, u32::MAX));
+        assert!(er::admit(&stamped(4), win(&both)).is_ok());
+        let old = er::admit(&stamped(4), win(kept));
         assert!(matches!(
-            engine_release::admit(&stamped(4), win(retained)),
+            old,
             Err(CellError::EngineUpgradeUnsupported { cell: 4, .. })
         ));
         assert_eq!(
-            engine_release::admit(&stamped(5), win(retained)).ok(),
-            Some(Admission::Current)
+            er::admit(&stamped(5), win(kept)).ok(),
+            Some(er::Admission::Current)
         );
-        assert_eq!(admission_floor(RIVETKIT_CHANNEL), ADMISSION_FLOOR);
+        assert_eq!(
+            cfg::admission_floor(cfg::RIVETKIT_CHANNEL),
+            cfg::ADMISSION_FLOOR
+        );
     }
 }

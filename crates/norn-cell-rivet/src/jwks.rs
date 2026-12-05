@@ -161,7 +161,6 @@ mod tests {
     fn now_secs() -> u64 {
         now_ms() / 1000
     }
-
     fn signed_token(signer: &SigningKey, kid: &str, org: &str) -> String {
         let iat = now_secs().saturating_sub(10);
         let claims = json!({"iss":ISSUER,"aud":"norn-host","sub":"u1","iat":iat,
@@ -169,7 +168,6 @@ mod tests {
             "norn":{"kind":"user","org":org,"role":"owner","amr":"password"}});
         sign_jwt(signer, kid, &claims)
     }
-
     async fn spawn_jwks(app: axum::Router) -> Result<(String, tokio::task::JoinHandle<()>)> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/jwks", listener.local_addr()?);
@@ -178,11 +176,8 @@ mod tests {
         });
         Ok((url, server))
     }
-
-    async fn mock_static(
-        status: StatusCode,
-        body: String,
-    ) -> Result<(String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
+    type Mock = (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>);
+    async fn mock_static(status: StatusCode, body: String) -> Result<Mock> {
         let fetches = Arc::new(AtomicUsize::new(0));
         let (counted, body) = (Arc::clone(&fetches), Arc::new(body));
         let app = axum::Router::new().fallback(move || {
@@ -214,18 +209,19 @@ mod tests {
                 at: future_ms,
             };
             *LAST_JWKS.lock().map_err(|_p| anyhow!("poisoned"))? = Some(seeded.clone());
-            *LAST_ATTEMPT.lock().map_err(|_p| anyhow!("poisoned"))? = Some(LastAttempt {
+            let att = LastAttempt {
                 url: url.clone(),
                 seq,
                 outcome: Ok(seeded),
-            });
+            };
+            *LAST_ATTEMPT.lock().map_err(|_p| anyhow!("poisoned"))? = Some(att);
         }
         let keys =
             IssuerKeys::new(ISSUER, &doc, future_ms / 1000).map_err(|r| anyhow!(r.message))?;
         let token = signed_token(&signer, "k1", "org-1");
         let scope = CellScope {
-            org_id: "org-1".to_owned(),
-            environment_id: "prod".to_owned(),
+            org_id: "org-1".into(),
+            environment_id: "prod".into(),
         };
         assert!(
             keys.principal_with(&token, &scope, now_secs).is_none()
@@ -244,26 +240,21 @@ mod tests {
     #[tokio::test]
     async fn fetch_jwks_does_not_reuse_pre_arrival_inflight_fetch() -> Result<()> {
         let _serial = TEST_LOCK.lock().await;
-        let old_doc = make_jwks(&SigningKey::from_bytes(&[1; 32]), "old");
-        let new_doc = make_jwks(&SigningKey::from_bytes(&[2; 32]), "new");
-        let st = Arc::new((
-            AtomicUsize::new(0),
-            Notify::new(),
-            Notify::new(),
-            old_doc.clone(),
-            new_doc.clone(),
-        ));
-        let s = Arc::clone(&st);
+        let old = make_jwks(&SigningKey::from_bytes(&[1; 32]), "old");
+        let new = make_jwks(&SigningKey::from_bytes(&[2; 32]), "new");
+        let st = Arc::new((AtomicUsize::new(0), Notify::new(), Notify::new()));
+        let (s, o, n) = (Arc::clone(&st), old.clone(), new.clone());
         let app = axum::Router::new().fallback(move || {
-            let s = Arc::clone(&s);
+            let (s, o, n) = (Arc::clone(&s), o.clone(), n.clone());
             async move {
-                if s.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                let body = if s.0.fetch_add(1, Ordering::SeqCst) == 0 {
                     s.1.notify_one();
                     s.2.notified().await;
-                    (StatusCode::OK, s.3.clone()).into_response()
+                    o
                 } else {
-                    (StatusCode::OK, s.4.clone()).into_response()
-                }
+                    n
+                };
+                (StatusCode::OK, body).into_response()
             }
         });
         let (url, server) = spawn_jwks(app).await?;
@@ -276,10 +267,8 @@ mod tests {
         assert!(second.as_mut().poll(&mut cx).is_pending());
         st.2.notify_one();
         let (r1, r2) = tokio::join!(first, second);
-        assert_eq!(
-            (r1??.text, r2?.text, st.0.load(Ordering::SeqCst)),
-            (old_doc, new_doc, 2)
-        );
+        let hits = st.0.load(Ordering::SeqCst);
+        assert_eq!((r1??.text, r2?.text, hits), (old, new, 2));
         server.abort();
         Ok(())
     }
@@ -287,8 +276,8 @@ mod tests {
     #[tokio::test]
     async fn fetch_jwks_coalesces_concurrent_failed_refreshes() -> Result<()> {
         let _serial = TEST_LOCK.lock().await;
-        let (url, fetches, server) =
-            mock_static(StatusCode::INTERNAL_SERVER_ERROR, String::new()).await?;
+        let err500 = StatusCode::INTERNAL_SERVER_ERROR;
+        let (url, fetches, server) = mock_static(err500, String::new()).await?;
         let http = outbound_client()?;
         let hold = JWKS_FETCH_LOCK.lock().await;
         let mut f1 = std::pin::pin!(fetch_jwks(&http, url.clone(), false));
@@ -301,10 +290,9 @@ mod tests {
         }
         drop(hold);
         let (r1, r2, r3, r4) = tokio::join!(f1, f2, f3, f4);
-        assert!(r1.is_err() && r2.is_err() && r3.is_err() && r4.is_err());
-        assert_eq!(fetches.load(Ordering::SeqCst), 1);
-        assert!(fetch_jwks(&http, url, false).await.is_err());
-        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        let cnt = || fetches.load(Ordering::SeqCst);
+        assert!(r1.is_err() && r2.is_err() && r3.is_err() && r4.is_err() && cnt() == 1);
+        assert!(fetch_jwks(&http, url, false).await.is_err() && cnt() == 2);
         server.abort();
         Ok(())
     }

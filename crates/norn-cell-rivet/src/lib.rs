@@ -16,6 +16,7 @@
 //! - [`gate`]: the router's host-token check before anything reaches a cell.
 //! - `jwks`: the issuer's key document, fetched once for the actors and the gate.
 //! - [`config`]: the pinned configuration.
+//! - [`olap`]: external sidecar and embedded `DataFusion` analytics dispatch.
 //! - `conformance` (feature): the host conformance seams and probe actor.
 
 pub mod actor;
@@ -30,6 +31,7 @@ mod fork;
 pub mod gate;
 mod jwks;
 pub mod live;
+pub mod olap;
 pub mod router;
 pub mod thread;
 

@@ -10,51 +10,44 @@ use super::{EXHAUSTED, Engine, Settings};
 
 fn engine(memory: &str) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().expect("engine dir");
-    let engine = Engine::new(Settings {
-        root: dir.path().to_path_buf(),
-        memory_limit: memory.to_owned(),
+    let root = dir.path().to_path_buf();
+    let s = Settings {
+        root,
+        memory_limit: memory.into(),
         threads: 1,
-    })
-    .expect("engine");
-    (dir, engine)
+    };
+    (dir, Engine::new(s).expect("engine"))
 }
-
 fn tenant() -> TenantId {
     TenantId::of_scope("bounds")
 }
-
 fn table() -> TableSchema {
-    serde_json::from_value(serde_json::json!({
-        "name": "t.Wide",
-        "columns": [{"id": "text", "kind": "text", "nullable": true}],
-        "pin": "wide"
-    }))
-    .expect("table")
+    let s =
+        r#"{"name":"t.Wide","columns":[{"id":"text","kind":"text","nullable":true}],"pin":"wide"}"#;
+    serde_json::from_str(s).expect("table")
 }
-
 fn source(engine: &Engine, bytes: &[u8], format: FileFormat) -> (std::path::PathBuf, LoadRequest) {
     let path = engine
         .scratch(&tenant())
         .expect("scratch")
         .join(format!("source-{}", bytes.len()));
-    std::fs::File::create(&path)
-        .and_then(|mut file| file.write_all(bytes))
-        .expect("source");
-    let request = LoadRequest {
+    std::fs::write(&path, bytes).expect("source");
+    let sha256 = super::super::hex_digest(bytes);
+    let file = FileSource {
+        url: String::new(),
+        uri: "s3://synthetic/source".into(),
+        sha256,
+        format,
+    };
+    let req = LoadRequest {
         tenant: tenant(),
         table: table(),
-        load: "load-1".to_owned(),
-        file: FileSource {
-            url: String::new(),
-            uri: "s3://synthetic/source".to_owned(),
-            sha256: super::super::hex_digest(bytes),
-            format,
-        },
+        load: "load-1".into(),
+        file,
         headers: BTreeMap::new(),
     };
-    (path, request)
+    (path, req)
 }
-
 fn staging_is_empty(dir: &std::path::Path) -> bool {
     let staging = dir.join("t").join(tenant().as_str()).join("staging");
     std::fs::read_dir(staging).map_or(true, |mut entries| entries.next().is_none())
@@ -90,7 +83,7 @@ fn a_footer_past_its_bound_refuses_before_it_is_parsed() {
 fn held_landing(engine: &Engine, landing: usize) -> super::Outcome<super::super::LandResponse> {
     let csv = b"text\nann\n".to_vec();
     let (_path, load) = source(engine, &csv, FileFormat::Csv);
-    let request: LandRequest = serde_json::from_value(serde_json::json!({
+    let req: LandRequest = serde_json::from_value(serde_json::json!({
         "load": load,
         "pins": {"definitionsVersion": 1, "modelHash": "m", "binding": "b", "mapping": "p", "laws": "l"},
         "landing": format!("landing-{landing}"),
@@ -98,10 +91,10 @@ fn held_landing(engine: &Engine, landing: usize) -> super::Outcome<super::super:
         "checks": [{"rule": "r", "label": "l", "holds": true, "expect": true, "fuel": 1}],
         "residuePage": 10
     }))
-    .map_err(|error| super::engine_error(error.to_string()))?;
-    engine.land(&request, |mut file| {
+    .map_err(|e| super::engine_error(e.to_string()))?;
+    engine.land(&req, |mut file| {
         file.write_all(&csv)
-            .map_err(|error| super::engine_error(error.to_string()))
+            .map_err(|e| super::engine_error(e.to_string()))
     })
 }
 
@@ -109,11 +102,14 @@ fn held_landing(engine: &Engine, landing: usize) -> super::Outcome<super::super:
 fn landings_are_bounded_and_idle_ones_expire_with_their_files() {
     let (dir, mut engine) = engine("64MB");
     for landing in 0..16 {
-        let held = held_landing(&engine, landing).expect("a landing left with residue");
-        assert_eq!(held.residue_total, 1);
+        assert_eq!(
+            held_landing(&engine, landing)
+                .expect("residue")
+                .residue_total,
+            1
+        );
     }
-    let refused = held_landing(&engine, 16).expect_err("a tenant's seventeenth landing");
-    assert_eq!(refused.code, EXHAUSTED);
+    assert_eq!(held_landing(&engine, 16).expect_err("17th").code, EXHAUSTED);
     let scratch = dir.path().join("t").join(tenant().as_str()).join("scratch");
     let count = || std::fs::read_dir(&scratch).map_or(0, Iterator::count);
     assert_eq!(count(), 16);
@@ -122,20 +118,19 @@ fn landings_are_bounded_and_idle_ones_expire_with_their_files() {
     assert_eq!(count(), 1, "the expired landings' directories are removed");
 }
 
-/// N6.5: an instant filter over a value without its ordering key is unknown,
-/// so it holds neither negated nor not, as SQL's `NULL` does.
+/// N6.5: an instant filter over a keyless value satisfies neither eq nor ne.
 #[test]
 fn a_keyless_instant_satisfies_no_filter_negated_or_not() {
     use super::query::{Typed, TypedFilter, filters_hold};
     use super::values::Cell;
-    let keyless = [Cell::Text("2024-01-01".to_owned())];
+    let keyless = [Cell::Text("2024-01-01".into())];
     for negate in [false, true] {
-        let filter = TypedFilter {
+        let f = TypedFilter {
             index: 0,
             negate,
             test: Typed::Instant(0, 0),
         };
-        assert_eq!(filters_hold(&[filter], &keyless), (false, false));
+        assert_eq!(filters_hold(&[f], &keyless), (false, false));
     }
 }
 
@@ -178,54 +173,44 @@ fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
     assert_eq!((loaded.rows, loaded.rejected), (1024, 0));
 }
 
-/// R3 (B2, B3): wide plain-encoded Parquet rows (200 KiB each, 60 MiB in all)
-/// load under a 16 MiB chunk bound: each row group is decoded, staged and
-/// merged in batches its own rows' size allows.
+/// R3 (B2, B3): wide plain-encoded Parquet rows load in small batches.
 #[test]
 fn wide_parquet_rows_load_in_batches_their_size_allows() {
-    use std::sync::Arc;
-
     use datafusion::arrow::array::{ArrayRef, StringArray};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::arrow::record_batch::RecordBatch;
     use parquet::file::properties::WriterProperties;
-
+    use std::sync::Arc;
     let (_dir, engine) = engine("64MB");
-    let rows: Vec<String> = (0..300_u32)
-        .map(|i| format!("{i:08}{}", "p".repeat(200 << 10)))
-        .collect();
+    let p = "p".repeat(200 << 10);
+    let rows: Vec<String> = (0..300_u32).map(|i| format!("{i:08}{p}")).collect();
     let schema = Arc::new(Schema::new(vec![Field::new("text", DataType::Utf8, true)]));
-    let column: ArrayRef = Arc::new(StringArray::from_iter_values(rows.iter()));
-    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![column]).expect("batch");
-    let properties = WriterProperties::builder()
+    let col: ArrayRef = Arc::new(StringArray::from_iter_values(&rows));
+    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![col]).expect("batch");
+    let props = WriterProperties::builder()
         .set_dictionary_enabled(false)
         .build();
     let mut bytes = Vec::new();
-    let mut writer =
-        parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, Some(properties)).expect("writer");
-    writer.write(&batch).expect("write");
-    writer.close().expect("close");
+    let mut w = parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, Some(props)).expect("w");
+    w.write(&batch).expect("write");
+    w.close().expect("close");
     let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
-    let loaded = engine
-        .load(&request, &path)
-        .expect("a wide load in small batches");
+    let loaded = engine.load(&request, &path).expect("wide load");
     assert_eq!((loaded.rows, loaded.rejected), (300, 0));
 }
 
-/// R3 (N5): three held parts, each in key order and with tied keys across
-/// parts, merge into one file in key order with every row kept.
+/// R3 (N5): held parts merge in key order with ties preserved.
 #[test]
 fn held_parts_merge_in_key_order_with_ties() {
-    use super::columnar::Sink;
+    use super::columnar::{self, Sink};
     use super::files::{Caps, Meter};
     use super::laws::HeldRow;
     use super::staging::{held_schema, write_held};
-
     let dir = tempfile::tempdir().expect("dir");
     let table = table();
     let held = |row: u64, rule: Option<&str>, reason: &str| HeldRow {
         row,
-        reason: reason.to_owned(),
+        reason: reason.into(),
         rule: rule.map(str::to_owned),
         holds: true,
         values: vec![Some(format!("{row}-{reason}"))],
@@ -249,24 +234,22 @@ fn held_parts_merge_in_key_order_with_ties() {
     super::merge::merge_held(&table, &paths, &meter, &mut sink).expect("merge");
     assert_eq!(sink.finish().expect("finish"), 6);
     let file = std::fs::File::open(&out).expect("open");
-    let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
-        .expect("reader")
-        .build()
-        .expect("build");
+    let b =
+        parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).expect("r");
     let mut keys = Vec::new();
-    for batch in reader {
+    for batch in b.build().expect("build") {
         let batch = batch.expect("batch");
-        let rows = super::columnar::system(&batch, ":row", super::columnar::u64_at).expect("rows");
-        let rules =
-            super::columnar::system(&batch, ":rule", super::columnar::text_at).expect("rules");
-        let reasons =
-            super::columnar::system(&batch, ":reason", super::columnar::text_at).expect("reasons");
-        for ((row, rule), reason) in rows.into_iter().zip(rules).zip(reasons) {
-            keys.push((row, rule, reason));
-        }
+        let rows = columnar::system(&batch, ":row", columnar::u64_at).expect("rows");
+        let rules = columnar::system(&batch, ":rule", columnar::text_at).expect("rules");
+        let reasons = columnar::system(&batch, ":reason", columnar::text_at).expect("reasons");
+        keys.extend(
+            rows.into_iter()
+                .zip(rules)
+                .zip(reasons)
+                .map(|((r, u), s)| (r, u, s)),
+        );
     }
     let mut sorted = keys.clone();
     sorted.sort();
-    assert_eq!(keys, sorted);
-    assert_eq!(keys.len(), 6);
+    assert_eq!((keys.len(), keys), (6, sorted));
 }

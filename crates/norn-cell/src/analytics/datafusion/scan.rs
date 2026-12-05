@@ -219,6 +219,7 @@ pub(super) fn stream(
 /// Drive `future` on a current-thread runtime of its own, on a thread of its
 /// own (so a caller inside another runtime never nests one); a thread or a
 /// runtime that cannot start is a refusal, never a panic.
+#[cfg(feature = "native")]
 fn block_on<F>(future: F) -> Outcome<F::Output>
 where
     F: std::future::Future + Send,
@@ -238,4 +239,20 @@ where
             .join()
             .map_err(|_panicked| engine_error("a scan failed"))?
     })
+}
+
+/// Drive `future` synchronously when built without `native` (and therefore
+/// without `tokio` in `norn-cell`); hosts running under Tokio invoke engine
+/// operations from a blocking worker thread whose runtime context is entered.
+#[cfg(not(feature = "native"))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "matches the native block_on fallible signature"
+)]
+fn block_on<F>(future: F) -> Outcome<F::Output>
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    Ok(futures::executor::block_on(future))
 }

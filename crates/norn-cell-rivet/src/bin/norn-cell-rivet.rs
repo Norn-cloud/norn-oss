@@ -54,6 +54,7 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let config = config::install(HostConfig::from_env());
+    let _olap = norn_cell_rivet::olap::shared(&config)?;
     let endpoint = std::env::var("RIVET_ENDPOINT").context("RIVET_ENDPOINT names the engine")?;
     config::check_engine_transport(
         &endpoint,
@@ -80,6 +81,7 @@ async fn main() -> Result<()> {
         listen = %listen,
         profile = ?config.profile,
         conformance = config.conformance,
+        embedded_olap = config.embedded_olap(),
         "norn-cell-rivet serving"
     );
     let routing = axum::serve(nodelay(listener), app(router)).with_graceful_shutdown({

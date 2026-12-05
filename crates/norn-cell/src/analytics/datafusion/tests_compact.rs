@@ -1,8 +1,4 @@
-//! mirror compaction streams the table's history within a memory
-//! bound, answering as resolving it all at once does; it refuses (leaving
-//! the mirror exact) rather than pass its bound; and no object outlives its
-//! records: a reset removes the old segments and anything a crash left, and
-//! a refused sync installs nothing that stays.
+//! Mirror compaction streaming, memory-bound refusal, and object sweep tests.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,13 +13,13 @@ const WORLD: &str = "w";
 
 fn engine(memory: &str) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().expect("engine dir");
-    let engine = Engine::new(Settings {
-        root: dir.path().to_path_buf(),
+    let root = dir.path().to_path_buf();
+    let cfg = Settings {
+        root,
         memory_limit: memory.to_owned(),
         threads: 1,
-    })
-    .expect("engine");
-    (dir, engine)
+    };
+    (dir, Engine::new(cfg).expect("engine"))
 }
 
 fn tenant() -> TenantId {
@@ -31,12 +27,9 @@ fn tenant() -> TenantId {
 }
 
 fn table() -> TableSchema {
-    serde_json::from_value(serde_json::json!({
-        "name": "t.Mirror",
-        "columns": [{"id": "note", "kind": "text", "nullable": true}],
-        "pin": "p1"
-    }))
-    .expect("table")
+    let v = serde_json::json!({"name": "t.Mirror", "pin": "p1",
+        "columns": [{"id": "note", "kind": "text", "nullable": true}]});
+    serde_json::from_value(v).expect("table")
 }
 
 /// A staged (or tombstone) row of identity `id` at version `v`, committed at `from`.
@@ -77,9 +70,7 @@ fn resolved_text(versions: &[Version]) -> Vec<String> {
     text
 }
 
-/// `count` sync-like segments of a growing history: 120 identities, each
-/// batch writing a new version of some of them (and deleting a few), with a
-/// 1 KiB note per version.
+/// `count` sync-like segments over 120 identities with 1 KiB notes.
 fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
     let table = table();
     engine
@@ -115,8 +106,7 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
         .expect("segments")
 }
 
-/// The streaming merge resolves exactly what resolving every row at once
-/// does, and holds a small, history-independent share of its memory bound.
+/// Streaming merge matches whole-history resolution within its memory bound.
 #[test]
 fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
     let (dir, engine) = engine("64MB");
@@ -136,17 +126,13 @@ fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
     );
     assert_eq!(usize::try_from(merged.rows).expect("rows"), compacted.len());
     assert_eq!(resolved_text(&mirror::intervals(compacted)), reference);
-    assert!(total > 900, "{total}");
-    assert!(merged.peak < memory.div_euclid(2), "{merged:?}");
+    assert!(
+        total > 900 && merged.peak < memory.div_euclid(2),
+        "{total} {merged:?}"
+    );
     let longer = history(&engine, 36);
-    let again = merge(
-        memory,
-        &table,
-        36,
-        &longer,
-        &dir.path().join("longer.parquet"),
-    )
-    .expect("a longer history");
+    let out2 = dir.path().join("longer.parquet");
+    let again = merge(memory, &table, 36, &longer, &out2).expect("a longer history");
     assert!(again.peak < memory.div_euclid(2), "{again:?}");
 }
 
@@ -171,25 +157,19 @@ fn a_merge_past_its_bound_or_out_of_order_refuses() {
                 .collect::<super::Outcome<Vec<_>>>()
         })
         .expect("segments");
-    let refused = merge(256 << 10, &table, 9, &paths, &dir.path().join("x.parquet"))
-        .expect_err("one identity of 576 KiB under a 64 KiB share");
+    let x = dir.path().join("x.parquet");
+    let refused = merge(256 << 10, &table, 9, &paths, &x).expect_err("over 64 KiB share");
     assert_eq!(refused.code, EXHAUSTED);
     let unordered = dir.path().join("unordered.parquet");
     let rows = [
-        row("b", 1, 1, 0, Some("x".to_owned())),
-        row("a", 1, 1, 1, Some("y".to_owned())),
+        row("b", 1, 1, 0, Some("x".into())),
+        row("a", 1, 1, 1, Some("y".into())),
     ];
     let schema = mirror::segment_schema(&table);
     let batch = mirror::segment_batch(&schema, &table, 1, &rows).expect("batch");
     super::columnar::write_parquet(&unordered, &schema, &[batch]).expect("write");
-    let refused = merge(
-        64 << 20,
-        &table,
-        1,
-        &[unordered],
-        &dir.path().join("y.parquet"),
-    )
-    .expect_err("out of identity order");
+    let y = dir.path().join("y.parquet");
+    let refused = merge(64 << 20, &table, 1, &[unordered], &y).expect_err("out of order");
     assert!(
         refused.detail.contains("identity order"),
         "{}",
@@ -198,17 +178,19 @@ fn a_merge_past_its_bound_or_out_of_order_refuses() {
 }
 
 fn frontier(model: &str) -> FrontierRequest {
+    let (tenant, world, tables, links) = (tenant(), WORLD.to_owned(), vec![table()], Vec::new());
     FrontierRequest {
-        tenant: tenant(),
-        world: WORLD.to_owned(),
-        tables: vec![table()],
-        links: Vec::new(),
+        tenant,
+        world,
+        tables,
+        links,
         model_pin: model.to_owned(),
     }
 }
 
 /// One sync batch `(after, through]` writing a version of `ids` identities.
 fn batch(after: u64, through: u64, ids: u64, width: usize, model: &str) -> SyncRequest {
+    let note = format!("{through}:{}", "v".repeat(width));
     let rows = (0..ids)
         .map(|id| MirrorRow {
             table: "t.Mirror".to_owned(),
@@ -217,10 +199,7 @@ fn batch(after: u64, through: u64, ids: u64, width: usize, model: &str) -> SyncR
             version: through,
             commit_seq: through,
             scope: "s".to_owned(),
-            values: Some(vec![Value::Text(format!(
-                "{through}:{}",
-                "v".repeat(width)
-            ))]),
+            values: Some(vec![Value::Text(note.clone())]),
             model: model.to_owned(),
             bad: false,
         })
@@ -245,30 +224,21 @@ fn objects(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Under a memory limit far below the table's history, every sync still
-/// compacts: the table keeps at most `COMPACT_AFTER + 1` segments, each
-/// named object is a live segment, and the mirror answers every identity.
+/// Every sync compacts under a small memory limit and removes replaced segments.
 #[test]
 fn compaction_keeps_up_under_a_memory_limit_below_the_history() {
     let (dir, engine) = engine("4MB");
     engine.frontier(&frontier("m")).expect("frontier");
-    for through in 1..=30_u64 {
+    for t in 1..=30_u64 {
         engine
-            .sync(&batch(
-                through.saturating_sub(1),
-                through,
-                100,
-                2 << 10,
-                "m",
-            ))
+            .sync(&batch(t.saturating_sub(1), t, 100, 2 << 10, "m"))
             .expect("sync");
     }
     let (segments, current) = engine
         .with(&tenant(), |tenant| {
-            let segments = tenant.catalog.segments("t.Mirror", WORLD)?;
-            let current =
-                mirror::versions(&engine, tenant, &table(), &segments, Need::Current(30))?;
-            Ok((segments, current))
+            let segs = tenant.catalog.segments("t.Mirror", WORLD)?;
+            let cur = mirror::versions(&engine, tenant, &table(), &segs, Need::Current(30))?;
+            Ok((segs, cur))
         })
         .expect("mirror");
     assert!(
@@ -276,45 +246,38 @@ fn compaction_keeps_up_under_a_memory_limit_below_the_history() {
         "{}",
         segments.len()
     );
-    assert_eq!(current.len(), 100);
-    assert!(current.iter().all(|version| version.v == 30));
-    let mut named: Vec<PathBuf> = segments
-        .iter()
-        .map(|segment| segment.path.clone())
-        .collect();
+    assert!(current.len() == 100 && current.iter().all(|version| version.v == 30));
+    let mut named: Vec<PathBuf> = segments.iter().map(|s| s.path.clone()).collect();
     named.sort();
     assert_eq!(objects(dir.path()), named, "replaced segments are removed");
 }
 
-/// A refused sync installs nothing that stays; a reset removes the old
-/// segments and any object a crash left behind, after it is committed, and
-/// keeps every object another record names; the mirror then syncs afresh.
+/// Refused sync installs nothing; reset sweeps unnamed objects and keeps named ones.
 #[test]
 fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
     let (dir, engine) = engine("64MB");
     engine.frontier(&frontier("m1")).expect("frontier");
-    for through in 1..=3_u64 {
+    for t in 1..=3_u64 {
         engine
-            .sync(&batch(through.saturating_sub(1), through, 5, 16, "m1"))
+            .sync(&batch(t.saturating_sub(1), t, 5, 16, "m1"))
             .expect("sync");
     }
     let before = objects(dir.path());
-    assert_eq!(before.len(), 3);
-    assert!(engine.sync(&batch(7, 8, 5, 16, "m1")).is_err());
+    assert!(before.len() == 3 && engine.sync(&batch(7, 8, 5, 16, "m1")).is_err());
     assert_eq!(objects(dir.path()), before);
-    let orphan = before
+    let obj_dir = before
         .first()
-        .and_then(|path| path.parent())
-        .expect("objects dir")
-        .join(format!("{}.parquet", "0".repeat(64)));
+        .and_then(|p| p.parent())
+        .expect("objects dir");
+    let orphan = obj_dir.join(format!("{}.parquet", "0".repeat(64)));
+    let kept = obj_dir.join(format!("{}.parquet", "1".repeat(64)));
     std::fs::write(&orphan, b"PAR1").expect("orphan");
-    let kept = orphan.with_file_name(format!("{}.parquet", "1".repeat(64)));
     std::fs::write(&kept, b"PAR1").expect("kept");
+    let kept_rec = format!("{{\"data\":{kept:?}}}");
     engine
-        .with(&tenant(), |tenant| {
-            tenant.catalog.write(|tx| {
-                super::catalog::set(tx, "files:t.Kept", &format!("{{\"data\":{kept:?}}}"))
-            })
+        .with(&tenant(), |t| {
+            t.catalog
+                .write(|tx| super::catalog::set(tx, "files:t.Kept", &kept_rec))
         })
         .expect("record");
     engine.frontier(&frontier("m2")).expect("a reset");
@@ -322,6 +285,5 @@ fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
     engine
         .sync(&batch(0, 1, 5, 16, "m2"))
         .expect("a fresh sync");
-    assert_eq!(objects(dir.path()).len(), 2);
-    assert!(kept.exists());
+    assert!(objects(dir.path()).len() == 2 && kept.exists());
 }

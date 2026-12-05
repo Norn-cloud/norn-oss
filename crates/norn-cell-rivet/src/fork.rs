@@ -242,41 +242,35 @@ mod tests {
 
     #[test]
     fn engine_calls_name_the_namespace_carry_the_pin_and_hide_the_token() {
+        let base = LedgerHead {
+            seq: 4,
+            hash: "h".into(),
+            commits: 2,
+        };
         let pin = ForkPin {
-            world: "scn-1".to_owned(),
-            parent: "main".to_owned(),
-            base: LedgerHead {
-                seq: 4,
-                hash: "h".to_owned(),
-                commits: 2,
-            },
+            world: "scn-1".into(),
+            parent: "main".into(),
+            base,
             main_horizon: 2,
         };
         let ep = "https://default:secret@engine.internal:6420";
         let call = fork_call(ep, "actor-1", &pin).expect("fork_call");
-        assert_eq!(
-            call.url,
-            "https://engine.internal:6420/actors/actor-1/fork?namespace=default"
-        );
-        assert!(call.token == "secret" && !call.url.contains("secret"));
+        let want_fork = "https://engine.internal:6420/actors/actor-1/fork?namespace=default";
+        assert!(call.url == want_fork && call.token == "secret" && !call.url.contains("secret"));
         let input = call
             .body
             .as_ref()
             .and_then(|b| b["input"].as_str())
-            .unwrap_or_default();
+            .unwrap_or("");
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(input)
             .unwrap_or_default();
         assert_eq!(pin_of(&bytes).ok(), Some(pin.clone()));
-        assert_eq!(
-            delete_call(ep, "child-1").ok().map(|c| c.url),
-            Some("https://engine.internal:6420/actors/child-1?namespace=default".to_owned())
-        );
+        let want_del = "https://engine.internal:6420/actors/child-1?namespace=default";
+        let del = delete_call(ep, "child-1").ok().map(|c| c.url);
+        assert_eq!(del.as_deref(), Some(want_del));
         assert!(fork_call("https://engine:6420", "a", &pin).is_err());
-        assert_eq!(
-            actor_id_of(&json!({"actor":{"actor_id":"child-1"}})).as_deref(),
-            Some("child-1")
-        );
-        assert_eq!(actor_id_of(&json!({})), None);
+        let id = actor_id_of(&json!({"actor":{"actor_id":"child-1"}}));
+        assert!(id.as_deref() == Some("child-1") && actor_id_of(&json!({})).is_none());
     }
 }
