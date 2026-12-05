@@ -26,6 +26,7 @@ pub mod ci {
     pub mod yaml;
 }
 pub mod config;
+mod laws;
 pub mod lint_pin;
 pub mod loc_cap;
 pub mod markdown;

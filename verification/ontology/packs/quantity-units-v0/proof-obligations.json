@@ -60,7 +60,7 @@
       "implementedBy": ["pack source pin", "mapping source-reference validation"],
       "evidence": [
         "verification/ontology/packs/quantity-units-v0/pack.json",
-        "verification/stripmine-2026-08-22/sources.json"
+        "verification/ontology/packs/quantity-units-v0/qudt-provenance.json"
       ]
     },
     {

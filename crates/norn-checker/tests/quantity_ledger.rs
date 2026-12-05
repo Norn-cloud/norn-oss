@@ -51,8 +51,7 @@ fn ledger_unit(unit_id: String, precision: u8) -> LedgerUnitIr {
 }
 use serde::Deserialize;
 
-const SHARED_FIXTURES: &str =
-    include_str!("../../../verification/stripmine-2026-08-22/fixtures/quantity-ledger.json");
+const SHARED_FIXTURES: &str = include_str!("fixtures/quantity-ledger.json");
 
 #[derive(Debug, Deserialize)]
 struct FixtureCorpus {

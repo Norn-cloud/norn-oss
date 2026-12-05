@@ -122,7 +122,7 @@ The workflow never cancels a push run, and each group's save is serialized.
 from, `norn-ci-warm`: the Rust toolchains with their targets and components,
 every tool above at the same version, the cargo registry for the root
 workspace, the guard and the Rivet workspace, and, given
-`--verification-tools <dir>`, the pinned Verus, Lean, Quint, Kani and Z3
+`--verification-tools <dir>`, the pinned Verus, Lean, Quint and Z3
 bundle from that directory's `bootstrap-verification-tools.sh`, checked by its
 `check-verification-tools.sh`. It starts one VM from `--from <snapshot>`,
 provisions it, verifies every version, saves the snapshot under `--name` and
