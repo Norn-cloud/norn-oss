@@ -1,32 +1,10 @@
-//! SOURCE-CAPTURE-1 pinned regressions:
-//!
-//! 1. Pull capture failure immediately before `_norn_source_cursor` persistence
-//!    rolls back both inbox capture and cursor advancement atomically; retry
-//!    succeeds with zero lost rows.
-//! 2. Duplicate delivery of an already-captured complete page (including multi-run
-//!    split pages and later `extracted_at` timestamps) is idempotent with zero
-//!    double-capture or cursor corruption, while tampered payloads (even with
-//!    identical observation IDs) and conflicting cursors refuse.
-//! 3. Empty terminal pages advance `_norn_source_cursor` atomically in SQLite.
-//! 4. Mid-page framing failure rolls back without advancing cursor, while an
-//!    unconditionally selected Odoo `product.product` mapping refusal is
-//!    captured durably as quarantined evidence alongside cursor advancement.
-//! 5. Expired leases racing a newer sync are fenced by monotonic generation on
-//!    capture and stale release, and a fenced run never overwrites
-//!    `source.Connection` written by the winning run.
-//! 6. Legacy cell upgrade: a cell with populated `source.Connection.watermark`
-//!    and empty `_norn_source_cursor` seeds legacy cursors under its active
-//!    lease and advances cleanly without cursor conflict.
-//! 7. Post-cursor-commit store fault + SQLite file reopen: rows stranded in
-//!    `_norn_inbox` / `_norn_source_pending` after cursor persistence are
-//!    recovered and landed into canonical tables on the next sync even when the
-//!    remote source returns empty pages.
-
+//! SOURCE-CAPTURE-1: transactional capture, draining, lease fencing and upgrade replay.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(
-    clippy::expect_used,
+    clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::panic,
+    clippy::arithmetic_side_effects,
     reason = "SOURCE-CAPTURE-1 atomic source capture regressions"
 )]
 mod tests {
@@ -36,78 +14,135 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::Ordering;
 
-    use norn_api::host::{DevHost, SourceCaptureError};
+    use norn_api::host::{DevHost, SourceCaptureError, SourceCapturePlan};
     use norn_api::pull::{Limits, Pull, PullProfile, Watermark, observation};
-    use norn_api::sources::{RUN_LEASE_MS, Sources, Step, Trigger};
+    use norn_api::sources::{RUN_LEASE_MS, RunSummary, Sources, Step, Trigger};
     use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
     use norn_cell::mapping_bundle::MappingInput;
-    use norn_cell::source_cursor::{CursorAdvanceSpec, SourceLease};
+    use norn_cell::source_cursor::{CursorAdvanceSpec, SourceCursorRecord, SourceLease};
     use norn_cell::{CellStore, MappingOutcome, StoreOptions};
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
+    use norn_testkit::expect_test::expect;
     use serde_json::{Value, json};
 
+    type Host = DevHost<NativeEngine>;
+    type SealedRow = (norn_kernel::Observed<RuntimeValue>, MappingInput);
+    const ERP: &str = "erpnext.rest";
+    const ODOO: &str = "odoo.rest";
+    const MAPPING: &str = "erpnext.rest.mapping";
+    const PARTY: &str = "Party";
+    const HOLDING: &str = "Warehouse Lot Balance";
     const RECORDED_AT: &str = "2026-11-12T12:00:00Z";
     const T0: u64 = 1_794_484_800_000;
     const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example,cursor-mock";
 
-    fn load_artifact(path: &str) -> ArtifactEnvelope {
-        rest::artifact(path).expect("fixture artifact")
-    }
-
     fn profile_of(system: &str) -> PullProfile {
-        rest::profile(system).expect("REST profile")
+        rest::profile(system).unwrap()
     }
 
     fn recorded_pages(system: &str) -> rest::RecordedPages {
-        rest::recorded(system).expect("recorded REST pages")
+        rest::recorded(system).unwrap()
     }
 
     fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
-        rest::empty_page(profile, dataset).expect("feed for dataset")
+        rest::empty_page(profile, dataset).unwrap()
     }
 
     fn rest_artifacts(extra: &[ArtifactEnvelope]) -> Vec<ArtifactEnvelope> {
-        let mut set = artifacts().expect("REST catalog");
+        let mut set = artifacts().unwrap();
         set.extend_from_slice(extra);
         set
     }
 
     fn open_faultable_host(artifacts: &[ArtifactEnvelope], path: Option<&Path>) -> FaultableHost {
-        let (model, input) = admit_and_model(artifacts).expect("admitted fixture");
-        faultable_host(&model, path, Some(input)).expect("faultable REST host")
+        let (model, input) = admit_and_model(artifacts).unwrap();
+        faultable_host(&model, path, Some(input)).unwrap()
     }
 
-    fn open_native_host_at(artifacts: &[ArtifactEnvelope], path: &Path) -> DevHost<NativeEngine> {
-        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
-        let engine = NativeEngine::open(path, StoreOptions::default()).expect("open sqlite");
-        let mut store = CellStore::from_engine(engine, model.clone()).expect("open store");
-        let scope = cell_scope();
-        store
-            .install_definitions(model, input, Some(0), &scope.key())
-            .expect("install");
-        DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("open host")
+    fn native(extra: &[ArtifactEnvelope], file: Option<(&Path, bool)>) -> Host {
+        let (model, input) = admit_and_model(&rest_artifacts(extra)).unwrap();
+        let Some((path, install)) = file else {
+            return rest::installed_host(model, input, cell_scope()).unwrap();
+        };
+        let mut store = CellStore::open(path, model.clone(), StoreOptions::default()).unwrap();
+        if install {
+            store
+                .install_definitions(model, input, Some(0), &cell_scope().key())
+                .unwrap();
+        }
+        DevHost::from_store(store, cell_scope(), |_| BTreeMap::new()).unwrap()
     }
 
-    fn reopen_native_host(artifacts: &[ArtifactEnvelope], path: &Path) -> DevHost<NativeEngine> {
-        let (model, _input) = admit_and_model(artifacts).expect("admitted REST catalog");
-        let engine = NativeEngine::open(path, StoreOptions::default()).expect("reopen sqlite");
-        let store = CellStore::from_engine(engine, model).expect("reopen store");
-        DevHost::from_store(store, cell_scope(), |_| BTreeMap::new()).expect("reopen host")
+    fn lease<E: SqlEngine>(host: &DevHost<E>, id: &str, now: u64) -> SourceLease {
+        host.acquire_source_lease(id, "run-capture", now, RUN_LEASE_MS)
+            .unwrap()
     }
 
-    fn open_native_host(artifacts: &[ArtifactEnvelope]) -> DevHost<NativeEngine> {
-        let (model, input) = admit_and_model(artifacts).expect("admitted REST catalog");
-        let mut store = CellStore::open_in_memory(model.clone()).expect("store");
-        let scope = cell_scope();
-        store
-            .install_definitions(model, input, Some(0), &scope.key())
-            .expect("install");
-        DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
+    fn connection<E: SqlEngine>(host: &DevHost<E>, id: &str, field: &str) -> RuntimeValue {
+        host.host_object("source.Connection", id)
+            .unwrap()
+            .unwrap()
+            .get(field)
+            .unwrap()
+            .clone()
+    }
+
+    fn cursors<E: SqlEngine>(host: &DevHost<E>, id: &str) -> BTreeMap<String, SourceCursorRecord> {
+        host.source_cursors(id).unwrap()
+    }
+
+    fn release<E: SqlEngine>(host: &DevHost<E>, id: &str, lease: &SourceLease) -> bool {
+        host.release_source_lease(id, &lease.lease_id, lease.generation)
+            .unwrap()
+    }
+
+    fn request(step: Step) -> norn_api::sources::HttpRequest {
+        let Step::Request(req) = step else {
+            panic!("expected request: {step:?}")
+        };
+        req
+    }
+
+    fn respond<E: SqlEngine>(
+        sources: &mut Sources,
+        host: &DevHost<E>,
+        id: &str,
+        now: u64,
+        status: u16,
+        body: &Value,
+    ) -> Step {
+        sources.step(host, id, Some((status, body.to_string().as_bytes())), now)
+    }
+
+    fn dataset<'a>(profile: &'a PullProfile, url: &str) -> &'a str {
+        &profile
+            .feeds
+            .iter()
+            .find(|feed| url.contains(&feed.request.path))
+            .unwrap()
+            .dataset
+    }
+
+    fn claim(sources: &mut Sources, id: &str, now: u64) {
+        sources
+            .claim(id, Trigger::Manual, "user:owner@demo", now)
+            .unwrap();
+    }
+
+    fn done(step: Step) -> RunSummary {
+        let Step::Done(summary) = step else {
+            panic!("expected completion: {step:?}")
+        };
+        summary
+    }
+
+    fn failure(summary: RunSummary, code: &str) {
+        assert_eq!(summary.outcome, "failed");
+        assert_eq!(summary.error.unwrap().0, code);
     }
 
     fn rest_sources(config: &str) -> Sources {
-        Sources::with_allowed_hosts(&cell_scope(), config, &secrets(), SANDBOX_HOSTS)
-            .expect("sources config")
+        Sources::with_allowed_hosts(&cell_scope(), config, &secrets(), SANDBOX_HOSTS).unwrap()
     }
 
     const ERPNEXT_CONFIG: &str = r#"[
@@ -122,48 +157,44 @@ mod tests {
        "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["odoo_rest_api_key"]}
     ]"#;
 
-    fn sealed_page_for(
+    fn sealed_page_for(system: &str, dataset: &str, now: u64) -> (Vec<SealedRow>, Watermark) {
+        seal(system, dataset, now, |_| {})
+    }
+
+    fn seal(
         system: &str,
         dataset: &str,
-        extracted_at_ms: u64,
-    ) -> (
-        Vec<(norn_kernel::Observed<RuntimeValue>, MappingInput)>,
-        Watermark,
-    ) {
+        now: u64,
+        edit: impl FnOnce(&mut Value),
+    ) -> (Vec<SealedRow>, Watermark) {
         let mut profile = profile_of(system);
-        let feed = profile
-            .feeds
-            .iter()
-            .find(|f| f.dataset == dataset)
-            .cloned()
-            .expect("requested dataset feed");
-        profile.feeds = vec![feed];
-        let mut pages = recorded_pages(system);
+        profile.feeds.retain(|feed| feed.dataset == dataset);
         let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
-        let req = pull.next_request().expect("request");
-        let (status, body) = pages.remove(&req.dataset).expect("recorded page");
-        let accepted = pull
-            .accept(status, body.to_string().as_bytes())
-            .expect("accepted");
-        let next_wm = accepted.advance.next.clone().expect("keyset next");
+        let req = pull.next_request().unwrap();
+        let (status, mut body) = recorded_pages(system).remove(&req.dataset).unwrap();
+        edit(&mut body);
+        let accepted = pull.accept(status, body.to_string().as_bytes()).unwrap();
         let rows = accepted
             .rows
             .iter()
             .map(|row| {
-                let raw = observation(&profile, row, extracted_at_ms).expect("sealed");
                 (
-                    raw,
-                    MappingInput {
-                        mapping: format!("{system}.rest.mapping"),
-                        dataset: row.dataset.clone(),
-                        connector_instance: "sandbox".into(),
-                        partition: row.dataset.clone(),
-                        recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-                    },
+                    observation(&profile, row, now).unwrap(),
+                    input(&format!("{system}.rest.mapping"), dataset, "sandbox"),
                 )
             })
             .collect();
-        (rows, next_wm)
+        (rows, accepted.advance.next.unwrap())
+    }
+
+    fn input(mapping: &str, dataset: &str, instance: &str) -> MappingInput {
+        MappingInput {
+            mapping: mapping.into(),
+            dataset: dataset.into(),
+            connector_instance: instance.into(),
+            partition: dataset.into(),
+            recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
+        }
     }
 
     fn cursor_advance(
@@ -184,51 +215,56 @@ mod tests {
         }
     }
 
-    fn run_recorded_sync<E: SqlEngine>(
+    fn sync<E: SqlEngine>(
         host: &DevHost<E>,
-        connection: &str,
+        id: &str,
         sources: &mut Sources,
-        profile: &PullProfile,
-        now_ms: u64,
-        mut pages: BTreeMap<String, (u16, Value)>,
-    ) -> norn_api::sources::RunSummary {
-        let mut step = sources.step(host, connection, None, now_ms);
+        now: u64,
+        recorded: bool,
+    ) -> RunSummary {
+        let profile = profile_of("erpnext");
+        let mut pages = if recorded {
+            recorded_pages("erpnext")
+        } else {
+            BTreeMap::new()
+        };
+        drive(host, id, sources, now, |url| {
+            let dataset = dataset(&profile, url);
+            pages
+                .remove(dataset)
+                .unwrap_or_else(|| (200, empty_page(&profile, dataset)))
+        })
+    }
+
+    fn drive<E: SqlEngine>(
+        host: &DevHost<E>,
+        id: &str,
+        sources: &mut Sources,
+        now: u64,
+        mut fetch: impl FnMut(&str) -> (u16, Value),
+    ) -> RunSummary {
+        let mut step = sources.step(host, id, None, now);
         loop {
-            match step {
+            step = match step {
                 Step::Done(summary) => return summary,
-                Step::Continue => step = sources.step(host, connection, None, now_ms),
+                Step::Continue => sources.step(host, id, None, now),
                 Step::Request(req) => {
-                    let feed = profile
-                        .feeds
-                        .iter()
-                        .find(|f| req.url.contains(f.request.path.as_str()))
-                        .expect("feed");
-                    let (st, b) = pages
-                        .remove(&feed.dataset)
-                        .unwrap_or_else(|| (200, empty_page(profile, &feed.dataset)));
-                    step = sources.step(
-                        host,
-                        connection,
-                        Some((st, b.to_string().as_bytes())),
-                        now_ms,
-                    );
+                    let (status, body) = fetch(&req.url);
+                    respond(sources, host, id, now, status, &body)
                 }
-            }
+            };
         }
     }
 
-    /// Regression 3: an empty terminal page on a cursor-paged feed atomically
-    /// advances `_norn_source_cursor` in SQLite even with zero rows.
     #[test]
     fn empty_terminal_page_advances_cursor_atomically() {
-        let mut cursor_doc = serde_json::to_value(load_artifact(
-            "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json",
-        ))
-        .expect("connector json");
-        let mut profile = PullProfile::from_connector(&cursor_doc["payload"])
-            .expect("valid")
-            .expect("profile");
-        let mut feed = profile.feeds[0].clone();
+        let connector =
+            rest::artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.connector.json")
+                .unwrap();
+        let mut doc = serde_json::to_value(connector).unwrap();
+        let mut profile = profile_of("erpnext");
+        profile.feeds.truncate(1);
+        let feed = &mut profile.feeds[0];
         feed.paging = norn_api::pull::Paging::Cursor {
             size: 2,
             next_cursor_path: "/pageInfo/endCursor".into(),
@@ -237,251 +273,103 @@ mod tests {
         feed.request
             .query
             .insert("after".into(), "{{cursor}}".into());
-        profile.feeds = vec![feed.clone()];
-        cursor_doc["artifactId"] = json!("erpnext.cursor.connector");
-        cursor_doc["name"] = json!("erpnext.cursor.connector");
-        cursor_doc["payload"]["extensions"]["norn.pull/1"] =
-            serde_json::to_value(&profile).expect("json");
-        let cursor_connector: ArtifactEnvelope =
-            serde_json::from_value(cursor_doc).expect("connector envelope");
-
-        let host = open_native_host(&rest_artifacts(&[cursor_connector]));
-        let config = serde_json::json!([{
-            "id": "erpnext.cursor", "system": "erpnext", "label": "Cursor ERPNext",
-            "connector": "erpnext.cursor.connector", "mapping": "erpnext.rest.mapping",
-            "instance": "sandbox", "baseUrl": "http://cursor-mock:8000",
-            "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]
-        }])
-        .to_string();
-        let mut sources = rest_sources(&config);
-        sources
-            .claim("erpnext.cursor", Trigger::Manual, "user:owner@demo", T0)
-            .expect("claim");
-        let Step::Request(_) = sources.step(&host, "erpnext.cursor", None, T0) else {
-            panic!("first request");
-        };
-        let (_, mut first_body) = recorded_pages("erpnext")
-            .remove(&feed.dataset)
-            .expect("page");
-        let expected_greatest = first_body["data"]
+        let feed = feed.clone();
+        let id = "erpnext.cursor";
+        doc["artifactId"] = json!("erpnext.cursor.connector");
+        doc["name"] = doc["artifactId"].clone();
+        doc["payload"]["extensions"]["norn.pull/1"] = json!(profile);
+        let host = native(&[serde_json::from_value(doc).unwrap()], None);
+        let mut config: Value = serde_json::from_str(ERPNEXT_CONFIG).unwrap();
+        config[0]["id"] = json!(id);
+        config[0]["connector"] = json!("erpnext.cursor.connector");
+        config[0]["baseUrl"] = json!("http://cursor-mock:8000");
+        let mut sources = rest_sources(&config.to_string());
+        claim(&mut sources, id, T0);
+        request(sources.step(&host, id, None, T0));
+        let (_, mut page) = recorded_pages("erpnext").remove(&feed.dataset).unwrap();
+        let greatest = page["data"]
             .as_array()
-            .expect("rows")
+            .unwrap()
             .iter()
-            .filter_map(|r| r.pointer(&feed.version_path).and_then(Value::as_str))
+            .filter_map(|row| row.pointer(&feed.version_path).and_then(Value::as_str))
             .max()
-            .expect("greatest version")
+            .unwrap()
             .to_owned();
-        first_body["pageInfo"] = json!({"hasNextPage": true, "endCursor": "cur-1"});
-
-        let mut step = sources.step(
-            &host,
-            "erpnext.cursor",
-            Some((200, first_body.to_string().as_bytes())),
-            T0.saturating_add(1),
-        );
+        page["pageInfo"] = json!({"hasNextPage": true, "endCursor": "cur-1"});
+        let mut step = respond(&mut sources, &host, id, T0 + 1, 200, &page);
         while matches!(step, Step::Continue) {
-            step = sources.step(&host, "erpnext.cursor", None, T0.saturating_add(1));
+            step = sources.step(&host, id, None, T0 + 1);
         }
-        let Step::Request(page2_req) = step else {
-            panic!("expected page 2 request, got {step:?}");
-        };
-        assert!(page2_req.url.contains("after=cur-1"), "{}", page2_req.url);
-        assert!(
-            host.source_cursors("erpnext.cursor")
-                .expect("cursors")
-                .is_empty(),
-            "non-terminal cursor page must not advance durable cursor"
+        assert!(request(step).url.contains("after=cur-1"));
+        assert!(cursors(&host, id).is_empty());
+        let page = json!({"data": [], "pageInfo": {"hasNextPage": false, "endCursor": "cur-2"}});
+        assert_eq!(
+            done(respond(&mut sources, &host, id, T0 + 2, 200, &page)).outcome,
+            "ok"
         );
-
-        let terminal =
-            json!({"data": [], "pageInfo": {"hasNextPage": false, "endCursor": "cur-2"}});
-        let Step::Done(summary) = sources.step(
-            &host,
-            "erpnext.cursor",
-            Some((200, terminal.to_string().as_bytes())),
-            T0.saturating_add(2),
-        ) else {
-            panic!("empty terminal page must complete the run");
-        };
-        assert_eq!(summary.outcome, "ok", "{summary:#?}");
-        let cursors = host.source_cursors("erpnext.cursor").expect("cursors");
-        let wm: Watermark = serde_json::from_str(&cursors[&feed.dataset].cursor_json).expect("wm");
-        assert_eq!(wm.version, expected_greatest);
+        let cursor: Watermark =
+            serde_json::from_str(&cursors(&host, id)[&feed.dataset].cursor_json).unwrap();
+        assert_eq!(cursor.version, greatest);
     }
 
-    /// Regression 4: intra-page framing failure rolls back without advancing
-    /// cursor, while an unconditionally selected Odoo `product.product` mapping
-    /// refusal is captured durably as quarantined evidence alongside atomic
-    /// cursor advancement.
     #[test]
     fn mid_page_framing_failure_rolls_back_and_quarantined_rows_capture_with_cursor() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let dataset = "product.product".to_owned();
-        let (rows, next_wm) = sealed_page_for("odoo", &dataset, T0);
-        assert!(rows.len() >= 2, "need multi-row product.product page");
-        let lease = host
-            .acquire_source_lease("odoo.rest", "run-mid", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let advance = cursor_advance(
-            ("odoo.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            Some(next_wm.cursor_json().expect("json")),
-        );
-
+        let host = native(&[], None);
+        let dataset = "product.product";
+        let (rows, wm) = sealed_page_for("odoo", dataset, T0);
+        let advance = terminal(&host, ODOO, dataset, &wm, T0);
         let mut malformed = rows.clone();
-        if let RuntimeValue::Object(map) = &mut malformed[1].0.input {
-            map.remove("payload");
-        }
+        raw_input(&mut malformed[1]).remove("payload");
+        assert!(host.ingest_source_page(&malformed, &advance).is_err());
+        assert!(cursors(&host, ODOO).is_empty());
+        let bad = without_reference(&rows[0], "x_norn_ref", "quarantine-product-1");
+        let captured = host.ingest_source_page(&[bad], &advance).unwrap();
         assert!(
-            host.ingest_source_page(&malformed, &advance).is_err(),
-            "mid-page framing error must fail"
+            matches!(&captured[0].outcome, MappingOutcome::Quarantined(reasons) if !reasons.is_empty())
         );
-        assert!(
-            host.source_cursors("odoo.rest")
-                .expect("cursors")
-                .is_empty(),
-            "mid-page framing failure must not advance cursor"
-        );
-
-        let mut quarantined_row = rows[0].clone();
-        if let RuntimeValue::Object(obj) = &mut quarantined_row.0.input {
-            if let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload") {
-                payload.insert("x_norn_ref".into(), RuntimeValue::Null);
-            }
-            let digest = norn_ir::canonical::HashProfile::Norn1
-                .hash_json(serde_json::to_string(&obj["payload"]).expect("json"))
-                .expect("digest");
-            obj.insert("payload_digest".into(), RuntimeValue::String(digest));
-            obj.insert(
-                "event_id".into(),
-                RuntimeValue::String("quarantine-product-1".into()),
-            );
-        }
-        let outcomes = host
-            .ingest_source_page(&[quarantined_row], &advance)
-            .expect("quarantine captured");
-        assert!(
-            matches!(
-                outcomes[0].outcome,
-                MappingOutcome::Quarantined(ref reasons) if !reasons.is_empty()
-            ),
-            "expected quarantined outcome, got {:?}",
-            outcomes[0].outcome
-        );
-        assert!(
-            host.source_cursors("odoo.rest")
-                .expect("cursors")
-                .contains_key(&dataset),
-            "quarantined page must still advance durable cursor"
-        );
+        assert!(cursors(&host, ODOO).contains_key(dataset));
     }
 
-    /// Regression 5: an expired lease racing a newer sync is fenced by
-    /// monotonic generation on capture and stale release, and a fenced run
-    /// never overwrites `source.Connection` written by the winning run.
     #[test]
     fn expired_lease_racing_a_newer_sync_is_fenced_and_does_not_clobber_connection() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let profile = profile_of("erpnext");
-        let mut stale_sources = rest_sources(ERPNEXT_CONFIG);
-        stale_sources
-            .claim("erpnext.rest", Trigger::Manual, "user:stale@demo", T0)
-            .expect("claim A");
-        let Step::Request(req_a) = stale_sources.step(&host, "erpnext.rest", None, T0) else {
-            panic!("run A first request");
-        };
-        let lease_a = host
-            .source_lease("erpnext.rest")
-            .expect("lease")
-            .expect("run A lease");
-        assert_eq!(lease_a.generation, 1);
+        let host = native(&[], None);
+        let mut stale = rest_sources(ERPNEXT_CONFIG);
+        claim(&mut stale, ERP, T0);
+        let req = request(stale.step(&host, ERP, None, T0));
+        let old = host.source_lease(ERP).unwrap().unwrap();
+        assert_eq!(old.generation, 1);
         assert!(matches!(
-            host.acquire_source_lease(
-                "erpnext.rest",
-                "run-early",
-                T0.saturating_add(1_000),
-                RUN_LEASE_MS
-            ),
+            host.acquire_source_lease(ERP, "early", T0 + 1000, RUN_LEASE_MS),
             Err(SourceCaptureError::LeaseFenced(_))
         ));
-
-        let t_b = T0.saturating_add(RUN_LEASE_MS);
-        let mut winner_sources = rest_sources(ERPNEXT_CONFIG);
-        winner_sources
-            .claim("erpnext.rest", Trigger::Manual, "user:winner@demo", t_b)
-            .expect("claim B");
-        let summary_b = run_recorded_sync(
-            &host,
-            "erpnext.rest",
-            &mut winner_sources,
-            &profile,
-            t_b,
-            recorded_pages("erpnext"),
+        let now = T0 + RUN_LEASE_MS;
+        let mut winner = rest_sources(ERPNEXT_CONFIG);
+        claim(&mut winner, ERP, now);
+        assert_eq!(sync(&host, ERP, &mut winner, now, true).outcome, "ok");
+        let watermark = connection(&host, ERP, "watermark");
+        assert_ne!(watermark, RuntimeValue::from("{}"));
+        assert_eq!(connection(&host, ERP, "status").as_str(), Some("ok"));
+        let (status, page) = recorded_pages("erpnext")
+            .remove(dataset(&profile_of("erpnext"), &req.url))
+            .unwrap();
+        failure(
+            done(respond(&mut stale, &host, ERP, now + 50, status, &page)),
+            "source.lease_fenced",
         );
-        assert_eq!(summary_b.outcome, "ok", "{summary_b:#?}");
-        let conn_after_b = host
-            .host_object("source.Connection", "erpnext.rest")
-            .expect("read")
-            .expect("connection after B");
-        assert_eq!(
-            conn_after_b.get("status"),
-            Some(&RuntimeValue::String("ok".into()))
-        );
-        let wm_after_b = conn_after_b.get("watermark").cloned();
-        assert_ne!(wm_after_b, Some(RuntimeValue::String("{}".into())));
-
-        let feed = profile
-            .feeds
-            .iter()
-            .find(|f| req_a.url.contains(f.request.path.as_str()))
-            .expect("feed");
-        let (st, body) = recorded_pages("erpnext")
-            .remove(&feed.dataset)
-            .expect("page");
-        let Step::Done(summary_a) = stale_sources.step(
-            &host,
-            "erpnext.rest",
-            Some((st, body.to_string().as_bytes())),
-            t_b.saturating_add(50),
-        ) else {
-            panic!("stale run A must fail fenced");
-        };
-        assert_eq!(summary_a.outcome, "failed");
-        assert_eq!(
-            summary_a.error.as_ref().map(|(c, _)| c.as_str()),
-            Some("source.lease_fenced")
-        );
-        assert!(
-            !host
-                .release_source_lease("erpnext.rest", &lease_a.lease_id, lease_a.generation)
-                .expect("stale release")
-        );
-        let conn_after_a = host
-            .host_object("source.Connection", "erpnext.rest")
-            .expect("read")
-            .expect("connection after stale A");
-        assert_eq!(
-            conn_after_a.get("status"),
-            Some(&RuntimeValue::String("ok".into())),
-            "fenced stale run must not overwrite winning connection status"
-        );
-        assert_eq!(
-            conn_after_a.get("watermark"),
-            wm_after_b.as_ref(),
-            "fenced stale run must not overwrite winning connection watermark"
-        );
+        assert!(!release(&host, ERP, &old));
+        assert_eq!(connection(&host, ERP, "status").as_str(), Some("ok"));
+        assert_eq!(connection(&host, ERP, "watermark"), watermark);
     }
 
-    fn record_legacy_connection(host: &DevHost<NativeEngine>, succeeded: bool) {
+    fn record_legacy_connection(host: &Host, succeeded: bool) {
         let watermark = BTreeMap::from([(
-            "Party",
+            PARTY,
             Watermark {
                 version: "2026-01-01 00:00:00".into(),
                 id: RuntimeValue::from("CUST-LEGACY"),
             },
         )]);
-        let watermark = serde_json::to_string(&watermark).expect("json");
+        let watermark = serde_json::to_string(&watermark).unwrap();
         let (version, status, rows, error, message) = if succeeded {
             (
                 "legacy/end",
@@ -501,10 +389,10 @@ mod tests {
         };
         let report = norn_api::pull::Row {
             dataset: "connection".into(),
-            source_id: "erpnext.rest".into(),
+            source_id: ERP.into(),
             version: version.into(),
             payload: norn_ir::runtime_object! {
-                "id" => "erpnext.rest", "system" => "erpnext", "label" => "ERPNext REST",
+                "id" => ERP, "system" => "erpnext", "label" => "ERPNext REST",
                 "target" => "http://erpnext.example:8000", "auth" => "api_key", "status" => status,
                 "last_sync_started_at" => RECORDED_AT, "last_sync_ended_at" => RECORDED_AT,
                 "last_trigger" => "manual", "watermark" => watermark.as_str(),
@@ -512,7 +400,7 @@ mod tests {
                 "quarantine_reasons" => "", "last_error_code" => error, "last_error_message" => message,
                 "connector_id" => "erpnext.rest.connector",
                 "source_schema_id" => "erpnext.rest.source",
-                "mapping_id" => "erpnext.rest.mapping",
+                "mapping_id" => MAPPING,
             },
         };
         let profile = PullProfile {
@@ -521,220 +409,147 @@ mod tests {
             feeds: Vec::new(),
             token: None,
         };
-        let raw = observation(&profile, &report, T0).expect("raw");
-        host.ingest(&[(
-            raw,
-            MappingInput {
-                mapping: "norn.connect.mapping".into(),
-                dataset: "connection".into(),
-                connector_instance: "cell".into(),
-                partition: "connection".into(),
-                recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-            },
-        )])
-        .expect("seed legacy connection");
+        let raw = observation(&profile, &report, T0).unwrap();
+        host.ingest(&[(raw, input("norn.connect.mapping", "connection", "cell"))])
+            .unwrap();
     }
 
-    /// The same retained watermark can seed a successful legacy connection or
-    /// be refused as evidence when the legacy report records a failed sync.
     #[test]
     fn legacy_connection_report_matrix_fences_failed_watermark_seeds() {
-        let artifacts = rest_artifacts(&[]);
-        let profile = profile_of("erpnext");
-        let connection = "erpnext.rest";
-        let mapping = "erpnext.rest.mapping";
         for succeeded in [false, true] {
-            let host = open_native_host(&artifacts);
+            let host = native(&[], None);
             record_legacy_connection(&host, succeeded);
-            assert_eq!(
-                host.source_cursors(connection).expect("cursors"),
-                BTreeMap::new()
-            );
+            assert!(cursors(&host, ERP).is_empty());
             if !succeeded {
-                let active = host
-                    .active_mapping_binding(mapping)
-                    .expect("active binding")
-                    .expect("mapping installed");
+                let active = host.active_mapping_binding(MAPPING).unwrap().unwrap();
                 assert!(
                     !host
-                        .legacy_cursors_match_mapping_binding(connection, mapping, &active)
-                        .expect("legacy check"),
-                    "failed report must never bless legacy cursors"
+                        .legacy_cursors_match_mapping_binding(ERP, MAPPING, &active)
+                        .unwrap()
                 );
                 continue;
             }
-
             let mut sources = rest_sources(ERPNEXT_CONFIG);
-            let now = T0.saturating_add(1);
-            sources
-                .claim(connection, Trigger::Manual, "user:upgrade@demo", now)
-                .expect("claim");
-            let summary = run_recorded_sync(
-                &host,
-                connection,
-                &mut sources,
-                &profile,
-                now,
-                recorded_pages("erpnext"),
-            );
-            assert_eq!(summary.outcome, "ok", "{summary:#?}");
+            claim(&mut sources, ERP, T0 + 1);
+            let summary = sync(&host, ERP, &mut sources, T0 + 1, true);
+            assert_eq!(summary.outcome, "ok");
             assert!(summary.rows_landed > 0);
-            let cursors = host.source_cursors(connection).expect("cursors");
-            assert_eq!(cursors.len(), profile.feeds.len());
-            let party_wm: Watermark =
-                serde_json::from_str(&cursors["Party"].cursor_json).expect("wm");
+            let cursors = cursors(&host, ERP);
+            assert_eq!(cursors.len(), profile_of("erpnext").feeds.len());
+            let party_wm: Watermark = serde_json::from_str(&cursors[PARTY].cursor_json).unwrap();
             assert_ne!(party_wm.version, "2026-01-01 00:00:00");
         }
     }
 
-    fn first_recorded_response<E: SqlEngine>(
-        host: &DevHost<E>,
-        sources: &mut Sources,
-        profile: &PullProfile,
-    ) -> (String, u16, Value) {
-        sources
-            .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", T0)
-            .expect("claim");
-        let Step::Request(req) = sources.step(host, "erpnext.rest", None, T0) else {
-            panic!("first request");
-        };
-        let feed = profile
-            .feeds
-            .iter()
-            .find(|feed| req.url.contains(feed.request.path.as_str()))
-            .expect("feed");
-        let (status, body) = recorded_pages("erpnext")
-            .remove(&feed.dataset)
-            .expect("recorded page");
-        (feed.dataset.clone(), status, body)
-    }
-
-    /// The cursor commit separates full rollback from durable pending work.
-    /// Both outcomes feed back through the normal sync retry entry point.
     #[test]
     fn cursor_commit_fault_matrix_rolls_back_or_recovers_pending_rows() {
         let artifacts = rest_artifacts(&[]);
         let profile = profile_of("erpnext");
-        let connection = "erpnext.rest";
-        for after_capture in [false, true] {
-            let db = TempDb::new("cursor-commit-recovery").expect("temporary database");
-            let (host, fail_cursor, fail_ledger) =
-                open_faultable_host(&artifacts, after_capture.then(|| db.path()));
+        for after in [false, true] {
+            let db = TempDb::new("cursor-commit-recovery").unwrap();
+            let (host, cursor_fault, ledger_fault) =
+                open_faultable_host(&artifacts, after.then(|| db.path()));
             let mut sources = rest_sources(ERPNEXT_CONFIG);
-            let (dataset, status, body) = first_recorded_response(&host, &mut sources, &profile);
-            let count = u64::try_from(body["data"].as_array().expect("rows").len()).expect("count");
-            let fault = if after_capture {
-                fail_ledger
-            } else {
-                fail_cursor
-            };
+            claim(&mut sources, ERP, T0);
+            let req = request(sources.step(&host, ERP, None, T0));
+            let dataset = dataset(&profile, &req.url);
+            let (status, page) = recorded_pages("erpnext").remove(dataset).unwrap();
+            let count = u64::try_from(page["data"].as_array().unwrap().len()).unwrap();
+            let fault = if after { ledger_fault } else { cursor_fault };
             fault.store(true, Ordering::Release);
-            let Step::Done(failed) = sources.step(
-                &host,
-                connection,
-                Some((status, body.to_string().as_bytes())),
-                T0.saturating_add(1),
-            ) else {
-                panic!("injected fault must fail the run");
-            };
-            assert_eq!(failed.outcome, "failed");
-            assert_eq!(
-                failed.error.as_ref().map(|(code, _)| code.as_str()),
-                Some("source.ingest")
+            failure(
+                done(respond(&mut sources, &host, ERP, T0 + 1, status, &page)),
+                "source.ingest",
             );
-
-            let cursors = host.source_cursors(connection).expect("cursors");
-            assert_eq!(cursors.contains_key(&dataset), after_capture);
-            assert_eq!(cursors.is_empty(), !after_capture);
-            let pending = host.pending_source_captures(connection).expect("pending");
-            assert_eq!(pending.is_empty(), !after_capture);
+            let captured = cursors(&host, ERP);
+            assert_eq!(captured.contains_key(dataset), after);
+            assert_eq!(captured.is_empty(), !after);
+            assert_eq!(
+                host.pending_source_captures(ERP).unwrap().is_empty(),
+                !after
+            );
             assert!(
                 host.host_object("canon.Party", "demo/party/owner")
-                    .expect("read")
+                    .unwrap()
                     .is_none()
             );
-            if !after_capture {
-                let report = host
-                    .host_object("source.Connection", connection)
-                    .expect("read")
-                    .expect("connection");
-                assert_eq!(report.get("watermark"), Some(&RuntimeValue::from("{}")));
-            }
-
             fault.store(false, Ordering::Release);
             let mut retry = rest_sources(ERPNEXT_CONFIG);
-            let now = T0.saturating_add(if after_capture { 100 } else { 10 });
-            retry
-                .claim(connection, Trigger::Manual, "user:recover@demo", now)
-                .expect("re-claim");
-            if after_capture {
+            let now = T0 + if after { 100 } else { 10 };
+            claim(&mut retry, ERP, now);
+            let summary = if after {
                 drop(host);
-                let reopened = reopen_native_host(&artifacts, db.path());
-                let summary = run_recorded_sync(
-                    &reopened,
-                    connection,
-                    &mut retry,
-                    &profile,
-                    now,
-                    BTreeMap::new(),
-                );
-                assert_eq!(summary.outcome, "ok", "{summary:#?}");
+                let reopened = native(&[], Some((db.path(), false)));
+                let summary = sync(&reopened, ERP, &mut retry, now, false);
                 assert_eq!(summary.rows_landed, count);
-                assert_eq!(
-                    reopened
-                        .pending_source_captures(connection)
-                        .expect("pending"),
-                    Vec::new()
-                );
+                assert!(reopened.pending_source_captures(ERP).unwrap().is_empty());
                 assert!(
                     reopened
                         .host_object("canon.Party", "demo/party/owner")
-                        .expect("read")
+                        .unwrap()
                         .is_some()
                 );
+                summary
             } else {
-                let summary = run_recorded_sync(
-                    &host,
-                    connection,
-                    &mut retry,
-                    &profile,
-                    now,
-                    recorded_pages("erpnext"),
-                );
-                assert_eq!(summary.outcome, "ok", "{summary:#?}");
+                assert_eq!(connection(&host, ERP, "watermark").as_str(), Some("{}"));
+                let summary = sync(&host, ERP, &mut retry, now, true);
                 assert!(summary.rows_read > 0);
                 assert_eq!(summary.rows_landed, summary.rows_read);
-                assert_eq!(
-                    host.source_cursors(connection).expect("cursors").len(),
-                    profile.feeds.len()
-                );
-            }
+                assert_eq!(cursors(&host, ERP).len(), profile.feeds.len());
+                summary
+            };
+            assert_eq!(summary.outcome, "ok");
         }
     }
 
-    fn change_party_name(row: &mut SealedRow, name: &str, reseal: bool) {
+    fn raw_input(row: &mut SealedRow) -> &mut norn_ir::RuntimeObject {
         let RuntimeValue::Object(input) = &mut row.0.input else {
-            panic!("sealed observation input");
+            panic!("sealed observation input")
         };
+        input
+    }
+
+    fn edit_payload(row: &mut SealedRow, field: &str, value: RuntimeValue, reseal: bool) {
+        let input = raw_input(row);
         let Some(RuntimeValue::Object(payload)) = input.get_mut("payload") else {
-            panic!("sealed observation payload");
+            panic!("sealed payload")
         };
-        payload.insert("customer_name".into(), RuntimeValue::from(name));
+        payload.insert(field.into(), value);
         if reseal {
             let digest = norn_ir::canonical::HashProfile::Norn1
-                .hash_json(serde_json::to_string(&input["payload"]).expect("json"))
-                .expect("digest");
+                .hash_json(serde_json::to_string(&input["payload"]).unwrap())
+                .unwrap();
             input.insert("payload_digest".into(), RuntimeValue::from(digest));
         }
     }
 
+    fn terminal<E: SqlEngine>(
+        host: &DevHost<E>,
+        id: &str,
+        dataset: &str,
+        wm: &Watermark,
+        now: u64,
+    ) -> CursorAdvanceSpec {
+        cursor_advance(
+            (id, dataset),
+            &lease(host, id, now),
+            now + 1,
+            Some(wm.cursor_json().unwrap()),
+        )
+    }
+
     fn assert_terminal_page_conflicts(
-        host: &DevHost<NativeEngine>,
+        host: &Host,
         advance: &CursorAdvanceSpec,
         rows: &[SealedRow],
     ) {
         let mut tampered = rows.to_vec();
-        change_party_name(&mut tampered[0], "Tampered Owner", false);
+        edit_payload(
+            &mut tampered[0],
+            "customer_name",
+            "Tampered Owner".into(),
+            false,
+        );
         let conflicting = CursorAdvanceSpec {
             next_cursor: Some(
                 Watermark {
@@ -742,7 +557,7 @@ mod tests {
                     id: RuntimeValue::from("CONFLICT"),
                 }
                 .cursor_json()
-                .expect("json"),
+                .unwrap(),
             ),
             ..advance.clone()
         };
@@ -754,17 +569,11 @@ mod tests {
         }
     }
 
-    /// Cover both cursor stages with and without a quarantined dispute.
-    /// Terminal delivery also covers a page crossing the internal run bound.
     #[test]
     fn cursor_replay_matrix_preserves_observations_and_fences_conflicting_pages() {
-        let connection = "erpnext.rest";
-        let dataset = "Party";
-        let artifacts = rest_artifacts(&[]);
-        let (original, watermark) = sealed_page_for("erpnext", dataset, T0);
-        let cursor = watermark.cursor_json().expect("json");
+        let (original, watermark) = sealed_page_for("erpnext", PARTY, T0);
+        let cursor = watermark.cursor_json().unwrap();
         assert!(original.len() > 100, "need split multi-run page");
-
         for (terminal, dispute, len, delay) in [
             (true, false, original.len(), 5_000),
             (true, true, 3, 0),
@@ -772,720 +581,375 @@ mod tests {
             (false, true, 2, 7_000),
             (false, false, 3, 9_000),
         ] {
-            let host = open_native_host(&artifacts);
+            let host = native(&[], None);
             let mut rows = original[..len].to_vec();
-            let (mut redelivery, _) = sealed_page_for("erpnext", dataset, T0.saturating_add(delay));
+            let (mut redelivery, _) = sealed_page_for("erpnext", PARTY, T0 + delay);
             if dispute {
-                host.ingest(std::slice::from_ref(&rows[1]))
-                    .expect("pre-capture original row");
+                host.ingest(&rows[1..2]).unwrap();
                 for row in [&mut rows[1], &mut redelivery[1]] {
-                    let name = if terminal {
-                        "Conflicting Party Name"
-                    } else {
-                        "Conflicting Nonterminal"
-                    };
-                    change_party_name(row, name, true);
+                    edit_payload(row, "customer_name", "Conflicting Party Name".into(), true);
                 }
             }
-            let lease = host
-                .acquire_source_lease(connection, "run-replay", T0, RUN_LEASE_MS)
-                .expect("lease");
+            let lease = lease(&host, ERP, T0);
             let advance = cursor_advance(
-                (connection, dataset),
+                (ERP, PARTY),
                 &lease,
                 T0 + 1,
                 terminal.then(|| cursor.clone()),
             );
-            let first = host
-                .ingest_source_page(&rows, &advance)
-                .expect("first delivery");
+            let first = host.ingest_source_page(&rows, &advance).unwrap();
             assert_eq!(first.len(), len);
             for (index, row) in first.iter().enumerate() {
                 if dispute && index == 1 {
-                    assert!(matches!(
-                        row.outcome,
-                        MappingOutcome::Quarantined(ref reasons)
-                            if reasons.iter().any(|reason| reason.code == "core.boundary.import_finding")
-                    ));
+                    let MappingOutcome::Quarantined(reasons) = &row.outcome else {
+                        panic!("{:?}", row.outcome)
+                    };
+                    assert!(
+                        reasons
+                            .iter()
+                            .any(|reason| reason.code == "core.boundary.import_finding")
+                    );
                 } else {
                     assert_eq!(row.outcome, MappingOutcome::Landed);
                 }
             }
-
-            let before = host.source_cursors(connection).expect("cursors");
+            let before = cursors(&host, ERP);
             assert_eq!(
-                before.get(dataset).map(|stored| &stored.cursor_json),
+                before.get(PARTY).map(|stored| &stored.cursor_json),
                 advance.next_cursor.as_ref()
             );
-            assert_eq!(
-                host.pending_source_captures(connection).expect("pending"),
-                Vec::new()
-            );
+            assert!(host.pending_source_captures(ERP).unwrap().is_empty());
             let replay = host
                 .ingest_source_page(&redelivery[..len], &advance)
-                .expect("replay delivery");
+                .unwrap();
             assert_eq!(replay.len(), len);
-            for (original, replay) in first.iter().zip(&replay) {
-                assert_eq!(replay.observation_id, original.observation_id);
+            for (first, replay) in first.iter().zip(&replay) {
+                assert_eq!(replay.observation_id, first.observation_id);
                 if !dispute {
                     assert_eq!(replay.outcome, MappingOutcome::AlreadyLanded);
                 }
             }
-            assert_eq!(host.source_cursors(connection).expect("cursors"), before);
-
-            if terminal {
-                if !dispute {
-                    assert_terminal_page_conflicts(&host, &advance, &rows);
-                }
-            } else {
+            assert_eq!(cursors(&host, ERP), before);
+            if !terminal {
                 let advance = CursorAdvanceSpec {
                     next_cursor: Some(cursor.clone()),
                     now_ms: T0 + 2,
                     ..advance
                 };
-                let ingested = host
-                    .ingest_source_page(&[], &advance)
-                    .expect("empty terminal page");
-                assert_eq!(ingested.len(), 0, "{ingested:?}");
+                assert!(host.ingest_source_page(&[], &advance).unwrap().is_empty());
+            } else if !dispute {
+                assert_terminal_page_conflicts(&host, &advance, &rows);
             }
-            assert_eq!(
-                host.source_cursors(connection).expect("cursors")[dataset].cursor_json,
-                cursor
-            );
+            assert_eq!(cursors(&host, ERP)[PARTY].cursor_json, cursor);
         }
     }
 
-    fn seal_holding_rows(
-        mutate: impl FnOnce(&mut Vec<Value>),
-    ) -> (
-        Vec<(norn_kernel::Observed<RuntimeValue>, MappingInput)>,
-        Watermark,
-    ) {
-        let dataset = "Warehouse Lot Balance";
-        let mut profile = profile_of("erpnext");
-        let feed = profile
-            .feeds
-            .iter()
-            .find(|f| f.dataset == dataset)
-            .cloned()
-            .expect("holding feed");
-        profile.feeds = vec![feed];
-        let (status, mut body) = recorded_pages("erpnext").remove(dataset).expect("page");
-        let items = body["data"].as_array_mut().expect("rows");
-        items.truncate(2);
-        assert_eq!(items.len(), 2, "need two holding rows");
-        mutate(items);
-        let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
-        let _req = pull.next_request().expect("request");
-        let accepted = pull
-            .accept(status, body.to_string().as_bytes())
-            .expect("accepted");
-        let next_wm = accepted.advance.next.clone().expect("next wm");
-        let rows = accepted
-            .rows
-            .iter()
-            .map(|row| {
-                (
-                    observation(&profile, row, T0).expect("sealed"),
-                    MappingInput {
-                        mapping: "erpnext.rest.mapping".into(),
-                        dataset: row.dataset.clone(),
-                        connector_instance: "sandbox".into(),
-                        partition: row.dataset.clone(),
-                        recorded_at: norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-                    },
-                )
-            })
-            .collect();
-        (rows, next_wm)
+    fn seal_holding_rows(mutate: impl FnOnce(&mut Vec<Value>)) -> (Vec<SealedRow>, Watermark) {
+        seal("erpnext", HOLDING, T0, |body| {
+            let items = body["data"].as_array_mut().unwrap();
+            items.truncate(2);
+            assert_eq!(items.len(), 2);
+            mutate(items);
+        })
     }
 
-    /// Regression 10: lowering `max_rows` to 1 while draining a single captured
-    /// `mapping-page:` run whose members are commit-refused (disputed by a
-    /// conflicting resend before promotion, so `check_mapping_bundle` refuses
-    /// both with `UnsupportedMappingProfile` and leaves both pending in
-    /// `_norn_inbox` as quarantined) terminates cleanly in bounded steps
-    /// without retrying the same member forever.
     #[test]
     fn paced_drain_with_multiple_quarantined_rows_terminates_cleanly() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let dataset = "Warehouse Lot Balance".to_owned();
-        let (two_holdings, next_wm) = seal_holding_rows(|_| {});
-        let (conflicting_holdings, _) = seal_holding_rows(|items| {
-            for item in items.iter_mut() {
+        let host = native(&[], None);
+        let (rows, wm) = seal_holding_rows(|_| {});
+        let (conflicts, _) = seal_holding_rows(|items| {
+            for item in items {
                 item["quantity"] = json!(999_999.0);
             }
         });
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-q-pace", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let next_cursor = Some(next_wm.cursor_json().expect("json"));
-        let advance = cursor_advance(
-            ("erpnext.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            next_cursor.clone(),
-        );
+        let advance = terminal(&host, ERP, HOLDING, &wm, T0);
         let mut pending = host
-            .capture_source_page_atomic(&two_holdings, &advance, 10)
-            .expect("captured");
-        assert_eq!(
-            pending.pages.len(),
-            1,
-            "both valid holding rows must enter one mapping-page: run to exercise paced page-member draining"
-        );
-        assert_eq!(pending.records.len(), 2);
-
-        let conflict_advance = CursorAdvanceSpec {
-            connection_id: "erpnext.rest".into(),
-            dataset,
-            lease_id: lease.lease_id,
-            generation: lease.generation,
-            now_ms: T0.saturating_add(2),
-            expected_previous_cursor: next_cursor,
+            .capture_source_page_atomic(&rows, &advance, 10)
+            .unwrap();
+        assert_eq!((pending.pages.len(), pending.records.len()), (1, 2));
+        let dispute = CursorAdvanceSpec {
+            expected_previous_cursor: advance.next_cursor.clone(),
             next_cursor: None,
-            renew_ttl_ms: Some(RUN_LEASE_MS),
+            now_ms: T0 + 2,
+            ..advance
         };
-        let _conflict_pending = host
-            .capture_source_page_atomic(&conflicting_holdings, &conflict_advance, 10)
-            .expect("capture conflicting resends");
-
+        host.capture_source_page_atomic(&conflicts, &dispute, 10)
+            .unwrap();
         let mut outcomes = BTreeMap::new();
         let mut seen = Vec::new();
-        let mut steps = 0_usize;
-        while !pending.pages.is_empty() || !pending.records.is_empty() {
-            steps = steps.saturating_add(1);
-            assert!(steps <= 4, "paced drain must not spin on quarantined rows");
+        for _ in 0..4 {
+            if pending.pages.is_empty() && pending.records.is_empty() {
+                break;
+            }
             let step = host
                 .process_source_page_step(&mut pending, &mut outcomes, 1)
-                .expect("step");
-            assert!(step.len() <= 1, "step must respect max_rows=1");
+                .unwrap();
+            assert!(step.len() <= 1);
             seen.extend(step);
         }
+        assert!(
+            pending.pages.is_empty() && pending.records.is_empty(),
+            "paced drain must terminate"
+        );
         assert_eq!(seen.len(), 2);
         assert!(
             seen.iter()
-                .all(|o| matches!(o.outcome, MappingOutcome::Quarantined(_))),
-            "expected commit-refused quarantine outcomes, got {seen:#?}"
+                .all(|row| matches!(row.outcome, MappingOutcome::Quarantined(_)))
         );
     }
 
-    /// Regression 11: paced `OBS-LINK-DISPUTE-1` fallback retains an uncaptured
-    /// row on store error (never skipping it or advancing cursor prematurely)
-    /// and enforces the fresh step `now_ms` against lease expiry on continuation.
     #[test]
     fn dispute_fallback_retains_row_on_error_and_checks_fresh_lease_clock() {
-        let artifacts = rest_artifacts(&[]);
-        let (host, fail_cursor, fail_ledger) = open_faultable_host(&artifacts, None);
-        let dataset = "Warehouse Lot Balance".to_owned();
-        let (rows, next_wm) = seal_holding_rows(|items| {
-            items[1]["name"] = json!("WLB-cafe\u{0301}");
-        });
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-dispute", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let advance = cursor_advance(
-            ("erpnext.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            Some(next_wm.cursor_json().expect("json")),
-        );
-        let norn_api::host::SourceCapturePlan::DisputeFallback(mut fallback) = host
+        let (host, cursor_fault, ledger_fault) = open_faultable_host(&rest_artifacts(&[]), None);
+        let (rows, wm) = seal_holding_rows(|items| items[1]["name"] = json!("WLB-cafe\u{0301}"));
+        let advance = terminal(&host, ERP, HOLDING, &wm, T0);
+        let plan = host
             .capture_source_page_planned(&rows, &advance, 10)
-            .expect("plan")
-        else {
-            panic!("expected dispute fallback plan for mid-page identity finding");
+            .unwrap();
+        let SourceCapturePlan::DisputeFallback(mut fallback) = plan else {
+            panic!("expected mid-page identity dispute")
         };
-
-        fail_ledger.store(true, Ordering::Release);
-        assert!(
-            host.step_source_dispute_fallback(&mut fallback, T0.saturating_add(2), 1)
-                .is_err()
-        );
-        assert!(!fallback.is_complete());
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .is_empty(),
-            "cursor must not advance on row 0 fault"
-        );
-
-        fail_ledger.store(false, Ordering::Release);
-        let first_step = host
-            .step_source_dispute_fallback(&mut fallback, T0.saturating_add(3), 1)
-            .expect("retry row 0");
-        assert_eq!(first_step.len(), 1);
-        assert!(!fallback.is_complete());
-
-        let expired_ms = T0.saturating_add(3).saturating_add(RUN_LEASE_MS);
-        assert!(matches!(
-            host.step_source_dispute_fallback(&mut fallback, expired_ms, 1),
-            Err(SourceCaptureError::LeaseFenced(_))
-        ));
-        assert!(!fallback.is_complete());
-
-        fail_cursor.store(true, Ordering::Release);
-        assert!(
-            host.step_source_dispute_fallback(&mut fallback, T0.saturating_add(4), 1)
-                .is_err()
-        );
-        assert!(!fallback.is_complete());
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .is_empty(),
-            "cursor must remain uncommitted on final cursor write fault"
-        );
-
-        fail_cursor.store(false, Ordering::Release);
-        let retry_commit = host
-            .step_source_dispute_fallback(&mut fallback, T0.saturating_add(5), 1)
-            .expect("retry final cursor commit");
-        assert!(
-            retry_commit.is_empty(),
-            "retry after all rows processed commits cursor without re-ingesting: {retry_commit:?}"
-        );
-        assert!(fallback.is_complete());
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .contains_key(&dataset)
-        );
+        for (now, faults, count, fenced) in [
+            (T0 + 2, (false, true), None, false),
+            (T0 + 3, (false, false), Some(1), false),
+            (T0 + 3 + RUN_LEASE_MS, (false, false), None, true),
+            (T0 + 4, (true, false), None, false),
+            (T0 + 5, (false, false), Some(0), false),
+        ] {
+            cursor_fault.store(faults.0, Ordering::Release);
+            ledger_fault.store(faults.1, Ordering::Release);
+            let step = host.step_source_dispute_fallback(&mut fallback, now, 1);
+            match count {
+                Some(count) => assert_eq!(step.unwrap().len(), count),
+                None if fenced => assert!(matches!(step, Err(SourceCaptureError::LeaseFenced(_)))),
+                None => assert!(step.is_err()),
+            }
+            let complete = count == Some(0);
+            assert_eq!(fallback.is_complete(), complete);
+            let cursors = cursors(&host, ERP);
+            assert_eq!(cursors.is_empty(), !complete);
+            assert_eq!(cursors.contains_key(HOLDING), complete);
+        }
     }
 
-    /// Regression 12: stale mapping revisions are fenced inside `reset_source_cursors`,
-    /// `bind_source_mapping`, and `seed_source_cursors` before any cursor/binding mutation.
     #[test]
     fn stale_mapping_revision_fences_reset_bind_and_seed() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let active = host
-            .active_mapping_binding("erpnext.rest.mapping")
-            .expect("active binding")
-            .expect("mapping installed");
-        let stale = "erpnext.rest.mapping@0.0.0#stale";
-        assert_ne!(active, stale);
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-stale-rev", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let seed = BTreeMap::from([(
-            "Party".to_owned(),
-            r#"{"version":"2026-01-01 00:00:00","id":"CUST-1"}"#.to_owned(),
-        )]);
-        assert!(matches!(
-            host.reset_source_cursors("erpnext.rest", ("erpnext.rest.mapping", stale), &lease, T0),
-            Err(SourceCaptureError::LeaseFenced(_))
-        ));
-        assert!(matches!(
-            host.bind_source_mapping(
-                "erpnext.rest",
-                ("erpnext.rest.mapping", stale),
-                &lease,
-                T0,
-                &seed,
-            ),
-            Err(SourceCaptureError::LeaseFenced(_))
-        ));
-        assert!(matches!(
-            host.seed_source_cursors(
-                "erpnext.rest",
-                &lease,
-                T0,
-                &seed,
-                Some(("erpnext.rest.mapping", stale)),
-            ),
-            Err(SourceCaptureError::LeaseFenced(_))
-        ));
-        assert!(
-            host.source_mapping_binding("erpnext.rest")
-                .expect("binding")
-                .is_none()
-        );
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .is_empty()
-        );
+        let host = native(&[], None);
+        let active = host.active_mapping_binding(MAPPING).unwrap().unwrap();
+        let stale = (MAPPING, "erpnext.rest.mapping@0.0.0#stale");
+        assert_ne!(active, stale.1);
+        let lease = lease(&host, ERP, T0);
+        let seed = legacy_seed();
+        for result in [
+            host.reset_source_cursors(ERP, stale, &lease, T0),
+            host.bind_source_mapping(ERP, stale, &lease, T0, &seed),
+            host.seed_source_cursors(ERP, &lease, T0, &seed, Some(stale)),
+        ] {
+            assert!(matches!(result, Err(SourceCaptureError::LeaseFenced(_))));
+        }
+        assert!(host.source_mapping_binding(ERP).unwrap().is_none());
+        assert!(cursors(&host, ERP).is_empty());
     }
 
-    /// Regression 13: legacy binding and cursor seeding commit atomically in one
-    /// SQLite transaction; a fault during cursor seeding rolls back the binding.
+    fn legacy_seed() -> BTreeMap<String, String> {
+        BTreeMap::from([(
+            PARTY.into(),
+            r#"{"version":"2026-01-01 00:00:00","id":"CUST-1"}"#.into(),
+        )])
+    }
+
     #[test]
     fn bind_source_mapping_rolls_back_binding_on_seed_cursor_fault() {
-        let (host, fail_cursor, _fail_ledger) = open_faultable_host(&rest_artifacts(&[]), None);
-        let active = host
-            .active_mapping_binding("erpnext.rest.mapping")
-            .expect("active binding")
-            .expect("mapping installed");
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-atomic-seed", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let seed = BTreeMap::from([(
-            "Party".to_owned(),
-            r#"{"version":"2026-01-01 00:00:00","id":"CUST-1"}"#.to_owned(),
-        )]);
-        fail_cursor.store(true, Ordering::Release);
-        assert!(
-            host.bind_source_mapping(
-                "erpnext.rest",
-                ("erpnext.rest.mapping", &active),
-                &lease,
-                T0,
-                &seed,
-            )
-            .is_err()
-        );
-        assert!(
-            host.source_mapping_binding("erpnext.rest")
-                .expect("binding")
-                .is_none(),
-            "binding must roll back when legacy cursor seed faults"
-        );
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .is_empty()
-        );
-        fail_cursor.store(false, Ordering::Release);
-        host.bind_source_mapping(
-            "erpnext.rest",
-            ("erpnext.rest.mapping", &active),
-            &lease,
-            T0,
-            &seed,
-        )
-        .expect("atomic bind+seed");
-        assert_eq!(
-            host.source_mapping_binding("erpnext.rest")
-                .expect("binding")
-                .as_deref(),
-            Some(active.as_str())
-        );
-        assert!(
-            host.source_cursors("erpnext.rest")
-                .expect("cursors")
-                .contains_key("Party")
-        );
+        let (host, fault, _) = open_faultable_host(&rest_artifacts(&[]), None);
+        let active = host.active_mapping_binding(MAPPING).unwrap().unwrap();
+        let lease = lease(&host, ERP, T0);
+        let bind = || host.bind_source_mapping(ERP, (MAPPING, &active), &lease, T0, &legacy_seed());
+        fault.store(true, Ordering::Release);
+        assert!(bind().is_err());
+        assert!(host.source_mapping_binding(ERP).unwrap().is_none());
+        assert!(cursors(&host, ERP).is_empty());
+        fault.store(false, Ordering::Release);
+        bind().unwrap();
+        assert_eq!(host.source_mapping_binding(ERP).unwrap(), Some(active));
+        assert!(cursors(&host, ERP).contains_key(PARTY));
     }
 
-    /// Regression 14: when the sources report pack is installed, a real store
-    /// error during end-of-run `report()` fails the run instead of returning `ok`.
     #[test]
     fn report_write_fault_with_report_pack_installed_fails_finish() {
-        let (host, _fail_cursor, fail_ledger) = open_faultable_host(&rest_artifacts(&[]), None);
+        let (host, _, fault) = open_faultable_host(&rest_artifacts(&[]), None);
         let profile = profile_of("erpnext");
         let mut sources = rest_sources(ERPNEXT_CONFIG);
-        sources
-            .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", T0)
-            .expect("claim");
-        let mut step = sources.step(&host, "erpnext.rest", None, T0);
-        let mut t = T0;
-        let feed_count = profile.feeds.len();
-        let mut seen = 0_usize;
-        let summary = loop {
-            match step {
-                Step::Request(req) => {
-                    seen += 1;
-                    let feed = profile
-                        .feeds
-                        .iter()
-                        .find(|f| req.url.contains(f.request.path.as_str()))
-                        .expect("feed");
-                    let body = empty_page(&profile, &feed.dataset).to_string();
-                    if seen == feed_count {
-                        fail_ledger.store(true, Ordering::Release);
-                    }
-                    t = t.saturating_add(1);
-                    step = sources.step(&host, "erpnext.rest", Some((200, body.as_bytes())), t);
-                }
-                Step::Continue => {
-                    t = t.saturating_add(1);
-                    step = sources.step(&host, "erpnext.rest", None, t);
-                }
-                Step::Done(summary) => break summary,
+        claim(&mut sources, ERP, T0);
+        let mut seen = 0;
+        let summary = drive(&host, ERP, &mut sources, T0, |url| {
+            seen += 1;
+            if seen == profile.feeds.len() {
+                fault.store(true, Ordering::Release);
             }
-        };
-        assert_eq!(summary.outcome, "failed", "{summary:#?}");
+            (200, empty_page(&profile, dataset(&profile, url)))
+        });
+        expect!["failed"].assert_eq(summary.outcome);
         assert!(summary.error.is_some());
     }
 
-    /// Regression 16: a second `Sources` instance with missing auth secrets is
-    /// fenced at lease acquisition before auth runs and never overwrites an
-    /// active worker's `source.Connection`.
     #[test]
     fn preflight_auth_failure_requires_lease_and_cannot_clobber_active_worker() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let mut worker_a = rest_sources(ERPNEXT_CONFIG);
-        worker_a
-            .claim("erpnext.rest", Trigger::Manual, "user:worker-a@demo", T0)
-            .expect("claim a");
-        let Step::Request(_) = worker_a.step(&host, "erpnext.rest", None, T0) else {
-            panic!("worker A must acquire lease and issue first request");
-        };
-        let conn_before = host
-            .host_object("source.Connection", "erpnext.rest")
-            .expect("read")
-            .expect("worker A connection");
-        assert_eq!(
-            conn_before.get("status").and_then(RuntimeValue::as_str),
-            Some("syncing")
-        );
-
-        let mut worker_b = Sources::with_allowed_hosts(
+        let host = native(&[], None);
+        let mut a = rest_sources(ERPNEXT_CONFIG);
+        claim(&mut a, ERP, T0);
+        request(a.step(&host, ERP, None, T0));
+        assert_eq!(connection(&host, ERP, "status").as_str(), Some("syncing"));
+        let mut b = Sources::with_allowed_hosts(
             &cell_scope(),
             ERPNEXT_CONFIG,
             &BTreeMap::new(),
             SANDBOX_HOSTS,
         )
-        .expect("no secrets");
-        worker_b
-            .claim("erpnext.rest", Trigger::Manual, "user:worker-b@demo", T0)
-            .expect("claim b");
-        let Step::Done(summary_b) = worker_b.step(&host, "erpnext.rest", None, T0) else {
-            panic!("worker B must fail immediately when lease is held");
-        };
-        assert_eq!(summary_b.outcome, "failed");
-        assert_eq!(
-            summary_b.error.as_ref().map(|(c, _)| c.as_str()),
-            Some("source.lease_fenced"),
-            "same-ms lease check must precede auth failure: {summary_b:#?}"
-        );
-        let conn_after = host
-            .host_object("source.Connection", "erpnext.rest")
-            .expect("read")
-            .expect("connection after b");
-        assert_eq!(
-            conn_after.get("status").and_then(RuntimeValue::as_str),
-            Some("syncing"),
-            "fenced worker B must not overwrite worker A's syncing status"
-        );
+        .unwrap();
+        claim(&mut b, ERP, T0);
+        failure(done(b.step(&host, ERP, None, T0)), "source.lease_fenced");
+        assert_eq!(connection(&host, ERP, "status").as_str(), Some("syncing"));
     }
 
-    /// Regression 17: an empty follow-up sync after a quarantined row stays
-    /// `partial` until the quarantined source row is corrected or resolved.
     #[test]
     fn empty_sync_after_unresolved_quarantine_stays_partial_until_corrected() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let profile = profile_of("erpnext");
-        let dataset = "Party".to_owned();
-        let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let bad_row = without_canonical_reference(&rows[0], "quarantine-party-1");
-        let lease = host
-            .acquire_source_lease("erpnext.rest", "run-q-empty", T0, RUN_LEASE_MS)
-            .expect("lease");
-        let advance = cursor_advance(
-            ("erpnext.rest", &dataset),
-            &lease,
-            T0.saturating_add(1),
-            Some(next_wm.cursor_json().expect("json")),
+        let host = native(&[], None);
+        let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
+        let bad = without_reference(&rows[0], "custom_norn_ref", "quarantine-party-1");
+        quarantine(&host, ERP, &bad, &wm, T0);
+        assert!(unresolved(&host, ERP));
+        let mut sources = rest_sources(ERPNEXT_CONFIG);
+        claim(&mut sources, ERP, T0 + 10);
+        assert_eq!(
+            sync(&host, ERP, &mut sources, T0 + 10, false).outcome,
+            "partial"
         );
+        assert_eq!(connection(&host, ERP, "status").as_str(), Some("partial"));
+        for (version, event, held) in [
+            ("2020-01-01 00:00:00", "older-party-1", true),
+            ("2099-01-01 00:00:00", "corrected-party-1", false),
+        ] {
+            host.ingest(&[versioned(&rows[0], version, event)]).unwrap();
+            assert_eq!(unresolved(&host, ERP), held);
+        }
+        claim(&mut sources, ERP, T0 + 20);
+        assert_eq!(sync(&host, ERP, &mut sources, T0 + 20, false).outcome, "ok");
+    }
+
+    fn assert_replay_mutations_conflict(
+        host: &Host,
+        rows: &[SealedRow],
+        advance: &CursorAdvanceSpec,
+        include_feed_and_mapping: bool,
+    ) {
+        let edits = [
+            ("partition", "Party-other", true),
+            ("redaction", "pii-masked", true),
+            ("feed_mode", "delta_patch", include_feed_and_mapping),
+            ("mapping", "odoo.rest.mapping", include_feed_and_mapping),
+        ];
+        for (field, value, enabled) in edits {
+            if !enabled {
+                continue;
+            }
+            let mut mutated = rows.to_vec();
+            match field {
+                "partition" => mutated
+                    .iter_mut()
+                    .for_each(|(_, input)| input.partition = value.into()),
+                "mapping" => mutated
+                    .iter_mut()
+                    .for_each(|(_, input)| input.mapping = value.into()),
+                _ => {
+                    raw_input(&mut mutated[0]).insert(field.into(), RuntimeValue::from(value));
+                }
+            }
+            assert!(
+                matches!(
+                    host.capture_source_page_planned(&mutated, advance, 10),
+                    Err(SourceCaptureError::CursorConflict(_))
+                ),
+                "{field}"
+            );
+        }
+    }
+
+    fn without_reference(row: &SealedRow, field: &str, event: &str) -> SealedRow {
+        let mut changed = row.clone();
+        edit_payload(&mut changed, field, RuntimeValue::Null, true);
+        raw_input(&mut changed).insert("event_id".into(), RuntimeValue::from(event));
+        changed
+    }
+
+    fn quarantine(host: &Host, id: &str, row: &SealedRow, wm: &Watermark, now: u64) {
+        let lease = lease(host, id, now);
+        let advance = cursor_advance((id, PARTY), &lease, now, Some(wm.cursor_json().unwrap()));
         let outcomes = host
-            .ingest_source_page(&[bad_row], &advance)
-            .expect("capture quarantined row");
+            .ingest_source_page(std::slice::from_ref(row), &advance)
+            .unwrap();
         assert!(matches!(
             outcomes[0].outcome,
             MappingOutcome::Quarantined(_)
         ));
-        host.release_source_lease("erpnext.rest", &lease.lease_id, lease.generation)
-            .expect("release");
-        assert!(
-            host.unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.rest"))
-                .expect("unresolved")
-                .contains(&dataset)
-        );
-
-        let mut sources = rest_sources(ERPNEXT_CONFIG);
-        let t1 = T0.saturating_add(10);
-        sources
-            .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", t1)
-            .expect("claim");
-        let summary = run_recorded_sync(
-            &host,
-            "erpnext.rest",
-            &mut sources,
-            &profile,
-            t1,
-            BTreeMap::new(),
-        );
-        assert_eq!(summary.outcome, "partial", "{summary:#?}");
-        let conn = host
-            .host_object("source.Connection", "erpnext.rest")
-            .expect("read")
-            .expect("connection");
-        assert_eq!(
-            conn.get("status").and_then(RuntimeValue::as_str),
-            Some("partial")
-        );
-
-        let with_version = |ver: &str, event_id: &str| {
-            let mut row = rows[0].clone();
-            if let RuntimeValue::Object(obj) = &mut row.0.input {
-                obj.insert("source_version".into(), RuntimeValue::String(ver.into()));
-                obj.insert("event_id".into(), RuntimeValue::String(event_id.into()));
-            }
-            row
-        };
-        host.ingest(&[with_version("2020-01-01 00:00:00", "older-party-1")])
-            .expect("land older version");
-        assert!(
-            host.unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.rest"))
-                .expect("still unresolved")
-                .contains(&dataset)
-        );
-        host.ingest(&[with_version("2099-01-01 00:00:00", "corrected-party-1")])
-            .expect("land newer version");
-        assert!(
-            host.unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.rest"))
-                .expect("cleared")
-                .is_empty()
-        );
-        let t2 = T0.saturating_add(20);
-        sources
-            .claim("erpnext.rest", Trigger::Manual, "user:owner@demo", t2)
-            .expect("claim 2");
-        assert_eq!(
-            run_recorded_sync(
-                &host,
-                "erpnext.rest",
-                &mut sources,
-                &profile,
-                t2,
-                BTreeMap::new()
-            )
-            .outcome,
-            "ok"
-        );
+        release(host, id, &lease);
     }
 
-    /// Regression 18: v3 and legacy B3 v2 replay accept exact retries and reject
-    /// changed `partition`, `redaction`, `feed_mode`, or `mapping`.
-    fn assert_replay_mutations_conflict(
-        host: &DevHost<NativeEngine>,
-        rows: &[(norn_kernel::Observed<RuntimeValue>, MappingInput)],
-        advance: &CursorAdvanceSpec,
-        include_feed_and_mapping: bool,
-    ) {
-        let mut cases = Vec::new();
-        let mut bad_part = rows.to_vec();
-        for (_, inp) in &mut bad_part {
-            inp.partition = "Party-other".into();
+    fn unresolved(host: &Host, id: &str) -> bool {
+        let datasets = host
+            .unresolved_quarantined_datasets(MAPPING, Some(id))
+            .unwrap();
+        if datasets.is_empty() {
+            return false;
         }
-        cases.push(bad_part);
-        let mut bad_redact = rows.to_vec();
-        if let RuntimeValue::Object(o) = &mut bad_redact[0].0.input {
-            o.insert(
-                "redaction".into(),
-                RuntimeValue::String("pii-masked".into()),
-            );
-        }
-        cases.push(bad_redact);
-        if include_feed_and_mapping {
-            let mut bad_feed = rows.to_vec();
-            if let RuntimeValue::Object(o) = &mut bad_feed[0].0.input {
-                o.insert(
-                    "feed_mode".into(),
-                    RuntimeValue::String("delta_patch".into()),
-                );
-            }
-            cases.push(bad_feed);
-            let mut bad_map = rows.to_vec();
-            for (_, inp) in &mut bad_map {
-                inp.mapping = "odoo.rest.mapping".into();
-            }
-            cases.push(bad_map);
-        }
-        for mutated in cases {
-            assert!(matches!(
-                host.capture_source_page_planned(&mutated, advance, 10),
-                Err(SourceCaptureError::CursorConflict(_))
-            ));
-        }
+        assert!(datasets.contains(PARTY));
+        true
     }
 
-    type SealedRow = (norn_kernel::Observed<RuntimeValue>, MappingInput);
-
-    fn without_canonical_reference(row: &SealedRow, event_id: &str) -> SealedRow {
-        let mut changed = row.clone();
-        let RuntimeValue::Object(input) = &mut changed.0.input else {
-            panic!("sealed observation input must be an object");
-        };
-        let Some(RuntimeValue::Object(payload)) = input.get_mut("payload") else {
-            panic!("sealed payload must be an object");
-        };
-        payload.insert("custom_norn_ref".into(), RuntimeValue::Null);
-        let digest = norn_ir::canonical::HashProfile::Norn1
-            .hash_json(serde_json::to_string(&input["payload"]).expect("json"))
-            .expect("digest");
-        input.insert("payload_digest".into(), RuntimeValue::String(digest));
-        input.insert("event_id".into(), RuntimeValue::from(event_id));
-        changed
+    fn versioned(row: &SealedRow, version: &str, event: &str) -> SealedRow {
+        let mut row = row.clone();
+        let input = raw_input(&mut row);
+        input.insert("source_version".into(), RuntimeValue::from(version));
+        input.insert("event_id".into(), RuntimeValue::from(event));
+        row
     }
 
-    /// Capture with today's format, replace the stored digest with the legacy
-    /// form, then reopen and replay using the same lease and observation bytes.
     fn legacy_replay(
         run_id: &str,
         rows: &[SealedRow],
         watermark: &Watermark,
-        check: impl Fn(&DevHost<NativeEngine>, &CursorAdvanceSpec, bool, &[String]),
+        check: impl Fn(&Host, &CursorAdvanceSpec, bool, &[String]),
     ) {
-        let dataset = "Party";
-        let connection = "erpnext.rest";
-        let artifacts = rest_artifacts(&[]);
-        let db = TempDb::new(run_id).expect("temporary database");
+        let db = TempDb::new(run_id).unwrap();
         let delivered: Vec<_> = rows.iter().map(|(raw, _)| raw.clone()).collect();
-        let (advance, records, v2_digest) = {
-            let host = open_native_host_at(&artifacts, db.path());
-            let lease = host
-                .acquire_source_lease(connection, run_id, T0, RUN_LEASE_MS)
-                .expect("lease");
-            let advance = cursor_advance(
-                (connection, dataset),
-                &lease,
-                T0.saturating_add(1),
-                Some(watermark.cursor_json().expect("cursor JSON")),
-            );
-            let digest =
-                norn_cell::source_cursor::page_digest_v2(&advance, &delivered).expect("v2 digest");
-            let norn_api::host::SourceCapturePlan::Captured(pending) = host
-                .capture_source_page_planned(rows, &advance, 10)
-                .expect("initial capture")
-            else {
-                panic!("expected normal capture");
+        let capture = |host: &Host, advance: &CursorAdvanceSpec| {
+            let plan = host.capture_source_page_planned(rows, advance, 10).unwrap();
+            let SourceCapturePlan::Captured(pending) = plan else {
+                panic!("expected normal capture")
             };
-            host.complete_source_pending(connection, dataset, &pending.page_digest)
-                .expect("complete");
-            check(&host, &advance, false, &pending.records);
-            (advance, pending.records, digest)
+            pending
         };
-        {
-            let engine = NativeEngine::open(db.path(), StoreOptions::default()).expect("sqlite");
-            engine
-                .execute(
-                    "UPDATE \"_norn_source_cursor\" SET \"page_digest\" = ?1 \
-                     WHERE \"connection_id\" = ?2 AND \"dataset\" = ?3",
-                    &[
-                        SqlValue::Text(v2_digest.clone()),
-                        SqlValue::Text("erpnext.rest".into()),
-                        SqlValue::Text(dataset.to_owned()),
-                    ],
-                )
-                .expect("rewrite to v2 digest");
-        }
-        let reopened = reopen_native_host(&artifacts, db.path());
-        let norn_api::host::SourceCapturePlan::Captured(replayed) = reopened
-            .capture_source_page_planned(rows, &advance, 10)
-            .expect("exact v2 replay")
-        else {
-            panic!("expected normal replay");
-        };
-        assert_eq!(replayed.page_digest, v2_digest);
-        assert_eq!(replayed.records, records);
-        check(&reopened, &advance, true, &replayed.records);
+        let host = native(&[], Some((db.path(), true)));
+        let advance = terminal(&host, ERP, PARTY, watermark, T0);
+        let digest = norn_cell::source_cursor::page_digest_v2(&advance, &delivered).unwrap();
+        let first = capture(&host, &advance);
+        host.complete_source_pending(ERP, PARTY, &first.page_digest)
+            .unwrap();
+        check(&host, &advance, false, &first.records);
+        drop(host);
+        NativeEngine::open(db.path(), StoreOptions::default()).unwrap().execute(
+            r#"UPDATE "_norn_source_cursor" SET "page_digest" = ?1 WHERE "connection_id" = ?2 AND "dataset" = ?3"#,
+            &[SqlValue::Text(digest.clone()), SqlValue::Text(ERP.into()), SqlValue::Text(PARTY.into())],
+        ).unwrap();
+        let host = native(&[], Some((db.path(), false)));
+        let replayed = capture(&host, &advance);
+        assert_eq!(replayed.page_digest, digest);
+        assert_eq!(replayed.records, first.records);
+        check(&host, &advance, true, &replayed.records);
     }
 
     #[test]
     fn legacy_v2_page_digest_replays_idempotently_across_upgrade() {
-        let (rows, watermark) = sealed_page_for("erpnext", "Party", T0);
+        let (rows, watermark) = sealed_page_for("erpnext", PARTY, T0);
         legacy_replay(
             "run-v2-upgrade",
             &rows,
@@ -1496,177 +960,82 @@ mod tests {
         );
     }
 
-    /// Regression 19: two connections sharing one mapping isolate quarantine
-    /// attribution per connection so a quarantine on connection A never marks
-    /// connection B `partial`.
     #[test]
     fn sibling_connections_sharing_mapping_isolate_quarantine_attribution() {
-        let host = open_native_host(&rest_artifacts(&[]));
-        let profile = profile_of("erpnext");
-        let dataset = "Party".to_owned();
-        let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let bad_row = without_canonical_reference(&rows[0], "quarantine-conn-a-1");
-        let lease_a = host
-            .acquire_source_lease("erpnext.a", "run-conn-a", T0, RUN_LEASE_MS)
-            .expect("lease a");
-        let advance_a = cursor_advance(
-            ("erpnext.a", &dataset),
-            &lease_a,
-            T0,
-            Some(next_wm.cursor_json().expect("json")),
-        );
-        let outcomes = host
-            .ingest_source_page(&[bad_row], &advance_a)
-            .expect("capture quarantined row on erpnext.a");
-        assert!(matches!(
-            outcomes[0].outcome,
-            MappingOutcome::Quarantined(_)
-        ));
-        host.release_source_lease("erpnext.a", &lease_a.lease_id, lease_a.generation)
-            .expect("release a");
-        assert!(
-            host.unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.a"))
-                .expect("a quarantined")
-                .contains(&dataset)
-        );
-        assert!(
-            host.unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.b"))
-                .expect("b clean")
-                .is_empty(),
-            "connection B sharing the mapping must not inherit connection A's quarantine"
-        );
-
-        let two_conns = r#"[
-          {"id": "erpnext.a", "system": "erpnext", "label": "ERPNext A",
-           "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-           "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
-           "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]},
-          {"id": "erpnext.b", "system": "erpnext", "label": "ERPNext B",
-           "connector": "erpnext.rest.connector", "mapping": "erpnext.rest.mapping",
-           "instance": "sandbox", "baseUrl": "http://erpnext.example:8000",
-           "orgId": "org_demo", "environmentId": "dev", "secretRefs": ["erpnext_rest_token"]}
-        ]"#;
-        let mut sources = rest_sources(two_conns);
-        let run_one = |sources: &mut Sources, id: &str, now_ms: u64| {
-            sources
-                .claim(id, Trigger::Manual, "user:owner@demo", now_ms)
-                .expect("claim");
-            run_recorded_sync(&host, id, sources, &profile, now_ms, BTreeMap::new())
-        };
-        let sum_a = run_one(&mut sources, "erpnext.a", T0.saturating_add(10));
-        assert_eq!(sum_a.outcome, "partial", "{sum_a:#?}");
-        let sum_b = run_one(&mut sources, "erpnext.b", T0.saturating_add(20));
-        assert_eq!(sum_b.outcome, "ok", "{sum_b:#?}");
+        let host = native(&[], None);
+        let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
+        let bad = without_reference(&rows[0], "custom_norn_ref", "quarantine-conn-a-1");
+        quarantine(&host, "erpnext.a", &bad, &wm, T0);
+        let config: Value = serde_json::from_str(ERPNEXT_CONFIG).unwrap();
+        let mut siblings = [config[0].clone(), config[0].clone()];
+        siblings[0]["id"] = json!("erpnext.a");
+        siblings[1]["id"] = json!("erpnext.b");
+        let mut sources = rest_sources(&json!(siblings).to_string());
+        for (id, now, held, outcome) in [
+            ("erpnext.a", T0 + 10, true, "partial"),
+            ("erpnext.b", T0 + 20, false, "ok"),
+        ] {
+            assert_eq!(unresolved(&host, id), held);
+            claim(&mut sources, id, now);
+            assert_eq!(sync(&host, id, &mut sources, now, false).outcome, outcome);
+        }
     }
 
-    /// Regression 20a: v3 replay distinguishes non-NFC vs NFC identity bytes,
-    /// while legacy v2 replay admits an unchanged non-NFC `mapping-identity:`
-    /// retry (even with decomposed Unicode in non-identity payload fields) and
-    /// rejects a different NFC identity spelling.
     #[test]
     fn unicode_identity_bytes_fenced_in_v3_and_preserved_in_v2_replay() {
-        let (base_rows, next_wm) = sealed_page_for("erpnext", "Party", T0);
-        let mut decomposed_rows = vec![base_rows[0].clone()];
-        decomposed_rows[0].1.partition = "Party-e\u{0301}".into();
-        if let RuntimeValue::Object(obj) = &mut decomposed_rows[0].0.input {
-            if let Some(RuntimeValue::Object(payload)) = obj.get_mut("payload") {
-                payload.insert(
-                    "customer_name".into(),
-                    RuntimeValue::String("Cafe\u{0301} Corp".into()),
-                );
-            }
-            let digest = norn_ir::canonical::HashProfile::Norn1
-                .hash_json(serde_json::to_string(&obj["payload"]).expect("json"))
-                .expect("digest");
-            obj.insert("payload_digest".into(), RuntimeValue::String(digest));
-        }
-        let mut composed_rows = decomposed_rows.clone();
-        composed_rows[0].1.partition = "Party-\u{00e9}".into();
+        let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
+        let mut decomposed = rows[0].clone();
+        decomposed.1.partition = "Party-e\u{0301}".into();
+        edit_payload(
+            &mut decomposed,
+            "customer_name",
+            "Cafe\u{0301} Corp".into(),
+            true,
+        );
+        let mut composed = decomposed.clone();
+        composed.1.partition = "Party-\u{00e9}".into();
         legacy_replay(
             "run-decomposed",
-            &decomposed_rows,
-            &next_wm,
-            |host, advance, _legacy, records| {
+            &[decomposed],
+            &wm,
+            |host, advance, _, records| {
                 assert!(records[0].starts_with("mapping-identity:"));
                 assert!(matches!(
-                    host.capture_source_page_planned(&composed_rows, advance, 10),
+                    host.capture_source_page_planned(std::slice::from_ref(&composed), advance, 10),
                     Err(SourceCaptureError::CursorConflict(_))
                 ));
             },
         );
     }
 
-    /// Regression 20b: if connection A captured a legacy pre-upgrade quarantine
-    /// (no `_norn_source_evidence` row) and sibling connection B redelivers it
-    /// after upgrade, A must retain unresolved quarantine attribution, and an
-    /// unattributed legacy correction must not clear A's quarantine.
     #[test]
     fn legacy_quarantine_redelivered_by_sibling_stays_attributed_to_original_connection() {
-        let artifacts = rest_artifacts(&[]);
-        let db = TempDb::new("legacy-quarantine-sibling").expect("temporary database");
-        let dataset = "Party".to_owned();
-        let (rows, next_wm) = sealed_page_for("erpnext", &dataset, T0);
-        let bad_row = without_canonical_reference(&rows[0], "legacy-q-sibling-1");
-        let cursor_json = next_wm.cursor_json().expect("json");
-        let ingest_bad = |host: &DevHost<NativeEngine>, conn: &str, t: u64| {
-            let lease = host
-                .acquire_source_lease(conn, &format!("run-leg-{conn}"), t, RUN_LEASE_MS)
-                .expect("lease");
-            let adv = cursor_advance((conn, &dataset), &lease, t, Some(cursor_json.clone()));
-            let out = host
-                .ingest_source_page(std::slice::from_ref(&bad_row), &adv)
-                .expect("cap");
-            assert!(matches!(out[0].outcome, MappingOutcome::Quarantined(_)));
-            host.release_source_lease(conn, &lease.lease_id, lease.generation)
-                .expect("rel");
+        let db = TempDb::new("legacy-quarantine-sibling").unwrap();
+        let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
+        let bad = without_reference(&rows[0], "custom_norn_ref", "legacy-q-sibling-1");
+        let open = |install| native(&[], Some((db.path(), install)));
+        let execute = |sql, params: &[SqlValue]| {
+            NativeEngine::open(db.path(), StoreOptions::default())
+                .unwrap()
+                .execute(sql, params)
+                .unwrap();
         };
-        ingest_bad(&open_native_host_at(&artifacts, db.path()), "erpnext.a", T0);
-        NativeEngine::open(db.path(), StoreOptions::default())
-            .expect("sqlite")
-            .execute("DELETE FROM \"_norn_source_evidence\"", &[])
-            .expect("clear evidence");
-        let host = reopen_native_host(&artifacts, db.path());
-        ingest_bad(&host, "erpnext.b", T0.saturating_add(10));
-        assert!(
-            host.unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.a"))
-                .expect("a still quarantined")
-                .contains(&dataset),
-            "sibling B's post-upgrade attribution must not hide legacy quarantine from A"
-        );
-        let mut corr_row = rows[0].clone();
-        if let RuntimeValue::Object(obj) = &mut corr_row.0.input {
-            obj.insert(
-                "source_version".into(),
-                RuntimeValue::String("2099-01-01 00:00:00".into()),
-            );
-            obj.insert(
-                "event_id".into(),
-                RuntimeValue::String("legacy-corr-1".into()),
-            );
-        }
-        let landed = host.ingest(&[corr_row]).expect("land correction");
+        quarantine(&open(true), "erpnext.a", &bad, &wm, T0);
+        execute(r#"DELETE FROM "_norn_source_evidence""#, &[]);
+        let host = open(false);
+        quarantine(&host, "erpnext.b", &bad, &wm, T0 + 10);
+        assert!(unresolved(&host, "erpnext.a"));
+        let corrected = versioned(&rows[0], "2099-01-01 00:00:00", "legacy-corr-1");
+        let landed = host.ingest(&[corrected]).unwrap();
         assert!(matches!(
             landed[0].outcome,
             MappingOutcome::Landed | MappingOutcome::AlreadyLanded
         ));
-        assert!(
-            host.unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.a"))
-                .expect("explicit unscoped correction clears A")
-                .is_empty()
+        assert!(!unresolved(&host, "erpnext.a"));
+        execute(
+            r#"DELETE FROM "_norn_source_evidence" WHERE "observation_id" = ?1"#,
+            &[SqlValue::Text(landed[0].observation_id.clone())],
         );
-        NativeEngine::open(db.path(), StoreOptions::default())
-            .expect("sqlite")
-            .execute(
-                "DELETE FROM \"_norn_source_evidence\" WHERE \"observation_id\" = ?1",
-                &[SqlValue::Text(landed[0].observation_id.clone())],
-            )
-            .expect("strip correction attribution");
-        let reopened = reopen_native_host(&artifacts, db.path());
-        assert!(
-            reopened
-                .unresolved_quarantined_datasets("erpnext.rest.mapping", Some("erpnext.a"))
-                .expect("unattributed legacy correction must not clear A")
-                .contains(&dataset)
-        );
+        assert!(unresolved(&open(false), "erpnext.a"));
     }
 }
