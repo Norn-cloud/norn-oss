@@ -13,30 +13,7 @@ fn widget_schema() -> Value {
 }
 
 fn valid_widget_payload() -> Value {
-    json!({
-        "widgetVersion": "0.1", "widgetId": "commerce.widget.orders", "dataDependencies": [],
-        "viewStates": [{"stateId": "ready", "kind": "ready"}], "actionBindings": [], "permissions": [],
-        "ux": {
-            "uxVersion": "0.1",
-            "pages": [{"pageId": "orders", "name": "Orders", "contextParams": [], "root": {
-                "nodeId": "orders-list",
-                "component": {"kind": "list", "dataBindingId": "orders", "fields": [], "selection": "single"},
-                "children": [{"nodeId": "order-number-field", "component": {"kind": "field", "fieldId": "order-number"}, "children": []}]
-            }}],
-            "dataBindings": [
-                {"bindingId": "orders", "object": {"id": "commerce.Order", "version": "2.0"}, "query": {"kind": "object_list", "filters": [], "sort": [], "page": {"size": 20, "maxSize": 100}}},
-                {"bindingId": "order-customers", "object": {"id": "crm.Customer", "version": "2.0"}, "query": {"kind": "link_traversal", "sourceBindingId": "orders", "linkId": "customer", "maxDepth": 1, "maxRows": 50, "page": {"size": 10, "maxSize": 50}}}
-            ],
-            "actionBindings": [{"bindingId": "approve", "action": {"id": "commerce.order.approve", "version": "0.1.0"}, "inputMapping": {}, "inputs": {}, "requiredCapability": "commerce.order.approve"}],
-            "fields": [
-                {"fieldId": "order-number", "target": {"kind": "property", "property": {"bindingId": "orders", "propertyId": "order_number"}}, "label": {"en": "Order number"}, "control": "text"},
-                {"fieldId": "approve-reason", "target": {"kind": "form_input", "formId": "approve-form", "inputName": "reason"}, "label": {"en": "Reason"}, "control": "text"}
-            ],
-            "forms": [{"formId": "approve-form", "mode": "action_input", "inputNames": ["reason"], "submitBindingId": "approve", "submit": {"label": {"en": "Approve"}, "confirmation": {"severity": "confirm", "strength": "click"}}}],
-            "actionPlacements": [{"placementId": "approve-toolbar", "bindingId": "approve", "label": {"en": "Approve"}, "formId": "approve-form", "location": "toolbar", "order": 1, "selectionInputMapping": {}, "confirmation": {"severity": "safe", "strength": "none"}}],
-            "navigationItems": [], "overrides": []
-        }
-    })
+    json!({"widgetVersion": "0.1", "widgetId": "commerce.widget.orders", "dataDependencies": [], "viewStates": [{"stateId": "ready", "kind": "ready"}], "actionBindings": [], "permissions": [], "ux": {"uxVersion": "0.1", "pages": [{"pageId": "orders", "name": "Orders", "contextParams": [], "root": {"nodeId": "orders-list", "component": {"kind": "list", "dataBindingId": "orders", "fields": [], "selection": "single"}, "children": [{"nodeId": "order-number-field", "component": {"kind": "field", "fieldId": "order-number"}, "children": []}]}}], "dataBindings": [{"bindingId": "orders", "object": {"id": "commerce.Order", "version": "2.0"}, "query": {"kind": "object_list", "filters": [], "sort": [], "page": {"size": 20, "maxSize": 100}}}, {"bindingId": "order-customers", "object": {"id": "crm.Customer", "version": "2.0"}, "query": {"kind": "link_traversal", "sourceBindingId": "orders", "linkId": "customer", "maxDepth": 1, "maxRows": 50, "page": {"size": 10, "maxSize": 50}}}], "actionBindings": [{"bindingId": "approve", "action": {"id": "commerce.order.approve", "version": "0.1.0"}, "inputMapping": {}, "inputs": {}, "requiredCapability": "commerce.order.approve"}], "fields": [{"fieldId": "order-number", "target": {"kind": "property", "property": {"bindingId": "orders", "propertyId": "order_number"}}, "label": {"en": "Order number"}, "control": "text"}, {"fieldId": "approve-reason", "target": {"kind": "form_input", "formId": "approve-form", "inputName": "reason"}, "label": {"en": "Reason"}, "control": "text"}], "forms": [{"formId": "approve-form", "mode": "action_input", "inputNames": ["reason"], "submitBindingId": "approve", "submit": {"label": {"en": "Approve"}, "confirmation": {"severity": "confirm", "strength": "click"}}}], "actionPlacements": [{"placementId": "approve-toolbar", "bindingId": "approve", "label": {"en": "Approve"}, "formId": "approve-form", "location": "toolbar", "order": 1, "selectionInputMapping": {}, "confirmation": {"severity": "safe", "strength": "none"}}], "navigationItems": [], "overrides": []}})
 }
 
 fn validation_errors(schema: &Value, instance: &Value) -> Vec<String> {
@@ -132,16 +109,8 @@ fn child_grid_schema_is_closed_and_requires_its_ordered_collection_contract() {
         );
     }
     let mut payload = valid_widget_payload();
-    payload["ux"]["pages"][0]["root"]["children"].as_array_mut().expect("children").push(json!({
-        "nodeId": "items-grid",
-        "component": {"kind": "child_grid", "formId": "approve-form", "label": {"en": "Items"}, "collectionId": "items", "orderingKey": "idx", "rowOpsInputName": "rows", "maxRows": 8, "fieldIds": ["item-name"]},
-        "children": []
-    }));
-    payload["ux"]["fields"].as_array_mut().expect("fields").push(json!({
-        "fieldId": "item-name",
-        "target": {"kind": "child_row_property", "formId": "approve-form", "collectionId": "items", "propertyId": "name"},
-        "label": {"en": "Item name"}, "control": "text"
-    }));
+    payload["ux"]["pages"][0]["root"]["children"].as_array_mut().expect("children").push(json!({"nodeId": "items-grid", "component": {"kind": "child_grid", "formId": "approve-form", "label": {"en": "Items"}, "collectionId": "items", "orderingKey": "idx", "rowOpsInputName": "rows", "maxRows": 8, "fieldIds": ["item-name"]}, "children": []}));
+    payload["ux"]["fields"].as_array_mut().expect("fields").push(json!({"fieldId": "item-name", "target": {"kind": "child_row_property", "formId": "approve-form", "collectionId": "items", "propertyId": "name"}, "label": {"en": "Item name"}, "control": "text"}));
     assert_eq!(validation_errors(&schema, &payload).len(), 0);
     payload["ux"]["pages"][0]["root"]["children"][1]["component"]["unexpected"] = json!(true);
     assert_rejected(&schema, &payload, "unknown child grid member");
