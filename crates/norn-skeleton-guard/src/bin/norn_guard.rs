@@ -124,15 +124,15 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
                 workspace.top = Some(
                     value()?
                         .parse()
-                        .map_err(|_| "--top requires a nonnegative integer")?,
-                )
+                        .map_err(|_err| "--top requires a nonnegative integer")?,
+                );
             }
             _ => match (command.as_mut(), flag) {
                 (Some(CliCommand::Check(check)), "--no-cargo") if inline.is_none() => {
-                    check.no_cargo = true
+                    check.no_cargo = true;
                 }
                 (Some(CliCommand::Check(check)), "--verbose") if inline.is_none() => {
-                    check.verbose = true
+                    check.verbose = true;
                 }
                 (Some(CliCommand::Check(check)), "--only") => check.only = Some(value()?),
                 (Some(CliCommand::Check(check)), "--base") => check.base = Some(value()?),
@@ -219,7 +219,9 @@ fn normalize_path(path: &Path) -> PathBuf {
             std::path::Component::ParentDir => {
                 normalized.pop();
             }
-            other => normalized.push(other.as_os_str()),
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::Normal(_) => normalized.push(part.as_os_str()),
         }
     }
     normalized
