@@ -6,2071 +6,1335 @@
     reason = "integration-test assertions"
 )]
 
-use super::builders::{delete_row, put_row};
-use norn_cell::test_door::TestCommit as _;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use norn_cell::engine::NativeEngine;
-use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
-use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, MAIN_WORLD, Model, StoreOptions};
-use norn_ir::{FactChange, ObjectTypeName, PropertyId, RuntimeValue as Value};
+use norn_cell::export::ExportRecord;
+use norn_cell::reactive::{BudgetedRead, DecodeBudget, ReactiveLimits};
+use norn_cell::test_door::TestCommit as _;
+use norn_cell::{
+    CellError, CellStore, CommitBatch, Consumption, EffectRow, FactWriteRow, HistoricalEvidence,
+    KnowledgeCutoff, LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions,
+};
+use norn_ir::{
+    DataQualityFinding, DataQualityFindingStatus, DataQualityOutcome, DataQualityRuleRef,
+    DataQualitySeverity, DataQualitySubject, FactChange, ObjectTypeName, PropertyId,
+    ResourceLimitProfile, RuntimeValue as Value, TransitionId, UtcTimestamp,
+};
+use norn_kernel::{FactExpectation, FactKey, FactVersion, LogicalTime};
 use norn_testkit::proptest::prelude::*;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
-fn runtime(value: serde_json::Value) -> Value {
-    Value::from_json(value).expect("runtime")
+use super::builders::{delete_row, put_row};
+
+type Store = CellStore<NativeEngine>;
+type Commit = norn_cell::CommitOutcome;
+type Labels = Option<BTreeSet<String>>;
+type HistoricalRead = Result<BudgetedRead, CellError>;
+const ITEM: &str = "proof.Item";
+const INPUT: &str = "proof.Input";
+const ITEM_KEY: &str = "item";
+const CLASSIFIED: &str = "unrelated classified scalar";
+
+fn runtime(v: Json) -> Value {
+    Value::from_json(v).expect("rt")
+}
+fn runtime_json(s: &str) -> Value {
+    runtime(serde_json::from_str(s).expect("j"))
 }
 fn model() -> Model {
-    let definitions = [
-        json!({"name":"proof.Item","properties":[{"id":"value","type":{"kind":"text"}}]}),
-        json!({"name":"proof.Input","properties":[{"id":"value","type":{"kind":"text"},"markings":["pii.contact"]}]}),
-        json!({"name":"proof.Empty","properties":[]}),
-        json!({"name":"proof.Child","extends":"proof.Item"}),
-        json!({"name":"proof.Observed","properties":[{"id":"observationJson","type":{"kind":"text"}}]}),
-        json!({"name":"proof.Defaulted","properties":[{"id":"value","type":{"kind":"text"}},{"id":"optional","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"defaulted","type":{"kind":"text"},"default":"declared"}]}),
-        json!({"name":"proof.State","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]}),
-        json!({"name":"proof.Number","properties":[{"id":"value","type":{"kind":"integer"}}]}),
-        json!({"name":"proof.PrivateEmpty","properties":[],"markings":["pii.contact"]}),
-        json!({"name":"norn.RuleRun","properties":[{"id":"outcome","type":{"kind":"text"}},{"id":"triggerSeq","type":{"kind":"integer"}},{"id":"detail","type":{"kind":"json-ext"}}]}),
-    ].into_iter().map(|value| serde_json::from_value(value).expect("definition")).collect::<Vec<_>>();
-    Model::from_definitions(&definitions, &[]).expect("model")
+    let defs: Vec<_> = serde_json::from_str::<Vec<Json>>(r#"[
+        {"name":"proof.Item","properties":[{"id":"value","type":{"kind":"text"}}]},
+        {"name":"proof.Input","properties":[{"id":"value","type":{"kind":"text"},"markings":["pii.contact"]}]},
+        {"name":"proof.Empty","properties":[]},
+        {"name":"proof.Child","extends":"proof.Item"},
+        {"name":"proof.Observed","properties":[{"id":"observationJson","type":{"kind":"text"}}]},
+        {"name":"proof.Defaulted","properties":[{"id":"value","type":{"kind":"text"}},{"id":"optional","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"defaulted","type":{"kind":"text"},"default":"declared"}]},
+        {"name":"proof.State","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}]},
+        {"name":"proof.Number","properties":[{"id":"value","type":{"kind":"integer"}}]},
+        {"name":"proof.PrivateEmpty","properties":[],"markings":["pii.contact"]},
+        {"name":"norn.RuleRun","properties":[{"id":"outcome","type":{"kind":"text"}},{"id":"triggerSeq","type":{"kind":"integer"}},{"id":"detail","type":{"kind":"json-ext"}}]}
+    ]"#).expect("j").into_iter().map(|v| serde_json::from_value(v).expect("d")).collect();
+    Model::from_definitions(&defs, &[]).expect("m")
+}
+fn mem() -> Store {
+    CellStore::open_in_memory(model()).expect("s")
+}
+fn disk(p: &Path) -> Store {
+    CellStore::open(p, model(), StoreOptions::default()).expect("s")
+}
+fn limits() -> ReactiveLimits {
+    ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1())
+}
+fn cutoff(ms: u64, f: u64) -> KnowledgeCutoff {
+    KnowledgeCutoff {
+        recorded_at: LogicalTime::from_millis(ms),
+        frontier: f,
+    }
 }
 fn batch(writes: Vec<FactWriteRow>) -> CommitBatch {
+    super::builders::writes_batch("org/dev", 0, writes)
+}
+fn timed_batch(t: u64, w: Vec<FactWriteRow>) -> CommitBatch {
     CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org/dev".to_owned(),
-        writes,
-        ..CommitBatch::default()
+        logical_time: t,
+        ..batch(w)
     }
 }
-fn at_batch(logical_time: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
+fn event_batch(e: Vec<Value>, w: Vec<FactWriteRow>) -> CommitBatch {
     CommitBatch {
-        logical_time,
-        ..batch(writes)
+        events: e,
+        ..batch(w)
     }
 }
-fn ev_batch(events: Vec<Value>, writes: Vec<FactWriteRow>) -> CommitBatch {
+fn fact_batch(
+    facts: Vec<FactChange>,
+    reads: Vec<FactExpectation>,
+    events: Vec<Value>,
+) -> CommitBatch {
     CommitBatch {
+        facts,
+        marking_reads: reads,
         events,
-        ..batch(writes)
+        ..batch(vec![])
     }
 }
-fn put(ty: &str, key: &str, value: &str) -> FactWriteRow {
+fn put(ty: &str, k: &str, v: &str) -> FactWriteRow {
+    text_fields(ty, k, "value", v)
+}
+#[track_caller]
+fn commit(store: &mut Store, batch: &CommitBatch) -> Commit {
+    store.commit(batch).expect("commit")
+}
+
+#[track_caller]
+fn write(store: &mut Store, writes: Vec<FactWriteRow>) -> Commit {
+    commit(store, &batch(writes))
+}
+
+#[track_caller]
+fn record(store: &mut Store, event: Value, writes: Vec<FactWriteRow>) -> Commit {
+    commit(store, &event_batch(vec![event], writes))
+}
+
+#[track_caller]
+fn write_at(store: &mut Store, time: u64, row: FactWriteRow) -> Commit {
+    commit(store, &timed_batch(time, vec![row]))
+}
+
+fn text_fields(ty: &str, key: &str, field: &str, value: &str) -> FactWriteRow {
     put_row(
-        ty.to_owned(),
-        key.to_owned(),
-        BTreeMap::from([("value".to_owned(), Value::from(value))]),
+        ty,
+        key,
+        BTreeMap::from([(field.into(), Value::from(value))]),
     )
 }
-fn empty(ty: &str, key: &str) -> FactWriteRow {
-    put_row(ty.to_owned(), key.to_owned(), BTreeMap::new())
+
+fn item(value: &str) -> FactWriteRow {
+    put(ITEM, ITEM_KEY, value)
 }
-fn modified(before: &str, after: &str, before_version: u64, after_version: u64) -> Value {
-    runtime(
-        json!({"op":"modified","key":{"objectType":"proof.Item","key":"item"},"beforeVersion":before_version,"afterVersion":after_version,"before":{"value":before},"after":{"value":after},"changedProperties":["value"]}),
+
+fn input(value: &str) -> FactWriteRow {
+    put(INPUT, "input", value)
+}
+
+fn item_delete() -> FactWriteRow {
+    delete_row(ITEM, ITEM_KEY)
+}
+
+fn put_item(store: &mut Store, value: &str) -> Commit {
+    write(store, vec![item(value)])
+}
+fn set_v(ty: &str, k: &str, v: Value) -> FactChange {
+    FactChange::Set {
+        object_type: ObjectTypeName(ty.into()),
+        key: k.into(),
+        property: PropertyId("value".into()),
+        value: v,
+    }
+}
+fn delete_fact(ty: &str, k: &str) -> FactChange {
+    FactChange::Delete {
+        object_type: ObjectTypeName(ty.into()),
+        key: k.into(),
+    }
+}
+fn modified(before: &str, after: &str) -> Value {
+    runtime(json!({
+        "op": "modified", "key": {"objectType": ITEM, "key": "item"},
+        "beforeVersion": 1, "afterVersion": 2, "before": {"value": before},
+        "after": {"value": after}, "changedProperties": ["value"]
+    }))
+}
+
+fn fact_event(op: &str, v: &str) -> Value {
+    match op {
+        "created" => runtime(
+            json!({"op":"created","key":{"objectType":ITEM,"key":"item"},"values":{"value":v}}),
+        ),
+        "set" => runtime(
+            json!({"op":"set","key":{"objectType":ITEM,"key":"item"},"property":"value","value":v}),
+        ),
+        _ => modified("one", v),
+    }
+}
+fn observed_event(obs: bool, ev: Value) -> Value {
+    if obs {
+        runtime(json!({"op":"observed_fact","event":ev}))
+    } else {
+        ev
+    }
+}
+fn unproven<T>(r: &Result<T, CellError>) -> bool {
+    matches!(r, Err(CellError::HistoricalValueUnproven(_)))
+}
+fn execute_sql(p: &Path, q: &str, ps: impl rusqlite::Params) {
+    rusqlite::Connection::open(p)
+        .expect("db")
+        .execute(q, ps)
+        .expect("sql");
+}
+fn try_replay(rs: &[ExportRecord], h: &str) -> Result<Store, CellError> {
+    CellStore::rebuild_export_history(NativeEngine::open_in_memory()?, rs, h)
+}
+fn replay(s: &Store, n: u64) -> Store {
+    let rs: Vec<_> = (1..=n)
+        .map(|i| s.export_record(i).expect("e").expect("r"))
+        .collect();
+    try_replay(&rs, &rs.last().expect("h").hash().expect("h")).expect("rb")
+}
+fn history_proofs(s: &Store) -> (Option<Value>, Labels, Labels) {
+    let r = s.read();
+    let e = r.ledger(0).expect("l").pop().expect("e");
+    (
+        r.verified_history_event(&e).expect("p"),
+        r.fact_event_markings(&e).expect("m"),
+        r.ledger_markings(&e).expect("l"),
+    )
+}
+fn assert_masked(s: &Store, ledger: bool) {
+    let (event, fact_markings, ledger_markings) = history_proofs(s);
+    assert!(
+        event.is_none()
+            && if ledger {
+                ledger_markings.is_none()
+            } else {
+                fact_markings.is_none()
+            }
+    );
+    let pg = s.read().verified_ledger_page(0, 10).expect("p");
+    assert_eq!(pg[0].event, runtime_json(r#"{"masked":true}"#));
+    assert!(!serde_json::to_string(&pg).expect("j").contains(CLASSIFIED));
+}
+fn known_value(
+    store: &Store,
+    world: &str,
+    version: u64,
+    time: u64,
+    limits: &ReactiveLimits,
+) -> HistoricalRead {
+    let key = FactKey::new(ITEM, "item");
+    store.read().object_at_version_known_at_with_budget(
+        world,
+        &key,
+        version,
+        LogicalTime::from_millis(time),
+        &mut DecodeBudget::new(limits),
+    )
+}
+fn known_evidence(
+    s: &Store,
+    t: u64,
+    f: u64,
+    l: &ReactiveLimits,
+) -> Result<HistoricalEvidence, CellError> {
+    s.read().fact_evidence_known_at_with_budget(
+        MAIN_WORLD,
+        ITEM,
+        "item",
+        cutoff(t, f),
+        &mut DecodeBudget::new(l),
+    )
+}
+fn historical_object(s: &Store, v: u64) -> Result<Option<norn_cell::ObjectRecord>, CellError> {
+    s.read().object_at_version(MAIN_WORLD, ITEM, "item", v)
+}
+fn version_receipt(
+    s: &Store,
+    w: &str,
+    ty: &str,
+    k: &str,
+    v: u64,
+) -> Result<norn_cell::Receipt, CellError> {
+    s.read().receipt_for_fact_version(w, ty, k, v)
+}
+fn version_evidence(
+    store: &Store,
+    world: &str,
+    object_type: &str,
+    key: &str,
+    version: u64,
+    limits: &ReactiveLimits,
+) -> Result<Option<norn_cell::FactVersionEvidence>, CellError> {
+    store.read().fact_version_evidence_with_budget(
+        world,
+        object_type,
+        key,
+        version,
+        &mut DecodeBudget::new(limits),
     )
 }
 
 #[test]
-fn pre_commitment_store_format_refuses_before_history_verification() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("legacy.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "original")]))
-        .expect("commit");
+fn materialized_values_and_event_snapshots_survive_restart() {
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("materialized.sqlite");
+    let mut store = disk(&path);
+    let writes = ["one", "two"].map(item);
+    write(&mut store, writes.into());
     drop(store);
-    let raw = rusqlite::Connection::open(&path).expect("legacy seam");
-    raw.execute(
+    let store = disk(&path);
+    for (version, value) in [(1, "one"), (2, "two")] {
+        let row = historical_object(&store, version)
+            .expect("proof")
+            .expect("value");
+        assert_eq!(row.values["value"], Value::from(value));
+    }
+    let check = |event| store.read().verify_event_snapshots(MAIN_WORLD, &event);
+    check(modified("one", "two")).expect("authentic snapshot pair");
+    assert!(unproven(&check(modified(CLASSIFIED, "two"))));
+    execute_sql(
+        &path,
+        "UPDATE _norn_fact_values SET snapshot='{}' WHERE version=1",
+        [],
+    );
+    assert!(unproven(&historical_object(&store, 1)));
+}
+
+#[test]
+fn legacy_format_is_refused_before_snapshot_verification() {
+    let dir = tempfile::tempdir().expect("directory");
+    let p0 = dir.path().join("leg.sqlite");
+    let mut s = disk(&p0);
+    put_item(&mut s, "orig");
+    drop(s);
+    execute_sql(
+        &p0,
         "UPDATE _norn_meta SET value='norn.cell.store/7' WHERE key='format'",
         [],
-    )
-    .expect("legacy format");
-    raw.execute(
-        "UPDATE _norn_fact_values SET snapshot='invalid legacy preimage'",
-        [],
-    )
-    .expect("unproven history");
-    drop(raw);
+    );
+    execute_sql(&p0, "UPDATE _norn_fact_values SET snapshot='invalid'", []);
+    assert!(matches!(
+        CellStore::open(&p0, model(), StoreOptions::default()).expect_err("leg"),
+        CellError::StoreFormat { found, expected } if found == "norn.cell.store/7" && expected == "norn.cell.store/8"
+    ));
+}
+
+#[test]
+fn exact_budget_admits_one_historical_proof() {
+    let l = limits();
+    let mut s = mem();
+    put_item(&mut s, "known");
+    let mut bd = DecodeBudget::new(&l);
+    s.read()
+        .fact_version_evidence_with_budget(MAIN_WORLD, ITEM, "item", 1, &mut bd)
+        .expect("p")
+        .expect("a");
+    let ex = ReactiveLimits {
+        max_candidate_bytes_per_commit: l
+            .max_candidate_bytes_per_commit
+            .checked_sub(bd.remaining_bytes())
+            .expect("charged bytes"),
+        max_scan: l
+            .max_scan
+            .checked_sub(bd.remaining_rows())
+            .expect("charged rows"),
+        ..l
+    };
+    let mut bd = DecodeBudget::new(&ex);
+    let fk = FactKey::new(ITEM, "item");
+    let BudgetedRead::Found(rec) = s
+        .read()
+        .object_at_version_known_at_with_budget(
+            MAIN_WORLD,
+            &fk,
+            1,
+            LogicalTime::from_millis(0),
+            &mut bd,
+        )
+        .expect("k")
+    else {
+        panic!("fit")
+    };
     assert!(
-        matches!(CellStore::open(&path, model(), StoreOptions::default()), Err(CellError::StoreFormat { found, expected }) if found == "norn.cell.store/7" && expected == "norn.cell.store/8")
+        rec.values["value"] == Value::from("known")
+            && bd.remaining_bytes() == 0
+            && bd.remaining_rows() == 0
     );
 }
 
 #[test]
-fn knowledge_cutoff_admits_one_authenticated_proof_exactly_once() {
-    use norn_cell::reactive::BudgetedRead;
-    use norn_kernel::{FactKey, LogicalTime};
-
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "known")]))
-        .expect("seed");
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    let mut budget = DecodeBudget::new(&limits);
-    store
-        .read()
-        .fact_version_evidence_with_budget(MAIN_WORLD, "proof.Item", "item", 1, &mut budget)
-        .expect("proof")
-        .expect("admitted");
-    let exact = ReactiveLimits {
-        max_candidate_bytes_per_commit: limits
-            .max_candidate_bytes_per_commit
-            .checked_sub(budget.remaining_bytes())
-            .expect("charged bytes"),
-        max_scan: limits
-            .max_scan
-            .checked_sub(budget.remaining_rows())
-            .expect("charged rows"),
-        ..limits
-    };
-    let mut budget = DecodeBudget::new(&exact);
-    let result = store
-        .read()
-        .object_at_version_known_at_with_budget(
-            MAIN_WORLD,
-            &FactKey::new("proof.Item", "item"),
-            1,
-            LogicalTime::from_millis(0),
-            &mut budget,
-        )
-        .expect("known proof");
-    let BudgetedRead::Found(record) = result else {
-        panic!("one proof fits");
-    };
-    assert_eq!(record.values["value"], Value::from("known"));
-    assert_eq!(budget.remaining_bytes(), 0);
-    assert_eq!(budget.remaining_rows(), 0);
-}
-
-#[test]
-fn knowledge_cutoffs_bind_each_value_or_tombstone_to_its_emitting_commit() {
-    use norn_cell::reactive::BudgetedRead;
-    use norn_kernel::{FactKey, LogicalTime};
-
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    let fact = FactKey::new("proof.Item", "measurement");
-    for (write, latest) in [
-        (put("proof.Item", "measurement", "72"), Some("72")),
-        (delete_row("proof.Item", "measurement"), None),
-    ] {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
-        let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-        store
-            .commit(&at_batch(
-                100,
-                vec![put("proof.Item", "measurement", "73.5")],
-            ))
-            .expect("initial value");
-        store
-            .commit(&at_batch(300, vec![write]))
-            .expect("correction");
+fn recorded_time_bounds_each_incarnation() {
+    let l = limits();
+    let dir = tempfile::tempdir().expect("directory");
+    for latest in [None, Some("corrected")] {
+        let path = dir
+            .path()
+            .join(format!("cutoff-{}.sqlite", latest.is_some()));
+        let mut store = disk(&path);
+        let write = latest.map_or_else(item_delete, item);
+        write_at(&mut store, 100, item("original"));
+        write_at(&mut store, 300, write);
         drop(store);
-        let reopened = CellStore::open(&path, model(), StoreOptions::default()).expect("reopen");
-        let read = |world, version, cutoff| {
-            reopened.read().object_at_version_known_at_with_budget(
-                world,
-                &fact,
-                version,
-                LogicalTime::from_millis(cutoff),
-                &mut DecodeBudget::new(&limits),
-            )
-        };
-        for (version, emitted, expected) in [(1, 100, Some("73.5")), (2, 300, latest)] {
+        let store = disk(&path);
+        for (version, emitted, value) in [(1, 100, Some("original")), (2, 300, latest)] {
             for cutoff in [99, 100, 200, 299, 300, 400] {
-                let found = read(MAIN_WORLD, version, cutoff);
-                match (cutoff >= emitted, expected) {
+                let read = known_value(&store, MAIN_WORLD, version, cutoff, &l);
+                match (cutoff >= emitted, value) {
                     (false, _) => {
-                        let error = found.expect_err("the cutoff precedes this version");
+                        let error = read.expect_err("future incarnation");
                         assert!(matches!(error, CellError::TemporalLeakage));
                         assert_eq!(error.to_string(), "core.world.temporal_leakage");
                     }
-                    (true, None) => assert!(matches!(found, Ok(BudgetedRead::Missing))),
+                    (true, None) => assert!(matches!(read, Ok(BudgetedRead::Missing))),
                     (true, Some(value)) => {
-                        let BudgetedRead::Found(record) = found.expect("known value") else {
-                            panic!("known incarnation is missing");
+                        let BudgetedRead::Found(row) = read.expect("proof") else {
+                            panic!("missing incarnation {version}");
                         };
-                        assert_eq!(record.values.get("value"), Some(&Value::from(value)));
-                        assert_eq!(record.version, version);
-                        assert_eq!(record.scope, "org/dev");
+                        assert_eq!(row.values.get("value"), Some(&Value::from(value)));
+                        assert_eq!((row.version, row.scope.as_str()), (version, "org/dev"));
                     }
                 }
             }
         }
-        for (world, version) in [("fork", 2), (MAIN_WORLD, 3)] {
+        assert!(unproven(&known_value(&store, "fork", 2, 400, &l)));
+        assert!(unproven(&known_value(&store, MAIN_WORLD, 3, 400, &l)));
+        assert_eq!(store.export_commit_count().expect("unchanged history"), 2);
+    }
+}
+
+#[test]
+fn historical_receipts_require_the_exact_identity_and_proofs() {
+    let l = limits();
+    let dir = tempfile::tempdir().expect("directory");
+    let p = dir.path().join("r.sqlite");
+    let mut s = disk(&p);
+    let r1 = write_at(&mut s, 100, item("1"));
+    let r2 = write_at(&mut s, 300, item_delete());
+    let r3 = write_at(&mut s, 302, put(ITEM, "other", "3"));
+    drop(s);
+    let s = disk(&p);
+    assert_eq!(
+        version_receipt(&s, MAIN_WORLD, ITEM, "item", 1).expect("r"),
+        *r1.receipt()
+    );
+    for (w, ty, k, v) in [
+        ("w", ITEM, "item", 1),
+        (MAIN_WORLD, "proof.Input", "item", 1),
+        (MAIN_WORLD, "proof.Child", "item", 1),
+        (MAIN_WORLD, ITEM, "m", 1),
+        (MAIN_WORLD, ITEM, "item", 0),
+        (MAIN_WORLD, ITEM, "item", 3),
+    ] {
+        assert!(
+            version_receipt(&s, w, ty, k, v).is_err()
+                && version_evidence(&s, w, ty, k, v, &l).is_err()
+        );
+    }
+    for (bytes, rows) in [(0, 100), (1_000_000, 1)] {
+        let bl = ReactiveLimits {
+            max_candidate_bytes_per_commit: bytes,
+            max_scan: rows,
+            ..l
+        };
+        assert!(
+            s.read()
+                .receipt_for_fact_version_with_budget(
+                    MAIN_WORLD,
+                    ITEM,
+                    "item",
+                    1,
+                    &mut DecodeBudget::new(&bl)
+                )
+                .expect("ok")
+                .is_none()
+        );
+    }
+    let mut bd = DecodeBudget::new(&l);
+    let got = s
+        .read()
+        .receipt_for_fact_version_with_budget(MAIN_WORLD, ITEM, "item", 1, &mut bd)
+        .expect("ok");
+    assert!(
+        got == Some(r1.receipt().clone())
+            && bd.remaining_bytes() < l.max_candidate_bytes_per_commit
+            && bd.remaining_rows() == l.max_scan.checked_sub(2).expect("two proof rows")
+    );
+    verify_receipt_damage(
+        dir.path(),
+        &p,
+        [r1, r2, r3].map(|out| out.receipt().body.commit_seq),
+        &l,
+    );
+}
+
+fn verify_receipt_damage(
+    dir: &Path,
+    p: &Path,
+    [first, deleted, unrelated]: [u64; 3],
+    l: &ReactiveLimits,
+) {
+    let tiny = ReactiveLimits {
+        max_candidate_bytes_per_commit: 0,
+        ..*l
+    };
+    #[rustfmt::skip]
+    let mut damage: Vec<_> = [
+        (format!("commit_seq={deleted}"), MAIN_WORLD, "item", 1), (format!("commit_seq={unrelated}"), MAIN_WORLD, "item", 1),
+        ("commit_seq=0".into(), MAIN_WORLD, "item", 1), ("world='w'".into(), "w", "item", 1),
+        ("id='w'".into(), MAIN_WORLD, "w", 1), ("version=9".into(), MAIN_WORLD, "item", 9),
+        ("snapshot='{}'".into(), MAIN_WORLD, "item", 1), ("hash='{}'".into(), MAIN_WORLD, "item", 1),
+    ].into_iter().map(|(e, w, k, v)| (format!("UPDATE _norn_fact_values SET {e} WHERE id='item' AND version=1"), w, k, v)).collect();
+    for c in ["receipt", "receipt_hash", "world"] {
+        damage.push((
+            format!("UPDATE _norn_receipt SET {c}='{{}}' WHERE commit_seq={first}"),
+            MAIN_WORLD,
+            "item",
+            1,
+        ));
+    }
+    damage.push((
+        "DELETE FROM _norn_fact_values WHERE id='item' AND version=2".into(),
+        MAIN_WORLD,
+        "item",
+        2,
+    ));
+    damage.push((
+        format!("DELETE FROM _norn_receipt WHERE commit_seq={first}"),
+        MAIN_WORLD,
+        "item",
+        1,
+    ));
+    for (i, (q, w, k, v)) in damage.into_iter().enumerate() {
+        let cp = dir.join(format!("t{i}.sqlite"));
+        std::fs::copy(p, &cp).expect("cp");
+        let ts = disk(&cp);
+        execute_sql(&cp, &q, []);
+        assert!(version_receipt(&ts, w, ITEM, k, v).is_err(), "{q}");
+        if q.contains("SET receipt=") {
             assert!(matches!(
-                read(world, version, 400),
-                Err(CellError::HistoricalValueUnproven(_))
+                known_value(&ts, MAIN_WORLD, 1, 99, &tiny),
+                Ok(BudgetedRead::Exhausted)
             ));
+            assert!(matches!(
+                known_evidence(&ts, 99, 1, &tiny),
+                Ok(HistoricalEvidence::Exhausted)
+            ));
+            assert!(
+                known_value(&ts, MAIN_WORLD, 1, 99, l).is_err()
+                    && known_evidence(&ts, 99, 1, l).is_err()
+            );
         }
-        assert_eq!(
-            reopened.export_commit_count().expect("unchanged history"),
-            2
+    }
+
+    let frontier = dir.join("frontier.sqlite");
+    std::fs::copy(p, &frontier).expect("copy history");
+    let store = disk(&frontier);
+    execute_sql(
+        &frontier,
+        "UPDATE _norn_receipt SET receipt_hash='incorrect' WHERE commit_seq=2",
+        [],
+    );
+    assert!(known_evidence(&store, 300, 2, l).is_err());
+}
+
+#[test]
+fn knowledge_selection_keeps_tombstones_and_refuses_partial_answers() {
+    let l = limits();
+    let tiny = ReactiveLimits {
+        max_candidate_bytes_per_commit: 0,
+        ..l
+    };
+    let mut s = mem();
+    for (t, w) in [(10, item("old")), (20, item("corr")), (30, item_delete())] {
+        write_at(&mut s, t, w);
+    }
+    assert!(matches!(
+        known_evidence(&s, 9, 3, &l).expect("ok"),
+        HistoricalEvidence::Missing
+    ));
+    assert!(matches!(
+        known_evidence(&s, 20, 3, &tiny).expect("ok"),
+        HistoricalEvidence::Exhausted
+    ));
+    for (t, v) in [(10, 1), (19, 1), (20, 2), (30, 3)] {
+        let HistoricalEvidence::Found(p) = known_evidence(&s, t, 3, &l).expect("ok") else {
+            panic!("m")
+        };
+        assert!(
+            p.snapshot().version == v
+                && p.snapshot().values.is_none() == (v == 3)
+                && p.receipt().body.logical_time <= t
+        );
+    }
+    let mut partial = false;
+    for bytes in (1..16_384).step_by(32) {
+        let bl = ReactiveLimits {
+            max_candidate_bytes_per_commit: bytes,
+            ..l
+        };
+        let mut bd = DecodeBudget::new(&bl);
+        match s
+            .read()
+            .fact_evidence_known_at_with_budget(MAIN_WORLD, ITEM, "item", cutoff(20, 3), &mut bd)
+            .expect("ok")
+        {
+            HistoricalEvidence::Exhausted => {
+                partial |= bd.remaining_rows() <= l.max_scan.saturating_sub(7);
+            }
+            HistoricalEvidence::Found(p) => assert_eq!(p.snapshot().version, 2),
+            HistoricalEvidence::Missing => panic!("lost"),
+        }
+    }
+    assert!(partial);
+}
+
+#[test]
+fn historical_revision_reproduces_its_prefix_within_budget() {
+    let limits = limits();
+    let tiny = ReactiveLimits {
+        max_candidate_bytes_per_commit: 0,
+        ..limits
+    };
+    let mut r = mem();
+    commit(&mut r, &timed_batch(10, vec![]));
+    let old = r.verified_head().expect("h");
+    commit(
+        &mut r,
+        &CommitBatch {
+            logical_time: 20,
+            events: vec![Value::from("later")],
+            ..batch(vec![])
+        },
+    );
+    let hr = |f, lm: &ReactiveLimits| {
+        r.read()
+            .historical_revision_with_budget(cutoff(10, f), &mut DecodeBudget::new(lm))
+    };
+    assert!(
+        hr(1, &limits).expect("1") == Some(old)
+            && hr(0, &limits).expect("0") == Some(LedgerHead::genesis())
+    );
+    assert!(
+        hr(1, &tiny).expect("t").is_none()
+            && matches!(hr(2, &limits), Err(CellError::TemporalLeakage))
+    );
+}
+
+#[test]
+fn every_written_version_requires_a_receipt_commitment() {
+    let dir = tempfile::tempdir().expect("directory");
+    let l = limits();
+    let pm = dir.path().join("m.sqlite");
+    let mut m = disk(&pm);
+    let out = write(
+        &mut m,
+        vec![item("1"), item("2"), item_delete(), item_delete()],
+    );
+    assert_eq!(out.receipt().body.written.len(), 4);
+    for row in &out.receipt().body.written {
+        let p = version_evidence(&m, MAIN_WORLD, ITEM, "item", row.version, &l)
+            .expect("p")
+            .expect("b");
+        assert!(
+            row.snapshot_sha256.as_deref() == Some(p.snapshot_sha256())
+                && p.receipt() == out.receipt()
+        );
+    }
+    drop(m);
+    let m = disk(&pm);
+    assert!(
+        historical_object(&m, 1).expect("1").expect("l").values["value"] == Value::from("1")
+            && historical_object(&m, 4).expect("4").is_none()
+    );
+    let mut rc = out.receipt().clone();
+    rc.body.written[0].snapshot_sha256 = None;
+    let enc = serde_json::to_string(&rc.body).expect("e");
+    rc.hash = norn_ir::canonical::HashProfile::Norn1
+        .hash_json(&enc)
+        .expect("h");
+    execute_sql(
+        &pm,
+        "UPDATE _norn_receipt SET receipt=?1,receipt_hash=?2",
+        rusqlite::params![enc, rc.hash],
+    );
+    assert!(
+        m.read().receipt_at(1).expect("r") == Some(rc)
+            && unproven(&historical_object(&m, 1))
+            && unproven(&version_receipt(&m, MAIN_WORLD, ITEM, "item", 1))
+    );
+}
+
+#[test]
+fn occurrence_lineage_covers_empty_and_noop_mutations() {
+    let pii = Some(BTreeSet::from(["pii.contact".to_owned()]));
+    let in_r = FactExpectation {
+        key: FactKey::new("proof.Input", "input"),
+        expected: FactVersion(1),
+    };
+    let occ = |s: &Store, ty, k, v| {
+        s.read()
+            .fact_occurrence_markings(MAIN_WORLD, ty, k, Some(v))
+            .expect("o")
+    };
+    let eff = |s: &Store, ty, k, v, p: &str| {
+        s.read()
+            .effective_markings(MAIN_WORLD, ty, k, Some(v))
+            .expect("e")
+            .expect("c")[p]
+            .clone()
+    };
+
+    let mut s = mem();
+    let num = put_row(
+        "proof.Number",
+        "n",
+        BTreeMap::from([("value".into(), Value::from(1_i64))]),
+    );
+    write(
+        &mut s,
+        vec![
+            input("s"),
+            item("same"),
+            put_row("proof.PrivateEmpty", "p", BTreeMap::new()),
+            num,
+        ],
+    );
+    assert_eq!(occ(&s, "proof.PrivateEmpty", "p", 1), pii);
+    for (fact, ty, k, v, chk) in [
+        (
+            set_v(ITEM, "item", Value::from("same")),
+            ITEM,
+            "item",
+            2,
+            true,
+        ),
+        (
+            FactChange::Create {
+                object_type: ObjectTypeName("proof.Empty".into()),
+                key: "e".into(),
+                values: BTreeMap::new(),
+            },
+            "proof.Empty",
+            "e",
+            1,
+            false,
+        ),
+        (
+            delete_fact("proof.Empty", "e"),
+            "proof.Empty",
+            "e",
+            2,
+            false,
+        ),
+        (
+            set_v("proof.Number", "n", Value::from("1")),
+            "proof.Number",
+            "n",
+            2,
+            true,
+        ),
+    ] {
+        commit(&mut s, &fact_batch(vec![fact], vec![in_r.clone()], vec![]));
+        assert!(occ(&s, ty, k, v) == pii && (!chk || eff(&s, ty, k, v, "value").is_empty()));
+    }
+    for is_set in [false, true] {
+        let mut s = mem();
+        write(&mut s, vec![input("s"), item("same")]);
+        let (ws, fs) = if is_set {
+            (vec![], vec![set_v(ITEM, "item", Value::from("same"))])
+        } else {
+            (vec![item("same")], vec![])
+        };
+        let req = CommitBatch {
+            writes: ws,
+            facts: fs,
+            marking_reads: vec![in_r.clone()],
+            marking_occurrence_reads: Some(vec![]),
+            ..batch(vec![])
+        };
+        commit(&mut s, &req);
+        assert!(occ(&s, ITEM, "item", 2) == pii && occ(&replay(&s, 2), ITEM, "item", 2) == pii);
+    }
+    let mut s = mem();
+    write(&mut s, vec![input("s"), item("same")]);
+    let before = s.read().dump().expect("d");
+    let request = CommitBatch {
+        marking_value_reads: vec![in_r],
+        ..batch(vec![item("same")])
+    };
+    assert!(unproven(&s.commit(&request)));
+    assert_eq!(before, s.read().dump().expect("after refusal"));
+}
+
+#[test]
+fn authenticated_triggers_do_not_authorize_unrelated_rule_detail() {
+    let eff = |store: &Store, key| {
+        store
+            .read()
+            .effective_markings(MAIN_WORLD, "norn.RuleRun", key, Some(1))
+            .expect("markings")
+            .expect("rule run")
+    };
+    let mut s = mem();
+    let trig = fact_event("created", "public");
+    record(&mut s, trig.clone(), vec![item("public")]);
+    let rule = |k: &str, ev: Value| {
+        let det = runtime(json!({"inputs":{"event":ev,"unrelated":CLASSIFIED},"explanation":"x"}));
+        put_row(
+            "norn.RuleRun",
+            k,
+            BTreeMap::from([
+                ("outcome".into(), Value::from("d")),
+                ("triggerSeq".into(), Value::from(1_i64)),
+                ("detail".into(), det),
+            ]),
+        )
+    };
+    commit(
+        &mut s,
+        &CommitBatch {
+            marking_events: vec![1],
+            ..batch(vec![
+                rule("real", trig),
+                rule("forged", runtime_json(r#"{"secret":"x"}"#)),
+            ])
+        },
+    );
+    for k in ["real", "forged"] {
+        assert_eq!(eff(&s, k)["detail"], ["norn.unknown-lineage"]);
+    }
+}
+
+#[test]
+fn replay_requires_complete_envelopes_and_authentic_event_snapshots() {
+    let dir = tempfile::tempdir().expect("d");
+    let pe = dir.path().join("env.sqlite");
+    let mut s = disk(&pe);
+    put_item(&mut s, "one");
+    record(&mut s, fact_event("modified", "two"), vec![item("two")]);
+    assert!(
+        s.read()
+            .verify_event_snapshots(MAIN_WORLD, &fact_event("modified", "two"))
+            .is_ok()
+    );
+    assert!(unproven(&s.read().verify_event_snapshots(
+        MAIN_WORLD,
+        &fact_event("modified", CLASSIFIED)
+    )));
+    let mut recs: Vec<_> = (1..=2)
+        .map(|i| s.export_record(i).expect("e").expect("r"))
+        .collect();
+    let head = recs[1].hash().expect("h");
+    for ver in 2..=6 {
+        let mut leg = recs.clone();
+        leg[0].store_format = format!("norn.cell.store/{ver}");
+        assert!(unproven(&try_replay(&leg, &head)));
+    }
+    assert!(
+        historical_object(&try_replay(&recs, &head).expect("ok"), 1)
+            .expect("1")
+            .expect("l")
+            .values["value"]
+            == Value::from("one")
+            && unproven(&try_replay(&recs[..1], &head))
+    );
+    recs[0].initial_model = None;
+    assert!(unproven(&try_replay(&recs, &head)));
+    let mut rec = s.export_record(2).expect("e").expect("r");
+    rec.entries[0]
+        .event
+        .as_object_mut()
+        .expect("o")
+        .insert("after".into(), runtime(json!({"value":CLASSIFIED})));
+    execute_sql(
+        &pe,
+        "UPDATE _norn_export_journal SET hash=?1,record=?2 WHERE commit_seq=2",
+        [
+            rec.hash().expect("h"),
+            serde_json::to_string(&rec).expect("j"),
+        ],
+    );
+    assert!(unproven(&s.export_record(2)));
+}
+
+#[test]
+fn scope_binds_live_versions_and_tombstones() {
+    let mut s = mem();
+    put_item(&mut s, "one");
+    let wrong = CommitBatch {
+        scope: "other/dev".into(),
+        ..batch(vec![item("two")])
+    };
+    assert!(unproven(&s.commit(&wrong)));
+    assert_eq!(s.export_commit_count().expect("head"), 1);
+    put_item(&mut s, "two");
+    commit(
+        &mut s,
+        &fact_batch(vec![delete_fact(ITEM, "item")], vec![], vec![]),
+    );
+    assert!(
+        historical_object(&s, 1).expect("1").expect("l").scope == "org/dev"
+            && historical_object(&s, 3).expect("t").is_none()
+    );
+    assert!(s.commit(&wrong).is_err());
+    assert_eq!(
+        s.read().dump().expect("store"),
+        replay(&s, 3).read().dump().expect("replay")
+    );
+    let mut bc = mem();
+    bc.bind("scope", "org/dev").expect("b");
+    let before = bc.read().dump().expect("b");
+    for w in [put(ITEM, "new", "v"), delete_row(ITEM, "absent")] {
+        let err = bc
+            .commit(&CommitBatch {
+                scope: "other/dev".into(),
+                ..batch(vec![w])
+            })
+            .expect_err("b");
+        assert!(
+            matches!(err, CellError::BindingMismatch { key, expected, found } if key == "scope" && expected == "other/dev" && found == "org/dev")
+        );
+        assert_eq!(before, bc.read().dump().expect("a"));
+    }
+    write(&mut bc, vec![delete_row(ITEM, "absent")]);
+    assert!(
+        bc.read()
+            .object_at_version(MAIN_WORLD, ITEM, "absent", 1)
+            .expect("p")
+            .is_none()
+    );
+}
+
+#[test]
+fn fact_event_proofs_refuse_substitution_and_duplicate_disclosure() {
+    for op in ["created", "set", "modified"] {
+        for obs in [false, true] {
+            let mut s = mem();
+            if op != "created" {
+                put_item(&mut s, "one");
+            }
+            let before = s.read().dump().expect("b");
+            let forged = observed_event(obs, fact_event(op, CLASSIFIED));
+            let out = s.commit(&event_batch(vec![forged.clone()], vec![item("two")]));
+            if matches!(op, "created" | "modified") {
+                assert!(unproven(&out));
+                assert_eq!(before, s.read().dump().expect("after refusal"));
+                assert!(unproven(&historical_object(
+                    &s,
+                    if op == "created" { 1 } else { 2 }
+                )));
+            } else {
+                out.expect("ok");
+                assert!(history_proofs(&s).0.is_none() && history_proofs(&s).1.is_none());
+            }
+            let before = s.read().dump().expect("before duplicate");
+            let ev = fact_event(op, "two");
+            assert!(unproven(&s.commit(&event_batch(
+                vec![ev.clone(), observed_event(true, ev.clone())],
+                vec![item("two")]
+            ))));
+            assert_eq!(s.read().dump().expect("after duplicate refusal"), before);
+            record(&mut s, observed_event(obs, ev), vec![item("two")]);
+            let r = s.read();
+            let mut e = r.ledger(0).expect("l").pop().expect("e");
+            assert!(r.verified_history_event(&e).expect("p").is_some());
+            e.event = forged;
+            assert!(
+                r.verified_history_event(&e).expect("p").is_none()
+                    && r.fact_event_markings(&e).expect("m").is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn replay_authenticates_the_payload_of_a_created_or_set_event() {
+    for op in ["created", "set"] {
+        let mut store = mem();
+        if op == "set" {
+            put_item(&mut store, "one");
+        }
+        record(&mut store, fact_event(op, "two"), vec![item("two")]);
+        let count = store.export_commit_count().expect("commit count");
+        let mut records: Vec<_> = (1..=count)
+            .map(|seq| store.export_record(seq).expect("export").expect("record"))
+            .collect();
+        let last = records.last_mut().expect("event record");
+        let forged = fact_event(op, CLASSIFIED);
+        last.entries[0].event = forged.clone();
+        last.batch.events[0] = forged;
+        let head = last.hash().expect("recomputed envelope hash");
+        assert!(unproven(&try_replay(&records, &head)));
+    }
+}
+
+#[test]
+fn creation_proofs_require_the_original_writer_contract_and_absence() {
+    for obs in [false, true] {
+        let mut s = mem();
+        let ev = observed_event(
+            obs,
+            runtime_json(
+                r#"{"op":"created","key":{"objectType":"proof.Defaulted","key":"item"},"values":{"value":"public"}}"#,
+            ),
+        );
+        record(
+            &mut s,
+            ev.clone(),
+            vec![put("proof.Defaulted", "item", "public")],
+        );
+        let r = s.read();
+        let mut e = r.ledger(0).expect("l").pop().expect("e");
+        assert!(
+            r.verified_history_event(&e).expect("p") == Some(ev)
+                && r.fact_event_markings(&e).expect("m") == Some(BTreeSet::default())
+        );
+        for prop in ["value", "optional", "defaulted", "undeclared"] {
+            let mut f = e.event.clone();
+            let nat = if obs {
+                f.as_object_mut().expect("w").get_mut("event").expect("n")
+            } else {
+                &mut f
+            };
+            nat.as_object_mut()
+                .expect("n")
+                .get_mut("values")
+                .expect("v")
+                .as_object_mut()
+                .expect("v")
+                .insert(prop.into(), CLASSIFIED.into());
+            let saved = std::mem::replace(&mut e.event, f);
+            assert!(
+                r.verified_history_event(&e).expect("p").is_none()
+                    && r.fact_event_markings(&e).expect("m").is_none()
+            );
+            e.event = saved;
+        }
+        let mut s = mem();
+        put_item(&mut s, "one");
+        for v in ["one", "two"] {
+            let before = s.read().dump().expect("before invalid creation");
+            assert!(unproven(&s.commit(&event_batch(
+                vec![observed_event(obs, fact_event("created", v))],
+                vec![item(v)]
+            ))));
+            assert_eq!(s.read().dump().expect("after creation refusal"), before);
+        }
+        write(&mut s, vec![item_delete()]);
+        record(&mut s, fact_event("created", "two"), vec![item("two")]);
+        assert!(history_proofs(&replay(&s, 3)).0.is_some());
+    }
+}
+
+#[test]
+fn history_masks_opaque_payload_kinds() {
+    let opaques: Vec<Json> = serde_json::from_str(&format!(r#"[
+        {{"type":"command.result","message":"{CLASSIFIED}"}},
+        {{"op":"command_enqueued","commandId":"c","generation":1,"idempotencyKey":"c","actionCall":"a","payload":{{"message":"{CLASSIFIED}"}}}},
+        {{"op":"naming_series_allocated","key":{{"objectType":"proof.Item","key":"item"}},"counter":{{"objectType":"proof.Item","key":"item"}},"pattern":"{CLASSIFIED}","timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{{}},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}},
+        {{"op":"naming_series_counter_seeded","counter":{{"objectType":"proof.Item","key":"item"}},"objectType":"proof.Item","keyName":"value","scope":{{"value":"{CLASSIFIED}"}},"period":"","current":1}},
+        {{"op":"transitioned","key":{{"objectType":"proof.Item","key":"item"}},"lifecycle":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+        {{"op":"invariant_refused","key":{{"objectType":"proof.Item","key":"item"}},"owner":{{"kind":"object","name":"proof.Item"}},"id":"c","message":"{CLASSIFIED}","outcome":{{"kind":"not_satisfied"}},"attemptId":"a"}},
+        {{"op":"observed_transition","key":{{"objectType":"proof.Item","key":"item"}},"property":"value","transition":"change","from":"{CLASSIFIED}","to":"public"}},
+        {{"op":"observed_deleted","key":{{"objectType":"proof.Item","key":"item"}},"tombstoned":false,"provenance":{{"source":{{"system":"public","record":"{CLASSIFIED}"}}}}}},
+        {{"type":"observation.recorded","payload":{{"message":"{CLASSIFIED}"}}}}
+    ]"#)).expect("j");
+    for (i, pl) in opaques.into_iter().enumerate() {
+        let mut s = mem();
+        record(&mut s, runtime(pl), vec![item("p")]);
+        assert_masked(&s, i == 0);
+    }
+}
+
+#[test]
+fn seed_summaries_require_the_ordered_creations_of_their_receipt() {
+    let pii = Some(BTreeSet::from(["pii.contact".to_owned()]));
+    let mut s = mem();
+    let sum = runtime_json(
+        r#"{"type":"seed.loaded","objects":[{"objectType":"proof.Item","key":"pub"},{"objectType":"proof.Input","key":"priv"}]}"#,
+    );
+    let mut ev = sum.clone();
+    ev.as_object_mut()
+        .expect("o")
+        .insert("message".into(), Value::from("unproven"));
+    record(
+        &mut s,
+        ev,
+        vec![put(ITEM, "pub", "p"), put("proof.Input", "priv", "s")],
+    );
+    for cur in [&s, &replay(&s, 1)] {
+        assert!(history_proofs(cur).0 == Some(sum.clone()) && history_proofs(cur).2 == pii);
+    }
+    for (pl, key, ok_r) in [
+        (r#"{"note":"ok"}"#, "item", true),
+        (
+            r#"{"world":"w","rootType":"proof.Item","objectType":"proof.Item","lineage":["proof.Item"],"modelHash":"u","key":"u","scope":"org/dev","version":99,"values":{"value":"f"}}"#,
+            "u",
+            false,
+        ),
+    ] {
+        let mut s = mem();
+        let sm = runtime(
+            json!({"type":"seed.loaded","objects":[{"objectType":"proof.Observed","key":"src"},{"objectType":ITEM,"key":key}]}),
+        );
+        let obs = put_row(
+            "proof.Observed",
+            "src",
+            BTreeMap::from([("observationJson".into(), Value::from(pl))]),
+        );
+        record(&mut s, sm.clone(), vec![obs, item("v")]);
+        assert_eq!(history_proofs(&s).0, ok_r.then_some(sm));
+    }
+    let bad: Vec<Json> = serde_json::from_str(r#"[
+        [{"objectType":"proof.Item","key":"u"},{"objectType":"proof.Item","key":"2"}],
+        [{"objectType":"proof.Input","key":"1"},{"objectType":"proof.Item","key":"2"}],
+        [{"objectType":"proof.Item","key":"1"}],[{"objectType":"proof.Item","key":"1"},{"objectType":"proof.Item","key":"1"}],
+        [{"objectType":"proof.Item","key":"2"},{"objectType":"proof.Item","key":"1"}],
+        [{"objectType":"proof.Item","key":"1","message":"x"},{"objectType":"proof.Item","key":"2"}],
+        [],"bad",null
+    ]"#).expect("j");
+    for objs in bad {
+        let mut s = mem();
+        record(
+            &mut s,
+            runtime(json!({"type":"seed.loaded","objects":objs})),
+            vec![put(ITEM, "1", "a"), put(ITEM, "2", "b")],
+        );
+        assert!(history_proofs(&s).0.is_none() && history_proofs(&s).2.is_none());
+    }
+    for upd in [false, true] {
+        let mut s = mem();
+        put_item(&mut s, "o");
+        record(
+            &mut s,
+            runtime_json(
+                r#"{"type":"seed.loaded","objects":[{"objectType":"proof.Item","key":"item"}]}"#,
+            ),
+            if upd { vec![item("u")] } else { vec![] },
+        );
+        assert!(history_proofs(&s).0.is_none());
+    }
+    let mut s = mem();
+    record(
+        &mut s,
+        runtime_json(
+            r#"{"type":"seed.loaded","objects":[{"objectType":"proof.Item","key":"lg"}]}"#,
+        ),
+        vec![put(ITEM, "lg", &"x".repeat(1024 * 1024))],
+    );
+    assert!(history_proofs(&s).0.is_none());
+}
+
+#[test]
+fn history_masks_unproven_findings_and_consumed_payloads() {
+    let ts = UtcTimestamp("2026-10-08T00:00:00Z".into());
+    let f = DataQualityFinding::v2(
+        DataQualityRuleRef::Builtin {
+            id: "u".into(),
+            version: "1".into(),
+        },
+        vec![DataQualitySubject::new(ObjectTypeName(ITEM.into()), "item")],
+        DataQualitySeverity::Error,
+        CLASSIFIED,
+        DataQualityOutcome::NotSatisfied,
+        vec![],
+        ts.clone(),
+        ts,
+        DataQualityFindingStatus::Open,
+    )
+    .expect("f");
+    let mut s = mem();
+    record(
+        &mut s,
+        norn_ir::runtime_object! { "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&f).expect("e") },
+        vec![item("p")],
+    );
+    for cur in [&s, &replay(&s, 1)] {
+        assert_masked(cur, true);
+    }
+    let mut s = mem();
+    s.inject(
+        "obs",
+        &runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}})),
+    )
+    .expect("i");
+    commit(
+        &mut s,
+        &CommitBatch {
+            consumes: Some(Consumption::Observation {
+                observation_id: "obs".into(),
+            }),
+            events: vec![runtime(
+                json!({"type":"observation.recorded","payload":{"message":CLASSIFIED}}),
+            )],
+            ..batch(vec![item("p")])
+        },
+    );
+    for cur in [&s, &replay(&s, 1)] {
+        assert_masked(cur, true);
+    }
+    let mut s = mem();
+    let cmd = OutboxCommand {
+        command_id: "c".into(),
+        generation: 1,
+        idempotency_key: "c".into(),
+        deadline: None,
+        command: runtime_json(r#"{"payload":"p"}"#),
+    };
+    commit(
+        &mut s,
+        &CommitBatch {
+            effects: vec![EffectRow::Enqueue { command: cmd }],
+            ..batch(vec![])
+        },
+    );
+    s.record_performed(
+        "c",
+        1,
+        &runtime(json!({"input":{"message":CLASSIFIED,"markings":["pii.contact"]}})),
+    )
+    .expect("r");
+    let res_ev = runtime(
+        json!({"type":"command.result","commandId":"c","generation":1,"result":{"message":CLASSIFIED,"markings":["pii.contact"]}}),
+    );
+    commit(
+        &mut s,
+        &CommitBatch {
+            consumes: Some(Consumption::Result {
+                command_id: "c".into(),
+                generation: 1,
+            }),
+            events: vec![res_ev],
+            ..batch(vec![item("p")])
+        },
+    );
+    for cur in [&s, &replay(&s, 2)] {
+        let ev = history_proofs(cur).0.expect("t");
+        let pg =
+            serde_json::to_string(&cur.read().verified_ledger_page(0, 10).expect("p")).expect("j");
+        assert!(
+            ev.get("commandId").and_then(Value::as_str) == Some("c")
+                && ev.get("result").is_none()
+                && !pg.contains(CLASSIFIED)
         );
     }
 }
 
 #[test]
-fn knowledge_cutoff_budgets_proofs_before_decoding_and_rejects_corrupt_receipts() {
-    use norn_cell::reactive::BudgetedRead;
-    use norn_kernel::{FactKey, LogicalTime};
-
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    let original = store
-        .commit(&at_batch(300, vec![put("proof.Item", "item", "late")]))
-        .expect("seed");
-    store.commit(&at_batch(301, vec![])).expect("frontier");
-    let connection = rusqlite::Connection::open(path).expect("corruption fixture");
-    connection
-        .execute(
-            "UPDATE _norn_receipt SET receipt = '{}' WHERE commit_seq=1",
-            [],
-        )
-        .expect("corrupt receipt");
-    let fact = FactKey::new("proof.Item", "item");
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    for byte_limit in [0, limits.max_candidate_bytes_per_commit] {
-        let result = store.read().object_at_version_known_at_with_budget(
-            MAIN_WORLD,
-            &fact,
-            1,
-            LogicalTime::from_millis(200),
-            &mut DecodeBudget::new(&ReactiveLimits {
-                max_candidate_bytes_per_commit: byte_limit,
-                ..limits
-            }),
-        );
-        let selected = store.read().fact_evidence_known_at_with_budget(
-            MAIN_WORLD,
-            "proof.Item",
-            "item",
-            norn_cell::KnowledgeCutoff {
-                recorded_at: LogicalTime::from_millis(200),
-                frontier: 1,
-            },
-            &mut DecodeBudget::new(&ReactiveLimits {
-                max_candidate_bytes_per_commit: byte_limit,
-                ..limits
-            }),
-        );
-        if byte_limit == 0 {
-            assert!(matches!(
-                selected,
-                Ok(norn_cell::HistoricalEvidence::Exhausted)
-            ));
-            assert!(matches!(result, Ok(BudgetedRead::Exhausted)));
-        } else {
-            assert!(
-                result.is_err(),
-                "corrupt receipt cannot supply an earlier timestamp"
-            );
-            assert!(
-                selected.is_err(),
-                "selection cannot authenticate a corrupt frontier"
-            );
-        }
-    }
-    connection
-        .execute(
-            "UPDATE _norn_receipt SET receipt=?1 WHERE commit_seq=1",
-            [serde_json::to_string(&original.receipt().body).expect("original body")],
-        )
-        .expect("restore fact receipt");
-    connection
-        .execute(
-            "UPDATE _norn_receipt SET receipt_hash='incorrect' WHERE commit_seq=2",
-            [],
-        )
-        .expect("corrupt parseable frontier");
-    assert!(
-        store
-            .read()
-            .fact_evidence_known_at_with_budget(
-                MAIN_WORLD,
-                "proof.Item",
-                "item",
-                norn_cell::KnowledgeCutoff {
-                    recorded_at: LogicalTime::from_millis(301),
-                    frontier: 2
-                },
-                &mut DecodeBudget::new(&limits)
-            )
-            .is_err()
+fn transition_and_deletion_proofs_require_adjacent_mutations() {
+    let mut s = mem();
+    write(
+        &mut s,
+        vec![put_row(
+            "proof.State",
+            "st",
+            BTreeMap::from([("status".into(), Value::from("draft"))]),
+        )],
     );
+    let tr = runtime_json(
+        r#"{"op":"transitioned","key":{"objectType":"proof.State","key":"st"},"lifecycle":"status","transition":"approve","from":"draft","to":"approved"}"#,
+    );
+    let tf = FactChange::Transition {
+        object_type: ObjectTypeName("proof.State".into()),
+        key: "st".into(),
+        lifecycle: PropertyId("status".into()),
+        transition: TransitionId("approve".into()),
+    };
+    commit(&mut s, &fact_batch(vec![tf], vec![], vec![tr.clone()]));
+    let r = s.read();
+    let mut auth = r
+        .ledger_page(0, 10)
+        .expect("history page")
+        .pop()
+        .expect("event");
+    assert!(r.verified_history_event(&auth).expect("p").is_some());
+    auth.event = runtime(
+        json!({"op":"transitioned","key":{"objectType":"proof.State","key":"st"},"lifecycle":"status","transition":"approve","from":"x","to":CLASSIFIED}),
+    );
+    assert!(r.verified_history_event(&auth).expect("p").is_none());
+    let app = r
+        .object(MAIN_WORLD, "proof.State", "st")
+        .expect("o")
+        .expect("l");
+    for ev in [
+        tr,
+        runtime_json(
+            r#"{"op":"observed_transition","key":{"objectType":"proof.State","key":"st"},"property":"status","transition":"approve","from":"draft","to":"approved"}"#,
+        ),
+        runtime_json(r#"{"op":"deleted","key":{"objectType":"proof.State","key":"st"}}"#),
+    ] {
+        record(
+            &mut s,
+            ev,
+            vec![put_row("proof.State", "st", app.values.clone())],
+        );
+        assert!(history_proofs(&s).0.is_none() && history_proofs(&s).1.is_none());
+    }
+    commit(
+        &mut s,
+        &fact_batch(
+            vec![delete_fact("proof.State", "st")],
+            vec![],
+            vec![runtime_json(
+                r#"{"op":"deleted","key":{"objectType":"proof.State","key":"st"}}"#,
+            )],
+        ),
+    );
+    assert!(history_proofs(&s).0.is_some());
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
-
     #[test]
-    fn old_answer_reproducible_after_later_corrections(
+    fn corrections_preserve_the_old_answer(
         original in any::<u64>(),
         corrections in prop::collection::vec(any::<u64>(), 1..8),
-        first_recorded_at in 0_u64..1_000_000,
+        first_time in 0_u64..1_000_000,
+        same_clock in any::<bool>(),
     ) {
-        use norn_cell::reactive::BudgetedRead;
-        use norn_kernel::{FactKey, LogicalTime};
-
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        store.commit(&at_batch(first_recorded_at, vec![put("proof.Item", "item", &original.to_string())])).expect("original input");
-        let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-        let fact = FactKey::new("proof.Item", "item");
-        let mut recorded_at = first_recorded_at;
-        let mut version = 1_u64;
-        for correction in corrections {
-            recorded_at = recorded_at.checked_add(1).expect("bounded clock");
-            version = version.checked_add(1).expect("bounded history");
-            store.commit(&at_batch(recorded_at, vec![put("proof.Item", "item", &correction.to_string())])).expect("append correction");
-            let read = |version, at| store.read().object_at_version_known_at_with_budget(
-                MAIN_WORLD, &fact, version, LogicalTime::from_millis(at),
-                &mut DecodeBudget::new(&limits),
-            );
-            let BudgetedRead::Found(old) = read(1, first_recorded_at).expect("old cutoff") else {
-                return Err(TestCaseError::fail("old input disappeared"));
-            };
-            prop_assert_eq!(&old.values["value"], &Value::from(original.to_string()));
-            prop_assert!(matches!(read(version, first_recorded_at), Err(CellError::TemporalLeakage)));
-            let BudgetedRead::Found(new) = read(version, recorded_at).expect("new cutoff") else {
-                return Err(TestCaseError::fail("new input disappeared"));
-            };
-            prop_assert_eq!(&new.values["value"], &Value::from(correction.to_string()));
-        }
-    }
-}
-
-#[test]
-fn commitments_capture_each_materialized_version_and_survive_restart() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    store
-        .commit(&batch(vec![
-            put("proof.Item", "item", "one"),
-            put("proof.Item", "item", "two"),
-        ]))
-        .expect("two writes");
-    drop(store);
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("restart");
-    for (version, value) in [(1, "one"), (2, "two")] {
-        let record = store
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "item", version)
-            .expect("proven version")
-            .expect("live");
-        assert_eq!(record.values["value"], Value::from(value));
-    }
-    assert!(
-        store
-            .read()
-            .verify_event_snapshots(MAIN_WORLD, &modified("one", "two", 1, 2))
-            .is_ok()
-    );
-    assert!(matches!(
-        store
-            .read()
-            .verify_event_snapshots(MAIN_WORLD, &modified("secret", "two", 1, 2)),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    let conn = rusqlite::Connection::open(path).expect("corruption fixture");
-    conn.execute(
-        "UPDATE _norn_fact_values SET snapshot = '{}' WHERE version = 1",
-        [],
-    )
-    .expect("corrupt proof");
-    assert!(matches!(
-        store
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "item", 1),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-}
-
-#[test]
-fn direct_modified_snapshot_substitution_refuses_atomically() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "one")]))
-        .expect("seed");
-    for wrap in [false, true] {
-        let event = modified("one", "classified scalar", 1, 2);
-        let event = if wrap {
-            runtime(json!({"op":"observed_fact","event":event}))
-        } else {
-            event
+        let limits = limits();
+        let mut store = mem();
+        write_at(&mut store, first_time, item(&original.to_string()));
+        let select = |store: &Store, at, frontier| match known_evidence(store, at, frontier, &limits) {
+            Ok(HistoricalEvidence::Found(proof)) => Ok(proof),
+            other => Err(TestCaseError::fail(format!("expected evidence, got {other:?}"))),
         };
-        let forged = ev_batch(vec![event], vec![put("proof.Item", "item", "two")]);
-        assert!(matches!(
-            store.commit(&forged),
-            Err(CellError::HistoricalValueUnproven(_))
-        ));
-        assert_eq!(store.export_commit_count().expect("head"), 1);
-        assert!(matches!(
-            store
-                .read()
-                .object_at_version(MAIN_WORLD, "proof.Item", "item", 2),
-            Err(CellError::HistoricalValueUnproven(_))
-        ));
-    }
-    store
-        .commit(&ev_batch(
-            vec![modified("one", "two", 1, 2)],
-            vec![put("proof.Item", "item", "two")],
-        ))
-        .expect("authentic snapshots");
-}
-
-#[test]
-fn propertyless_occurrences_and_canonical_noop_sets_keep_lineage() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(vec![
-            put("proof.Input", "input", "secret"),
-            put("proof.Item", "item", "same"),
-            empty("proof.PrivateEmpty", "private"),
-        ]))
-        .expect("seed");
-    assert_eq!(
-        store
-            .read()
-            .fact_occurrence_markings(MAIN_WORLD, "proof.PrivateEmpty", "private", Some(1))
-            .expect("occurrence")
-            .expect("complete"),
-        std::collections::BTreeSet::from(["pii.contact".to_owned()])
-    );
-    let read = norn_kernel::FactExpectation {
-        key: norn_kernel::FactKey::new("proof.Input", "input"),
-        expected: norn_kernel::FactVersion(1),
-    };
-    for (index, fact) in [
-        FactChange::Set {
-            object_type: ObjectTypeName("proof.Item".to_owned()),
-            key: "item".to_owned(),
-            property: PropertyId("value".to_owned()),
-            value: Value::from("same"),
-        },
-        FactChange::Create {
-            object_type: ObjectTypeName("proof.Empty".to_owned()),
-            key: "empty".to_owned(),
-            values: BTreeMap::new(),
-        },
-        FactChange::Delete {
-            object_type: ObjectTypeName("proof.Empty".to_owned()),
-            key: "empty".to_owned(),
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        store
-            .commit(&CommitBatch {
-                facts: vec![fact],
-                marking_reads: vec![read.clone()],
-                ..batch(Vec::new())
-            })
-            .expect("classified conditional fact");
-        let (ty, key, version) = if index == 0 {
-            ("proof.Item", "item", 2)
-        } else {
-            ("proof.Empty", "empty", u64::try_from(index).expect("index"))
-        };
-        assert_eq!(
-            store
-                .read()
-                .fact_occurrence_markings(MAIN_WORLD, ty, key, Some(version))
-                .expect("occurrence")
-                .expect("complete"),
-            std::collections::BTreeSet::from(["pii.contact".to_owned()])
-        );
-    }
-    assert_eq!(
-        store
-            .read()
-            .effective_markings(MAIN_WORLD, "proof.Item", "item", Some(2))
-            .expect("markings")
-            .expect("complete")["value"]
-            .len(),
-        0
-    );
-}
-
-#[test]
-fn authentic_trigger_does_not_authenticate_unrelated_rule_detail() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    let trigger = runtime(
-        json!({"op":"created","key":{"objectType":"proof.Item","key":"item"},"values":{"value":"public"}}),
-    );
-    store
-        .commit(&ev_batch(
-            vec![trigger.clone()],
-            vec![put("proof.Item", "item", "public")],
-        ))
-        .expect("public trigger");
-    let rule = |key: &str, event: Value| {
-        put_row(
-            "norn.RuleRun",
-            key.to_owned(),
-            BTreeMap::from([
-                ("outcome".to_owned(), Value::from("decided")),
-                ("triggerSeq".to_owned(), Value::from(1_i64)),
-                (
-                    "detail".to_owned(),
-                    runtime(
-                        json!({"inputs":{"event":event,"unrelated":"classified scalar"},"explanation":"classified explanation"}),
-                    ),
-                ),
-            ]),
-        )
-    };
-    store
-        .commit(&CommitBatch {
-            marking_events: vec![1],
-            ..batch(vec![
-                rule("real", trigger),
-                rule("forged", runtime(json!({"secret":"classified"}))),
-            ])
-        })
-        .expect("direct boundary");
-    for (key, labels) in [
-        ("real", vec!["norn.unknown-lineage".to_owned()]),
-        ("forged", vec!["norn.unknown-lineage".to_owned()]),
-    ] {
-        assert_eq!(
-            store
-                .read()
-                .effective_markings(MAIN_WORLD, "norn.RuleRun", key, Some(1))
-                .expect("labels")
-                .expect("complete")["detail"],
-            labels
-        );
-    }
-}
-
-#[test]
-fn current_rebuild_replays_values_and_refuses_legacy_or_unprovable_history() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "one")]))
-        .expect("first");
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "two")]))
-        .expect("second");
-    let mut records = (1..=2)
-        .map(|seq| store.export_record(seq).expect("journal").expect("record"))
-        .collect::<Vec<_>>();
-    let previous = records.last().expect("head").hash().expect("envelope");
-    for version in [2, 3, 4, 5, 6] {
-        let mut legacy = records.clone();
-        legacy[0].store_format = format!("norn.cell.store/{version}");
-        assert!(matches!(
-            CellStore::rebuild_export_history(
-                NativeEngine::open_in_memory().expect("engine"),
-                &legacy,
-                &previous
-            ),
-            Err(CellError::HistoricalValueUnproven(_))
-        ));
-    }
-    let rebuilt = CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("engine"),
-        &records,
-        &previous,
-    )
-    .expect("verified replay");
-    assert_eq!(
-        rebuilt
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "item", 1)
-            .expect("proof")
-            .expect("live")
-            .values["value"],
-        Value::from("one")
-    );
-    assert!(matches!(
-        CellStore::rebuild_export_history(
-            NativeEngine::open_in_memory().expect("engine"),
-            &records[..1],
-            &previous
-        ),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    records[0].initial_model = None;
-    assert!(matches!(
-        CellStore::rebuild_export_history(
-            NativeEngine::open_in_memory().expect("engine"),
-            &records,
-            &previous
-        ),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-}
-
-#[test]
-fn canonical_noop_set_compares_engine_normalized_values() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(vec![
-            put("proof.Input", "input", "secret"),
-            put_row(
-                "proof.Number",
-                "number",
-                BTreeMap::from([("value".to_owned(), Value::from(1_i64))]),
-            ),
-        ]))
-        .expect("seed");
-    store
-        .commit(&CommitBatch {
-            facts: vec![FactChange::Set {
-                object_type: ObjectTypeName("proof.Number".to_owned()),
-                key: "number".to_owned(),
-                property: PropertyId("value".to_owned()),
-                value: Value::from("1"),
-            }],
-            marking_reads: vec![norn_kernel::FactExpectation {
-                key: norn_kernel::FactKey::new("proof.Input", "input"),
-                expected: norn_kernel::FactVersion(1),
-            }],
-            ..batch(Vec::new())
-        })
-        .expect("same stored integer");
-    assert_eq!(
-        store
-            .read()
-            .fact_occurrence_markings(MAIN_WORLD, "proof.Number", "number", Some(2))
-            .expect("occurrence")
-            .expect("complete"),
-        std::collections::BTreeSet::from(["pii.contact".to_owned()])
-    );
-    assert_eq!(
-        store
-            .read()
-            .effective_markings(MAIN_WORLD, "proof.Number", "number", Some(2))
-            .expect("labels")
-            .expect("complete")["value"]
-            .len(),
-        0
-    );
-}
-
-#[test]
-fn export_envelope_hash_does_not_authenticate_substituted_snapshots() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "one")]))
-        .expect("seed");
-    store
-        .commit(&ev_batch(
-            vec![modified("one", "two", 1, 2)],
-            vec![put("proof.Item", "item", "two")],
-        ))
-        .expect("authentic change");
-    let mut record = store.export_record(2).expect("journal").expect("record");
-    record.entries[0]
-        .event
-        .as_object_mut()
-        .expect("event")
-        .insert(
-            "after".to_owned(),
-            runtime(json!({"value":"unrelated classified scalar"})),
-        );
-    let conn = rusqlite::Connection::open(&path).expect("corruption fixture");
-    conn.execute(
-        "UPDATE _norn_export_journal SET hash = ?1, record = ?2 WHERE commit_seq = 2",
-        [
-            record.hash().expect("recomputed envelope hash"),
-            serde_json::to_string(&record).expect("record"),
-        ],
-    )
-    .expect("substitute independently hashed envelope");
-    assert!(matches!(
-        store.export_record(2),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-}
-
-fn granular(op: &str, value: &str) -> Value {
-    match op {
-        "created" => runtime(
-            json!({"op":"created","key":{"objectType":"proof.Item","key":"item"},"values":{"value":value}}),
-        ),
-        "set" => runtime(
-            json!({"op":"set","key":{"objectType":"proof.Item","key":"item"},"property":"value","value":value}),
-        ),
-        _ => modified("one", value, 1, 2),
-    }
-}
-
-#[test]
-fn all_value_event_kinds_require_the_emitting_commit_before_disclosure() {
-    for op in ["created", "set", "modified"] {
-        for observed in [false, true] {
-            let mut store = CellStore::open_in_memory(model()).expect("store");
-            if op != "created" {
-                store
-                    .commit(&batch(vec![put("proof.Item", "item", "one")]))
-                    .expect("seed");
-            }
-            let count = store.export_commit_count().expect("head");
-            let event = granular(op, "unrelated classified scalar");
-            let event = if observed {
-                runtime(json!({"op":"observed_fact","event":event}))
-            } else {
-                event
+        let initial = serde_json::to_vec(&*select(&store, first_time, 1)?).expect("initial evidence");
+        for (version, correction) in (2_u64..).zip(corrections) {
+            let time = if same_clock { first_time } else {
+                first_time.checked_add(version).expect("bounded clock")
             };
-            let outcome = store.commit(&ev_batch(
-                vec![event],
-                vec![put("proof.Item", "item", "two")],
-            ));
-            if matches!(op, "created" | "modified") {
-                assert!(matches!(
-                    outcome,
-                    Err(CellError::HistoricalValueUnproven(_))
+            write_at(&mut store, time, item(&correction.to_string()));
+            if !same_clock {
+                prop_assert!(matches!(
+                    known_value(&store, MAIN_WORLD, version, first_time, &limits),
+                    Err(CellError::TemporalLeakage)
                 ));
-                assert_eq!(store.export_commit_count().expect("head"), count);
-            } else {
-                outcome.expect("opaque granular durability record");
-                let entry = store
-                    .read()
-                    .ledger(0)
-                    .expect("ledger")
-                    .pop()
-                    .expect("entry");
-                assert!(
-                    store
-                        .read()
-                        .verified_history_event(&entry)
-                        .expect("proof")
-                        .is_none()
-                );
-                assert!(
-                    store
-                        .read()
-                        .fact_event_markings(&entry)
-                        .expect("lineage")
-                        .is_none()
-                );
             }
-            let event = granular(op, "two");
-            let event = if observed {
-                runtime(json!({"op":"observed_fact","event":event}))
-            } else {
-                event
-            };
-            store
-                .commit(&ev_batch(
-                    vec![event],
-                    vec![put("proof.Item", "item", "two")],
-                ))
-                .expect("authentic proof");
-            let entry = store
-                .read()
-                .ledger(0)
-                .expect("ledger")
-                .pop()
-                .expect("entry");
-            assert!(
-                store
-                    .read()
-                    .verified_history_event(&entry)
-                    .expect("proof")
-                    .is_some()
-            );
-        }
-    }
-}
-
-#[test]
-fn created_proofs_use_the_writer_contract_for_defaults_and_nullable_fields() {
-    for observed in [false, true] {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        let event = runtime(
-            json!({"op":"created","key":{"objectType":"proof.Defaulted","key":"item"},"values":{"value":"public"}}),
-        );
-        let event = if observed {
-            runtime(json!({"op":"observed_fact","event":event}))
-        } else {
-            event
-        };
-        store
-            .commit(&ev_batch(
-                vec![event.clone()],
-                vec![put("proof.Defaulted", "item", "public")],
-            ))
-            .expect("created");
-        let reader = store.read();
-        let mut entry = reader.ledger(0).expect("ledger").pop().expect("entry");
-        assert_eq!(
-            reader.verified_history_event(&entry).expect("proof"),
-            Some(event)
-        );
-        assert_eq!(
-            reader.fact_event_markings(&entry).expect("labels"),
-            Some(std::collections::BTreeSet::default())
-        );
-        for property in ["value", "optional", "defaulted", "undeclared"] {
-            let mut forged = entry.event.clone();
-            let native = if observed {
-                forged
-                    .as_object_mut()
-                    .expect("wrapper")
-                    .get_mut("event")
-                    .expect("native")
-            } else {
-                &mut forged
-            };
-            native
-                .as_object_mut()
-                .expect("native")
-                .get_mut("values")
-                .expect("values")
-                .as_object_mut()
-                .expect("values")
-                .insert(property.to_owned(), "unrelated classified scalar".into());
-            let authentic = std::mem::replace(&mut entry.event, forged);
-            assert!(
-                reader
-                    .verified_history_event(&entry)
-                    .expect("proof")
-                    .is_none(),
-                "{property}/{observed}"
-            );
-            assert!(
-                reader
-                    .fact_event_markings(&entry)
-                    .expect("labels")
-                    .is_none()
-            );
-            entry.event = authentic;
-        }
-    }
-}
-
-#[test]
-fn shared_history_accessor_refuses_each_forged_fact_and_masks_opaque_text() {
-    for op in ["created", "set", "modified"] {
-        for observed in [false, true] {
-            let mut store = CellStore::open_in_memory(model()).expect("store");
-            if op != "created" {
-                store
-                    .commit(&batch(vec![put("proof.Item", "item", "one")]))
-                    .expect("seed");
+            for (recorded, ver, value) in [(first_time, 1, original), (time, version, correction)] {
+                let proof = select(&store, recorded, ver)?;
+                let read = known_value(&store, MAIN_WORLD, ver, recorded, &limits).expect("known value");
+                let BudgetedRead::Found(row) = read else { return Err(TestCaseError::fail("known row missing")) };
+                let expected = Value::from(value.to_string());
+                prop_assert_eq!(&row.values["value"], &expected);
+                prop_assert_eq!(proof.snapshot().version, ver);
+                prop_assert_eq!(&proof.snapshot().values.as_ref().expect("live")["value"], &expected);
+                if ver == 1 {
+                    prop_assert_eq!(&serde_json::to_vec(&*proof).expect("reproduced evidence"), &initial);
+                }
             }
-            let event = granular(op, "two");
-            let event = if observed {
-                runtime(json!({"op":"observed_fact","event":event}))
-            } else {
-                event
-            };
-            store
-                .commit(&ev_batch(
-                    vec![event],
-                    vec![put("proof.Item", "item", "two")],
-                ))
-                .expect("authentic");
-            let reader = store.read();
-            let mut entry = reader.ledger(0).expect("entries").pop().expect("entry");
-            assert!(
-                reader
-                    .verified_history_event(&entry)
-                    .expect("proof")
-                    .is_some()
-            );
-            entry.event = granular(op, "unrelated classified scalar");
-            if observed {
-                entry.event = runtime(json!({"op":"observed_fact","event":entry.event}));
-            }
-            assert!(
-                reader
-                    .verified_history_event(&entry)
-                    .expect("proof")
-                    .is_none(),
-                "{op}/{observed}"
-            );
-            assert!(
-                reader
-                    .fact_event_markings(&entry)
-                    .expect("lineage")
-                    .is_none(),
-                "unproven inputs cannot borrow public labels"
-            );
-        }
-    }
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&ev_batch(
-            vec![runtime(
-                json!({"type":"command.result","message":"unrelated classified scalar"}),
-            )],
-            vec![put("proof.Item", "item", "public")],
-        ))
-        .expect("opaque durability record");
-    let entry = store
-        .read()
-        .ledger(0)
-        .expect("entries")
-        .pop()
-        .expect("entry");
-    assert!(
-        store
-            .read()
-            .verified_history_event(&entry)
-            .expect("proof")
-            .is_none()
-    );
-    assert!(
-        store
-            .read()
-            .ledger_markings(&entry)
-            .expect("lineage")
-            .is_none()
-    );
-    let page = store
-        .read()
-        .verified_ledger_page(0, 10)
-        .expect("projection");
-    assert_eq!(page[0].event, runtime(json!({"masked":true})));
-    assert!(
-        !serde_json::to_string(&page)
-            .expect("projection encodes")
-            .contains("unrelated classified scalar")
-    );
-}
-
-#[test]
-fn seed_summary_preserves_creation_proofs_and_markings_after_replay() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    let summary = runtime(json!({"type":"seed.loaded","objects":[
-        {"objectType":"proof.Item","key":"public"},
-        {"objectType":"proof.Input","key":"private"}
-    ]}));
-    let mut event = summary.clone();
-    event
-        .as_object_mut()
-        .expect("object")
-        .insert("message".to_owned(), Value::from("unproven free text"));
-    store
-        .commit(&ev_batch(
-            vec![event],
-            vec![
-                put("proof.Item", "public", "public value"),
-                put("proof.Input", "private", "private value"),
-            ],
-        ))
-        .expect("seed");
-    let record = store.export_record(1).expect("export").expect("record");
-    let rebuilt = CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("engine"),
-        std::slice::from_ref(&record),
-        &record.hash().expect("head"),
-    )
-    .expect("replay");
-    for reader in [store.read(), rebuilt.read()] {
-        let entry = reader.ledger(0).expect("entries").pop().expect("entry");
-        assert_eq!(
-            reader.verified_history_event(&entry).expect("proof"),
-            Some(summary.clone()),
-            "only receipt-bound creation identities are revealed"
-        );
-        assert_eq!(
-            reader.ledger_markings(&entry).expect("labels"),
-            Some(std::collections::BTreeSet::from(["pii.contact".to_owned()])),
-            "summary retains the complete receipt's classifications"
-        );
-    }
-}
-
-#[test]
-fn seed_summary_uses_receipt_snapshots_not_decoded_observation_payloads() {
-    let cases = [
-        (json!({"note":"ordinary observation JSON"}), "item", true),
-        (
-            json!({
-                "world":"another-world", "rootType":"proof.Item",
-                "objectType":"proof.Item", "lineage":["proof.Item"],
-                "modelHash":"unproven", "key":"unwritten", "scope":"org/dev",
-                "version":99, "values":{"value":"not a committed snapshot"}
-            }),
-            "unwritten",
-            false,
-        ),
-    ];
-    for (payload, claimed_key, revealable) in cases {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        let summary = runtime(json!({"type":"seed.loaded","objects":[
-            {"objectType":"proof.Observed","key":"source"},
-            {"objectType":"proof.Item","key":claimed_key}
-        ]}));
-        store
-            .commit(&ev_batch(
-                vec![summary.clone()],
-                vec![
-                    put_row(
-                        "proof.Observed",
-                        "source",
-                        BTreeMap::from([(
-                            "observationJson".to_owned(),
-                            Value::from(payload.to_string()),
-                        )]),
-                    ),
-                    put("proof.Item", "item", "actual committed value"),
-                ],
-            ))
-            .expect("durability record");
-        let reader = store.read();
-        let entry = reader.ledger(0).expect("entries").pop().expect("entry");
-        assert_eq!(
-            reader.verified_history_event(&entry).expect("proof"),
-            revealable.then_some(summary),
-        );
-    }
-}
-
-#[test]
-fn seed_summary_cannot_substitute_omit_duplicate_or_reorder_creations() {
-    let claims = [
-        json!([{"objectType":"proof.Item","key":"unwritten"},{"objectType":"proof.Item","key":"two"}]),
-        json!([{"objectType":"proof.Input","key":"one"},{"objectType":"proof.Item","key":"two"}]),
-        json!([{"objectType":"proof.Item","key":"one"}]),
-        json!([{"objectType":"proof.Item","key":"one"},{"objectType":"proof.Item","key":"one"}]),
-        json!([{"objectType":"proof.Item","key":"two"},{"objectType":"proof.Item","key":"one"}]),
-        json!([{"objectType":"proof.Item","key":"one","message":"unproven"},{"objectType":"proof.Item","key":"two"}]),
-        json!([]),
-        json!("not an object list"),
-        serde_json::Value::Null,
-    ];
-    for objects in claims {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        store
-            .commit(&ev_batch(
-                vec![runtime(json!({"type":"seed.loaded","objects":objects}))],
-                vec![
-                    put("proof.Item", "one", "first"),
-                    put("proof.Item", "two", "second"),
-                ],
-            ))
-            .expect("durability record");
-        let reader = store.read();
-        let entry = reader.ledger(0).expect("entries").pop().expect("entry");
-        assert!(
-            reader
-                .verified_history_event(&entry)
-                .expect("proof")
-                .is_none()
-        );
-        assert!(reader.ledger_markings(&entry).expect("labels").is_none());
-    }
-}
-
-#[test]
-fn seed_summary_requires_new_creations_in_its_own_receipt() {
-    for updating in [false, true] {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        store
-            .commit(&batch(vec![put("proof.Item", "item", "original")]))
-            .expect("existing object");
-        store
-            .commit(&ev_batch(
-                vec![runtime(json!({"type":"seed.loaded","objects":[
-                    {"objectType":"proof.Item","key":"item"}
-                ]}))],
-                if updating {
-                    vec![put("proof.Item", "item", "updated")]
-                } else {
-                    Vec::new()
-                },
-            ))
-            .expect("durability record");
-        let reader = store.read();
-        let entry = reader.ledger(0).expect("entries").pop().expect("entry");
-        assert!(
-            reader
-                .verified_history_event(&entry)
-                .expect("proof")
-                .is_none()
-        );
-    }
-}
-
-#[test]
-fn seed_summary_keeps_the_existing_history_proof_byte_budget() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&ev_batch(
-            vec![runtime(json!({"type":"seed.loaded","objects":[
-                {"objectType":"proof.Item","key":"large"}
-            ]}))],
-            vec![put("proof.Item", "large", &"x".repeat(1024 * 1024))],
-        ))
-        .expect("large creation");
-    let reader = store.read();
-    let entry = reader.ledger(0).expect("entries").pop().expect("entry");
-    assert!(
-        reader
-            .verified_history_event(&entry)
-            .expect("proof")
-            .is_none()
-    );
-}
-
-#[test]
-fn created_and_set_replay_cannot_authorize_a_substituted_export_payload() {
-    for op in ["created", "set"] {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        if op == "set" {
-            store
-                .commit(&batch(vec![put("proof.Item", "item", "one")]))
-                .expect("seed");
-        }
-        store
-            .commit(&ev_batch(
-                vec![granular(op, "two")],
-                vec![put("proof.Item", "item", "two")],
-            ))
-            .expect("authentic");
-        let count = store.export_commit_count().expect("head");
-        let mut records = (1..=count)
-            .map(|seq| store.export_record(seq).expect("record").expect("present"))
-            .collect::<Vec<_>>();
-        let target = records.last_mut().expect("target");
-        target.batch.events[0] = granular(op, "unrelated classified scalar");
-        target.entries[0].event = target.batch.events[0].clone();
-        let trusted = target
-            .hash()
-            .expect("independently recomputed envelope hash");
-        assert!(
-            matches!(
-                CellStore::rebuild_export_history(
-                    NativeEngine::open_in_memory().expect("engine"),
-                    &records,
-                    &trusted
-                ),
-                Err(CellError::HistoricalValueUnproven(_))
-            ),
-            "{op}"
-        );
-    }
-}
-
-#[test]
-fn untyped_finding_payload_is_masked_by_the_shared_accessor_after_verified_replay() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    let finding = norn_ir::DataQualityFinding::v2(
-        norn_ir::DataQualityRuleRef::Builtin {
-            id: "untyped".to_owned(),
-            version: "1".to_owned(),
-        },
-        vec![norn_ir::DataQualitySubject::new(
-            ObjectTypeName("proof.Item".to_owned()),
-            "item",
-        )],
-        norn_ir::DataQualitySeverity::Error,
-        "unrelated classified scalar",
-        norn_ir::DataQualityOutcome::NotSatisfied,
-        Vec::new(),
-        norn_ir::UtcTimestamp("2026-10-08T00:00:00Z".to_owned()),
-        norn_ir::UtcTimestamp("2026-10-08T00:00:00Z".to_owned()),
-        norn_ir::DataQualityFindingStatus::Open,
-    )
-    .expect("canonical finding");
-    store.commit(&ev_batch(vec![norn_ir::runtime_object! { "op" => "data_quality_finding", "fact" => norn_ir::runtime::encode(&finding).expect("finding encodes") }], vec![put("proof.Item", "item", "public")])).expect("durability record");
-    let record = store.export_record(1).expect("export").expect("present");
-    let rebuilt = CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("engine"),
-        std::slice::from_ref(&record),
-        &record.hash().expect("head"),
-    )
-    .expect("verified durability replay");
-    for reader in [store.read(), rebuilt.read()] {
-        let entry = reader.ledger(0).expect("entry").pop().expect("present");
-        assert!(
-            reader
-                .verified_history_event(&entry)
-                .expect("proof")
-                .is_none()
-        );
-        assert_eq!(
-            reader.verified_ledger_page(0, 1).expect("projection")[0].event,
-            runtime(json!({"masked":true}))
-        );
-    }
-}
-
-#[test]
-fn other_value_bearing_history_kinds_cannot_borrow_public_receipt_labels() {
-    let private = "unrelated classified scalar";
-    let payloads = [
-        json!({"op":"command_enqueued","commandId":"command","generation":1,"idempotencyKey":"command","actionCall":"call","payload":{"message":private}}),
-        json!({"op":"naming_series_allocated","key":{"objectType":"proof.Item","key":"item"},"counter":{"objectType":"proof.Item","key":"item"},"pattern":private,"timezone":"Etc/UTC","epochMillis":0,"tzdbVersion":"2026b","scope":{},"period":"","value":1,"resetPolicy":"never","gapPolicy":"gapless_within_commit"}),
-        json!({"op":"naming_series_counter_seeded","counter":{"objectType":"proof.Item","key":"item"},"objectType":"proof.Item","keyName":"value","scope":{"value":private},"period":"","current":1}),
-        json!({"op":"transitioned","key":{"objectType":"proof.Item","key":"item"},"lifecycle":"value","transition":"change","from":private,"to":"public"}),
-        json!({"op":"invariant_refused","key":{"objectType":"proof.Item","key":"item"},"owner":{"kind":"object","name":"proof.Item"},"id":"check","message":private,"outcome":{"kind":"not_satisfied"},"attemptId":"attempt"}),
-        json!({"op":"observed_transition","key":{"objectType":"proof.Item","key":"item"},"property":"value","transition":"change","from":private,"to":"public"}),
-        json!({"op":"observed_deleted","key":{"objectType":"proof.Item","key":"item"},"tombstoned":false,"provenance":{"source":{"system":"public","record":private}}}),
-        json!({"type":"observation.recorded","payload":{"message":private}}),
-    ];
-    for payload in payloads {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        store
-            .commit(&ev_batch(
-                vec![runtime(payload)],
-                vec![put("proof.Item", "item", "public")],
-            ))
-            .expect("durability record");
-        let reader = store.read();
-        let entry = reader.ledger(0).expect("entry").pop().expect("present");
-        assert!(
-            reader
-                .verified_history_event(&entry)
-                .expect("proof")
-                .is_none()
-        );
-        assert!(
-            reader
-                .fact_event_markings(&entry)
-                .expect("labels")
-                .is_none()
-        );
-        assert!(
-            !serde_json::to_string(&reader.verified_ledger_page(0, 1).expect("projection"))
-                .expect("JSON")
-                .contains(private)
-        );
-    }
-}
-
-#[test]
-fn empty_occurrence_override_cannot_drop_classified_noop_lineage_after_restore() {
-    for set in [false, true] {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        store
-            .commit(&batch(vec![
-                put("proof.Input", "input", "secret"),
-                put("proof.Item", "item", "same"),
-            ]))
-            .expect("seed");
-        let request = CommitBatch {
-            writes: if set {
-                Vec::new()
-            } else {
-                vec![put("proof.Item", "item", "same")]
-            },
-            facts: if set {
-                vec![FactChange::Set {
-                    object_type: ObjectTypeName("proof.Item".to_owned()),
-                    key: "item".to_owned(),
-                    property: PropertyId("value".to_owned()),
-                    value: Value::from("same"),
-                }]
-            } else {
-                Vec::new()
-            },
-            marking_reads: vec![norn_kernel::FactExpectation {
-                key: norn_kernel::FactKey::new("proof.Input", "input"),
-                expected: norn_kernel::FactVersion(1),
-            }],
-            marking_occurrence_reads: Some(Vec::new()),
-            ..batch(Vec::new())
-        };
-        store
-            .commit(&request)
-            .expect("classified conditional no-op");
-        let records = [
-            store.export_record(1).expect("record").expect("seed"),
-            store.export_record(2).expect("record").expect("update"),
-        ];
-        let restored = CellStore::rebuild_export_history(
-            NativeEngine::open_in_memory().expect("engine"),
-            &records,
-            &records[1].hash().expect("head"),
-        )
-        .expect("restore");
-        for selected in [&store, &restored] {
-            assert_eq!(
-                selected
-                    .read()
-                    .fact_occurrence_markings(MAIN_WORLD, "proof.Item", "item", Some(2))
-                    .expect("labels")
-                    .expect("complete"),
-                std::collections::BTreeSet::from(["pii.contact".to_owned()])
-            );
-        }
-    }
-}
-
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "authentic transitions, fabricated history and tombstones exercise one retained chain"
-)]
-fn transition_and_deletion_require_actual_adjacent_mutations() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    let state = || {
-        put_row(
-            "proof.State",
-            "state",
-            BTreeMap::from([("status".to_owned(), Value::from("draft"))]),
-        )
-    };
-    store.commit(&batch(vec![state()])).expect("draft");
-    let transition = runtime(
-        json!({"op":"transitioned","key":{"objectType":"proof.State","key":"state"},"lifecycle":"status","transition":"approve","from":"draft","to":"approved"}),
-    );
-    store
-        .commit(&CommitBatch {
-            facts: vec![FactChange::Transition {
-                object_type: ObjectTypeName("proof.State".to_owned()),
-                key: "state".to_owned(),
-                lifecycle: PropertyId("status".to_owned()),
-                transition: norn_ir::TransitionId("approve".to_owned()),
-            }],
-            events: vec![transition.clone()],
-            ..batch(Vec::new())
-        })
-        .expect("authentic transition");
-    let authentic = store
-        .read()
-        .ledger_page(0, 10)
-        .expect("history")
-        .pop()
-        .expect("transition");
-    assert!(
-        store
-            .read()
-            .verified_history_event(&authentic)
-            .expect("projection")
-            .is_some()
-    );
-    let mut caller_history = authentic;
-    caller_history.event = runtime(
-        json!({"op":"transitioned","key":{"objectType":"proof.State","key":"state"},"lifecycle":"status","transition":"approve","from":"invented state","to":"classified scalar"}),
-    );
-    assert_eq!(
-        store
-            .read()
-            .verified_history_event(&caller_history)
-            .expect("authoritative history"),
-        None
-    );
-    let approved = store
-        .read()
-        .object(MAIN_WORLD, "proof.State", "state")
-        .expect("record")
-        .expect("live");
-    for event in [
-        transition,
-        runtime(
-            json!({"op":"observed_transition","key":{"objectType":"proof.State","key":"state"},"property":"status","transition":"approve","from":"draft","to":"approved"}),
-        ),
-        runtime(json!({"op":"deleted","key":{"objectType":"proof.State","key":"state"}})),
-    ] {
-        store
-            .commit(&ev_batch(
-                vec![event],
-                vec![put_row("proof.State", "state", approved.values.clone())],
-            ))
-            .expect("untrusted event retained");
-        let forged = store
-            .read()
-            .ledger_page(0, 10)
-            .expect("history")
-            .pop()
-            .expect("forged");
-        assert!(
-            store
-                .read()
-                .verified_history_event(&forged)
-                .expect("projection")
-                .is_none()
-        );
-        assert!(
-            store
-                .read()
-                .fact_event_markings(&forged)
-                .expect("lineage")
-                .is_none()
-        );
-    }
-    store
-        .commit(&CommitBatch {
-            facts: vec![FactChange::Delete {
-                object_type: ObjectTypeName("proof.State".to_owned()),
-                key: "state".to_owned(),
-            }],
-            events: vec![runtime(
-                json!({"op":"deleted","key":{"objectType":"proof.State","key":"state"}}),
-            )],
-            ..batch(Vec::new())
-        })
-        .expect("actual deletion");
-    let deletion = store
-        .read()
-        .ledger_page(0, 10)
-        .expect("history")
-        .pop()
-        .expect("deleted");
-    assert!(
-        store
-            .read()
-            .verified_history_event(&deletion)
-            .expect("projection")
-            .is_some()
-    );
-}
-
-#[test]
-fn historical_scope_matches_live_and_tombstone_and_refuses_cross_scope_replace() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "one")]))
-        .expect("scope A");
-    let before = store.read().dump().expect("before");
-    let mut wrong = batch(vec![put("proof.Item", "item", "two")]);
-    wrong.scope = "other/dev".to_owned();
-    assert!(matches!(
-        store.commit(&wrong),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    assert_eq!(before, store.read().dump().expect("atomic refusal"));
-    store
-        .commit(&batch(vec![put("proof.Item", "item", "two")]))
-        .expect("same scope replacement");
-    for version in [1, 2] {
-        assert_eq!(
-            store
-                .read()
-                .object_at_version(MAIN_WORLD, "proof.Item", "item", version)
-                .expect("proof")
-                .expect("live version")
-                .scope,
-            "org/dev"
-        );
-    }
-    assert_eq!(
-        store
-            .read()
-            .object(MAIN_WORLD, "proof.Item", "item")
-            .expect("live")
-            .expect("row")
-            .scope,
-        "org/dev"
-    );
-    store
-        .commit(&CommitBatch {
-            facts: vec![FactChange::Delete {
-                object_type: ObjectTypeName("proof.Item".to_owned()),
-                key: "item".to_owned(),
-            }],
-            ..batch(Vec::new())
-        })
-        .expect("delete");
-    assert!(
-        store
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "item", 3)
-            .expect("tombstone proof")
-            .is_none()
-    );
-    assert!(
-        store.commit(&wrong).is_err(),
-        "retained tombstone scope also refuses replacement"
-    );
-    let records = (1..=3)
-        .map(|seq| store.export_record(seq).expect("journal").expect("record"))
-        .collect::<Vec<_>>();
-    let restored = CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("engine"),
-        &records,
-        &records[2].hash().expect("head"),
-    )
-    .expect("restore");
-    assert_eq!(
-        store.read().dump().expect("source"),
-        restored.read().dump().expect("restored")
-    );
-}
-
-#[test]
-fn bound_cell_scope_refuses_new_facts_and_first_absent_tombstones_atomically() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store.bind("scope", "org/dev").expect("bound cell");
-    let before = store.read().dump().expect("before");
-    for write in [
-        put("proof.Item", "new", "value"),
-        delete_row("proof.Item", "absent"),
-    ] {
-        let mut request = batch(vec![write]);
-        request.scope = "other/dev".to_owned();
-        assert!(
-            matches!(store.commit(&request), Err(CellError::BindingMismatch { key, expected, found }) if key == "scope" && expected == "other/dev" && found == "org/dev")
-        );
-        assert_eq!(before, store.read().dump().expect("atomic scope refusal"));
-    }
-    store
-        .commit(&batch(vec![delete_row("proof.Item", "absent")]))
-        .expect("admitted first tombstone");
-    assert!(
-        store
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "absent", 1)
-            .expect("bound tombstone proof")
-            .is_none()
-    );
-}
-
-#[test]
-fn value_only_lineage_cannot_hide_an_unwritten_classified_decision_input() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(vec![
-            put("proof.Input", "input", "secret"),
-            put("proof.Item", "item", "same"),
-        ]))
-        .expect("seed");
-    let before = store.read().dump().expect("before");
-    let request = CommitBatch {
-        marking_value_reads: vec![norn_kernel::FactExpectation {
-            key: norn_kernel::FactKey::new("proof.Input", "input"),
-            expected: norn_kernel::FactVersion(1),
-        }],
-        ..batch(vec![put("proof.Item", "item", "same")])
-    };
-    assert!(matches!(
-        store.commit(&request),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    assert_eq!(before, store.read().dump().expect("atomic lineage refusal"));
-}
-
-#[test]
-fn duplicate_fact_events_refuse_atomically_including_observed_wrappers() {
-    for op in ["created", "set", "modified"] {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        if op != "created" {
-            store
-                .commit(&batch(vec![put("proof.Item", "item", "one")]))
-                .expect("seed");
-        }
-        let before = store.read().dump().expect("state");
-        let event = granular(op, "two");
-        let duplicate = runtime(json!({"op":"observed_fact","event":event}));
-        assert!(matches!(
-            store.commit(&ev_batch(
-                vec![event, duplicate],
-                vec![put("proof.Item", "item", "two")]
-            )),
-            Err(CellError::HistoricalValueUnproven(_))
-        ));
-        assert_eq!(
-            before,
-            store
-                .read()
-                .dump()
-                .expect("no partial writes, proofs, events or receipts")
-        );
-        store
-            .commit(&ev_batch(
-                vec![granular(op, "two")],
-                vec![put("proof.Item", "item", "two")],
-            ))
-            .expect("one matching event");
-    }
-}
-
-#[test]
-fn created_requires_absence_and_accepts_tombstone_recreation_after_replay() {
-    for observed in [false, true] {
-        let mut store = CellStore::open_in_memory(model()).expect("store");
-        store
-            .commit(&batch(vec![put("proof.Item", "item", "one")]))
-            .expect("seed");
-        for value in ["one", "two"] {
-            let before = store.read().dump().expect("state");
-            let event = granular("created", value);
-            let event = if observed {
-                runtime(json!({"op":"observed_fact","event":event}))
-            } else {
-                event
-            };
-            assert!(matches!(
-                store.commit(&ev_batch(
-                    vec![event],
-                    vec![put("proof.Item", "item", value)]
-                )),
-                Err(CellError::HistoricalValueUnproven(_))
-            ));
-            assert_eq!(before, store.read().dump().expect("unchanged"));
-        }
-        store
-            .commit(&batch(vec![delete_row("proof.Item", "item")]))
-            .expect("delete");
-        store
-            .commit(&ev_batch(
-                vec![granular("created", "two")],
-                vec![put("proof.Item", "item", "two")],
-            ))
-            .expect("genuine recreation");
-        let records = (1..=3)
-            .map(|seq| store.export_record(seq).expect("export").expect("record"))
-            .collect::<Vec<_>>();
-        let rebuilt = CellStore::rebuild_export_history(
-            NativeEngine::open_in_memory().expect("engine"),
-            &records,
-            &records[2].hash().expect("head"),
-        )
-        .expect("rebuild");
-        let entry = rebuilt
-            .read()
-            .ledger(0)
-            .expect("events")
-            .pop()
-            .expect("created");
-        assert!(
-            rebuilt
-                .read()
-                .verified_history_event(&entry)
-                .expect("proof")
-                .is_some()
-        );
-    }
-}
-
-#[test]
-fn consumed_input_cannot_authorize_opaque_public_event_payloads_after_restore() {
-    let private = "classified consumed scalar";
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .inject(
-            "observed",
-            &runtime(json!({"input":{"message":private,"markings":["pii.contact"]}})),
-        )
-        .expect("inject");
-    store
-        .commit(&CommitBatch {
-            consumes: Some(norn_cell::Consumption::Observation {
-                observation_id: "observed".to_owned(),
-            }),
-            events: vec![runtime(
-                json!({"type":"observation.recorded","payload":{"message":private}}),
-            )],
-            ..batch(vec![put("proof.Item", "item", "public")])
-        })
-        .expect("durability");
-    let record = store.export_record(1).expect("export").expect("record");
-    let rebuilt = CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("engine"),
-        std::slice::from_ref(&record),
-        &record.hash().expect("head"),
-    )
-    .expect("rebuild");
-    for reader in [store.read(), rebuilt.read()] {
-        let entry = reader.ledger(0).expect("events").pop().expect("event");
-        assert!(
-            reader
-                .verified_history_event(&entry)
-                .expect("proof")
-                .is_none()
-        );
-        assert!(reader.ledger_markings(&entry).expect("lineage").is_none());
-        assert!(
-            !serde_json::to_string(&reader.verified_ledger_page(0, 10).expect("page"))
-                .expect("json")
-                .contains(private)
-        );
-    }
-}
-
-#[test]
-fn consumed_result_payload_requires_a_classified_fact_proof_for_public_history() {
-    let private = "classified result scalar";
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&CommitBatch {
-            effects: vec![norn_cell::EffectRow::Enqueue {
-                command: norn_cell::OutboxCommand {
-                    command_id: "command".to_owned(),
-                    generation: 1,
-                    idempotency_key: "command".to_owned(),
-                    deadline: None,
-                    command: runtime(json!({"payload":"public"})),
-                },
-            }],
-            ..batch(Vec::new())
-        })
-        .expect("enqueue");
-    store
-        .record_performed(
-            "command",
-            1,
-            &runtime(json!({"input":{"message":private,"markings":["pii.contact"]}})),
-        )
-        .expect("result");
-    store.commit(&CommitBatch {
-        consumes: Some(norn_cell::Consumption::Result { command_id: "command".to_owned(), generation: 1 }),
-        events: vec![runtime(json!({"type":"command.result","commandId":"command","generation":1,"result":{"message":private,"markings":["pii.contact"]}}))],
-        ..batch(vec![put("proof.Item", "item", "public")])
-    }).expect("consume");
-    let records = (1..=2)
-        .map(|seq| store.export_record(seq).expect("export").expect("record"))
-        .collect::<Vec<_>>();
-    let rebuilt = CellStore::rebuild_export_history(
-        NativeEngine::open_in_memory().expect("engine"),
-        &records,
-        &records[1].hash().expect("head"),
-    )
-    .expect("rebuild");
-    for reader in [store.read(), rebuilt.read()] {
-        let entry = reader.ledger(0).expect("events").pop().expect("event");
-        let event = reader
-            .verified_history_event(&entry)
-            .expect("proof")
-            .expect("typed delivery identity");
-        assert_eq!(
-            event.get("commandId").and_then(Value::as_str),
-            Some("command")
-        );
-        assert!(event.get("result").is_none());
-        assert!(
-            !serde_json::to_string(&reader.verified_ledger_page(0, 10).expect("history"))
-                .expect("JSON")
-                .contains(private)
-        );
-    }
-}
-
-#[test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "each independent corruption is restored before the next"
-)]
-fn fact_version_receipts_reject_missing_or_tampered_identity_lookup_and_receipt() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    let first = store
-        .commit(&batch(vec![put("proof.Item", "item", "one")]))
-        .expect("first");
-    let second = store
-        .commit(&batch(vec![put("proof.Item", "item", "two")]))
-        .expect("second");
-    let unrelated = store
-        .commit(&batch(vec![put("proof.Item", "other", "three")]))
-        .expect("other");
-    let first_seq = i64::try_from(first.receipt().body.commit_seq).expect("seq");
-    let second_seq = i64::try_from(second.receipt().body.commit_seq).expect("seq");
-    let unrelated_seq = i64::try_from(unrelated.receipt().body.commit_seq).expect("seq");
-    let read = |world: &str, ty: &str, key: &str, version| {
-        store
-            .read()
-            .receipt_for_fact_version(world, ty, key, version)
-    };
-    assert_eq!(
-        read(MAIN_WORLD, "proof.Item", "item", 1).expect("receipt"),
-        *first.receipt()
-    );
-    for (world, ty, key, version) in [
-        ("wrong", "proof.Item", "item", 1),
-        (MAIN_WORLD, "proof.Input", "item", 1),
-        (MAIN_WORLD, "proof.Child", "item", 1),
-        (MAIN_WORLD, "proof.Item", "missing", 1),
-        (MAIN_WORLD, "proof.Item", "item", 0),
-        (MAIN_WORLD, "proof.Item", "item", 3),
-    ] {
-        assert!(read(world, ty, key, version).is_err());
-        let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-        assert!(
-            store
-                .read()
-                .fact_version_evidence_with_budget(
-                    world,
-                    ty,
-                    key,
-                    version,
-                    &mut DecodeBudget::new(&limits)
-                )
-                .is_err()
-        );
-    }
-    let conn = rusqlite::Connection::open(path).expect("corruption fixture");
-    for seq in [second_seq, unrelated_seq, 0, 999_999] {
-        conn.execute(
-            "UPDATE _norn_fact_values SET commit_seq = ?1 WHERE id = 'item' AND version = 1",
-            [seq],
-        )
-        .expect("wrong seq");
-        assert!(read(MAIN_WORLD, "proof.Item", "item", 1).is_err());
-    }
-    conn.execute(
-        "UPDATE _norn_fact_values SET commit_seq = ?1 WHERE id = 'item' AND version = 1",
-        [first_seq],
-    )
-    .expect("restore seq");
-    for (column, wrong, original) in [
-        ("world", "wrong", MAIN_WORLD),
-        ("id", "wrong", "item"),
-        ("version", "9", "1"),
-    ] {
-        conn.execute(
-            &format!(
-                "UPDATE _norn_fact_values SET {column} = ?1 WHERE id = 'item' AND version = 1"
-            ),
-            [wrong],
-        )
-        .expect("change locator");
-        let (world, key, version) = match column {
-            "world" => ("wrong", "item", 1),
-            "id" => (MAIN_WORLD, "wrong", 1),
-            _ => (MAIN_WORLD, "item", 9),
-        };
-        assert!(read(world, "proof.Item", key, version).is_err());
-        conn.execute(
-            &format!("UPDATE _norn_fact_values SET {column} = ?1 WHERE id = ?2 AND version = ?3"),
-            rusqlite::params![original, key, i64::try_from(version).expect("version")],
-        )
-        .expect("restore locator");
-    }
-    let (snapshot, hash): (String, String) = conn
-        .query_row(
-            "SELECT snapshot, hash FROM _norn_fact_values WHERE id = 'item' AND version = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("snapshot");
-    for column in ["snapshot", "hash"] {
-        conn.execute(
-            &format!(
-                "UPDATE _norn_fact_values SET {column} = '{{}}' WHERE id = 'item' AND version = 1"
-            ),
-            [],
-        )
-        .expect("corrupt proof");
-        assert!(read(MAIN_WORLD, "proof.Item", "item", 1).is_err());
-        conn.execute("UPDATE _norn_fact_values SET snapshot = ?1, hash = ?2 WHERE id = 'item' AND version = 1", rusqlite::params![snapshot, hash]).expect("restore proof");
-    }
-    let (receipt, receipt_hash): (String, String) = conn
-        .query_row(
-            "SELECT receipt, receipt_hash FROM _norn_receipt WHERE commit_seq = ?1",
-            [first_seq],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("receipt");
-    for column in ["receipt", "receipt_hash", "world"] {
-        conn.execute(
-            &format!("UPDATE _norn_receipt SET {column} = '{{}}' WHERE commit_seq = ?1"),
-            [first_seq],
-        )
-        .expect("corrupt receipt");
-        assert!(read(MAIN_WORLD, "proof.Item", "item", 1).is_err());
-        conn.execute("UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2, world = ?3 WHERE commit_seq = ?4", rusqlite::params![receipt, receipt_hash, MAIN_WORLD, first_seq]).expect("restore receipt");
-    }
-    conn.execute(
-        "DELETE FROM _norn_fact_values WHERE id = 'item' AND version = 2",
-        [],
-    )
-    .expect("missing snapshot");
-    assert!(read(MAIN_WORLD, "proof.Item", "item", 2).is_err());
-    conn.execute(
-        "DELETE FROM _norn_receipt WHERE commit_seq = ?1",
-        [first_seq],
-    )
-    .expect("missing receipt");
-    assert!(read(MAIN_WORLD, "proof.Item", "item", 1).is_err());
-}
-
-#[test]
-fn exact_fact_receipt_admits_both_proofs_before_decoding() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut store = CellStore::open(
-        &directory.path().join("cell.sqlite"),
-        model(),
-        StoreOptions::default(),
-    )
-    .expect("store");
-    let committed = store
-        .commit(&batch(vec![put("proof.Item", "item", "retained")]))
-        .expect("commit");
-    let reader = store.read();
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    for (bytes, rows) in [(0, 100), (1_000_000, 1)] {
-        let mut bounded = limits;
-        bounded.max_candidate_bytes_per_commit = bytes;
-        bounded.max_scan = rows;
-        assert!(
-            reader
-                .receipt_for_fact_version_with_budget(
-                    MAIN_WORLD,
-                    "proof.Item",
-                    "item",
-                    1,
-                    &mut DecodeBudget::new(&bounded),
-                )
-                .expect("bounded lookup")
-                .is_none()
-        );
-    }
-    let mut budget = DecodeBudget::new(&limits);
-    let receipt = reader
-        .receipt_for_fact_version_with_budget(MAIN_WORLD, "proof.Item", "item", 1, &mut budget)
-        .expect("authenticated lookup")
-        .expect("admitted proof");
-    assert_eq!(receipt, *committed.receipt());
-    assert!(budget.remaining_bytes() < limits.max_candidate_bytes_per_commit);
-    assert_eq!(budget.remaining_rows(), limits.max_scan - 2);
-}
-
-#[test]
-fn knowledge_selection_retains_tombstones_absence_and_budget_refusal() {
-    use norn_cell::{HistoricalEvidence, KnowledgeCutoff};
-    use norn_kernel::LogicalTime;
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    for (time, write) in [
-        (10, put("proof.Item", "item", "old")),
-        (20, put("proof.Item", "item", "corrected")),
-        (30, delete_row("proof.Item", "item")),
-    ] {
-        store.commit(&at_batch(time, vec![write])).expect("append");
-    }
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    let read = |at, budget: &mut DecodeBudget| {
-        store.read().fact_evidence_known_at_with_budget(
-            MAIN_WORLD,
-            "proof.Item",
-            "item",
-            KnowledgeCutoff {
-                recorded_at: LogicalTime::from_millis(at),
-                frontier: 3,
-            },
-            budget,
-        )
-    };
-    assert!(matches!(
-        read(9, &mut DecodeBudget::new(&limits)).expect("before creation"),
-        HistoricalEvidence::Missing
-    ));
-    for (at, version) in [(10, 1), (19, 1), (20, 2), (30, 3)] {
-        let HistoricalEvidence::Found(proof) =
-            read(at, &mut DecodeBudget::new(&limits)).expect("historical selection")
-        else {
-            panic!("missing incarnation")
-        };
-        assert_eq!(proof.snapshot().version, version);
-        assert_eq!(proof.snapshot().values.is_none(), version == 3);
-        assert!(proof.receipt().body.logical_time <= at);
-    }
-    let mut tiny = limits;
-    tiny.max_candidate_bytes_per_commit = 0;
-    assert!(matches!(
-        read(20, &mut DecodeBudget::new(&tiny)).expect("bounded"),
-        HistoricalEvidence::Exhausted
-    ));
-    let mut bounded = limits;
-    let mut partial_refuses = false;
-    for bytes in (1..16_384).step_by(32) {
-        bounded.max_candidate_bytes_per_commit = bytes;
-        let mut budget = DecodeBudget::new(&bounded);
-        match read(20, &mut budget).expect("bounded historical read") {
-            HistoricalEvidence::Exhausted => {
-                partial_refuses |= budget.remaining_rows() <= limits.max_scan.saturating_sub(7);
-            }
-            HistoricalEvidence::Found(proof) => assert_eq!(
-                proof.snapshot().version,
-                2,
-                "complete latest eligible answer"
-            ),
-            HistoricalEvidence::Missing => panic!("retained eligible answer disappeared"),
-        }
-    }
-    assert!(
-        partial_refuses,
-        "exhaustion after the first candidate never returns a partial answer"
-    );
-}
-#[test]
-fn historical_revision_reproduces_real_prefixes_and_refuses_future_or_unbudgeted_receipts() {
-    use norn_cell::KnowledgeCutoff;
-    use norn_kernel::LogicalTime;
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&at_batch(10, vec![]))
-        .expect("event-free commit");
-    let old = store.verified_head().expect("actual old prefix");
-    store
-        .commit(&CommitBatch {
-            logical_time: 20,
-            events: vec![Value::from("later")],
-            ..batch(vec![])
-        })
-        .expect("later commit");
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    let cutoff = KnowledgeCutoff {
-        recorded_at: LogicalTime::from_millis(10),
-        frontier: 1,
-    };
-    assert_eq!(
-        store
-            .read()
-            .historical_revision_with_budget(cutoff, &mut DecodeBudget::new(&limits))
-            .expect("historical revision"),
-        Some(old)
-    );
-    assert!(matches!(
-        store.read().historical_revision_with_budget(
-            KnowledgeCutoff {
-                frontier: 2,
-                ..cutoff
-            },
-            &mut DecodeBudget::new(&limits)
-        ),
-        Err(CellError::TemporalLeakage)
-    ));
-    let empty = KnowledgeCutoff {
-        frontier: 0,
-        ..cutoff
-    };
-    assert_eq!(
-        store
-            .read()
-            .historical_revision_with_budget(empty, &mut DecodeBudget::new(&limits))
-            .expect("empty history"),
-        Some(norn_cell::LedgerHead::genesis())
-    );
-    let mut tiny = limits;
-    tiny.max_candidate_bytes_per_commit = 0;
-    assert!(
-        store
-            .read()
-            .historical_revision_with_budget(cutoff, &mut DecodeBudget::new(&tiny))
-            .expect("budget refusal")
-            .is_none()
-    );
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
-    #[test]
-    fn selected_old_answer_reproduces_after_each_appended_correction(
-        original in any::<u64>(), corrections in prop::collection::vec(any::<u64>(),1..8), same_clock in any::<bool>(),
-    ) {
-        use norn_cell::{HistoricalEvidence, KnowledgeCutoff};
-        use norn_kernel::LogicalTime;
-        let mut store=CellStore::open_in_memory(model()).expect("store");
-        store.commit(&at_batch(10, vec![put("proof.Item","item",&original.to_string())])).expect("original");
-        let limits=ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-        let HistoricalEvidence::Found(initial)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(10),frontier:1},&mut DecodeBudget::new(&limits)).expect("initial proof") else {return Err(TestCaseError::fail("initial proof lost"))};
-        let initial=serde_json::to_vec(&*initial).expect("initial evidence bytes");
-        for (time,correction) in (11u64..).zip(corrections) {
-            let recorded=if same_clock {10} else {time};
-            store.commit(&at_batch(recorded, vec![put("proof.Item","item",&correction.to_string())])).expect("correction");
-            let HistoricalEvidence::Found(old)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(10),frontier:1},&mut DecodeBudget::new(&limits)).expect("old answer") else {return Err(TestCaseError::fail("old answer lost"))};
-            prop_assert_eq!(serde_json::to_vec(&*old).expect("reproduced evidence bytes"),initial.clone());
-            prop_assert_eq!(old.snapshot().version,1);
-            prop_assert_eq!(&old.snapshot().values.as_ref().expect("live")["value"],&Value::from(original.to_string()));
-            let HistoricalEvidence::Found(new)=store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",KnowledgeCutoff{recorded_at:LogicalTime::from_millis(recorded),frontier:time.checked_sub(9).expect("fixture frontier")},&mut DecodeBudget::new(&limits)).expect("new answer") else {return Err(TestCaseError::fail("new answer lost"))};
-            prop_assert_eq!(new.snapshot().version,time.checked_sub(9).expect("fixture version"));
-            prop_assert_eq!(&new.snapshot().values.as_ref().expect("live")["value"],&Value::from(correction.to_string()));
         }
     }
 }
@@ -2078,128 +1342,33 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     #[test]
-    fn joint_snapshot_and_colocated_hash_edits_never_replace_receipt_commitments(
-        original in any::<u64>(), bit in 0u32..64, tombstone in any::<bool>(),
+    fn snapshot_and_colocated_hash_changes_do_not_replace_receipt_commitments(
+        original in any::<u64>(), bit in 0_u32..64, tombstone in any::<bool>(),
     ) {
-        let directory=tempfile::tempdir().expect("directory"); let path=directory.path().join("cell.sqlite");
-        let mut store=CellStore::open(&path,model(),StoreOptions::default()).expect("store");
-        store.commit(&batch(vec![put("proof.Item","item",&original.to_string())])).expect("create");
-        if tombstone {store.commit(&batch(vec![delete_row("proof.Item", "item")])).expect("tombstone");}
-        let version=if tombstone {2} else {1};
-        let limits=ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-        let evidence=store.read().fact_version_evidence_with_budget(MAIN_WORLD,"proof.Item","item",version,&mut DecodeBudget::new(&limits)).expect("bound proof").expect("budget");
-        prop_assert_eq!(evidence.receipt().body.written[0].snapshot_sha256.as_deref(),Some(evidence.snapshot_sha256()));
-        let mut forged=serde_json::to_value(evidence.snapshot()).expect("snapshot");
-        forged["values"]=json!({"value":(original ^ (1u64 << bit)).to_string()});
-        let encoded=serde_json::to_string(&forged).expect("forged preimage");
-        let hash=norn_ir::canonical::HashProfile::Norn1.hash_json(&encoded).expect("coordinated forged hash");
-        let connection=rusqlite::Connection::open(&path).expect("corruption seam");
-        connection.execute("UPDATE _norn_fact_values SET snapshot=?1,hash=?2 WHERE id='item' AND version=?3",rusqlite::params![encoded,hash,i64::try_from(version).expect("version")]).expect("joint tamper");
-        prop_assert!(matches!(store.read().object_at_version(MAIN_WORLD,"proof.Item","item",version),Err(CellError::HistoricalValueUnproven(_))));
-        prop_assert!(matches!(store.read().object_at_version_with_budget(MAIN_WORLD,"proof.Item","item",version,&mut DecodeBudget::new(&limits)),Err(CellError::HistoricalValueUnproven(_))));
-        prop_assert!(matches!(store.read().fact_version_evidence_with_budget(MAIN_WORLD,"proof.Item","item",version,&mut DecodeBudget::new(&limits)),Err(CellError::HistoricalValueUnproven(_))));
-        prop_assert!(matches!(store.read().receipt_for_fact_version(MAIN_WORLD,"proof.Item","item",version),Err(CellError::HistoricalValueUnproven(_))));
-        prop_assert!(matches!(store.read().fact_evidence_known_at_with_budget(MAIN_WORLD,"proof.Item","item",norn_cell::KnowledgeCutoff{recorded_at:norn_kernel::LogicalTime::from_millis(u64::MAX),frontier:version},&mut DecodeBudget::new(&limits)),Err(CellError::HistoricalValueUnproven(_))), "joint tampering must refuse historical selection");
-        prop_assert_eq!(store.read().receipt_at(version).expect("receipt unchanged").expect("receipt"),evidence.receipt().clone());
-        drop(store);drop(connection);
-        prop_assert!(matches!(CellStore::open(&path,model(),StoreOptions::default()),Err(CellError::HistoricalValueUnproven(_))));
+        let limits = limits();
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("commitments.sqlite");
+        let mut store = disk(&path);
+        put_item(&mut store, &original.to_string());
+        if tombstone { write(&mut store, vec![item_delete()]); }
+        let version = if tombstone { 2 } else { 1 };
+        let evidence = |store: &Store| version_evidence(store, MAIN_WORLD, ITEM, ITEM_KEY, version, &limits);
+        let proof = evidence(&store).expect("proof").expect("fits");
+        prop_assert_eq!(proof.receipt().body.written[0].snapshot_sha256.as_deref(), Some(proof.snapshot_sha256()));
+        let mut forged = serde_json::to_value(proof.snapshot()).expect("snapshot");
+        forged["values"] = json!({"value": (original ^ (1_u64 << bit)).to_string()});
+        let encoded = serde_json::to_string(&forged).expect("encode forged snapshot");
+        let digest = norn_ir::canonical::HashProfile::Norn1.hash_json(&encoded).expect("snapshot digest");
+        execute_sql(&path, "UPDATE _norn_fact_values SET snapshot=?1,hash=?2 WHERE id='item' AND version=?3",
+            rusqlite::params![encoded, digest, i64::try_from(version).expect("version")]);
+        prop_assert!(unproven(&historical_object(&store, version)));
+        prop_assert!(unproven(&version_receipt(&store, MAIN_WORLD, ITEM, ITEM_KEY, version)));
+        prop_assert!(unproven(&known_evidence(&store, u64::MAX, version, &limits)));
+        let mut budget = DecodeBudget::new(&limits);
+        prop_assert!(unproven(&store.read().object_at_version_with_budget(MAIN_WORLD, ITEM, ITEM_KEY, version, &mut budget)));
+        prop_assert!(unproven(&evidence(&store)));
+        prop_assert_eq!(store.read().receipt_at(version).expect("receipt"), Some(proof.receipt().clone()));
+        drop(store);
+        prop_assert!(unproven(&CellStore::open(&path, model(), StoreOptions::default())));
     }
-}
-
-#[test]
-fn unbound_legacy_receipt_refuses_even_when_its_body_hash_is_valid() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    let mut receipt = store
-        .commit(&batch(vec![put("proof.Item", "item", "original")]))
-        .expect("commit")
-        .receipt()
-        .clone();
-    receipt.body.written[0].snapshot_sha256 = None;
-    let encoded = serde_json::to_string(&receipt.body).expect("legacy receipt");
-    receipt.hash = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(&encoded)
-        .expect("valid legacy hash");
-    let connection = rusqlite::Connection::open(path).expect("legacy seam");
-    connection
-        .execute(
-            "UPDATE _norn_receipt SET receipt=?1,receipt_hash=?2",
-            rusqlite::params![encoded, receipt.hash],
-        )
-        .expect("legacy entry");
-    assert_eq!(
-        store
-            .read()
-            .receipt_at(1)
-            .expect("receipt")
-            .expect("present"),
-        receipt
-    );
-    assert!(matches!(
-        store
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "item", 1),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-    assert!(matches!(
-        store
-            .read()
-            .receipt_for_fact_version(MAIN_WORLD, "proof.Item", "item", 1),
-        Err(CellError::HistoricalValueUnproven(_))
-    ));
-}
-
-#[test]
-fn each_intermediate_incarnation_and_tombstone_is_bound_before_receipt_hashing() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("store");
-    let outcome = store
-        .commit(&batch(vec![
-            put("proof.Item", "item", "first"),
-            put("proof.Item", "item", "second"),
-            delete_row("proof.Item", "item"),
-            delete_row("proof.Item", "item"),
-        ]))
-        .expect("atomic versions");
-    let receipt = outcome.receipt();
-    assert_eq!(receipt.body.written.len(), 4);
-    let limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
-    for row in &receipt.body.written {
-        let proof = store
-            .read()
-            .fact_version_evidence_with_budget(
-                MAIN_WORLD,
-                "proof.Item",
-                "item",
-                row.version,
-                &mut DecodeBudget::new(&limits),
-            )
-            .expect("proof")
-            .expect("budget");
-        assert_eq!(
-            row.snapshot_sha256.as_deref(),
-            Some(proof.snapshot_sha256())
-        );
-        assert_eq!(proof.receipt(), receipt);
-    }
-    drop(store);
-    let store = CellStore::open(&path, model(), StoreOptions::default()).expect("restart");
-    assert_eq!(
-        store
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "item", 1)
-            .expect("first")
-            .expect("live")
-            .values["value"],
-        Value::from("first")
-    );
-    assert!(
-        store
-            .read()
-            .object_at_version(MAIN_WORLD, "proof.Item", "item", 4)
-            .expect("tombstone")
-            .is_none()
-    );
 }
