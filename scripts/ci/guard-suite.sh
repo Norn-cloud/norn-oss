@@ -23,9 +23,24 @@ if [[ $base_sha == "$head_sha" ]]; then
 fi
 crates/norn-skeleton-guard/scripts/baseline-shrink-only.sh "$base_sha"
 crates/norn-checker/scripts/non-code-literals-shrink-only.sh "$base_sha"
-rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
-ensure_tool cargo-public-api 0.52.0 cargo-public-api
-crates/norn-skeleton-guard/scripts/public-api-boundary.sh nightly-2026-08-18
+scope=${NORN_CI_SCOPE:-full}
+public_api_changes=
+if [[ $scope == affected ]]; then
+  public_api_changes=$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
+    crates/norn-expr/ crates/norn-decisions/ vendor/zen/ Cargo.lock Cargo.toml \
+    crates/norn-skeleton-guard/scripts/public-api-boundary.sh)
+fi
+if [[ $scope != affected || -n $public_api_changes ]]; then
+  if ! command -v cargo-public-api >/dev/null 2>&1; then
+    bash scripts/ci/install-public-api.sh "$upstream/bin"
+    export PATH="$upstream/bin:$PATH"
+  fi
+  ensure_tool cargo-public-api 0.52.0 cargo-public-api
+  rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
+  crates/norn-skeleton-guard/scripts/public-api-boundary.sh nightly-2026-08-18
+else
+  echo "Public API boundary inputs are unchanged"
+fi
 ensure_tool cargo-deny 0.22.2 cargo-deny
 cargo deny --locked check
 cargo deny --locked --config "$PWD/deny.toml" "${guard[@]}" check
@@ -56,7 +71,7 @@ fi
 workspace_status=0
 (cd "$guard_dir" && "$workspace_check") || workspace_status=$?
 
-if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
+if [[ $scope == affected ]]; then
   merge_base=$(git merge-base "$base_sha" "$head_sha")
   guard_changes=$(git diff --name-only --no-renames "$merge_base" "$head_sha" -- crates/norn-skeleton-guard/)
   if [[ -z $guard_changes ]]; then
