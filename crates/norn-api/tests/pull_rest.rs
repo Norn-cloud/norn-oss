@@ -1211,7 +1211,10 @@ fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
             ..ThreeAndOne::default()
         };
         let refused = load_items(&host, &editing, "u2", None).expect_err("the pins moved");
-        assert_eq!((refused.status, refused.code.as_str()), (409, "dataset.stale_pins"));
+        assert_eq!(
+            (refused.status, refused.code.as_str()),
+            (409, "dataset.stale_pins")
+        );
     }
 }
 

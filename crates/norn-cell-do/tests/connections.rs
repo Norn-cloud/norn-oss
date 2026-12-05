@@ -668,7 +668,9 @@ fn concurrent_refreshes_make_exactly_one_token_endpoint_call() {
             })
             .collect();
         start.wait();
-        request.recv_timeout(Duration::from_secs(5)).expect("refresh requested");
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("refresh requested");
         drop(release);
         handles
             .into_iter()
@@ -1337,8 +1339,8 @@ fn proxies_are_refused_and_lookups_and_calls_are_bounded() {
         total: Duration::from_millis(600),
     };
     let (pending, lookup, release) = PendingResponse::new();
-    let egress = Egress::with_timeouts(Vec::new(), Arc::new(SlowLookup(pending)), quick)
-        .with_sleep(|_| {});
+    let egress =
+        Egress::with_timeouts(Vec::new(), Arc::new(SlowLookup(pending)), quick).with_sleep(|_| {});
     let started = Instant::now();
     let unresolved = egress.send(
         http::Request::get("https://slow.example.com/")
@@ -1346,7 +1348,9 @@ fn proxies_are_refused_and_lookups_and_calls_are_bounded() {
             .expect("request"),
     );
     drop(release);
-    lookup.recv_timeout(Duration::from_secs(2)).expect("lookup started");
+    lookup
+        .recv_timeout(Duration::from_secs(2))
+        .expect("lookup started");
     assert!(
         matches!(unresolved, Err(EgressError::Unresolved(_))),
         "{unresolved:?}"
@@ -1370,7 +1374,9 @@ fn proxies_are_refused_and_lookups_and_calls_are_bounded() {
             .expect("request"),
     );
     drop(release);
-    request.recv_timeout(Duration::from_secs(2)).expect("request started");
+    request
+        .recv_timeout(Duration::from_secs(2))
+        .expect("request started");
     assert!(matches!(late, Err(EgressError::Deadline)), "{late:?}");
     assert!(
         started.elapsed() < Duration::from_secs(2),
@@ -1447,7 +1453,9 @@ fn a_stale_refresh_never_overwrites_a_replacement() {
     let stale = std::thread::scope(|scope| {
         let refreshing =
             scope.spawn(|| conns.access_token("connection:acme.main", "acme.main", 10_000));
-        request.recv_timeout(Duration::from_secs(5)).expect("refresh requested");
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("refresh requested");
         conns
             .revoke("owner", "acme.main", false, 10_100)
             .expect("revoke");
@@ -1517,7 +1525,9 @@ fn a_disconnect_or_replacement_spends_pending_authorizations() {
     let completed = std::thread::scope(|scope| {
         let completing =
             scope.spawn(|| conns.complete("owner", "acme.main", &state, &key, &code("c3"), 3_100));
-        request.recv_timeout(Duration::from_secs(5)).expect("exchange requested");
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("exchange requested");
         conns
             .revoke("owner", "acme.main", false, 3_200)
             .expect("revoke");
@@ -1544,7 +1554,9 @@ fn a_slow_revoke_never_deletes_a_replacement() {
     let replacement = "access-token-REPLACED-0010-next";
     std::thread::scope(|scope| {
         let revoking = scope.spawn(|| conns.revoke("owner", "acme.main", true, 5_000));
-        request.recv_timeout(Duration::from_secs(5)).expect("revocation requested");
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("revocation requested");
         conns
             .set(
                 "owner",
