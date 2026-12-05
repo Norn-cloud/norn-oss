@@ -15,9 +15,10 @@ run_authoring_tests() (
   (( ${#tests[@]} )) || { echo "no authoring tests discovered" >&2; exit 1; }
   # Start the long files early, especially the docs file that builds Rust tests.
   # Workers take the next file as they finish.
+  workers=$(bun -e 'console.log(Math.min(8, require("node:os").availableParallelism()))')
   printf '%s\n' '{"version":1,"files":{"test/runnable-docs.test.ts":100000,"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000}}' \
     > "$upstream/authoring-timings.json"
-  bun test --parallel=4 --timings="$upstream/authoring-timings.json" --timeout 60000 \
+  bun test --parallel="$workers" --timings="$upstream/authoring-timings.json" --timeout 60000 \
     --reporter=junit --reporter-outfile="$upstream/authoring.xml" "${tests[@]}"
   python3 - "$upstream/authoring.xml" "${tests[@]}" <<'PYTHON'
 import collections
