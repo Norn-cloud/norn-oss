@@ -58,7 +58,6 @@ fn compare(
         diagnostics_to_json(&incremental.findings),
         diagnostics_to_json(&full)
     );
-    // A cold cache supplies independent freshly checked evidence identities.
     let fresh = AdmissionCache::new(&[7; 32], "structural", "no solver").check(pool, context);
     assert_eq!(
         incremental
@@ -237,7 +236,7 @@ fn registry_tenant_and_base_are_global_inputs() {
 }
 
 #[test]
-#[ignore = "explicit measurement; run with --ignored --nocapture"]
+#[ignore = "tracked in #143: explicit measurement; run with --ignored --nocapture"]
 fn admission_change_size_measurement() {
     let registry = registry();
     let context = EntityArtifactSetContext {

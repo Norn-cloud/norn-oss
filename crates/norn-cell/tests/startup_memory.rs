@@ -23,7 +23,7 @@ fn model() -> Model {
 const ROWS: u64 = 600;
 
 #[test]
-#[ignore = "writes a 1.2 GiB synthetic ledger; run explicitly in a disposable sandbox before the capped verifier"]
+#[ignore = "tracked in #143: writes a 1.2 GiB synthetic ledger; run explicitly in a disposable sandbox before the capped verifier"]
 fn seed_large_startup_ledger() {
     let path = std::env::var_os("NORN_STARTUP_MEMORY_CELL").expect("isolated fixture path");
     let mut store = CellStore::open(
@@ -51,7 +51,7 @@ fn seed_large_startup_ledger() {
 }
 
 #[test]
-#[ignore = "run the seeded fixture under a 1 GiB address-space cap in a disposable sandbox"]
+#[ignore = "tracked in #143: run the seeded fixture under a 1 GiB address-space cap in a disposable sandbox"]
 fn startup_verification_reopens_large_ledger_under_one_gib() {
     let path = std::env::var_os("NORN_STARTUP_MEMORY_CELL").expect("seeded fixture path");
     let store = CellStore::open(

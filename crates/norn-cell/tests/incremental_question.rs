@@ -76,7 +76,6 @@ fn measure_advance(members: usize, changed: bool) -> usize {
             scope: "synthetic".into(),
             logical_time: CLOCK,
             writes,
-            // An unrelated unpinned finding must remain only an invalidation hint.
             events: if changed { vec![] } else { vec![norn_ir::runtime::encode(&serde_json::json!({"op":"data_quality_finding","fact":{"subjects":[{"objectType":TYPE,"key":"unrelated"}]}})).expect("unrelated event")] },
             ..CommitBatch::default()
         })
@@ -121,7 +120,7 @@ fn finding_lookups_are_limited_to_changed_receipt_members() {
 }
 
 #[test]
-#[ignore = "bounded release benchmark; run explicitly, compare identical harness on base"]
+#[ignore = "tracked in #143: bounded release benchmark; run explicitly, compare identical harness on base"]
 fn bounded_finding_lookup_benchmark() {
     for members in [8, 80] {
         for changed in [false, true] {

@@ -92,13 +92,12 @@ fn median(mut values: Vec<f64>) -> f64 {
 }
 
 #[test]
-#[ignore = "a release bench"]
+#[ignore = "tracked in #143: a release bench"]
 fn ingest_rate() {
     let lines = env("NORN_INGEST_ROWS", 2_000);
     let rounds = env("NORN_INGEST_ROUNDS", 3);
     let (mut on_file, mut in_memory) = (Vec::new(), Vec::new());
     for at in 0..rounds {
-        // Alternate the two stores so drift hits both alike.
         let stores = match std::env::var("NORN_INGEST_STORE").as_deref() {
             Ok("file") => vec![true],
             Ok("memory") => vec![false],

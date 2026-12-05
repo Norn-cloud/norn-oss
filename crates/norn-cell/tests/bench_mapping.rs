@@ -90,7 +90,7 @@ fn envelopes(candidate: &Json) -> Result<Vec<ArtifactEnvelope>, String> {
 }
 
 #[test]
-#[ignore = "requires a candidate file outside the checkout"]
+#[ignore = "tracked in #143: requires a candidate file outside the checkout"]
 fn candidate_mapping_admission_and_rows() {
     let path = std::env::var("NORN_BENCH_CANDIDATE").expect("candidate path");
     let candidate: Json =

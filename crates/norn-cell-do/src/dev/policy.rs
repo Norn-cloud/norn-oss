@@ -192,7 +192,6 @@ fn store(slot: &DevActions, (compiled, reads): CompiledSet) -> Result<Vec<String
     };
     match slot.write() {
         Ok(mut guard) => *guard = stored,
-        // A poisoned slot still takes the new policy: never the old one.
         Err(poisoned) => *poisoned.into_inner() = stored,
     }
     answer
@@ -441,8 +440,6 @@ impl Authorizer for LocalDeveloper {
         }
     }
     fn verified_principal(&self, actor: &str) -> Option<RunStarter> {
-        // A local actor holds its roles (APPROVAL-1: the requester a gated
-        // call parks for and commits as).
         self.is(actor).then(|| RunStarter {
             subject: actor.to_owned(),
             actor_kind: "user".to_owned(),
@@ -570,8 +567,6 @@ impl Drop for DevPrincipals {
 impl PrincipalResolver for DevPrincipals {
     fn resolve(&self, authorization: Option<&str>, _now: u64) -> Option<String> {
         let presented = authorization.and_then(|value| value.strip_prefix("Bearer "));
-        // Every token is compared in full: equal length first, then every
-        // byte, with no early exit on a prefix or on an earlier match.
         let mut found = None;
         for (bearer, actor) in &self.sessions {
             let same = presented.is_some_and(|presented| {
@@ -586,7 +581,6 @@ impl PrincipalResolver for DevPrincipals {
                 found = Some(actor.clone());
             }
         }
-        // Every request records first, possibly nobody.
         self.slot.record(
             found
                 .as_deref()
@@ -800,7 +794,6 @@ pub(super) mod tests {
         json!({
             "irVersion": "0.1", "name": "dev.daily", "objectSet": TYPE,
             "aggregate": [{"metric": metric}],
-            // The bounded profile groups by a plain property or a week.
             "groupBy": [{"path": {"property": "region"}}],
             "window": {"start": "2026-11-01T00:00:00Z", "end": "2026-11-08T00:00:00Z"},
             "freshness": {"kind": "live", "maxAgeMs": 60000},
@@ -847,7 +840,6 @@ pub(super) mod tests {
         let host = host(dir.path());
         let metrics = DevMetrics::new([7_u8; 32], scope());
         let amount = metric(&metrics, &host, "amount", false);
-        // The metrics a question may name are listed for the reader.
         let (status, listed) = get(&host, &metrics, "/v1/questions:metrics");
         assert_eq!(status, 200, "{listed}");
         let listed = listed["metrics"].as_array().unwrap();
@@ -857,7 +849,6 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(entry["objectType"], TYPE);
         assert_eq!(entry["timeProperty"], "occurred_at");
-        // Its values share one unit: nothing to group by or fix.
         assert_eq!(entry["unitPartition"], json!([]));
         let (status, answer) = call(
             &host,
@@ -870,7 +861,6 @@ pub(super) mod tests {
         assert_eq!(rows.len(), 2, "{answer}");
         let totals: Vec<String> = rows
             .values()
-            // A total is a JSON number; its text keeps the digits.
             .map(|row| row["totals"][0].to_string())
             .collect();
         assert!(
@@ -882,7 +872,6 @@ pub(super) mod tests {
             "{totals:?}"
         );
         assert_eq!(answer["engine"].as_str(), Some("cell"));
-        // The trace of a bucket reaches the objects that contributed to it.
         let (bucket, _) = rows
             .iter()
             .find(|(_, row)| row["totals"][0].to_string().starts_with("15.5"))
@@ -894,8 +883,6 @@ pub(super) mod tests {
             &json!({"question": question(&amount), "lineageRef": answer["lineageRef"], "bucket": bucket}),
         );
         assert_eq!(status, 200, "{trace}");
-        // Exactly the bucket's facts contributed; the result it echoes still
-        // names every bucket.
         let contributed: Vec<&str> = trace["contributions"]
             .as_array()
             .unwrap()
@@ -958,7 +945,7 @@ pub(super) mod tests {
     /// Prints the exact engine's time for one ad-hoc evaluation over `n` rows
     /// and the process's peak resident memory during it (Linux only).
     #[test]
-    #[ignore = "a measurement, run by hand on the cell host"]
+    #[ignore = "tracked in #143: a measurement, run by hand on the cell host"]
     fn measure_question_scan() {
         fn status(field: &str) -> u64 {
             std::fs::read_to_string("/proc/self/status")
@@ -980,7 +967,6 @@ pub(super) mod tests {
         let amount = metric(&metrics, &host, "amount", false);
         let body = json!({"question": question(&amount)});
         let before = status("VmRSS:");
-        // Reset the peak so it measures the evaluation, not the load.
         drop(std::fs::write("/proc/self/clear_refs", "5"));
         let mut timings = Vec::new();
         for _ in 0..3 {
@@ -1040,7 +1026,6 @@ pub(super) mod tests {
             ],
             "{answer}"
         );
-        // A tuple row opens its trace by the same key.
         let key = rows
             .keys()
             .find(|key| key.contains("north"))
@@ -1063,7 +1048,6 @@ pub(super) mod tests {
         let metrics = DevMetrics::new([7_u8; 32], scope());
         let questions = metrics.questions(&host).expect("runtime");
         assert_ne!(AdHocQuestions::<NativeEngine>::definitions(&questions), []);
-        // Every derived sum answers, on whichever engine lowered it.
         for definition in AdHocQuestions::<NativeEngine>::definitions(&questions)
             .iter()
             .filter(|d| d.type_params.numerator.is_none())
@@ -1134,7 +1118,6 @@ pub(super) mod tests {
         assert_eq!(amount["count"], 3);
         assert_eq!(amount["nulls"], 0);
         assert_eq!(amount["distinct"], 3);
-        // The reader's JSON parse keeps the number, not its trailing zeros.
         let number = |value: &Value| value.as_f64().unwrap();
         assert!((number(&amount["min"]) - 5.5).abs() < 1e-9, "{amount}");
         assert!((number(&amount["max"]) - 10.0).abs() < 1e-9, "{amount}");

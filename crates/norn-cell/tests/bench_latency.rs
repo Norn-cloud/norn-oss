@@ -66,7 +66,7 @@ fn summary(mut samples: Vec<u128>) -> Value {
 }
 
 #[test]
-#[ignore = "long-running history growth measurement"]
+#[ignore = "tracked in #143: long-running history growth measurement"]
 fn governed_commit_and_law_check_latency_by_history_size() {
     let maximum: u64 = std::env::var("NORN_BENCH_MAX")
         .unwrap_or_else(|_| "1000".into())
@@ -106,7 +106,6 @@ fn governed_commit_and_law_check_latency_by_history_size() {
         .expect("model")
         .with_governing_laws(&artifacts)
         .expect("laws");
-    // Default to the system temp dir, never the crate directory under test.
     let directory = std::env::var_os("NORN_BENCH_DIR")
         .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
         .expect("directory");

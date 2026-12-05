@@ -161,7 +161,7 @@ fn emit_dir() -> PathBuf {
 }
 
 #[test]
-#[ignore = "reads an import fetched by pin; run by scripts/bench_ontology_admission.py"]
+#[ignore = "tracked in #143: reads an import fetched by pin; run by scripts/bench_ontology_admission.py"]
 fn owl_scale_admission() {
     let set = std::env::var("NORN_OWL_SCALE_SET").unwrap_or_else(|_| "owl:1".into());
     let started = Instant::now();
@@ -248,8 +248,6 @@ fn owl_scale_admission() {
             };
         }
         ("three-systems", _) => {
-            // The admitted three-systems set, as `norn-api`'s `explorer_objects.rs`
-            // and `norn-cell`'s `label_identity.rs` select it.
             let excluded = [
                 "commerce.SalesOrder.entity",
                 "core.Order.interface",
