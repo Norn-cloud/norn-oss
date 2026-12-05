@@ -6,5 +6,6 @@ case "${1:-}" in
   *) echo "supply checker or engine" >&2; exit 2 ;;
 esac
 out="$PWD/target/moon/wasm/$1"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}/wasm"
 rm -rf -- "$out"
 bash crates/norn-checker-wasm/scripts/build-pkg.sh "$out"

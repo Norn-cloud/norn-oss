@@ -100,6 +100,10 @@ tasks:
   checks:
     command: "noop"
     deps:
+      - "authoring:test"
+      - "wasm:parity"
+      - "~:clients"
+      - "rivet-rust:check"
       - "rust:clippy"
       - "guard:clippy"
       - "rust:doc"
@@ -108,10 +112,6 @@ tasks:
       - "guard:doctest"
       - "rust:features"
       - "wasm:target"
-      - "authoring:test"
-      - "~:clients"
-      - "wasm:parity"
-      - "rivet-rust:check"
     options:
       cache: false
   all:

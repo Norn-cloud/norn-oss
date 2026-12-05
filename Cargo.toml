@@ -169,6 +169,17 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The authoring suite repeatedly invokes the native TypeScript compiler and
+# formatter. Optimize their hot code while keeping dev assertions and checks.
+[profile.dev.package.norn-authoring]
+opt-level = 1
+
+[profile.dev.package.tsrs_checker]
+opt-level = 1
+
+[profile.dev.package.tsrs_parser]
+opt-level = 1
+
 # Keep the default test profile at opt-level = 0 so most integration
 # test binaries compile and link fast, while optimizing the hot workspace
 # library crates and inner-loop dependencies (cached in remote mbx).

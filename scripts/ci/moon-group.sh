@@ -12,10 +12,11 @@ set -euo pipefail
 group=${1:?supply a task group}
 shift
 cd "$(git rev-parse --show-toplevel)"
-targets_text=$(python3 scripts/ci/affected.py targets "$group")
-mapfile -t targets <<< "$targets_text"
+selection=$(python3 scripts/ci/affected.py selection "$group")
+mapfile -t selection_lines <<< "$selection"
+targets=("${selection_lines[@]:1}")
 if [[ ${NORN_CI_SCOPE:-full} == affected ]]; then
-  NORN_CI_CRATES=$(python3 scripts/ci/affected.py crates)
+  NORN_CI_CRATES=${selection_lines[0]}
   export NORN_CI_CRATES
   echo "::notice title=Affected $group::targets: ${targets[*]:-none}; crates: ${NORN_CI_CRATES:-all}"
 fi

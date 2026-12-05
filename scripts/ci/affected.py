@@ -17,6 +17,7 @@ sources, fixtures, generators: `rust:shared`) selects every crate.
 
     affected.py groups          JSON list of the task groups that have work, for the matrix
     affected.py targets GROUP   the Moon targets GROUP runs, one per line
+    affected.py selection GROUP selected crates on the first line, followed by the group's targets
     affected.py crates          the selected Cargo packages, space-separated ("" = all, "none")
     affected.py cargo-args      Cargo package arguments for NORN_CI_CRATES, one per line
     affected.py report          the plan as Markdown
@@ -206,6 +207,7 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("groups").add_argument("--summary", type=Path)
     sub.add_parser("targets").add_argument("group")
+    sub.add_parser("selection").add_argument("group")
     sub.add_parser("crates")
     sub.add_parser("cargo-args")
     sub.add_parser("report")
@@ -219,7 +221,10 @@ def main(argv=None) -> int:
         if args.summary:
             with args.summary.open("a", encoding="utf-8") as summary:
                 print(report(plan), file=summary)
-    elif args.command == "targets":
+    elif args.command in {"targets", "selection"}:
+        if args.command == "selection":
+            crates = plan.crates()
+            print("" if crates is None else " ".join(crates) or "none")
         print("\n".join(plan.targets(args.group)))
     elif args.command == "crates":
         crates = plan.crates()

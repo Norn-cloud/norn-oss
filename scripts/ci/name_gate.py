@@ -270,8 +270,12 @@ def main(argv: list[str]) -> int:
             workers = min(os.cpu_count() or 1, 8)
             if len(items) >= 64 and workers > 1:
                 chunks: list[list[tuple[str, bytes]]] = [[] for _ in range(workers)]
-                for idx, item in enumerate(items):
-                    chunks[idx % workers].append(item)
+                sizes = [0] * workers
+                # Balance by bytes because a few large fixtures dominate scanning.
+                for item in sorted(items, key=lambda item: len(item[1]), reverse=True):
+                    idx = sizes.index(min(sizes))
+                    chunks[idx].append(item)
+                    sizes[idx] += len(item[1])
                 with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker, initargs=(document,)) as pool:
                     for batch_problems in pool.map(_scan_batch, chunks):
                         problems += batch_problems
