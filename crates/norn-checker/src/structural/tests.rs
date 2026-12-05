@@ -395,4 +395,119 @@ mod suite {
             report.base_matches
         );
     }
+
+    #[allow(clippy::expect_used, reason = "test fixture envelope must decode")]
+    fn mk(id: &str, props: &Value, waivers: Value) -> ArtifactEnvelope {
+        let mut def = json!({"name": id, "properties": props});
+        if waivers.as_array().is_some_and(|a| !a.is_empty()) {
+            def["distinctFrom"] = waivers;
+        }
+        crate::decode_artifact_json(&json!({
+            "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "demo",
+            "name": id, "version": "0.1.0", "lifecycle": "draft",
+            "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk", "sourcePath": "demo.ts"},
+            "payload": {"entityVersion": "2.0", "objectType": def}
+        }))
+        .expect("entity envelope")
+    }
+
+    #[test]
+    fn non_trivial_duplicate_classification_and_distinct_from_waivers() {
+        use NonTrivialDuplicateKind as K;
+        let lk = json!([prop("id", "text"), prop("name", "text")]);
+        let lr = analyze_structural_with_base(
+            &[
+                mk("demo.TaxCategory", &lk, json!([])),
+                mk("demo.Season", &lk, json!([])),
+            ],
+            &[mk("base.Currency", &lk, json!([]))],
+        );
+        assert_eq!(
+            (
+                lr.fingerprints.len(),
+                lr.exact_clusters.len(),
+                lr.non_trivial_duplicates.len()
+            ),
+            (2, 1, 0)
+        );
+        assert_eq!(
+            lr.to_json_value().get("nonTrivialDuplicates"),
+            Some(&json!([]))
+        );
+
+        let bp = json!(
+            (0..10)
+                .map(|i| prop(&format!("f{i}"), if i == 0 { "text" } else { "integer" }))
+                .collect::<Vec<_>>()
+        );
+        let mut np = bp.as_array().cloned().unwrap_or_default();
+        np.push(prop("extra_note", "text"));
+        let np = Value::Array(np);
+        let rep = analyze_structural_with_base(
+            &[
+                mk("demo.PayA", &bp, json!([])),
+                mk("demo.PayB", &bp, json!([])),
+                mk("demo.PayNear", &np, json!([])),
+            ],
+            &[mk("base.Payment", &bp, json!([]))],
+        );
+        for (k, l, r, min) in [
+            (K::CandidateExact, "demo.PayA", "demo.PayB", 10_000),
+            (
+                K::CandidateNear,
+                "demo.PayA",
+                "demo.PayNear",
+                NON_TRIVIAL_NEAR_DUPLICATE_BPS,
+            ),
+            (K::BaseDuplicate, "demo.PayA", "base.Payment", 10_000),
+            (
+                K::BaseDuplicate,
+                "demo.PayNear",
+                "base.Payment",
+                NON_TRIVIAL_NEAR_DUPLICATE_BPS,
+            ),
+        ] {
+            assert!(rep.non_trivial_duplicates.iter().any(|x| x.kind == k
+                && x.left_id == l
+                && x.right_id == r
+                && x.similarity_bps >= min
+                && !x.waived));
+        }
+
+        let wa = json!([{"target": "demo.PayA", "reason": "self"}, {"target": "demo.PayB", "reason": "   "}, {"target": "base.Payment", "reason": "  Settlement ledger  "}]);
+        let wb = json!([{"target": "demo.PayA", "reason": "Regulatory boundary"}]);
+        let waived = analyze_structural_with_base(
+            &[mk("demo.PayA", &bp, wa), mk("demo.PayB", &bp, wb)],
+            &[mk("base.Payment", &bp, json!([]))],
+        );
+        assert_eq!(waived.exact_clusters.len(), 1);
+        for (k, want) in [
+            (K::CandidateExact, "Regulatory boundary"),
+            (K::BaseDuplicate, "Settlement ledger"),
+        ] {
+            let found = waived
+                .non_trivial_duplicates
+                .iter()
+                .find(|x| x.kind == k && x.left_id == "demo.PayA")
+                .map(|x| (x.waived, x.waiver_reason.as_deref()));
+            assert_eq!(found, Some((true, Some(want))));
+        }
+
+        let blank = analyze_structural(&[
+            mk(
+                "demo.PayA",
+                &bp,
+                json!([{"target": "demo.PayB", "reason": " \t "}]),
+            ),
+            mk("demo.PayB", &bp, json!([])),
+        ]);
+        assert_eq!(
+            blank
+                .non_trivial_duplicates
+                .first()
+                .map(|x| (x.waived, x.waiver_reason.as_deref())),
+            Some((false, None))
+        );
+    }
 }

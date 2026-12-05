@@ -70,6 +70,9 @@ pub(crate) struct CheckArgs {
     /// Refuse governed or protected entity types that omit an explicit `norn.read` policy rule.
     #[arg(long)]
     pub(crate) forbid_unscoped_reads: bool,
+    /// Refuse artifact sets with unwaived non-trivial `STRUCT-FP-1` duplicate Objects.
+    #[arg(long)]
+    pub(crate) forbid_structural_duplicates: bool,
     /// Refuse artifact sets that violate capability-gated L1/L2 admission or strict domain anchoring.
     #[arg(long)]
     pub(crate) strict_anchoring: bool,
@@ -350,11 +353,15 @@ fn run_check_args_with_boundary(
         })
     };
     let strict_anchoring = args.strict_anchoring || run.strict_anchoring;
+    let forbid_structural_duplicates = args.forbid_structural_duplicates || strict_anchoring;
     if args.forbid_unscoped_reads {
         run = red_team::enforce_scoped_reads(run);
     }
     if strict_anchoring {
         run = red_team::enforce_strict_anchoring(run);
+    }
+    if forbid_structural_duplicates {
+        run = red_team::enforce_structural_duplicates(run);
     }
     run
 }

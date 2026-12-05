@@ -268,6 +268,7 @@ struct Summaries {
     obligations: Option<Value>,
     red_team: Option<Value>,
     anchoring: Option<Value>,
+    structural_duplicates: Option<Value>,
     law_honesty: Option<Value>,
     grades: Option<Value>,
 }
@@ -278,6 +279,9 @@ impl Summaries {
             obligations: report.get("obligations").map(obligations_summary),
             red_team: report.get("redTeam").map(red_team_summary),
             anchoring: report.get("anchoring").map(anchoring_summary),
+            structural_duplicates: report
+                .get("structural")
+                .and_then(structural_duplicates_summary),
             law_honesty: law_honesty.map(law_honesty_summary),
             grades: grades.map(crate::check_grades::summary),
         }
@@ -342,6 +346,52 @@ fn anchoring_summary(value: &Value) -> Value {
     })
 }
 
+fn structural_duplicates_summary(value: &Value) -> Option<Value> {
+    if let Some(unavail) = unavailable(value) {
+        return Some(unavail);
+    }
+    let items = value
+        .get("nonTrivialDuplicates")
+        .and_then(Value::as_array)?;
+    let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut pairs: Vec<String> = Vec::new();
+    let mut total = 0_usize;
+    for item in items {
+        if item.get("waived").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        total = total.saturating_add(1);
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("candidate_exact");
+        let slot = by_kind.entry(kind).or_default();
+        *slot = slot.saturating_add(1);
+        if pairs.len() < 8 {
+            let left = item
+                .get("leftId")
+                .and_then(Value::as_str)
+                .unwrap_or("<unknown>");
+            let right = item
+                .get("rightId")
+                .and_then(Value::as_str)
+                .unwrap_or("<unknown>");
+            let bps = item
+                .get("similarityBps")
+                .and_then(Value::as_u64)
+                .unwrap_or(10_000);
+            pairs.push(format!("{left} ~ {right} ({bps} bps)"));
+        }
+    }
+    (total > 0).then(|| {
+        json!({
+            "unwaived": total,
+            "byKind": by_kind,
+            "pairs": pairs,
+        })
+    })
+}
+
 fn law_honesty_summary(entries: &[LawHonestyEntry]) -> Value {
     let mut by_enforcement: BTreeMap<&str, usize> = BTreeMap::new();
     let mut by_proof: BTreeMap<&str, usize> = BTreeMap::new();
@@ -392,6 +442,9 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
     });
     if let (Some(map), Some(anchoring)) = (out.as_object_mut(), &summaries.anchoring) {
         map.insert("anchoringSummary".to_owned(), anchoring.clone());
+    }
+    if let (Some(map), Some(structural)) = (out.as_object_mut(), &summaries.structural_duplicates) {
+        map.insert("structuralDuplicatesSummary".to_owned(), structural.clone());
     }
     out
 }
@@ -506,6 +559,34 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
                 counts_line(summary.get("byCode"))
             )
         }));
+    }
+    if let Some(summary) = &summaries.structural_duplicates {
+        lines.push(
+            unavailable_line("structuralDuplicates", summary).unwrap_or_else(|| {
+                let total = summary.get("unwaived").and_then(Value::as_u64).unwrap_or(0);
+                let pairs: Vec<&str> = summary
+                    .get("pairs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let detail = if pairs.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", pairs.join(", "))
+                };
+                format!(
+                    "structuralDuplicates: {}{}{detail}",
+                    plural(
+                        usize::try_from(total).unwrap_or(usize::MAX),
+                        "unwaived non-trivial duplicate",
+                        "unwaived non-trivial duplicates"
+                    ),
+                    counts_line(summary.get("byKind"))
+                )
+            }),
+        );
     }
     if let Some(summary) = &summaries.law_honesty {
         let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);

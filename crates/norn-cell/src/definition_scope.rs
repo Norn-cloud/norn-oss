@@ -344,6 +344,7 @@ fn kernel_record_type(name: &str, text: &[&str], json: &[&str]) -> ObjectTypeDef
         lifecycles: vec![],
         markings: vec![],
         accounting_leg: None,
+        distinct_from: vec![],
     }
 }
 

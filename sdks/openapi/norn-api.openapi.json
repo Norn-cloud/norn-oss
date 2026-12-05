@@ -17246,6 +17246,26 @@
         },
         "additionalProperties": false
       },
+      "NornIrDistinctFromWaiver": {
+        "type": "object",
+        "description": "Auditable waiver declaring why an object type is intentionally distinct\nfrom another structurally similar or isomorphic object type (`STRUCT-FP-1`).",
+        "required": [
+          "target",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Non-empty, human-reviewable rationale explaining the distinction."
+          },
+          "target": {
+            "type": "string",
+            "description": "Qualified name of the object type this type is declared distinct from.",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*\\.[A-Z][A-Za-z0-9]*$"
+          }
+        },
+        "additionalProperties": false
+      },
       "NornIrEffectiveLawInstance": {
         "type": "object",
         "title": "EffectiveLawInstance",
@@ -24672,6 +24692,13 @@
           },
           "description": {
             "type": "string"
+          },
+          "distinctFrom": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIrDistinctFromWaiver"
+            },
+            "description": "Auditable waivers declaring intentional structural distinction from\nnamed object types (`STRUCT-FP-1`). Omitted when empty."
           },
           "extends": {
             "type": "string",

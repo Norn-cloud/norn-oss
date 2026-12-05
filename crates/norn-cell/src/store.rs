@@ -3807,6 +3807,7 @@ mod identity_history_tests {
                 lifecycles: vec![],
                 markings: vec![],
                 accounting_leg: None,
+                distinct_from: vec![],
             }],
             property_types: vec![],
             interfaces: vec![],

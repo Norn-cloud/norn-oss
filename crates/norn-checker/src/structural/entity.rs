@@ -71,6 +71,7 @@ fn object_shape(
             "lifecycles",
             "invariants",
             "immutable",
+            "distinctFrom",
         ],
     );
     let owner = graph.add_node("objectType");
@@ -522,6 +523,13 @@ pub(super) fn is_object(unit: &IndexedUnit) -> bool {
     unit.contract
         .as_ref()
         .is_some_and(|contract| matches!(contract.definition, Definition::Object(_)))
+}
+
+pub(super) fn object_def(unit: &IndexedUnit) -> Option<&ObjectTypeDef> {
+    match &unit.contract.as_ref()?.definition {
+        Definition::Object(def) => Some(def.as_ref()),
+        Definition::Interface(_) => None,
+    }
 }
 
 pub(super) fn is_interface(unit: &IndexedUnit) -> bool {

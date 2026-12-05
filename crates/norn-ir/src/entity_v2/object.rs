@@ -218,6 +218,25 @@ pub struct ObjectTypeDef {
     /// Inherited by subtypes. Omitted for object types that are not GL legs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounting_leg: Option<AccountingLegDeclaration>,
+    /// Auditable waivers declaring intentional structural distinction from
+    /// named object types (`STRUCT-FP-1`). Omitted when empty.
+    #[serde(
+        default,
+        rename = "distinctFrom",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub distinct_from: Vec<DistinctFromWaiver>,
+}
+
+/// Auditable waiver declaring why an object type is intentionally distinct
+/// from another structurally similar or isomorphic object type (`STRUCT-FP-1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DistinctFromWaiver {
+    /// Qualified name of the object type this type is declared distinct from.
+    pub target: ObjectTypeName,
+    /// Non-empty, human-reviewable rationale explaining the distinction.
+    pub reason: String,
 }
 
 /// A declared, parent-owned ordered collection of child objects.

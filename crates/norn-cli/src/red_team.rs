@@ -259,6 +259,109 @@ pub(crate) fn enforce_strict_anchoring(
     run
 }
 
+fn structural_duplicate_diagnostic(item: &Value) -> Value {
+    let kind = item
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("candidate_exact");
+    let left_id = item
+        .get("leftId")
+        .and_then(Value::as_str)
+        .unwrap_or("<unknown>");
+    let right_id = item
+        .get("rightId")
+        .and_then(Value::as_str)
+        .unwrap_or("<unknown>");
+    let similarity_bps = item
+        .get("similarityBps")
+        .and_then(Value::as_u64)
+        .unwrap_or(10_000);
+    let message = if kind == "base_duplicate" {
+        format!(
+            "non-trivial structural duplicate ({kind}, {similarity_bps} bps): `{left_id}` duplicates --base Object `{right_id}`"
+        )
+    } else {
+        format!(
+            "non-trivial structural duplicate ({kind}, {similarity_bps} bps): `{left_id}` duplicates `{right_id}`"
+        )
+    };
+    let remediation = format!(
+        "Consolidate `{left_id}` and `{right_id}` (or reuse/extend `{right_id}`), or add an auditable waiver `distinctFrom: [{{ target: \"{right_id}\", reason: \"<why intentionally separate>\" }}]` on `{left_id}`"
+    );
+    serde_json::json!({
+        "severity": "error",
+        "code": "NORN-STRUCTURAL-DUPLICATE",
+        "artifactId": left_id,
+        "message": message,
+        "fix": remediation,
+        "remediation": remediation,
+    })
+}
+
+/// Promote unwaived `structural.nonTrivialDuplicates` entries to hard check
+/// refusals when `--forbid-structural-duplicates` or `--strict-anchoring`
+/// (including `norn.json` `strictAnchoring: true`) is active.
+pub(crate) fn enforce_structural_duplicates(
+    mut run: crate::check_render::CheckRun,
+) -> crate::check_render::CheckRun {
+    if run.output.stdout.is_empty() {
+        return run;
+    }
+    let Ok(mut report) = serde_json::from_str::<Value>(&run.output.stdout) else {
+        return run;
+    };
+    let Some(structural) = report.get("structural").cloned() else {
+        return run;
+    };
+    let added: Vec<Value> =
+        if structural.get("status").and_then(Value::as_str) == Some("unavailable") {
+            let reason = structural
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("structural analysis unavailable");
+            vec![serde_json::json!({
+                "severity": "error",
+                "code": "NORN-STRUCTURAL-DUPLICATE",
+                "artifactId": Value::Null,
+                "message": format!("strict structural duplicate check failed closed: {reason}"),
+            })]
+        } else {
+            structural
+                .get("nonTrivialDuplicates")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|item| item.get("waived").and_then(Value::as_bool) != Some(true))
+                .map(structural_duplicate_diagnostic)
+                .collect()
+        };
+    if added.is_empty() {
+        return run;
+    }
+    if let Some(object) = report.as_object_mut() {
+        object.insert("admitted".to_owned(), Value::Bool(false));
+        object.insert("receipt".to_owned(), Value::Null);
+        object.insert("receiptSha256".to_owned(), Value::Null);
+        let diagnostics = object
+            .entry("diagnostics".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = diagnostics.as_array_mut() {
+            list.extend(added);
+        } else if let Some(list) = diagnostics
+            .as_object_mut()
+            .and_then(|map| map.get_mut("diagnostics"))
+            .and_then(Value::as_array_mut)
+        {
+            list.extend(added);
+        }
+    }
+    if let Ok(encoded) = serde_json::to_string(&report) {
+        run.output.stdout = encoded;
+        run.output.exit_code = 1;
+    }
+    run
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -321,75 +424,58 @@ mod tests {
         let scratch = Scratch::new("artifacts")?;
         let crm_ir = tools_norn_ts_root().join("fixtures/definitions/crm.ir.json");
         let context_path = scratch.write("context.json", "{}")?;
-
         let (report_json, admitted) = run_check(&crm_ir, &context_path)?;
-        assert!(admitted, "expected crm.ir.json to admit: {report_json}");
+        assert!(admitted, "{report_json}");
 
         let report: Value = serde_json::from_str(&report_json)?;
         assert_eq!(
-            report.get("format").and_then(Value::as_str),
-            Some(norn_checker_wasm::CHECK_FORMAT)
+            report.get("format"),
+            Some(&json!(norn_checker_wasm::CHECK_FORMAT))
         );
-        assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
-        assert!(report.get("receipt").is_some_and(Value::is_object));
+        assert_eq!(report.get("admitted"), Some(&json!(true)));
         assert!(
-            report
-                .get("receiptSha256")
-                .and_then(Value::as_str)
-                .is_some()
+            report.get("receipt").is_some_and(Value::is_object)
+                && report.get("receiptSha256").is_some_and(Value::is_string)
         );
 
         let red_team = report
             .get("redTeam")
             .and_then(Value::as_object)
-            .ok_or("admitted norn check --artifacts output must include redTeam")?;
-        assert!(red_team.get("evaluationErrors").is_none());
-        assert!(red_team.get("decodeErrors").is_none());
+            .ok_or("missing redTeam")?;
         assert!(
-            red_team
-                .get("scopeConfinement")
-                .is_some_and(Value::is_array)
+            red_team.get("evaluationErrors").is_none() && red_team.get("decodeErrors").is_none()
         );
-        assert!(
-            red_team
-                .get("unauthenticatedSettlements")
-                .is_some_and(Value::is_array)
-        );
-        assert!(
-            red_team
-                .get("selfRatifiableTransitions")
-                .is_some_and(Value::is_array)
-        );
+        for key in [
+            "scopeConfinement",
+            "unauthenticatedSettlements",
+            "selfRatifiableTransitions",
+        ] {
+            assert!(red_team.get(key).is_some_and(Value::is_array));
+        }
         let unconstrained = red_team
             .get("unconstrainedWrites")
             .and_then(Value::as_array)
-            .ok_or("missing redTeam.unconstrainedWrites")?;
-        assert!(
-            unconstrained.contains(&json!({
-                "actionId": "crm.contact.upsert",
-                "objectType": "crm.Contact",
-                "property": "email",
-            })),
-            "expected crm.Contact.email unconstrained write finding, got: {red_team:?}"
-        );
+            .ok_or("missing unconstrainedWrites")?;
+        assert!(unconstrained.contains(
+            &json!({"actionId":"crm.contact.upsert","objectType":"crm.Contact","property":"email"})
+        ));
         let obligations = report
             .get("obligations")
             .and_then(Value::as_object)
-            .ok_or("admitted norn check --artifacts output must include obligations")?;
+            .ok_or("missing obligations")?;
         assert_eq!(
-            obligations.get("format").and_then(Value::as_str),
-            Some(norn_checker_wasm::OBLIGATIONS_SUMMARY_FORMAT)
+            obligations.get("format"),
+            Some(&json!(norn_checker_wasm::OBLIGATIONS_SUMMARY_FORMAT))
         );
         assert_eq!(
-            obligations.get("status").and_then(Value::as_str),
-            Some("generated_unproved")
+            obligations.get("status"),
+            Some(&json!("generated_unproved"))
         );
         assert!(
             obligations
                 .get("totalGoals")
                 .and_then(Value::as_u64)
-                .is_some_and(|n| n > 0),
-            "expected lifecycle obligations for crm.ir.json, got: {obligations:?}"
+                .is_some_and(|n| n > 0)
         );
         Ok(())
     }
@@ -398,7 +484,6 @@ mod tests {
     fn check_source_ts_auto_runs_red_team_without_opt_in_flag() -> TestResult {
         let ts_root = tools_norn_ts_root();
         let crm_source = ts_root.join("fixtures/definitions/crm.source.ts");
-
         let checked = execute_check_source(&CheckSourceRequest {
             source: &crm_source,
             context: None,
@@ -411,31 +496,21 @@ mod tests {
         });
         assert_eq!(
             checked.exit_code, 0,
-            "advisory red-team findings must not fail exit code: stdout={} stderr={}",
+            "{} {}",
             checked.stdout, checked.stderr
         );
-
         let report: Value = serde_json::from_str(&checked.stdout)?;
-        assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
-        let unconstrained = report
+        assert_eq!(report.get("admitted"), Some(&json!(true)));
+        let unc = report
             .pointer("/redTeam/unconstrainedWrites")
             .and_then(Value::as_array)
-            .ok_or(
-                "admitted norn check --source output must include redTeam.unconstrainedWrites",
-            )?;
-        assert!(
-            unconstrained.contains(&json!({
-                "actionId": "crm.contact.upsert",
-                "objectType": "crm.Contact",
-                "property": "email",
-            })),
-            "expected crm.Contact.email unconstrained write finding, got: {report}"
-        );
+            .ok_or("missing unconstrainedWrites")?;
+        assert!(unc.contains(
+            &json!({"actionId":"crm.contact.upsert","objectType":"crm.Contact","property":"email"})
+        ));
         assert_eq!(
-            report
-                .pointer("/obligations/status")
-                .and_then(Value::as_str),
-            Some("generated_unproved")
+            report.pointer("/obligations/status"),
+            Some(&json!("generated_unproved"))
         );
         Ok(())
     }
@@ -598,6 +673,7 @@ export const Item = Norn.type({
             env: env.map(str::to_owned),
             forbid_unsafe_zen: false,
             forbid_unscoped_reads: false,
+            forbid_structural_duplicates: false,
             strict_anchoring,
             tool_root: Some(tool_root),
             format: crate::check_render::CheckFormat::Json,
@@ -620,6 +696,8 @@ export const Item = Norn.type({
 })
 "#,
         )?;
+        let render_txt =
+            |s: &str| crate::check_render::render(s, crate::check_render::CheckFormat::Text, None);
         let advisory = crate::run_check_args(&strict_check_args(
             bare.clone(),
             Some("org_demo"),
@@ -627,24 +705,15 @@ export const Item = Norn.type({
             false,
             ts_root.clone(),
         ));
-        assert_eq!(
-            advisory.exit_code, 0,
-            "advisory check failed: {}",
-            advisory.stderr
-        );
+        assert_eq!(advisory.exit_code, 0, "{}", advisory.stderr);
         let adv_json: Value = serde_json::from_str(&advisory.stdout)?;
         assert_eq!(
             adv_json.pointer("/anchoring/count").and_then(Value::as_u64),
             Some(1)
         );
-        let adv_text = crate::check_render::render(
-            &advisory.stdout,
-            crate::check_render::CheckFormat::Text,
-            None,
-        );
         assert!(
-            adv_text.contains("anchoring: 1 finding (anchoring.domain.unanchored_object 1)"),
-            "{adv_text}"
+            render_txt(&advisory.stdout)
+                .contains("anchoring: 1 finding (anchoring.domain.unanchored_object 1)")
         );
 
         let strict = crate::run_check_args(&strict_check_args(
@@ -654,43 +723,28 @@ export const Item = Norn.type({
             true,
             ts_root.clone(),
         ));
+        assert_eq!(strict.exit_code, 1, "{}", strict.stdout);
+        let sj: Value = serde_json::from_str(&strict.stdout)?;
         assert_eq!(
-            strict.exit_code, 1,
-            "strict anchoring must refuse: {}",
-            strict.stdout
+            (
+                sj.get("admitted"),
+                sj.get("receipt"),
+                sj.get("receiptSha256")
+            ),
+            (Some(&json!(false)), Some(&Value::Null), Some(&Value::Null))
         );
-        let strict_json: Value = serde_json::from_str(&strict.stdout)?;
         assert_eq!(
-            strict_json.get("admitted").and_then(Value::as_bool),
-            Some(false)
+            sj.pointer("/diagnostics/diagnostics/0/code"),
+            Some(&json!("anchoring.domain.unanchored_object"))
         );
-        assert_eq!(strict_json.get("receipt"), Some(&Value::Null));
-        assert_eq!(strict_json.get("receiptSha256"), Some(&Value::Null));
-        assert_eq!(
-            strict_json
-                .pointer("/diagnostics/diagnostics/0/code")
-                .and_then(Value::as_str),
-            Some("anchoring.domain.unanchored_object")
-        );
-        let rendered = crate::check_render::render(
-            &strict.stdout,
-            crate::check_render::CheckFormat::Text,
-            None,
-        );
+        let rendered = render_txt(&strict.stdout);
         assert!(
-            rendered.contains("REFUSED: 1 diagnostic (1 error)"),
-            "{rendered}"
+            rendered.contains("REFUSED: 1 diagnostic (1 error)")
+                && rendered.contains("anchoring.domain.unanchored_object")
+                && rendered.contains("  fix: ")
         );
-        assert!(
-            rendered.contains("anchoring.domain.unanchored_object"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("  fix: "), "{rendered}");
 
-        scratch.write(
-            "norn.json",
-            r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#,
-        )?;
+        scratch.write("norn.json", r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#)?;
         let from_manifest = crate::run_check_args(&strict_check_args(
             scratch.0.clone(),
             None,
@@ -698,10 +752,130 @@ export const Item = Norn.type({
             false,
             ts_root,
         ));
+        assert_eq!(from_manifest.exit_code, 1, "{}", from_manifest.stdout);
+        Ok(())
+    }
+
+    #[test]
+    fn strict_structural_clone_refusal_and_waivers() -> TestResult {
+        let scratch = Scratch::new("structural-clones")?;
+        let env = |id: &str, payload: Value| json!({"irVersion":"0.1","artifactId":format!("{id}.entity"),"kind":"entity","namespace":id.split('.').next().unwrap_or("demo"),"name":id,"version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"d.ts"},"payload":payload});
+        let obj = |id: &str, props: &Value, waivers: Value| {
+            let mut o = json!({"name":id,"implements":["core.Agent"],"properties":props,"identity":[{"name":"primary","properties":["id"]}]});
+            if waivers.as_array().is_some_and(|a| !a.is_empty()) {
+                o["distinctFrom"] = waivers;
+            }
+            env(id, json!({"entityVersion":"2.0","objectType":o}))
+        };
+        let agent = env(
+            "core.Agent",
+            json!({"entityVersion":"2.0","interface":{"name":"core.Agent","properties":[{"id":"id","type":{"kind":"text"}}]}}),
+        );
+        let run = |art: PathBuf, base: PathBuf, dups: bool, anchor: bool| {
+            crate::run_check_args(&crate::CheckArgs {
+                artifacts: Some(art),
+                context: None,
+                base: vec![base],
+                source: None,
+                org: Some("org_demo".to_owned()),
+                env: Some("dev".to_owned()),
+                forbid_unsafe_zen: false,
+                forbid_unscoped_reads: false,
+                forbid_structural_duplicates: dups,
+                strict_anchoring: anchor,
+                tool_root: None,
+                format: crate::check_render::CheckFormat::Json,
+                json: false,
+            })
+        };
+        let b0 = scratch.write("b0.json", &json!([agent]).to_string())?;
+        let lk = json!([{"id":"id","type":{"kind":"text"}},{"id":"name","type":{"kind":"text"}}]);
+        let lp = scratch.write(
+            "l.json",
+            &json!([
+                obj("demo.TaxCategory", &lk, json!([])),
+                obj("demo.Season", &lk, json!([]))
+            ])
+            .to_string(),
+        )?;
+        assert_eq!(run(lp, b0.clone(), true, true).exit_code, 0);
+
+        let ps: Value = json!((0..10).map(|i| json!({"id":if i==0{"id".to_owned()}else{format!("f{i}")},"type":{"kind":if i==0{"text"}else{"integer"}}})).collect::<Vec<_>>());
+        let mut near = ps.as_array().cloned().unwrap_or_default();
+        near.push(json!({"id":"extra_note","type":{"kind":"text"}}));
+        let dp = scratch.write(
+            "d.json",
+            &json!([
+                obj("demo.OrderA", &ps, json!([])),
+                obj("demo.OrderB", &ps, json!([])),
+                obj("demo.OrderNear", &Value::Array(near), json!([]))
+            ])
+            .to_string(),
+        )?;
+        for (dups, anchor) in [(true, false), (false, true)] {
+            let out = run(dp.clone(), b0.clone(), dups, anchor);
+            assert_eq!(out.exit_code, 1, "{}", out.stdout);
+            let p: Value = serde_json::from_str(&out.stdout)?;
+            assert_eq!(
+                (p.get("admitted"), p.get("receipt"), p.get("receiptSha256")),
+                (Some(&json!(false)), Some(&Value::Null), Some(&Value::Null))
+            );
+            assert!(
+                p.pointer("/diagnostics/diagnostics")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ds| ds
+                        .iter()
+                        .any(|d| d.get("code") == Some(&json!("NORN-STRUCTURAL-DUPLICATE"))))
+            );
+            let txt = crate::check_render::render(
+                &out.stdout,
+                crate::check_render::CheckFormat::Text,
+                None,
+            );
+            assert!(
+                txt.contains("NORN-STRUCTURAL-DUPLICATE") && txt.contains("structuralDuplicates:")
+            );
+            let cmp: Value = serde_json::from_str(&crate::check_render::render(
+                &out.stdout,
+                crate::check_render::CheckFormat::Compact,
+                None,
+            ))?;
+            assert!(
+                cmp.pointer("/structuralDuplicatesSummary/unwaived")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n >= 2)
+            );
+        }
+
+        let b1 = scratch.write(
+            "b1.json",
+            &json!([agent, obj("base.LedgerEntry", &ps, json!([]))]).to_string(),
+        )?;
+        let bw = scratch.write(
+            "bw.json",
+            &json!([obj(
+                "demo.LedgerCopy",
+                &ps,
+                json!([{"target":"base.LedgerEntry","reason":"  "}])
+            )])
+            .to_string(),
+        )?;
+        assert_eq!(run(bw, b1.clone(), true, true).exit_code, 1);
+        let vw = scratch.write(
+            "vw.json",
+            &json!([obj(
+                "demo.LedgerCopy",
+                &ps,
+                json!([{"target":"base.LedgerEntry","reason":"Statutory subledger"}])
+            )])
+            .to_string(),
+        )?;
+        let ok = run(vw, b1, true, true);
+        assert_eq!(ok.exit_code, 0, "{}", ok.stdout);
         assert_eq!(
-            from_manifest.exit_code, 1,
-            "norn.json strictAnchoring must refuse: {}",
-            from_manifest.stdout
+            serde_json::from_str::<Value>(&ok.stdout)?
+                .pointer("/structural/nonTrivialDuplicates/0/waived"),
+            Some(&json!(true))
         );
         Ok(())
     }
