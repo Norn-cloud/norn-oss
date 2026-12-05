@@ -56,6 +56,21 @@
     "agent.validation.unknown_model": {
       "message": "model {$model} is not in the model allowlist"
     },
+    "anchoring.capability.hierarchy_requires_acyclic": {
+      "message": "object type {$object_type} declares self-referential hierarchy link {$link} without acyclic: true"
+    },
+    "anchoring.capability.interval_requires_time_interval": {
+      "message": "temporal interval capability in {$source} targets object type {$target} without core.TimeInterval ancestry"
+    },
+    "anchoring.capability.ledger_requires_rea": {
+      "message": "ledger capability in {$source} targets object type {$target} without REA core ancestry"
+    },
+    "anchoring.capability.mapping_requires_observation": {
+      "message": "mapping {$mapping} map {$map} targets object type {$target} without core.Observation or core.Evidence ancestry"
+    },
+    "anchoring.domain.unanchored_object": {
+      "message": "domain object type {$object_type} does not transitively implement or extend any L1/L2 foundation interface or type"
+    },
     "artifact_set.action.compensation_cycle": {
       "message": "action compensation forms a cycle: {$cycle}"
     },

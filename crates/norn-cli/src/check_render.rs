@@ -32,6 +32,7 @@ pub(crate) enum CheckFormat {
 pub(crate) struct CheckRun {
     pub(crate) output: crate::authoring::CommandOutput,
     pub(crate) artifacts_json: Option<String>,
+    pub(crate) strict_anchoring: bool,
 }
 
 impl From<crate::authoring::CommandOutput> for CheckRun {
@@ -39,6 +40,7 @@ impl From<crate::authoring::CommandOutput> for CheckRun {
         Self {
             output,
             artifacts_json: None,
+            strict_anchoring: false,
         }
     }
 }
@@ -48,6 +50,7 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
     let CheckRun {
         mut output,
         artifacts_json,
+        ..
     } = run;
     if output.stdout.is_empty() {
         return output;
@@ -264,6 +267,7 @@ fn witness_summary(witness: &Value) -> String {
 struct Summaries {
     obligations: Option<Value>,
     red_team: Option<Value>,
+    anchoring: Option<Value>,
     law_honesty: Option<Value>,
     grades: Option<Value>,
 }
@@ -273,6 +277,7 @@ impl Summaries {
         Self {
             obligations: report.get("obligations").map(obligations_summary),
             red_team: report.get("redTeam").map(red_team_summary),
+            anchoring: report.get("anchoring").map(anchoring_summary),
             law_honesty: law_honesty.map(law_honesty_summary),
             grades: grades.map(crate::check_grades::summary),
         }
@@ -319,6 +324,24 @@ fn red_team_summary(value: &Value) -> Value {
     })
 }
 
+fn anchoring_summary(value: &Value) -> Value {
+    unavailable(value).unwrap_or_else(|| {
+        let total = value
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| {
+                value
+                    .get("findings")
+                    .and_then(Value::as_array)
+                    .map_or(0, |items| u64::try_from(items.len()).unwrap_or(u64::MAX))
+            });
+        json!({
+            "total": total,
+            "byCode": value.get("byCode").cloned().unwrap_or_else(|| json!({})),
+        })
+    })
+}
+
 fn law_honesty_summary(entries: &[LawHonestyEntry]) -> Value {
     let mut by_enforcement: BTreeMap<&str, usize> = BTreeMap::new();
     let mut by_proof: BTreeMap<&str, usize> = BTreeMap::new();
@@ -358,7 +381,7 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
             Value::Object(object)
         })
         .collect();
-    json!({
+    let mut out = json!({
         "admitted": admitted,
         "receiptSha256": report.get("receiptSha256").cloned().unwrap_or(Value::Null),
         "diagnostics": diagnostics,
@@ -366,7 +389,11 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
         "redTeamSummary": summaries.red_team,
         "lawHonestySummary": summaries.law_honesty,
         "gradesSummary": summaries.grades,
-    })
+    });
+    if let (Some(map), Some(anchoring)) = (out.as_object_mut(), &summaries.anchoring) {
+        map.insert("anchoringSummary".to_owned(), anchoring.clone());
+    }
+    out
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -463,6 +490,20 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
                     "advisory findings"
                 ),
                 counts_line(summary.get("byCategory"))
+            )
+        }));
+    }
+    if let Some(summary) = &summaries.anchoring {
+        lines.push(unavailable_line("anchoring", summary).unwrap_or_else(|| {
+            let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
+            format!(
+                "anchoring: {}{}",
+                plural(
+                    usize::try_from(total).unwrap_or(usize::MAX),
+                    "finding",
+                    "findings"
+                ),
+                counts_line(summary.get("byCode"))
             )
         }));
     }

@@ -249,6 +249,8 @@ pub(super) fn read_norn_manifest_from_dir(
         sources.push(rel);
     }
     let _validated_base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
+    let _validated_strict_anchoring =
+        base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
     let org_id = parsed
         .pointer("/scope/orgId")
         .and_then(Value::as_str)
@@ -874,15 +876,15 @@ pub(crate) fn execute_check_source_run(
     }
 
     let mut budget = InvocationBudget::new();
-    let manifest_base_packs = match app_root.as_ref() {
-        Some(matched) => match base_packs::read_manifest_base_packs_from_dir(
+    let (manifest_base_packs, manifest_strict_anchoring) = match app_root.as_ref() {
+        Some(matched) => match base_packs::read_manifest_check_options_from_dir(
             matched.as_dir(start_dir),
             &mut budget,
         ) {
-            Ok(paths) => paths,
+            Ok(options) => options,
             Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
         },
-        None => Vec::new(),
+        None => (Vec::new(), false),
     };
     let compiled = match compile_check_source_pinned(target, app_root, req, &mut budget) {
         Ok(result) => result,
@@ -929,5 +931,6 @@ pub(crate) fn execute_check_source_run(
     crate::check_render::CheckRun {
         output,
         artifacts_json: Some(compiled.artifacts_json),
+        strict_anchoring: manifest_strict_anchoring,
     }
 }

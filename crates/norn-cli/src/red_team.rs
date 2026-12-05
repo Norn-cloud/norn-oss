@@ -77,11 +77,22 @@ pub(crate) fn check_with_red_team(
                 "error": error,
             }),
         };
+    let anchoring = match norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json)
+        .map_err(|error| error.to_string())
+        .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()))
+    {
+        Ok(report) => report,
+        Err(error) => serde_json::json!({
+            "status": "unavailable",
+            "error": error,
+        }),
+    };
     if let Some(object) = value.as_object_mut() {
         object.insert("redTeam".to_owned(), red_team);
         object.insert("obligations".to_owned(), obligations);
         object.insert("structural".to_owned(), structural);
         object.insert("ontologyLint".to_owned(), ontology_lint);
+        object.insert("anchoring".to_owned(), anchoring);
     }
     let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
     Ok((enriched, true))
@@ -138,6 +149,92 @@ pub(crate) fn enforce_scoped_reads(
             "remediation": remediation,
         }));
     }
+    if let Some(object) = report.as_object_mut() {
+        object.insert("admitted".to_owned(), Value::Bool(false));
+        object.insert("receipt".to_owned(), Value::Null);
+        object.insert("receiptSha256".to_owned(), Value::Null);
+        let diagnostics = object
+            .entry("diagnostics".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = diagnostics.as_array_mut() {
+            list.extend(added);
+        } else if let Some(list) = diagnostics
+            .as_object_mut()
+            .and_then(|map| map.get_mut("diagnostics"))
+            .and_then(Value::as_array_mut)
+        {
+            list.extend(added);
+        }
+    }
+    if let Ok(encoded) = serde_json::to_string(&report) {
+        run.output.stdout = encoded;
+        run.output.exit_code = 1;
+    }
+    run
+}
+
+/// Promote `anchoring` capability and domain-anchoring findings to hard check
+/// refusals when `--strict-anchoring` (or `norn.json` `strictAnchoring: true`)
+/// is active.
+pub(crate) fn enforce_strict_anchoring(
+    mut run: crate::check_render::CheckRun,
+) -> crate::check_render::CheckRun {
+    if run.output.stdout.is_empty() {
+        return run;
+    }
+    let Ok(mut report) = serde_json::from_str::<Value>(&run.output.stdout) else {
+        return run;
+    };
+    let Some(anchoring) = report.get("anchoring").cloned() else {
+        return run;
+    };
+    let added: Vec<Value> =
+        if anchoring.get("status").and_then(Value::as_str) == Some("unavailable") {
+            let reason = anchoring
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("anchoring analysis unavailable");
+            vec![serde_json::json!({
+                "severity": "error",
+                "code": "anchoring.domain.unanchored_object",
+                "artifactId": Value::Null,
+                "message": format!("strict anchoring analysis failed closed: {reason}"),
+            })]
+        } else if let Some(diags) = anchoring.get("diagnostics").and_then(Value::as_array)
+            && !diags.is_empty()
+        {
+            diags.clone()
+        } else if let Some(items) = anchoring.get("findings").and_then(Value::as_array)
+            && !items.is_empty()
+        {
+            items
+                .iter()
+                .map(|item| {
+                    let code = item
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("anchoring.domain.unanchored_object");
+                    let message = item
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("capability or domain anchoring violation");
+                    let pointer = item
+                        .get("pointer")
+                        .and_then(Value::as_str)
+                        .unwrap_or("/payload");
+                    serde_json::json!({
+                        "severity": "error",
+                        "code": code,
+                        "artifactId": item.get("artifactId").cloned().unwrap_or(Value::Null),
+                        "span": { "pointer": pointer, "source": Value::Null },
+                        "message": message,
+                        "fix": item.get("remediation").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect()
+        } else {
+            return run;
+        };
     if let Some(object) = report.as_object_mut() {
         object.insert("admitted".to_owned(), Value::Bool(false));
         object.insert("receipt".to_owned(), Value::Null);
@@ -482,6 +579,130 @@ export const Item = Norn.type({
             crate::authoring::CommandOutput::ok(clean.to_string()).into(),
         );
         assert_eq!(clean_run.output.exit_code, 0);
+        Ok(())
+    }
+
+    fn strict_check_args(
+        source: PathBuf,
+        org: Option<&str>,
+        env: Option<&str>,
+        strict_anchoring: bool,
+        tool_root: PathBuf,
+    ) -> crate::CheckArgs {
+        crate::CheckArgs {
+            artifacts: None,
+            context: None,
+            base: Vec::new(),
+            source: Some(source),
+            org: org.map(str::to_owned),
+            env: env.map(str::to_owned),
+            forbid_unsafe_zen: false,
+            forbid_unscoped_reads: false,
+            strict_anchoring,
+            tool_root: Some(tool_root),
+            format: crate::check_render::CheckFormat::Json,
+            json: false,
+        }
+    }
+
+    #[test]
+    fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects() -> TestResult {
+        let scratch = Scratch::new("strict-anchoring")?;
+        let ts_root = tools_norn_ts_root();
+        let bare = scratch.write(
+            "src/item.ts",
+            r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+export const Item = Norn.type({
+  name: "acme.Item", title: "Item", version: "0.1.0",
+  properties: Schema.Struct({ id: Schema.String }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
+"#,
+        )?;
+        let advisory = crate::run_check_args(&strict_check_args(
+            bare.clone(),
+            Some("org_demo"),
+            Some("dev"),
+            false,
+            ts_root.clone(),
+        ));
+        assert_eq!(
+            advisory.exit_code, 0,
+            "advisory check failed: {}",
+            advisory.stderr
+        );
+        let adv_json: Value = serde_json::from_str(&advisory.stdout)?;
+        assert_eq!(
+            adv_json.pointer("/anchoring/count").and_then(Value::as_u64),
+            Some(1)
+        );
+        let adv_text = crate::check_render::render(
+            &advisory.stdout,
+            crate::check_render::CheckFormat::Text,
+            None,
+        );
+        assert!(
+            adv_text.contains("anchoring: 1 finding (anchoring.domain.unanchored_object 1)"),
+            "{adv_text}"
+        );
+
+        let strict = crate::run_check_args(&strict_check_args(
+            bare,
+            Some("org_demo"),
+            Some("dev"),
+            true,
+            ts_root.clone(),
+        ));
+        assert_eq!(
+            strict.exit_code, 1,
+            "strict anchoring must refuse: {}",
+            strict.stdout
+        );
+        let strict_json: Value = serde_json::from_str(&strict.stdout)?;
+        assert_eq!(
+            strict_json.get("admitted").and_then(Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(strict_json.get("receipt"), Some(&Value::Null));
+        assert_eq!(strict_json.get("receiptSha256"), Some(&Value::Null));
+        assert_eq!(
+            strict_json
+                .pointer("/diagnostics/diagnostics/0/code")
+                .and_then(Value::as_str),
+            Some("anchoring.domain.unanchored_object")
+        );
+        let rendered = crate::check_render::render(
+            &strict.stdout,
+            crate::check_render::CheckFormat::Text,
+            None,
+        );
+        assert!(
+            rendered.contains("REFUSED: 1 diagnostic (1 error)"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("anchoring.domain.unanchored_object"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("  fix: "), "{rendered}");
+
+        scratch.write(
+            "norn.json",
+            r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#,
+        )?;
+        let from_manifest = crate::run_check_args(&strict_check_args(
+            scratch.0.clone(),
+            None,
+            None,
+            false,
+            ts_root,
+        ));
+        assert_eq!(
+            from_manifest.exit_code, 1,
+            "norn.json strictAnchoring must refuse: {}",
+            from_manifest.stdout
+        );
         Ok(())
     }
 }

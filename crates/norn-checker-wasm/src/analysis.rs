@@ -105,6 +105,25 @@ pub fn analyze_ontology_lint_json(
     serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
 }
 
+/// Run deterministic Ring-0 capability-gated L1/L2 admission and strict domain
+/// anchoring checks (`anchoring.*`) over `artifacts_json` against the optional
+/// `base` array in `context_json`.
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn analyze_anchoring_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
+    let artifacts = parse_array("artifacts", artifacts_json)?;
+    let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let base_envelopes = parse_context_base(context_json)?;
+    let report =
+        norn_checker::anchoring::analyze_anchoring(&envelopes, &base_envelopes).to_json_value();
+    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
 fn parse_context_base(context_json: &str) -> Result<Vec<norn_ir::ArtifactEnvelope>, AbiError> {
     let value: serde_json::Value =
         serde_json::from_str(context_json).map_err(|error| AbiError::InvalidInput {

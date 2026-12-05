@@ -22,6 +22,7 @@
 
 pub mod action_set;
 pub mod agent;
+pub mod anchoring;
 pub mod artifact_set;
 /// Pure admission checks for the `automation` retained-definition kind (`AUTOMATION-1`).
 pub mod automation;
@@ -117,6 +118,7 @@ pub mod verification;
 
 pub use action_set::{check_action_firing, check_action_set};
 pub use agent::{AgentContext, check_agent};
+pub use anchoring::{ANCHORING_FORMAT, AnchoringFinding, AnchoringReport, analyze_anchoring};
 pub use artifact_set::{
     ResolvedArtifactSet, Ring0ArtifactSetPhases, check_artifact_set,
     check_artifact_set_ring0_phases, may_reference, resolve_artifact_set, scope_conflict,

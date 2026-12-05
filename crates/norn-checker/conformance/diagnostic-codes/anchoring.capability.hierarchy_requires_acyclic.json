@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.capability.hierarchy_requires_acyclic",
+  "message": "object type {object_type} declares self-referential hierarchy link {link} without acyclic: true",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

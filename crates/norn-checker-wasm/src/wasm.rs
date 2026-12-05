@@ -107,6 +107,18 @@ pub fn analyze_ontology_lint(artifacts_json: &str, context_json: &str) -> Result
 }
 
 #[cfg(feature = "checker")]
+/// `analyzeAnchoring(artifactsJson, contextJson)`: see
+/// [`crate::analyze_anchoring_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = analyzeAnchoring)]
+pub fn analyze_anchoring(artifacts_json: &str, context_json: &str) -> Result<String, JsError> {
+    crate::analyze_anchoring_json(artifacts_json, context_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 /// `analyzeObligations(artifactsJson, contextJson)`: see
 /// [`crate::analyze_obligations_json`].
 ///

@@ -74,6 +74,26 @@
       "message": "النموذج {$model} ليس ضمن قائمة النماذج المسموح بها",
       "review": "needs_review"
     },
+    "anchoring.capability.hierarchy_requires_acyclic": {
+      "message": "نوع كائن {$object_type} يعلن رابط تسلسل هرمي ذاتي المرجع {$link} بدون acyclic: true",
+      "review": "needs_review"
+    },
+    "anchoring.capability.interval_requires_time_interval": {
+      "message": "قدرة الفترة الزمنية في {$source} تستهدف نوع كائن {$target} بدون أصل من core.TimeInterval",
+      "review": "needs_review"
+    },
+    "anchoring.capability.ledger_requires_rea": {
+      "message": "قدرة دفتر في {$source} تستهدف نوع كائن {$target} بدون أصل أساسي من REA",
+      "review": "needs_review"
+    },
+    "anchoring.capability.mapping_requires_observation": {
+      "message": "تعيين {$mapping} وخريطة {$map} يستهدفان نوع كائن {$target} بدون أصل من core.Observation أو core.Evidence",
+      "review": "needs_review"
+    },
+    "anchoring.domain.unanchored_object": {
+      "message": "نوع كائن النطاق {$object_type} لا ينفّذ ولا يمدّد متعديًا أي واجهة أو نوع أساسي من L1/L2",
+      "review": "needs_review"
+    },
     "artifact_set.action.compensation_cycle": {
       "message": "تعويض الإجراء يشكّل حلقة مغلقة: {$cycle}",
       "review": "needs_review"

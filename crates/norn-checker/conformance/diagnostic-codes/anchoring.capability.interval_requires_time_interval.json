@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.capability.interval_requires_time_interval",
+  "message": "temporal interval capability in {source} targets object type {target} without core.TimeInterval ancestry",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}
