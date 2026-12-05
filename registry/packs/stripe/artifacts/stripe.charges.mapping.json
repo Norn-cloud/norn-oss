@@ -105,7 +105,7 @@
     ],
     "source": {
       "schemaId": "stripe.source",
-      "sha256": "9ea7030b5dd70a1c396ca1a37575a8fa8b1f71aa6cd3d88263d1112118e58a6f",
+      "sha256": "0ac483597052778c83edbb807e470dc071107bdbfc6e9e080a206a0eb016e6a1",
       "version": "0.1.0"
     }
   },

@@ -1,0 +1,66 @@
+{
+  "artifactId": "stripe.Counterparty.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Stripe counterparty",
+  "namespace": "stripe",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Concrete Stripe merchant account, customer, or treasury counterparty implementing core.Agent.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        }
+      ],
+      "implements": [
+        "core.Agent"
+      ],
+      "name": "stripe.Counterparty",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "display_name",
+          "type": {
+            "kind": "ref",
+            "name": "core.display_name"
+          }
+        },
+        {
+          "id": "kind",
+          "type": {
+            "kind": "enum",
+            "values": [
+              {
+                "value": "person"
+              },
+              {
+                "value": "organization"
+              },
+              {
+                "value": "system"
+              }
+            ]
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/packs/stripe/artifacts/stripe.Counterparty.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

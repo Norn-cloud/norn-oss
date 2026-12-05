@@ -24,11 +24,31 @@
         "operation": "create"
       }
     ],
+    "effectProgram": {
+      "entityArtifactId": "sheets.RangeSync.entity",
+      "entityArtifactVersion": "0.1.0",
+      "kind": "upsert_input_object",
+      "objectIdField": "sync_id",
+      "objectKind": "sheets.RangeSync",
+      "writeMode": {
+        "kind": "create_only"
+      }
+    },
     "idempotent": true,
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "direction": {
+          "enum": [
+            "pull",
+            "append"
+          ],
+          "type": "string"
+        },
         "rows_appended": {
+          "type": "integer"
+        },
+        "seq": {
           "type": "integer"
         },
         "sheet_range": {
@@ -46,9 +66,11 @@
       },
       "required": [
         "sync_id",
+        "seq",
         "spreadsheet_id",
         "sheet_range",
         "rows_appended",
+        "direction",
         "values_json"
       ],
       "type": "object"
@@ -73,7 +95,13 @@
       "orgId",
       "environmentId"
     ],
-    "title": "Append rows via POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append"
+    "title": "Append rows via POST /v4/spreadsheets/{spreadsheetId}/values/{range}:append",
+    "writes": [
+      {
+        "change": "created",
+        "entityKind": "sheets.RangeSync"
+      }
+    ]
   },
   "provenance": {
     "source": "system",

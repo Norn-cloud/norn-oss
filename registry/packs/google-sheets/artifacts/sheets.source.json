@@ -100,8 +100,8 @@
     "format": "norn.source-schema/1",
     "observedAt": "2026-11-04T00:00:00Z",
     "rawMetadata": {
-      "sha256": "7b39f1e2c4a8d961f0b238451ce79a0f12b456d78e90a1c2d3e4f5061728394a",
-      "uri": "registry/packs/google-sheets/google-sheets.pack.ts"
+      "sha256": "86210032448ec3d47bdf762c579b23e50db87053df5f5cf6c06979f737def545",
+      "uri": "registry/packs/google-sheets/synthetic.json"
     },
     "source": {
       "instance": "emulate",

@@ -12,6 +12,7 @@
     "rules": [
       {
         "actions": [
+          "stripe.refund.request",
           "stripe.refund.approve",
           "stripe.refund.issue",
           "stripe.refund.refuse"

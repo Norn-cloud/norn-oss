@@ -114,7 +114,7 @@
     ],
     "source": {
       "schemaId": "messaging.source",
-      "sha256": "81be7f84ae850a2a544cefdc766b2fe59f2addfc7434d95ee61bbc007e056d04",
+      "sha256": "9c321f14969bbb1be140a6262a7263a7aae9556195b1e5ff5eec42011f12c66a",
       "version": "0.1.0"
     }
   },

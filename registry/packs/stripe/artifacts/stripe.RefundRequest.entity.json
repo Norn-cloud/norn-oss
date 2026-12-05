@@ -80,7 +80,7 @@
             "to": "one"
           },
           "id": "provider",
-          "target": "core.Agent"
+          "target": "stripe.Counterparty"
         },
         {
           "cardinality": {
@@ -89,7 +89,7 @@
             "to": "one"
           },
           "id": "receiver",
-          "target": "core.Agent"
+          "target": "stripe.Counterparty"
         },
         {
           "cardinality": {

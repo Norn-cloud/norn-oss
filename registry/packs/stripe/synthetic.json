@@ -1,0 +1,36 @@
+{
+  "profile": "synthetic-stripe/1",
+  "capability": "synthetic_snapshot_incremental",
+  "snapshotWatermark": 1,
+  "productionCdc": false,
+  "snapshot": [
+    {
+      "dataset": "Charge",
+      "record": {
+        "id": "ch_syn_001",
+        "amount": 4200,
+        "currency": "USD",
+        "status": "succeeded",
+        "customer": "cus_syn_001",
+        "paid": true,
+        "created": 1762084800
+      }
+    }
+  ],
+  "incremental": [
+    {
+      "sequence": 2,
+      "operation": "upsert",
+      "dataset": "Charge",
+      "record": {
+        "id": "ch_syn_002",
+        "amount": 1850,
+        "currency": "USD",
+        "status": "succeeded",
+        "customer": "cus_syn_002",
+        "paid": true,
+        "created": 1762088400
+      }
+    }
+  ]
+}

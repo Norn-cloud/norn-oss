@@ -111,8 +111,8 @@
     "format": "norn.source-schema/1",
     "observedAt": "2026-11-04T00:00:00Z",
     "rawMetadata": {
-      "sha256": "b6a3c74a4f3885c7e9f8b3752d1d9a279a7f4e93c49746f5c9b09a5c71d6e54b",
-      "uri": "registry/packs/stripe/stripe.pack.ts"
+      "sha256": "a76e2c8ce6dedcf7354da74e8d1648b48c822c9c866d09402234eb6e180f8fe9",
+      "uri": "registry/packs/stripe/synthetic.json"
     },
     "source": {
       "instance": "emulate",

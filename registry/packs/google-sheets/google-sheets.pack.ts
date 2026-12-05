@@ -153,7 +153,7 @@ export const SheetsSource = Norn.sourceSchema({
   source: { system: "google_sheets", instance: "emulate", version: "v4" },
   observedAt: "2026-11-04T00:00:00Z",
   adapter: { name: "norn-sheets-pull", version: "1" },
-  rawMetadata: { uri: "registry/packs/google-sheets/google-sheets.pack.ts", sha256: "7b39f1e2c4a8d961f0b238451ce79a0f12b456d78e90a1c2d3e4f5061728394a" },
+  rawMetadata: { uri: "registry/packs/google-sheets/synthetic.json", sha256: "86210032448ec3d47bdf762c579b23e50db87053df5f5cf6c06979f737def545" },
   datasets: [{ id: "SheetRow", nativeName: "values", kind: "table" }],
   fields: [
     { dataset: "SheetRow", name: "id", ordinal: 0, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: true },
@@ -201,9 +201,11 @@ export const SheetsMapping = Norn.mapping({
 
 const AppendRangeInput = Schema.Struct({
   sync_id: Schema.String,
+  seq: Schema.Int,
   spreadsheet_id: Schema.String,
   sheet_range: Schema.String,
   rows_appended: Schema.Int,
+  direction: SyncDirection,
   values_json: Schema.String,
 })
 
@@ -235,7 +237,8 @@ export const AppendRange = Norn.action({
       },
     },
   ],
-  writes: [],
+  writes: [{ type: RangeSync, change: "created" }],
+  effect: { kind: "upsert_input_object", type: RangeSync, objectIdField: "sync_id", writeMode: { kind: "create_only" } },
   access: { artifactId: "sheets.access.policy", version: "0.1.0" },
 })
 

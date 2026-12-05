@@ -156,7 +156,7 @@ export const MessagingSource = Norn.sourceSchema({
   source: { system: "slack", instance: "emulate", version: "web-api/1" },
   observedAt: "2026-11-04T00:00:00Z",
   adapter: { name: "norn-messaging-pull", version: "1" },
-  rawMetadata: { uri: "registry/packs/messaging-approvals/messaging-approvals.pack.ts", sha256: "3d8c4a12e5f67890123456789abcdef0123456789abcdef0123456789abcdef0" },
+  rawMetadata: { uri: "registry/packs/messaging-approvals/synthetic.json", sha256: "eaa3682abd75a7e1ad530e4deb9a8d3bb9871d18cb96155217a60894ec3f4ee2" },
   datasets: [{ id: "ChannelMessage", nativeName: "messages", kind: "document" }],
   fields: [
     { dataset: "ChannelMessage", name: "id", ordinal: 0, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: true },

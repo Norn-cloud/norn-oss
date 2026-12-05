@@ -122,8 +122,8 @@
     "format": "norn.source-schema/1",
     "observedAt": "2026-11-04T00:00:00Z",
     "rawMetadata": {
-      "sha256": "3d8c4a12e5f67890123456789abcdef0123456789abcdef0123456789abcdef0",
-      "uri": "registry/packs/messaging-approvals/messaging-approvals.pack.ts"
+      "sha256": "eaa3682abd75a7e1ad530e4deb9a8d3bb9871d18cb96155217a60894ec3f4ee2",
+      "uri": "registry/packs/messaging-approvals/synthetic.json"
     },
     "source": {
       "instance": "emulate",

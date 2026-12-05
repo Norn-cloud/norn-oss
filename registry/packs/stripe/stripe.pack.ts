@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-import { Commitment, EconomicEvent } from "../rea/rea.ts"
+import { Agent, Commitment, EconomicEvent } from "../rea/rea.ts"
 
 const ChargeStatus = Schema.Literals(["succeeded", "pending", "failed"])
 const PayoutStatus = Schema.Literals(["paid", "pending", "in_transit", "canceled", "failed"])
@@ -8,6 +8,21 @@ const RefundReason = Schema.Literals(["duplicate", "fraudulent", "requested_by_c
 const RefundStatus = Schema.Literals(["requested", "approved", "settled", "refused"])
 const CommitmentStatus = Schema.Literals(["requested", "promised", "fulfilled", "cancelled", "breached"])
 const EconomicAction = Schema.Literals(["transfer_ownership", "transfer_custody", "consume", "produce"])
+
+export const Counterparty = Norn.type({
+  name: "stripe.Counterparty",
+  role: "thing",
+  title: "Stripe counterparty",
+  version: "0.1.0",
+  description: "Concrete Stripe merchant account, customer, or treasury counterparty implementing core.Agent.",
+  implements: [Agent],
+  properties: Schema.Struct({
+    id: Schema.String,
+    display_name: Norn.ref("core.display_name"),
+    kind: Schema.Literals(["person", "organization", "system"]),
+  }),
+  identity: [{ name: "primary", properties: ["id"] }],
+})
 
 export const ChargeRecord = Norn.interfaceType({
   name: "stripe.ChargeRecord",
@@ -148,8 +163,8 @@ export const RefundRequest = Norn.type({
   defaults: { refund_status: "requested", status: "requested" },
   identity: [{ name: "primary", properties: ["refund_request_id"] }],
   links: [
-    { id: "provider", target: "core.Agent", cardinality: { to: "one", from: "many", required: true } },
-    { id: "receiver", target: "core.Agent", cardinality: { to: "one", from: "many", required: true } },
+    { id: "provider", target: Counterparty, cardinality: { to: "one", from: "many", required: true } },
+    { id: "receiver", target: Counterparty, cardinality: { to: "one", from: "many", required: true } },
     { id: "resource", target: "core.Resource", cardinality: { to: "one", from: "many" } },
   ],
   lifecycles: [
@@ -232,7 +247,7 @@ export const StripeSource = Norn.sourceSchema({
   source: { system: "stripe", instance: "emulate", version: "2026-10" },
   observedAt: "2026-11-04T00:00:00Z",
   adapter: { name: "norn-stripe-pull", version: "1" },
-  rawMetadata: { uri: "registry/packs/stripe/stripe.pack.ts", sha256: "b6a3c74a4f3885c7e9f8b3752d1d9a279a7f4e93c49746f5c9b09a5c71d6e54b" },
+  rawMetadata: { uri: "registry/packs/stripe/synthetic.json", sha256: "a76e2c8ce6dedcf7354da74e8d1648b48c822c9c866d09402234eb6e180f8fe9" },
   datasets: [{ id: "Charge", nativeName: "charges", kind: "document" }],
   fields: [
     { dataset: "Charge", name: "id", ordinal: 0, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: true },
@@ -280,6 +295,21 @@ export const StripeMapping = Norn.mapping({
   ],
 })
 
+const RequestRefundInput = Schema.Struct({
+  refund_request_id: Schema.String,
+  charge_id: Schema.String,
+  reason: RefundReason,
+  due_at: Norn.ref("iso8601.timestamp"),
+  quantity: Norn.ref("core.quantity"),
+  unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
+  currency: Schema.NullOr(Norn.ref("core.code")),
+  amount_cents: Schema.Int,
+  requester_id: Schema.String,
+  approver_id: Schema.NullOr(Schema.String),
+  provider_id: Schema.String,
+  receiver_id: Schema.String,
+})
+
 const ApproveRefundInput = Schema.Struct({
   refund_request_id: Schema.String,
   requester_id: Schema.String,
@@ -302,6 +332,35 @@ const InitiatePayoutInput = Schema.Struct({
   amount_cents: Schema.Int,
   currency: Norn.ref("core.code"),
   destination_account: Schema.String,
+})
+
+export const RequestRefund = Norn.action({
+  id: "stripe.refund.request",
+  title: "Request Stripe refund",
+  version: "0.1.0",
+  scopeRequired: ["orgId", "environmentId"],
+  idempotent: true,
+  ledgered: true,
+  input: RequestRefundInput,
+  output: Schema.Struct({ refund_request_id: Schema.String }),
+  preconditions: [
+    Norn.expression(
+      Schema.Struct({ input: RequestRefundInput }),
+      (ctx) => ctx.input.amount_cents > 0 && (ctx.input.approver_id === null || ctx.input.approver_id !== ctx.input.requester_id),
+      { root: "context" },
+    ),
+  ],
+  slice: [
+    { name: "provider", type: Counterparty, key: { property: { from: "input", property: "provider_id" } } },
+    { name: "receiver", type: Counterparty, key: { property: { from: "input", property: "receiver_id" } } },
+  ],
+  createLinks: [
+    { link: "provider", targetType: Counterparty, targetIdField: "provider_id" },
+    { link: "receiver", targetType: Counterparty, targetIdField: "receiver_id" },
+  ],
+  writes: [{ type: RefundRequest, change: "created" }],
+  effect: { kind: "upsert_input_object", type: RefundRequest, objectIdField: "refund_request_id", writeMode: { kind: "create_only" } },
+  access: { artifactId: "stripe.access.policy", version: "0.1.0" },
 })
 
 export const ApproveRefund = Norn.action({
@@ -411,7 +470,7 @@ export const StripeAccess = Norn.access({
   rules: [
     {
       ruleId: "refund_steward",
-      actions: [ApproveRefund, IssueRefund, RefuseRefund],
+      actions: [RequestRefund, ApproveRefund, IssueRefund, RefuseRefund],
       resourceType: RefundRequest,
       scope: { dimensions: ["org", "environment"] },
       allOf: [{ role: { anyOf: ["TreasuryApprover", "FinanceAdmin", "admin", "owner"] } }],
