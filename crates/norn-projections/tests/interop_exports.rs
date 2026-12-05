@@ -175,38 +175,26 @@ fn interop_exports_stable_uuid_is_rfc9562_v8() {
 #[test]
 fn interop_exports_scope_rejects_empty_whitespace_and_control_ids() {
     use norn_projections::InteropError as IE;
-    assert!(matches!(ExportScope::new(""), Err(IE::EmptyCellId)));
-    assert!(matches!(
-        ExportScope::new(" \t "),
-        Err(IE::WhitespaceCellId)
-    ));
-    assert!(matches!(
-        ExportScope::new("tenant\u{7}cell"),
-        Err(IE::ControlCharacterInCellId)
-    ));
-    assert!(matches!(
-        ExportScope::new("tenant cell"),
-        Err(IE::WhitespaceCellId)
-    ));
+    for (id, err) in [
+        ("", IE::EmptyCellId),
+        (" \t ", IE::WhitespaceCellId),
+        ("tenant\u{7}cell", IE::ControlCharacterInCellId),
+        ("tenant cell", IE::WhitespaceCellId),
+    ] {
+        assert_eq!(ExportScope::new(id), Err(err));
+    }
 }
 
 #[test]
 fn interop_exports_scope_hashing_is_delimiter_safe_and_preserves_exact_unicode() {
-    let (a, b) = (
-        ExportScope::new("tenant/a").expect("a"),
-        ExportScope::new("tenant/a:b").expect("b"),
+    let sc = |id: &str| ExportScope::new(id).expect(id);
+    assert_ne!(
+        sc("tenant/a").resource_id("b:c").expect("a"),
+        sc("tenant/a:b").resource_id("c").expect("b")
     );
     assert_ne!(
-        a.resource_id("b:c").expect("a"),
-        b.resource_id("c").expect("b")
-    );
-    let (c, d) = (
-        ExportScope::new("caf\u{e9}").expect("c"),
-        ExportScope::new("cafe\u{301}").expect("d"),
-    );
-    assert_ne!(
-        c.resource_id("commit:main/3").expect("c"),
-        d.resource_id("commit:main/3").expect("d")
+        sc("caf\u{e9}").resource_id("commit:main/3").expect("c"),
+        sc("cafe\u{301}").resource_id("commit:main/3").expect("d")
     );
 }
 
@@ -434,11 +422,7 @@ fn interop_exports_dcat_catalog_uses_declared_dcat_terms() {
     }
     assert_eq!(
         cat["dcat:dataset"],
-        json!([
-            {"@id":resource_id("object:technical.Dataset/erpnext.prod"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod","dcterms:title":"erpnext.prod","dcterms:type":{"@id":"norn:type:technical.Dataset"},"dcterms:source":{"@id":resource_id("object:technical.Source/ERPNext")}},
-            {"@id":resource_id("object:technical.Table/erpnext.prod.tabCustomer"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabCustomer","dcterms:title":"erpnext.prod.tabCustomer","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}},
-            {"@id":resource_id("object:technical.Table/erpnext.prod.tabSales Order"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabSales Order","dcterms:title":"erpnext.prod.tabSales Order","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}}
-        ])
+        json!([{"@id":resource_id("object:technical.Dataset/erpnext.prod"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod","dcterms:title":"erpnext.prod","dcterms:type":{"@id":"norn:type:technical.Dataset"},"dcterms:source":{"@id":resource_id("object:technical.Source/ERPNext")}},{"@id":resource_id("object:technical.Table/erpnext.prod.tabCustomer"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabCustomer","dcterms:title":"erpnext.prod.tabCustomer","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}},{"@id":resource_id("object:technical.Table/erpnext.prod.tabSales Order"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabSales Order","dcterms:title":"erpnext.prod.tabSales Order","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}}])
     );
 }
 
@@ -470,11 +454,12 @@ fn interop_exports_skos_scheme_uses_declared_skos_terms() {
     assert_eq!(
         ids,
         [
-            resource_id("scheme:crm"),
-            resource_id("scheme:commerce"),
-            resource_id("type:crm.Customer"),
-            resource_id("type:commerce.SalesOrder")
+            "scheme:crm",
+            "scheme:commerce",
+            "type:crm.Customer",
+            "type:commerce.SalesOrder"
         ]
+        .map(resource_id)
     );
     let order = &graph[3];
     assert_eq!(

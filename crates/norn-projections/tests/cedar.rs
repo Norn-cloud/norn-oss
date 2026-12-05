@@ -94,20 +94,17 @@ fn minimal_schema_matches_its_golden() {
 
 #[test]
 fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
-    let object_types = vec![object_type(json!({"name": "demo.Note"}))];
+    let objs = vec![object_type(json!({"name": "demo.Note"}))];
+    let project = |attrs: &BTreeMap<String, CPA>| {
+        project_cedar_schema_with_catalog_and_principal_attributes(&objs, &[], &[], &[], attrs)
+    };
     let attributes = BTreeMap::from([
         ("business_unit".into(), CPA::String),
         ("business_units".into(), CPA::StringSet),
         ("enabled".into(), CPA::Bool),
         ("counts".into(), CPA::LongSet),
     ]);
-    let p = project_cedar_schema_with_catalog_and_principal_attributes(
-        &object_types,
-        &[],
-        &[],
-        &[],
-        &attributes,
-    );
+    let p = project(&attributes);
     assert_eq!(p.principal_attributes, attributes);
     for s in [
         "business_unit?: String",
@@ -127,13 +124,7 @@ fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
     .into_iter()
     .map(|k| (k.into(), CPA::String))
     .collect();
-    let p2 = project_cedar_schema_with_catalog_and_principal_attributes(
-        &object_types,
-        &[],
-        &[],
-        &[],
-        &invalid,
-    );
+    let p2 = project(&invalid);
     assert_eq!(
         (p2.principal_attributes.len(), p2.losses.len()),
         (0, invalid.len())
@@ -275,34 +266,35 @@ fn the_empty_catalog_wrapper_reports_refs_instead_of_guessing_their_type() {
 
 #[test]
 fn parent_interface_inverse_attributes_reach_child_interface_implementers() {
-    let objs: Vec<ObjectTypeDef> = serde_json::from_value(json!([
-        {"name":"demo.Source","links":[{"id":"owner","target":"demo.Parent","inverse":"sources","cardinality":{"to":"one","from":"many"}}]},
-        {"name":"demo.Target","implements":["demo.Child"]}
-    ])).expect("objects");
+    let objs: Vec<ObjectTypeDef> = serde_json::from_value(json!([{"name":"demo.Source","links":[{"id":"owner","target":"demo.Parent","inverse":"sources","cardinality":{"to":"one","from":"many"}}]},{"name":"demo.Target","implements":["demo.Child"]}])).expect("objects");
     let ifaces: Vec<norn_ir::InterfaceDef> = serde_json::from_value(
         json!([{"name":"demo.Parent"},{"name":"demo.Child","extends":["demo.Parent"]}]),
     )
     .expect("interfaces");
     let p = project_cedar_schema(&objs, &ifaces, &[]);
+    let loss = |subject: &str, reason: &'static str| CedarLoss {
+        subject: subject.into(),
+        reason,
+    };
     assert_eq!(
         p.losses,
         vec![
-            CedarLoss {
-                subject: "demo.Source.owner".into(),
-                reason: "EntityIR has no hierarchy marker, so Cedar memberOf cannot be inferred"
-            },
-            CedarLoss {
-                subject: "demo.Source.owner".into(),
-                reason: "link target type is not constrained by the generic Cedar record"
-            },
-            CedarLoss {
-                subject: "demo.Target".into(),
-                reason: "implemented interface identity is not represented in Cedar"
-            },
-            CedarLoss {
-                subject: "demo.Target.sources".into(),
-                reason: "inverse link target type is not constrained by the generic Cedar record"
-            },
+            loss(
+                "demo.Source.owner",
+                "EntityIR has no hierarchy marker, so Cedar memberOf cannot be inferred"
+            ),
+            loss(
+                "demo.Source.owner",
+                "link target type is not constrained by the generic Cedar record"
+            ),
+            loss(
+                "demo.Target",
+                "implemented interface identity is not represented in Cedar"
+            ),
+            loss(
+                "demo.Target.sources",
+                "inverse link target type is not constrained by the generic Cedar record"
+            ),
         ]
     );
     assert!(p.schema.contains("sources?: Set<"));
