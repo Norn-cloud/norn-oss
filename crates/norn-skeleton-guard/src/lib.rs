@@ -35,6 +35,8 @@ pub mod report;
 pub mod ring0_boundary;
 pub mod test_loc;
 pub mod tzdb_pin;
+pub mod workspace;
+mod workspace_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1349,41 +1351,11 @@ fn check_zen_dependency(
 /// once, at the vendor root (`zen-pin.json` `vendor.path`).
 #[must_use]
 pub fn check_layout(workspace_root: &Path, metadata: &Metadata) -> Vec<Violation> {
-    let mut dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
-    let vendor_root = ZenPin::checked_in().map(|pin| workspace_root.join(pin.vendor_path));
-    for pkg in metadata.workspace_packages() {
-        if crate_rule(pkg.name.as_str()).is_some_and(|rule| rule.ring == Ring::Vendored) {
-            match &vendor_root {
-                Ok(dir) => {
-                    dirs.insert(format!("vendored {}", pkg.name), dir.clone());
-                }
-                Err(err) => return vec![violation("zen-pin-file", err.0.clone())],
-            }
-            continue;
-        }
-        if let Some(dir) = pkg.manifest_path.parent() {
-            dirs.insert(
-                format!("crate {}", pkg.name),
-                dir.as_std_path().to_path_buf(),
-            );
-        }
-    }
-    for surface in NON_CARGO_SURFACES {
-        let dir = workspace_root.join(surface);
-        dirs.insert(format!("surface {surface}/"), dir);
-    }
-    let mut out = Vec::new();
-    for (label, dir) in dirs {
-        for file in ["README.md", "boundary.json"] {
-            if !dir.join(file).is_file() {
-                out.push(violation(
-                    "boundary-file",
-                    format!("{label} is missing {file} ({})", dir.display()),
-                ));
-            }
-        }
-    }
-    out
+    workspace_policy::check_member_layout(
+        workspace_root,
+        &workspace_policy::members(metadata),
+        |_| true,
+    )
 }
 
 /// Error from scanning Rust sources.

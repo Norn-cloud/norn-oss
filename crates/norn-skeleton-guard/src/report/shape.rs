@@ -98,7 +98,11 @@ impl Shape {
         self.mean_outside_band || self.crates.iter().any(|entry| entry.outlier.is_some())
     }
 
-    pub(super) fn render(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+    pub(super) fn render(
+        &self,
+        out: &mut impl std::io::Write,
+        budget: &mut super::OutputBudget,
+    ) -> std::io::Result<()> {
         writeln!(
             out,
             "Workspace shape: {} crate(s), {} non-test LOC",
@@ -113,7 +117,7 @@ impl Shape {
             };
             writeln!(out, "  Workspace mean: {mean:.1} LOC/crate{status}")?;
         }
-        for entry in &self.crates {
+        for entry in self.crates.iter().take(budget.take(self.crates.len())) {
             let status = match entry.outlier {
                 Some(Outlier::BelowMinimum) => " (below minimum)",
                 Some(Outlier::AboveMaximum) => " (above maximum)",

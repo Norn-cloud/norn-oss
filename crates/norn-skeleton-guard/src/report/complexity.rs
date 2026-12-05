@@ -256,14 +256,22 @@ impl Complexity {
             || !self.non_doc_comments.is_empty()
     }
 
-    pub(super) fn render(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+    pub(super) fn render(
+        &self,
+        out: &mut impl std::io::Write,
+        budget: &mut super::OutputBudget,
+    ) -> std::io::Result<()> {
         writeln!(
             out,
             "Complexity: {} function(s) exceed limits out of {}",
             self.functions_over_limits.len(),
             self.functions_analyzed
         )?;
-        for finding in &self.functions_over_limits {
+        for finding in self
+            .functions_over_limits
+            .iter()
+            .take(budget.take(self.functions_over_limits.len()))
+        {
             write!(
                 out,
                 "  {}  CC={} LOC={}",
@@ -274,14 +282,22 @@ impl Complexity {
             }
             writeln!(out)?;
         }
-        for file in &self.files_over_limit {
+        for file in self
+            .files_over_limit
+            .iter()
+            .take(budget.take(self.files_over_limit.len()))
+        {
             writeln!(
                 out,
                 "  {}  {} non-test LOC exceeds the file limit",
                 file.file, file.non_test_loc
             )?;
         }
-        for comment in &self.non_doc_comments {
+        for comment in self
+            .non_doc_comments
+            .iter()
+            .take(budget.take(self.non_doc_comments.len()))
+        {
             writeln!(out, "  {comment}")?;
         }
         Ok(())

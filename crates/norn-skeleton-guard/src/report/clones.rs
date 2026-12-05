@@ -12,7 +12,6 @@ use super::Location;
 use super::complexity::{as_float, ratio};
 use crate::config::Clones;
 
-const TOP_PAIRS: usize = 50;
 const HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
 fn mix(hash: u64, value: u64) -> u64 {
@@ -261,7 +260,16 @@ fn jaccard(mut a: &[u64], mut b: &[u64]) -> f64 {
 }
 
 impl CloneReport {
-    pub(super) fn compare(mut functions: Vec<Candidate<'_>>, config: &Clones) -> Self {
+    pub(super) fn compare(
+        mut functions: Vec<Candidate<'_>>,
+        config: &Clones,
+        top_limit: usize,
+    ) -> Self {
+        let top_limit = if top_limit == 0 {
+            usize::MAX
+        } else {
+            top_limit
+        };
         functions.retain(|candidate| {
             candidate.fingerprint.tokens >= config.min_tokens
                 && !candidate.fingerprint.features.is_empty()
@@ -327,7 +335,7 @@ impl CloneReport {
                 if score >= threshold {
                     matching_pairs = matching_pairs.saturating_add(1);
                     let key = (score.to_bits(), Reverse(left), Reverse(right));
-                    if top.len() < TOP_PAIRS {
+                    if top.len() < top_limit {
                         top.push(Reverse(key));
                     } else if let Some(mut worst) = top.peek_mut()
                         && key > worst.0
@@ -359,13 +367,17 @@ impl CloneReport {
         }
     }
 
-    pub(super) fn render(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+    pub(super) fn render(
+        &self,
+        out: &mut impl std::io::Write,
+        budget: &mut super::OutputBudget,
+    ) -> std::io::Result<()> {
         writeln!(
             out,
             "Clones: {} matching pair(s) across {} eligible function(s)",
             self.matching_pairs, self.functions_compared
         )?;
-        for pair in &self.top_pairs {
+        for pair in self.top_pairs.iter().take(budget.take(self.matching_pairs)) {
             writeln!(
                 out,
                 "  {:.1}%  {}  <->  {}",
@@ -405,7 +417,7 @@ mod tests {
                 candidate(right, renamed)?,
                 candidate("c.rs", "fn short() { done(); }")?,
             ];
-            let report = CloneReport::compare(functions, &config);
+            let report = CloneReport::compare(functions, &config, 10);
             assert_eq!(report.functions_compared, 2);
             assert_eq!(report.matching_pairs, expected);
             if let Some(pair) = report.top_pairs.first() {
@@ -442,6 +454,9 @@ mod tests {
             similarity_threshold: 0.75,
             ..Clones::default()
         };
-        assert_eq!(CloneReport::compare(candidates, &config).matching_pairs, 1);
+        assert_eq!(
+            CloneReport::compare(candidates, &config, 10).matching_pairs,
+            1
+        );
     }
 }
