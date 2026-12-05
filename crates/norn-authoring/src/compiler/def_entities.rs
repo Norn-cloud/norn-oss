@@ -10,7 +10,7 @@ use tsrs_ast::Node;
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
-use super::canonical::is_object_type_name;
+use super::canonical::{is_object_type_name, is_property_type_name};
 use super::def_helpers::{
     ANY_TYPE, DefinitionCompiler, INTERFACES, LabelTarget, LoweredDef, Members, OBJECT_TYPES,
     TypeBase,
@@ -76,6 +76,8 @@ const INTERFACE_ALLOWED: &[&str] = &[
     "valueLabels",
 ];
 
+const VOCABULARY_ALLOWED: &[&str] = &["name", "title", "version", "values", "description"];
+
 struct ObjectPropExtras<'a> {
     protected_ids: &'a HashSet<String>,
     origins: &'a BTreeMap<String, String>,
@@ -85,12 +87,13 @@ struct ObjectPropExtras<'a> {
 }
 
 impl DefinitionCompiler<'_> {
-    pub(crate) fn compile_object_type(
+    pub(crate) fn compile_object_type_with_interface(
         &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         call: P<Node>,
         options: &EnvelopeOptions,
+        auto_interface: Option<&str>,
     ) -> Result<LoweredDef, CompileError> {
         let members = self.meta(checker, call, OBJECT_TYPE_ALLOWED)?;
         let base = self.type_base(checker, expansion, call, &members)?;
@@ -118,8 +121,14 @@ impl DefinitionCompiler<'_> {
                 defaults: &defaults,
             },
         );
-        let obj_type =
-            self.build_object_type_body(checker, expansion, &members, &base, props_json)?;
+        let obj_type = self.build_object_type_body(
+            checker,
+            expansion,
+            &members,
+            &base,
+            props_json,
+            auto_interface,
+        )?;
         let extensions = self.build_object_extensions(checker, expansion, call, &members)?;
 
         let mut payload = Map::new();
@@ -217,6 +226,7 @@ impl DefinitionCompiler<'_> {
         members: &Members,
         base: &TypeBase,
         props_json: Vec<Value>,
+        auto_interface: Option<&str>,
     ) -> Result<Map<String, Value>, CompileError> {
         let mut obj_type = Map::new();
         if let Some(imm) = members.get("immutable")
@@ -243,14 +253,20 @@ impl DefinitionCompiler<'_> {
                 Value::String(self.type_name(checker, ext, OBJECT_TYPES)?),
             );
         }
+        let mut impls = Vec::new();
+        if let Some(iface) = auto_interface {
+            impls.push(Value::String(iface.to_owned()));
+        }
         if let Some(impls_node) = members.get("implements") {
-            let mut impls = Vec::new();
             for item in self.list(checker, impls_node)? {
-                impls.push(Value::String(self.type_name(checker, item, INTERFACES)?));
+                let name = self.type_name(checker, item, INTERFACES)?;
+                if auto_interface != Some(name.as_str()) {
+                    impls.push(Value::String(name));
+                }
             }
-            if !impls.is_empty() {
-                obj_type.insert("implements".to_owned(), Value::Array(impls));
-            }
+        }
+        if !impls.is_empty() {
+            obj_type.insert("implements".to_owned(), Value::Array(impls));
         }
         if !props_json.is_empty() {
             obj_type.insert("properties".to_owned(), Value::Array(props_json));
@@ -781,5 +797,97 @@ impl DefinitionCompiler<'_> {
         );
         obj.insert("maxRows".to_owned(), Value::Number(max_rows.into()));
         Ok(Value::Object(obj))
+    }
+
+    pub(crate) fn compile_vocabulary(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        call: P<Node>,
+        options: &EnvelopeOptions,
+    ) -> Result<LoweredDef, CompileError> {
+        let members = self.meta(checker, call, VOCABULARY_ALLOWED)?;
+        let name_node = Self::member(&members, "name", call)?;
+        let name = self.string(checker, name_node)?;
+        if !is_property_type_name(&name) {
+            return Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                format!(
+                    "vocabulary name {name:?} must be dotted lower-case segments (commerce.tax_category)"
+                ),
+                name_node,
+            ));
+        }
+        let title = self.string(checker, Self::member(&members, "title", call)?)?;
+        let version = self.string(checker, Self::member(&members, "version", call)?)?;
+        let description = members
+            .get("description")
+            .map(|n| self.string(checker, n))
+            .transpose()?;
+        let values_node = Self::member(&members, "values", call)?;
+        let values = self.strings(checker, values_node)?;
+        if values.is_empty() {
+            return Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                format!("vocabulary {name:?} must declare at least one value"),
+                values_node,
+            ));
+        }
+        let mut seen = HashSet::with_capacity(values.len());
+        let mut enum_values = Vec::with_capacity(values.len());
+        for value in values {
+            if value.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}') {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    format!("vocabulary {name:?} cannot contain a blank value"),
+                    values_node,
+                ));
+            }
+            if !seen.insert(value.clone()) {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    format!("vocabulary {name:?} declares duplicate value {value:?}"),
+                    values_node,
+                ));
+            }
+            let mut item = Map::new();
+            item.insert("value".to_owned(), Value::String(value));
+            enum_values.push(Value::Object(item));
+        }
+        let mut prop_type = Map::new();
+        prop_type.insert("kind".to_owned(), Value::String("enum".to_owned()));
+        prop_type.insert("values".to_owned(), Value::Array(enum_values));
+        let mut def = Map::new();
+        def.insert("name".to_owned(), Value::String(name.clone()));
+        if let Some(desc) = description {
+            def.insert("description".to_owned(), Value::String(desc));
+        }
+        def.insert("type".to_owned(), Value::Object(prop_type));
+        let mut payload = Map::new();
+        payload.insert("entityVersion".to_owned(), Value::String("2.0".to_owned()));
+        payload.insert(
+            "propertyTypes".to_owned(),
+            Value::Array(vec![Value::Object(def)]),
+        );
+        let namespace = name.rsplit_once('.').map_or("", |(ns, _)| ns).to_owned();
+        let artifact = build_envelope_checked(
+            EnvelopeMeta {
+                kind: "entity".to_owned(),
+                artifact_id: format!("{name}.entity"),
+                namespace,
+                name: title,
+                version,
+                dependencies: Vec::new(),
+            },
+            Value::Object(payload),
+            options,
+            call,
+        )?;
+        Self::assert_expansion(expansion, &artifact, call)?;
+        Ok(LoweredDef {
+            artifact,
+            labels: None,
+            at: Some(self.at(call)),
+        })
     }
 }

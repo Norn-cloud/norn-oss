@@ -1,0 +1,92 @@
+{
+  "artifactId": "core.TaxonomyTerm.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "active",
+  "name": "Taxonomy term",
+  "namespace": "core",
+  "payload": {
+    "entityVersion": "2.0",
+    "objectType": {
+      "description": "Domain-neutral runtime-editable classification term keyed by (scheme, code) with an optional acyclic parent link.",
+      "identity": [
+        {
+          "name": "primary",
+          "properties": [
+            "id"
+          ]
+        },
+        {
+          "name": "scheme_code",
+          "properties": [
+            "scheme",
+            "code"
+          ]
+        }
+      ],
+      "links": [
+        {
+          "acyclic": true,
+          "cardinality": {
+            "from": "many",
+            "to": "one"
+          },
+          "description": "Optional enclosing parent term within the taxonomy hierarchy (strictly acyclic).",
+          "id": "parent",
+          "target": "core.TaxonomyTerm"
+        }
+      ],
+      "name": "core.TaxonomyTerm",
+      "properties": [
+        {
+          "id": "id",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "scheme",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "code",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "id": "label",
+          "type": {
+            "kind": "text"
+          }
+        },
+        {
+          "default": true,
+          "id": "active",
+          "type": {
+            "kind": "boolean"
+          }
+        },
+        {
+          "constraints": {
+            "nullable": true
+          },
+          "id": "sort_order",
+          "type": {
+            "kind": "integer"
+          }
+        }
+      ],
+      "role": "thing"
+    }
+  },
+  "provenance": {
+    "source": "system",
+    "sourcePath": "registry/core/artifacts/core.TaxonomyTerm.entity.json"
+  },
+  "scope": {},
+  "version": "0.1.0"
+}

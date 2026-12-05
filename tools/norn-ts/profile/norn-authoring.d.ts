@@ -264,6 +264,15 @@ declare module "@norn/authoring" {
       readonly on?: D
       readonly when?: ApprovalCondition<[D] extends [TypeDefinition<infer T, any>] ? keyof T & string : string>
     }): ApprovalDefinition
+    /** Typed L2 approval Object constructor: automatically implements `gov.Approval`. */
+    function approval<
+      S extends Schema.Top,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      meta: TypeMeta<S, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["gov.Approval", ...I], S["Type"]>, L>
 
     function callerId(): Expression<string>
 
@@ -406,6 +415,75 @@ declare module "@norn/authoring" {
     >(
       meta: TypeMeta<S, E, I, L>,
     ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L>
+
+    /** Typed L1 observation Object constructor: automatically implements `core.Observation`. */
+    function observation<
+      S extends Schema.Top,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      meta: TypeMeta<S, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Observation", ...I], S["Type"]>, L>
+
+    /** Typed L2 REA economic event Object constructor: automatically implements `core.EconomicEvent`. */
+    function economicEvent<
+      S extends Schema.Top,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      meta: TypeMeta<S, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.EconomicEvent", ...I], S["Type"]>, L>
+
+    /** Typed L2 REA commitment Object constructor: automatically implements `core.Commitment`. */
+    function commitment<
+      S extends Schema.Top,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      meta: TypeMeta<S, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Commitment", ...I], S["Type"]>, L>
+
+    /** Typed L2 REA resource Object constructor: automatically implements `core.Resource`. */
+    function resource<
+      S extends Schema.Top,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      meta: TypeMeta<S, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Resource", ...I], S["Type"]>, L>
+
+    /** Typed L2 REA agent Object constructor: automatically implements `core.Agent`. */
+    function agent<
+      S extends Schema.Top,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      meta: TypeMeta<S, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Agent", ...I], S["Type"]>, L>
+
+    /** Opaque vocabulary definition; lowers to a shared `PropertyTypeCatalogRootV2` enum property type. */
+    interface VocabularyDefinition {
+      readonly _tag: "NornVocabulary"
+    }
+
+    interface VocabularyMeta {
+      /** Qualified dotted lower-case property type name (`commerce.tax_category`). */
+      readonly name: string
+      /** Human-readable title (the envelope `name`). */
+      readonly title: string
+      readonly version: string
+      /** Non-empty list of distinct enum values. */
+      readonly values: ReadonlyArray<string>
+      readonly description?: string
+    }
+
+    /** Static/pack-versioned code list lowered to a shared `PropertyTypeCatalogRootV2` enum property type (never an Object). */
+    function vocabulary(meta: VocabularyMeta): VocabularyDefinition
 
     /** An EntityIR v2 interface (`interface` is a reserved word). */
     function interfaceType<
@@ -1142,7 +1220,7 @@ declare module "@norn/authoring" {
       readonly kind: PackArtifactKind
     }
     type PackHandleTag =
-      | "NornType" | "NornInterface" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
+      | "NornType" | "NornInterface" | "NornVocabulary" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
       | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
       | "NornOntologyPack" | "NornPackLink" | "NornPack"
     type PackMember = { readonly _tag: PackHandleTag } | PackPin

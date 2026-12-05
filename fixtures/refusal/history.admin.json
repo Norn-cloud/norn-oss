@@ -29,7 +29,7 @@
         "writer": {
           "kind": "mapping",
           "lineage": {
-            "bundleDigest": "227613855fa348c501c0fd20d83e45d22ee55cd5e78fe69aa0820c584f0aa089",
+            "bundleDigest": "21c528d10346e3f4f315f1a08d13b0019e34f1f5c625d2e3eaa9728a21a2e62f",
             "sourceRecordRef": {
               "system": "synthetic-scans",
               "record": "Scanned Document/synthetic-scans/demo/SCAN-INV-1041"

@@ -8,10 +8,11 @@ use tsrs_core::P;
 
 use super::canonical::to_canonical_json;
 use super::def_helpers::{
-    ACCESS, ACTION, APPROVAL, CONNECTOR, CompiledExample, DASHBOARD, DECISION, DefinitionCompiler,
-    DefinitionSource, FLOW, INTERFACE, LABELS, LAW, LoweredDef, MAPPING, MARKINGS, MODEL,
-    NORM_MEMBERS, OBJECT_TYPES, ONTOLOGY_PACK, PACK, PACK_LINK, QUESTION, RetainedDefinitionDoc,
-    SETTING, SOURCE_SCHEMA, TRANSFORM, TYPE, is_definition_call, is_norm_call,
+    ACCESS, ACTION, AGENT, APPROVAL, COMMITMENT, CONNECTOR, CompiledExample, DASHBOARD, DECISION,
+    DefinitionCompiler, DefinitionSource, ECONOMIC_EVENT, FLOW, INTERFACE, LABELS, LAW, LoweredDef,
+    MAPPING, MARKINGS, MODEL, NORM_MEMBERS, OBJECT_TYPES, OBSERVATION, ONTOLOGY_PACK, PACK,
+    PACK_LINK, QUESTION, RESOURCE, RetainedDefinitionDoc, SETTING, SOURCE_SCHEMA, TRANSFORM, TYPE,
+    VOCABULARY, is_definition_call, is_norm_call, object_type_auto_interface,
 };
 use super::types::{CompileError, EnvelopeOptions, diagnostic_for_node};
 use super::value_schema::ExpansionBudget;
@@ -156,7 +157,7 @@ impl DefinitionCompiler<'_> {
             acc.answers = acc.answers.saturating_add(1);
             return Ok(());
         }
-        if id == APPROVAL {
+        if id == APPROVAL && !self.is_approval_object_type_call(checker, init) {
             let approval = self.compile_approval(checker, expansion, init)?;
             if acc.retained.iter().any(|other| other.id == approval.id) {
                 return Err(CompileError::new(
@@ -173,7 +174,7 @@ impl DefinitionCompiler<'_> {
             self.check_norm_module_locality(checker, source, init)?;
             return Ok(());
         }
-        if !is_definition_call(&id) {
+        if !is_definition_call(&id) && id != APPROVAL {
             return Ok(());
         }
         let lowered = self.dispatch_definition(checker, expansion, &id, init, options)?;
@@ -236,7 +237,15 @@ impl DefinitionCompiler<'_> {
             PACK_LINK => self.compile_pack_link(checker, expansion, call, options),
             PACK => self.compile_pack(checker, expansion, call, options),
             MARKINGS => self.compile_markings(checker, expansion, call, options),
-            TYPE => self.compile_object_type(checker, expansion, call, options),
+            TYPE | OBSERVATION | ECONOMIC_EVENT | COMMITMENT | RESOURCE | AGENT | APPROVAL => self
+                .compile_object_type_with_interface(
+                    checker,
+                    expansion,
+                    call,
+                    options,
+                    object_type_auto_interface(id),
+                ),
+            VOCABULARY => self.compile_vocabulary(checker, expansion, call, options),
             INTERFACE => self.compile_interface_type(checker, expansion, call, options),
             ACTION => self.compile_action(checker, expansion, call, options),
             ACCESS => self.compile_access(checker, expansion, call, options),

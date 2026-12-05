@@ -703,158 +703,23 @@ fn regression_pr_a_authoring_outputs_order_and_unqualified_law_subject()
     Ok(())
 }
 
-const DX_SUGAR_VERBOSE_SRC: &str = r#"
-import { Schema } from "effect"
+const DX_SUGAR_VERBOSE_SRC: &str = r#"import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-
-export const Warehouse = Norn.type({
-  name: "dx.Warehouse",
-  title: "Warehouse",
-  version: "0.1.0",
-  properties: Schema.Struct({
-    id: Schema.String,
-    status: Schema.Literals(["active", "closed"]),
-    generation: Schema.Int,
-  }),
-  identity: [{ name: "primary", properties: ["id"] }],
-  defaults: { status: "active", generation: 1 },
-  lifecycles: [{
-    property: "status",
-    initial: ["active"],
-    terminal: ["closed"],
-    transitions: [{ id: "close", from: ["active"], to: "closed" }],
-  }],
-})
-
+export const Warehouse = Norn.type({ name: "dx.Warehouse", title: "Warehouse", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, status: Schema.Literals(["active", "closed"]), generation: Schema.Int }), identity: [{ name: "primary", properties: ["id"] }], defaults: { status: "active", generation: 1 }, lifecycles: [{ property: "status", initial: ["active"], terminal: ["closed"], transitions: [{ id: "close", from: ["active"], to: "closed" }] }] })
 const CreateInput = Schema.Struct({ id: Schema.String, generation: Schema.Int })
 const CloseInput = Schema.Struct({ id: Schema.String, next_generation: Schema.Int })
 const IdRef = Schema.Struct({ id: Schema.String })
+export const CreateWarehouse = Norn.action({ id: "dx.warehouse.create", title: "Create warehouse", version: "0.1.0", scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true, input: CreateInput, output: IdRef, derive: [{ field: "generation", expression: Norn.expression(Schema.Struct({ id: Schema.String }), () => 1), inputRequired: false }], writes: [{ type: Warehouse, change: "created" }], effect: { kind: "upsert_input_object", type: Warehouse, objectIdField: "id", writeMode: { kind: "create_only" } } })
+export const CloseWarehouse = Norn.action({ id: "dx.warehouse.close", title: "Close warehouse", version: "0.1.0", scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true, input: CloseInput, output: IdRef, slice: [{ name: "warehouse", type: Warehouse, key: { property: { from: "input", property: "id" } } }], aggregates: [{ name: "all_warehouses", type: Warehouse, aggregate: { kind: "count" }, maxItems: 100 }], derive: [{ field: "next_generation", expression: Norn.expression(Schema.Struct({ input: CloseInput, slice: Schema.Struct({ warehouse: Schema.Struct({ generation: Schema.Int }) }) }), (ctx) => ctx.slice.warehouse.generation + 1, { root: "context" }), inputRequired: false }], preconditions: [Norn.expression(Schema.Struct({ input: CloseInput, slice: Schema.Struct({ warehouse: Schema.Struct({ status: Schema.String }) }), aggregates: Schema.Struct({ all_warehouses: Schema.Int }) }), (ctx) => ctx.slice.warehouse.status === "active" && ctx.aggregates.all_warehouses > 0, { root: "context" })], writes: [{ type: Warehouse, change: "modified" }], effect: { kind: "fire_transition", type: Warehouse, objectIdField: "id", lifecycle: "status", transition: "close", setFields: { generation: "next_generation" } } })"#;
 
-export const CreateWarehouse = Norn.action({
-  id: "dx.warehouse.create",
-  title: "Create warehouse",
-  version: "0.1.0",
-  scopeRequired: ["orgId", "environmentId"],
-  idempotent: true,
-  ledgered: true,
-  input: CreateInput,
-  output: IdRef,
-  derive: [{
-    field: "generation",
-    expression: Norn.expression(Schema.Struct({ id: Schema.String }), () => 1),
-    inputRequired: false,
-  }],
-  writes: [{ type: Warehouse, change: "created" }],
-  effect: { kind: "upsert_input_object", type: Warehouse, objectIdField: "id", writeMode: { kind: "create_only" } },
-})
-
-export const CloseWarehouse = Norn.action({
-  id: "dx.warehouse.close",
-  title: "Close warehouse",
-  version: "0.1.0",
-  scopeRequired: ["orgId", "environmentId"],
-  idempotent: true,
-  ledgered: true,
-  input: CloseInput,
-  output: IdRef,
-  slice: [{ name: "warehouse", type: Warehouse, key: { property: { from: "input", property: "id" } } }],
-  aggregates: [{ name: "all_warehouses", type: Warehouse, aggregate: { kind: "count" }, maxItems: 100 }],
-  derive: [{
-    field: "next_generation",
-    expression: Norn.expression(
-      Schema.Struct({
-        input: CloseInput,
-        slice: Schema.Struct({ warehouse: Schema.Struct({ generation: Schema.Int }) }),
-      }),
-      (ctx) => ctx.slice.warehouse.generation + 1,
-      { root: "context" },
-    ),
-    inputRequired: false,
-  }],
-  preconditions: [Norn.expression(
-    Schema.Struct({
-      input: CloseInput,
-      slice: Schema.Struct({ warehouse: Schema.Struct({ status: Schema.String }) }),
-      aggregates: Schema.Struct({ all_warehouses: Schema.Int }),
-    }),
-    (ctx) => ctx.slice.warehouse.status === "active" && ctx.aggregates.all_warehouses > 0,
-    { root: "context" },
-  )],
-  writes: [{ type: Warehouse, change: "modified" }],
-  effect: {
-    kind: "fire_transition",
-    type: Warehouse,
-    objectIdField: "id",
-    lifecycle: "status",
-    transition: "close",
-    setFields: { generation: "next_generation" },
-  },
-})
-"#;
-
-const DX_SUGAR_CONCISE_SRC: &str = r#"
-import { Schema } from "effect"
+const DX_SUGAR_CONCISE_SRC: &str = r#"import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
-
-export const Warehouse = Norn.type({
-  name: "dx.Warehouse",
-  title: "Warehouse",
-  version: "0.1.0",
-  properties: Schema.Struct({
-    id: Schema.String,
-    status: Schema.Literals(["active", "closed"]),
-    generation: Schema.Int,
-  }),
-  identity: ["id"],
-  defaults: { status: "active", generation: 1 },
-  lifecycles: [{
-    property: "status",
-    initial: ["active"],
-    terminal: ["closed"],
-    transitions: [{ id: "close", from: ["active"], to: "closed" }],
-  }],
-})
-
+export const Warehouse = Norn.type({ name: "dx.Warehouse", title: "Warehouse", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, status: Schema.Literals(["active", "closed"]), generation: Schema.Int }), identity: ["id"], defaults: { status: "active", generation: 1 }, lifecycles: [{ property: "status", initial: ["active"], terminal: ["closed"], transitions: [{ id: "close", from: ["active"], to: "closed" }] }] })
 const CreateInput = Schema.Struct({ id: Schema.String, generation: Schema.Int })
 const CloseInput = Schema.Struct({ id: Schema.String, next_generation: Schema.Int })
 const IdRef = Schema.Struct({ id: Schema.String })
-
-export const CreateWarehouse = Norn.action({
-  id: "dx.warehouse.create",
-  title: "Create warehouse",
-  version: "0.1.0",
-  input: CreateInput,
-  output: IdRef,
-  derive: [{ field: "generation", expression: () => 1, inputRequired: false }],
-  effect: { kind: "upsert_input_object", type: Warehouse, objectIdField: "id", writeMode: { kind: "create_only" } },
-})
-
-export const CloseWarehouse = Norn.action({
-  id: "dx.warehouse.close",
-  title: "Close warehouse",
-  version: "0.1.0",
-  input: CloseInput,
-  output: IdRef,
-  slice: [{ name: "warehouse", type: Warehouse, key: { input: "id" } }],
-  aggregates: [{ name: "all_warehouses", type: Warehouse, aggregate: { kind: "count" }, maxItems: 100 }],
-  derive: [{
-    field: "next_generation",
-    expression: (ctx) => ctx.slice.warehouse.generation + 1,
-    inputRequired: false,
-  }],
-  preconditions: [
-    (ctx) => ctx.slice.warehouse.status === "active" && ctx.aggregates.all_warehouses > 0,
-  ],
-  effect: {
-    kind: "fire_transition",
-    type: Warehouse,
-    objectIdField: "id",
-    lifecycle: "status",
-    transition: "close",
-    setFields: { generation: "next_generation" },
-  },
-})
-"#;
+export const CreateWarehouse = Norn.action({ id: "dx.warehouse.create", title: "Create warehouse", version: "0.1.0", input: CreateInput, output: IdRef, derive: [{ field: "generation", expression: () => 1, inputRequired: false }], effect: { kind: "upsert_input_object", type: Warehouse, objectIdField: "id", writeMode: { kind: "create_only" } } })
+export const CloseWarehouse = Norn.action({ id: "dx.warehouse.close", title: "Close warehouse", version: "0.1.0", input: CloseInput, output: IdRef, slice: [{ name: "warehouse", type: Warehouse, key: { input: "id" } }], aggregates: [{ name: "all_warehouses", type: Warehouse, aggregate: { kind: "count" }, maxItems: 100 }], derive: [{ field: "next_generation", expression: (ctx) => ctx.slice.warehouse.generation + 1, inputRequired: false }], preconditions: [(ctx) => ctx.slice.warehouse.status === "active" && ctx.aggregates.all_warehouses > 0], effect: { kind: "fire_transition", type: Warehouse, objectIdField: "id", lifecycle: "status", transition: "close", setFields: { generation: "next_generation" } } })"#;
 
 const DX_SUGAR_AMBIENT_REJECT_SRC: &str = r#"
 import { Schema } from "effect"
@@ -1110,6 +975,112 @@ fn action_precondition_null_guards_narrow_like_zen() -> Result<(), Box<dyn std::
                 "{amount} `{precondition}` must refuse: {out:?}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn l1_l2_object_and_vocabulary_constructors_lower_and_preserve_retained_approval()
+-> Result<(), Box<dyn std::error::Error>> {
+    let profile = Profile::load()?;
+    let checker = ProfileChecker::new(profile.clone());
+    let (_, mut vfs) = mount_pinned_packages(&profile)?;
+    let opts = |file: &str| DefinitionsCompileOptions {
+        envelope: EnvelopeOptions {
+            scope: demo_scope(),
+            source_path: file.trim_start_matches('/').to_owned(),
+            registry_package_path: None,
+        },
+        ..DefinitionsCompileOptions::default()
+    };
+    vfs.add_file(
+        "/app/defs.ts",
+        r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+const P = Schema.Struct({ id: Schema.String })
+export const Tax = Norn.vocabulary({ name: "shop.tax_category", title: "Tax category", version: "0.1.0", values: ["standard", " exempt "], description: "Tax codes." })
+export const Obs = Norn.observation({ name: "shop.Reading", title: "Reading", version: "0.1.0", properties: P, identity: ["id"], implements: ["core.TimeInterval", "core.Observation"] })
+export const Evt = Norn.economicEvent({ name: "shop.Shipment", title: "Shipment", version: "0.1.0", properties: P, identity: ["id"] })
+export const Com = Norn.commitment({ name: "shop.OrderLine", title: "Order line", version: "0.1.0", properties: P, identity: ["id"] })
+export const Res = Norn.resource({ name: "shop.Item", title: "Item", version: "0.1.0", properties: Schema.Struct({ id: Schema.String, tax: Norn.ref("shop.tax_category") }), identity: ["id"] })
+export const Agt = Norn.agent({ name: "shop.Party", title: "Party", version: "0.1.0", properties: P, identity: ["id"] })
+export const Apr = Norn.approval({ name: "shop.SignOff", title: "Sign off", version: "0.1.0", properties: P, identity: ["id"] })
+export const Act = Norn.action({ id: "shop.item.create", title: "Create", version: "0.1.0", scopeRequired: ["orgId"], idempotent: true, ledgered: true, input: P, output: P, writes: [{ type: Res, change: "created" }], effect: { kind: "upsert_input_object", type: Res, objectIdField: "id" } })
+export const Gate = Norn.approval({ id: "shop.gate", action: Act, decider: { roles: ["Manager"] }, question: "Approve?", risk: "medium", on: Res })
+export const Pack = Norn.pack({ id: "shop.pack", title: "Shop", version: "0.1.0", artifacts: [Tax, Obs, Evt, Com, Res, Agt, Apr] })
+"#,
+    )?;
+    let out = compile_definitions_vfs(
+        &checker,
+        vfs,
+        &["/app/defs.ts"],
+        Some(PINNED_EFFECT_DIST_PREFIX),
+        opts,
+    )?;
+    let Some(DefinitionsCompileOutcome::Ok(compiled)) = out.first() else {
+        return Err(format!("expected ok: {out:?}").into());
+    };
+    let by_id = |id: &str| compiled.artifacts.iter().find(|a| a["artifactId"] == id);
+    assert_eq!(
+        by_id("shop.tax_category.entity").and_then(|a| a.pointer("/payload/propertyTypes/0/type")),
+        Some(
+            &serde_json::json!({ "kind": "enum", "values": [{ "value": "standard" }, { "value": " exempt " }] })
+        )
+    );
+    assert_eq!(
+        by_id("shop.tax_category.entity").and_then(|a| a.pointer("/payload/objectType")),
+        None
+    );
+    for (id, iface) in [
+        (
+            "shop.Reading.entity",
+            serde_json::json!(["core.Observation", "core.TimeInterval"]),
+        ),
+        (
+            "shop.Shipment.entity",
+            serde_json::json!(["core.EconomicEvent"]),
+        ),
+        (
+            "shop.OrderLine.entity",
+            serde_json::json!(["core.Commitment"]),
+        ),
+        ("shop.Item.entity", serde_json::json!(["core.Resource"])),
+        ("shop.Party.entity", serde_json::json!(["core.Agent"])),
+        ("shop.SignOff.entity", serde_json::json!(["gov.Approval"])),
+    ] {
+        assert_eq!(
+            by_id(id).and_then(|a| a.pointer("/payload/objectType/implements")),
+            Some(&iface),
+            "{id}"
+        );
+    }
+    assert_eq!(compiled.retained.len(), 1);
+    assert_eq!(compiled.retained[0].id, "shop.gate");
+    for bad in [
+        r#"export const X = Norn.vocabulary({ name: "NoDot", title: "Bad", version: "0.1.0", values: ["a"] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.empty", title: "Bad", version: "0.1.0", values: [] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.dup", title: "Bad", version: "0.1.0", values: ["a", "a"] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.ws", title: "Bad", version: "0.1.0", values: ["   "] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.bom", title: "Bad", version: "0.1.0", values: ["\uFEFF"] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.nel", title: "Bad", version: "0.1.0", values: ["\u0085"] })"#,
+        r#"import { Schema } from "effect"; export const Keep = Norn.vocabulary({ name: "shop.keep", title: "Keep", version: "0.1.0", values: ["a"] }); export default Norn.approval({ name: "shop.SignOff", title: "Sign off", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: ["id"] })"#,
+    ] {
+        let (_, mut bv) = mount_pinned_packages(&profile)?;
+        bv.add_file(
+            "/app/bad.ts",
+            format!("import {{ Norn }} from \"@norn/authoring\"\n{bad}\n"),
+        )?;
+        let res = compile_definitions_vfs(
+            &checker,
+            bv,
+            &["/app/bad.ts"],
+            Some(PINNED_EFFECT_DIST_PREFIX),
+            opts,
+        )?;
+        assert!(
+            matches!(res.first(), Some(DefinitionsCompileOutcome::Err { .. })),
+            "{bad} must fail: {res:?}"
+        );
     }
     Ok(())
 }

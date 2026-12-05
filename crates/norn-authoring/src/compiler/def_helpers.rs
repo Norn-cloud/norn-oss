@@ -34,6 +34,12 @@ pub(crate) const PACK_LINK: &str = "@norn/authoring#Norn.packLink";
 pub(crate) const PACK: &str = "@norn/authoring#Norn.pack";
 pub(crate) const MARKINGS: &str = "@norn/authoring#Norn.markings";
 pub(crate) const TYPE: &str = "@norn/authoring#Norn.type";
+pub(crate) const OBSERVATION: &str = "@norn/authoring#Norn.observation";
+pub(crate) const ECONOMIC_EVENT: &str = "@norn/authoring#Norn.economicEvent";
+pub(crate) const COMMITMENT: &str = "@norn/authoring#Norn.commitment";
+pub(crate) const RESOURCE: &str = "@norn/authoring#Norn.resource";
+pub(crate) const AGENT: &str = "@norn/authoring#Norn.agent";
+pub(crate) const VOCABULARY: &str = "@norn/authoring#Norn.vocabulary";
 pub(crate) const INTERFACE: &str = "@norn/authoring#Norn.interfaceType";
 pub(crate) const ACTION: &str = "@norn/authoring#Norn.action";
 pub(crate) const ACCESS: &str = "@norn/authoring#Norn.access";
@@ -61,13 +67,42 @@ pub(crate) const COMMIT_TIME_MILLIS: &str = "@norn/authoring#Norn.commitTimeMill
 pub(crate) const NORM_MEMBERS: &[&str] = &[
     "on", "when", "must", "never", "may", "cite", "yieldsTo", "unless", "because",
 ];
-pub(crate) const OBJECT_TYPES: &[&str] = &[TYPE];
+pub(crate) const OBJECT_TYPES: &[&str] = &[
+    TYPE,
+    OBSERVATION,
+    ECONOMIC_EVENT,
+    COMMITMENT,
+    RESOURCE,
+    AGENT,
+    APPROVAL,
+];
 pub(crate) const INTERFACES: &[&str] = &[INTERFACE];
-pub(crate) const ANY_TYPE: &[&str] = &[TYPE, INTERFACE];
+pub(crate) const ANY_TYPE: &[&str] = &[
+    TYPE,
+    OBSERVATION,
+    ECONOMIC_EVENT,
+    COMMITMENT,
+    RESOURCE,
+    AGENT,
+    APPROVAL,
+    INTERFACE,
+];
 pub(crate) const ACTIONS: &[&str] = &[ACTION];
 pub(crate) const DECISIONS: &[&str] = &[DECISION];
 
 pub(crate) const MAX_DATA_DEPTH: usize = 64;
+
+pub(crate) fn object_type_auto_interface(id: &str) -> Option<&'static str> {
+    match id {
+        OBSERVATION => Some("core.Observation"),
+        ECONOMIC_EVENT => Some("core.EconomicEvent"),
+        COMMITMENT => Some("core.Commitment"),
+        RESOURCE => Some("core.Resource"),
+        AGENT => Some("core.Agent"),
+        APPROVAL => Some("gov.Approval"),
+        _ => None,
+    }
+}
 
 pub(crate) fn is_norm_call(id: &str) -> bool {
     matches!(id, OBLIGATION | PROHIBITION | PERMISSION)
@@ -82,6 +117,12 @@ pub(crate) fn is_definition_call(id: &str) -> bool {
             | PACK
             | MARKINGS
             | TYPE
+            | OBSERVATION
+            | ECONOMIC_EVENT
+            | COMMITMENT
+            | RESOURCE
+            | AGENT
+            | VOCABULARY
             | INTERFACE
             | ACTION
             | ACCESS
@@ -424,7 +465,11 @@ impl<'a> DefinitionCompiler<'a> {
                 input,
             ));
         };
-        if !kinds.contains(&id_str) {
+        if !kinds.contains(&id_str)
+            || (id_str == APPROVAL
+                && kinds.contains(&TYPE)
+                && !self.is_approval_object_type_call(checker, call))
+        {
             return Err(CompileError::new(
                 "NORN-FLOW-VALUE",
                 format!("expected a reference to {what}"),
@@ -432,6 +477,24 @@ impl<'a> DefinitionCompiler<'a> {
             ));
         }
         Ok((call, self.record(checker, arg0)?))
+    }
+
+    /// Distinguishes the typed `Norn.approval({ name, title, version, properties, ... })`
+    /// Object constructor overload from retained APPROVAL-1 `Norn.approval({ id, action, decider, ... })`.
+    pub(crate) fn is_approval_object_type_call(
+        &self,
+        checker: &mut Checker,
+        call: P<Node>,
+    ) -> bool {
+        let Some(&arg0) = call.as_call_expression().arguments().nodes().first() else {
+            return false;
+        };
+        let Ok(members) = self.record(checker, arg0) else {
+            return false;
+        };
+        (members.has("name") || members.has("properties"))
+            && !members.has("action")
+            && !members.has("decider")
     }
 
     pub(crate) fn member(

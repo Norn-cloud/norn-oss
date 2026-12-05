@@ -710,3 +710,46 @@ fn link_property_diagnostics(base: &Layer) -> Vec<String> {
     }
     rows
 }
+
+#[test]
+fn core_taxonomy_term_and_vocabulary_enum_admit_cleanly() {
+    let term: norn_ir::ArtifactEnvelope = serde_json::from_str(include_str!(
+        "../../../registry/core/artifacts/core.TaxonomyTerm.entity.json"
+    ))
+    .expect("core.TaxonomyTerm");
+    let vocab: norn_ir::ArtifactEnvelope = serde_json::from_value(
+        ir::Envelope::draft("shop.tax_category.entity", "entity", "shop", "Tax category", "0.1.0")
+            .scoped(ir::demo_scope())
+            .authored(Some("test/vocab.ts"))
+            .payload(serde_json::json!({
+                "entityVersion": "2.0",
+                "propertyTypes": [{"name": "shop.tax_category", "type": {"kind": "enum", "values": [{"value": "standard"}, {"value": "exempt"}]}}]
+            })),
+    )
+    .expect("vocab");
+    let sku: norn_ir::ArtifactEnvelope = serde_json::from_value(
+        ir::Envelope::draft("shop.Sku.entity", "entity", "shop", "Sku", "0.1.0")
+            .scoped(ir::demo_scope())
+            .authored(Some("test/sku.ts"))
+            .payload(ir::entity(serde_json::json!({
+                "name": "shop.Sku",
+                "identity": [ir::object_type("primary", serde_json::json!(["id"]))],
+                "properties": [ir::primitive_property("id", "text"), {"id": "tax", "type": {"kind": "ref", "name": "shop.tax_category"}}],
+                "links": [{"id": "category", "target": "core.TaxonomyTerm", "cardinality": {"to": "one", "from": "many"}}]
+            }))),
+    )
+    .expect("sku");
+    let registry = BTreeSet::new();
+    let findings = norn_checker::check_artifact_set(
+        &[vocab, sku],
+        &norn_checker::EntityArtifactSetContext {
+            registry: &registry,
+            base: &[term],
+            tenant: None,
+        },
+    );
+    assert!(
+        findings.is_empty(),
+        "expected clean admission, got {findings:?}"
+    );
+}

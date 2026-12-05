@@ -5,7 +5,7 @@ use tsrs_ast::{Kind, Node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
-use super::def_helpers::{DefinitionCompiler, LoweredDef, PACK, is_definition_call};
+use super::def_helpers::{APPROVAL, DefinitionCompiler, LoweredDef, PACK, is_definition_call};
 use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
 use super::value_schema::ExpansionBudget;
 
@@ -308,7 +308,9 @@ impl DefinitionCompiler<'_> {
                 node,
             });
         }
-        if !is_definition_call(&id) {
+        if !(is_definition_call(&id)
+            || (id == APPROVAL && self.is_approval_object_type_call(checker, call)))
+        {
             return Err(not_a_definition());
         }
         let source_map = self.source_map.len();

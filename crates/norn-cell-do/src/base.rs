@@ -18,7 +18,7 @@ use norn_api::provision::TrustedBase;
 use crate::seed::SeedError;
 
 /// The trusted base: one artifact envelope each.
-pub const SOURCES: [&str; 34] = [
+pub const SOURCES: [&str; 35] = [
     include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.AgentRole.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
@@ -47,6 +47,7 @@ pub const SOURCES: [&str; 34] = [
     include_str!(
         "../../../registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
     ),
+    include_str!("../../../registry/core/artifacts/core.TaxonomyTerm.entity.json"),
     include_str!("../../../registry/core/artifacts/core.TimeInterval.interface.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json"),
     include_str!("../../../registry/packs/rea/artifacts/core.ValuedEvent.interface.json"),

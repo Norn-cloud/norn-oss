@@ -3918,6 +3918,25 @@
         "property"
       ]
     },
+    "DistinctFromWaiver": {
+      "description": "Auditable waiver declaring why an object type is intentionally distinct\nfrom another structurally similar or isomorphic object type (`STRUCT-FP-1`).",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "description": "Non-empty, human-reviewable rationale explaining the distinction.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Qualified name of the object type this type is declared distinct from.",
+          "$ref": "#/$defs/ObjectTypeName"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "reason"
+      ]
+    },
     "EntitlementActionMap": {
       "description": "A recognized source action and the checked predicate that admits it.",
       "type": "object",
@@ -8717,6 +8736,13 @@
         },
         "description": {
           "type": "string"
+        },
+        "distinctFrom": {
+          "description": "Auditable waivers declaring intentional structural distinction from\nnamed object types (`STRUCT-FP-1`). Omitted when empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DistinctFromWaiver"
+          }
         },
         "extends": {
           "description": "The single supertype. The subtype inherits every property, key, and\nimplemented interface, and may only narrow inherited properties.",

@@ -906,6 +906,7 @@ export const Item = Norn.type({
             env: None,
             forbid_unsafe_zen: false,
             forbid_unscoped_reads: false,
+            forbid_structural_duplicates: false,
             strict_anchoring: false,
             tool_root: None,
             format: crate::check_render::CheckFormat::Json,

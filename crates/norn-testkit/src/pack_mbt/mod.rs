@@ -401,6 +401,7 @@ pub fn function_command_object_type() -> ObjectTypeDef {
         lifecycles: Vec::new(),
         markings: Vec::new(),
         accounting_leg: None,
+        distinct_from: Vec::new(),
     }
 }
 
@@ -438,30 +439,14 @@ pub fn action_call_object_type() -> ObjectTypeDef {
         markings: Vec::new(),
         computed: None,
     };
-    let mut properties = vec![
-        text("actionId", false),
-        text("actor", false),
-        text("turn", false),
-        text("transition", false),
-        text("from", false),
-        text("to", false),
-        text("actionArtifactId", true),
-        text("actionVersion", true),
-        text("effectKind", true),
-        text("ruleBinding", true),
-    ];
-    for id in [
-        "object",
-        "input",
-        "effectiveInput",
-        "derivedValues",
-        "preconditionOutcomes",
-        "parameterPins",
-        "rowOperations",
-        "trace",
-    ] {
-        properties.push(json_ext(id));
-    }
+    let req = "actionId,actor,turn,transition,from,to"
+        .split(',')
+        .map(|id| text(id, false));
+    let opt = "actionArtifactId,actionVersion,effectKind,ruleBinding"
+        .split(',')
+        .map(|id| text(id, true));
+    let ext = "object,input,effectiveInput,derivedValues,preconditionOutcomes,parameterPins,rowOperations,trace".split(',').map(json_ext);
+    let properties: Vec<Property> = req.chain(opt).chain(ext).collect();
     ObjectTypeDef {
         immutable: false,
         name: ObjectTypeName(norn_kernel::ACTION_CALL_TYPE.to_owned()),
@@ -478,6 +463,7 @@ pub fn action_call_object_type() -> ObjectTypeDef {
         lifecycles: Vec::new(),
         markings: Vec::new(),
         accounting_leg: None,
+        distinct_from: Vec::new(),
     }
 }
 

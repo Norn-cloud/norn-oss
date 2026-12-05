@@ -6,7 +6,7 @@
     "objectId": "SCAN-INV-1041",
     "version": 2,
     "receipt": {
-      "receiptHash": "9586dc01bb05d80548d7b42e3ef33651012ebd1ef6c7177ceb5dee434cbb0896",
+      "receiptHash": "de060191eeca0086fb35fe430dcb14ec1318a5a77e31d4e3717a162884f8e230",
       "commitSeq": 5,
       "recordedAtMs": 1800000000000
     }
