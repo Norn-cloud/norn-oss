@@ -61,6 +61,11 @@ export const Pack = Norn.pack({ id: "shop.pack", title: "Shop", version: "0.1.0"
     expect((tsLowered[0] as any).payload.propertyTypes[0].type).toEqual({ kind: "enum", values: [{ value: "standard" }, { value: "exempt" }] })
     expect((tsLowered[0] as any).payload.objectType).toBeUndefined()
     expect(E.lowerVocabulary(E.vocabulary({ name: "bad", title: "Bad", version: "0.1.0", values: [] }), opts).ok).toBe(false)
+    for (const blank of ["", "   ", "\uFEFF", "\u0085"]) {
+      expect(E.lowerVocabulary(E.vocabulary({ name: "shop.blank", title: "Blank", version: "0.1.0", values: [blank] }), opts).ok).toBe(false)
+    }
+    const kept = E.lowerVocabulary(E.vocabulary({ name: "shop.keep", title: "Keep", version: "0.1.0", values: [" keep "] }), opts)
+    expect(kept.ok && (kept.artifact as any).payload.propertyTypes[0].type.values).toEqual([{ value: " keep " }])
     if (checker) {
       const checked = checker.checkArtifactSet([tsLowered[0], E.lowerEntity(E.objectType({ name: "shop.Sku", title: "Sku", version: "0.1.0", properties: [...idProp, E.property("tax", E.ref("shop.tax_category"))], identity: idKey }), opts).ok ? (E.lowerEntity(E.objectType({ name: "shop.Sku", title: "Sku", version: "0.1.0", properties: [...idProp, E.property("tax", E.ref("shop.tax_category"))], identity: idKey }), opts) as { ok: true; artifact: any }).artifact : null])
       expect(checked.admitted).toBe(true)

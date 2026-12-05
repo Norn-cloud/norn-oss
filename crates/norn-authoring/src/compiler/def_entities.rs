@@ -836,7 +836,7 @@ impl DefinitionCompiler<'_> {
         let mut seen = HashSet::with_capacity(values.len());
         let mut enum_values = Vec::with_capacity(values.len());
         for value in values {
-            if value.trim().is_empty() {
+            if value.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}') {
                 return Err(CompileError::new(
                     "NORN-FLOW-LITERAL",
                     format!("vocabulary {name:?} cannot contain a blank value"),

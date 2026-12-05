@@ -998,7 +998,7 @@ fn l1_l2_object_and_vocabulary_constructors_lower_and_preserve_retained_approval
         r#"import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
 const P = Schema.Struct({ id: Schema.String })
-export const Tax = Norn.vocabulary({ name: "shop.tax_category", title: "Tax category", version: "0.1.0", values: ["standard", "exempt"], description: "Tax codes." })
+export const Tax = Norn.vocabulary({ name: "shop.tax_category", title: "Tax category", version: "0.1.0", values: ["standard", " exempt "], description: "Tax codes." })
 export const Obs = Norn.observation({ name: "shop.Reading", title: "Reading", version: "0.1.0", properties: P, identity: ["id"], implements: ["core.TimeInterval", "core.Observation"] })
 export const Evt = Norn.economicEvent({ name: "shop.Shipment", title: "Shipment", version: "0.1.0", properties: P, identity: ["id"] })
 export const Com = Norn.commitment({ name: "shop.OrderLine", title: "Order line", version: "0.1.0", properties: P, identity: ["id"] })
@@ -1022,9 +1022,10 @@ export const Pack = Norn.pack({ id: "shop.pack", title: "Shop", version: "0.1.0"
     };
     let by_id = |id: &str| compiled.artifacts.iter().find(|a| a["artifactId"] == id);
     assert_eq!(
-        by_id("shop.tax_category.entity")
-            .and_then(|a| a.pointer("/payload/propertyTypes/0/type/kind")),
-        Some(&serde_json::json!("enum"))
+        by_id("shop.tax_category.entity").and_then(|a| a.pointer("/payload/propertyTypes/0/type")),
+        Some(
+            &serde_json::json!({ "kind": "enum", "values": [{ "value": "standard" }, { "value": " exempt " }] })
+        )
     );
     assert_eq!(
         by_id("shop.tax_category.entity").and_then(|a| a.pointer("/payload/objectType")),
@@ -1056,14 +1057,18 @@ export const Pack = Norn.pack({ id: "shop.pack", title: "Shop", version: "0.1.0"
     assert_eq!(compiled.retained.len(), 1);
     assert_eq!(compiled.retained[0].id, "shop.gate");
     for bad in [
-        r#"Norn.vocabulary({ name: "NoDot", title: "Bad", version: "0.1.0", values: ["a"] })"#,
-        r#"Norn.vocabulary({ name: "shop.empty", title: "Bad", version: "0.1.0", values: [] })"#,
-        r#"Norn.vocabulary({ name: "shop.dup", title: "Bad", version: "0.1.0", values: ["a", "a"] })"#,
+        r#"export const X = Norn.vocabulary({ name: "NoDot", title: "Bad", version: "0.1.0", values: ["a"] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.empty", title: "Bad", version: "0.1.0", values: [] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.dup", title: "Bad", version: "0.1.0", values: ["a", "a"] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.ws", title: "Bad", version: "0.1.0", values: ["   "] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.bom", title: "Bad", version: "0.1.0", values: ["\uFEFF"] })"#,
+        r#"export const X = Norn.vocabulary({ name: "shop.nel", title: "Bad", version: "0.1.0", values: ["\u0085"] })"#,
+        r#"import { Schema } from "effect"; export const Keep = Norn.vocabulary({ name: "shop.keep", title: "Keep", version: "0.1.0", values: ["a"] }); export default Norn.approval({ name: "shop.SignOff", title: "Sign off", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: ["id"] })"#,
     ] {
         let (_, mut bv) = mount_pinned_packages(&profile)?;
         bv.add_file(
             "/app/bad.ts",
-            format!("import {{ Norn }} from \"@norn/authoring\"\nexport const X = {bad}\n"),
+            format!("import {{ Norn }} from \"@norn/authoring\"\n{bad}\n"),
         )?;
         let res = compile_definitions_vfs(
             &checker,

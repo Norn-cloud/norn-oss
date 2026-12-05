@@ -480,6 +480,9 @@ export function lowerMarkings(def: MarkingsDef, options: EnvelopeOptions): Entit
 /** Dotted lower-case shared property type name (`commerce.tax_category`). */
 export const PROPERTY_TYPE_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
 
+/** Blank-value check matching Rust `c.is_whitespace() || c == '\u{FEFF}'` (Unicode White_Space + BOM). */
+const BLANK_VOCABULARY_VALUE = /^[\s\u0085\uFEFF]*$/
+
 /** Static/pack-versioned enum vocabulary lowered to `PropertyTypeCatalogRootV2`. */
 export interface VocabularyDef {
   readonly _tag: "Vocabulary"
@@ -505,7 +508,7 @@ export function lowerVocabulary(def: VocabularyDef, options: EnvelopeOptions): E
   }
   const seen = new Set<string>()
   for (const value of def.values) {
-    if (value.trim().length === 0) {
+    if (BLANK_VOCABULARY_VALUE.test(value)) {
       diagnostics.report("NORN-FLOW-LITERAL", `vocabulary ${JSON.stringify(def.name)} cannot contain a blank value`, def.at)
     } else if (seen.has(value)) {
       diagnostics.report("NORN-FLOW-LITERAL", `vocabulary ${JSON.stringify(def.name)} declares duplicate value ${JSON.stringify(value)}`, def.at)

@@ -114,13 +114,11 @@ impl DefinitionCompiler<'_> {
                 "dashboards require named const bindings and the dashboard compiler",
                 e,
             )),
-            Some(APPROVAL) if !self.is_approval_object_type_call(checker, e) => {
-                Err(CompileError::new(
-                    "NORN-FLOW-RESULT",
-                    "approvals require named const bindings",
-                    e,
-                ))
-            }
+            Some(APPROVAL) => Err(CompileError::new(
+                "NORN-FLOW-RESULT",
+                "approvals require named const bindings",
+                e,
+            )),
             Some(FLOW) => {
                 *flows = flows.saturating_add(1);
                 Ok(())
