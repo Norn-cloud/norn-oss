@@ -161,8 +161,9 @@ missing_panics_doc = "allow"
 # shrinks target dirs and link time. It also means the bundled DuckDB C++ is
 # compiled without -g and with NDEBUG (libduckdb-sys derives both from cargo's
 # DEBUG env). overflow-checks and debug-assertions keep their dev defaults
-# (on); `test` inherits `dev`. For a full-debuginfo session pass
+# (on); `test` inherits `dev`. For full dev debuginfo pass
 # `--config 'profile.dev.debug=true' --config 'profile.dev.package."*".debug=true'`.
+# For tests also pass `--config 'profile.test.debug=true'`.
 [profile.dev]
 debug = "line-tables-only"
 
