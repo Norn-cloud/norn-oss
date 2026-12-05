@@ -245,7 +245,17 @@ pub(crate) fn current_pin_with_levels(
             .and_then(|workspace| workspace.get("lints")),
     );
     let clippy = read_toml(root, "clippy.toml")?;
-    let inner: serde_json::Map<String, serde_json::Value> = levels
+    Ok(serde_json::json!({
+        "workspace_lints": workspace_lints,
+        "clippy_toml": to_json(&toml::Value::Table(clippy)),
+        "inner_levels": inner_levels_json(levels),
+    }))
+}
+
+pub(crate) fn inner_levels_json(
+    levels: &InnerLevels,
+) -> serde_json::Map<String, serde_json::Value> {
+    levels
         .iter()
         .map(|(path, lints)| {
             let lints: serde_json::Map<String, serde_json::Value> = lints
@@ -254,12 +264,7 @@ pub(crate) fn current_pin_with_levels(
                 .collect();
             (path.clone(), serde_json::Value::Object(lints))
         })
-        .collect();
-    Ok(serde_json::json!({
-        "workspace_lints": workspace_lints,
-        "clippy_toml": to_json(&toml::Value::Table(clippy)),
-        "inner_levels": inner,
-    }))
+        .collect()
 }
 
 fn level_of(entry: &serde_json::Value) -> Option<Level> {
@@ -475,59 +480,103 @@ pub(crate) fn check_lint_pin_with_current(
     pin_json: &str,
     current: &serde_json::Value,
 ) -> Result<Vec<Violation>, BaselineError> {
-    let pin: serde_json::Value =
-        serde_json::from_str(pin_json).map_err(|e| err(format!("lint-pin.json: {e}")))?;
-    let mut out = Vec::new();
-    let pinned_lints = object(&pin, "workspace_lints")?;
-    check_lints(
-        "Cargo.toml [workspace.lints]",
-        pinned_lints,
-        object(current, "workspace_lints")?,
-        &mut out,
-    );
-    let guard = read_toml(root, "crates/norn-skeleton-guard/Cargo.toml")?;
-    check_lints(
-        "crates/norn-skeleton-guard/Cargo.toml [lints]",
-        pinned_lints,
-        &lints_json(guard.get("lints")),
-        &mut out,
-    );
-    let rivet_rel = "crates/norn-cell-rivet/Cargo.toml";
-    if root.join(rivet_rel).is_file() {
-        let rivet = read_toml(root, rivet_rel)?;
-        let rivet_lints = lints_json(
-            rivet
-                .get("workspace")
-                .and_then(toml::Value::as_table)
-                .and_then(|workspace| workspace.get("lints")),
-        );
+    LintPinCheck::prepare_with_current(root, pin_json, current)?
+        .finish(object(current, "inner_levels")?)
+}
+
+/// Lint pin checks that can be prepared before the Rust source scan finishes.
+pub struct LintPinCheck {
+    pin: serde_json::Value,
+    violations: Vec<Violation>,
+    member_violations: Vec<Violation>,
+}
+
+impl LintPinCheck {
+    /// Checks workspace lint configuration independently of Rust source metrics.
+    pub fn prepare(root: &Path, pin_json: &str) -> Result<Self, BaselineError> {
+        Self::prepare_with_current(
+            root,
+            pin_json,
+            &current_pin_with_levels(root, &InnerLevels::new())?,
+        )
+    }
+
+    fn prepare_with_current(
+        root: &Path,
+        pin_json: &str,
+        current: &serde_json::Value,
+    ) -> Result<Self, BaselineError> {
+        let pin: serde_json::Value =
+            serde_json::from_str(pin_json).map_err(|e| err(format!("lint-pin.json: {e}")))?;
+        let mut out = Vec::new();
+        let pinned_lints = object(&pin, "workspace_lints")?;
         check_lints(
-            "crates/norn-cell-rivet/Cargo.toml [workspace.lints]",
+            "Cargo.toml [workspace.lints]",
             pinned_lints,
-            &rivet_lints,
+            object(current, "workspace_lints")?,
             &mut out,
         );
+        let guard = read_toml(root, "crates/norn-skeleton-guard/Cargo.toml")?;
+        check_lints(
+            "crates/norn-skeleton-guard/Cargo.toml [lints]",
+            pinned_lints,
+            &lints_json(guard.get("lints")),
+            &mut out,
+        );
+        let rivet_rel = "crates/norn-cell-rivet/Cargo.toml";
+        if root.join(rivet_rel).is_file() {
+            let rivet = read_toml(root, rivet_rel)?;
+            let rivet_lints = lints_json(
+                rivet
+                    .get("workspace")
+                    .and_then(toml::Value::as_table)
+                    .and_then(|workspace| workspace.get("lints")),
+            );
+            check_lints(
+                "crates/norn-cell-rivet/Cargo.toml [workspace.lints]",
+                pinned_lints,
+                &rivet_lints,
+                &mut out,
+            );
+        }
+        check_clippy_toml(
+            object(&pin, "clippy_toml")?,
+            object(current, "clippy_toml")?,
+            &mut out,
+        );
+        let mut member_violations = Vec::new();
+        check_shadow_clippy_toml(root, &mut member_violations)?;
+        check_member_lints(root, &mut member_violations)?;
+        Ok(Self {
+            pin,
+            violations: out,
+            member_violations,
+        })
     }
-    check_clippy_toml(
-        object(&pin, "clippy_toml")?,
-        object(current, "clippy_toml")?,
-        &mut out,
-    );
-    let now = object(current, "inner_levels")?;
-    let empty = serde_json::Map::new();
-    for (path, lints) in object(&pin, "inner_levels")? {
-        let found = now
-            .get(path)
-            .and_then(serde_json::Value::as_object)
-            .unwrap_or(&empty);
-        for (lint, level) in lints.as_object().unwrap_or(&empty) {
-            let want = level.as_str().and_then(Level::parse);
-            let have = found
-                .get(lint)
-                .and_then(serde_json::Value::as_str)
-                .and_then(Level::parse);
-            if have < want {
-                out.push(violation(
+
+    pub(crate) fn finish(
+        self,
+        now: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<Violation>, BaselineError> {
+        let Self {
+            pin,
+            violations: mut out,
+            member_violations,
+        } = self;
+        let empty = serde_json::Map::new();
+        for (path, lints) in object(&pin, "inner_levels")? {
+            let found = now
+                .get(path)
+                .and_then(serde_json::Value::as_object)
+                .unwrap_or(&empty);
+            for (lint, level) in lints.as_object().unwrap_or(&empty) {
+                let want = level.as_str().and_then(Level::parse);
+                let have = found
+                    .get(lint)
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(Level::parse);
+                if have < want {
+                    out.push(violation(
                     "inner-level-lowered",
                     format!(
                         "{path}: `#![{}({lint})]` is gone or lowered to {}. Restore it at the top of the file.",
@@ -535,10 +584,10 @@ pub(crate) fn check_lint_pin_with_current(
                         have.map_or("nothing", Level::name)
                     ),
                 ));
+                }
             }
         }
+        out.extend(member_violations);
+        Ok(out)
     }
-    check_shadow_clippy_toml(root, &mut out)?;
-    check_member_lints(root, &mut out)?;
-    Ok(out)
 }

@@ -111,10 +111,6 @@ pub struct FileScanSummary {
 /// and otherwise resolves `<git-common-dir>/norn-guard-cache/v1` via
 /// `git rev-parse --git-common-dir` (falling back to `<root>/.norn-guard-cache/v1`).
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "workspace guard queries git common dir for worktree-shared cache"
-)]
 pub fn resolve_cache_dir(
     root: &Path,
     explicit_dir: Option<&Path>,
@@ -123,30 +119,147 @@ pub fn resolve_cache_dir(
     if no_cache {
         return None;
     }
-    if let Some(dir) = explicit_dir {
-        return Some(dir.to_path_buf());
-    }
+    Some(explicit_dir.map_or_else(
+        || {
+            git_dir(root, "--git-common-dir").map_or_else(
+                || root.join(".norn-guard-cache").join("v1"),
+                |common| common.join("norn-guard-cache").join("v1"),
+            )
+        },
+        Path::to_path_buf,
+    ))
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "workspace guard queries git directory paths"
+)]
+fn git_dir(root: &Path, flag: &str) -> Option<PathBuf> {
     let output = Command::new("git")
         .current_dir(root)
-        .args(["rev-parse", "--git-common-dir"])
+        .args(["rev-parse", flag])
         .output()
-        .ok();
-    if let Some(output) = output
-        && output.status.success()
-        && let Ok(text) = String::from_utf8(output.stdout)
-    {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            let raw = PathBuf::from(trimmed);
-            let common = if raw.is_absolute() {
-                raw
-            } else {
-                root.join(raw)
-            };
-            return Some(common.join("norn-guard-cache").join("v1"));
+        .ok()?;
+    let text = std::str::from_utf8(&output.stdout).ok()?.trim_end();
+    (output.status.success() && !text.is_empty()).then(|| root.join(text))
+}
+
+fn metadata_key(root: &Path) -> Option<String> {
+    let mut manifests = vec![root.join("Cargo.lock"), root.join("Cargo.toml")];
+    for (directory, depth) in [
+        ("crates", 2),
+        ("vendor", usize::MAX),
+        ("third_party", usize::MAX),
+    ] {
+        let directory = root.join(directory);
+        if !directory.exists() {
+            continue;
+        }
+        let entries = walkdir::WalkDir::new(directory)
+            .max_depth(depth)
+            .into_iter()
+            .filter_entry(|entry| entry.file_name() != "target" && entry.file_name() != ".git");
+        for entry in entries {
+            let entry = entry.ok()?;
+            if !entry.file_type().is_dir()
+                && entry.file_name() == "Cargo.toml"
+                && (depth != 2 || entry.depth() == 2)
+            {
+                manifests.push(entry.into_path());
+            }
         }
     }
-    Some(root.join(".norn-guard-cache").join("v1"))
+    manifests.sort_unstable();
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    for path in manifests {
+        let relative = path.strip_prefix(root).ok()?.as_os_str().as_encoded_bytes();
+        let bytes = std::fs::read(&path).ok()?;
+        hash.update(relative);
+        hash.update([0]);
+        hash.update(bytes.len().to_le_bytes());
+        hash.update(bytes);
+    }
+    Some(hex::encode(hash.finalize()))
+}
+
+/// Loads resolved workspace metadata from the cache or runs Cargo on a miss.
+/// The workspace path scopes the key because Cargo embeds absolute paths and package IDs.
+pub fn workspace_metadata(
+    root: &Path,
+    cache_dir: Option<&Path>,
+) -> Result<cargo_metadata::Metadata, cargo_metadata::Error> {
+    load_metadata(root, cache_dir, || {
+        use cargo_metadata::{Error, MetadataCommand};
+
+        let output = MetadataCommand::new()
+            .current_dir(root)
+            .manifest_path("Cargo.toml")
+            .cargo_command()
+            .output()?;
+        if !output.status.success() {
+            return Err(Error::CargoMetadata {
+                stderr: String::from_utf8(output.stderr)?,
+            });
+        }
+        let stdout = std::str::from_utf8(&output.stdout)?;
+        stdout
+            .lines()
+            .find(|line| line.starts_with('{'))
+            .map(str::to_owned)
+            .ok_or(Error::NoJson)
+    })
+}
+
+fn load_metadata<T: DeserializeOwned>(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    fetch: impl FnOnce() -> Result<String, cargo_metadata::Error>,
+) -> Result<T, cargo_metadata::Error> {
+    let entry = cache_dir.and_then(|dir| {
+        let root = root.canonicalize().ok()?;
+        let key = metadata_key(&root)?;
+        Some(dir.join("meta").join(format!("{key}.json")))
+    });
+    if let Some(cached) = entry.as_deref().and_then(read_json) {
+        return Ok(cached);
+    }
+    let json = fetch()?;
+    let metadata = serde_json::from_slice(json.as_bytes())?;
+    if let Some(path) = entry {
+        write_atomic(&path, json.as_bytes());
+    }
+    Ok(metadata)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+struct FileStat {
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    len: u64,
+}
+
+impl FileStat {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        let modified = metadata
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(Self {
+            mtime_secs: modified.as_secs(),
+            mtime_nanos: modified.subsec_nanos(),
+            len: metadata.len(),
+        })
+    }
+}
+
+#[derive(PartialEq, Eq, Deserialize, Serialize)]
+struct StatEntry {
+    stat: FileStat,
+    hash: String,
 }
 
 struct ModTreeCollector {
@@ -353,64 +466,89 @@ fn cache_entry_path(cache_dir: &Path, hash_hex: &str) -> PathBuf {
     cache_dir.join(prefix).join(format!("{hash_hex}.json"))
 }
 
-fn read_cached_summary<T: DeserializeOwned>(cache_dir: &Path, hash_hex: &str) -> Option<T> {
-    let path = cache_entry_path(cache_dir, hash_hex);
-    let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn write_cached_summary(cache_dir: &Path, hash_hex: &str, summary: &impl Serialize) {
-    let final_path = cache_entry_path(cache_dir, hash_hex);
-    let Some(parent) = final_path.parent() else {
+fn write_json(path: &Path, value: &impl Serialize) {
+    if let Ok(json) = serde_json::to_string(value) {
+        write_atomic(path, json.as_bytes());
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    let Some(parent) = path.parent() else {
         return;
     };
     if std::fs::create_dir_all(parent).is_err() {
         return;
     }
-    let Ok(text) = serde_json::to_string(summary) else {
-        return;
-    };
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".tmp-{hash_hex}-{}-{seq}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
-    if std::fs::write(&tmp_path, text.as_bytes()).is_err() {
-        drop(std::fs::remove_file(&tmp_path));
-        return;
-    }
-    if std::fs::rename(&tmp_path, &final_path).is_err() {
-        drop(std::fs::remove_file(&tmp_path));
+    let tmp_path = parent.join(format!(".norn-guard-tmp-{}-{seq}", std::process::id()));
+    if std::fs::write(&tmp_path, bytes)
+        .and_then(|()| std::fs::rename(&tmp_path, path))
+        .is_err()
+    {
+        drop(std::fs::remove_file(tmp_path));
     }
 }
 
-fn scan_or_load_file<T: DeserializeOwned + Serialize>(
-    abs_path: &Path,
-    cache_dir: Option<&Path>,
-    hits: &AtomicUsize,
-    misses: &AtomicUsize,
-    summarize: &impl Fn(&Path, &str) -> Result<T, ScanError>,
-    valid: &impl Fn(&T) -> bool,
-) -> Result<T, ScanError> {
-    let bytes =
-        std::fs::read(abs_path).map_err(|err| ScanError::Io(abs_path.to_path_buf(), err))?;
-    let hash_hex = cache_dir.map(|_| hex::encode(Sha256::digest(&bytes)));
-    if let (Some(dir), Some(hash)) = (cache_dir, hash_hex.as_deref())
-        && let Some(cached) = read_cached_summary(dir, hash).filter(valid)
-    {
-        hits.fetch_add(1, Ordering::Relaxed);
-        return Ok(cached);
+struct ScanCache<'a> {
+    dir: Option<&'a Path>,
+    stat_enabled: bool,
+    hits: AtomicUsize,
+    misses: AtomicUsize,
+}
+
+impl ScanCache<'_> {
+    fn load<T: DeserializeOwned + Serialize>(
+        &self,
+        path: &Path,
+        previous: Option<&StatEntry>,
+        summarize: &impl Fn(&Path, &str) -> Result<T, ScanError>,
+        valid: &impl Fn(&T) -> bool,
+    ) -> Result<(T, Option<StatEntry>), ScanError> {
+        let stat = self.stat_enabled.then(|| FileStat::read(path)).flatten();
+        if let Some(dir) = self.dir
+            && let Some(previous) = previous
+            && Some(previous.stat) == stat
+            && previous.hash.len() == 64
+            && previous.hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && let Some(cached) = read_json(&cache_entry_path(dir, &previous.hash)).filter(valid)
+        {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok((cached, None));
+        }
+
+        let bytes = std::fs::read(path).map_err(|err| ScanError::Io(path.to_path_buf(), err))?;
+        let entry = self.dir.map(|_| {
+            let hash = hex::encode(Sha256::digest(&bytes));
+            let stat = stat.filter(|stat| Some(*stat) == FileStat::read(path));
+            (hash, stat)
+        });
+        let cache_path = self
+            .dir
+            .zip(entry.as_ref())
+            .map(|(dir, (hash, _))| cache_entry_path(dir, hash));
+        let updated = entry.and_then(|(hash, stat)| Some(StatEntry { stat: stat?, hash }));
+        if let Some(cached) = cache_path.as_deref().and_then(read_json).filter(valid) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok((cached, updated));
+        }
+
+        let text = String::from_utf8(bytes).map_err(|err| {
+            ScanError::Io(
+                path.to_path_buf(),
+                std::io::Error::new(std::io::ErrorKind::InvalidData, err),
+            )
+        })?;
+        let summary = summarize(path, &text)?;
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        if let Some(path) = cache_path {
+            write_json(&path, &summary);
+        }
+        Ok((summary, updated))
     }
-    let text = String::from_utf8(bytes).map_err(|err| {
-        ScanError::Io(
-            abs_path.to_path_buf(),
-            std::io::Error::new(std::io::ErrorKind::InvalidData, err),
-        )
-    })?;
-    let summary = summarize(abs_path, &text)?;
-    misses.fetch_add(1, Ordering::Relaxed);
-    if let (Some(dir), Some(hash)) = (cache_dir, hash_hex.as_deref()) {
-        write_cached_summary(dir, hash, &summary);
-    }
-    Ok(summary)
 }
 
 pub(crate) fn find_loc_test_files(decls: &BTreeMap<PathBuf, Vec<ModDecl>>) -> BTreeSet<PathBuf> {
@@ -739,10 +877,19 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
         .map_or(1, std::num::NonZeroUsize::get)
         .min(total_files.max(1));
     let next_index = AtomicUsize::new(0);
-    let hits = AtomicUsize::new(0);
-    let misses = AtomicUsize::new(0);
+    let stat_path = cache_dir
+        .and_then(|_| git_dir(root, "--git-dir"))
+        .map(|dir| dir.join("norn-guard-stat-v1.json"));
+    let mut entries: BTreeMap<PathBuf, StatEntry> =
+        stat_path.as_deref().and_then(read_json).unwrap_or_default();
+    let cache = ScanCache {
+        dir: cache_dir,
+        stat_enabled: stat_path.is_some(),
+        hits: AtomicUsize::new(0),
+        misses: AtomicUsize::new(0),
+    };
 
-    let per_worker: Vec<Result<Vec<(PathBuf, T)>, ScanError>> = std::thread::scope(|scope| {
+    let per_worker: Vec<_> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(scope.spawn(|| {
@@ -752,13 +899,13 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
                     let Some(abs_path) = files.get(idx) else {
                         break;
                     };
-                    let summary =
-                        scan_or_load_file(abs_path, cache_dir, &hits, &misses, &summarize, &valid)?;
                     let rel = abs_path
                         .strip_prefix(root)
                         .unwrap_or(abs_path)
                         .to_path_buf();
-                    local.push((rel, summary));
+                    let (summary, entry) =
+                        cache.load(abs_path, entries.get(&rel), &summarize, &valid)?;
+                    local.push((rel, summary, entry));
                 }
                 Ok(local)
             }));
@@ -777,18 +924,96 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
     });
 
     let mut summaries = BTreeMap::new();
+    let mut changed = false;
     for batch in per_worker {
-        for (rel, summary) in batch? {
+        for (rel, summary, entry) in batch? {
+            if let Some(entry) = entry
+                && entries.get(&rel) != Some(&entry)
+            {
+                changed = true;
+                entries.insert(rel.clone(), entry);
+            }
             summaries.insert(rel, summary);
         }
+    }
+    let old_len = entries.len();
+    entries.retain(|rel, _| summaries.contains_key(rel));
+    if let Some(path) = stat_path
+        && (changed || entries.len() != old_len)
+    {
+        write_json(&path, &entries);
     }
 
     let stats = ScanStats {
         files_scanned: total_files,
-        cache_hits: hits.load(Ordering::Relaxed),
-        cache_misses: misses.load(Ordering::Relaxed),
+        cache_hits: cache.hits.load(Ordering::Relaxed),
+        cache_misses: cache.misses.load(Ordering::Relaxed),
         workers,
         cache_dir: cache_dir.map(|dir| dir.display().to_string()),
     };
     Ok((summaries, stats))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_cache_hits_and_invalidates() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let cache = root.join("cache");
+        let inputs = [
+            "Cargo.lock",
+            "Cargo.toml",
+            "crates/a/Cargo.toml",
+            "vendor/a/b/Cargo.toml",
+        ];
+        std::fs::create_dir_all(root.join("crates/a"))?;
+        std::fs::create_dir_all(root.join("vendor/a/b"))?;
+        for input in inputs {
+            std::fs::write(root.join(input), "original")?;
+        }
+        let load = |fetch| load_metadata::<usize>(root, Some(&cache), || fetch);
+        let miss = || Err(cargo_metadata::Error::NoJson);
+        for (index, input) in inputs.into_iter().enumerate() {
+            assert_eq!(load(Ok(index.to_string()))?, index);
+            assert_eq!(load(miss())?, index);
+            std::fs::write(root.join(input), "changed")?;
+        }
+        assert_eq!(load_metadata::<usize>(root, None, || Ok("10".into()))?, 10);
+        assert!(load(miss()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn matching_stat_only_skips_source_with_valid_summary() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source.rs");
+        std::fs::write(&source, "original")?;
+        let cache = ScanCache {
+            dir: Some(temp.path()),
+            stat_enabled: true,
+            hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
+        };
+        let summarize = |_: &Path, text: &str| Ok(text.to_owned());
+        let valid = |_: &String| true;
+        let (_, entry) = cache.load(&source, None, &summarize, &valid)?;
+        let entry = entry.ok_or("missing stat entry")?;
+        let path = cache_entry_path(temp.path(), &entry.hash);
+        write_json(&path, &"cached");
+        let read = || {
+            cache
+                .load(&source, Some(&entry), &summarize, &valid)
+                .map(|result| result.0)
+        };
+        assert_eq!(read()?, "cached");
+        std::fs::remove_file(path)?;
+        assert_eq!(read()?, "original");
+        std::fs::write(&source, "larger content")?;
+        assert_eq!(read()?, "larger content");
+        Ok(())
+    }
 }

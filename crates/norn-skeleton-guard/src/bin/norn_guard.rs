@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use cargo_metadata::{Metadata, MetadataCommand};
-use clap::{Args, Parser, Subcommand};
-use norn_skeleton_guard::ci::cache::{ScanStats, resolve_cache_dir, scan_workspace_metrics};
+use cargo_metadata::Metadata;
+use norn_skeleton_guard::ci::cache::{
+    ScanStats, resolve_cache_dir, scan_workspace_metrics, workspace_metadata,
+};
 use norn_skeleton_guard::config::Config;
 use norn_skeleton_guard::loc_cap::check_loc_cap_with_limit;
 use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
@@ -26,84 +27,157 @@ use serde::Serialize;
 
 const GUARD_REL: &str = "crates/norn-skeleton-guard";
 
-#[derive(Parser)]
-#[command(
-    name = "norn-guard",
-    about = "Fast workspace architecture and quality guard with worktree-shared caching"
-)]
+const HELP: &str = "Fast workspace architecture and quality guard with worktree-shared caching
+
+Usage: norn-guard [--config PATH] <check|report> [OPTIONS]
+
+Commands:
+  check   Run the core workspace guards
+  report  Report duplicate functions, complexity, workspace shape, and test paradigms
+
+Options:
+  --config PATH  Override the optional workspace norn-guard.toml file
+  -h, --help     Print help";
+
+const CHECK_HELP: &str = "Usage: norn-guard check [OPTIONS]
+
+  --root PATH       Override the auto-detected workspace root
+  --json            Emit structured JSON
+  --no-cache        Disable caching
+  --config PATH     Override the optional workspace norn-guard.toml file
+  --base REF        Base Git ref (defaults to NORN_CI_BASE when set)
+  --cache-dir PATH  Override the content-addressed cache directory
+  -h, --help        Print help";
+
+const REPORT_HELP: &str = "Usage: norn-guard report [OPTIONS]
+
+  --root PATH    Override the auto-detected workspace root
+  --json         Emit structured JSON
+  --no-cache     Disable caching
+  --config PATH  Override the optional workspace norn-guard.toml file
+  --clones       Find duplicate production functions
+  --complexity   Report function complexity and source limits
+  --shape        Show first-party crate and workspace size
+  --tests        Audit test functions for structured paradigms
+  --lcov PATH    Use LCOV line coverage to calculate CRAP scores
+  --strict       Fail when any selected report finds a violation
+  --base REF     Base Git ref (defaults to NORN_CI_BASE or HEAD)
+  -h, --help     Print help
+
+All reports run when no section is selected. Exit status is advisory by default.";
+
 struct Cli {
-    /// Override the optional workspace norn-guard.toml file.
-    #[arg(long, global = true)]
     config: Option<PathBuf>,
-    #[command(subcommand)]
     command: CliCommand,
 }
 
-#[derive(Subcommand)]
 enum CliCommand {
-    /// Run the core workspace guards.
     Check(CheckArgs),
-    /// Report duplicate functions, complexity, workspace shape, and test paradigms.
     Report(ReportArgs),
 }
 
-#[derive(Args)]
+#[derive(Default)]
 struct CheckArgs {
-    #[command(flatten)]
     workspace: WorkspaceArgs,
-    /// Base git ref for shrink-only and ratchet checks (defaults to `NORN_CI_BASE` when set).
-    #[arg(long)]
     base: Option<String>,
-    /// Override the content-addressed cache directory.
-    #[arg(long)]
     cache_dir: Option<PathBuf>,
 }
 
-#[derive(Args)]
+#[derive(Default)]
 struct WorkspaceArgs {
-    /// Workspace root directory (auto-detected from current directory when omitted).
-    #[arg(long)]
     root: Option<PathBuf>,
-    /// Emit structured JSON report to stdout.
-    #[arg(long)]
     json: bool,
-    /// Disable the worktree-shared content-addressed cache.
-    #[arg(long)]
     no_cache: bool,
 }
 
-#[derive(Args)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each report selector is an independent CLI flag"
-)]
-#[command(
-    after_help = "All reports run when no section is selected. Exit status is advisory by default."
-)]
+#[derive(Default)]
 struct ReportArgs {
-    #[command(flatten)]
     workspace: WorkspaceArgs,
-    /// Find duplicate production functions.
-    #[arg(long)]
-    clones: bool,
-    /// Report function complexity and source limits.
-    #[arg(long)]
-    complexity: bool,
-    /// Show first-party crate and workspace size.
-    #[arg(long)]
-    shape: bool,
-    /// Audit test functions for structured paradigms.
-    #[arg(long)]
-    tests: bool,
-    /// Use LCOV line coverage to calculate CRAP scores.
-    #[arg(long, value_name = "PATH")]
+    sections: Sections,
     lcov: Option<PathBuf>,
-    /// Fail when any selected report finds a violation.
-    #[arg(long)]
     strict: bool,
-    /// Base Git ref for the test ratchet (defaults to `NORN_CI_BASE` or `HEAD`).
-    #[arg(long, value_name = "REF")]
     base: Option<String>,
+}
+
+fn command_help(command: Option<&CliCommand>) -> &'static str {
+    match command {
+        Some(CliCommand::Check(_)) => CHECK_HELP,
+        Some(CliCommand::Report(_)) => REPORT_HELP,
+        None => HELP,
+    }
+}
+
+fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'static str>, String> {
+    let mut config = None;
+    let mut command = None;
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(key, value)| (key, Some(value)));
+        let mut value = || {
+            inline
+                .map(str::to_owned)
+                .or_else(|| args.next().filter(|next| !next.starts_with('-')))
+                .ok_or_else(|| format!("{flag} requires a value"))
+        };
+        match flag {
+            "-h" | "--help" if inline.is_none() => return Ok(Err(command_help(command.as_ref()))),
+            "help" if command.is_none() && inline.is_none() => {
+                return match args.next().as_deref() {
+                    None => Ok(Err(HELP)),
+                    Some("check") => Ok(Err(CHECK_HELP)),
+                    Some("report") => Ok(Err(REPORT_HELP)),
+                    Some(other) => Err(format!("unknown command {other}")),
+                };
+            }
+            "check" if command.is_none() && inline.is_none() => {
+                command = Some(CliCommand::Check(CheckArgs::default()));
+                continue;
+            }
+            "report" if command.is_none() && inline.is_none() => {
+                command = Some(CliCommand::Report(ReportArgs::default()));
+                continue;
+            }
+            _ => {}
+        }
+        if !seen.insert(flag.to_owned()) {
+            return Err(format!("{flag} can only be used once"));
+        }
+        if flag == "--config" {
+            config = Some(value()?.into());
+            continue;
+        }
+        let workspace = match command.as_mut() {
+            Some(CliCommand::Check(check)) => &mut check.workspace,
+            Some(CliCommand::Report(report)) => &mut report.workspace,
+            None => return Err(format!("expected check or report, got {arg}")),
+        };
+        match flag {
+            "--root" => workspace.root = Some(value()?.into()),
+            "--json" if inline.is_none() => workspace.json = true,
+            "--no-cache" if inline.is_none() => workspace.no_cache = true,
+            _ => match (command.as_mut(), flag) {
+                (Some(CliCommand::Check(check)), "--base") => check.base = Some(value()?),
+                (Some(CliCommand::Check(check)), "--cache-dir") => {
+                    check.cache_dir = Some(value()?.into());
+                }
+                (Some(CliCommand::Report(report)), "--base") => report.base = Some(value()?),
+                (Some(CliCommand::Report(report)), "--lcov") => report.lcov = Some(value()?.into()),
+                (Some(CliCommand::Report(report)), _) if inline.is_none() => match flag {
+                    "--clones" => report.sections.clones = true,
+                    "--complexity" => report.sections.complexity = true,
+                    "--shape" => report.sections.shape = true,
+                    "--tests" => report.sections.tests = true,
+                    "--strict" => report.strict = true,
+                    _ => return Err(format!("unknown option {arg}")),
+                },
+                _ => return Err(format!("unknown option {arg}")),
+            },
+        }
+    }
+    let command = command.ok_or_else(|| HELP.to_owned())?;
+    Ok(Ok(Cli { config, command }))
 }
 
 #[derive(Serialize)]
@@ -211,59 +285,78 @@ fn push_check(checks: &mut Vec<CheckResult>, name: &'static str, violations: Vec
     });
 }
 
-type AuxScanOutput = (
-    norn_skeleton_guard::test_loc::TestLoc,
-    Vec<Violation>,
-    std::collections::BTreeSet<String>,
-);
+fn join_check<T>(
+    handle: std::thread::ScopedJoinHandle<'_, Result<T, String>>,
+    name: &str,
+) -> Result<T, String> {
+    handle
+        .join()
+        .map_err(|_panic| format!("{name} thread panicked"))?
+}
 
-fn run_parallel_scans(
+struct ParallelChecks {
+    metrics: norn_skeleton_guard::ci::source::SourceMetrics,
+    scan: ScanStats,
+    ts_loc: norn_skeleton_guard::test_loc::TestLoc,
+    md_violations: Vec<Violation>,
+    ring0_violations: Vec<Violation>,
+    zen_violations: Vec<Violation>,
+    lint_violations: Vec<Violation>,
+}
+
+fn run_parallel_checks(
     root: &Path,
-    cache_dir: Option<&Path>,
+    cache: Option<&Path>,
+    baseline_json: &str,
     md_baseline_json: &str,
+    lint_pin_json: &str,
     ratchet_md: bool,
-) -> Result<
-    (
-        norn_skeleton_guard::ci::source::SourceMetrics,
-        ScanStats,
-        Metadata,
-        AuxScanOutput,
-    ),
-    String,
-> {
-    let (metrics_res, metadata_res, aux_res) = std::thread::scope(|scope| {
-        let metrics_handle = scope.spawn(move || scan_workspace_metrics(root, cache_dir));
-        let metadata_handle = scope.spawn(move || {
-            MetadataCommand::new()
-                .manifest_path(root.join("Cargo.toml"))
-                .exec()
+) -> Result<ParallelChecks, String> {
+    std::thread::scope(|scope| {
+        let metrics = scope.spawn(move || {
+            scan_workspace_metrics(root, cache).map_err(|err| format!("scan crate sources: {err}"))
         });
-        let aux_handle = scope.spawn(move || {
-            let ts = ts_test_loc(root).map_err(|err| format!("scan TS test LOC: {err}"))?;
-            let md = check_markdown_docs(root, md_baseline_json, ratchet_md)
-                .map_err(|err| format!("check markdown docs: {err}"))?;
-            let ui =
-                ring0_ui_modules(root).map_err(|err| format!("scan Ring-0 UI modules: {err}"))?;
-            Ok::<_, String>((ts, md, ui))
+        let ts =
+            scope.spawn(|| ts_test_loc(root).map_err(|err| format!("scan TS test LOC: {err}")));
+        let md = scope.spawn(|| {
+            check_markdown_docs(root, md_baseline_json, ratchet_md)
+                .map_err(|err| format!("check markdown docs: {err}"))
         });
-
-        let metrics_res = metrics_handle
-            .join()
-            .map_err(|_panic| "source scan thread panicked".to_owned())
-            .and_then(|res| res.map_err(|err| format!("scan crate sources: {err}")));
-        let metadata_res = metadata_handle
-            .join()
-            .map_err(|_panic| "cargo metadata thread panicked".to_owned())
-            .and_then(|res| res.map_err(|err| format!("run cargo metadata: {err}")));
-        let aux_res = aux_handle
-            .join()
-            .map_err(|_panic| "auxiliary scan thread panicked".to_owned())
-            .and_then(|res| res);
-        (metrics_res, metadata_res, aux_res)
-    });
-
-    let (metrics, scan) = metrics_res?;
-    Ok((metrics, scan, metadata_res?, aux_res?))
+        let lint = scope.spawn(|| {
+            norn_skeleton_guard::lint_pin::LintPinCheck::prepare(root, lint_pin_json)
+                .map_err(|err| format!("check lint pin: {err}"))
+        });
+        let ui = scope.spawn(|| {
+            ring0_ui_modules(root).map_err(|err| format!("scan Ring-0 UI modules: {err}"))
+        });
+        let architecture = scope.spawn(move || {
+            let metadata = workspace_metadata(root, cache)
+                .map_err(|err| format!("run cargo metadata: {err}"))?;
+            std::thread::scope(|scope| {
+                let zen = scope.spawn(|| check_zen(root, &metadata));
+                let ring = check_ring0_and_skeleton(
+                    &metadata,
+                    &join_check(ui, "Ring-0 UI")?,
+                    baseline_json,
+                );
+                Ok::<_, String>((ring?, join_check(zen, "zen pin")?))
+            })
+        });
+        let (metrics, scan) = join_check(metrics, "source scan")?;
+        let lint = metrics
+            .finish_lint_pin(join_check(lint, "lint pin")?)
+            .map_err(|err| format!("check lint pin: {err}"))?;
+        let (ring, zen) = join_check(architecture, "architecture")?;
+        Ok(ParallelChecks {
+            metrics,
+            scan,
+            ts_loc: join_check(ts, "TS test LOC")?,
+            md_violations: join_check(md, "markdown")?,
+            ring0_violations: ring,
+            zen_violations: zen,
+            lint_violations: lint,
+        })
+    })
 }
 
 fn run_check(root: &Path, config: &Config, args: &CheckArgs) -> Result<GuardReport, String> {
@@ -282,10 +375,20 @@ fn run_check(root: &Path, config: &Config, args: &CheckArgs) -> Result<GuardRepo
     let lint_pin_json = read_text(&guard_dir.join("lint-pin.json"))?;
     let base_baseline = base_test_loc_baseline(root, base_ref.as_deref())?;
 
-    let (metrics, scan, metadata, (ts_loc, md_violations, ring0_ui_found)) = run_parallel_scans(
+    let ParallelChecks {
+        metrics,
+        scan,
+        ts_loc,
+        md_violations,
+        ring0_violations,
+        zen_violations,
+        lint_violations,
+    } = run_parallel_checks(
         root,
         cache_dir.as_deref(),
+        &baseline_json,
         &md_baseline_json,
+        &lint_pin_json,
         base_ref.is_some(),
     )?;
 
@@ -327,11 +430,7 @@ fn run_check(root: &Path, config: &Config, args: &CheckArgs) -> Result<GuardRepo
         check_ratchets(&metrics.ratchets, &baseline_json)
             .map_err(|err| format!("check ratchets: {err}"))?,
     );
-    push_check(
-        &mut checks,
-        "ring0-boundary",
-        check_ring0_and_skeleton(&metadata, &ring0_ui_found, &baseline_json)?,
-    );
+    push_check(&mut checks, "ring0-boundary", ring0_violations);
     let raw_json_violations = metrics
         .raw_json_calls
         .iter()
@@ -343,11 +442,8 @@ fn run_check(root: &Path, config: &Config, args: &CheckArgs) -> Result<GuardRepo
         })
         .collect();
     push_check(&mut checks, "raw-json", raw_json_violations);
-    let (lint_violations, _) = metrics
-        .check_lint_pin(root, &lint_pin_json)
-        .map_err(|err| format!("check lint pin: {err}"))?;
     push_check(&mut checks, "lint-pin", lint_violations);
-    push_check(&mut checks, "zen-pin", check_zen(root, &metadata)?);
+    push_check(&mut checks, "zen-pin", zen_violations);
 
     let total_violations = checks.iter().fold(0_usize, |acc, check| {
         acc.saturating_add(check.violations.len())
@@ -429,12 +525,7 @@ fn run(cli: Cli) -> Result<bool, String> {
                 &root,
                 &config,
                 &Options {
-                    sections: Sections {
-                        clones: args.clones,
-                        complexity: args.complexity,
-                        shape: args.shape,
-                        tests: args.tests,
-                    },
+                    sections: args.sections,
                     cache: cache.as_deref(),
                     lcov: args.lcov.as_deref(),
                     base: base.as_deref().unwrap_or("HEAD"),
@@ -448,7 +539,14 @@ fn run(cli: Cli) -> Result<bool, String> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let result = match parse_cli(std::env::args().skip(1)) {
+        Ok(Ok(cli)) => run(cli),
+        Ok(Err(help)) => writeln!(io::stdout().lock(), "{help}")
+            .map(|()| true)
+            .map_err(|err| format!("output error: {err}")),
+        Err(err) => Err(err),
+    };
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {

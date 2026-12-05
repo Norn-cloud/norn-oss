@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind, strip_shebang};
 
 use crate::lint_pin::{
-    InnerLevels, check_lint_pin_with_current, current_pin_with_levels, measure_inner_levels,
+    InnerLevels, LintPinCheck, check_lint_pin_with_current, current_pin_with_levels,
+    inner_levels_json, measure_inner_levels,
 };
 use crate::loc_cap::{measure_loc, non_test_counts};
 use crate::ratchet::{RatchetCounts, count_ratchets};
@@ -75,6 +76,11 @@ impl SourceMetrics {
             rust_comments,
             inner_levels,
         }
+    }
+
+    /// Completes a prepared lint pin check using the scanned Rust lint levels.
+    pub fn finish_lint_pin(&self, prepared: LintPinCheck) -> Result<Vec<Violation>, BaselineError> {
+        prepared.finish(&inner_levels_json(&self.inner_levels))
     }
 
     /// Check the pinned lint floor and return the measured pin for diagnostics.
