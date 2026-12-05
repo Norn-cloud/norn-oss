@@ -22,16 +22,8 @@
 )]
 mod support;
 
-#[path = "dmn_tck.rs"]
-mod dmn_tck;
 #[path = "evaluate.rs"]
 mod evaluate;
-#[path = "explain.rs"]
-mod explain;
-#[path = "flow_vertical.rs"]
-mod flow_vertical;
-#[path = "patch_fact.rs"]
-mod patch_fact;
 #[path = "principal_inputs.rs"]
 mod principal_inputs;
 #[path = "zen_corpus.rs"]

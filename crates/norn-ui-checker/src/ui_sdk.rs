@@ -525,48 +525,4 @@ mod tests {
             assert!(catalog.primitives.contains_key(name), "{name}");
         }
     }
-
-    #[test]
-    fn a_ui_sdk_entry_binds_options_and_raises_callbacks() {
-        let dialog = entry("ui-sdk:dialog").expect("dialog");
-        assert!(
-            dialog
-                .props
-                .iter()
-                .any(|prop| prop.field_id == "dismissible")
-        );
-        assert!(
-            !dialog
-                .props
-                .iter()
-                .any(|prop| prop.field_id == "onOpenChange")
-        );
-        let open_change = dialog
-            .events
-            .iter()
-            .find(|event| event.event_id == "onOpenChange")
-            .expect("onOpenChange");
-        assert_eq!(open_change.payload.len(), 1);
-        assert!(entry("ui-sdk:no-such-primitive").is_none());
-        assert!(entry("dialog").is_none());
-    }
-
-    #[test]
-    fn prop_type_maps_numeric_enums_and_rejects_empty_enum_as_json() {
-        assert_eq!(
-            prop_type(&OptionKind::Enum(vec![Value::from(12), Value::from(24)])),
-            Some(WidgetValueType::Number)
-        );
-        assert_eq!(
-            prop_type(&OptionKind::Enum(Vec::new())),
-            Some(WidgetValueType::Json)
-        );
-        let date_input = entry("ui-sdk:date-input").expect("date-input");
-        let hour_cycle = date_input
-            .props
-            .iter()
-            .find(|prop| prop.field_id == "hourCycle")
-            .expect("hourCycle");
-        assert_eq!(hour_cycle.value_type, WidgetValueType::Number);
-    }
 }

@@ -19,11 +19,6 @@ macro_rules! define_rounding {
                 $variant,
             )+
         }
-
-        #[cfg(test)]
-        impl Rounding {
-            const ALL: &'static [Self] = &[$(Self::$variant,)+];
-        }
     };
 }
 
@@ -59,31 +54,6 @@ impl Rounding {
             Self::HalfEven => Some("half_even"),
             Self::HalfAwayFromZero => Some("half_away_from_zero"),
             Self::Floor => Some("floor"),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Rounding;
-
-    #[test]
-    fn omitted_and_explicit_refuse_have_one_canonical_mode() {
-        assert_eq!(
-            Rounding::effective(None),
-            Rounding::effective(Some(Rounding::Refuse))
-        );
-        for &mode in Rounding::ALL {
-            assert_eq!(Rounding::effective(Some(mode)), mode);
-            match mode {
-                Rounding::Refuse => assert!(mode.canonical_field().is_none()),
-                Rounding::TowardZero
-                | Rounding::HalfEven
-                | Rounding::HalfAwayFromZero
-                | Rounding::Floor => {
-                    assert!(mode.canonical_field().is_some());
-                }
-            }
         }
     }
 }

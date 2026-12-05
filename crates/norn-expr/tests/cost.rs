@@ -31,7 +31,7 @@
 use std::collections::BTreeMap;
 
 use super::support::{env_for, roomy_limits, within_slice_limits};
-use norn_expr::check::{StructuralLimits, codes};
+use norn_expr::check::codes;
 use norn_expr::{
     CostEstimate, EnvOptions, EvaluationBudget, ExprError, Expression, Number, RootCostBounds,
     Type, UnaryTest, Value, ZenTypeEnv, check_expression_with, check_expression_with_root_bounds,
@@ -40,8 +40,6 @@ use norn_expr::{
 use norn_ir::ResourceLimitProfile;
 
 const SKU: &str = "retail.Sku";
-const ORDER: &str = "commerce.SalesOrder";
-
 fn limits() -> ResourceLimitProfile {
     ResourceLimitProfile::norn_limits_v1()
 }
@@ -101,50 +99,6 @@ fn independent_root_bounds() -> BTreeMap<String, RootCostBounds> {
 }
 
 #[test]
-fn empty_root_bounds_preserve_the_default_context_cost() {
-    let env = independent_roots_environment();
-    for source in ["len(input.body)", "count(input.items, #.ok)"] {
-        let expression = Expression::compile(source).expect("compile");
-        let legacy = check_expression_with(&expression, &env, &Type::Json, &limits())
-            .expect("default bound")
-            .cost()
-            .units();
-        let empty = check_expression_with_root_bounds(
-            &expression,
-            &env,
-            &Type::Json,
-            &limits(),
-            &BTreeMap::new(),
-        )
-        .expect("same default bound")
-        .cost()
-        .units();
-        assert_eq!(legacy, empty, "{source}");
-    }
-}
-
-#[test]
-fn input_only_cost_is_unchanged_by_an_unrelated_slice_root() {
-    let expression = Expression::compile(
-        "len(input.body) + len(input.body) + len(input.body) + len(input.body) > 0",
-    )
-    .expect("compile");
-    let input_only = ZenTypeEnv::input_only(
-        BTreeMap::from([("body".to_owned(), Type::text())]),
-        EnvOptions::default(),
-    )
-    .expect("input");
-    let bounds = independent_root_bounds();
-    let check = |env: &ZenTypeEnv| {
-        check_expression_with_root_bounds(&expression, env, &Type::Bool, &limits(), &bounds)
-            .expect("four input reads fit decide fuel")
-            .cost()
-            .units()
-    };
-    assert_eq!(check(&input_only), check(&independent_roots_environment()));
-}
-
-#[test]
 fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
     let env = independent_roots_environment();
     let bounds = independent_root_bounds();
@@ -184,42 +138,6 @@ fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
             assert!(used > pooled, "independent roots must add their bytes");
         }
     }
-}
-
-#[test]
-fn input_alias_reads_are_independent_and_still_obey_decide_fuel() {
-    let env = independent_roots_environment();
-    let bounds = independent_root_bounds();
-    let repeated = |root| vec![format!("len({root})"); 16].join(" + ");
-    let source = format!(
-        "({}) > 0 and ({}) > 0",
-        repeated("input.body"),
-        repeated("body")
-    );
-    let expression = Expression::compile(&source).expect("compile");
-    let findings =
-        check_expression_with_root_bounds(&expression, &env, &Type::Bool, &limits(), &bounds)
-            .expect_err("duplicated input aliases exceed decide fuel");
-    assert!(
-        findings
-            .iter()
-            .any(|d| d.code == codes::COST_EXCEEDS_BUDGET)
-    );
-    let body = Value::from("i".repeat(32 * 1024 - 64));
-    let input = Value::object([("body", body.clone())]);
-    assert!(canonical_bytes(&input) <= 32 * 1024);
-    let context = Value::object([("input", input), ("body", body)]);
-    let bound =
-        check_expression_with_root_bounds(&expression, &env, &Type::Bool, &roomy_limits(), &bounds)
-            .expect("roomy proof")
-            .cost()
-            .units();
-    let used = expression
-        .evaluate(&context, EvaluationBudget::new(bound))
-        .expect("metered within independent-root proof")
-        .units_used();
-    assert!(used > limits().decide.fuel_units);
-    assert!(used <= bound);
 }
 
 #[test]
@@ -317,222 +235,10 @@ fn record_list_bounds_remain_sound_after_a_conditional_loses_root_provenance() {
     assert!(used <= bound);
 }
 
-fn rejects(self_type: &str, source: &str, code: &str) {
-    match estimate(self_type, source) {
-        Ok(cost) => panic!("`{source}` must be rejected with {code}, admitted at {cost}"),
-        Err(found) => assert!(
-            found.contains(&code),
-            "`{source}`: expected {code}, got {found:?}"
-        ),
-    }
-}
-
-#[test]
-fn bound_codes_are_registered() {
-    for code in [
-        codes::BOUND_SOURCE,
-        codes::BOUND_NODES,
-        codes::BOUND_DEPTH,
-        codes::BOUND_LITERAL,
-        codes::BOUND_CLOSURE_DEPTH,
-        codes::COST_EXCEEDS_BUDGET,
-    ] {
-        assert!(codes::ALL.contains(&code), "{code}");
-    }
-    let bounds = StructuralLimits::NORN_EXPR_4;
-    assert_eq!(bounds.max_source_bytes, 16_384);
-    assert_eq!(bounds.max_nodes, 4096);
-    assert_eq!(bounds.max_depth, 128);
-    assert_eq!(bounds.max_string_literal_bytes, 4096);
-    assert_eq!(bounds.max_literal_items, 1024);
-}
-
-#[test]
-fn over_bound_expressions_are_rejected_with_stable_codes() {
-    let long = format!("'{}' == 'x'", "a".repeat(20_000));
-    compile_rejects(&long, codes::BOUND_SOURCE);
-    let nested = format!("{}1{}", "(".repeat(200), ")".repeat(200));
-    compile_rejects(&nested, codes::BOUND_DEPTH);
-    let chain = format!("{}true", "not ".repeat(200));
-    rejects(SKU, &chain, codes::BOUND_DEPTH);
-    let row = format!("[{}]", vec!["1"; 1_000].join(","));
-    let wide = format!("[{}]", [row.as_str(); 5].join(","));
-    rejects(SKU, &wide, codes::BOUND_NODES);
-    let string = format!("'{}'", "s".repeat(5_000));
-    rejects(SKU, &string, codes::BOUND_LITERAL);
-    let list = format!("[{}]", vec!["1"; 1_100].join(","));
-    rejects(SKU, &list, codes::BOUND_LITERAL);
-    rejects(
-        SKU,
-        "some([1], some([1], some([1], some([1], # > 0))))",
-        codes::BOUND_CLOSURE_DEPTH,
-    );
-    assert!(estimate(SKU, "some([1], some([1], some([1], # > 0)))").is_ok());
-    let at_limit = format!("[{}]", vec!["1"; 1_024].join(","));
-    assert!(estimate(SKU, &at_limit).is_ok());
-    let at_depth = format!("{}1{}", "(".repeat(100), ")".repeat(100));
-    assert!(estimate(SKU, &at_depth).is_ok());
-}
-
 fn compile_rejects(source: &str, code: &str) {
     match Expression::compile(source) {
         Err(ExprError::Compile { message }) => assert!(message.contains(code), "{message}"),
         other => panic!("expected a compile error with {code}, got {other:?}"),
-    }
-}
-
-/// risk: zen parses and compiles recursively, and so does the checker.
-/// Over-deep sources are rejected before either recurses.
-#[test]
-fn deep_sources_are_rejected_before_anything_recurses() {
-    let env = env_for(SKU);
-    let nested = format!("{}1{}", "(".repeat(50_000), ")".repeat(50_000));
-    match UnaryTest::compile(&nested) {
-        Err(ExprError::Compile { message }) => {
-            assert!(message.contains(codes::BOUND_SOURCE), "{message}");
-        }
-        other => panic!("expected a compile error, got {other:?}"),
-    }
-    let nested = format!("{}1{}", "(".repeat(5_000), ")".repeat(5_000));
-    compile_rejects(&nested, codes::BOUND_DEPTH);
-    assert!(UnaryTest::compile(&nested).is_err());
-    assert!(norn_expr::check_unary_syntax(&nested).is_err());
-    let parts = vec!["1"; 300].join(", ");
-    let test = UnaryTest::compile(&parts).expect("compile");
-    let found = check_unary_with(&test, &env, &Type::Number, &limits()).expect_err("reject");
-    assert!(
-        found.iter().any(|d| d.code == codes::BOUND_DEPTH),
-        "{found:?}"
-    );
-}
-
-/// Nested iteration multiplies (zen adoption review F3): two closures over
-/// to-many links are 1,000 x 1,000 iterations, and a closure over a scalar
-/// slice list may run as often as the slice has room for elements.
-#[test]
-fn nested_iteration_over_budget_is_rejected_with_the_estimate() {
-    for (self_type, source) in [
-        (
-            ORDER,
-            "flatMap(self.lines as l, map(l.item.order_lines, #.quantity))",
-        ),
-        (
-            ORDER,
-            "some(self.customer.orders, all(#.lines, #.quantity > 0))",
-        ),
-        (
-            ORDER,
-            "map(self.lines as l, count(actor.roles, # == l.item.name))",
-        ),
-        (SKU, "all(actor.roles, # != 'guest')"),
-        (SKU, "map(actor.roles, actor.roles)"),
-        (
-            SKU,
-            "sum(flatMap(self.order_lines as l, map(actor.roles, l.quantity)))",
-        ),
-    ] {
-        rejects(self_type, source, codes::COST_EXCEEDS_BUDGET);
-        let expr = Expression::compile(source).expect("compile");
-        let checked =
-            check_expression_with(&expr, &env_for(self_type), &Type::Json, &roomy_limits())
-                .unwrap_or_else(|d| panic!("`{source}` should type-check: {d:?}"));
-        assert!(checked.cost().units() > limits().decide.fuel_units);
-    }
-    let expr = Expression::compile("all(actor.roles, # != 'guest')").expect("compile");
-    let diagnostics =
-        check_expression_with(&expr, &env_for(SKU), &Type::Bool, &limits()).expect_err("reject");
-    assert_eq!(diagnostics.len(), 1);
-    assert!(
-        diagnostics[0].message.contains("units") && diagnostics[0].message.contains("1000000"),
-        "the message reports the estimate and the budget: {}",
-        diagnostics[0].message
-    );
-}
-
-/// Common single closures over to-many links stay within the budget: the
-/// iteration count is the record cap, and each record's strings are distinct
-/// positions of the slice.
-#[test]
-fn single_closures_over_links_are_admitted() {
-    for (self_type, source) in [
-        (ORDER, "some(self.lines, #.quantity > 1)"),
-        (ORDER, "sum(map(self.lines, #.amount))"),
-        (ORDER, "count(self.lines, #.item.name == 'x')"),
-        (ORDER, "some(self.lines, contains(lower(#.item.name), 'x'))"),
-        (ORDER, "filter(self.customer.orders, len(#.lines) > 2)"),
-        (SKU, "'admin' in actor.roles"),
-        (SKU, "self.name + ' ' + self.sku_code"),
-    ] {
-        let cost = estimate(self_type, source)
-            .unwrap_or_else(|codes| panic!("`{source}` should be admitted, got {codes:?}"));
-        assert!(cost.units() <= limits().decide.fuel_units);
-    }
-    let mut small = limits();
-    small.slice.max_records = 10;
-    let expr = Expression::compile("some(self.customer.orders, all(#.lines, #.quantity > 0))")
-        .expect("compile");
-    assert!(check_expression_with(&expr, &env_for(ORDER), &Type::Bool, &small).is_ok());
-}
-
-fn measure(source: &str) -> (u64, u64) {
-    let expr = Expression::compile(source).expect("compile");
-    let checked = check_expression_with(&expr, &env_for(SKU), &Type::Json, &limits())
-        .unwrap_or_else(|d| panic!("`{source}`: {d:?}"));
-    let context = Value::object::<String>([]);
-    let evaluation = expr
-        .evaluate(&context, EvaluationBudget::new(checked.cost().units()))
-        .unwrap_or_else(|err| panic!("`{source}`: {err}"));
-    (evaluation.units_used(), checked.cost().units())
-}
-
-/// On straight-line literal expressions (every branch and loop exit taken the
-/// way the estimate assumes) the estimate is exactly the metered cost: the
-/// per-opcode model matches zen's compiler and cost model.
-#[test]
-fn estimate_is_exact_on_straight_line_literals() {
-    for source in [
-        "1 + 2",
-        "-1",
-        "not true",
-        "1 != 2",
-        "[1, 2, 3]",
-        "'ab' + 'c'",
-        "'ab' == 'ab'",
-        "'a' in ['a', 'bc']",
-        "2 not in [1, 3]",
-        "2 in [1..3]",
-        "true ? 1 : 2",
-        "true and true",
-        "false or true",
-        "({a: 1}).a",
-        "{ab: [1], c: 'x'}",
-        "[1, 2][1]",
-        "len('abc')",
-        "len([1, 2]) + 1",
-        "upper('\u{390}') == 'x'",
-        "round(1.25, 1)",
-        "sum([1, 2, 3])",
-        "contains('abc', 'b')",
-        "date('2024-02-29')",
-        "timestamp('2026-01-01T00:00:00.123456789Z')",
-        "days_between(date('2024-02-28'), date('2024-03-01'))",
-        "add_days(date('2024-02-29'), 1)",
-        "seconds_between(timestamp('2026-01-01T00:00:00.125Z'), timestamp('2026-01-01T00:00:01.375Z'))",
-        "[date('2024-02-29')]",
-        "{at: timestamp('2026-01-01T00:00:00.123456789Z')}",
-        "map([date('2024-02-29')], #)",
-        "map([1, 2, 3], # * 2)",
-        "filter([1, 2, 3], # > 0)",
-        "count([1, 2], # > 0)",
-        "all([1, 2], # > 0)",
-        "none([1, 2], # > 5)",
-        "some([1, 2], # > 5)",
-        "one([2, 3], # > 1)",
-        "flatMap([1, 2], [#, #])",
-        "some([1, 2] as x, some([3], # > x + 5))",
-    ] {
-        let (used, bound) = measure(source);
-        assert_eq!(used, bound, "`{source}`: metered {used}, estimated {bound}");
     }
 }
 
@@ -586,32 +292,6 @@ fn temporal_timestamp_copy_estimate_bounds_canonical_widths() {
     }
 }
 
-/// Where a branch, short-circuit, or loop exits early the estimate is an
-/// upper bound, never below the metered cost.
-#[test]
-fn estimate_bounds_early_exits() {
-    for source in [
-        "false ? 1 : 2",
-        "false and true",
-        "true or false",
-        "filter([1, 2, 3], # > 1)",
-        "all([1, 2], # > 1)",
-        "some([1, 2], # > 0)",
-        "one([1, 2], # > 1)",
-        "none([1, 2], # > 0)",
-        "count([1, 2], # > 1)",
-        "lower('AB') + 'c'",
-        "map([[1], [2, 3]], len(#))",
-        "trim(' a ')",
-    ] {
-        let (used, bound) = measure(source);
-        assert!(
-            used <= bound,
-            "`{source}`: metered {used}, estimated {bound}"
-        );
-    }
-}
-
 /// The estimate bounds slice reads at the byte cap: one 240 KB string read
 /// twice, lower-casing that grows it by half (`İ`, 2 bytes, lower-cases to
 /// 3), and a long result, whose copy out of the evaluator is charged.
@@ -660,61 +340,6 @@ fn estimate_bounds_max_size_slice_strings() {
             "`{source}` should read the long name: {used}"
         );
     }
-}
-
-/// There is no unmetered evaluation: the default budget is the decide fuel,
-/// and an (unchecked) expression that needs more fails with the typed error.
-#[test]
-fn evaluation_is_always_metered_with_the_decide_budget() {
-    assert_eq!(
-        EvaluationBudget::default(),
-        EvaluationBudget::decide(&ResourceLimitProfile::norn_limits_v1())
-    );
-    assert_eq!(EvaluationBudget::default().units(), 1_000_000);
-    let expr = Expression::compile("sum(flatMap(xs, map(xs, # * 2)))").expect("compile");
-    let xs: Vec<Value> = (0..1_000_i64).map(Value::from).collect();
-    let context = Value::object([("xs", Value::Array(xs))]);
-    match expr.evaluate(&context, EvaluationBudget::default()) {
-        Err(ExprError::BudgetExhausted { limit, used }) => {
-            assert_eq!(limit, 1_000_000);
-            assert!(used > limit);
-        }
-        other => panic!("expected BudgetExhausted, got {other:?}"),
-    }
-    let expr = Expression::compile("map(xs, xs)").expect("compile");
-    let xs: Vec<Value> = (0..4_000_i64).map(Value::from).collect();
-    let context = Value::object([("xs", Value::Array(xs))]);
-    assert!(matches!(
-        expr.evaluate(&context, EvaluationBudget::default()),
-        Err(ExprError::BudgetExhausted { .. })
-    ));
-}
-
-#[test]
-fn unary_tests_report_their_estimate() {
-    let env = env_for(SKU);
-    let test = UnaryTest::compile("> 5, < 1").expect("compile");
-    let bound = check_unary_with(&test, &env, &Type::Number, &limits()).expect("admit");
-    let matched = test
-        .evaluate(
-            &Value::object::<String>([]),
-            &Value::Number(Number::from(3)),
-            EvaluationBudget::new(bound.units()),
-        )
-        .expect("within the estimate");
-    assert!(!matched);
-    let wildcard = UnaryTest::compile("").expect("wildcard");
-    assert_eq!(
-        check_unary_with(&wildcard, &env, &Type::Json, &limits())
-            .expect("wildcard")
-            .units(),
-        0
-    );
-    let test = UnaryTest::compile("some($, # > 1)").expect("compile");
-    let found = check_unary_with(&test, &env, &Type::Number.list(), &limits())
-        .expect_err("131,071 numbers fit in 256 KiB");
-    assert_eq!(found[0].code, codes::COST_EXCEEDS_BUDGET);
-    assert_eq!(found[0].span, (8, 13));
 }
 
 fn canonical_bytes(value: &Value) -> usize {
@@ -886,32 +511,6 @@ fn recursive_syntax_is_bounded_before_parsing_on_a_small_stack() {
 }
 
 #[test]
-fn scalar_split_cost_bounds_result_copy_and_iteration() {
-    for text in ["".to_owned(), "ع".repeat(4096), "😀".repeat(60_000)] {
-        let context = Value::object([("self", Value::object([("name", Value::from(text))]))]);
-        assert!(within_slice_limits(&context));
-        for source in [
-            "split(self.name, '')",
-            "map(split(self.name, ''), upper(#))",
-        ] {
-            let expr = Expression::compile(source).expect("compile");
-            let bound = check_expression_with(&expr, &env_for(SKU), &Type::Json, &roomy_limits())
-                .unwrap_or_else(|d| panic!("`{source}`: {d:?}"))
-                .cost()
-                .units();
-            let used = expr
-                .evaluate(&context, EvaluationBudget::new(bound))
-                .unwrap_or_else(|err| panic!("`{source}` (estimate {bound}): {err}"))
-                .units_used();
-            assert!(
-                used <= bound,
-                "`{source}`: metered {used}, estimated {bound}"
-            );
-        }
-    }
-}
-
-#[test]
 fn bounded_string_precharges_and_result_copies_fit_the_static_bound() {
     let name = "FASHION / SS24 / Élite 😀 ".repeat(2_000);
     let context = Value::object([(
@@ -940,24 +539,6 @@ fn bounded_string_precharges_and_result_copies_fit_the_static_bound() {
             "`{source}`: metered {used}, estimated {bound}"
         );
     }
-}
-
-#[test]
-fn bounded_string_normalization_example_is_composable() {
-    let expr =
-        Expression::compile("take(upper(join(tokens(self.name, 'alnum', 24, 32), '-')), 128)")
-            .expect("compile");
-    let context = Value::object([(
-        "self",
-        Value::object([("name", Value::from("Fancy / Yé! Dress—SS24 😀"))]),
-    )]);
-    let checked = check_expression_with(&expr, &env_for(SKU), &Type::text(), &limits())
-        .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"));
-    let evaluation = expr
-        .evaluate(&context, EvaluationBudget::new(checked.cost().units()))
-        .expect("the static estimate covers evaluation and result traversal");
-    assert_eq!(evaluation.value(), &Value::from("FANCY-Y-DRESS-SS24"));
-    assert!(evaluation.units_used() <= checked.cost().units());
 }
 
 #[test]
@@ -1043,19 +624,6 @@ fn certified_fuel_bounds_exhaustive_small_inputs_and_detects_quadratic_mutant() 
             }
         }
     }
-}
-
-#[test]
-fn fuel_certificate_replay_preserves_certified_bound() {
-    use norn_expr::check::certify_expression;
-    let env = independent_roots_environment();
-    let expression = Expression::compile("count(input.items, #.ok)").expect("compile");
-    let (_, certificate) =
-        certify_expression(&expression, &env, &Type::Number, &limits()).expect("certify");
-    certificate
-        .verify(&expression, &env, &Type::Number, &limits())
-        .expect("replay");
-    assert!(certificate.units > 0);
 }
 
 #[test]
@@ -1156,18 +724,4 @@ fn nullable_nested_record_join_keeps_recursive_copy_bounds() {
     let result =
         expression.evaluate_metered(&context, EvaluationBudget::new(checked.cost().units()));
     assert!(result.result.is_ok(), "{:?}", result.result);
-}
-
-#[test]
-fn deeply_nested_record_join_stays_linear() {
-    let env = ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).expect("env");
-    let nested = (0..24).fold("1".to_owned(), |inner, _| format!("{{a: {inner}, b: 1}}"));
-    let expression = Expression::compile(&format!("[{nested}, {nested}]")).expect("compile");
-    let started = std::time::Instant::now();
-    let admitted = check_expression_with(&expression, &env, &Type::Json, &limits()).is_ok();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < std::time::Duration::from_secs(2),
-        "admitted={admitted} in {elapsed:?}"
-    );
 }

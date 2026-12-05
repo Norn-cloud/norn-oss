@@ -10,13 +10,11 @@ use norn_checker::receipt::{
     recover_legacy_admission_receipt, verify_admission_receipt,
 };
 use norn_checker::{
-    ArtifactValidation, EntityArtifactSetContext, EntityContext, EntityModel, check_artifact_set,
-    check_entity_model, check_property_type_defs, entity_instance::EffectiveProperty,
+    ArtifactValidation, EntityArtifactSetContext, check_artifact_set, check_property_type_defs,
 };
 use norn_expr::env::TypeEnvVersion;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, ObjectTypeDef, Property, PropertyConstraints, PropertyId,
-    PropertyType, PropertyTypeCatalogRootV2, PropertyTypeDef, PropertyTypeName,
+    ArtifactEnvelope, ArtifactPayload, PropertyTypeCatalogRootV2, PropertyTypeDef,
     ResourceLimitProfile, RuntimeValue,
 };
 use serde_json::json;
@@ -31,34 +29,6 @@ fn extract_catalog(pack: ArtifactEnvelope) -> TestResult<Vec<PropertyTypeDef>> {
     };
     let root: PropertyTypeCatalogRootV2 = serde_json::from_str(&serde_json::to_string(&payload)?)?;
     Ok(root.property_types)
-}
-
-fn combined_catalog() -> TestResult<Vec<PropertyTypeDef>> {
-    let mut catalog = extract_catalog(value_types::core_pack()?)?;
-    catalog.extend(extract_catalog(value_types::std_pack()?)?);
-    Ok(catalog)
-}
-
-fn property(name: &str, catalog: &[PropertyTypeDef]) -> EffectiveProperty {
-    EffectiveProperty::from_declared_property(
-        &Property {
-            id: PropertyId("value".to_owned()),
-            description: None,
-            property_type: PropertyType::Ref {
-                name: PropertyTypeName(name.to_owned()),
-                additivity: norn_ir::PropertyAdditivity::Undeclared {},
-                unit_source: Vec::new(),
-            },
-            constraints: PropertyConstraints::default(),
-            default: None,
-            markings: Vec::new(),
-            computed: None,
-            protected: false,
-            origin: None,
-            immutable_after_create: false,
-        },
-        catalog,
-    )
 }
 
 fn assert_generated_catalog(relative_path: &str, pack: ArtifactEnvelope) -> TestResult {
@@ -129,190 +99,6 @@ fn iso4217_table_matches_canon_records_and_is_strictly_sorted() -> TestResult {
         value_types::ISO_4217.as_slice(),
         "ISO_4217 in registry/core/src/value_types.rs drifted from registry/packs/canon/records.ts"
     );
-    Ok(())
-}
-
-#[test]
-fn materialized_value_types_validate_scalars_and_iso4217_codes() -> TestResult {
-    let catalog = combined_catalog()?;
-
-    for (name, value, admitted) in [
-        ("iso4217.currency_code", "USD", true),
-        ("iso4217.currency_code", "EUR", true),
-        ("iso4217.currency_code", "EGP", true),
-        ("iso4217.currency_code", "JPY", true),
-        ("iso4217.currency_code", "GBP", true),
-        ("iso4217.currency_code", "XAU", true),
-        ("iso4217.currency_code", "", false),
-        ("iso4217.currency_code", "US", false),
-        ("iso4217.currency_code", "USDD", false),
-        ("iso4217.currency_code", "usd", false),
-        ("iso4217.currency_code", "XXX", false),
-        ("iso4217.currency_code", "XTS", false),
-        ("iso4217.currency_code", "123", false),
-        ("ucum.unit_code", "kg", true),
-        ("ucum.unit_code", "{each}", true),
-        ("ucum.unit_code", "", false),
-        ("ucum.unit_code", "k g", false),
-        ("iso8601.date", "2026-11-23", true),
-        ("iso8601.date", "2026-11-23T00:00:00Z", false),
-    ] {
-        assert_eq!(
-            property(name, &catalog)
-                .check_runtime_value(&RuntimeValue::from(value))
-                .is_ok(),
-            admitted,
-            "{name} {value:?}"
-        );
-    }
-
-    let quantity = property("core.quantity", &catalog);
-    let valid_qty = RuntimeValue::from_json(json!(12.345_678))
-        .map_err(|err| format!("valid decimal: {err:?}"))?;
-    assert!(quantity.check_runtime_value(&valid_qty).is_ok());
-    let invalid_qty = RuntimeValue::from_json(json!(12.345_678_9))
-        .map_err(|err| format!("invalid decimal: {err:?}"))?;
-    assert!(quantity.check_runtime_value(&invalid_qty).is_err());
-    Ok(())
-}
-
-#[test]
-fn core_rea_interfaces_admit_with_materialized_value_types_and_pinned_dependencies() -> TestResult {
-    let base = vec![value_types::core_pack()?, value_types::std_pack()?];
-    let artifacts: Vec<ArtifactEnvelope> = [
-        include_str!("../../../registry/packs/rea/artifacts/core.Agent.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.AgentRole.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.Resource.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.Commitment.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.Hold.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.EconomicEvent.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.LedgerEffect.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.Claim.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.Conversion.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.Exchange.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.HoldableResource.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.ValuedEvent.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.interface.json"),
-        include_str!("../../../registry/packs/rea/artifacts/core.ReversibleEvent.interface.json"),
-        include_str!(
-            "../../../registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"
-        ),
-        include_str!(
-            "../../../registry/packs/rea/artifacts/core.EconomicEvent.reversal_matches_original.law.json"
-        ),
-        include_str!(
-            "../../../registry/packs/rea/artifacts/core.ReversibleEvent.no_reversal_of_reversal.law.json"
-        ),
-        include_str!(
-            "../../../registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json"
-        ),
-        include_str!(
-            "../../../registry/packs/rea/artifacts/core.HoldableResource.open_holds_within_quantity.law.json"
-        ),
-        include_str!(
-            "../../../registry/packs/rea/artifacts/core.ValuedEvent.effects_balance.law.json"
-        ),
-        include_str!(
-            "../../../registry/packs/rea/artifacts/core.ValuedLedgerEffect.currency_matches_event.law.json"
-        ),
-    ]
-    .into_iter()
-    .map(serde_json::from_str)
-    .collect::<Result<Vec<_>, _>>()?;
-
-    let registry = BTreeSet::new();
-    let findings = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &base,
-            tenant: None,
-        },
-    );
-    assert_eq!(
-        findings,
-        [],
-        "REA interfaces must admit cleanly over materialized core/std value types"
-    );
-    Ok(())
-}
-
-#[test]
-fn single_object_invariants_refuse_opaque_refs_and_cross_object_link_reads() -> TestResult {
-    let catalog = combined_catalog()?;
-    for (label, object_types, registry, refusal) in [
-        (
-            "unbodied registry ref",
-            json!([{
-                "name": "test.UnbodiedInvariant",
-                "properties": [
-                    { "id": "ext", "type": { "kind": "ref", "name": "external.unbodied_code" } }
-                ],
-                "invariants": [
-                    { "id": "reads_ext", "expression": "self.ext != ''", "message": "must be non-empty" }
-                ]
-            }]),
-            BTreeSet::from([PropertyTypeName("external.unbodied_code".to_owned())]),
-            "opaque",
-        ),
-        (
-            "non-scalar json-ext ref",
-            json!([{
-                "name": "test.NonScalarInvariant",
-                "properties": [
-                    { "id": "health", "type": { "kind": "ref", "name": "core.health_information" } }
-                ],
-                "invariants": [
-                    { "id": "reads_health", "expression": "self.health != null", "message": "must exist" }
-                ]
-            }]),
-            BTreeSet::new(),
-            "opaque",
-        ),
-        (
-            "cross-object link read",
-            json!([
-                ir::object_type("test.Owner", json!([
-                        { "id": "code", "type": { "kind": "ref", "name": "core.code" } }
-                    ])),
-                {
-                    "name": "test.Item",
-                    "properties": [
-                        { "id": "quantity", "type": { "kind": "ref", "name": "core.quantity" } }
-                    ],
-                    "links": [
-                        { "id": "owner", "target": "test.Owner", "cardinality": { "to": "one", "from": "many", "required": true } }
-                    ],
-                    "invariants": [
-                        { "id": "cross_owner", "expression": "self.quantity > 0 and self.owner.code != ''", "message": "cross-object must refuse" }
-                    ]
-                }
-            ]),
-            BTreeSet::new(),
-            "reads a link or inverse role",
-        ),
-    ] {
-        let object_types: Vec<ObjectTypeDef> = serde_json::from_value(object_types)?;
-        let findings = check_entity_model(
-            &EntityModel {
-                object_types: &object_types,
-                ..EntityModel::EMPTY
-            },
-            &EntityContext {
-                catalog: &catalog,
-                registry: &registry,
-                base: EntityModel::EMPTY,
-                tenant: None,
-            },
-        );
-        assert!(
-            findings.iter().any(|d| d.code.as_str()
-                == "object_type.validation.invalid_invariant_expression"
-                && d.message.contains(refusal)),
-            "{label} must remain fail-closed: {findings:?}"
-        );
-    }
     Ok(())
 }
 

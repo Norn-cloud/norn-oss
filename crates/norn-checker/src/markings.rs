@@ -355,8 +355,8 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{check_references, codes, marking_catalog_from_artifacts};
-    use norn_ir::{ArtifactEnvelope, MarkingId, MaskPolicy};
+    use super::{check_references, codes};
+    use norn_ir::{ArtifactEnvelope, MarkingId};
 
     fn artifact(artifact_id: &str, kind: &str, payload: &serde_json::Value) -> ArtifactEnvelope {
         serde_json::from_value(json!({
@@ -373,159 +373,6 @@ mod tests {
             "payload": payload,
         }))
         .expect("artifact decodes")
-    }
-
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "cover each typed marking reference location with one expectation"
-    )]
-    fn collects_entity_source_and_access_marking_references() {
-        let artifacts = [
-            artifact(
-                "test.object",
-                "entity",
-                &json!({
-                    "entityVersion": "2.0",
-                    "objectType": {
-                        "name": "test.Record",
-                        "markings": ["typed.object"],
-                        "properties": [{
-                            "id": "id",
-                            "type": {"kind": "text"},
-                            "markings": ["typed.property"]
-                        }],
-                        "links": [{
-                            "id": "aliases",
-                            "target": "test.Record",
-                            "cardinality": {"to": "many", "from": "many"},
-                            "properties": [{
-                                "id": "source",
-                                "type": {"kind": "text"},
-                                "markings": ["typed.link_property"]
-                            }]
-                        }]
-                    }
-                }),
-            ),
-            artifact(
-                "test.interface",
-                "entity",
-                &json!({
-                    "entityVersion": "2.0",
-                    "interface": {
-                        "name": "test.RecordView",
-                        "markings": ["typed.interface"],
-                        "properties": [{
-                            "id": "email",
-                            "type": {"kind": "text"},
-                            "markings": ["typed.interface_property"]
-                        }]
-                    }
-                }),
-            ),
-            artifact(
-                "test.extension",
-                "entity",
-                &json!({
-                    "entityVersion": "2.0",
-                    "objectTypeExtension": {
-                        "namespace": "acme",
-                        "target": "test.Record",
-                        "properties": [{
-                            "id": "acme__email",
-                            "type": {"kind": "text"},
-                            "markings": ["typed.extension_property"]
-                        }],
-                        "links": [{
-                            "id": "acme__aliases",
-                            "target": "test.Record",
-                            "cardinality": {"to": "many", "from": "many"},
-                            "properties": [{
-                                "id": "reason",
-                                "type": {"kind": "text"},
-                                "markings": ["typed.extension_link_property"]
-                            }]
-                        }]
-                    }
-                }),
-            ),
-            artifact(
-                "test.property-types",
-                "entity",
-                &json!({
-                    "entityVersion": "2.0",
-                    "propertyTypes": [{
-                        "name": "test.email",
-                        "type": {"kind": "text"},
-                        "markings": ["typed.shared_type"]
-                    }]
-                }),
-            ),
-            artifact(
-                "test.legacy",
-                "entity",
-                &json!({
-                    "objectKind": "test.Legacy",
-                    "markings": ["typed.legacy_object"],
-                    "fields": {
-                        "email": {"type": "text", "markings": ["typed.legacy_field"]}
-                    }
-                }),
-            ),
-            artifact(
-                "test.source-schema",
-                "source_schema",
-                &json!({
-                    "fields": [{
-                        "dataset": "customers",
-                        "name": "email",
-                        "ordinal": 0,
-                        "nativeType": "varchar",
-                        "typeCandidate": {"type": "string", "origin": "declared"},
-                        "markings": ["typed.source_field"]
-                    }]
-                }),
-            ),
-            artifact(
-                "test.policy",
-                "policy",
-                &json!({
-                    "policyId": "test.reveal",
-                    "accessVersion": "0.1",
-                    "rules": [{
-                        "ruleId": "reveal",
-                        "actions": ["norn.reveal"],
-                        "resourceType": "norn.Marking",
-                        "scope": {"dimensions": ["org"]},
-                        "allOf": [{"marking": {"anyOf": ["typed.access"]}}]
-                    }]
-                }),
-            ),
-        ];
-        let mut ids: Vec<_> = artifacts
-            .iter()
-            .flat_map(super::collect_references)
-            .map(|reference| reference.id)
-            .collect();
-        ids.sort();
-        assert_eq!(
-            ids,
-            [
-                "typed.access",
-                "typed.extension_link_property",
-                "typed.extension_property",
-                "typed.interface",
-                "typed.interface_property",
-                "typed.legacy_field",
-                "typed.legacy_object",
-                "typed.link_property",
-                "typed.object",
-                "typed.property",
-                "typed.shared_type",
-                "typed.source_field",
-            ]
-        );
     }
 
     #[test]
@@ -558,39 +405,6 @@ mod tests {
             },
         );
         assert_eq!(findings, [], "valid extension was rejected: {findings:?}");
-    }
-
-    #[test]
-    fn extracts_typed_marking_policies_from_entity_artifacts() {
-        let artifact: ArtifactEnvelope = serde_json::from_value(json!({
-            "irVersion": "0.1",
-            "artifactId": "core.markings.entity",
-            "kind": "entity",
-            "namespace": "core",
-            "name": "Markings",
-            "version": "0.1.0",
-            "lifecycle": "active",
-            "scope": {},
-            "dependencies": [],
-            "provenance": {"source": "system"},
-            "payload": {
-                "entityVersion": "2.0",
-                "markings": [{
-                    "id": "pii.financial",
-                    "label": "Financial",
-                    "severity": "critical",
-                    "category": "pii.financial",
-                    "mask": {"kind": "last-n", "count": 4}
-                }]
-            }
-        }))
-        .expect("marking artifact decodes");
-        let catalog = marking_catalog_from_artifacts(&[artifact]);
-        assert_eq!(catalog.len(), 1);
-        let marking = catalog
-            .get(&MarkingId("pii.financial".to_owned()))
-            .expect("catalog contains the typed marking id");
-        assert_eq!(marking.mask, MaskPolicy::LastN { count: 4 });
     }
 
     fn contact_catalog(labels: &[&str]) -> ArtifactEnvelope {

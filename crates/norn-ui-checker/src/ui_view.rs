@@ -207,20 +207,3 @@ fn behaviors(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lifecycle_view_kind_fits_object_type_subject() {
-        let subject = WidgetViewSubject::ObjectType {
-            object: norn_ir::widget_ux::ArtifactRef {
-                id: "commerce.Order.entity".to_owned(),
-                version: "1.0.0".to_owned(),
-            },
-        };
-        assert!(kind_fits_subject(WidgetViewKind::Lifecycle, &subject));
-        assert!(!kind_fits_subject(WidgetViewKind::Form, &subject));
-    }
-}

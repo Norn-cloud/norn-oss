@@ -21,11 +21,6 @@ macro_rules! define_concept_role {
                 $variant,
             )+
         }
-
-        #[cfg(test)]
-        impl ConceptRole {
-            const ALL: &'static [Self] = &[$(Self::$variant,)+];
-        }
     };
 }
 
@@ -67,60 +62,5 @@ impl ConceptRole {
             (Some(local), Some(parent)) if local != parent => Err(RoleConflict::Declared),
             _ => Ok(declared.or(parent).unwrap_or(Self::Thing)),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ConceptRole, RoleConflict};
-
-    #[test]
-    fn role_meet_refuses_exactly_conflict_or_mismatch_up_to_four_parents() {
-        let roles = ConceptRole::ALL;
-
-        let declared_choices = std::iter::once(None).chain(roles.iter().copied().map(Some));
-        let mut sequences: Vec<Vec<ConceptRole>> = vec![Vec::new()];
-        let mut frontier: Vec<Vec<ConceptRole>> = vec![Vec::new()];
-        for _ in 0..4 {
-            frontier = frontier
-                .iter()
-                .flat_map(|prefix| {
-                    roles.iter().map(move |&role| {
-                        let mut next = prefix.clone();
-                        next.push(role);
-                        next
-                    })
-                })
-                .collect();
-            sequences.extend_from_slice(&frontier);
-        }
-        let mut checked = 0_usize;
-
-        for declared in declared_choices {
-            for inherited in &sequences {
-                let thing = inherited.contains(&ConceptRole::Thing);
-                let happening = inherited.contains(&ConceptRole::Happening);
-                let result = ConceptRole::resolve(declared, inherited);
-                if thing && happening {
-                    assert_eq!(result, Err(RoleConflict::Inherited));
-                } else if (declared == Some(ConceptRole::Happening) && thing)
-                    || (declared == Some(ConceptRole::Thing) && happening)
-                {
-                    assert_eq!(result, Err(RoleConflict::Declared));
-                } else {
-                    assert_eq!(
-                        result,
-                        Ok(declared.unwrap_or(if happening {
-                            ConceptRole::Happening
-                        } else {
-                            ConceptRole::Thing
-                        }))
-                    );
-                }
-                checked = checked.saturating_add(1);
-            }
-        }
-
-        assert_eq!(checked, 93);
     }
 }

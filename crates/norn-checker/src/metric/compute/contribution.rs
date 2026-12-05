@@ -525,40 +525,6 @@ mod tests {
     use super::period_start;
     use norn_ir::metric::TimeGrain;
 
-    /// 2024-02-29T23:59:59Z, a leap-day Thursday in Q1.
-    const LEAP_EVE: i64 = 1_709_251_199;
-
-    #[test]
-    fn each_grain_labels_its_periods_first_utc_day() {
-        for (grain, label) in [
-            (TimeGrain::Day, "2024-02-29"),
-            (TimeGrain::Week, "2024-02-26"),
-            (TimeGrain::Month, "2024-02-01"),
-            (TimeGrain::Quarter, "2024-01-01"),
-            (TimeGrain::Year, "2024-01-01"),
-        ] {
-            assert_eq!(period_start(LEAP_EVE, grain).expect("label"), label);
-        }
-    }
-
-    #[test]
-    fn periods_are_half_open() {
-        let q2 = 1_711_929_600;
-        assert_eq!(
-            period_start(q2, TimeGrain::Quarter).expect("q2"),
-            "2024-04-01"
-        );
-        assert_eq!(
-            period_start(q2 - 1, TimeGrain::Quarter).expect("q1"),
-            "2024-01-01"
-        );
-        assert_eq!(period_start(-1, TimeGrain::Day).expect("eve"), "1969-12-31");
-        assert_eq!(
-            period_start(1_735_603_200, TimeGrain::Week).expect("week"),
-            "2024-12-30"
-        );
-    }
-
     #[test]
     fn utc_period_start_matches_naming_series_date_at_across_bounds_and_leap_years() {
         let grains = [

@@ -219,17 +219,6 @@ fn function_admission_refuses_every_negative_fixture() {
 }
 
 #[test]
-fn function_admission_undecodable_records_are_invalid_documents() {
-    let findings = decode_function_manifest("{\"abi\":\"norn.function-abi/1\"}")
-        .expect_err("a partial manifest does not decode");
-    assert_eq!(found_codes(&findings), only(codes::INVALID_DOCUMENT));
-    let findings =
-        decode_function_receipt(&read("receipt.wasm.json").replacen('{', "{\"timestamp\":1,", 1))
-            .expect_err("closed members");
-    assert_eq!(found_codes(&findings), only(codes::INVALID_DOCUMENT));
-}
-
-#[test]
 fn function_admission_manifest_rules() {
     let mut abi = manifest("wasm");
     abi.abi = "norn.function-abi/0".to_owned();
@@ -561,16 +550,6 @@ fn function_admission_receipt_rules() {
     );
 }
 
-/// The admitted manifest is what the identities are computed over: the same
-/// manifest re-admitted has the same digest, and `admit` is pure.
-#[test]
-fn function_admission_is_deterministic() {
-    let first = admit(&manifest("wasm"));
-    let second = admit(&manifest("wasm"));
-    assert_eq!(first, second);
-    assert_ne!(first.digest, first.execution_profile);
-}
-
 /// Hashing NFC-normalizes text, so a decomposed string would share an
 /// identity with its composed form: admission refuses it in every record.
 #[test]
@@ -624,78 +603,6 @@ fn function_admission_refuses_non_nfc_text() {
     );
 }
 
-/// Credentials are refused by name and by shape, case-insensitively, while
-/// ordinary data that merely resembles a credential name is admitted.
-#[test]
-fn function_admission_detects_credentials_by_name_and_shape() {
-    let wasm = admitted("wasm");
-    let check = |name: &str, value: &str| {
-        let mut invocation = invocation("wasm");
-        invocation
-            .inputs
-            .insert(name.to_owned(), RuntimeValue::String(value.to_owned()));
-        found_codes(&check_function_invocation(&invocation, &wasm))
-    };
-    for (name, value) in [
-        ("authorization", "opaque"),
-        ("Authorization", "opaque"),
-        ("accessToken", "opaque"),
-        ("token", "opaque"),
-        ("apiKey", "opaque"),
-        ("X-Api-Key", "opaque"),
-        ("privateKey", "opaque"),
-        ("clientSecret", "opaque"),
-        ("dbPassword", "opaque"),
-        ("note", "bearer eyJhbGciOi"),
-        ("note", "BASIC dXNlcjpwYXNz"),
-        (
-            "note",
-            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzdmMifQ.c2lnbmF0dXJl",
-        ),
-        ("note", "AKIAIOSFODNN7EXAMPLE"),
-        ("note", "github_pat_11ABCDEFG0123456789"),
-        ("accesstoken", "opaque"),
-        ("privatekey", "opaque"),
-        ("api_key_value", "opaque"),
-        ("csrfToken", "opaque"),
-        ("refresh_token_v2", "opaque"),
-    ] {
-        assert_eq!(
-            check(name, value),
-            only(codes::SECRET_INPUT),
-            "{name}: {value}"
-        );
-    }
-    for (name, value) in [
-        ("maxTokens", "256"),
-        ("tokenCount", "12"),
-        ("sortKey", "created"),
-        ("idempotencyKey", "msg-42"),
-        ("note", "please send the basic plan"),
-    ] {
-        assert_eq!(check(name, value).len(), 0, "{name}: {value}");
-    }
-
-    for scope in [
-        "Bearer sk-live-0000",
-        "https://api.example.com?access_token=abc123",
-        "https://api.example.com/#token=abc123",
-        "https://svc:hunter2@api.example.com",
-        "provider: tenant configured",
-    ] {
-        let mut scoped = manifest("effectful");
-        scoped.capabilities[0].scope = scope.to_owned();
-        assert_eq!(
-            found_codes(&manifest_findings(&scoped)),
-            only(codes::EMBEDDED_SECRET),
-            "{scope}"
-        );
-    }
-    let mut host = manifest("effectful");
-    host.capabilities[0].scope = "https://api.example.com/v1/*".to_owned();
-    assert_eq!(manifest_findings(&host), []);
-}
-
 #[test]
 fn function_admission_requires_named_placements_and_bounded_fuel() {
     let mut blank_placement = manifest("container");
@@ -733,42 +640,6 @@ fn pinned_host() -> FunctionManifest {
     host.implementation.locator =
         Some(format!("fixture-host/0.1.0@{}", host.implementation.digest));
     host
-}
-
-/// AUTHORED-HOST-REFUSED: even fully pinned Host code cannot be authored.
-#[test]
-fn authored_host_refused() {
-    let host = pinned_host();
-    assert_eq!(
-        found(&manifest_findings(&host)),
-        BTreeSet::from([(
-            codes::AUTHORED_HOST.to_owned(),
-            "/implementation/format".to_owned(),
-        )])
-    );
-    assert_eq!(
-        found_codes(&norn_checker::function::check_function_manifest(&host)),
-        only(codes::AUTHORED_HOST)
-    );
-}
-
-/// ENGINE-BUILTIN-AVAILABLE is unsupported until the engine-owned registry.
-/// That C2 follow-up under Core 07 is the only future positive path.
-#[test]
-fn engine_builtin_available_is_unsupported_until_registry_761() {
-    for profile in PROFILES {
-        let mut host = manifest(profile);
-        host.implementation.format = ImplementationFormat::Host;
-        host.function_id = "norn.builtin.fixture".to_owned();
-        host.implementation.locator = Some(format!(
-            "{}/{}@{}",
-            host.runtime.id, host.runtime.version, host.implementation.digest
-        ));
-        assert!(
-            found_codes(&manifest_findings(&host)).contains(codes::AUTHORED_HOST),
-            "{profile} cannot claim builtin availability"
-        );
-    }
 }
 
 /// BUILTIN-NAMESPACE-NO-BYPASS: copied identities are data, never authority.

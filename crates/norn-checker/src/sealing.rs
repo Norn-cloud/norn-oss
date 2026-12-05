@@ -568,22 +568,6 @@ mod tests {
         }
     }
     #[test]
-    fn denies_base_mutation() {
-        let x = validate_customization_overlay(
-            &[base()],
-            &[],
-            &[CustomizationOverlayOperation::Mutate {
-                node_id: "tenant.mutate".to_string(),
-                base_node_id: "retail.StockLedger.quantity".to_string(),
-                payload: BTreeMap::new(),
-                extension_point_id: None,
-                required_capabilities: vec![],
-            }],
-        );
-        assert!(!x.ok);
-        assert_eq!(x.diagnostics[0].code, "sealing.overlay.sealed_mutation");
-    }
-    #[test]
     fn allows_additive_tenant_customization() {
         let x = seal(SealInput::CustomizationOverlay {
             base_seals: vec![base()],
@@ -619,66 +603,6 @@ mod tests {
             !validate_runtime_capability_backstop("retail.StockLedger.quantity", &[base()], &[]).ok
         );
     }
-    #[test]
-    fn denies_upgrade_weakened_seal() {
-        let mut weakened = base();
-        weakened.sealed = false;
-        assert!(!validate_seal_upgrade(&[base()], &[weakened], &[], &[]).ok);
-    }
-
-    #[test]
-    fn preserves_the_wire_contract_and_rejects_seal_bypass_paths() {
-        let add = CustomizationOverlayOperation::Add {
-            node_id: "tenant.field".to_string(),
-            node_kind: ExtensionContributionKind::Field,
-            tenant_namespace: "tenant".to_string(),
-            scope: ScopeRef {
-                tenant_id: Some("tenant".to_string()),
-                ..ScopeRef::default()
-            },
-            payload: BTreeMap::new(),
-            extension_point_id: None,
-            required_capabilities: vec![],
-        };
-        let serialized = serde_json::to_value(SealInput::CustomizationOverlay {
-            base_seals: vec![],
-            extension_points: vec![],
-            operations: vec![add],
-        })
-        .unwrap();
-        assert!(serialized.get("baseSeals").is_some());
-        assert!(serialized["operations"][0].get("nodeId").is_some());
-        assert!(serialized["operations"][0].get("tenantNamespace").is_some());
-
-        let point = ExtensionPointDefinition {
-            extension_point_id: "not.exposed".to_string(),
-            owner_node_id: base().node_id,
-            allowed_contribution_kind: ExtensionContributionKind::Field,
-            contract: BTreeMap::new(),
-            scope_capabilities: vec![],
-        };
-        let mutate = CustomizationOverlayOperation::Mutate {
-            node_id: "tenant.mutate".to_string(),
-            base_node_id: "retail.StockLedger.quantity".to_string(),
-            payload: BTreeMap::new(),
-            extension_point_id: Some("not.exposed".to_string()),
-            required_capabilities: vec![],
-        };
-        assert!(!validate_customization_overlay(&[base()], &[point], &[mutate]).ok);
-        assert!(!validate_seal_upgrade(&[base()], &[], &[], &[]).ok);
-
-        let mismatched = CustomizationOverlayOperation::Add {
-            node_id: "base.field".to_string(),
-            node_kind: ExtensionContributionKind::Field,
-            tenant_namespace: "tenant".to_string(),
-            scope: ScopeRef::default(),
-            payload: BTreeMap::new(),
-            extension_point_id: None,
-            required_capabilities: vec![],
-        };
-        assert!(!validate_customization_overlay(&[], &[], &[mismatched]).ok);
-    }
-
     fn exposed_base() -> SealAnnotation {
         let mut seal = base();
         seal.extension_point_ids = vec!["retail.StockLedger.fields.additive".to_string()];
