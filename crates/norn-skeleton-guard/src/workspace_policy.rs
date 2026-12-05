@@ -17,7 +17,8 @@ pub(crate) fn read(path: &Path) -> Result<String, String> {
 
 pub(crate) fn manifest(path: &Path) -> Result<toml::Value, String> {
     read(path)?
-        .parse()
+        .parse::<toml::Table>()
+        .map(toml::Value::Table)
         .map_err(|err| format!("parse {}: {err}", path.display()))
 }
 
