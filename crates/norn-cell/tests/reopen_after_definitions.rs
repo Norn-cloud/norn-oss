@@ -65,8 +65,8 @@ fn assert_tampered(store: CellStore, path: &Path, model: Model, sql: &str) {
 
 fn assert_unproven<T: std::fmt::Debug>(result: Result<T, CellError>, label: &str, read: &str) {
     assert!(
-        matches!(result, Err(CellError::UnprovenCorrection)),
-        "{label}: {read}: {result:?}"
+        result.is_err_and(|err| matches!(err, CellError::UnprovenCorrection)),
+        "{label}: {read}"
     );
 }
 

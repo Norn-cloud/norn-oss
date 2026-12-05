@@ -1587,12 +1587,14 @@ fn list_marking_rows(store: &CellStore) -> Vec<ObjectRecord> {
     rows
 }
 
+type BatchMarkings = Result<Vec<Option<BTreeMap<String, Vec<String>>>>, CellError>;
+
 fn read_marking_batch(
     read: &norn_cell::StoreReader<'_>,
     rows: &[&ObjectRecord],
     evidence_bytes: Option<usize>,
 ) -> (
-    Result<Vec<Option<BTreeMap<String, Vec<String>>>>, CellError>,
+    BatchMarkings,
     BatchFallbacks,
     norn_cell::test_door::BatchStatements,
 ) {
