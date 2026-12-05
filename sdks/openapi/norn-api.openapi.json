@@ -5197,6 +5197,218 @@
         }
       }
     },
+    "/v1/optimize": {
+      "post": {
+        "tags": [
+          "crate::optimize_routes"
+        ],
+        "summary": "Execute a governed Ring-0 LP, MILP, lexicographic, `CVaR`, or asymmetric\ndecision-economics request under the caller's scope and read authority.",
+        "operationId": "run_optimization",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OptimizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Canonical signed optimization receipt or derived decision-economics policy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornOptimizationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid (`request.invalid` or `optimize.problem.invalid`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request exceeded HTTP solver problem bounds (`optimize.limits.exceeded`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The optimization problem was infeasible, unbounded, exhausted its work budget, or refused undeclared asymmetric risk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "x-norn-tool": {
+          "name": "norn_optimize",
+          "title": "Solve an optimization problem",
+          "description": "Solve a governed Ring-0 LP, MILP, lexicographic multi-tier, CVaR tail-risk, or asymmetric decision-economics problem and return a signed canonical OptimizationReceipt or structured refusal.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "lp",
+                  "milp",
+                  "lexicographic",
+                  "lexicographic_milp",
+                  "economics"
+                ]
+              },
+              "variables": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "constraints": {
+                "type": "array",
+                "maxItems": 512,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "objective": {
+                "type": "object"
+              },
+              "stages": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "cvarConstraints": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "decisionEconomics": {
+                "type": "object"
+              },
+              "config": {
+                "type": "object"
+              }
+            }
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "offered": "always",
+          "arguments": [
+            {
+              "name": "kind",
+              "in": "body"
+            },
+            {
+              "name": "variables",
+              "in": "body",
+              "encoding": "array"
+            },
+            {
+              "name": "constraints",
+              "in": "body",
+              "encoding": "array"
+            },
+            {
+              "name": "objective",
+              "in": "body",
+              "encoding": "object"
+            },
+            {
+              "name": "stages",
+              "in": "body",
+              "encoding": "array"
+            },
+            {
+              "name": "cvarConstraints",
+              "in": "body",
+              "encoding": "array"
+            },
+            {
+              "name": "decisionEconomics",
+              "in": "body",
+              "encoding": "object"
+            },
+            {
+              "name": "config",
+              "in": "body",
+              "encoding": "object"
+            }
+          ]
+        }
+      }
+    },
     "/v1/questions/{question}/answer": {
       "get": {
         "tags": [
@@ -5636,6 +5848,122 @@
           "offered": "withQuestions",
           "arguments": []
         }
+      }
+    },
+    "/v1/questions:compose": {
+      "post": {
+        "tags": [
+          "crate::compose_routes"
+        ],
+        "summary": "Execute governed read-only multi-view SQL post-processing with semantic\n`LogicalPlan` checking and canonical [`NornComposeReceipt`] provenance.",
+        "operationId": "compose_questions",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComposeHttpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Canonical compose provenance receipt and materialized rows.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornComposeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid (`request.invalid` or `compose.input.invalid`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request exceeded compose row or memory bounds (`compose.limits.exceeded`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The query failed governed semantic or snapshot-consistency checks (`compose.snapshot.skew`, `compose.sql.not_read_only`, `compose.semantic.*`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The compose SQL engine is unavailable in this host build (`compose.engine.unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
       }
     },
     "/v1/questions:evaluate": {
@@ -8428,6 +8756,159 @@
           "version": {
             "type": "string",
             "description": "Its version."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ComposeColumnAdditivity": {
+        "type": "string",
+        "description": "Additivity classification for a governed compose column (`METRIC-ADDITIVITY-1`).",
+        "enum": [
+          "additive",
+          "semi_additive",
+          "non_additive"
+        ]
+      },
+      "ComposeColumnSpec": {
+        "type": "object",
+        "description": "Semantic metadata attached to one column of a governed compose input view.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "additivity": {
+            "$ref": "#/components/schemas/ComposeColumnAdditivity",
+            "description": "Additivity classification enforced on `SUM(...)` aggregates."
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional ISO-4217 currency code (e.g., `\"EGP\"`, `\"USD\"`)."
+          },
+          "isKey": {
+            "type": "boolean",
+            "description": "Whether this column participates in the view's unique grain key."
+          },
+          "name": {
+            "type": "string",
+            "description": "Column name exposed in the input view."
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional UCUM unit code (e.g., `\"kg\"`, `\"h\"`, `\"1\"`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ComposeHttpRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/questions:compose`.",
+        "required": [
+          "sql",
+          "inputs"
+        ],
+        "properties": {
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ComposeInputViewSpec"
+            },
+            "description": "Governed input views pinned to one common `snapshotSeq`."
+          },
+          "limits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ComposeLimitsSpec",
+                "description": "Optional execution bounds (never exceeding server hard caps)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sql": {
+            "type": "string",
+            "description": "Single read-only SQL `SELECT` / `WITH ... SELECT` query over `inputs`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ComposeInputViewSpec": {
+        "type": "object",
+        "description": "One governed, read-policy-enforced input view pinned to a cell snapshot.",
+        "required": [
+          "viewName",
+          "snapshotSeq",
+          "readReceiptSha256",
+          "columns",
+          "rows"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ComposeColumnSpec"
+            },
+            "description": "Semantic column declarations for every column exposed by this view."
+          },
+          "readReceiptSha256": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 digest of the underlying governed read receipt."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One governed row mapping column names to JSON scalar values.",
+              "additionalProperties": true
+            },
+            "description": "Materialized rows mapping column names to JSON values."
+          },
+          "snapshotSeq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Exact cell snapshot sequence this view was read at.",
+            "minimum": 0
+          },
+          "viewName": {
+            "type": "string",
+            "description": "Table name registered inside the ephemeral compose SQL context."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ComposeLimitsSpec": {
+        "type": "object",
+        "description": "Optional execution bounds for governed multi-view composition.",
+        "properties": {
+          "maxInputRows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum total input rows across all input views (capped at server limit).",
+            "minimum": 0
+          },
+          "maxMemoryBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum memory pool bytes granted to the sandboxed engine (capped at server limit).",
+            "minimum": 0
+          },
+          "maxOutputRows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum output rows materialized into the receipt (capped at server limit).",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -11461,6 +11942,120 @@
           }
         }
       },
+      "NornComposeReceipt": {
+        "type": "object",
+        "description": "Honest provenance receipt returned by `POST /v1/questions:compose`.",
+        "required": [
+          "snapshotSeq",
+          "inputReceiptDigests",
+          "derivedSql",
+          "planSha256",
+          "rowCount",
+          "columns",
+          "rows"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Output column names in query projection order."
+          },
+          "derivedSql": {
+            "type": "boolean",
+            "description": "Always `true`, marking the result as SQL-derived post-processing."
+          },
+          "inputReceiptDigests": {
+            "type": "object",
+            "description": "Deterministic map of `viewName -> readReceiptSha256` inputs.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "planSha256": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 commitment of the checked `LogicalPlan`."
+          },
+          "rowCount": {
+            "type": "integer",
+            "description": "Number of rows returned in `rows`.",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One governed row mapping column names to JSON scalar values.",
+              "additionalProperties": true
+            },
+            "description": "Materialized rows mapping column names to JSON values."
+          },
+          "snapshotSeq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Common pinned cell snapshot sequence shared by all input views.",
+            "minimum": 0
+          }
+        }
+      },
+      "NornCvarCertificate": {
+        "type": "object",
+        "description": "Tail-risk verification certificate emitted for each `CVaR` constraint.",
+        "required": [
+          "constraintName",
+          "alphaBps",
+          "maxTailLoss",
+          "varEstimate",
+          "realizedCvar",
+          "scenarioCount",
+          "worstScenarioLoss",
+          "satisfied"
+        ],
+        "properties": {
+          "alphaBps": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Confidence level in basis points.",
+            "minimum": 0
+          },
+          "constraintName": {
+            "type": "string",
+            "description": "Name of the certified `CVaR` constraint."
+          },
+          "maxTailLoss": {
+            "type": "number",
+            "format": "double",
+            "description": "Declared upper bound on tail loss."
+          },
+          "realizedCvar": {
+            "type": "number",
+            "format": "double",
+            "description": "Exact discrete `CVaR` tail expectation."
+          },
+          "satisfied": {
+            "type": "boolean",
+            "description": "Whether `realizedCvar <= maxTailLoss + tolerance`."
+          },
+          "scenarioCount": {
+            "type": "string",
+            "description": "Number of scenarios evaluated (encoded as decimal text)."
+          },
+          "varEstimate": {
+            "type": "number",
+            "format": "double",
+            "description": "Exact discrete Value-at-Risk estimate."
+          },
+          "worstScenarioLoss": {
+            "type": "number",
+            "format": "double",
+            "description": "Maximum realized loss across all scenarios."
+          }
+        }
+      },
       "NornDatasetFile": {
         "type": "object",
         "description": "One landed dataset file, named by content.",
@@ -11677,6 +12272,102 @@
           "uri": {
             "type": "string",
             "description": "The source file's durable URI."
+          }
+        }
+      },
+      "NornDecisionEconomicsPolicy": {
+        "type": "object",
+        "description": "Derived asymmetric decision economics policy carried in receipts.",
+        "required": [
+          "decisionId",
+          "kind"
+        ],
+        "properties": {
+          "criticalFractile": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Derived critical fractile `q*`."
+          },
+          "decisionId": {
+            "type": "string",
+            "description": "Stable identifier of the governed decision."
+          },
+          "enforcedValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Enforced threshold or service-level quantile for `lexicographic_safety_floor`."
+          },
+          "falseNegativeCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Declared false-negative cost for `bayes_optimal_threshold`."
+          },
+          "falsePositiveCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Declared false-positive cost for `bayes_optimal_threshold`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Derived policy kind (`bayes_optimal_threshold`, `newsvendor_quantile`,\nor `lexicographic_safety_floor`)."
+          },
+          "overageCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Declared overage cost for `newsvendor_quantile`."
+          },
+          "overridesExpectedCostValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Overridden expected-cost optimum, if monetary costs were also declared."
+          },
+          "rationale": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Governing law or safety rationale for `lexicographic_safety_floor`."
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Derived optimal binary threshold `p*`."
+          },
+          "tier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Non-compensatory tier for `lexicographic_safety_floor`."
+          },
+          "underageCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Declared underage cost for `newsvendor_quantile`."
           }
         }
       },
@@ -38151,6 +38842,171 @@
           }
         }
       },
+      "NornOptimizationResponse": {
+        "type": "object",
+        "description": "Canonical response document returned by `POST /v1/optimize`.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "cvarCertificates": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NornCvarCertificate"
+            },
+            "description": "Verified `CVaR` tail-risk certificates."
+          },
+          "economicsPolicy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NornDecisionEconomicsPolicy",
+                "description": "Derived asymmetric decision economics policy, when declared."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maxConstraintViolation": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Maximum verified constraint or bound residual."
+          },
+          "objectiveValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Primary or final optimal objective value."
+          },
+          "optimalityGap": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Certified optimality gap (`0.0` for proven exact optima)."
+          },
+          "problemSha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lower-case hex SHA-256 commitment of the canonical optimization problem."
+          },
+          "receiptSha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lower-case hex SHA-256 commitment over the canonical receipt payload."
+          },
+          "solution": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Certified primal decision variable assignments.",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "solverVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Embedded solver version string."
+          },
+          "stages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NornOptimizationStageReceipt"
+            },
+            "description": "Ordered per-tier stage receipts."
+          },
+          "status": {
+            "type": "string",
+            "description": "Certified solve status (`\"optimal\"`) or `\"ok\"` for standalone economics."
+          },
+          "totalBnbNodes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Total Branch-and-Bound nodes across all stages (decimal text)."
+          },
+          "totalSimplexIterations": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Total simplex pivots across all stages (decimal text)."
+          }
+        }
+      },
+      "NornOptimizationStageReceipt": {
+        "type": "object",
+        "description": "Per-tier stage record inside a [`NornOptimizationResponse`].",
+        "required": [
+          "tier",
+          "label",
+          "status",
+          "objectiveValue",
+          "lockedTolerance",
+          "simplexIterations",
+          "bnbNodesExplored"
+        ],
+        "properties": {
+          "bnbNodesExplored": {
+            "type": "string",
+            "description": "Branch-and-Bound nodes explored by this stage (encoded as decimal text)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Stage label."
+          },
+          "lockedTolerance": {
+            "type": "number",
+            "format": "double",
+            "description": "Tolerance locked before solving lower-priority tiers."
+          },
+          "objectiveValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Certified optimal objective value when optimal."
+          },
+          "simplexIterations": {
+            "type": "string",
+            "description": "Simplex pivots consumed by this stage (encoded as decimal text)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Certified solve status for this stage."
+          },
+          "tier": {
+            "type": "string",
+            "description": "Priority tier executed in this stage."
+          }
+        }
+      },
       "NornOutlier": {
         "type": "object",
         "description": "One row whose value is outside a fence.",
@@ -39984,6 +40840,618 @@
           }
         ],
         "description": "An execution world."
+      },
+      "OptimizeBound": {
+        "oneOf": [
+          {
+            "type": "number",
+            "format": "double",
+            "description": "Finite numeric bound."
+          },
+          {
+            "type": "string",
+            "description": "Symbolic infinity bound."
+          }
+        ],
+        "description": "Variable bound: either a finite number or a symbolic infinity string\n(`\"inf\"`, `\"+inf\"`, `\"-inf\"`, `\"infinity\"`, `\"-infinity\"`)."
+      },
+      "OptimizeConstraint": {
+        "type": "object",
+        "description": "One linear constraint `sum_j(terms[j] * x_j) <sense> rhs`.",
+        "required": [
+          "name",
+          "sense",
+          "rhs"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Constraint name."
+          },
+          "rhs": {
+            "type": "number",
+            "format": "double",
+            "description": "Right-hand side constant."
+          },
+          "sense": {
+            "type": "string",
+            "description": "Comparison sense: `\"le\"` (`\"<=\"`), `\"ge\"` (`\">=\"`), or `\"eq\"` (`\"=\"`)."
+          },
+          "terms": {
+            "type": "object",
+            "description": "Linear coefficients keyed by variable name.",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeCvarConstraint": {
+        "type": "object",
+        "description": "Rockafellar-Uryasev linear `CVaR` upper-bound constraint over discrete scenarios.",
+        "required": [
+          "name",
+          "alphaBps",
+          "maxTailLoss",
+          "scenarios"
+        ],
+        "properties": {
+          "alphaBps": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Confidence level in basis points (`1..=9999`, e.g., `9500` for 95% `CVaR`).",
+            "minimum": 0
+          },
+          "maxTailLoss": {
+            "type": "number",
+            "format": "double",
+            "description": "Upper bound on tail expected loss."
+          },
+          "name": {
+            "type": "string",
+            "description": "Unique constraint name."
+          },
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptimizeScenarioDraw"
+            },
+            "description": "Calibrated discrete scenarios."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeDecisionEconomics": {
+        "type": "object",
+        "description": "Asymmetric decision-economics specification (Bayes threshold, Newsvendor\nquantile, or non-compensatory safety floor). Accepts both raw cost inputs\nand derived `OPT.decisionEconomics` wire documents; values are always\nre-derived fail-closed server-side.",
+        "properties": {
+          "criticalFractile": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Optional derived Newsvendor critical fractile from `OPT.decisionEconomics`."
+          },
+          "decisionId": {
+            "type": "string",
+            "description": "Stable identifier of the governed decision."
+          },
+          "enforcedValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Flattened safety floor enforced value from `OPT.decisionEconomics`."
+          },
+          "falseNegativeCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Cost of a false negative (`C_FN > 0`) for binary Bayes thresholds."
+          },
+          "falsePositiveCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Cost of a false positive (`C_FP > 0`) for binary Bayes thresholds."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional derived policy kind from `OPT.decisionEconomics`."
+          },
+          "overageCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Overage / excess holding cost (`C_o > 0`) for Newsvendor sizing."
+          },
+          "overridesExpectedCostValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Optional overridden expected-cost optimum from `OPT.decisionEconomics`."
+          },
+          "rationale": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Flattened safety floor rationale from `OPT.decisionEconomics`."
+          },
+          "safetyFloor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeSafetyFloor",
+                "description": "Nested non-compensatory safety floor override."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Optional derived Bayes threshold from `OPT.decisionEconomics`."
+          },
+          "tier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Flattened safety floor tier from `OPT.decisionEconomics`."
+          },
+          "underageCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Underage / stockout cost (`C_u > 0`) for Newsvendor sizing."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeObjective": {
+        "type": "object",
+        "description": "Linear objective expression `sense(constant + sum_j(terms[j] * x_j))`.",
+        "required": [
+          "sense"
+        ],
+        "properties": {
+          "constant": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Optional additive constant (defaults to `0.0`)."
+          },
+          "sense": {
+            "type": "string",
+            "description": "Optimization direction: `\"minimize\"` (`\"min\"`) or `\"maximize\"` (`\"max\"`)."
+          },
+          "terms": {
+            "type": "object",
+            "description": "Linear coefficients keyed by variable name.",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/optimize`.",
+        "properties": {
+          "config": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeSolverConfig",
+                "description": "Optional bounded solver configuration."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "constraints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptimizeConstraint"
+            },
+            "description": "Linear constraints."
+          },
+          "criticalFractile": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone derived critical fractile."
+          },
+          "cvarConstraints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptimizeCvarConstraint"
+            },
+            "description": "Optional Rockafellar-Uryasev `CVaR` tail-risk constraints."
+          },
+          "decisionEconomics": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeDecisionEconomics",
+                "description": "Optional asymmetric decision economics specification."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decisionId": {
+            "type": "string",
+            "description": "Standalone economics decision identifier."
+          },
+          "enforcedValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone flattened safety floor enforced value."
+          },
+          "falseNegativeCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone economics false-negative cost."
+          },
+          "falsePositiveCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone economics false-positive cost."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Problem kind: `\"lp\"`, `\"milp\"`, `\"lexicographic\"`, `\"lexicographic_milp\"`,\nor `\"economics\"` (inferred when omitted)."
+          },
+          "objective": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeObjective",
+                "description": "Primary linear objective (for single-objective problems)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overageCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone economics overage cost."
+          },
+          "overridesExpectedCostValue": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone flattened overridden expected-cost value."
+          },
+          "rationale": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Standalone flattened safety floor rationale."
+          },
+          "safetyFloor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeSafetyFloor",
+                "description": "Standalone nested safety floor override."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptimizeStage"
+            },
+            "description": "Ordered priority stages (used by `OPT.*` builders and lexicographic problems)."
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone derived Bayes threshold."
+          },
+          "tier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Standalone flattened safety floor tier."
+          },
+          "underageCost": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Standalone economics underage cost."
+          },
+          "variables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptimizeVariable"
+            },
+            "description": "Decision variables."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeSafetyFloor": {
+        "type": "object",
+        "description": "Non-compensatory lexicographic safety floor overriding expected-cost optima.",
+        "required": [
+          "tier",
+          "enforcedValue",
+          "rationale"
+        ],
+        "properties": {
+          "enforcedValue": {
+            "type": "number",
+            "format": "double",
+            "description": "Enforced probability threshold or service-level quantile strictly within `(0, 1)`."
+          },
+          "rationale": {
+            "type": "string",
+            "description": "Auditable rationale or governing law identifier."
+          },
+          "tier": {
+            "type": "string",
+            "description": "Hard non-compensatory tier (`constitutional_hard` or `safety_harm_floor`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeScenarioDraw": {
+        "type": "object",
+        "description": "One calibrated discrete scenario draw for a `CVaR` tail-risk constraint.",
+        "required": [
+          "scenarioId",
+          "probability",
+          "rhs"
+        ],
+        "properties": {
+          "coefficients": {
+            "type": "object",
+            "description": "Linear loss coefficients over decision variables.",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "probability": {
+            "type": "number",
+            "format": "double",
+            "description": "Strictly positive scenario probability (all scenarios sum to `1.0`)."
+          },
+          "rhs": {
+            "type": "number",
+            "format": "double",
+            "description": "Linear offset subtracted from `coefficients^T x`."
+          },
+          "scenarioId": {
+            "type": "string",
+            "description": "Stable scenario identifier."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeSolverConfig": {
+        "type": "object",
+        "description": "Bounded solver execution configuration.",
+        "properties": {
+          "feasibilityTolerance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Primal feasibility tolerance."
+          },
+          "integralityTolerance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Integrality tolerance."
+          },
+          "maxBnbNodes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum Branch-and-Bound nodes (capped server-side at `10_000`).",
+            "minimum": 0
+          },
+          "maxSimplexIterations": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum simplex iterations (capped server-side at `50_000`).",
+            "minimum": 0
+          },
+          "optimalityTolerance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Optimality tolerance."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeStage": {
+        "type": "object",
+        "description": "One preemptive priority stage in a lexicographic or single-objective problem.",
+        "required": [
+          "tier",
+          "label"
+        ],
+        "properties": {
+          "constant": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Additive constant when flattened at the stage level."
+          },
+          "epsilonTolerance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Relaxation tolerance for compensable tiers (`0.0` required for hard tiers)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Stage label."
+          },
+          "objective": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeObjective",
+                "description": "Nested objective specification."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sense": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Direction when flattened at the stage level (`OPT.*` builder wire shape)."
+          },
+          "terms": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Linear coefficients when flattened at the stage level.",
+            "additionalProperties": {
+              "type": "number",
+              "format": "double"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tier": {
+            "type": "string",
+            "description": "Priority tier (`constitutional_hard`, `safety_harm_floor`, `legal_normative`,\n`strategic_mission`, `operational_target`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OptimizeVariable": {
+        "type": "object",
+        "description": "One decision variable in an optimization request.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Integrality kind: `\"continuous\"` (default), `\"integer\"`, or `\"binary\"`."
+          },
+          "lower": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeBound",
+                "description": "Lower bound (defaults to `0.0`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Unique variable identifier."
+          },
+          "upper": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OptimizeBound",
+                "description": "Upper bound (defaults to `1.0` for binary variables, `\"inf\"` otherwise)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "PendingAction": {
         "type": "object",

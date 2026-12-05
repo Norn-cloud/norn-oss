@@ -119,6 +119,8 @@ mod olapd_credentials;
 #[cfg(feature = "datafusion")]
 #[path = "olapd_credentials_datafusion.rs"]
 mod olapd_credentials_datafusion;
+#[path = "optimize_compose.rs"]
+mod optimize_compose;
 #[path = "provision.rs"]
 mod provision;
 #[path = "question_steps.rs"]

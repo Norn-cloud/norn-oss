@@ -890,6 +890,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/optimize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute a governed Ring-0 LP, MILP, lexicographic, `CVaR`, or asymmetric
+         *     decision-economics request under the caller's scope and read authority.
+         */
+        post: operations["run_optimization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/questions/{question}/answer": {
         parameters: {
             query?: never;
@@ -950,6 +970,26 @@ export interface paths {
         get: operations["question_catalog"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/questions:compose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute governed read-only multi-view SQL post-processing with semantic
+         *     `LogicalPlan` checking and canonical [`NornComposeReceipt`] provenance.
+         */
+        post: operations["compose_questions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1564,6 +1604,59 @@ export interface components {
             title: string;
             /** @description Its version. */
             version: string;
+        };
+        /**
+         * @description Additivity classification for a governed compose column (`METRIC-ADDITIVITY-1`).
+         * @enum {string}
+         */
+        ComposeColumnAdditivity: "additive" | "semi_additive" | "non_additive";
+        /** @description Semantic metadata attached to one column of a governed compose input view. */
+        ComposeColumnSpec: {
+            /** @description Additivity classification enforced on `SUM(...)` aggregates. */
+            additivity?: components["schemas"]["ComposeColumnAdditivity"];
+            /** @description Optional ISO-4217 currency code (e.g., `"EGP"`, `"USD"`). */
+            currency?: string | null;
+            /** @description Whether this column participates in the view's unique grain key. */
+            isKey?: boolean;
+            /** @description Column name exposed in the input view. */
+            name: string;
+            /** @description Optional UCUM unit code (e.g., `"kg"`, `"h"`, `"1"`). */
+            unit?: string | null;
+        };
+        /** @description Request body for `POST /v1/questions:compose`. */
+        ComposeHttpRequest: {
+            /** @description Governed input views pinned to one common `snapshotSeq`. */
+            inputs: components["schemas"]["ComposeInputViewSpec"][];
+            limits?: components["schemas"]["ComposeLimitsSpec"] | null;
+            /** @description Single read-only SQL `SELECT` / `WITH ... SELECT` query over `inputs`. */
+            sql: string;
+        };
+        /** @description One governed, read-policy-enforced input view pinned to a cell snapshot. */
+        ComposeInputViewSpec: {
+            /** @description Semantic column declarations for every column exposed by this view. */
+            columns: components["schemas"]["ComposeColumnSpec"][];
+            /** @description Lowercase hex SHA-256 digest of the underlying governed read receipt. */
+            readReceiptSha256: string;
+            /** @description Materialized rows mapping column names to JSON values. */
+            rows: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Format: int64
+             * @description Exact cell snapshot sequence this view was read at.
+             */
+            snapshotSeq: number;
+            /** @description Table name registered inside the ephemeral compose SQL context. */
+            viewName: string;
+        };
+        /** @description Optional execution bounds for governed multi-view composition. */
+        ComposeLimitsSpec: {
+            /** @description Maximum total input rows across all input views (capped at server limit). */
+            maxInputRows?: number | null;
+            /** @description Maximum memory pool bytes granted to the sandboxed engine (capped at server limit). */
+            maxMemoryBytes?: number | null;
+            /** @description Maximum output rows materialized into the receipt (capped at server limit). */
+            maxOutputRows?: number | null;
         };
         /** @description `POST /v1/datasets:load` body. */
         DatasetLoadRequest: {
@@ -2888,6 +2981,64 @@ export interface components {
             diagnostics: components["schemas"]["RefusalDiagnostic"][];
             plan: components["schemas"]["NornTransformPlan"] | null;
         };
+        /** @description Honest provenance receipt returned by `POST /v1/questions:compose`. */
+        NornComposeReceipt: {
+            /** @description Output column names in query projection order. */
+            columns: string[];
+            /** @description Always `true`, marking the result as SQL-derived post-processing. */
+            derivedSql: boolean;
+            /** @description Deterministic map of `viewName -> readReceiptSha256` inputs. */
+            inputReceiptDigests: {
+                [key: string]: string;
+            };
+            /** @description Lowercase hex SHA-256 commitment of the checked `LogicalPlan`. */
+            planSha256: string;
+            /** @description Number of rows returned in `rows`. */
+            rowCount: number;
+            /** @description Materialized rows mapping column names to JSON values. */
+            rows: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Format: int64
+             * @description Common pinned cell snapshot sequence shared by all input views.
+             */
+            snapshotSeq: number;
+        };
+        /** @description Tail-risk verification certificate emitted for each `CVaR` constraint. */
+        NornCvarCertificate: {
+            /**
+             * Format: int32
+             * @description Confidence level in basis points.
+             */
+            alphaBps: number;
+            /** @description Name of the certified `CVaR` constraint. */
+            constraintName: string;
+            /**
+             * Format: double
+             * @description Declared upper bound on tail loss.
+             */
+            maxTailLoss: number;
+            /**
+             * Format: double
+             * @description Exact discrete `CVaR` tail expectation.
+             */
+            realizedCvar: number;
+            /** @description Whether `realizedCvar <= maxTailLoss + tolerance`. */
+            satisfied: boolean;
+            /** @description Number of scenarios evaluated (encoded as decimal text). */
+            scenarioCount: string;
+            /**
+             * Format: double
+             * @description Exact discrete Value-at-Risk estimate.
+             */
+            varEstimate: number;
+            /**
+             * Format: double
+             * @description Maximum realized loss across all scenarios.
+             */
+            worstScenarioLoss: number;
+        };
         /** @description One landed dataset file, named by content. */
         NornDatasetFile: {
             /**
@@ -2990,6 +3141,60 @@ export interface components {
             sha256: string;
             /** @description The source file's durable URI. */
             uri: string;
+        };
+        /** @description Derived asymmetric decision economics policy carried in receipts. */
+        NornDecisionEconomicsPolicy: {
+            /**
+             * Format: double
+             * @description Derived critical fractile `q*`.
+             */
+            criticalFractile?: number | null;
+            /** @description Stable identifier of the governed decision. */
+            decisionId: string;
+            /**
+             * Format: double
+             * @description Enforced threshold or service-level quantile for `lexicographic_safety_floor`.
+             */
+            enforcedValue?: number | null;
+            /**
+             * Format: double
+             * @description Declared false-negative cost for `bayes_optimal_threshold`.
+             */
+            falseNegativeCost?: number | null;
+            /**
+             * Format: double
+             * @description Declared false-positive cost for `bayes_optimal_threshold`.
+             */
+            falsePositiveCost?: number | null;
+            /**
+             * @description Derived policy kind (`bayes_optimal_threshold`, `newsvendor_quantile`,
+             *     or `lexicographic_safety_floor`).
+             */
+            kind: string;
+            /**
+             * Format: double
+             * @description Declared overage cost for `newsvendor_quantile`.
+             */
+            overageCost?: number | null;
+            /**
+             * Format: double
+             * @description Overridden expected-cost optimum, if monetary costs were also declared.
+             */
+            overridesExpectedCostValue?: number | null;
+            /** @description Governing law or safety rationale for `lexicographic_safety_floor`. */
+            rationale?: string | null;
+            /**
+             * Format: double
+             * @description Derived optimal binary threshold `p*`.
+             */
+            threshold?: number | null;
+            /** @description Non-compensatory tier for `lexicographic_safety_floor`. */
+            tier?: string | null;
+            /**
+             * Format: double
+             * @description Declared underage cost for `newsvendor_quantile`.
+             */
+            underageCost?: number | null;
         };
         /** @description An admitted document; source and receipt travel as exact JSON text. */
         NornDefinitionsCatalog: {
@@ -13151,6 +13356,68 @@ export interface components {
             /** @description What wrote it. */
             writer: components["schemas"]["NornVersionWriter"];
         };
+        /** @description Canonical response document returned by `POST /v1/optimize`. */
+        NornOptimizationResponse: {
+            /** @description Verified `CVaR` tail-risk certificates. */
+            cvarCertificates?: components["schemas"]["NornCvarCertificate"][] | null;
+            economicsPolicy?: components["schemas"]["NornDecisionEconomicsPolicy"] | null;
+            /**
+             * Format: double
+             * @description Maximum verified constraint or bound residual.
+             */
+            maxConstraintViolation?: number | null;
+            /**
+             * Format: double
+             * @description Primary or final optimal objective value.
+             */
+            objectiveValue?: number | null;
+            /**
+             * Format: double
+             * @description Certified optimality gap (`0.0` for proven exact optima).
+             */
+            optimalityGap?: number | null;
+            /** @description Lower-case hex SHA-256 commitment of the canonical optimization problem. */
+            problemSha256?: string | null;
+            /** @description Lower-case hex SHA-256 commitment over the canonical receipt payload. */
+            receiptSha256?: string | null;
+            /** @description Certified primal decision variable assignments. */
+            solution?: {
+                [key: string]: number;
+            } | null;
+            /** @description Embedded solver version string. */
+            solverVersion?: string | null;
+            /** @description Ordered per-tier stage receipts. */
+            stages?: components["schemas"]["NornOptimizationStageReceipt"][] | null;
+            /** @description Certified solve status (`"optimal"`) or `"ok"` for standalone economics. */
+            status: string;
+            /** @description Total Branch-and-Bound nodes across all stages (decimal text). */
+            totalBnbNodes?: string | null;
+            /** @description Total simplex pivots across all stages (decimal text). */
+            totalSimplexIterations?: string | null;
+        };
+        /** @description Per-tier stage record inside a [`NornOptimizationResponse`]. */
+        NornOptimizationStageReceipt: {
+            /** @description Branch-and-Bound nodes explored by this stage (encoded as decimal text). */
+            bnbNodesExplored: string;
+            /** @description Stage label. */
+            label: string;
+            /**
+             * Format: double
+             * @description Tolerance locked before solving lower-priority tiers.
+             */
+            lockedTolerance: number;
+            /**
+             * Format: double
+             * @description Certified optimal objective value when optimal.
+             */
+            objectiveValue: number | null;
+            /** @description Simplex pivots consumed by this stage (encoded as decimal text). */
+            simplexIterations: string;
+            /** @description Certified solve status for this stage. */
+            status: string;
+            /** @description Priority tier executed in this stage. */
+            tier: string;
+        };
         /** @description One row whose value is outside a fence. */
         NornOutlier: {
             /** @description The row's id. */
@@ -13956,6 +14223,270 @@ export interface components {
                 /** @description The commit the view is pinned to. */
                 commit: string;
             };
+        };
+        /**
+         * @description Variable bound: either a finite number or a symbolic infinity string
+         *     (`"inf"`, `"+inf"`, `"-inf"`, `"infinity"`, `"-infinity"`).
+         */
+        OptimizeBound: number | string;
+        /** @description One linear constraint `sum_j(terms[j] * x_j) <sense> rhs`. */
+        OptimizeConstraint: {
+            /** @description Constraint name. */
+            name: string;
+            /**
+             * Format: double
+             * @description Right-hand side constant.
+             */
+            rhs: number;
+            /** @description Comparison sense: `"le"` (`"<="`), `"ge"` (`">="`), or `"eq"` (`"="`). */
+            sense: string;
+            /** @description Linear coefficients keyed by variable name. */
+            terms?: {
+                [key: string]: number;
+            };
+        };
+        /** @description Rockafellar-Uryasev linear `CVaR` upper-bound constraint over discrete scenarios. */
+        OptimizeCvarConstraint: {
+            /**
+             * Format: int32
+             * @description Confidence level in basis points (`1..=9999`, e.g., `9500` for 95% `CVaR`).
+             */
+            alphaBps: number;
+            /**
+             * Format: double
+             * @description Upper bound on tail expected loss.
+             */
+            maxTailLoss: number;
+            /** @description Unique constraint name. */
+            name: string;
+            /** @description Calibrated discrete scenarios. */
+            scenarios: components["schemas"]["OptimizeScenarioDraw"][];
+        };
+        /**
+         * @description Asymmetric decision-economics specification (Bayes threshold, Newsvendor
+         *     quantile, or non-compensatory safety floor). Accepts both raw cost inputs
+         *     and derived `OPT.decisionEconomics` wire documents; values are always
+         *     re-derived fail-closed server-side.
+         */
+        OptimizeDecisionEconomics: {
+            /**
+             * Format: double
+             * @description Optional derived Newsvendor critical fractile from `OPT.decisionEconomics`.
+             */
+            criticalFractile?: number | null;
+            /** @description Stable identifier of the governed decision. */
+            decisionId?: string;
+            /**
+             * Format: double
+             * @description Flattened safety floor enforced value from `OPT.decisionEconomics`.
+             */
+            enforcedValue?: number | null;
+            /**
+             * Format: double
+             * @description Cost of a false negative (`C_FN > 0`) for binary Bayes thresholds.
+             */
+            falseNegativeCost?: number | null;
+            /**
+             * Format: double
+             * @description Cost of a false positive (`C_FP > 0`) for binary Bayes thresholds.
+             */
+            falsePositiveCost?: number | null;
+            /** @description Optional derived policy kind from `OPT.decisionEconomics`. */
+            kind?: string | null;
+            /**
+             * Format: double
+             * @description Overage / excess holding cost (`C_o > 0`) for Newsvendor sizing.
+             */
+            overageCost?: number | null;
+            /**
+             * Format: double
+             * @description Optional overridden expected-cost optimum from `OPT.decisionEconomics`.
+             */
+            overridesExpectedCostValue?: number | null;
+            /** @description Flattened safety floor rationale from `OPT.decisionEconomics`. */
+            rationale?: string | null;
+            safetyFloor?: components["schemas"]["OptimizeSafetyFloor"] | null;
+            /**
+             * Format: double
+             * @description Optional derived Bayes threshold from `OPT.decisionEconomics`.
+             */
+            threshold?: number | null;
+            /** @description Flattened safety floor tier from `OPT.decisionEconomics`. */
+            tier?: string | null;
+            /**
+             * Format: double
+             * @description Underage / stockout cost (`C_u > 0`) for Newsvendor sizing.
+             */
+            underageCost?: number | null;
+        };
+        /** @description Linear objective expression `sense(constant + sum_j(terms[j] * x_j))`. */
+        OptimizeObjective: {
+            /**
+             * Format: double
+             * @description Optional additive constant (defaults to `0.0`).
+             */
+            constant?: number | null;
+            /** @description Optimization direction: `"minimize"` (`"min"`) or `"maximize"` (`"max"`). */
+            sense: string;
+            /** @description Linear coefficients keyed by variable name. */
+            terms?: {
+                [key: string]: number;
+            };
+        };
+        /** @description Request body for `POST /v1/optimize`. */
+        OptimizeRequest: {
+            config?: components["schemas"]["OptimizeSolverConfig"] | null;
+            /** @description Linear constraints. */
+            constraints?: components["schemas"]["OptimizeConstraint"][];
+            /**
+             * Format: double
+             * @description Standalone derived critical fractile.
+             */
+            criticalFractile?: number | null;
+            /** @description Optional Rockafellar-Uryasev `CVaR` tail-risk constraints. */
+            cvarConstraints?: components["schemas"]["OptimizeCvarConstraint"][];
+            decisionEconomics?: components["schemas"]["OptimizeDecisionEconomics"] | null;
+            /** @description Standalone economics decision identifier. */
+            decisionId?: string;
+            /**
+             * Format: double
+             * @description Standalone flattened safety floor enforced value.
+             */
+            enforcedValue?: number | null;
+            /**
+             * Format: double
+             * @description Standalone economics false-negative cost.
+             */
+            falseNegativeCost?: number | null;
+            /**
+             * Format: double
+             * @description Standalone economics false-positive cost.
+             */
+            falsePositiveCost?: number | null;
+            /**
+             * @description Problem kind: `"lp"`, `"milp"`, `"lexicographic"`, `"lexicographic_milp"`,
+             *     or `"economics"` (inferred when omitted).
+             */
+            kind?: string | null;
+            objective?: components["schemas"]["OptimizeObjective"] | null;
+            /**
+             * Format: double
+             * @description Standalone economics overage cost.
+             */
+            overageCost?: number | null;
+            /**
+             * Format: double
+             * @description Standalone flattened overridden expected-cost value.
+             */
+            overridesExpectedCostValue?: number | null;
+            /** @description Standalone flattened safety floor rationale. */
+            rationale?: string | null;
+            safetyFloor?: components["schemas"]["OptimizeSafetyFloor"] | null;
+            /** @description Ordered priority stages (used by `OPT.*` builders and lexicographic problems). */
+            stages?: components["schemas"]["OptimizeStage"][];
+            /**
+             * Format: double
+             * @description Standalone derived Bayes threshold.
+             */
+            threshold?: number | null;
+            /** @description Standalone flattened safety floor tier. */
+            tier?: string | null;
+            /**
+             * Format: double
+             * @description Standalone economics underage cost.
+             */
+            underageCost?: number | null;
+            /** @description Decision variables. */
+            variables?: components["schemas"]["OptimizeVariable"][];
+        };
+        /** @description Non-compensatory lexicographic safety floor overriding expected-cost optima. */
+        OptimizeSafetyFloor: {
+            /**
+             * Format: double
+             * @description Enforced probability threshold or service-level quantile strictly within `(0, 1)`.
+             */
+            enforcedValue: number;
+            /** @description Auditable rationale or governing law identifier. */
+            rationale: string;
+            /** @description Hard non-compensatory tier (`constitutional_hard` or `safety_harm_floor`). */
+            tier: string;
+        };
+        /** @description One calibrated discrete scenario draw for a `CVaR` tail-risk constraint. */
+        OptimizeScenarioDraw: {
+            /** @description Linear loss coefficients over decision variables. */
+            coefficients?: {
+                [key: string]: number;
+            };
+            /**
+             * Format: double
+             * @description Strictly positive scenario probability (all scenarios sum to `1.0`).
+             */
+            probability: number;
+            /**
+             * Format: double
+             * @description Linear offset subtracted from `coefficients^T x`.
+             */
+            rhs: number;
+            /** @description Stable scenario identifier. */
+            scenarioId: string;
+        };
+        /** @description Bounded solver execution configuration. */
+        OptimizeSolverConfig: {
+            /**
+             * Format: double
+             * @description Primal feasibility tolerance.
+             */
+            feasibilityTolerance?: number | null;
+            /**
+             * Format: double
+             * @description Integrality tolerance.
+             */
+            integralityTolerance?: number | null;
+            /** @description Maximum Branch-and-Bound nodes (capped server-side at `10_000`). */
+            maxBnbNodes?: number | null;
+            /** @description Maximum simplex iterations (capped server-side at `50_000`). */
+            maxSimplexIterations?: number | null;
+            /**
+             * Format: double
+             * @description Optimality tolerance.
+             */
+            optimalityTolerance?: number | null;
+        };
+        /** @description One preemptive priority stage in a lexicographic or single-objective problem. */
+        OptimizeStage: {
+            /**
+             * Format: double
+             * @description Additive constant when flattened at the stage level.
+             */
+            constant?: number | null;
+            /**
+             * Format: double
+             * @description Relaxation tolerance for compensable tiers (`0.0` required for hard tiers).
+             */
+            epsilonTolerance?: number | null;
+            /** @description Stage label. */
+            label: string;
+            objective?: components["schemas"]["OptimizeObjective"] | null;
+            /** @description Direction when flattened at the stage level (`OPT.*` builder wire shape). */
+            sense?: string | null;
+            /** @description Linear coefficients when flattened at the stage level. */
+            terms?: {
+                [key: string]: number;
+            } | null;
+            /**
+             * @description Priority tier (`constitutional_hard`, `safety_harm_floor`, `legal_normative`,
+             *     `strategic_mission`, `operational_target`).
+             */
+            tier: string;
+        };
+        /** @description One decision variable in an optimization request. */
+        OptimizeVariable: {
+            /** @description Integrality kind: `"continuous"` (default), `"integer"`, or `"binary"`. */
+            kind?: string | null;
+            lower?: components["schemas"]["OptimizeBound"] | null;
+            /** @description Unique variable identifier. */
+            name: string;
+            upper?: components["schemas"]["OptimizeBound"] | null;
         };
         /** @description `202`: the call waits for a person's approval; nothing was committed. */
         PendingAction: {
@@ -17625,6 +18156,80 @@ export interface operations {
             };
         };
     };
+    run_optimization: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OptimizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Canonical signed optimization receipt or derived decision-economics policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornOptimizationResponse"];
+                };
+            };
+            /** @description The request was refused as invalid (`request.invalid` or `optimize.problem.invalid`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request exceeded HTTP solver problem bounds (`optimize.limits.exceeded`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The optimization problem was infeasible, unbounded, exhausted its work budget, or refused undeclared asymmetric risk. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
     get_answer: {
         parameters: {
             query: {
@@ -17842,6 +18447,89 @@ export interface operations {
             };
             /** @description The request was refused: host failure. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    compose_questions: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComposeHttpRequest"];
+            };
+        };
+        responses: {
+            /** @description Canonical compose provenance receipt and materialized rows. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornComposeReceipt"];
+                };
+            };
+            /** @description The request was refused as invalid (`request.invalid` or `compose.input.invalid`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request exceeded compose row or memory bounds (`compose.limits.exceeded`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The query failed governed semantic or snapshot-consistency checks (`compose.snapshot.skew`, `compose.sql.not_read_only`, `compose.semantic.*`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The compose SQL engine is unavailable in this host build (`compose.engine.unavailable`). */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -52,6 +52,7 @@ pub mod olap;
     not(target_arch = "wasm32")
 ))]
 pub mod olapd;
+mod optimize_compose;
 pub mod policy;
 pub mod principal;
 pub mod principal_inputs;

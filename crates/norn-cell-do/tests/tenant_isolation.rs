@@ -523,6 +523,7 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         (
             "norn_propose_definition",
             json!({"kind": "dashboard", "id": "studio.dashboard.d1", "payload": {}}),
+        ("norn_optimize", json!({"kind": "lp"})),
         ),
         (
             "norn_call_action",
