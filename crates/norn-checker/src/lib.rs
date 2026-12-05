@@ -156,16 +156,20 @@ pub use entity_model::{
 pub use envelope::{ArtifactValidation, plan_graph_load, validate_artifact};
 pub use flow_source_map::validate_flow_source_map;
 pub use formal::{
-    AllenRelation, Bound, BrokenTransition, DeterministicLts, FairLivelockLasso, GuardEntailment,
-    GuardLoweringResult, GuardSatResult, LassoStep, LivenessEdge, LivenessGraph, LivenessVerdict,
-    MinimalMachine, MinimizationReport, OctagonConstraint, OctagonDomain, OctagonError,
-    QuotientTransition, RedundantStateGroup, SizeChange, SizeChangeGraph, StateObservation,
-    StrandedReason, StrandedState, TerminationVerdict, TraceStep, TransitionModeKey,
-    TransitionSignature, TransitionTriggerKey, UpgradeLts, UpgradeTransition, UpgradeVerdict,
-    VarId, add_allen_relation, check_fair_liveness, check_guard_entailment,
-    check_guard_satisfiable, check_guards_overlap, check_lifecycle_upgrade,
-    check_size_change_termination, check_stuttering_simulation, lower_guard_conjunction,
-    minimize_lifecycle, minimize_lts,
+    AgreementReport, AgreementVerdict, AllenRelation, Bound, BrokenTransition, DeterministicLts,
+    FairLivelockLasso, GuardEntailment, GuardLoweringResult, GuardSatResult, LassoStep,
+    LawLockApproval, LawLockReport, LawLockVerdict, LawSetEntryStatus, LawSetLockEntry,
+    LawSetLockReport, LivenessEdge, LivenessGraph, LivenessVerdict, LockEvidence, MAX_DNF_BRANCHES,
+    MinimalMachine, MinimizationReport, MisreadDetail, OctagonConstraint, OctagonDomain,
+    OctagonError, QuotientTransition, RedundantStateGroup, SizeChange, SizeChangeGraph,
+    StateObservation, StrandedReason, StrandedState, SymbolicWitness, TerminationVerdict,
+    TraceStep, TransitionModeKey, TransitionSignature, TransitionTriggerKey, UpgradeLts,
+    UpgradeTransition, UpgradeVerdict, VarId, add_allen_relation, check_fair_liveness,
+    check_guard_entailment, check_guard_satisfiable, check_guards_overlap, check_law_set_lock,
+    check_law_set_lock_with_approvals, check_law_weakening, check_lifecycle_upgrade,
+    check_size_change_termination, check_stuttering_simulation, extract_integer_model,
+    lower_guard_conjunction, minimize_lifecycle, minimize_lts, verify_octagon_witness,
+    verify_symbolic_agreement,
 };
 pub use jdm_profile::{RuleClosure, RuleClosureError, rule_closure};
 pub use layout::{

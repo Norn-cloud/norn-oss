@@ -16,7 +16,15 @@
 //! - [`crate::formal::termination`]: Lee-Jones-Ben-Amram size-change
 //!   termination and strong-fairness Büchi liveness via iterated Tarjan SCC
 //!   decomposition with concrete fair lasso counterexamples.
+//! - [`crate::formal::law_lock`]: Semantic law-weakening lock (`Kept`, `Weaker`
+//!   with concrete counterexample, or fail-closed `Unknown`) over Ring-0
+//!   octagons and [`norn_ir::LawIR`] sets.
+//! - [`crate::formal::agreement`]: Concrete symbolic-vs-runtime agreement
+//!   verification (`Agreed`, `Violated`, `Unconfirmed`, `Misread`) replayed
+//!   against the real [`norn_expr::Expression`] runtime evaluator.
 
+pub mod agreement;
+pub mod law_lock;
 pub mod minimization;
 pub mod octagon;
 pub mod stuttering;
@@ -24,6 +32,16 @@ pub mod termination;
 
 #[cfg(test)]
 mod tests;
+
+pub use agreement::{
+    AgreementReport, AgreementVerdict, MisreadDetail, SymbolicWitness, extract_integer_model,
+    verify_octagon_witness, verify_symbolic_agreement,
+};
+pub use law_lock::{
+    LawLockApproval, LawLockReport, LawLockVerdict, LawSetEntryStatus, LawSetLockEntry,
+    LawSetLockReport, LockEvidence, MAX_DNF_BRANCHES, check_law_set_lock,
+    check_law_set_lock_with_approvals, check_law_weakening,
+};
 
 pub use minimization::{
     DeterministicLts, MinimalMachine, MinimizationReport, QuotientTransition, RedundantStateGroup,

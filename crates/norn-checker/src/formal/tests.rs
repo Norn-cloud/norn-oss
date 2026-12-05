@@ -1,8 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
-    Lifecycle, LifecycleEnding, LifecycleOutcome, PropertyId, Transition, TransitionId,
+    LawIR, Lifecycle, LifecycleEnding, LifecycleOutcome, PropertyId, Transition, TransitionId,
     TransitionTrigger,
+};
+
+use super::agreement::{
+    AgreementVerdict, SymbolicWitness, verify_octagon_witness, verify_symbolic_agreement,
+};
+use super::law_lock::{
+    LawLockApproval, LawLockVerdict, LawSetEntryStatus, LockEvidence, check_law_set_lock,
+    check_law_set_lock_with_approvals, check_law_weakening,
 };
 
 use super::minimization::{minimize_lifecycle, minimize_lts};
@@ -459,4 +467,234 @@ fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
         }
         LivenessVerdict::Live { .. } => panic!("expected inescapable fair livelock SCC on s1"),
     }
+}
+
+fn predicate_law(id: &str, expr: &str, condition: Option<&str>) -> LawIR {
+    let mut doc = serde_json::json!({
+        "lawVersion": "0.1",
+        "id": id,
+        "owner": "finance",
+        "severity": "error",
+        "rationale": "Protect integer ceiling.",
+        "provenance": {"source": "authoring_sdk"},
+        "scope": {"root": {"kind": "entity", "id": "finance.Order"}, "objectTypes": ["finance.Order"]},
+        "subject": "finance.Order",
+        "modality": {"kind": "always"},
+        "response": {"kind": "predicate", "expression": expr}
+    });
+    if let Some(cond) = condition
+        && let Some(obj) = doc.as_object_mut()
+    {
+        obj.insert(
+            "condition".to_owned(),
+            serde_json::Value::String(cond.to_owned()),
+        );
+    }
+    serde_json::from_value(doc).unwrap()
+}
+
+#[test]
+fn law_lock_proves_strengthening_refutes_weakening_and_fails_closed_on_nonlinear() {
+    let stronger = check_law_weakening("self.amount <= 1000", "self.amount <= 500", &[]);
+    assert_eq!(
+        stronger.verdict,
+        LawLockVerdict::Kept {
+            evidence: LockEvidence::CheckedProof
+        }
+    );
+
+    let weaker = check_law_weakening("self.amount <= 500", "self.amount <= 1000", &[]);
+    match weaker.verdict {
+        LawLockVerdict::Weaker {
+            counterexample,
+            runtime_confirmed,
+        } => {
+            assert!(runtime_confirmed);
+            let amount = counterexample["self.amount"];
+            assert!(amount > 500 && amount <= 1000);
+        }
+        other @ (LawLockVerdict::Kept { .. } | LawLockVerdict::Unknown { .. }) => {
+            panic!("expected Weaker verdict, got {other:?}")
+        }
+    }
+
+    let multi_weaker = check_law_weakening(
+        "self.reserved + self.spend <= 100",
+        "self.reserved + self.spend <= 150",
+        &["self.reserved >= 0", "self.spend >= 0"],
+    );
+    match multi_weaker.verdict {
+        LawLockVerdict::Weaker {
+            counterexample,
+            runtime_confirmed,
+        } => {
+            assert!(runtime_confirmed);
+            let reserved = counterexample["self.reserved"];
+            let spend = counterexample["self.spend"];
+            assert!(reserved >= 0 && spend >= 0);
+            assert!(reserved + spend > 100 && reserved + spend <= 150);
+        }
+        other @ (LawLockVerdict::Kept { .. } | LawLockVerdict::Unknown { .. }) => {
+            panic!("expected multi-variable Weaker verdict, got {other:?}")
+        }
+    }
+
+    let nonlinear = check_law_weakening(
+        "self.price * self.qty <= 1000",
+        "self.price * self.qty <= 500",
+        &[],
+    );
+    assert!(matches!(nonlinear.verdict, LawLockVerdict::Unknown { .. }));
+}
+
+#[test]
+fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
+    let old_laws = vec![
+        predicate_law("law.kept", "self.amount <= 1000", None),
+        predicate_law("law.weaker", "self.amount <= 500", None),
+        predicate_law("law.removed", "self.amount >= 0", None),
+        predicate_law("law.unknown", "self.a * self.b <= 10", None),
+    ];
+    let new_laws = vec![
+        predicate_law("law.kept", "self.amount <= 500", None),
+        predicate_law("law.weaker", "self.amount <= 500", Some("self.tier <= 1")),
+        predicate_law("law.added", "self.spend <= 200", None),
+        predicate_law("law.unknown", "self.a * self.b <= 5", None),
+    ];
+
+    let blocked = check_law_set_lock(&old_laws, &new_laws);
+    assert!(!blocked.is_admitted());
+    assert_eq!(
+        blocked.blocking_law_ids,
+        vec![
+            "law.removed".to_owned(),
+            "law.unknown".to_owned(),
+            "law.weaker".to_owned()
+        ]
+    );
+    let statuses: BTreeMap<&str, &LawSetEntryStatus> = blocked
+        .entries
+        .iter()
+        .map(|entry| (entry.law_id.as_str(), &entry.status))
+        .collect();
+    assert!(matches!(
+        statuses["law.kept"],
+        LawSetEntryStatus::Kept {
+            evidence: LockEvidence::CheckedProof
+        }
+    ));
+    assert!(matches!(statuses["law.added"], LawSetEntryStatus::Added));
+    assert!(matches!(
+        statuses["law.removed"],
+        LawSetEntryStatus::Removed
+    ));
+    assert!(matches!(
+        statuses["law.weaker"],
+        LawSetEntryStatus::Weaker {
+            runtime_confirmed: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        statuses["law.unknown"],
+        LawSetEntryStatus::Unknown { .. }
+    ));
+
+    let approvals = ["law.weaker", "law.removed", "law.unknown"]
+        .into_iter()
+        .map(|id| LawLockApproval {
+            law_id: id.to_owned(),
+            approver: "alice".to_owned(),
+            rationale: "Reviewed migration waiver".to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let admitted = check_law_set_lock_with_approvals(&old_laws, &new_laws, &approvals);
+    assert!(admitted.is_admitted());
+}
+
+#[test]
+fn symbolic_agreement_distinguishes_agreed_violated_unconfirmed_and_misread() {
+    let witnesses = vec![
+        SymbolicWitness {
+            witness_id: "w_agreed".to_owned(),
+            assignments: BTreeMap::from([
+                ("self.amount".to_owned(), 400),
+                ("input.limit".to_owned(), 500),
+            ]),
+            symbolic_outcome: true,
+        },
+        SymbolicWitness {
+            witness_id: "w_violated".to_owned(),
+            assignments: BTreeMap::from([
+                ("self.amount".to_owned(), 600),
+                ("input.limit".to_owned(), 500),
+            ]),
+            symbolic_outcome: false,
+        },
+        SymbolicWitness {
+            witness_id: "w_unconfirmed".to_owned(),
+            assignments: BTreeMap::from([("self.other".to_owned(), 600)]),
+            symbolic_outcome: false,
+        },
+        SymbolicWitness {
+            witness_id: "w_misread".to_owned(),
+            assignments: BTreeMap::from([
+                ("self.amount".to_owned(), 600),
+                ("input.limit".to_owned(), 500),
+            ]),
+            symbolic_outcome: true,
+        },
+    ];
+    let report = verify_symbolic_agreement("self.amount <= input.limit", &witnesses);
+    assert_eq!(report.compared_paths, 3);
+    assert_eq!(report.uncompared_paths, 1);
+    assert!(!report.is_sound_agreement());
+    assert_eq!(report.misreads.len(), 1);
+    assert_eq!(report.misreads[0].witness_id, "w_misread");
+    assert!(report.misreads[0].symbolic_outcome);
+    assert!(!report.misreads[0].runtime_outcome);
+    assert_eq!(report.verdicts[0], AgreementVerdict::Agreed);
+    assert!(matches!(
+        &report.verdicts[1],
+        AgreementVerdict::Violated { witness_id, .. } if witness_id == "w_violated"
+    ));
+    assert!(matches!(
+        &report.verdicts[2],
+        AgreementVerdict::Unconfirmed { witness_id, .. } if witness_id == "w_unconfirmed"
+    ));
+    assert!(matches!(
+        &report.verdicts[3],
+        AgreementVerdict::Misread {
+            witness_id,
+            symbolic_outcome: true,
+            runtime_outcome: false,
+            ..
+        } if witness_id == "w_misread"
+    ));
+
+    let mut dom = OctagonDomain::with_vars(&["amount", "limit"]).unwrap();
+    let amount = dom.lookup_var("amount").unwrap();
+    let limit = dom.lookup_var("limit").unwrap();
+    dom.add_constraint(OctagonConstraint::LowerBound {
+        var: amount,
+        bound: 10,
+    })
+    .unwrap();
+    dom.add_constraint(OctagonConstraint::DiffLe {
+        lhs: amount,
+        rhs: limit,
+        bound: 0,
+    })
+    .unwrap();
+    let oct_report = verify_octagon_witness(
+        "oct_ok",
+        "amount <= limit",
+        &dom,
+        &["amount", "limit"],
+        true,
+    );
+    assert!(oct_report.is_sound_agreement());
+    assert_eq!(oct_report.compared_paths, 1);
+    assert_eq!(oct_report.uncompared_paths, 0);
+    assert_eq!(oct_report.verdicts, vec![AgreementVerdict::Agreed]);
 }
