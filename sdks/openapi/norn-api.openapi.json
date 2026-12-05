@@ -27640,6 +27640,10 @@
             "$ref": "#/components/schemas/NornIrPropertyConstraints",
             "description": "Constraints on this property's values, in addition to those of a\n`ref`'d shared type. Omitted when empty."
           },
+          "currencyField": {
+            "type": "string",
+            "description": "Optional sibling property name carrying the ISO 4217 currency code for\nthis monetary amount property."
+          },
           "default": {
             "$ref": "#/components/schemas/NornIrDefaultValue",
             "description": "The value a new object takes when its creator supplies none."
@@ -27686,6 +27690,10 @@
           "protected": {
             "type": "boolean",
             "description": "FA-PROTECT-1: only sealed rule outputs may write this inherited field."
+          },
+          "semanticUnit": {
+            "type": "string",
+            "description": "Optional semantic unit identifier (e.g. UCUM unit code) for measure\ndisplay and ontology-anchored UI enforcement."
           },
           "type": {
             "$ref": "#/components/schemas/NornIrPropertyType",
@@ -36711,6 +36719,22 @@
             "$ref": "#/components/schemas/NornIrWidgetNode",
             "description": "Root of the page component tree."
           },
+          "tier": {
+            "type": "string",
+            "description": "Optional screen-level composition tier overriding the widget's tier.",
+            "enum": [
+              "catalog_t1",
+              "escape_hatch_t2"
+            ],
+            "x-enumDescriptions": [
+              "Standard Tier-1 catalog / trait-generic UI composition (default when omitted).",
+              "Escape-hatch Tier-2 bespoke UI surface requiring a structured waiver."
+            ]
+          },
+          "tier2Waiver": {
+            "$ref": "#/components/schemas/NornIrWidgetTier2Waiver",
+            "description": "Optional screen-level waiver when this page declares `escape_hatch_t2`."
+          },
           "view": {
             "$ref": "#/components/schemas/NornIrWidgetView",
             "description": "What this page is in the UI ontology: a semantic view\nkind bound to the domain concept it presents. Renderer-neutral."
@@ -37172,6 +37196,37 @@
         ],
         "description": "User-facing text in a Widget UX contract: a source message, or locale-keyed text.\n\nA message is shaped as GT shapes one: its source text, an optional context that tells\ntwo uses of one text apart, and a stable id, [`message_id`] of both. A host draws it through its\ntranslations, keyed by the id, and falls back to the source text. The checker refuses an id\nthat is not the hash of its text and context, so no id is hand-written or left stale."
       },
+      "NornIrWidgetTier": {
+        "type": "string",
+        "description": "UI composition tier for a widget contract or screen page.",
+        "enum": [
+          "catalog_t1",
+          "escape_hatch_t2"
+        ],
+        "x-enumDescriptions": [
+          "Standard Tier-1 catalog / trait-generic UI composition (default when omitted).",
+          "Escape-hatch Tier-2 bespoke UI surface requiring a structured waiver."
+        ]
+      },
+      "NornIrWidgetTier2Waiver": {
+        "type": "object",
+        "description": "Structured waiver required whenever a widget or page declares `tier: \"escape_hatch_t2\"`.",
+        "required": [
+          "reason",
+          "justification"
+        ],
+        "properties": {
+          "justification": {
+            "type": "string",
+            "description": "Substantive architectural justification reviewed at admission."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Short categorical reason why a Tier-1 catalog or trait-generic template cannot serve this surface."
+          }
+        },
+        "additionalProperties": false
+      },
       "NornIrWidgetTrust": {
         "type": "string",
         "description": "Where a catalog component stands on the trust ladder.",
@@ -37285,6 +37340,22 @@
           "shellHandlers": {
             "$ref": "#/components/schemas/NornIrWidgetShellHandlers",
             "description": "Closed error/result handlers supplied by the application shell."
+          },
+          "tier": {
+            "type": "string",
+            "description": "Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`).",
+            "enum": [
+              "catalog_t1",
+              "escape_hatch_t2"
+            ],
+            "x-enumDescriptions": [
+              "Standard Tier-1 catalog / trait-generic UI composition (default when omitted).",
+              "Escape-hatch Tier-2 bespoke UI surface requiring a structured waiver."
+            ]
+          },
+          "tier2Waiver": {
+            "$ref": "#/components/schemas/NornIrWidgetTier2Waiver",
+            "description": "Structured waiver required when `tier` is `escape_hatch_t2`."
           },
           "uxVersion": {
             "type": "string",
