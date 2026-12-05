@@ -1030,9 +1030,12 @@ macro_rules! define_payload_root {
             #[schemars(skip)]
             #[serde(skip)]
             unknown_fields: BTreeSet<String>,
+            #[schemars(skip)]
+            #[serde(skip)]
+            unknown_field_values: BTreeMap<String, $wire>,
             #[serde(skip)]
             #[schemars(skip)]
-            invalid_extensions: bool,
+            invalid_extensions: Option<$wire>,
         }
 
         impl Serialize for $name {
@@ -1062,9 +1065,9 @@ macro_rules! define_payload_root {
         impl $name {
             fn from_json_object(mut object: BTreeMap<String, $wire>) -> Self {
                 let (extensions, invalid_extensions) = match object.remove("extensions") {
-                    Some($wire::Object(extensions)) => (Some(extensions), false),
-                    Some(_) => (None, true),
-                    None => (None, false),
+                    Some($wire::Object(extensions)) => (Some(extensions), None),
+                    Some(raw) => (None, Some(raw)),
+                    None => (None, None),
                 };
 
                 $(
@@ -1074,11 +1077,13 @@ macro_rules! define_payload_root {
                     let $optional_field = PayloadField::from_option(object.remove($optional_wire_name));
                 )*
 
+                let unknown_fields = object.keys().cloned().collect();
                 Self {
                     $($required_field,)*
                     $($optional_field,)*
                     extensions,
-                    unknown_fields: object.into_keys().collect(),
+                    unknown_fields,
+                    unknown_field_values: object,
                     invalid_extensions,
                 }
             }
@@ -1101,6 +1106,11 @@ macro_rules! define_payload_root {
                         "extensions".to_string(),
                         $wire::Object(extensions.clone()),
                     );
+                } else if let Some(raw_extensions) = &self.invalid_extensions {
+                    object.insert("extensions".to_string(), raw_extensions.clone());
+                }
+                for (key, value) in &self.unknown_field_values {
+                    object.insert(key.clone(), value.clone());
                 }
                 $wire::Object(object)
             }
@@ -1117,7 +1127,7 @@ macro_rules! define_payload_root {
             /// Whether the wire `extensions` member was present but not an object map.
             #[must_use]
             pub const fn has_invalid_extensions(&self) -> bool {
-                self.invalid_extensions
+                self.invalid_extensions.is_some()
             }
         }
     };

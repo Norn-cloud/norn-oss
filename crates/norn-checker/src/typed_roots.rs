@@ -2078,9 +2078,15 @@ pub(crate) fn check_typed_root(
     diagnostics: &mut Vec<Diagnostic>,
     artifact_id: Option<&str>,
 ) {
-    let JsonValue::Object(object) = payload.to_json_value() else {
+    let JsonValue::Object(mut object) = payload.to_json_value() else {
         return;
     };
+    for field in payload.unknown_fields() {
+        object.remove(field);
+    }
+    if payload.has_invalid_extensions() {
+        object.remove("extensions");
+    }
     match payload {
         ArtifactPayload::Connector(_) => check_connector_root(&object, diagnostics, artifact_id),
         ArtifactPayload::Widget(_) => check_root!(

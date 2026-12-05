@@ -845,4 +845,57 @@ mod ring1_composition_tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn check_artifact_set_with_receipt_rejects_unknown_fields_and_invalid_extensions_after_roundtrip()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let invalid_entity: ArtifactEnvelope = serde_json::from_value(json!({
+            "irVersion": "0.1",
+            "artifactId": "test.Item.entity",
+            "kind": "entity",
+            "namespace": "test",
+            "name": "Item",
+            "version": "1.0.0",
+            "lifecycle": "draft",
+            "scope": {},
+            "dependencies": [],
+            "provenance": { "source": "system" },
+            "payload": {
+                "entityVersion": "2.0",
+                "objectType": {
+                    "name": "test.Item",
+                    "properties": [
+                        { "id": "title", "type": { "kind": "text" } }
+                    ]
+                },
+                "illegalUnknownField": "must-be-rejected",
+                "extensions": "not-an-object"
+            }
+        }))?;
+
+        let registry = BTreeSet::new();
+        let context = EntityArtifactSetContext {
+            registry: &registry,
+            base: &[],
+            tenant: None,
+        };
+        let direct_diags = check_artifact_set(std::slice::from_ref(&invalid_entity), &context);
+        assert!(
+            direct_diags.iter().any(norn_checker::Diagnostic::is_error),
+            "check_artifact_set must reject unknown fields and malformed extensions"
+        );
+
+        let encoded = serde_json::to_string(&invalid_entity)?;
+        let raw = [RuntimeValue::from_json_text(&encoded)?];
+        let sources = ReceiptSources::new(&raw, &[])?;
+        let limits = ResourceLimitProfile::norn_limits_v1();
+        let checked = check_artifact_set_with_receipt(&sources, &context, &limits)?;
+
+        assert!(
+            !checked.receipt.admitted,
+            "check_artifact_set_with_receipt must reject invalid payload after serialization roundtrip"
+        );
+        assert_eq!(checked.diagnostics, direct_diags);
+        Ok(())
+    }
 }

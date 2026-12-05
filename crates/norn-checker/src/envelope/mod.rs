@@ -306,12 +306,16 @@ fn validate_kind_payload(
 }
 
 /// The payload object the kind validators walk: the bare payload without the
-/// reserved `extensions` slots (moved from the `norn-ir` payload roots).
+/// reserved `extensions` slots or top-level unknown fields already reported by
+/// [`validate_root_shape`].
 #[must_use]
 pub fn validation_json_value(payload: &ArtifactPayload) -> JsonValue {
     let mut value = payload.to_json_value();
     if let JsonValue::Object(object) = &mut value {
         object.remove("extensions");
+        for field in payload.unknown_fields() {
+            object.remove(field);
+        }
     }
     value
 }
