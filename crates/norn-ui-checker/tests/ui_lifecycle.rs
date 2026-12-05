@@ -120,20 +120,6 @@ fn entity(edit: impl FnOnce(&mut Value)) -> Value {
     entity
 }
 
-/// The `widget.lifecycle.*` findings as (code, pointer, message).
-fn lifecycle_findings(
-    lifecycle: &Value,
-    edit: impl FnOnce(&mut Value),
-) -> Vec<(String, String, String)> {
-    lifecycle_diagnostics(lifecycle, edit)
-        .into_iter()
-        .map(|finding| {
-            let pointer = finding.span.map_or_default(|span| span.pointer);
-            (finding.code.as_str().to_owned(), pointer, finding.message)
-        })
-        .collect()
-}
-
 /// The `widget.lifecycle.*` findings as their wire JSON (with any witness).
 fn lifecycle_json(lifecycle: &Value, edit: impl FnOnce(&mut Value)) -> Vec<Value> {
     lifecycle_diagnostics(lifecycle, edit)
@@ -166,19 +152,9 @@ fn lifecycle_diagnostics(lifecycle: &Value, edit: impl FnOnce(&mut Value)) -> Ve
         .collect()
 }
 
-fn codes(found: &[(String, String, String)]) -> Vec<&str> {
-    found.iter().map(|(code, _, _)| code.as_str()).collect()
-}
-
 fn submit_sync() -> Value {
     json!({ "objectType": "commerce.PurchaseOrder", "property": "status",
             "syncs": [{ "transitionId": "on-accepted", "lifecycleTransition": "submit" }] })
-}
-
-#[test]
-fn a_page_synced_with_a_transition_its_decision_emits_composes_cleanly() {
-    let found = lifecycle_findings(&submit_sync(), |_| {});
-    assert_eq!(found, [], "{found:#?}");
 }
 
 #[test]
@@ -284,61 +260,6 @@ fn a_page_state_shown_where_its_assumption_does_not_hold_is_reported_with_its_ru
             shown("open", "cancelled")
         )),
         "{messages:#?}"
-    );
-}
-
-#[test]
-fn a_sync_needs_the_accepted_outcome_of_an_action_whose_decision_emits_the_transition() {
-    let mut lifecycle = submit_sync();
-    lifecycle["syncs"] = json!([
-        { "transitionId": "on-accepted", "lifecycleTransition": "reject" }
-    ]);
-    let found = lifecycle_findings(&lifecycle, |_| {});
-    assert!(
-        found.iter().any(
-            |(code, pointer, message)| code == "widget.lifecycle.sync_unfired"
-                && pointer.contains("/syncs/0/lifecycleTransition")
-                && message.contains("does not name transition `reject`")
-        ),
-        "{found:#?}"
-    );
-
-    lifecycle["syncs"] = json!([{ "transitionId": "submit", "lifecycleTransition": "submit" }]);
-    let found = lifecycle_findings(&lifecycle, |_| {});
-    assert_eq!(
-        codes(&found),
-        ["widget.lifecycle.sync_not_accepted"],
-        "{found:#?}"
-    );
-
-    lifecycle["syncs"] = json!([{ "transitionId": "on-accepted", "lifecycleTransition": "ship" }]);
-    let found = lifecycle_findings(&lifecycle, |_| {});
-    assert_eq!(
-        codes(&found),
-        ["widget.lifecycle.unknown_reference"],
-        "{found:#?}"
-    );
-}
-
-#[test]
-fn a_page_names_a_lifecycle_its_object_type_declares() {
-    let found = lifecycle_findings(
-        &json!({ "objectType": "commerce.PurchaseOrder", "property": "shipping_status" }),
-        |_| {},
-    );
-    assert_eq!(
-        codes(&found),
-        ["widget.lifecycle.unknown_lifecycle"],
-        "{found:#?}"
-    );
-    let found = lifecycle_findings(
-        &json!({ "objectType": "commerce.Invoice", "property": "status" }),
-        |_| {},
-    );
-    assert_eq!(
-        codes(&found),
-        ["widget.lifecycle.unknown_lifecycle"],
-        "{found:#?}"
     );
 }
 

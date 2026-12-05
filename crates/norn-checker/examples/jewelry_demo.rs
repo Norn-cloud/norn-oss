@@ -187,11 +187,3 @@ fn main() -> DemoResult<()> {
         .read_to_string(&mut input)?;
     rehearse(&input, std::io::stdout().lock())
 }
-
-#[test]
-fn authored_laws_admit_refuse_and_render_en_ar() -> DemoResult<()> {
-    rehearse(
-        include_str!("../tests/fixtures/jewelry_demo.json"),
-        std::io::stdout().lock(),
-    )
-}

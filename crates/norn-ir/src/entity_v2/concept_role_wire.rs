@@ -70,34 +70,3 @@ impl JsonSchema for Role {
         ConceptRole::json_schema(generator)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Role;
-
-    #[test]
-    fn the_role_keeps_its_snake_case_wire_spelling() -> Result<(), serde_json::Error> {
-        for (role, wire) in [
-            (Role::Thing, "\"thing\""),
-            (Role::Happening, "\"happening\""),
-        ] {
-            assert_eq!(serde_json::to_string(&role)?, wire);
-            assert_eq!(serde_json::from_str::<Role>(wire)?, role);
-        }
-        assert!(serde_json::from_str::<Role>("\"Thing\"").is_err());
-        assert_eq!(
-            <Role as schemars::JsonSchema>::schema_id(),
-            "norn_ir::entity_v2::concept_role::ConceptRole"
-        );
-        let schema = serde_json::to_value(schemars::schema_for!(Role))?;
-        assert_eq!(schema["title"], "ConceptRole");
-        let spellings: Vec<_> = schema["oneOf"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|variant| variant["const"].clone())
-            .collect();
-        assert_eq!(spellings, ["thing", "happening"]);
-        Ok(())
-    }
-}

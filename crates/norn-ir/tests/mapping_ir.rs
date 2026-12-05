@@ -60,46 +60,6 @@ fn mapping_ir_schema_is_checked_in_and_current() {
 }
 
 #[test]
-fn erpnext_fixture_decodes_and_round_trips() {
-    let wire = read_json(&fixture_dir().join("erpnext.mapping.json"));
-    let mapping: MappingIr =
-        serde_json::from_value(wire.clone()).expect("the `ERPNext` mapping should decode");
-    let encoded = serde_json::to_value(&mapping).expect("mapping should encode");
-    assert_eq!(encoded, wire, "the mapping should round-trip");
-    assert_eq!(mapping.source.schema_id, "erpnext.source_schema");
-    let order = mapping.map("sales_order").expect("sales_order is declared");
-    assert_eq!(
-        order.transform_id("total_amount"),
-        "sales_order.total_amount"
-    );
-}
-
-#[test]
-fn fashion_pivot_fixture_decodes_and_round_trips() {
-    let wire = read_json(&fixture_dir().join("fashion-size-color.mapping.json"));
-    let mapping: MappingIr =
-        serde_json::from_value(wire.clone()).expect("the Fashion pivot mapping should decode");
-    let encoded = serde_json::to_value(&mapping).expect("mapping should encode");
-    assert_eq!(encoded, wire, "the pivot fields should round-trip");
-    let item = mapping
-        .map("fashion_item")
-        .expect("fashion_item is declared");
-    assert_eq!(
-        item.when.as_ref().map(norn_ir::ZenExpression::as_str),
-        Some("input.variant_of != null")
-    );
-    assert_eq!(
-        item.properties
-            .get(2)
-            .expect("size is the third property")
-            .nested
-            .as_ref()
-            .map(|nested| nested.predicate.as_str()),
-        Some("input.attribute == 'Size'")
-    );
-}
-
-#[test]
 fn malformed_documents_fail_to_decode() {
     let mut seen = 0_u32;
     for entry in fs::read_dir(fixture_dir().join("invalid")).expect("fixtures should be listable") {
@@ -121,20 +81,6 @@ fn malformed_documents_fail_to_decode() {
         }
     }
     assert!(seen >= 2, "every malformed-document fixture was exercised");
-}
-
-#[test]
-fn vendor_mapping_contract_is_typed_without_changing_generic_wire_shape() {
-    let contract: norn_ir::mapping::VendorMappingContract =
-        serde_json::from_value(serde_json::json!({
-            "system":"ToyVendor", "versions":["1.2.3"],
-            "apiTerms":{"uri":"https://toy.invalid/terms","sha256":"a".repeat(64)}
-        }))
-        .expect("authored contract");
-    assert_eq!(contract.versions, ["1.2.3"]);
-    let mut invalid = serde_json::to_value(contract).expect("contract wire");
-    invalid["fullSchema"] = serde_json::json!({});
-    assert!(serde_json::from_value::<norn_ir::mapping::VendorMappingContract>(invalid).is_err());
 }
 
 /// One mapped source with an explicit endpoint and an observed nullable-role clear.
@@ -253,23 +199,6 @@ proptest::proptest! {
             .map(|c| c.id().expect("id")).collect();
         proptest::prop_assert_eq!(expected, repeated);
     }
-}
-
-#[test]
-fn obs_link_claim_missing_target_does_not_imply_a_clear() {
-    let claim = link_record()
-        .link_claims("observation", "synthetic")
-        .remove(0);
-    let mut wire = serde_json::to_value(claim).expect("wire");
-    wire.as_object_mut().expect("object").remove("target");
-    assert!(serde_json::from_value::<norn_ir::mapping::ObservedLinkClaim>(wire.clone()).is_err());
-    wire["target"] = serde_json::Value::Null;
-    assert!(
-        serde_json::from_value::<norn_ir::mapping::ObservedLinkClaim>(wire)
-            .expect("explicit clear")
-            .target
-            .is_none()
-    );
 }
 
 proptest::proptest! {

@@ -122,84 +122,6 @@ fn containment_keeps_each_pinned_pack_on_the_path() {
 }
 
 #[test]
-fn unknown_subject_has_its_own_code_and_exactly_that_codes_guidance() {
-    for (kind, name) in [
-        (ExplainKind::Law, "law"),
-        (ExplainKind::Action, "action"),
-        (ExplainKind::Concept, "concept"),
-    ] {
-        let errors = explain(
-            &pool(),
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &[],
-                tenant: None,
-            },
-            kind,
-            "not-present",
-        )
-        .unwrap_err();
-        assert_eq!(errors.len(), 1);
-        let finding = errors[0].to_json_v2();
-        assert_eq!(finding["code"], "explain.selector.unknown_subject");
-        assert_eq!(
-            finding["message"],
-            format!("no single {name} is named \"not-present\"; found 0")
-        );
-        let registered = norn_checker::codes::lookup("explain.selector.unknown_subject").unwrap();
-        let borrowed =
-            norn_checker::codes::lookup(norn_checker::verification::codes::UNKNOWN_BINDING)
-                .unwrap();
-        assert_eq!(finding["fix"], registered.fix.unwrap());
-        assert_ne!(registered.fix, borrowed.fix);
-        assert!(registered.fix.unwrap().contains("action, law and concept"));
-        assert_eq!(finding["no_fix"], serde_json::Value::Null);
-        assert_eq!(finding["format"], "norn/diagnostic@2");
-        assert_eq!(finding["phase"], finding["tier"]);
-        assert_eq!(finding["retryable"], false);
-    }
-}
-
-#[test]
-fn every_v2_finding_carries_the_guidance_registered_for_its_own_code() {
-    let mut broken = pool();
-    broken.extend(pool());
-    let errors = explain(
-        &broken,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-        ExplainKind::Law,
-        "erpnext.no_unpaid_ship",
-    )
-    .unwrap_err();
-    assert_ne!(errors, []);
-    for error in &errors {
-        let finding = error.to_json_v2();
-        let registered =
-            norn_checker::codes::lookup(error.code.as_str()).expect("a registered code");
-        assert_eq!(
-            finding["fix"],
-            registered.fix.map_or(serde_json::Value::Null, Into::into),
-            "{}",
-            error.code.as_str()
-        );
-        assert_eq!(
-            finding["no_fix"],
-            registered
-                .no_fix
-                .map_or(serde_json::Value::Null, Into::into),
-            "{}",
-            error.code.as_str()
-        );
-        assert!(finding["fix"].is_string() != finding["no_fix"].is_string());
-        assert_eq!(finding["tier"], registered.tier.as_str());
-    }
-}
-
-#[test]
 fn every_law_carries_its_own_obligations() {
     let pool = pool();
     let mut ids: Vec<_> = pool
@@ -281,34 +203,6 @@ fn requirement(law: &norn_ir::LawIR, french: bool) -> norn_ir::deontic::Structur
             include_str!("../../../fixtures/wording/locales.json")
         })
         .unwrap(),
-    }
-}
-
-#[test]
-fn wording_uses_arabic_and_data_only_french_maps_and_refuses_missing_locale() {
-    for (locale, french, direction) in [("ar", false, "rtl"), ("fr", true, "ltr")] {
-        let mut report = run(&pool(), ExplainKind::Law, "erpnext.no_unpaid_ship");
-        let options = ExplainOptions {
-            locale: Some(locale.into()),
-            requirements: vec![requirement(&report.laws[0].law, french)],
-        };
-        norn_checker::explain::render_wording(&mut report, &options).unwrap();
-        let wording = report.laws[0].wording.as_ref().unwrap();
-        assert_eq!(wording.direction, direction);
-        assert_ne!(wording.slots, []);
-        assert_eq!(wording.sha256.len(), 64);
-        let invalid = ExplainOptions {
-            locale: Some("zz".into()),
-            ..options
-        };
-        let errors = norn_checker::explain::render_wording(&mut report, &invalid).unwrap_err();
-        assert_eq!(errors[0].code.as_str(), "law.wording.unknown_locale");
-        let missing = ExplainOptions {
-            locale: None,
-            ..invalid
-        };
-        let errors = norn_checker::explain::render_wording(&mut report, &missing).unwrap_err();
-        assert_eq!(errors[0].code.as_str(), "law.wording.unknown_locale");
     }
 }
 

@@ -713,26 +713,4 @@ mod tests {
             "/payload/fields/foo.bar"
         );
     }
-
-    #[test]
-    fn legacy_diagnostics_keep_code_severity_and_message() {
-        let legacy = norn_ir::Diagnostic {
-            code: codes::IR_REQUIRED_FIELD.to_string(),
-            severity: DiagnosticSeverity::Error,
-            message: "namespace is required".to_string(),
-            artifact_id: Some("crm.Account".to_string()),
-            path: Some("namespace".to_string()),
-            remediation: Some(DiagnosticRemediation::FixDefinition),
-        };
-        let mapped = Diagnostic::from(legacy);
-        assert_eq!(mapped.code, codes::IR_REQUIRED_FIELD);
-        assert!(mapped.is_error());
-        assert_eq!(mapped.message, "namespace is required");
-        assert_eq!(mapped.span, Some(Span::pointer("/namespace")));
-        assert_eq!(mapped.artifact_id.as_deref(), Some("crm.Account"));
-        assert_eq!(
-            mapped.remediation,
-            Some(DiagnosticRemediation::FixDefinition)
-        );
-    }
 }

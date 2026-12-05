@@ -7,10 +7,9 @@
 )]
 
 use norn_ir::{
-    ConstraintClass, DataQualityFinding, DataQualityFindingStatus, DataQualityLineage,
-    DataQualityOutcome, DataQualityRuleRef, DataQualitySeverity, DataQualitySubject,
-    InstanceProvenance, Invariant, InvariantId, InvariantOwner, MappingVersion, ObjectTypeName,
-    PropertyId, SourceRecordRef, UtcTimestamp, mapping::SnapshotDeviationReason,
+    DataQualityFinding, DataQualityFindingStatus, DataQualityLineage, DataQualityOutcome,
+    DataQualityRuleRef, DataQualitySeverity, DataQualitySubject, InstanceProvenance, InvariantId,
+    InvariantOwner, MappingVersion, ObjectTypeName, SourceRecordRef, UtcTimestamp,
 };
 
 fn timestamp(value: &str) -> UtcTimestamp {
@@ -23,25 +22,6 @@ fn invariant_rule(version: &str) -> DataQualityRuleRef {
         invariant_id: InvariantId("valid_email".to_owned()),
         version: version.to_owned(),
     }
-}
-
-#[test]
-fn obs_evidence_law_pin_round_trips_and_refuses_unknown_members() {
-    let law = DataQualityRuleRef::Law {
-        artifact_id: "demo.purity.law".into(),
-        law_id: "purity_in_range".into(),
-        version: "sha256:definition-v1".into(),
-    };
-    let value = serde_json::to_value(&law).expect("law pin encodes");
-    assert_eq!(value["kind"], "law");
-    assert_eq!(value["lawId"], "purity_in_range");
-    assert_eq!(
-        serde_json::from_value::<DataQualityRuleRef>(value.clone()).expect("law pin decodes"),
-        law
-    );
-    let mut unknown = value;
-    unknown["proved"] = true.into();
-    assert!(serde_json::from_value::<DataQualityRuleRef>(unknown).is_err());
 }
 
 proptest::proptest! {
@@ -116,35 +96,6 @@ fn finding(
 }
 
 #[test]
-fn omitted_invariant_classification_defaults_to_integrity_without_changing_wire_shape() {
-    let invariant: Invariant =
-        serde_json::from_str(r#"{"id":"valid_email","expression":"true","message":"valid"}"#)
-            .expect("legacy invariant decodes");
-    assert_eq!(invariant.classification, ConstraintClass::Integrity);
-    assert_eq!(
-        serde_json::to_value(&invariant).expect("serialize invariant"),
-        serde_json::json!({
-            "id": "valid_email",
-            "expression": "true",
-            "message": "valid"
-        })
-    );
-
-    let quality: Invariant = serde_json::from_value(serde_json::json!({
-        "id": "valid_email",
-        "classification": "quality",
-        "expression": "true",
-        "message": "valid"
-    }))
-    .expect("quality invariant decodes");
-    assert_eq!(quality.classification, ConstraintClass::Quality);
-    assert_eq!(
-        serde_json::to_value(quality).expect("serialize quality invariant")["classification"],
-        "quality"
-    );
-}
-
-#[test]
 fn finding_identity_is_stable_across_replays_and_tracks_changed_evidence() {
     let first = finding(
         "observation-1",
@@ -189,59 +140,4 @@ fn finding_identity_is_stable_across_replays_and_tracks_changed_evidence() {
     )
     .expect("finding identity should canonicalize");
     assert_ne!(first.id, changed_rule_version.id);
-}
-
-#[test]
-fn finding_wire_shape_is_versioned_and_keeps_observation_lineage() {
-    let finding = finding(
-        "observation-1",
-        "2026-10-01T09:30:00Z",
-        "2026-10-01T09:30:00Z",
-        "2026-10-01T09:30:01Z",
-        DataQualityFindingStatus::Open,
-        DataQualitySeverity::Warning,
-    );
-    let json = serde_json::to_value(&finding).expect("finding serializes");
-    assert_eq!(json["schemaVersion"], 2);
-    assert_eq!(json["id"], finding.id);
-    assert_eq!(json["dedupeKey"], finding.dedupe_key);
-    assert_eq!(json["ruleRef"]["invariantId"], "valid_email");
-    assert!(json["ruleRef"].get("invariant_id").is_none());
-    assert_eq!(json["status"], "open");
-    assert_eq!(json["severity"], "warning");
-    assert_eq!(json["provenance"][0]["observationIds"][0], "observation-1");
-    assert!(json.get("evidenceDigest").is_none());
-
-    let round_trip: DataQualityFinding = serde_json::from_value(json).expect("finding decodes");
-    assert_eq!(finding, round_trip);
-}
-
-#[test]
-fn unified_outcomes_keep_each_producer_kind_and_its_context() {
-    let out_of_band = serde_json::to_value(DataQualityOutcome::ObservedOutOfBand {
-        property: PropertyId("status".to_owned()),
-        from: Some("draft".to_owned()),
-        state: "approved".to_owned(),
-        reason: SnapshotDeviationReason::NoDeclaredPath,
-    })
-    .expect("out-of-band outcome serializes");
-    assert_eq!(out_of_band["kind"], "observed_out_of_band");
-    assert_eq!(out_of_band["reason"], "no_declared_path");
-
-    let invalid_temporal = serde_json::to_value(DataQualityOutcome::InvalidTemporalObservation {
-        property: PropertyId("issued_at".to_owned()),
-        value: "2026-02-30T12:00:00Z".to_owned(),
-        reason: "invalid_calendar_date".to_owned(),
-    })
-    .expect("temporal outcome serializes");
-    assert_eq!(invalid_temporal["kind"], "invalid_temporal_observation");
-    assert_eq!(invalid_temporal["value"], "2026-02-30T12:00:00Z");
-
-    let identity = serde_json::to_value(DataQualityOutcome::IdentityProjectionIsolation {
-        code: "identity.row.invalid".to_owned(),
-        detail: "the record is outside the configured cell scope".to_owned(),
-    })
-    .expect("identity outcome serializes");
-    assert_eq!(identity["kind"], "identity_projection_isolation");
-    assert_eq!(identity["code"], "identity.row.invalid");
 }

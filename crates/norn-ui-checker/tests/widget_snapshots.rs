@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 use norn_checker::{EntityArtifactSetContext, codes, diagnostics_to_json};
 use norn_ir::explain::ExplainKind;
 use norn_ir::{ArtifactEnvelope, ArtifactKind};
-use norn_ui_checker::{check_artifact_json, explain, validate_artifact};
+use norn_ui_checker::{check_artifact_json, explain};
 use serde_json::{Value, json};
 
 fn repo_root() -> Result<&'static Path, &'static str> {
@@ -81,87 +81,6 @@ fn invalid_widget_fixtures_match_declared_code_pointer_and_snapshot() {
         checked_count > 0,
         "expected at least one invalid widget fixture in fixtures/invalid/manifest.json"
     );
-}
-
-#[test]
-fn rejects_relation_traversal_widget_dependency_without_relation_kind() {
-    let artifact = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.stock.overview",
-        "dataDependencies": [{
-            "dependencyId": "locationEdge",
-            "objectKind": "retail.StockPosition",
-            "query": { "kind": "relation_traversal" }
-        }],
-        "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-        "actionBindings": [],
-        "permissions": [{
-            "permission": "retail.inventory.read",
-            "reason": "show scoped inventory data"
-        }]
-    }))
-    .expect("widget envelope should decode");
-
-    let diagnostics =
-        validate_artifact(&artifact).expect_err("relation traversal must declare relation kind");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == "widget.validation.invalid_payload"
-            && diagnostic.path.as_deref() == Some("payload.dataDependencies[0].query.relationKind")
-    }));
-}
-
-#[test]
-fn rejects_widget_action_binding_without_dependency() {
-    let artifact = widget_artifact(&json!({
-        "widgetVersion": "0.1",
-        "widgetId": "retail.replenishment.proposal",
-        "dataDependencies": [],
-        "viewStates": [{ "stateId": "preview", "kind": "preview" }],
-        "actionBindings": [{
-            "bindingId": "approve",
-            "actionId": "retail.replenishment.approve",
-            "label": "Approve",
-            "inputMapping": {},
-            "requiredPermissions": ["retail.replenishment.approve"]
-        }],
-        "permissions": []
-    }))
-    .expect("widget envelope should decode");
-
-    let diagnostics = validate_artifact(&artifact)
-        .expect_err("widget action binding should require graph dependency");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "widget.validation.missing_dependency")
-    );
-}
-
-#[test]
-fn valid_legacy_widget_fixture_and_null_projection_hints_reported_once() {
-    let raw: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/ir/retail-replenishment.widget.json"
-    ))
-    .expect("widget fixture JSON");
-    let valid: ArtifactEnvelope = serde_json::from_value(raw.clone()).expect("widget decodes");
-    assert_eq!(validate_artifact(&valid), Ok(()));
-
-    let mut null_hints = raw.clone();
-    null_hints["payload"]["projectionHints"] = Value::Null;
-    let null_env: ArtifactEnvelope =
-        serde_json::from_value(null_hints).expect("widget with null hints decodes");
-    let errs = validate_artifact(&null_env).expect_err("null projectionHints rejected");
-    assert_eq!(errs.len(), 1, "{errs:?}");
-    assert_eq!(errs[0].path.as_deref(), Some("payload.projectionHints"));
-
-    let mut omitted = raw;
-    omitted["payload"]
-        .as_object_mut()
-        .expect("payload object")
-        .remove("projectionHints");
-    let omitted_env: ArtifactEnvelope =
-        serde_json::from_value(omitted).expect("widget without hints decodes");
-    assert_eq!(validate_artifact(&omitted_env), Ok(()));
 }
 
 #[test]

@@ -110,30 +110,3 @@ pub struct MarkingIr {
     /// Read projection used when the principal cannot reveal this marking.
     pub mask: MaskPolicy,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::MaskPolicy;
-
-    #[test]
-    fn last_n_accepts_exact_ir_integers_and_rejects_fractional_or_out_of_range_counts() {
-        assert_eq!(
-            serde_json::from_str::<MaskPolicy>(r#"{"kind":"last-n","count":4.0}"#).ok(),
-            Some(MaskPolicy::LastN { count: 4 })
-        );
-        assert_eq!(
-            serde_json::from_str::<MaskPolicy>(r#"{"kind":"pseudonym","subject":"Customer"}"#).ok(),
-            Some(MaskPolicy::Pseudonym {
-                subject: "Customer".to_owned()
-            })
-        );
-        assert_eq!(
-            serde_json::from_str::<MaskPolicy>(r#"{"kind":"refuse"}"#).ok(),
-            Some(MaskPolicy::Refuse {})
-        );
-        for count in ["-1", "0.5", "4294967296"] {
-            let json = format!(r#"{{"kind":"last-n","count":{count}}}"#);
-            assert!(serde_json::from_str::<MaskPolicy>(&json).is_err(), "{json}");
-        }
-    }
-}

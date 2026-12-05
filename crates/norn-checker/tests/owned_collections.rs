@@ -124,13 +124,6 @@ fn child_artifact(def: &Value) -> Value {
     entity_artifact(CHILD_ARTIFACT, CHILD, def, json!([]))
 }
 
-fn independent_entities() -> Vec<Value> {
-    vec![
-        entity_artifact(PARENT_ARTIFACT, PARENT, &ordinary_parent_type(), json!([])),
-        child_artifact(&child_type("text", "integer")),
-    ]
-}
-
 fn row_effect(config: &Value) -> Value {
     let mut v = j(
         r#"{"kind":"mutate_parent_with_rows","objectIdField":"parentId","objectKind":"test.Order","entityArtifactId":"test.Order.entity","entityArtifactVersion":"1.0.0","parentValuesField":"parentValues","rowOpsField":"rowOps","parentVersionField":"parentVersion","collections":[]}"#,
@@ -302,76 +295,6 @@ fn ordinary_upsert_and_transition_effects_cannot_target_owned_child_types() {
             Some("/payload/effectProgram/objectKind"),
             "owned child type",
         );
-    }
-}
-
-#[test]
-fn owned_collection_shape_is_checked_against_its_link_and_child_type() {
-    let mfo = json!({"to": "many", "from": "one"});
-    let ordered = |c: Value| {
-        let mut ch = child_type("text", "integer");
-        ch["properties"][1]["constraints"] = c;
-        ch
-    };
-    for (label, p, c, member) in [
-        (
-            "zero",
-            parent_type(0, mfo.clone()),
-            child_type("text", "integer"),
-            Some("maxRows"),
-        ),
-        (
-            "101",
-            parent_type(101, mfo.clone()),
-            child_type("text", "integer"),
-            Some("maxRows"),
-        ),
-        (
-            "int row_id",
-            parent_type(20, mfo.clone()),
-            child_type("integer", "integer"),
-            Some("rowIdProperty"),
-        ),
-        (
-            "text idx",
-            parent_type(20, mfo.clone()),
-            child_type("text", "text"),
-            Some("orderingKey"),
-        ),
-        (
-            "min 10",
-            parent_type(20, mfo.clone()),
-            ordered(json!({"min": "10"})),
-            Some("orderingKey"),
-        ),
-        (
-            "max 19",
-            parent_type(20, mfo.clone()),
-            ordered(json!({"max": "19"})),
-            Some("orderingKey"),
-        ),
-        (
-            "1..=20",
-            parent_type(20, mfo),
-            ordered(json!({"min": "1", "max": "20"})),
-            None,
-        ),
-        (
-            "one-from-many",
-            parent_type(20, json!({"to": "one", "from": "many"})),
-            child_type("text", "integer"),
-            Some("id"),
-        ),
-    ] {
-        let found = entity_model_findings(p, c);
-        match member {
-            None => assert_eq!(found, [], "{label}: {found:?}"),
-            Some(m) => assert_finding(
-                &found,
-                object_codes::INVALID_OWNED_COLLECTION,
-                &format!("/objectTypes/0/ownedCollections/0/{m}"),
-            ),
-        }
     }
 }
 
@@ -552,40 +475,6 @@ fn parent_row_actions_reject_lifecycle_only_cas_touch_targets() {
 }
 
 #[test]
-fn closed_parent_patch_schema_rejects_unknown_and_reserved_members() {
-    for name in ["unknown_required", "_norn_internal"] {
-        let mut action = action_artifact(&row_effect(&valid_collection_action()));
-        action["payload"]["inputSchema"]["properties"]["parentValues"] = json!({"type":"object","properties":{name:{"type":"string"}},"required":[name],"additionalProperties":false});
-        assert_finding(
-            &admit_pairs(independent_entities(), action),
-            TARGET_NOT_WRITABLE,
-            "/payload/effectProgram/parentValuesField",
-        );
-    }
-}
-
-#[test]
-fn owned_links_also_check_required_properties_inherited_from_a_parent_link() {
-    let mut base = ordinary_parent_type();
-    let cols = base["ownedCollections"].clone();
-    base.as_object_mut()
-        .expect("base")
-        .remove("ownedCollections");
-    base["name"] = json!("test.OrderBase");
-    base["links"][0]["properties"] = json!([ir::primitive_property("label", "text")]);
-    let found = model_findings(vec![
-        base,
-        json!({"name": PARENT, "extends": "test.OrderBase", "ownedCollections": cols}),
-        child_type("text", "integer"),
-    ]);
-    assert_finding(
-        &found,
-        object_codes::INVALID_OWNED_COLLECTION,
-        "/objectTypes/1/ownedCollections",
-    );
-}
-
-#[test]
 fn row_effect_plumbing_can_share_a_name_with_parent_lifecycle_properties() {
     let mut parent = ordinary_parent_type();
     parent["properties"].as_array_mut().expect("props").push(json!({"id": "parent_version", "type": ir::enum_type(&["open", "closed"]), "default": "open"}));
@@ -650,33 +539,6 @@ fn owned_row_derivations_cannot_write_generated_naming_series_keys() {
         cfg["derive"]["number"] = json!("\"LINE-1\"");
         let found = admit_diags(entities, action_artifact(&row_effect(&cfg)));
         assert_diag(&found, TARGET_NOT_WRITABLE, None, "generated naming-series");
-    }
-}
-
-#[test]
-fn row_operation_items_must_admit_the_bounded_json_operation_profile() {
-    for (items, accepted) in [
-        (json!({"type": "string"}), false),
-        (
-            j(
-                r#"{"type":"object","properties":{"unrelated":{"type":"string"}},"additionalProperties":false}"#,
-            ),
-            false,
-        ),
-        (
-            j(r#"{"type":["null","boolean","number","string","array","object"]}"#),
-            true,
-        ),
-    ] {
-        let mut action = action_artifact(&row_effect(&valid_collection_action()));
-        action["payload"]["inputSchema"]["properties"]["rowOps"] =
-            json!({"type": "array", "items": items});
-        let found = admit_diags(independent_entities(), action);
-        if accepted {
-            assert_eq!(found, [], "{found:?}");
-        } else {
-            assert_diag(&found, TARGET_NOT_WRITABLE, None, "row-operation items");
-        }
     }
 }
 

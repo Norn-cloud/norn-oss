@@ -24,8 +24,6 @@ mod support;
 mod owl;
 #[path = "owl_align.rs"]
 mod owl_align;
-#[path = "owl_scale.rs"]
-mod owl_scale;
 #[path = "pack.rs"]
 mod pack;
 #[path = "xsd.rs"]

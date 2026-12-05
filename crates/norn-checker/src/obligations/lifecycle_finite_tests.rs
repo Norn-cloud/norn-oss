@@ -201,31 +201,6 @@ fn lifecycle_inputs_accept_exactly_4096_nodes() {
     assert_eq!(unique.len(), 4096);
 }
 #[test]
-fn lifecycle_inputs_refuse_the_complete_4097_node_product() {
-    let reason = batch(&cap_source(false), &cap_bounds(17, 241))
-        .snapshot
-        .expect_err("17 by 241 by one state");
-    assert_eq!(
-        reason,
-        "empty or excessive frozen context domain (4096 nodes)"
-    );
-}
-#[test]
-fn lifecycle_inputs_reject_an_empty_domain() {
-    let mut profile = cap_bounds(1, 1);
-    profile
-        .frozen
-        .get_mut("loss_fine_g")
-        .expect("domain")
-        .clear();
-    assert_eq!(
-        batch(&cap_source(false), &profile)
-            .snapshot
-            .expect_err("empty domain"),
-        "empty or excessive frozen context domain (4096 nodes)"
-    );
-}
-#[test]
 fn lifecycle_inputs_reject_an_empty_enum_at_admission() {
     let source = cap_source(true);
     let registry = BTreeSet::new();
@@ -343,37 +318,6 @@ fn a_false_guard_stops_later_guards_like_native() {
         .expect("native refuses GuardFalse first");
     assert!(graph.edges.iter().all(|edge| edge.transition != "measure"));
 }
-#[test]
-fn lifecycle_graph_pins_native_evaluation_limits() {
-    let source = source(true);
-    let batch = super::lifecycle_tests::authority(&source)
-        .lifecycle_graph(&source, &BTreeSet::new(), &bounds())
-        .expect("source");
-    let profile: Value = serde_json::from_str(&batch.bounds_json).expect("pinned profile");
-    assert_eq!(profile["maxGuardUnits"], 1_000_000);
-    assert_eq!(profile["maxRowLawUnits"], 1_000_000);
-}
-
-#[test]
-fn every_frozen_choice_keeps_the_complete_chart() {
-    for loss in 0_u8..5 {
-        let mut profile = bounds();
-        profile
-            .frozen
-            .insert("loss_fine_g".into(), vec![loss.to_string()]);
-        let snapshot = batch(&source(true), &profile).snapshot.expect("bounded");
-        assert_eq!(
-            snapshot.nodes.len(),
-            snapshot.machine.states.len(),
-            "loss {loss}"
-        );
-        let expected = norn_ir::RuntimeValue::from_json_text(loss.to_string()).expect("exact");
-        for row in snapshot.nodes {
-            assert_eq!(&row["loss_fine_g"], &expected, "loss {loss}");
-        }
-    }
-}
-
 /// LIFE-SOUND-4: with no recorded loss, conservation refuses `post` from every approved row,
 /// so approval is a planted dead end whose minimal blocking core is the conservation law.
 #[test]

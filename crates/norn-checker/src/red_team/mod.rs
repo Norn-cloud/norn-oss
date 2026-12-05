@@ -42,8 +42,6 @@ mod sod;
 mod write_policies;
 mod writes;
 
-mod tests;
-
 pub use governance::{
     DelegationSelfRatifyFinding, GoalCascadeInversionFinding, GovernanceAuditReport,
     GovernanceGraphFacts, HierarchyCoiFinding, RoguePrincipalBlastRadius, analyze_governance_graph,

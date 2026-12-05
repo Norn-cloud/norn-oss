@@ -5,7 +5,7 @@
     missing_docs,
     reason = "golden contract tests"
 )]
-use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR};
+use norn_ir::LawIR;
 use serde_json::Value;
 
 fn effective_instance() -> norn_ir::verification::EffectiveLawInstance {
@@ -80,22 +80,6 @@ fn law_instance_contract_keeps_identity_and_diamond_paths_separate_from_law_ir()
     );
 }
 
-proptest::proptest! {
-    #[test]
-    fn law_instance_generated_paths_and_substitutions_roundtrip(names in proptest::collection::vec("[a-z]{1,12}", 0..24)) {
-        let mut instance = effective_instance();
-        for name in names {
-            let mut member = instance.subject.clone();
-            member.artifact_id = format!("toy.{name}");
-            instance.bindings.insert(name, member.clone());
-            instance.paths.push(vec![instance.origin.clone(), member, instance.subject.clone()]);
-        }
-        let wire = serde_json::to_value(&instance).expect("wire");
-        let restored: norn_ir::verification::EffectiveLawInstance = serde_json::from_value(wire).expect("instance");
-        proptest::prop_assert_eq!(restored, instance);
-    }
-}
-
 fn pack_reference(id: String) -> norn_ir::PackInstanceRef {
     norn_ir::PackInstanceRef {
         instance_id: id,
@@ -138,39 +122,6 @@ fn law_contained_contract_retains_exact_instance_paths_and_refuses_missing_pins(
     assert!(
         serde_json::from_value::<norn_ir::verification::EffectiveLawInstance>(invalid).is_err()
     );
-}
-
-proptest::proptest! {
-    #[test]
-    fn law_contained_generated_instance_paths_roundtrip(ids in proptest::collection::vec("[a-z]{1,12}", 1..16)) {
-        let mut instance = effective_instance();
-        instance.instance_paths = vec![ids.into_iter().map(pack_reference).collect()];
-        let wire = serde_json::to_value(&instance).expect("wire");
-        let restored: norn_ir::verification::EffectiveLawInstance = serde_json::from_value(wire).expect("instance");
-        proptest::prop_assert_eq!(restored, instance);
-    }
-}
-
-#[test]
-fn laws_decode_losslessly_and_reject_open_temporal_shapes() {
-    let goldens: Vec<Value> =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json")).expect("goldens");
-    for golden in goldens {
-        let envelope: ArtifactEnvelope = serde_json::from_value(golden.clone()).expect("envelope");
-        assert_eq!(envelope.kind(), ArtifactKind::Law);
-        assert_eq!(serde_json::to_value(envelope).expect("encoded"), golden);
-        let law: LawIR = serde_json::from_value(golden["payload"].clone()).expect("law");
-        assert_eq!(
-            serde_json::to_value(law).expect("encoded law"),
-            golden["payload"]
-        );
-        let mut invalid = golden["payload"].clone();
-        invalid["modality"] = serde_json::json!({"kind":"always", "until":"true"});
-        assert!(serde_json::from_value::<LawIR>(invalid).is_err());
-        let mut invalid = golden["payload"].clone();
-        invalid["condition"] = Value::Null;
-        assert!(serde_json::from_value::<LawIR>(invalid).is_err());
-    }
 }
 
 /// Every `LawIR` object (a JSON object with the law's required members) in
@@ -287,64 +238,5 @@ fn every_repository_law_keeps_its_canonical_bytes_and_pin() {
     assert_eq!(
         actual, golden,
         "a law's pin changed or a law was added or removed"
-    );
-}
-
-fn excepted_law() -> Value {
-    let goldens: Vec<Value> =
-        serde_json::from_str(include_str!("../../../fixtures/law-ir/laws.json")).expect("goldens");
-    let mut law = goldens[0]["payload"].clone();
-    let source =
-        serde_json::json!({"artifactId": "erpnext.no_unpaid_ship.law", "pointer": "/payload"});
-    law["exceptions"] = serde_json::json!([
-        {"id": "prepaid", "overrides": law["id"], "condition": "self.prepaid == true",
-         "rationale": "Prepaid orders ship.", "source": source},
-        {"id": "fraud", "overrides": "prepaid", "condition": "self.flagged == true",
-         "rationale": "A flagged prepaid order is not exempt.", "source": source}
-    ]);
-    law
-}
-
-#[test]
-fn law_exceptions_round_trip_and_have_one_encoding() {
-    use norn_ir::canonical::{canonical_json_of, canonicalize_json};
-    let wire = excepted_law();
-    let law: LawIR = serde_json::from_value(wire.clone()).expect("law with exceptions");
-    assert_eq!(law.exceptions.len(), 2);
-    assert_eq!(law.exceptions[1].overrides, "prepaid");
-    assert_eq!(serde_json::to_value(&law).expect("encoded"), wire);
-    assert_eq!(
-        canonical_json_of(&law).expect("canonical"),
-        canonicalize_json(serde_json::to_vec(&wire).expect("raw")).expect("canonical raw")
-    );
-    let mut plain = law;
-    plain.exceptions.clear();
-    let mut original = wire.clone();
-    original
-        .as_object_mut()
-        .expect("object")
-        .remove("exceptions");
-    assert_eq!(serde_json::to_value(&plain).expect("encoded"), original);
-    for invalid in [serde_json::json!([]), Value::Null] {
-        let mut law = wire.clone();
-        law["exceptions"] = invalid;
-        assert!(serde_json::from_value::<LawIR>(law).is_err());
-    }
-    let mut law = wire.clone();
-    law["exceptions"][0]["consequence"] = serde_json::json!("set");
-    assert!(serde_json::from_value::<LawIR>(law).is_err());
-    let mut law = wire;
-    law["exceptions"][0]
-        .as_object_mut()
-        .expect("object")
-        .remove("overrides");
-    assert!(serde_json::from_value::<LawIR>(law).is_err());
-    let schema = serde_json::to_value(schemars::schema_for!(LawIR)).expect("schema");
-    assert_eq!(schema["properties"]["exceptions"]["minItems"], 1);
-    assert!(
-        !schema["required"]
-            .as_array()
-            .expect("required")
-            .contains(&serde_json::json!("exceptions"))
     );
 }

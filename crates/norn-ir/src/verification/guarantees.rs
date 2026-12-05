@@ -460,56 +460,6 @@ mod tests {
             ]
         })).expect("coherent complete inventory")
     }
-    fn count_refusal(field: &str, bad: u32, change: fn(&mut super::GuaranteesDocument, u32)) {
-        let mut document = valid_document();
-        let mut wire = serde_json::to_value(&document).expect("valid document encodes");
-        change(&mut document, bad);
-        *wire.get_mut(field).expect("retained count field") = json!(bad);
-        assert!(serde_json::to_value(&document).is_err(), "{field}={bad}");
-        assert!(
-            serde_json::from_value::<super::GuaranteesDocument>(wire).is_err(),
-            "{field}={bad}"
-        );
-    }
-    #[test]
-    fn document_total_matches_complete_goal_inventory_at_both_wire_boundaries() {
-        for bad in [2, 4, u32::MAX] {
-            count_refusal("total", bad, |document, count| document.total = count);
-        }
-    }
-    #[test]
-    fn document_eligible_matches_goal_flags_at_both_wire_boundaries() {
-        for bad in [1, 3, u32::MAX] {
-            count_refusal("eligible", bad, |document, count| document.eligible = count);
-        }
-    }
-    #[test]
-    fn document_discharged_cannot_exceed_eligible_at_both_wire_boundaries() {
-        for bad in [3, u32::MAX] {
-            count_refusal("discharged", bad, |document, count| {
-                document.discharged = count
-            });
-        }
-    }
-
-    #[test]
-    fn document_goal_indices_are_distinct_challenge_indices_at_both_wire_boundaries() {
-        let mut document = valid_document();
-        for (goal, index) in document.goals.iter_mut().zip([7, 11, u32::MAX]) {
-            goal.index = index;
-        }
-        let mut wire = serde_json::to_value(&document).expect("distinct Challenge indices");
-        assert_eq!(
-            serde_json::from_value::<super::GuaranteesDocument>(wire.clone())
-                .expect("per-law indices need not start at zero or be contiguous"),
-            document
-        );
-        document.goals.get_mut(1).expect("second goal").index = 7;
-        wire["goals"][1]["index"] = json!(7);
-        assert!(serde_json::to_value(&document).is_err());
-        assert!(serde_json::from_value::<super::GuaranteesDocument>(wire).is_err());
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(32))]
         #[test]

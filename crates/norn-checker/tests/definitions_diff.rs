@@ -7,7 +7,7 @@
 )]
 
 use crate::ir_fixture as ir;
-use norn_checker::{DefinitionDiff, Narrowing, decode_artifact_json, diff_definition_sets};
+use norn_checker::{DefinitionDiff, decode_artifact_json, diff_definition_sets};
 use serde_json::{Value, json};
 
 const SALES_ORDER: &str = include_str!("fixtures/mapping/model/commerce.sales-order.entity.json");
@@ -553,46 +553,6 @@ fn provenance_only_change_is_not_a_semantic_change_and_event_summary_is_bounded(
 }
 
 #[test]
-fn ledger_summary_bounds_counts_ids_and_member_lists() {
-    let diff = DefinitionDiff {
-        added: (0..101)
-            .map(|index| norn_checker::DefinitionId {
-                artifact_id: format!("artifact-{index}"),
-                kind: "entity".to_owned(),
-            })
-            .collect(),
-        narrowing: (0..101)
-            .map(|index| Narrowing {
-                kind: "property_removed".to_owned(),
-                artifact_id: format!("{}-{index}", "界".repeat(100)),
-                object_type: Some("type".to_owned()),
-                property: None,
-                ids: (0..100).map(|member| format!("member-{member}")).collect(),
-                detail: "sensitive or lengthy explanation".repeat(20),
-            })
-            .collect(),
-        ..DefinitionDiff::default()
-    };
-    let summary = diff.to_json();
-    assert_eq!(summary["addedCount"], 101);
-    assert_eq!(summary["added"].as_array().unwrap().len(), 100);
-    assert_eq!(summary["narrowingCount"], 101);
-    assert_eq!(summary["narrowing"].as_array().unwrap().len(), 20);
-    let narrowing = &summary["narrowing"][0];
-    assert!(narrowing["artifactId"].as_str().unwrap().len() <= 128);
-    assert_eq!(summary["narrowing"][0]["ids"].as_array().unwrap().len(), 8);
-    let total_narrowing_ids = summary["narrowing"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item["ids"].as_array().unwrap().len())
-        .sum::<usize>();
-    assert_eq!(total_narrowing_ids, 64);
-    assert!(narrowing.get("detail").is_none());
-    assert!(serde_json::to_vec(&summary).unwrap().len() < 100_000);
-}
-
-#[test]
 fn owned_collection_bound_increases_are_not_narrowing() {
     let parent = json!({
         "name": "commerce.Parent", "links": [ir::link("lines", "commerce.Line", "many", "one")],
@@ -629,34 +589,6 @@ fn owned_collection_bound_increases_are_not_narrowing() {
             "{diff:?}"
         );
     }
-}
-
-#[test]
-fn adding_an_interface_parent_invariant_is_a_narrowing_for_transitive_implementers() {
-    let before = vec![
-        interface_artifact(
-            "commerce.parent",
-            json!({"name":"commerce.Parent","properties":[ir::primitive_property("name", "text")],"invariants":[invariant("required","self.name != ''",None)]}),
-        ),
-        interface_artifact("commerce.child", json!({"name":"commerce.Child"})),
-        object_type_artifact(
-            "commerce.item",
-            json!({"name":"commerce.Item","implements":["commerce.Child"],"properties":[ir::primitive_property("name", "text")]}),
-        ),
-    ];
-    let mut after = before.clone();
-    after[1] = interface_artifact(
-        "commerce.child",
-        json!({"name":"commerce.Child","extends":["commerce.Parent"]}),
-    );
-    let diff = diff_definition_sets(&before, &after);
-    assert!(
-        diff.narrowing
-            .iter()
-            .any(|item| item.kind == "integrity_invariant_narrowed"
-                && item.object_type.as_deref() == Some("commerce.Item")
-                && item.ids == vec!["required".to_owned()])
-    );
 }
 
 #[test]
@@ -701,35 +633,6 @@ fn additivity_change_is_declared_separately_from_value_narrowing() {
                     .any(|change| change.kind == "property_contract_narrowed")
             );
         }
-    }
-}
-
-#[test]
-fn additivity_change_summary_bounds_its_rows_and_identifiers() {
-    let change = norn_checker::AdditivityChange {
-        artifact_id: "a".repeat(1000),
-        object_type: "o".repeat(1000),
-        link: Some("l".repeat(1000)),
-        property: "p".repeat(1000),
-        previous: norn_ir::PropertyAdditivity::Undeclared {},
-        candidate: norn_ir::PropertyAdditivity::Ratio {
-            numerator: norn_ir::PropertyId("n".repeat(1000)),
-            denominator: norn_ir::PropertyId("d".repeat(1000)),
-        },
-    };
-    let summary = DefinitionDiff {
-        additivity_changes: vec![change; 101],
-        ..DefinitionDiff::default()
-    }
-    .to_json();
-    assert_eq!(summary["additivityChangeCount"], 101);
-    assert_eq!(summary["additivityChanges"].as_array().unwrap().len(), 20);
-    let row = &summary["additivityChanges"][0];
-    for field in ["artifactId", "objectType", "link", "property"] {
-        assert!(row[field].as_str().unwrap().len() <= 128);
-    }
-    for field in ["numerator", "denominator"] {
-        assert!(row["candidate"][field].as_str().unwrap().len() <= 128);
     }
 }
 

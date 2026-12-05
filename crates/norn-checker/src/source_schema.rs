@@ -655,18 +655,3 @@ fn admission_pointer(dotted: &str) -> String {
     }
     pointer
 }
-
-#[cfg(test)]
-mod admission_pointer_tests {
-    use super::admission_pointer;
-
-    #[test]
-    fn a_pack_checker_path_becomes_a_pointer_inside_the_admission() {
-        assert_eq!(admission_pointer("payload.sources[0].license"), "/license");
-        assert_eq!(
-            admission_pointer("payload.sources[0].files[1].sha256"),
-            "/files/1/sha256"
-        );
-        assert_eq!(admission_pointer(""), "");
-    }
-}

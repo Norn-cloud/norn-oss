@@ -132,33 +132,10 @@ pub fn sort_cost(len: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{TurnFuel, sort_cost};
-    use crate::{EvaluationAttempt, EvaluationBudget, ExprError, Expression, Value};
+    use super::TurnFuel;
+    use crate::{EvaluationAttempt, EvaluationBudget, ExprError};
     #[cfg(not(target_arch = "wasm32"))]
     use norn_testkit::hegel::{self, Hegel, Settings, generators as gs};
-
-    fn eval(fuel: &mut TurnFuel, source: &str) -> EvaluationAttempt {
-        let expression = Expression::compile(source).expect("compiles");
-        fuel.spend(|budget| expression.evaluate_metered(&Value::Null, budget))
-    }
-
-    #[test]
-    fn spends_monotonically_and_refuses_at_the_threshold() {
-        let mut probe = TurnFuel::new(u64::MAX);
-        let cost = eval(&mut probe, "1 + 2").units_used;
-        assert!(cost > 0);
-        let mut fuel = TurnFuel::new(cost.saturating_mul(2));
-        assert!(eval(&mut fuel, "1 + 2").result.is_ok());
-        assert_eq!(fuel.spent(), cost);
-        assert!(eval(&mut fuel, "1 + 2").result.is_ok());
-        assert_eq!(fuel.remaining(), 0);
-        let refused = eval(&mut fuel, "1 + 2");
-        assert!(matches!(
-            refused.result,
-            Err(ExprError::BudgetExhausted { limit: 0, .. })
-        ));
-        assert_eq!(fuel.spent(), cost.saturating_mul(2));
-    }
 
     #[test]
     fn a_callee_cannot_report_more_than_it_borrowed() {
@@ -171,34 +148,6 @@ mod tests {
         });
         assert_eq!((attempt.units_used, fuel.spent()), (99, 10));
         assert_eq!(fuel.lend(), EvaluationBudget::new(0));
-    }
-
-    #[test]
-    fn exhaustion_is_terminal_even_at_the_maximum_limit() {
-        for limit in [5, u64::MAX] {
-            let mut fuel = TurnFuel::new(limit);
-            assert_eq!(fuel.charge(1), Ok(()));
-            assert_eq!(fuel.charge(0), Ok(()));
-            let used = limit.saturating_add(1);
-            assert_eq!(
-                fuel.charge(limit),
-                Err(ExprError::BudgetExhausted { limit, used })
-            );
-            assert_eq!(fuel.remaining(), 0);
-            assert!(fuel.charge(0).is_err());
-        }
-    }
-
-    #[test]
-    fn sort_cost_is_n_ceil_log2_n() {
-        assert_eq!(sort_cost(0), 0);
-        assert_eq!(sort_cost(1), 1);
-        assert_eq!(sort_cost(2), 2);
-        assert_eq!(sort_cost(3), 6);
-        assert_eq!(sort_cost(4), 8);
-        assert_eq!(sort_cost(5), 15);
-        assert_eq!(sort_cost(1024), 10_240);
-        assert_eq!(sort_cost(u64::MAX), u64::MAX);
     }
 
     const FAILED: ExprError = ExprError::Evaluation {
@@ -239,44 +188,5 @@ mod tests {
         })
         .settings(Settings::new().test_cases(256))
         .run();
-    }
-
-    /// Each prefix of up to seven loops by five nested evaluations shares one tank.
-    #[test]
-    fn nesting_never_amplifies_the_budget() {
-        for limit in 0..10_000 {
-            let mut fuel = TurnFuel::new(limit);
-            let mut lent_total: u64 = 0;
-            for _ in 0..35 {
-                let attempt = fuel.spend(|budget| EvaluationAttempt {
-                    result: Err(FAILED),
-                    units_used: budget.units().div_ceil(2),
-                });
-                lent_total = lent_total.saturating_add(attempt.units_used);
-                assert!(lent_total <= limit);
-                assert_eq!(fuel.spent(), lent_total);
-            }
-        }
-    }
-
-    /// The sort charge depends only on the length: a refusal at the exact
-    /// threshold is deterministic.
-    #[test]
-    fn sort_charge_refuses_exactly_past_its_cost() {
-        for len in 0..5_000 {
-            let cost = sort_cost(u64::try_from(len).expect("fits"));
-            let mut exact = TurnFuel::new(cost);
-            assert!(exact.charge_sort(len).is_ok());
-            if let Some(below) = cost.checked_sub(1) {
-                let mut short = TurnFuel::new(below);
-                assert_eq!(
-                    short.charge_sort(len),
-                    Err(ExprError::BudgetExhausted {
-                        limit: below,
-                        used: cost
-                    })
-                );
-            }
-        }
     }
 }

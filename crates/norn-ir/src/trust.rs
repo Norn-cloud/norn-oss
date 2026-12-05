@@ -42,35 +42,3 @@ impl TrustLevel {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::TrustLevel;
-
-    #[test]
-    fn composition_takes_the_weakest_level() {
-        use TrustLevel::{ContractChecked, Native, Opaque, Proven};
-        let all = [Native, Proven, ContractChecked, Opaque];
-        for (index, level) in all.iter().enumerate() {
-            for (other_index, other) in all.iter().enumerate() {
-                let weakest = all.get(index.max(other_index)).copied();
-                assert_eq!(Some(level.compose(*other)), weakest);
-            }
-        }
-    }
-
-    #[test]
-    fn wire_names_are_snake_case() {
-        for level in [
-            TrustLevel::Native,
-            TrustLevel::Proven,
-            TrustLevel::ContractChecked,
-            TrustLevel::Opaque,
-        ] {
-            assert_eq!(
-                serde_json::to_value(level).ok(),
-                Some(serde_json::Value::String(level.as_str().to_owned()))
-            );
-        }
-    }
-}

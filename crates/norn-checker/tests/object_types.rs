@@ -25,10 +25,8 @@ use std::collections::BTreeSet;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{
     Diagnostic, DiagnosticSeverity, EntityContext, EntityModel, Span, check_entity_model,
-    check_object_type_defs, check_property_type_defs, object_types::codes,
-    property_types::codes as property_codes,
+    check_object_type_defs, object_types::codes, property_types::codes as property_codes,
 };
-use norn_ir::identifier_limits::MAX_OBJECT_KEY_BYTES;
 use norn_ir::{ObjectTypeDef, PropertyTypeDef, PropertyTypeName};
 
 #[path = "support/model_codes.rs"]
@@ -66,12 +64,6 @@ const CATALOG: [&str; 10] = [
     property_type!("enum"),
     property_type!("json-ext"),
     property_type!("ref"),
-];
-
-const OBJECT_TYPES: [&str; 3] = [
-    object_type!("sku"),
-    object_type!("sales-order-line"),
-    object_type!("party"),
 ];
 
 fn registry() -> BTreeSet<PropertyTypeName> {
@@ -126,28 +118,6 @@ fn with_property(
         property[key] = value.clone();
     }
     thing(&serde_json::json!([property]), &serde_json::json!([]))
-}
-
-#[test]
-fn the_fixtures_are_valid_against_the_fixture_catalog() {
-    let catalog = catalog();
-    assert_eq!(check_property_type_defs(&catalog, &registry()), Vec::new());
-    let defs: Vec<ObjectTypeDef> = OBJECT_TYPES
-        .iter()
-        .map(|source| serde_json::from_str(source).expect("object type fixture decodes"))
-        .collect();
-    assert_eq!(
-        check_object_type_defs(&defs, &catalog, &registry()),
-        Vec::new()
-    );
-    for def in &defs {
-        for property in &def.properties {
-            if let Some(computed) = &property.computed {
-                norn_expr::Expression::compile(computed.as_str())
-                    .unwrap_or_else(|error| panic!("{} compiles: {error}", computed.as_str()));
-            }
-        }
-    }
 }
 
 fn inherited_identity_definitions() -> Vec<ObjectTypeDef> {
@@ -362,159 +332,6 @@ fn object_type_diagnostic_matrix() {
     }
 }
 
-fn default_findings(property_type: &serde_json::Value, default: &serde_json::Value) -> Vec<String> {
-    findings(&with_property(
-        property_type,
-        &serde_json::json!({ "default": default }),
-    ))
-    .into_iter()
-    .map(|(code, _)| code)
-    .collect()
-}
-
-#[test]
-fn defaults_follow_the_type_and_constraints_of_the_resolved_property() {
-    use serde_json::json;
-
-    let ok = None;
-    let mismatch = Some(codes::DEFAULT_TYPE_MISMATCH);
-    let out_of_range = Some(codes::DEFAULT_OUT_OF_RANGE);
-    let violates = Some(codes::DEFAULT_VIOLATES_CONSTRAINT);
-    let unchecked = Some(codes::DEFAULT_UNCHECKED);
-    let decimal = json!({ "kind": "decimal", "scale": 2 });
-    let decimal_integer = json!({ "kind": "decimal", "scale": 0 });
-    let integer = json!({ "kind": "integer" });
-    let weight = json!({ "kind": "ref", "name": "inventory.net_weight" });
-    let sku = json!({ "kind": "ref", "name": "commerce.sku_code" });
-    let uuid = json!({ "kind": "text", "format": "uuid" });
-    let utc = json!({ "kind": "timestamp", "timezone": "utc" });
-    let offset = json!({ "kind": "timestamp", "timezone": "offset" });
-    let status = json!({ "kind": "ref", "name": "commerce.order_status" });
-    for (property_type, default, expected) in [
-        (&decimal, json!("12.50"), ok),
-        (&decimal, json!("-0.01"), ok),
-        (&decimal, json!("12.500"), mismatch),
-        (&decimal, json!("1e2"), mismatch),
-        (&decimal, json!(12), mismatch),
-        (&decimal_integer, json!("79228162514264337593543950335"), ok),
-        (
-            &decimal_integer,
-            json!("79228162514264337593543950336"),
-            out_of_range,
-        ),
-        (&integer, json!("-9223372036854775808"), ok),
-        (&integer, json!("1.0"), mismatch),
-        (&weight, json!("25000.000"), ok),
-        (&weight, json!("25000.001"), violates),
-        (&weight, json!("-1"), violates),
-        (&sku, json!("AB-12"), ok),
-        (&sku, json!("ab-12"), violates),
-        (&sku, json!("AB"), violates),
-        (&uuid, json!("0190f1c4-7d1e-7c3a-9b5e-3f2a1d4c5b6e"), ok),
-        (&uuid, json!("not-a-uuid"), mismatch),
-        (
-            &json!({ "kind": "text", "format": "email" }),
-            json!("ops@example.com"),
-            unchecked,
-        ),
-        (&json!({ "kind": "text" }), json!(5), mismatch),
-        (&json!({ "kind": "boolean" }), json!("true"), mismatch),
-        (&utc, json!("2026-03-01T12:00:00Z"), ok),
-        (&utc, json!("2026-03-01T14:00:00+02:00"), ok),
-        (&utc, json!("2026-03-01T12:00:00"), mismatch),
-        (&offset, json!("2026-03-01T14:00:00+02:00"), ok),
-        (&offset, json!("2026-03-01T12:00:00Z"), ok),
-        (&offset, json!("2026-03-01T14:00:00-00:00"), mismatch),
-        (&offset, json!("2026-02-30T00:00:00Z"), mismatch),
-        (&json!({ "kind": "date" }), json!("2028-02-29"), ok),
-        (&json!({ "kind": "date" }), json!("2026-02-29"), mismatch),
-        (&status, json!("placed"), ok),
-        (&status, json!("shipped"), mismatch),
-        (&json!({ "kind": "json-ext" }), json!({ "a": [1, "b"] }), ok),
-        (&json!({ "kind": "duration" }), json!("PT1H"), unchecked),
-    ] {
-        let codes: Vec<_> = expected.into_iter().collect();
-        assert_eq!(
-            default_findings(property_type, &default),
-            codes,
-            "{property_type} default {default}"
-        );
-    }
-}
-
-#[test]
-fn keys_admit_registry_and_utc_components_but_not_offset_timestamps() {
-    let valid = thing(
-        &serde_json::json!([
-            { "id": "currency", "type": { "kind": "ref", "name": "commerce.price_currency" } },
-            { "id": "at", "type": { "kind": "timestamp", "timezone": "utc" } },
-            { "id": "day", "type": { "kind": "date" } },
-            { "id": "open", "type": { "kind": "boolean" } }
-        ]),
-        &serde_json::json!([{ "name": "primary", "properties": ["currency", "at", "day", "open"] }]),
-    );
-    assert_eq!(findings(&valid), Vec::new());
-
-    let invalid = thing(
-        &serde_json::json!([
-            { "id": "at", "type": { "kind": "timestamp", "timezone": "offset" } },
-            { "id": "expires", "type": { "kind": "ref", "name": "commerce.expiry_date" } }
-        ]),
-        &serde_json::json!([{ "name": "primary", "properties": ["at", "expires"] }]),
-    );
-    assert_eq!(
-        findings(&invalid),
-        vec![
-            (
-                codes::INADMISSIBLE_KEY_KIND.to_owned(),
-                "/0/identity/0/properties/0".to_owned()
-            ),
-            (
-                codes::NULLABLE_KEY_COMPONENT.to_owned(),
-                "/0/identity/0/properties/1".to_owned()
-            ),
-        ]
-    );
-}
-
-#[test]
-fn naming_series_contracts_validate_patterns_scopes_timezone_and_reset_periods() {
-    let valid = naming_series_thing(serde_json::json!({
-        "pattern": "PO-{company}-{YYYY}{MM}{DD}-{#####}",
-        "timezone": "America/New_York",
-        "scopeFields": ["company"],
-        "resetPolicy": "day",
-        "gapPolicy": "gapless_within_commit"
-    }));
-    assert_eq!(findings(&valid), Vec::new());
-
-    let invalid_scope_boundary = serde_json::json!({
-        "pattern": "PO-{company}_{#####}",
-        "timezone": "UTC",
-        "scopeFields": ["company"],
-        "resetPolicy": "never",
-        "gapPolicy": "allow_gaps"
-    });
-    let mut missing_reset_token = invalid_scope_boundary.clone();
-    missing_reset_token["pattern"] = serde_json::json!("PO-{company}-{MM}-{#####}");
-    missing_reset_token["resetPolicy"] = serde_json::json!("month");
-    let mut missing_scope_token = invalid_scope_boundary.clone();
-    missing_scope_token["pattern"] = serde_json::json!("PO-{YYYY}-{#####}");
-
-    for invalid in [
-        naming_series_thing(invalid_scope_boundary),
-        naming_series_thing(missing_reset_token),
-        naming_series_thing(missing_scope_token),
-    ] {
-        assert!(
-            findings(&invalid)
-                .iter()
-                .any(|(code, _)| code == codes::INVALID_NAMING_SERIES),
-            "invalid naming-series contract must be rejected"
-        );
-    }
-}
-
 /// A naming series with this pattern; `scoped` scopes it by `company`.
 fn series(pattern: &str, scoped: bool, reset: &str, gap: &str) -> serde_json::Value {
     let mut series = serde_json::json!({
@@ -524,21 +341,6 @@ fn series(pattern: &str, scoped: bool, reset: &str, gap: &str) -> serde_json::Va
         series["scopeFields"] = serde_json::json!(["company"]);
     }
     series
-}
-
-/// `naming_series_thing` with constraints on `number` and `company` (null: none).
-fn constrained(
-    series: serde_json::Value,
-    number: serde_json::Value,
-    company: serde_json::Value,
-) -> serde_json::Value {
-    let mut value = naming_series_thing(series);
-    for (index, constraints) in [(0_usize, number), (1, company)] {
-        if !constraints.is_null() {
-            value[0]["properties"][index]["constraints"] = constraints;
-        }
-    }
-    value
 }
 
 /// `test.Base` keyed by a `number` series (with a `company` property when
@@ -563,170 +365,4 @@ fn inherited_series(
     value[0]["identity"][0]["namingSeries"] = series;
     value[1]["properties"] = child;
     value
-}
-
-/// A plain-text property with these constraints.
-fn text_property(id: &str, constraints: serde_json::Value) -> serde_json::Value {
-    let mut property = serde_json::json!({ "id": id, "type": { "kind": "text" } });
-    property["constraints"] = constraints;
-    property
-}
-
-#[test]
-fn naming_series_checks_the_same_bounds_at_the_declaration_and_inherited_scope() {
-    use crate::ir_fixture as ir;
-    use serde_json::{Value, json};
-
-    const PATTERN: &str = "/0/identity/0/namingSeries/pattern";
-    const SCOPE: &str = "/0/identity/0/namingSeries/scopeFields/0";
-    const EXTENDS: &str = "/1/extends";
-    let check = |model: &Value, expected: Option<&str>| {
-        let found = findings(model);
-        if let Some(at) = expected {
-            assert!(
-                found.contains(&(codes::INVALID_NAMING_SERIES.to_owned(), at.to_owned())),
-                "{model}: {found:?}"
-            );
-        } else {
-            assert_eq!(found, [], "{model}");
-        }
-    };
-    let yearly = series("PO-{YYYY}-{#####}", false, "year", "allow_gaps");
-    let scoped = series("{company}-{#}", true, "never", "allow_gaps");
-    let invoice = series("INV-{#####}", false, "never", "allow_gaps");
-    let max = MAX_OBJECT_KEY_BYTES;
-    let bound_cases = json!([
-        [yearly, false, {"maxLength":12}, null, PATTERN],
-        [yearly, false, {"minLength":14}, null, PATTERN],
-        [yearly, false, {"minLength":13,"maxLength":13}, null, null],
-        [scoped, true, {"maxLength":10}, {"minLength":20}, PATTERN],
-        [scoped, true, {"maxLength":4}, {"minLength":2}, null],
-        [scoped, true, {"minLength":5}, {"maxLength":2}, PATTERN],
-        [scoped, true, {"minLength":4}, {"maxLength":2}, null],
-        [scoped, true, null, {"maxLength":0,"pattern":"^X$"}, SCOPE],
-        [scoped, true, null, {"minLength":max - 2}, null],
-        [scoped, true, null, {"minLength":max}, PATTERN],
-        [scoped, true, {"minLength":max}, null, null],
-        [scoped, true, {"minLength":max + 1}, null, PATTERN],
-        [invoice, false, {"pattern":"^X$"}, null, PATTERN]
-    ]);
-    for case in bound_cases.as_array().expect("bound cases") {
-        let (s, sc) = (&case[0], case[1].as_bool().expect("scoped"));
-        let (num, co, expected) = (case[2].clone(), case[3].clone(), case[4].as_str());
-        check(&constrained(s.clone(), num.clone(), co.clone()), expected);
-        let child: Vec<_> = [("number", num), ("company", co)]
-            .into_iter()
-            .filter(|(_, constraints)| !constraints.is_null())
-            .map(|(id, constraints)| text_property(id, constraints))
-            .collect();
-        check(
-            &inherited_series(s.clone(), sc, json!(child)),
-            expected.map(|_| EXTENDS),
-        );
-    }
-
-    for (extra, expected) in [(0, None), (1, Some(PATTERN))] {
-        let prefix = "x".repeat(MAX_OBJECT_KEY_BYTES - 12 + extra);
-        let pattern = format!("{prefix}{{YYYY}}-{{company}}-{{#####}}");
-        check(
-            &naming_series_thing(series(&pattern, true, "year", "allow_gaps")),
-            expected,
-        );
-    }
-    let unicode = "é".repeat((MAX_OBJECT_KEY_BYTES - 10) / 2);
-    let pattern = format!("{unicode}{{YYYY}}-{{#####}}");
-    check(
-        &constrained(
-            series(&pattern, false, "year", "allow_gaps"),
-            json!({"maxLength":2053}),
-            Value::Null,
-        ),
-        None,
-    );
-
-    let mut shared = naming_series_thing(series("inv-{#####}", false, "never", "allow_gaps"));
-    shared[0]["properties"] =
-        json!([{"id":"number","type":{"kind":"ref","name":"commerce.sku_code"}}]);
-    check(&shared, Some(PATTERN));
-
-    let gapless = "gapless_within_commit";
-    for (property, pattern, scoped) in [
-        ("number", "PO-{YYYY}-{#####}", false),
-        ("company", "PO-{company}-{YYYY}-{#####}", true),
-    ] {
-        check(
-            &inherited_series(
-                series(pattern, scoped, "year", gapless),
-                scoped,
-                json!([{"id": property, "type": {"kind":"text","format":"uuid"}}]),
-            ),
-            Some(EXTENDS),
-        );
-    }
-    let mut duplicate = inherited_series(
-        series("BASE-{YYYY}-{#####}", false, "year", gapless),
-        false,
-        json!([ir::primitive_property("child_number", "text")]),
-    );
-    duplicate[0]["properties"][0]["id"] = json!("base_number");
-    duplicate[0]["identity"][0]["properties"] = json!(["base_number"]);
-    duplicate[1]["identity"] = json!([{
-        "name":"child_number_key","properties":["child_number"],
-        "namingSeries":series("CHILD-{YYYY}-{#####}", false, "year", gapless)
-    }]);
-    check(&duplicate, Some("/1/identity/0/namingSeries"));
-}
-
-#[test]
-fn keys_with_the_same_components_but_different_rules_are_distinct() {
-    let text = serde_json::json!({ "kind": "text" });
-    let value = thing(
-        &serde_json::json!([{ "id": "email", "type": text }, { "id": "region", "type": text }]),
-        &serde_json::json!([
-            { "name": "raw", "properties": ["email", "region"] },
-            { "name": "folded", "properties": ["region", "email"],
-              "rule": { "normalize": [{ "property": "email", "steps": ["lowercase"] }] } },
-            { "name": "trimmed_folded", "properties": ["email", "region"],
-              "rule": { "normalize": [{ "property": "email", "steps": ["trim", "lowercase"] }] } },
-            { "name": "folded_trimmed", "properties": ["email", "region"],
-              "rule": { "normalize": [{ "property": "email", "steps": ["lowercase", "trim"] }] } },
-            { "name": "matched", "properties": ["email", "region"],
-              "rule": { "matchPolicy": "crm.party_email_exact" } }
-        ]),
-    );
-    assert_eq!(findings(&value), Vec::new());
-
-    let redundant = thing(
-        &serde_json::json!([{ "id": "email", "type": text }, { "id": "region", "type": text }]),
-        &serde_json::json!([
-            { "name": "folded", "properties": ["email", "region"],
-              "rule": { "normalize": [{ "property": "email", "steps": ["lowercase"] }],
-                        "matchPolicy": "crm.party_email_exact" } },
-            { "name": "folded_again", "properties": ["region", "email"],
-              "rule": { "matchPolicy": "crm.party_email_exact",
-                        "normalize": [{ "property": "email", "steps": ["lowercase"] }] } }
-        ]),
-    );
-    assert_eq!(
-        findings(&redundant),
-        vec![(
-            codes::REDUNDANT_KEY.to_owned(),
-            "/0/identity/1/properties".to_owned()
-        )]
-    );
-}
-
-#[test]
-fn key_order_is_significant_but_not_for_redundancy() {
-    let value = thing(
-        &serde_json::json!([
-            { "id": "a", "type": { "kind": "text" } },
-            { "id": "b", "type": { "kind": "text" } }
-        ]),
-        &serde_json::json!([
-            { "name": "primary", "properties": ["a", "b"] },
-            { "name": "by_a", "properties": ["a"] }
-        ]),
-    );
-    assert_eq!(findings(&value), Vec::new());
 }

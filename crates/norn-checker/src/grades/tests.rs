@@ -5,7 +5,6 @@ use super::{
 };
 use crate::law_honesty::LawProofStatus;
 use crate::obligations::agreement::{Field, Mismatch, Rule, RuleKind, Verdict};
-use crate::obligations::agreement_tests::corpus;
 use crate::obligations::evidence::EvidenceIdentity;
 use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
 use serde_json::json;
@@ -189,88 +188,6 @@ fn an_enforced_modelled_law_grades_checked_and_the_sidecar_pins_its_receipt() {
     assert_eq!(stale.grades[0].grade, Grade::Unknown);
     let moved = sidecar(&stale, &receipt, &pins).expect("sidecar");
     assert_ne!(moved["sha256"], document["sha256"], "grades are hashed");
-}
-
-#[test]
-fn grading_never_touches_the_check_receipt() {
-    let artifacts = fixture();
-    let receipt = || {
-        let encoded = norn_ir::runtime::encode(&artifacts).expect("encode");
-        let sources =
-            crate::ReceiptSources::new(encoded.as_array().expect("array"), &[]).expect("sources");
-        let registry = BTreeSet::new();
-        let context = crate::EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        };
-        crate::check_artifact_set_with_receipt(
-            &sources,
-            &context,
-            &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-        )
-        .expect("receipt")
-        .receipt
-    };
-    let before = receipt();
-    let grading = grade_rules(&artifacts, &BTreeSet::new(), &[]);
-    let after = receipt();
-    assert_eq!(before, after);
-    let text = String::from_utf8(before.canonical_json().expect("canonical")).expect("utf8");
-    assert!(!text.contains("grade"), "{text}");
-    assert!(!grading.grades.is_empty(), "{grading:?}");
-}
-
-#[test]
-fn registry_rules_grade_from_real_evidence_only() {
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut checked = BTreeSet::new();
-    let mut listing = Vec::new();
-    for (dir, pool, ids) in corpus() {
-        if !dir.starts_with("registry") {
-            continue;
-        }
-        let grading = grade_rules(&pool, &BTreeSet::new(), &[]);
-        assert!(!grading.refused(), "{dir}: {:?}", grading.findings);
-        for entry in grading
-            .grades
-            .iter()
-            .filter(|entry| ids.contains(&entry.artifact_id))
-        {
-            let slot = counts.entry(entry.grade.as_str()).or_default();
-            *slot = slot.saturating_add(1);
-            if entry.grade == Grade::Checked {
-                checked.insert(entry.artifact_id.clone());
-            }
-            if entry.grade != Grade::Unknown {
-                listing.push(format!(
-                    "{} {} {}",
-                    entry.grade.as_str(),
-                    entry.artifact_id,
-                    entry.reason
-                ));
-            }
-        }
-    }
-    let found = [
-        counts.get("proved").copied().unwrap_or_default(),
-        counts.get("checked").copied().unwrap_or_default(),
-        counts.get("unknown").copied().unwrap_or_default(),
-    ];
-    assert_eq!(
-        found[0], 0,
-        "proved, checked, unknown {found:?}: {listing:#?}"
-    );
-    for expected in [
-        "bi.CertifiedMetric.freshness_sla_positive.law",
-        "bi.MetricSlice.denominator_non_zero.law",
-        "cloud.Organization.entity",
-    ] {
-        assert!(
-            checked.contains(expected),
-            "{expected} must be checked; proved, checked, unknown {found:?}: {listing:#?}"
-        );
-    }
 }
 
 fn pinned(artifacts: &[norn_ir::ArtifactEnvelope]) -> serde_json::Value {

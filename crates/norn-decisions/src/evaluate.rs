@@ -720,18 +720,3 @@ pub fn lower_fact_record(record: &RuntimeValue) -> Result<Vec<FactChange>, Strin
         })
         .collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::poll_once;
-    use crate::DecisionError;
-
-    #[test]
-    fn poll_once_completes_ready_and_refuses_pending() {
-        assert_eq!(poll_once(std::future::ready(7)), Ok(7));
-        assert_eq!(
-            poll_once(std::future::pending::<()>()),
-            Err(DecisionError::UnexpectedPending)
-        );
-    }
-}

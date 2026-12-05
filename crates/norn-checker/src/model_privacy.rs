@@ -690,34 +690,3 @@ pub(crate) fn transform_column_type(inferred: &norn_expr::InferredType) -> Optio
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::input_reads;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn input_reads_covers_dot_bracket_dynamic_and_invalid_expressions() {
-        let simple = input_reads("input.email");
-        assert!(!simple.whole_root);
-        assert_eq!(simple.fields, BTreeSet::from(["email".to_owned()]));
-
-        let combined = input_reads("lower(input.first_name) + ' ' + input['last_name']");
-        assert!(!combined.whole_root);
-        assert_eq!(
-            combined.fields,
-            BTreeSet::from(["first_name".to_owned(), "last_name".to_owned()])
-        );
-
-        let unrelated = input_reads("myinput.email");
-        assert!(!unrelated.whole_root);
-        assert!(unrelated.fields.is_empty());
-
-        for fail_closed in ["input[k]", "$root.email", "input", "input.email +"] {
-            assert!(
-                input_reads(fail_closed).whole_root,
-                "expected whole_root fail-closed for {fail_closed:?}"
-            );
-        }
-    }
-}

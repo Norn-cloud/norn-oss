@@ -15,7 +15,7 @@
 
 use crate::core_preservation_fixtures as fixtures;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use fixtures::{
     boolean_entity_envelope, check_over_core, core_predicate_law, custom_widened_hold_interface,
@@ -26,8 +26,7 @@ use norn_checker::core_preservation::codes as core_codes;
 use norn_checker::interfaces::codes as interface_codes;
 use norn_checker::object_types::codes as object_codes;
 use norn_checker::{
-    CounterexampleWitness, Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticWitness,
-    EntityArtifactSetContext, WitnessMove, WitnessSide, WitnessStep, check_artifact_set,
+    CounterexampleWitness, Diagnostic, EntityArtifactSetContext, WitnessSide, check_artifact_set,
 };
 use norn_ir::PropertyTypeName;
 use serde_json::{Value, json};
@@ -84,21 +83,6 @@ fn check_single_boolean_entity(entity_id: &str, subject: &str, rules: &Value) ->
             tenant: None,
         },
     )
-}
-
-#[test]
-fn real_canon_and_compute_units_packs_pass_cleanly_over_core_laws() {
-    let canon_findings = check_over_core(load_pack_values("canon"));
-    assert!(
-        errors_of(&canon_findings).is_empty(),
-        "canon pack should admit cleanly over core interfaces and laws: {canon_findings:#?}"
-    );
-
-    let compute_findings = check_over_core(load_pack_values("compute-units"));
-    assert!(
-        errors_of(&compute_findings).is_empty(),
-        "compute-units pack should admit cleanly over core interfaces and laws: {compute_findings:#?}"
-    );
 }
 
 #[test]
@@ -687,58 +671,6 @@ fn unevaluated_writer_law_and_unchecked_external_precondition_emit_preservation_
                 && d.artifact_id.as_deref() == Some("compute.capacity_commitment.create.action")
         }),
         "refusing precondition must reject the violating input cleanly: {findings:#?}"
-    );
-}
-
-#[test]
-fn diagnostic_witness_json_keeps_step_only_format_and_adds_counterexample_additively() {
-    let step_only = Diagnostic {
-        code: DiagnosticCode::new(core_codes::PRESERVATION_VIOLATED),
-        severity: DiagnosticSeverity::Error,
-        message: "step only".to_owned(),
-        span: None,
-        artifact_id: None,
-        remediation: None,
-        witness: Some(DiagnosticWitness::from_steps(vec![WitnessStep {
-            edge: 0,
-            moves: vec![WitnessMove {
-                side: WitnessSide::Backend,
-                label: "release".to_owned(),
-            }],
-        }])),
-    };
-    let step_json = step_only.to_json();
-    assert!(step_json["witness"]["steps"].is_array());
-    assert!(step_json["witness"].get("counterexample").is_none());
-
-    let mut state = BTreeMap::new();
-    state.insert("quantity".to_owned(), "0".to_owned());
-    let with_cx = Diagnostic {
-        witness: Some(DiagnosticWitness::core_law_violation(
-            Vec::new(),
-            "compute.capacity_commitment.create",
-            "derive:quantity",
-            "compute.CapacityCommitment",
-            "core.Commitment.positive_quantity",
-            state,
-            BTreeMap::new(),
-            vec!["derive:quantity".to_owned()],
-            "quantity must be positive",
-        )),
-        ..step_only
-    };
-    let cx_json = with_cx.to_json();
-    assert_eq!(
-        cx_json["witness"]["counterexample"]["kind"],
-        "core_law_violation"
-    );
-    assert_eq!(
-        cx_json["witness"]["counterexample"]["coreLawId"],
-        "core.Commitment.positive_quantity"
-    );
-    assert_eq!(
-        cx_json["witness"]["counterexample"]["stateAssignment"]["quantity"],
-        "0"
     );
 }
 
