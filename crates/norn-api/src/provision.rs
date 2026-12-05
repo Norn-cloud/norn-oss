@@ -24,6 +24,7 @@
 //!   different one refuses.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
 
 use http::StatusCode;
 use norn_cell::{CellError, CellStore, InstalledDefinitionInput, engine::SqlEngine};
@@ -75,6 +76,7 @@ pub struct TrustedBase {
     artifacts: Vec<ArtifactEnvelope>,
     ids: BTreeSet<String>,
     sha256: String,
+    base_only: Arc<OnceLock<Result<AdmittedSet, KernelRefusal>>>,
 }
 
 impl TrustedBase {
@@ -124,6 +126,7 @@ impl TrustedBase {
             artifacts,
             ids,
             sha256: norn_cell::retained::payload_sha256(&canonical),
+            base_only: Arc::default(),
         })
     }
 
@@ -446,9 +449,18 @@ pub fn admit_submission(
     if !base_outside.is_empty() {
         return Err(refused(base_outside));
     }
-    let mut artifacts = base.artifacts.clone();
-    artifacts.extend(tenant.iter().cloned());
-    kernel_set::admit_kernel_set_with_base(&artifacts, &base.ids).map_err(|refusal| match refusal {
+    let admitted = if tenant.is_empty() {
+        // The base and its limits are immutable. Request and scope validation
+        // above still runs for every request.
+        base.base_only
+            .get_or_init(|| kernel_set::admit_kernel_set_with_base(&base.artifacts, &base.ids))
+            .clone()
+    } else {
+        let mut artifacts = base.artifacts.clone();
+        artifacts.extend(tenant.iter().cloned());
+        kernel_set::admit_kernel_set_with_base(&artifacts, &base.ids)
+    };
+    admitted.map_err(|refusal| match refusal {
         KernelRefusal::Refused(findings) => refused(placed(&findings, &tenant)),
         KernelRefusal::Invalid(detail) => unservable(detail),
     })
@@ -547,9 +559,11 @@ pub fn provision_cell<E: SqlEngine>(
     now_ms: u64,
 ) -> Result<(CellStore<E>, ProvisionReceipt), Refusal> {
     let input = install_input(admitted, now_ms);
-    let serving = crate::action_admission::Serving::ACTIONS;
-    let model = crate::host::reopen_model(&input.canonical_set, serving)?;
-    crate::host::check_reopens(&model, &input.canonical_set, serving)?;
+    // Build the install model from the same retained bytes a restart reads.
+    let model = crate::host::reopen_model(
+        &input.canonical_set,
+        crate::action_admission::Serving::ACTIONS,
+    )?;
     let store =
         CellStore::provision_definitions(engine, model, &input, &scope.key()).map_err(|error| {
             if matches!(error, CellError::IdempotencyConflict(_)) {

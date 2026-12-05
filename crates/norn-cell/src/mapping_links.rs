@@ -594,9 +594,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         bundles: &[MappingBundle],
         commit: &CellCommit<E, C, T>,
     ) -> Result<LinkPlan, CellError> {
-        let catalog = TypeCatalog::new(self.model().object_types())
-            .with_interfaces(self.model().interfaces())
-            .with_property_types(self.model().property_types());
+        let catalog = self.model().type_catalog();
         let model = CommitModel::new(&catalog);
         let fresh_claims = self.derive_bundle_fresh_claims(bundles)?;
         let scope = self.plan_scope(bundles, &fresh_claims, model)?;

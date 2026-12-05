@@ -60,7 +60,7 @@ use norn_ir::{
 
 use crate::entity_model::{EntityContext, EntityModel, check_entity_model};
 use crate::entity_scopes::{
-    ScopeKey, check_cross_scope_duplicates, check_entity_reference_scopes,
+    ScopeKey, check_cross_scope_duplicates, check_decoded_entity_reference_scopes,
     is_redundant_unknown_after_scope, scope_key, scope_visible, scoped_path_equation_findings,
 };
 use crate::{Diagnostic, DiagnosticCode, Span};
@@ -109,19 +109,6 @@ pub fn check_artifact_set_entity_model(
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
     let mut out = check_layer_scopes(artifacts, context.tenant.map(|tenant| tenant.tenant_id));
-    let scope_errors = check_entity_reference_scopes(artifacts, context.base);
-    let scope_sites: BTreeSet<(String, String)> = scope_errors
-        .iter()
-        .filter_map(|diagnostic| {
-            Some((
-                diagnostic.artifact_id.clone()?,
-                diagnostic.span.as_ref()?.pointer.clone(),
-            ))
-        })
-        .collect();
-    out.extend(scope_errors);
-    out.extend(check_cross_scope_duplicates(artifacts, context.base));
-
     let mut findings = Vec::new();
     let mut decoded_local: Vec<(usize, EntityRoot)> = Vec::new();
     let mut scope_groups: BTreeMap<ScopeKey, (&ScopeRef, BTreeSet<&str>)> = BTreeMap::new();
@@ -155,6 +142,25 @@ pub fn check_artifact_set_entity_model(
             Decoded::NotV2 | Decoded::Invalid => None,
         })
         .collect();
+
+    let local_roots = decoded_local
+        .iter()
+        .filter_map(|(index, root)| Some((artifacts.get(*index)?, root)));
+    let base_roots = decoded_base
+        .iter()
+        .filter_map(|(index, root)| Some((context.base.get(*index)?, root)));
+    let scope_errors = check_decoded_entity_reference_scopes(local_roots, base_roots);
+    let scope_sites: BTreeSet<(String, String)> = scope_errors
+        .iter()
+        .filter_map(|diagnostic| {
+            Some((
+                diagnostic.artifact_id.clone()?,
+                diagnostic.span.as_ref()?.pointer.clone(),
+            ))
+        })
+        .collect();
+    out.extend(scope_errors);
+    out.extend(check_cross_scope_duplicates(artifacts, context.base));
 
     for (consumer_scope, owned_ids) in scope_groups.into_values() {
         let mut local = Layer::default();
@@ -516,16 +522,24 @@ pub(crate) fn decode_v2(artifact: &ArtifactEnvelope) -> Decoded {
     if !payload.is_entity_ir_v2() {
         return Decoded::NotV2;
     }
-    match serde_json::to_value(payload.to_json_value()).and_then(serde_json::from_value) {
-        Ok(
-            root @ (EntityRoot::V2(_)
-            | EntityRoot::V2Interface(_)
-            | EntityRoot::V2Extension(_)
-            | EntityRoot::V2PropertyTypes(_)
-            | EntityRoot::V2Markings(_)),
-        ) => Decoded::Root(Box::new(root)),
-        Ok(EntityRoot::V1(_)) | Err(_) => Decoded::Invalid,
-    }
+    let Ok(value) = serde_json::to_value(payload.to_json_value()) else {
+        return Decoded::Invalid;
+    };
+    // The v2 roots are disjoint and each rejects fields from the other forms.
+    // Select the strict decoder by its required member to avoid buffering the
+    // entire payload for untagged deserialization.
+    let root = if !payload.object_type.is_absent() {
+        serde_json::from_value(value).map(EntityRoot::V2)
+    } else if !payload.interface.is_absent() {
+        serde_json::from_value(value).map(EntityRoot::V2Interface)
+    } else if !payload.object_type_extension.is_absent() {
+        serde_json::from_value(value).map(EntityRoot::V2Extension)
+    } else if !payload.property_types.is_absent() {
+        serde_json::from_value(value).map(EntityRoot::V2PropertyTypes)
+    } else {
+        serde_json::from_value(value).map(EntityRoot::V2Markings)
+    };
+    root.map_or(Decoded::Invalid, |root| Decoded::Root(Box::new(root)))
 }
 
 /// Split `/<index>/rest` into the index and `/rest` (possibly empty).

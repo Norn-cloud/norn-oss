@@ -26,8 +26,8 @@ use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::entity_instance::{EffectiveCatalog, EffectiveObjectType};
 use crate::{Diagnostic, Span};
 
-pub(crate) use refs::check_entity_reference_scopes;
 pub use refs::check_entity_reference_scopes_all;
+pub(crate) use refs::{check_decoded_entity_reference_scopes, check_entity_reference_scopes};
 pub(crate) use view::{AdmissionViews, definitions_env};
 pub use view::{ScopedView, ScopedViews};
 

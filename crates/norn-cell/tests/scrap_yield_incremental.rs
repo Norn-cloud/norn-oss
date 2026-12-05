@@ -9,12 +9,11 @@
 )]
 
 use super::builders::delete_row;
+use super::common::open_unsynced_store;
 use super::query_support::*;
 use norn_cell::compute::{Engine, QueryContext, QueryResult, ivm::IncrementalQuestion};
 use norn_cell::test_door::TestCommit as _;
-use norn_cell::{
-    CellStore, CommitBatch, CommitOutcome, FactWriteRow, KnowledgeCutoff, Model, StoreOptions,
-};
+use norn_cell::{CellStore, CommitBatch, CommitOutcome, FactWriteRow, KnowledgeCutoff, Model};
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::{Decimal, FactRef};
 use norn_kernel::LogicalTime;
@@ -67,8 +66,7 @@ fn progress(store: &CellStore, context: &mut QueryContext, at: u64) {
 impl Run {
     fn new(path: &Path, writes: Vec<FactWriteRow>) -> Self {
         let (model, plan, mut context) = fixture_model();
-        let mut store =
-            CellStore::open(path, model.clone(), StoreOptions::default()).expect("open");
+        let mut store = open_unsynced_store(path, model.clone());
         store
             .commit(&CommitBatch {
                 world: WORLD.into(),
@@ -216,8 +214,7 @@ impl Run {
         drop(live);
         drop(history);
         drop(store);
-        let store = CellStore::open(&path, model.clone(), StoreOptions::default())
-            .expect("real SQLite reopen");
+        let store = open_unsynced_store(&path, model.clone());
         let resumed = Self::rebuild(store, path, model, plans, context);
         assert_eq!(
             resumed.answers(),

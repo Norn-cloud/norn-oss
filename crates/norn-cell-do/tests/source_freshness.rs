@@ -303,7 +303,9 @@ pub(crate) mod tests {
         })
     }
 
-    fn erpnext_pages(bump_modified: Option<&str>) -> BTreeMap<String, (u16, Value)> {
+    pub(crate) fn erpnext_pages(
+        bump_modified: Option<(&str, &str)>,
+    ) -> BTreeMap<String, (u16, Value)> {
         let doc: Value = serde_json::from_str(
             &std::fs::read_to_string(
                 root().join("fixtures/connectors/rest/erpnext.responses.json"),
@@ -311,20 +313,20 @@ pub(crate) mod tests {
             .expect("responses"),
         )
         .expect("json");
-        doc["pages"]
+        let mut pages: BTreeMap<_, _> = doc["pages"]
             .as_array()
             .unwrap()
             .iter()
             .map(|p| {
                 let mut body = p["body"].clone();
-                if let Some(new_prefix) = bump_modified
+                if let Some((old_prefix, new_prefix)) = bump_modified
                     && let Some(rows) = body.get_mut("data").and_then(Value::as_array_mut)
                 {
                     for row in rows {
                         if let Some(obj) = row.as_object_mut()
                             && let Some(orig) = obj.get("modified").and_then(Value::as_str)
                         {
-                            let bumped = orig.replacen("2026-11-12 17:", new_prefix, 1);
+                            let bumped = orig.replacen(old_prefix, new_prefix, 1);
                             obj.insert("modified".into(), Value::String(bumped));
                         }
                     }
@@ -334,7 +336,30 @@ pub(crate) mod tests {
                     (u16::try_from(p["status"].as_u64().unwrap()).unwrap(), body),
                 )
             })
-            .collect()
+            .collect();
+        // Keep every link referent and the terminal watermark. The REST
+        // intake suite exercises the complete multi-page Party recording.
+        let referenced_parties: BTreeSet<String> = pages
+            .iter()
+            .filter(|(dataset, _)| dataset.as_str() != "Party")
+            .filter_map(|(_, (_, body))| body["data"].as_array())
+            .flatten()
+            .filter_map(Value::as_object)
+            .flat_map(serde_json::Map::values)
+            .filter_map(Value::as_str)
+            .filter(|value| value.starts_with("demo/party/"))
+            .map(str::to_owned)
+            .collect();
+        let (_, parties) = pages.get_mut("Party").expect("recorded Party feed");
+        let rows = parties["data"].as_array_mut().expect("recorded parties");
+        let terminal = rows.last().expect("terminal party")["name"].clone();
+        rows.retain(|row| {
+            row["name"] == terminal
+                || row["custom_norn_ref"]
+                    .as_str()
+                    .is_some_and(|reference| referenced_parties.contains(reference))
+        });
+        pages
     }
 
     pub(crate) fn sync_erpnext_host(
@@ -718,7 +743,7 @@ pub(crate) mod tests {
             &host,
             &scope,
             T0.saturating_add(30_000),
-            erpnext_pages(Some("2026-11-12 18:")),
+            erpnext_pages(Some(("2026-11-12 17:", "2026-11-12 18:"))),
         );
         let second = eval_question(&host, &principals, &derived, &q);
         assert_eq!(second["freshness"], "exact", "{second}");

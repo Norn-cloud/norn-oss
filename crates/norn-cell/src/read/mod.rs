@@ -677,20 +677,19 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
             };
             let mut rendered = Vec::new();
             for values in rows {
-                let row = SqlRow(values);
-                let mut cells = Vec::with_capacity(row.0.len());
-                for (index, value) in row.0.iter().enumerate() {
+                let mut cells = Vec::with_capacity(values.len());
+                for (index, value) in values.into_iter().enumerate() {
                     let is_integer = integer_columns.get(index).copied().unwrap_or(false);
                     cells.push(match value {
                         SqlValue::Null => serde_json::Value::Null,
-                        SqlValue::Integer(number) => serde_json::Value::from(*number),
-                        SqlValue::Real(number) => serde_json::Value::from(*number),
+                        SqlValue::Integer(number) => serde_json::Value::from(number),
+                        SqlValue::Real(number) => serde_json::Value::from(number),
                         SqlValue::Text(text) if is_integer => text.parse::<i64>().map_or_else(
-                            |_invalid| serde_json::Value::String(text.clone()),
+                            |_invalid| serde_json::Value::String(text),
                             serde_json::Value::from,
                         ),
-                        SqlValue::Text(text) => serde_json::Value::String(text.clone()),
-                        SqlValue::Blob(bytes) => serde_json::Value::from(bytes.clone()),
+                        SqlValue::Text(text) => serde_json::Value::String(text),
+                        SqlValue::Blob(bytes) => serde_json::Value::from(bytes),
                     });
                 }
                 rendered.push(serde_json::Value::Array(cells).to_string());

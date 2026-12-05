@@ -166,7 +166,7 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Keep test harnesses (crates/*/tests/*.rs) at opt-level = 0 so integration
+# Keep the default test profile at opt-level = 0 so most integration
 # test binaries compile and link fast, while optimizing the hot workspace
 # library crates and inner-loop dependencies (cached in remote mbx).
 # debug-assertions and overflow-checks stay enabled everywhere.
@@ -188,6 +188,9 @@ opt-level = 1
 [profile.test.package.norn-checker]
 opt-level = 1
 
+[profile.test.package.norn-ui-checker]
+opt-level = 1
+
 [profile.test.package.norn-kernel]
 opt-level = 1
 
@@ -201,6 +204,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.test.package.norn-cell]
+opt-level = 1
+
+[profile.test.package.norn-cell-do]
 opt-level = 1
 
 # Hot test-runtime dependencies: optimizing these inner-loop crates cuts
