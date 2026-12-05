@@ -13,8 +13,6 @@ use norn_kernel::{
 };
 use serde::{Deserialize, Serialize};
 
-// A small approval lifecycle: submit → (approve | timeout).
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
     Draft,
@@ -68,7 +66,6 @@ fn entropy_id(entropy: &Entropy) -> String {
 }
 
 fn notify(obs: &Observations) -> Command<Cmd> {
-    // Identity derives from recorded entropy, never from an ambient source.
     let id = entropy_id(&obs.entropy);
     Command {
         id: CommandId(format!("notify-{id}")),
@@ -302,12 +299,8 @@ fn destination_cas_pins_immutable_input_identity() {
         serde_json::from_value::<FreshnessPolicy>(json).unwrap(),
         cas
     );
-    // Destination CAS alone is not a valid policy: the input identity is
-    // mandatory, so a reconciler can never accept a result on the version
-    // check only.
     let version_only = serde_json::json!({"destination_cas": {"expected": 4}});
     assert!(serde_json::from_value::<FreshnessPolicy>(version_only).is_err());
-    // Same destination version, different inputs: distinct policies.
     let other = FreshnessPolicy::DestinationCas {
         inputs: InputIdentity("sha256:inputs-b".into()),
         expected: OwnerVersion(4),
@@ -340,7 +333,6 @@ fn envelope_limits_serialize_as_fixed_width_integers() {
     };
     let text = serde_json::to_string(&max).unwrap();
     assert_eq!(serde_json::from_str::<EnvelopeLimits>(&text).unwrap(), max);
-    // Values wider than u32 are rejected on every host, native or wasm32.
     let too_wide = serde_json::json!({
         "max_output_bytes": 0,
         "max_events": 4_294_967_296_u64,

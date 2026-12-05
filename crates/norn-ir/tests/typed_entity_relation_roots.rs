@@ -141,8 +141,6 @@ fn v2_entity_fixture_decodes_into_the_v2_root() {
     assert_eq!(root.object_kind(), Some("retail.Sku"));
     assert!(root.mutation_authority().is_none());
 
-    // The object type is exactly the EntityIR v2 definition, plus the link
-    // that replaces the v1 relation fixture.
     let mut expected: ObjectTypeDef =
         serde_json::from_str(SKU_OBJECT_TYPE).expect("sku object type should decode");
     assert_eq!(expected.links, []);
@@ -156,7 +154,6 @@ fn v2_entity_fixture_decodes_into_the_v2_root() {
     assert_eq!(link.cardinality.to, Multiplicity::One);
     assert_eq!(link.cardinality.from, Multiplicity::Many);
 
-    // The lenient envelope root keeps the v2 wire bytes and knows the form.
     let envelope: ArtifactEnvelope =
         serde_json::from_str(V2_ENTITY_FIXTURE).expect("v2 envelope should decode");
     let ArtifactPayload::Entity(lenient) = &envelope.payload else {
@@ -215,7 +212,6 @@ fn the_two_entity_forms_are_disjoint_and_closed() {
     assert!(decodes::<EntityRootV2>(v2.clone()));
     assert!(!decodes::<EntityRootV1>(v2.clone()));
 
-    // v1 members are not v2 members, and vice versa.
     for (member, value) in [
         ("objectKind", json!("retail.Sku")),
         ("fields", json!({})),
@@ -236,7 +232,6 @@ fn the_two_entity_forms_are_disjoint_and_closed() {
         assert!(!decodes::<EntityRootV1>(payload), "v1 with {member}");
     }
 
-    // Only the `2.0` version literal selects v2.
     let mut payload = v2.clone();
     payload["entityVersion"] = json!("1.0");
     assert!(!decodes::<EntityRoot>(payload));
@@ -247,7 +242,6 @@ fn the_two_entity_forms_are_disjoint_and_closed() {
         .remove("objectType");
     assert!(!decodes::<EntityRoot>(payload));
 
-    // v1 field definitions are closed per type: `values` only on `enum`.
     let mut payload = v1_payload();
     payload["fields"]["total"]["values"] = json!(["x"]);
     assert!(!decodes::<EntityRootV1>(payload));
@@ -367,8 +361,6 @@ fn v2_definition_forms_decode_into_their_roots_and_are_disjoint() {
     assert_eq!(form.markings[0].id.as_str(), "pii.contact");
     assert_eq!(root.object_kind(), None);
 
-    // Exactly one definition member: two do not decode, and neither does an
-    // object type's mutation authority on another form.
     let object_type = payload_json(V2_ENTITY_FIXTURE)["objectType"].clone();
     for (mut payload, member, value) in [
         (interface.clone(), "objectType", object_type),
@@ -393,7 +385,6 @@ fn v2_definition_forms_decode_into_their_roots_and_are_disjoint() {
         assert!(!decodes::<EntityRoot>(payload), "{member}");
     }
 
-    // The lenient envelope root knows every member.
     for source in [SET_INTERFACE, SET_EXTENSION, SET_CATALOG] {
         let envelope: ArtifactEnvelope =
             serde_json::from_str(source).expect("envelope should decode");

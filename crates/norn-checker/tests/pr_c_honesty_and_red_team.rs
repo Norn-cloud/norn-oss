@@ -304,14 +304,12 @@ fn law_honesty_distinguishes_enforced_from_declared_only() {
             .contains("temporal")
     );
 
-    // Excepted predicate laws ARE folded and enforced on commit by `governing_laws.rs`.
     assert_eq!(
         by_id("hr.Shift.max_span").enforcement,
         LawEnforcementStatus::Enforced
     );
     assert_eq!(by_id("hr.Shift.max_span").reason, None);
 
-    // Excepted invariant-reference laws remain declared-only (refused at runtime).
     assert_eq!(
         by_id("hr.Shift.inv_with_exception").enforcement,
         LawEnforcementStatus::DeclaredOnly
@@ -480,7 +478,6 @@ fn red_team_counts_only_protected_fields_as_sod() {
         })
     };
     for (label, policy_id, title, rules, self_ratifiable) in [
-        // `requester` is NOT protected (caller-writable); `requester != principal.id` MUST NOT count as SoD!
         (
             "unprotected `requester` ne principal.id must not suppress self_ratifiable",
             "hr.order.unprotected_sod",

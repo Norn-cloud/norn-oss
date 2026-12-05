@@ -520,7 +520,6 @@ mod tests {
         .unwrap();
         let root_frontier = session.inspect(Some(ROOT), "frontier", None).unwrap();
 
-        // 1) Authz refusal populates `authorization` with RuleDenied + Denied.
         let denied = session
             .step(Some(ROOT), step_doc("auditor", "viewer", "k-deny", 50))
             .unwrap();
@@ -551,8 +550,6 @@ mod tests {
             root_frontier
         );
 
-        // 2) Forking from parent world(1) with a precondition refusal keeps parent frontier immutable
-        //    and records the matched authorization rule on the precondition refusal trace.
         let precond = session
             .step(Some(WorldId(1)), step_doc("alice", "approver", "k-pre", 0))
             .unwrap();
@@ -569,7 +566,6 @@ mod tests {
                 && entry.get("ruleId").and_then(RuntimeValue::as_str) == Some("allow_approver")
         }));
 
-        // 3) Forking from parent world(1) with an admitted step MUST NOT mutate root or parent frontier.
         let admitted = session
             .step(Some(WorldId(1)), step_doc("alice", "approver", "k-ok", 50))
             .unwrap();

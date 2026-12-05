@@ -78,8 +78,6 @@ struct Ledger {
 
 type Rows = BTreeMap<Vec<String>, Vec<SqlValue>>;
 
-// The whole row is compared, including revision, commit identity and exact text.
-// Keys select correspondence only; missing and surplus rows both refuse.
 fn key(row: &[SqlValue], count: usize) -> Result<Vec<String>, CellError> {
     row.iter()
         .take(count)
@@ -152,8 +150,6 @@ impl RowsUndo {
 
 struct LedgerUndo {
     existed: bool,
-    // The kernel's per-request state, excluding its accumulated balance map
-    // and immutable definition. Those are journaled at their write sites.
     previous: QuantityState,
     definition_changed: bool,
     defined_at: i64,
@@ -394,7 +390,6 @@ impl ReplayWake<'_> {
                 state.identity_exists = ledger.postings.contains_key(posting_id);
             }
         }
-        // Reuse the ruled pure kernel: no SQL projection participates in admission.
         let plan = prepare_quantity(request, state, body.logical_time)
             .map_err(|_invalid_history| QuantityError::Corrupt)?;
         if result
@@ -448,7 +443,6 @@ impl ReplayWake<'_> {
                 to_i64(value.version, "quantity balance version")?.into(),
             ];
             balance_undo.put(balances, 5, row.clone())?;
-            // History's primary key includes the revision (column 7).
             row.push(seq.into());
             let mut history_key = key(&row, 5)?;
             history_key.push(value.version.to_string());

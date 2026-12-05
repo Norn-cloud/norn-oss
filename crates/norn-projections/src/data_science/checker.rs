@@ -245,22 +245,11 @@ pub fn check_statistical_study_with_policy(
     let study_sha256 = hash_study_input(input)?;
     let mut findings = Vec::new();
 
-    // 1. Temporal leakage (ASOF-KNOWLEDGE-1)
     check_temporal_leakage(input, &mut findings);
-
-    // 2. Unhandled censoring & observation bounds
     check_censoring(input, &mut findings);
-
-    // 3. Insufficient n/p ratio
     check_sample_ratio(input, policy, &mut findings);
-
-    // 4. Severe collinearity via exact correlation / Gram-matrix VIF inversion
     let computed_vifs = check_collinearity(input, policy, &mut findings);
-
-    // 5. Post-treatment collider variables included as controls
     check_colliders(input, &mut findings);
-
-    // 6. A/B Experiment Sample Ratio Mismatch & preregistration
     let (srm_chi_squared, srm_p_value) = check_experiment(input, policy, &mut findings);
 
     let refused = findings

@@ -43,6 +43,9 @@ tasks:
       - "~:refresh"
     outputs:
       - "target/moon/cli/norn"
+    options:
+      mutex: native-cargo
+      priority: high
   native:
     script: |
       set -euo pipefail
@@ -57,6 +60,9 @@ tasks:
     outputs:
       - "target/moon/native/norn"
       - "target/moon/native/norn-dev-host"
+    options:
+      mutex: native-cargo
+      priority: high
   test:
     command: "bash scripts/ci/rust-nextest.sh all"
     inputs:
@@ -98,6 +104,8 @@ tasks:
       - "$NORN_CI_CRATES"
     deps:
       - "scripts:fixtures"
+    options:
+      mutex: native-cargo
   features:
     command: "bash scripts/ci/features.sh"
     inputs:
@@ -108,6 +116,7 @@ tasks:
     deps:
       - "scripts:fixtures"
     options:
+      mutex: native-cargo
       runFromWorkspaceRoot: true
   duckdb:
     command: "bash scripts/ci/duckdb.sh"
@@ -133,6 +142,8 @@ tasks:
       - "$NORN_CI_CRATES"
     deps:
       - "~:refresh"
+    options:
+      mutex: native-cargo
   doc:
     script: |
       set -euo pipefail
@@ -145,3 +156,5 @@ tasks:
       - "$NORN_CI_CRATES"
     deps:
       - "~:refresh"
+    options:
+      mutex: native-cargo

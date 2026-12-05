@@ -160,10 +160,8 @@ pub const fn may_reference(from: &ArtifactKind, to: &ArtifactKind) -> bool {
         Law, Mapping, Model, Policy, Relation, Rule, Setting, SourceSchema, Widget,
     };
     match from {
-        // A model reads object types; nothing references a model yet.
         Entity | Model => matches!(to, Entity),
         DefinedConcept => matches!(to, Entity | DefinedConcept),
-        // A catalog labels definitions; nothing references a catalog.
         Labels => matches!(to, Entity | Action | Rule | Law | Widget),
         Relation => matches!(to, Entity | Relation),
         Derived => matches!(to, Entity | Relation | Derived),
@@ -701,8 +699,6 @@ fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
     dependencies
         .chain(members)
         .filter(|reference| {
-            // A same-version self-dependency is a T2 finding; a pack listing
-            // itself is kept and reported as a cycle by the resolver.
             let self_dependency = !reference.pack_member
                 && reference.artifact_id == artifact.artifact_id
                 && reference.version == artifact.version;

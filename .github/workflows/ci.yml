@@ -121,7 +121,6 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
       # On pull requests, skip full single-threaded wasm LTO and wasm-opt -Oz:
       # parity tests check behavior, while main and release builds keep full LTO + wasm-opt.
       CARGO_PROFILE_WASM_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}

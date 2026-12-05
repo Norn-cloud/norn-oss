@@ -39,7 +39,6 @@ impl ActionAuthorizer for Allow {
     }
 }
 
-// The host's existing action idempotency record is infrastructure, not a business writer.
 fn audit_type() -> ObjectTypeDef {
     let mut object: ObjectTypeDef =
         serde_json::from_value(json!({"name": ACTION_CALL_TYPE})).expect("audit type");

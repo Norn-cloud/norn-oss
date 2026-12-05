@@ -149,8 +149,6 @@ impl BoundedVfs {
         let prefix_with_slash = format!("{root_virtual}/");
         self.validate_mount_root(&root_virtual, &prefix_with_slash, allow_effect_root)?;
 
-        // Compute pinned quotas excluding any prior files under `prefix_with_slash`
-        // that this exact-prefix mount will atomically replace on commit.
         let mut retained_count: usize = 0;
         let mut retained_bytes: usize = 0;
         for (existing_path, existing_content) in &self.pinned_files {
@@ -164,11 +162,7 @@ impl BoundedVfs {
             path: disk_dir.display().to_string(),
             reason: err.to_string(),
         })?;
-        // The walk below opens `canonical_root` without following links, so checking the
-        // resolved root here leaves no window for a swap to redirect the mount. `bound` is the
-        // caller's already-resolved root and is not re-resolved.
         if let Some(bound) = boundary {
-            // Off Unix the walk is by pathname, so a confined mount cannot be made safe.
             if cfg!(not(unix)) {
                 return Err(AuthoringError::InvalidPath {
                     path: disk_dir.display().to_string(),
@@ -467,8 +461,6 @@ fn visit_unix_entry(
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file_flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
 
-    // On filesystems without `d_type`, inspect the entry with `statat(AT_SYMLINK_NOFOLLOW)`
-    // before opening so special files (FIFOs, devices, sockets, symlinks) never reach `openat`.
     let resolved_type = if entry_type == FileType::Unknown {
         let st = statat(ctx.fd, entry_name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
             AuthoringError::Io {
@@ -605,8 +597,6 @@ fn verify_same_regular_file(
             reason: "opened path is no longer a regular file".to_owned(),
         });
     }
-    // Stable Rust std does not expose Windows file-index/volume-serial without `unsafe`;
-    // compare size and modification time between `lstat` and `fstat` as a best-effort check.
     if lstat.len() != fstat.len() || lstat.modified().ok() != fstat.modified().ok() {
         return Err(AuthoringError::Io {
             path: full_path.display().to_string(),

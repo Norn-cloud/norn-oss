@@ -298,8 +298,6 @@ fn expect(fact: (&str, &str, u64)) -> norn_kernel::FactExpectation {
     }
 }
 
-// ---------------------------------------------------------------- freshness
-
 #[test]
 fn result_reconciliation_tolerates_unrelated_commits() {
     let mut case = case("wasm");
@@ -541,8 +539,6 @@ fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
     .run();
 }
 
-// ---------------------------------------------------- authorization, fences
-
 #[test]
 fn result_reconciliation_rechecks_authorization_at_completion() {
     let case = case("wasm");
@@ -571,7 +567,6 @@ fn result_reconciliation_fences_cancelled_and_superseded_generations() {
     assert_eq!(refused_cancel.classification, Classification::Superseded);
     assert_eq!(refused_cancel.reason, RefusalReason::Cancelled);
 
-    // A late attempt of generation 1 after the command was re-issued at 2.
     let mut reissued = case("wasm");
     let late = reissued.receipt.clone();
     repin(&mut reissued, |invocation| invocation.run.generation = 2);
@@ -588,17 +583,13 @@ fn result_reconciliation_fences_cancelled_and_superseded_generations() {
             current: Generation(2)
         }
     );
-    // The current generation's own result is still accepted.
     accepted(run(&reissued));
 
-    // A generation that was never dispatched is not this command's.
     let mut future = case("wasm");
     future.receipt.run.generation = 5;
     let refused_future = refused(run(&future));
     assert_eq!(refused_future.reason, RefusalReason::NotOwned);
 }
-
-// ------------------------------------------------ destination CAS (image A/B)
 
 #[test]
 fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
@@ -660,8 +651,6 @@ fn result_reconciliation_keeps_append_only_observations() {
     assert!(acceptance.reads.is_empty() && acceptance.destination.is_none());
 }
 
-// ------------------------------------------- deadline, binding, provenance
-
 #[test]
 fn result_reconciliation_applies_the_deadline_policy() {
     let case = case("wasm");
@@ -703,7 +692,6 @@ fn completion_requires_a_bound_authenticated_in_scope_receipt() {
             "tenant",
             "world",
         ] {
-            // The profile binding is valid before each independent change.
             let mut receipt = case.receipt.clone();
             let mut scope = context(ReconcilePolicy::DEFAULT);
             let mut executor = Some(case.receipt.provenance.executor.as_str());
@@ -787,8 +775,6 @@ fn completion_requires_a_bound_authenticated_in_scope_receipt() {
         }
     }
 }
-
-// --------------------------------------- CAS on the in-memory reference host
 
 type Cell = MemoryCell<String, FunctionInvocation, FunctionReceipt>;
 
@@ -931,7 +917,6 @@ fn result_reconciliation_cas_refuses_a_change_between_check_and_commit() {
             Vec::new(),
         )
         .expect("commit");
-    // A concurrent writer changes the conversation the token pinned.
     cell.commit(norn_kernel::CellCommit {
         writes: vec![put("crm.Conversation", "conv-42", 1, "closed")],
         events: vec!["closed".to_owned()],
@@ -948,8 +933,6 @@ fn result_reconciliation_cas_refuses_a_change_between_check_and_commit() {
         "no transition from the stale result"
     );
 
-    // Reconciled again, the result is stale: recorded, consumed, and the
-    // command is re-issued at the next generation in the same commit.
     let refused = refused(reconcile_in(&cell, &case));
     assert_eq!(refused.classification, Classification::Stale);
     let next = refused.reschedule.expect("reschedule");
@@ -969,8 +952,6 @@ fn result_reconciliation_cas_refuses_a_change_between_check_and_commit() {
     assert_eq!(cell.outbox().len(), 1);
     assert_eq!(cell.outbox()[0].generation, Generation(2));
 }
-
-// ------------------------------------------------------------------ fan-in
 
 fn children() -> BTreeMap<CommandId, Generation> {
     ["a", "b", "c"]
@@ -1195,7 +1176,6 @@ fn result_reconciliation_binds_only_accepted_results_into_the_vertical_flow() {
     let manifest = repo_json("fixtures/function/manifest.wasm.json");
     let invocation = repo_json("fixtures/function/invocation.wasm.json");
 
-    // Start: the flow dispatches the Function exactly as the invocation pins it.
     let case = case("wasm");
     let run_id = invocation["run"]["id"].as_str().expect("run id");
     let mut run_state = None;
@@ -1220,8 +1200,6 @@ fn result_reconciliation_binds_only_accepted_results_into_the_vertical_flow() {
     );
     let waiting = run_state.clone();
 
-    // One delivery path for every receipt: reconcile, bind only an accepted
-    // result as the rule's `result` event, and deliver it to the Run.
     let deliver = |reconciliation: &Reconciliation,
                    receipt: &FunctionReceipt,
                    run_state: &mut Option<serde_json::Value>|
@@ -1234,8 +1212,6 @@ fn result_reconciliation_binds_only_accepted_results_into_the_vertical_flow() {
         (facts, commands)
     };
 
-    // A same-attempt proposal refused for freshness, delivered while the Run
-    // awaits it: classified stale, never bound, the Run unchanged.
     let mut moved = case.clone();
     moved.view.set("crm.Conversation", "conv-42", 8);
     let stale = run(&moved);
@@ -1249,7 +1225,6 @@ fn result_reconciliation_binds_only_accepted_results_into_the_vertical_flow() {
         "a stale proposal does not advance the Run"
     );
 
-    // The fresh delivery is accepted and bound: the Run completes on its route.
     let fresh = run_with(
         &case,
         &case.receipt,
@@ -1269,7 +1244,6 @@ fn result_reconciliation_binds_only_accepted_results_into_the_vertical_flow() {
         serde_json::json!({ "route": "orders", "intent": "order.modify" })
     );
 
-    // The redelivery is a duplicate: never bound, the Run unchanged.
     let mut redelivered = case.clone();
     redelivered.state = accepted_state;
     let duplicate = run(&redelivered);

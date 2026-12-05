@@ -69,7 +69,6 @@ pub(crate) fn check_mapping_artifacts_in<'a>(
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, base, &BTreeSet::new()));
     let mut out = Vec::new();
-    // One deterministic work ceiling across every required path obligation.
     let work = crate::consistency::chase::AdmissionWork::new(100_000);
     for artifact in artifacts {
         if artifact.kind() == ArtifactKind::Mapping
@@ -190,7 +189,6 @@ fn missing_path_bindings(
             else {
                 continue;
             };
-            // Malformed declarations already refuse ordinary entity admission.
             let Ok(declared) = serde_json::to_value(value)
                 .and_then(serde_json::from_value::<Vec<norn_ir::entity::PathEquation>>)
             else {
@@ -262,7 +260,6 @@ fn path_findings(
                             Span::pointer("/pathMappings"),
                         )]
                     })?;
-                // Reserve bytes before cloning, including repeated catalog IDs.
                 norn_canonical::meter_json_verbatim(work, entity).map_err(|cause| {
                     vec![error(
                         crate::consistency::codes::CHASE_REFUSED,
@@ -291,8 +288,6 @@ fn path_findings(
                 ChaseBudget::default(),
                 work,
             )?;
-            // The mapping envelope commits the declaration; catalog envelope
-            // hashes commit the exact equations and link contracts checked.
             let mut pins: Vec<_> = source
                 .iter()
                 .chain(&target)
@@ -563,7 +558,6 @@ fn layer_members(
     let catalog = ScopedView::of(layer, &[], base, &BTreeSet::new()).into_catalog();
     let mut members = BTreeSet::new();
     for reference in pack.artifacts {
-        // Nested pack/extension contracts need retained closure, not guessed scope.
         if reference.kind == PackArtifactKind::BusinessPack {
             return None;
         }

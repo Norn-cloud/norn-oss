@@ -193,7 +193,6 @@ fn identity(id: &str) -> bool {
 /// # Errors
 /// Unsupported or excessive definitions are refused.
 pub fn check_quantity_pack_bounds(pack: &LedgerPackIr) -> Result<(), QuantityError> {
-    // Cardinalities come first: do not traverse an oversized nested collection.
     if pack.units.is_empty()
         || pack.units.len() > MAX_QUANTITY_PACK_MEMBERS
         || pack.layers.len() > MAX_QUANTITY_PACK_MEMBERS
@@ -212,7 +211,6 @@ pub fn check_quantity_pack_bounds(pack: &LedgerPackIr) -> Result<(), QuantityErr
     {
         return Err(QuantityError::InvalidContract);
     }
-    // Byte lengths are checked without cloning, formatting or parsing input.
     let oversized = |value: &str| value.len() > MAX_QUANTITY_IDENTIFIER_BYTES;
     let oversized_integer = |value: &str| value.len() > MAX_QUANTITY_INTEGER_BYTES;
     if oversized(&pack.pack_id)
@@ -474,8 +472,6 @@ fn subtract_legs(
     Ok(())
 }
 
-// Funding remains per (account, unit, layer); other reservations' pending
-// incoming quantities never finance this vector.
 fn funding(
     legs: &[EvaluatedLedgerLeg],
     pack: &LedgerPackIr,
@@ -819,8 +815,6 @@ pub fn prepare_quantity(
     } else {
         BTreeMap::new()
     };
-    // A subset can change the netted hold of keys outside its own outgoing
-    // legs. Read and fence the full remainder and validate its new funding.
     for key in old_holds.keys().chain(new_holds.keys()) {
         changes.entry(key.clone()).or_default();
     }
@@ -921,8 +915,6 @@ pub fn prepare_quantity(
             },
         );
     }
-    // Q1: a Reserve stores its vector twice (legs and remaining); refuse any
-    // record its own reader would refuse before it reaches the store.
     if plan
         .reservation
         .as_ref()

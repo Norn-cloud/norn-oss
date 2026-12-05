@@ -60,7 +60,6 @@ fn cell_local_read_envelope_captures_local_frontier_and_existing_authority_pins(
     let mut host = host();
     let key = FactKey::new("demo.Item", "item");
     let authority = binding();
-    // Unknown types refuse rather than issue incomplete evidence.
     assert!(host.read_envelope(&key, &authority).is_err());
     let key = norn_testkit::cell_host::law_key(1);
     let authority = CommitBinding {

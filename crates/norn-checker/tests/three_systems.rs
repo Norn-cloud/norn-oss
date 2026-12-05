@@ -594,8 +594,6 @@ fn three_systems_derive_exactly_the_canon_flow_sums() {
         ("canon.Holding", "quantity", "observed_at", true),
         ("canon.Holding", "stock_cost", "observed_at", true),
         ("canon.Posting", "amount", "occurred_at", false),
-        // A settlement is summed per currency by its optional event's time; one
-        // without an event is counted as unlinked, never bucketed.
         (
             "canon.SettlementObservation",
             "amount",
@@ -625,11 +623,9 @@ fn three_systems_derive_exactly_the_canon_flow_sums() {
             .as_ref()
             .is_some_and(|params| params.semantic_model.0 == "canon.Holding");
         let expected: &[&str] = match candidate.definition.type_params.expr.as_deref() {
-            // On-hand and available holdings never add (THREE-SYSTEMS.md).
             Some("quantity") if holding => &["unit", "currency", "quantity_basis"],
             Some("quantity") => &["unit", "currency"],
             Some("amount") => &["currency"],
-            // A stock's cost is held per its currency source.
             Some("stock_cost") => &["cost_currency"],
             _ => &[],
         };
@@ -699,7 +695,6 @@ fn every_currency_enum_and_code_set_is_the_one_iso_4217_list() {
             }
         }
     }
-    // Four canon enums and nine pack code sets (three per ERP, one Shopify, one per sandbox).
     assert_eq!(lists.len(), 13, "{lists:?}");
     let first = lists[0].1.clone();
     assert_eq!(first.len(), 176);

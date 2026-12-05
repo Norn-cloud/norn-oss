@@ -83,7 +83,6 @@ pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
         }
         None => {}
     }
-    // A fresh file has no format yet and creates its tables with `p:` names.
     if meta("format")?.is_some() {
         let schema = model.schema();
         let tables = schema
@@ -123,9 +122,6 @@ pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
                 .iter()
                 .filter(|(_, physical)| present.contains(*physical))
                 .count();
-            // Every property column of a table is raw, or every one is generated, or the
-            // table does not exist yet. Anything else is refused before the marker is
-            // written, and the open transaction rolls back any rename already made.
             match (raw, generated) {
                 (0, 0) if present.is_empty() => continue,
                 (0, all) if all == renames.len() => continue,
@@ -295,16 +291,11 @@ fn law_input_changed(
     let Some(previous_catalog) = previous_catalog else {
         return Ok(true);
     };
-    // A type the host adds to the model (the kernel's own, never an
-    // artifact's) has no effective contract to compare; its declaration,
-    // compared above, is the whole of it.
     if candidate_catalog.object_type_named(name).is_some()
         && effective_property_contract_changed(name, previous_catalog, candidate_catalog)?
     {
         return Ok(true);
     }
-    // A law set that cannot be resolved is treated as changed: its subjects
-    // are evaluated, and each live object then fails closed as unchecked.
     Ok(
         match (
             previous.governing_laws(name),
@@ -423,8 +414,6 @@ pub(crate) fn validate_candidate_laws<E: SqlEngine>(
         .with_interfaces(candidate.interfaces())
         .with_governing_laws(candidate.law_artifacts())
         .with_property_types(candidate.property_types());
-    // The links the candidate's laws read; when they cannot be resolved,
-    // every subject with laws is rechecked (fail closed).
     let index = norn_kernel::governing_laws::link_law_index(&catalog).ok();
     let mut changed = BTreeSet::new();
     for object_type in candidate.object_types() {
@@ -450,16 +439,14 @@ pub(crate) fn validate_candidate_laws<E: SqlEngine>(
     let mut subjects = Vec::new();
     for object_type in candidate.object_types() {
         let name = &object_type.name;
-        // Before backfill, a type the installed model lacks has no live objects.
         if (!post_backfill && !previous.has_type(name.as_str()))
-            // A law set that cannot be resolved still selects its subject:
-            // each live object of it is then refused as unchecked.
-            || catalog.governing_laws(name).is_ok_and(|laws| laws.is_empty())
+            || catalog
+                .governing_laws(name)
+                .is_ok_and(|laws| laws.is_empty())
         {
             continue;
         }
         let mut selected = changed.contains(name);
-        // A type it extends (a link its laws read may be declared there).
         let mut parent = object_type.extends.clone();
         while !selected && let Some(next) = parent {
             selected = changed.contains(&next);
@@ -516,9 +503,6 @@ pub(crate) fn validate_candidate_laws<E: SqlEngine>(
                 if world != crate::MAIN_WORLD {
                     continue;
                 }
-                // An object its findings hold back (quarantined) is not
-                // admitted data: the laws already refuse it. One whose
-                // standing cannot be decided is refused as unchecked.
                 let mut object = match reader.authoritative_object(&world, &name, &id) {
                     Ok(Some(object)) => object,
                     Ok(None) => continue,
@@ -635,7 +619,6 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
 ) -> Result<(), CellError> {
     reconcile_indexes(engine, previous, candidate, MigrationMode::Apply)?;
     identity_indexes::drop_obsolete_tables(engine, previous, candidate)?;
-    // Drop empty link structures before object tables they reference.
     for table in &previous.schema().link_tables {
         if candidate
             .schema()
@@ -661,8 +644,6 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
         }
     }
 
-    // Tables are emitted in dependency order. Existing names are no-ops;
-    // new tables are created with the candidate projection in full.
     for table in &candidate.schema().object_tables {
         if previous
             .schema()
@@ -700,7 +681,6 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
         MigrationMode::Apply,
     )?;
 
-    // New indexes are last so an index may refer to an added column.
     for table in &candidate.schema().object_tables {
         for statement in table.statements.iter().skip(1) {
             engine.execute_batch(statement)?;
@@ -760,8 +740,6 @@ fn validate_candidate_invariants<E: SqlEngine>(
 
     for object_type in candidate.object_types() {
         let name = object_type.name.as_str();
-        // A newly admitted type has no live objects under the prior model,
-        // and its projected table does not exist during read-only preflight.
         if !previous.has_type(name) {
             continue;
         }
@@ -825,12 +803,6 @@ fn validate_candidate_invariants<E: SqlEngine>(
         if !changed {
             continue;
         }
-        // Adding, changing, or removing a quality-only declaration does not
-        // change the install-time integrity contract. Skip its live-row scan
-        // entirely so quality expectations cannot refuse an install through
-        // the evaluator's row or fuel budgets. Changed temporal contracts
-        // still scan implicit integrity checks; changed property contracts
-        // also recheck any active integrity declarations.
         let candidate_has_integrity = !candidate_integrity_signature.is_empty();
         if !(integrity_changed
             || temporal_contract_changed
@@ -2235,9 +2207,6 @@ fn check_new_acyclic_roles<E: SqlEngine>(
         }
     }
     for ((owner, role), changed_types) in changed {
-        // A role may have edges stored on several concrete source tables.
-        // Only this declaring relation participates. Same-name members on
-        // unrelated types are independent graphs and spend no proof budget.
         let mut graph = BTreeMap::<(String, FactKey), BTreeSet<(String, FactKey)>>::new();
         let mut starts = BTreeSet::new();
         let mut scanned = 0usize;
@@ -2271,8 +2240,6 @@ fn check_new_acyclic_roles<E: SqlEngine>(
                     "acyclic proof exceeds the 8 MiB migration scan byte limit".to_owned(),
                 ));
             }
-            // The same bounded endpoint authority refuses inconsistent or
-            // dangling metadata before it can be mistaken for a graph proof.
             scan_link_endpoints(engine, previous, table, candidate_catalog)?;
             let mut cursor = None;
             loop {
@@ -2321,8 +2288,6 @@ fn check_new_acyclic_roles<E: SqlEngine>(
                 }
             }
         }
-        // Iterative DFS with gray/black states: linear in the bounded graph,
-        // avoids recursive stack growth and refuses any reachable cycle.
         let mut done = BTreeSet::new();
         for start in starts {
             let mut active = BTreeSet::new();
@@ -3117,7 +3082,6 @@ fn check_removed_properties<E: SqlEngine>(
     Ok(())
 }
 
-// Presence may safely relax; multiplicity and storage continue to match.
 fn compatible_link_cardinality(
     old: norn_ir::LinkCardinality,
     new: norn_ir::LinkCardinality,
@@ -3200,9 +3164,6 @@ fn reconcile_indexes<E: SqlEngine>(
                     return Err(refused(format!("changing index `{name}` is not additive")));
                 }
             } else {
-                // Binding property indexes are optional read access paths,
-                // not constraints on live data. Removing a widget query must
-                // be able to retire them during ordinary readmission.
                 let optional_binding_index = name
                     .starts_with(&format!("{table}/binding-property/"))
                     && statement.starts_with("CREATE INDEX IF NOT EXISTS ");
@@ -3492,8 +3453,6 @@ fn fill_overflow_defaults<E: SqlEngine>(
 
         let page_row_count = metadata_rows.len();
 
-        // Admit each row's stored payload and its concrete defaults before
-        // fetching any overflow JSON.
         let mut page_bytes = 0u64;
         let mut rowids = Vec::with_capacity(metadata_rows.len());
         let mut concrete_types = Vec::with_capacity(metadata_rows.len());
@@ -3651,8 +3610,6 @@ fn overflow_metadata_projection(
             quote_identifier(OVERFLOW_COLUMN)
         )
     } else {
-        // ALTER TABLE creates the first overflow column with '{}'. The
-        // preview must charge the same bytes as the later apply pass.
         "2".to_owned()
     }))
     .collect::<Vec<_>>()

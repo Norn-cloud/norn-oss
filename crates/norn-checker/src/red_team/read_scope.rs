@@ -618,8 +618,6 @@ fn shared_missing_constraints(read: &AccessRule, writes: &[&AccessRule]) -> Vec<
     let Some(first) = writes.first() else {
         return Vec::new();
     };
-    // Conjunct inclusion establishes the direction of the comparison. A write
-    // that lacks a read restriction makes the rules incomparable here.
     if !writes.iter().all(|write| {
         read.scope
             .dimensions

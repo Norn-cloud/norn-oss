@@ -339,9 +339,6 @@ fn collect_ts_import_closure(
     budget: &mut InvocationBudget,
 ) -> Result<(Vec<PathBuf>, Vec<LoadedFile>), AuthoringFailure> {
     let package_hint_path = inputs.package_hint_path;
-    // Confined: imports open from the session root's handle by a lexically folded
-    // workspace-relative path, so moving a source directory mid-resolution cannot turn a
-    // `..` into a walk across the root.
     let confined_root = boundary_root
         .map(|root| -> Result<(TrustedDir, PathBuf), AuthoringFailure> {
             let base = std::fs::canonicalize(base_dir.display_path()).map_err(|err| {

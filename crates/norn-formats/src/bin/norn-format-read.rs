@@ -115,14 +115,11 @@ fn read(manifest: &Manifest, originals: &Path) -> Result<SourceSchemaIr, String>
     if !manifest.originals_base.ends_with('/') {
         return Err("originalsBase must end with `/`".into());
     }
-    // A running total stops reading at the bundle limit, so N pins never hold
-    // N times the file limit in memory.
     let mut total = 0_usize;
     let mut seen = std::collections::BTreeSet::new();
     let bytes = pins
         .iter()
         .map(|pin| {
-            // A repeated pin is refused before its file is read again.
             if !seen.insert(pin.path.as_str()) {
                 return Err(format!("duplicate pinned path {}", pin.path));
             }
@@ -199,8 +196,6 @@ fn outside_repository(target: &Path, manifest_path: &Path) -> Result<(), String>
         };
         probe = parent;
     };
-    // The target's own location decides too: a manifest outside any
-    // repository must not disable the restriction.
     if repository_of(&resolved).is_some()
         || repository_of(manifest_path).is_some_and(|repo| resolved.starts_with(&repo))
     {

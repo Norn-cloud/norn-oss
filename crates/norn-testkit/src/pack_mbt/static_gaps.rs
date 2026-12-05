@@ -419,7 +419,6 @@ fn collect_action_written_fields(pack: &AdmittedPack) -> BTreeMap<String, BTreeS
             }
         }
     }
-    // An admitted mapping writes its target's mapped fields from source evidence.
     for (object_type, fields) in &pack.mapping_writes {
         written
             .entry(object_type.clone())
@@ -579,7 +578,6 @@ fn effective_properties<'a>(
     let mut seen_props = BTreeSet::new();
     let mut effective_props = Vec::new();
     let concrete_chain = super::object_type_ancestors(pack, object_type);
-    // Pass 1: concrete `extends` chain preserves parent default / read-only metadata.
     for def in &concrete_chain {
         for prop in &def.properties {
             if seen_props.insert(prop.id.as_str()) {
@@ -591,7 +589,6 @@ fn effective_properties<'a>(
             }
         }
     }
-    // Pass 2: interface contracts add interface-only properties without shadowing concrete ones.
     for owner in super::object_type_interfaces(pack, &concrete_chain) {
         for prop in &owner.properties {
             if seen_props.insert(prop.id.as_str()) {
@@ -775,11 +772,6 @@ fn high_impact_reason(action: &ActionRoot, target_is_immutable: bool) -> Option<
     {
         return Some("declared monetary effect".to_owned());
     }
-    // Mutable draft creation and host-authenticated receipt confirmations are
-    // not human approval decisions, so skip the name-based heuristic for them
-    // while still flagging CreateOnly writes to immutable records (e.g. posting
-    // an immutable journal entry) and honoring explicit irreversible/destructive/
-    // monetary declarations above (DX-9).
     if !target_is_immutable
         && action.quantity_effect.is_none()
         && matches!(
@@ -801,8 +793,6 @@ fn high_impact_reason(action: &ActionRoot, target_is_immutable: bool) -> Option<
     ) {
         return None;
     }
-    // Match on tokens of the action verb segment (final `.` segment), never on
-    // entity nouns such as `payroll`, `payslip`, or `payout` in earlier segments (DX-9).
     let verb = action
         .action_id
         .rsplit('.')

@@ -198,7 +198,6 @@ fn parse_node(
     let mut declarations = Vec::new();
     for attribute in start.attributes() {
         let attribute = attribute.map_err(|e| e.to_string())?;
-        // quick-xml 0.42 stores names and values as UTF-8 text: no decoding step.
         let key = attribute.key.as_ref().to_owned();
         let value = attribute
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
@@ -213,8 +212,6 @@ fn parse_node(
             attrs.push((key, value));
             continue;
         };
-        // Reserved-namespace rules govern namespace declarations only; an
-        // ordinary attribute such as `xs:import/@namespace` may name them.
         if (prefix == "xml" && value != XML_NS)
             || prefix == "xmlns"
             || (prefix != "xml" && value == XML_NS)
@@ -243,8 +240,6 @@ fn parse_node(
         if bindings.scopes > MAX_SCOPES {
             return Err("namespace binding limit".into());
         }
-        // Redeclarations count too: the chain a lookup walks then holds at
-        // most `MAX_IN_SCOPE` entries, however deeply prefixes are shadowed.
         let bound = inherited.bound.saturating_add(declarations.len());
         if bound > MAX_IN_SCOPE {
             return Err("namespace binding limit".into());
@@ -326,7 +321,6 @@ fn parse(file: XsdFile<'_>, budget: &mut BundleBudget) -> Result<Vec<XsdNode>, S
             }
             Event::CData(text) => {
                 if let Some(node) = stack.last().and_then(|i| nodes.get_mut(*i)) {
-                    // The section's text as written, as 0.41's `decode()` returned it.
                     node.text.push_str(&text);
                 }
             }
@@ -471,7 +465,6 @@ impl SchemaImporter for XsdReader {
             diagnostics: Vec::new(),
             loss_report: LossLedger::new().finish(),
         };
-        // Pins and sizes first: unadmitted bytes never reach the XML parser.
         let result = if let Err(error) = admit(files, config, Some(&output.provenance.inputs)) {
             for element in inventory_of(files, None) {
                 ledger.declare(element);
@@ -531,8 +524,6 @@ fn lower(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // Pins are computed from the exact input bytes in caller order. Frame the
-    // verbatim paths and byte counts with each fixed-width hex SHA-256 digest.
     let mut bundle = Sha256::new_with_prefix(b"norn:xsd-bundle:v2\0");
     for input in &output.provenance.inputs {
         let path_len = u64::try_from(input.name.len()).map_err(|error| error.to_string())?;
@@ -832,7 +823,6 @@ fn required(node: &XsdNode, index: &BTreeMap<&str, &XsdNode>) -> Result<bool, St
     if node.is("attribute") {
         return Ok(node.attr("use") == "required");
     }
-    // `required` means non-null: a nillable element may carry a nil value.
     if matches!(node.attr("nillable").trim(), "true" | "1") {
         return Ok(false);
     }
@@ -935,8 +925,6 @@ mod decoding_tests {
 
     #[test]
     fn attribute_values_resolve_references_and_normalize_whitespace() {
-        // Entity and character references resolve; a literal tab or newline becomes a
-        // space (attribute-value normalization), a referenced tab stays a tab.
         let xml = format!(
             "{OPEN}<xs:simpleType name=\"S\"><xs:restriction base=\"xs:string\">\
              <xs:enumeration value=\"a&amp;b&lt;c&#x41;&#9;d\te\nf\r\ng\"/>\

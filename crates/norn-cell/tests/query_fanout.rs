@@ -88,7 +88,6 @@ fn query_fanout_unspecified_expanded_tag_grain_refuses_before_execution() {
     definitions[0].norn.safe_aggregation = Some(SafeAggregation::Symmetric);
     let findings =
         admit(&definitions, &expanded, &catalog, 100).expect_err("unqualified linked buckets");
-    // Refused by name at the path: a linked bucket is only a linked time.
     assert!(
         findings
             .iter()

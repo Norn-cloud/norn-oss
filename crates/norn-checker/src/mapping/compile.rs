@@ -295,9 +295,6 @@ impl<'a> IndexedEntitlementDocuments<'a> {
     }
 }
 
-// A permission snapshot runs as one synchronous checker operation. Keep
-// join comparisons, join-key index entries, and materialized rows bounded
-// across every entitlement map, rather than giving each map a fresh allowance.
 const MAX_ENTITLEMENT_JOIN_COMPARISONS: usize = 100_000;
 const MAX_ENTITLEMENT_INDEXED_DOCUMENTS: usize = 100_000;
 const MAX_ENTITLEMENT_JOIN_INDEX_ENTRIES: usize = 100_000;
@@ -647,9 +644,6 @@ fn compile_entitlement_map(
         .map(|(attribute, expression)| Ok((attribute.clone(), compile(expression)?)))
         .collect::<Result<BTreeMap<_, _>, Box<Diagnostic>>>()?;
     let action_id = format!("{}.{}.observe", artifact.artifact_id, map.id);
-    // A Missing rule is a coverage declaration only. It emits no entitlement
-    // record and therefore must not add an unused observe action to the
-    // admitted action catalog.
     let action = if map.coverage.status == EntitlementCoverageStatus::Missing {
         None
     } else {
@@ -711,9 +705,6 @@ fn entitlement_observe_action_root(
     object_type: &ObjectTypeName,
     entity: (&str, &str),
 ) -> Result<ActionRoot, String> {
-    // Match observe_action_root: Core json-ext properties use the admitted
-    // bounded JSON type union, and enums use string inputs. The Core entity
-    // and typed entitlement boundary retain the value/variant constraints.
     let root = json!({
         "actionId": action_id,
         "title": "Import Norn entitlement",
@@ -1082,8 +1073,6 @@ where
     let mut links: Vec<CompiledLink> = Vec::new();
     for entry in entries {
         if let Some(link) = links.iter_mut().find(|link| link.link == entry.link) {
-            // Full admission proves these nullable chunks are complete, disjoint
-            // and target the same relationship before compilation reaches here.
             link.chunks.push(entry.expression);
             for field in entry.source_fields {
                 if !link.source_fields.contains(&field) {
@@ -1233,9 +1222,6 @@ fn observe_action_root(
         let input_schema = if matches!(ty, Type::Json)
             || matches!(ty, Type::Optional(inner) if matches!(**inner, Type::Json))
         {
-            // `Type::Json` is an opaque but bounded `RuntimeValue`. Encode its
-            // complete value domain using JSON Schema's standard `type` union
-            // rather than `{}`, which the closed `ActionIR` dialect rejects.
             json!({ "type": ["null", "boolean", "number", "string", "array", "object"] })
         } else {
             let kind = input_schema_type(ty).ok_or_else(|| property.as_str().to_owned())?;
@@ -1871,10 +1857,6 @@ impl CompiledMapping {
         if !findings.is_empty() {
             return Err(findings);
         }
-        // Validate ownership from the key itself. This recognizes retired map
-        // ids under the same stable mapping/source namespace, allowing map
-        // removal or renames to revoke prior rows without trusting a caller's
-        // map label as proof of ownership.
         for (map_id, keys) in previously_owned_entitlements {
             for key in keys {
                 if self.owned_entitlement_map_id(key).as_deref() != Some(map_id.as_str()) {
@@ -1908,8 +1890,6 @@ impl CompiledMapping {
             if map.observe_action.is_empty() {
                 continue;
             }
-            // Intermediate rows are released after each map; comparisons and
-            // index allocations remain bounded across the whole snapshot.
             join_budget.intermediate_rows = 0;
             let rows = match entitlement_rows(map, &document_index, &mut join_budget) {
                 Ok(rows) => rows,
@@ -1958,8 +1938,6 @@ impl CompiledMapping {
         if !failures.is_empty() {
             return Err(failures);
         }
-        // Do not allocate ordinary observe upserts until all permission joins
-        // have passed the shared budget and produced a complete result.
         let mut records = self.apply(documents, recorded_at)?;
         records.extend(entitlement_records);
         let mut deletes = Vec::new();
@@ -2018,10 +1996,6 @@ impl CompiledMapping {
                 return Ok(None);
             }
         }
-        // A missing/null source identity is an unresolvable candidate, not a
-        // reason to abort a complete reconciliation and preserve an old
-        // grant. Well-typed but unmapped external principals likewise produce
-        // no candidate below.
         let Ok(raw_grantee_key) = row_text(row, &map.grantee_key) else {
             return Ok(None);
         };
@@ -2780,9 +2754,6 @@ fn entitlement_source_identity(
         return Ok(None);
     };
     let visible = utf8_prefix(&visible, visible_budget);
-    // Keep normal source identities readable and byte-for-byte stable. Long
-    // tokens retain a UTF-8-safe visible prefix, while the digest always
-    // commits to the complete primary/join tuple.
     Ok(Some(format!("{visible}{suffix}")))
 }
 
@@ -3218,7 +3189,6 @@ pub(super) fn conform(
     use norn_canonical::JsonValue as Json;
     match (raw, ty) {
         (None | Some(Json::Null), Type::Optional(_)) => Ok(Value::Null),
-        // Frappe returns `""` for an unset `Select` or `Date`.
         (Some(Json::String(empty)), Type::Optional(inner))
             if empty.is_empty() && matches!(**inner, Type::Enum { .. } | Type::Date) =>
         {
@@ -3255,8 +3225,6 @@ pub(super) fn conform(
             norn_ir::Decimal::parse_wire(text).map_err(|failure| failure.to_string())?;
             number_value(text)
         }
-        // Derivation::V1DecimalText: the plain-text grammar it shipped with;
-        // other text falls through to the generic refusal below.
         (Some(Json::String(text)), Type::Number | Type::Decimal { .. })
             if derivation == Derivation::V1DecimalText
                 && norn_ir::Decimal::is_wire_decimal(text) =>
@@ -3264,9 +3232,6 @@ pub(super) fn conform(
             number_value(text)
         }
         (Some(Json::Bool(flag)), Type::Bool) => Ok(Value::Bool(*flag)),
-        // A declared child table is typed for the checker only; at runtime
-        // its rows convert exactly as opaque JSON does, so bounds and nested
-        // maps see the same value either way.
         (Some(value), Type::Json) | (Some(value @ Json::Array(_)), Type::List(_)) => {
             any_value(value)
         }
@@ -3623,7 +3588,6 @@ mod conform_tests {
                 "{text:?}"
             );
         }
-        // A source field typed `decimal` reads as a number.
         assert_eq!(
             conform(
                 Some(&Json::String("7800.00".to_owned())),
@@ -3633,7 +3597,6 @@ mod conform_tests {
             .unwrap(),
             number_value("7800.00").unwrap()
         );
-        // Text stays text for an integer.
         assert!(
             conform(
                 Some(&Json::String("5".to_owned())),

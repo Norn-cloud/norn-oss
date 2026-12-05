@@ -120,8 +120,6 @@ impl Graph {
                 .iter()
                 .filter(|blocked| blocked.from == row)
                 .min_by_key(|blocked| blocked.laws.len());
-            // A stuck row with exits that are themselves stuck is reported only where the
-            // cause is: a deadlock, or a cycle that never ends (a bottom component).
             let bottom =
                 outcome.deadlock || closure(&forward, row).is_subset(&closure(&backward, row));
             if core.is_none() && !bottom {

@@ -1084,8 +1084,6 @@ pub fn import_osi(
                 "Import requires one explicitly bound semantic model",
             )]
         })?;
-    // Near-identity native export import: reconstruct policies from explicit bindings,
-    // then compare the *entire* stripped projection before admitting it.
     if model
         .datasets
         .iter()
@@ -1103,7 +1101,6 @@ pub fn import_osi(
         }
         return Ok(generated);
     }
-    // Imported table names and SQL sources never become a second ontology.
     for (index, dataset) in model.datasets.iter().enumerate() {
         if !binding.datasets.contains_key(&dataset.name) {
             return Err(vec![gap(
@@ -1159,7 +1156,6 @@ pub fn import_osi(
                     "Import profile requires exactly one ANSI_SQL expression",
                 )]
             })?;
-        // This bounded recognizer is intentionally not a SQL parser or execution engine.
         let grammar = regex_lite::Regex::new(r"^\s*(SUM|COUNT|AVG|MIN|MAX)\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*$").map_err(|e| vec![gap(&at, e.to_string())])?;
         let captures = grammar.captures(&dialect.expression).ok_or_else(|| vec![gap(&format!("{at}/expression/dialects/0/expression"), "Opaque expression: only a single bound dataset.property aggregate is imported without DBT metadata")])?;
         let dataset = captures.get(2).map_or("", |m| m.as_str());

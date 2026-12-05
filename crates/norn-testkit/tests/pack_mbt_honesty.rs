@@ -964,7 +964,6 @@ proptest! {
         scale in 0u32..=18u32,
         depth in 1usize..=256usize,
     ) {
-        // 1. Exact i64 values strictly beyond IEEE-754 ±2^53 safe integers.
         for n in [large_pos, large_neg] {
             let dec = Decimal::parse_wire(&n.to_string())
                 .map_err(|err| TestCaseError::fail(format!("parse int {n}: {err}")))?;
@@ -976,7 +975,6 @@ proptest! {
             prop_assert_eq!(decoded, rv);
         }
 
-        // 2. Arbitrary Decimal wire strings roundtrip without float coercion.
         let wire = decimal_wire_text(mantissa, scale);
         let dec = Decimal::parse_wire(&wire)
             .map_err(|err| TestCaseError::fail(format!("parse_wire {wire}: {err}")))?;
@@ -987,7 +985,6 @@ proptest! {
             .map_err(|err| TestCaseError::fail(format!("decode dec {wire}: {err}")))?;
         prop_assert_eq!(decoded_dec, rv_dec);
 
-        // 3. Valid JSON nesting depths 1..=256 encode and decode structurally intact.
         let deep = nested_value(depth);
         let encoded_deep = canonical_json_exact_of(&deep)
             .map_err(|err| TestCaseError::fail(format!("canonical depth {depth}: {err}")))?;

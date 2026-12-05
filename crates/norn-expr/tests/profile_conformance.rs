@@ -32,7 +32,6 @@ use norn_expr::{
     validate_unary_evaluation_source,
 };
 use norn_ir::{ObjectTypeDef, ResourceLimitProfile, TimezonePolicy};
-use norn_testkit::hegel;
 
 /// The Norn1 hash of `PROFILE.md`, pinned with the profile id: editing the
 /// profile without bumping `CHECKER_PROFILE` (and re-pinning) fails here.
@@ -619,10 +618,11 @@ fn temporal_arithmetic_is_checked_and_projects_canonical_strings() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn year_zero_wire_values_evaluate_as_temporals() {
-    use hegel::generators::integers;
     use norn_expr::temporal::{canonical_timestamp, validate_date};
+    use norn_testkit::hegel::{self, generators::integers};
 
     hegel::Hegel::new(|tc| {
         let day = tc.draw(integers::<u8>().min_value(1).max_value(29));
@@ -650,8 +650,6 @@ fn year_zero_wire_values_evaluate_as_temporals() {
 fn types_have_no_residual_any_or_dynamic_reads() {
     admitted("input.o.x", &Type::text());
     admitted("input.o['x']", &Type::text());
-    // Mandatory F2 counterexample: upstream strict analysis types this as
-    // Number with no diagnostics.
     refused(
         "input.o[input.s] - 1",
         &Type::Number,
@@ -667,11 +665,8 @@ fn types_have_no_residual_any_or_dynamic_reads() {
 
 #[test]
 fn map_iteration_order_is_never_observable() {
-    // Mandatory counterexample: `keys` over a 40-key record (eight observed
-    // orders upstream before deterministic-maps) is outside the profile.
     refused("keys(input.o)", &Type::Json, OUTSIDE);
     refused("map(keys(input.o), #)", &Type::Json, OUTSIDE);
-    // Lists keep their order.
     admitted("map(input.xs, # * 2)", &Type::Number.list());
     assert_eq!(
         eval(
@@ -692,7 +687,6 @@ fn numbers_are_exact_or_a_typed_error() {
             Value::object([("a", num(a)), ("b", num(b))]),
         )
     };
-    // Mandatory: 2^53 + 1 round-trips exactly.
     assert_eq!(
         sum("9007199254740993", "0").unwrap(),
         num("9007199254740993")
@@ -702,8 +696,6 @@ fn numbers_are_exact_or_a_typed_error() {
         num("9007199254740993")
     );
     assert_eq!(sum("0.1", "0.2").unwrap(), num("0.3"));
-    // Checked decimal arithmetic can reduce scale. Ties round to even;
-    // explicit round() below instead rounds half away from zero.
     let tiny = "0.0000000000000000000000000001";
     for (factor, expected) in [
         ("0.5", "0"),
@@ -719,12 +711,10 @@ fn numbers_are_exact_or_a_typed_error() {
             num(expected)
         );
     }
-    // Beyond the 96-bit decimal: rejected as a value, never rounded.
     assert!(matches!(
         "79228162514264337593543950336".parse::<Number>(),
         Err(ExprError::InvalidNumber { .. })
     ));
-    // Division rounds to the engine's 28 fractional digits (pinned).
     assert_eq!(
         eval(
             "input.a / input.b",
@@ -733,7 +723,6 @@ fn numbers_are_exact_or_a_typed_error() {
         .unwrap(),
         num("0.3333333333333333333333333333")
     );
-    // Rounding mode (pinned).
     assert_eq!(eval("round(2.5, 0)", Value::Null).unwrap(), num("3"));
     assert_eq!(eval("round(-2.5, 0)", Value::Null).unwrap(), num("-3"));
     assert_eq!(eval("trunc(2.567, 2)", Value::Null).unwrap(), num("2.56"));
@@ -790,7 +779,6 @@ fn scientific_literals_are_refused_before_evaluation() {
     ] {
         refused(source, &Type::Json, OUTSIDE);
     }
-    // The same source-literal check covers decision-table unary cells.
     let unary = UnaryTest::compile(">= 0.00000000000000000000000000001e0").unwrap();
     let findings = check_unary_with(&unary, &probe_env(), &Type::Number, &roomy_limits())
         .expect_err("inexact scientific unary cell must not be admitted");
@@ -799,7 +787,6 @@ fn scientific_literals_are_refused_before_evaluation() {
             .iter()
             .any(|d| d.code == codes::UNSUPPORTED_CONSTRUCT)
     );
-    // A spelling inside text is not a numeric token.
     admitted("'1e0'", &Type::text());
     admitted("0.0000000000000000000000000001", &Type::Number);
 }
@@ -829,7 +816,6 @@ fn evaluation_source_validation_reuses_exact_literal_and_structural_bounds() {
         );
     }
 
-    // The engine parser rejects an overflowing mantissa before exposing an AST.
     let diagnostics = validate_evaluation_source("79228162514264337593543950336", &limits)
         .expect_err("overflowing mantissa must be rejected");
     assert!(
@@ -927,7 +913,6 @@ fn runtime_errors_are_typed_never_silent() {
         matches!(overflow, Err(ExprError::Evaluation { .. })),
         "{overflow:?}"
     );
-    // Budget exhaustion is typed too.
     let exhausted = Expression::compile("map([0..1000], # * 2)")
         .unwrap()
         .evaluate(&Value::Null, EvaluationBudget::new(10));

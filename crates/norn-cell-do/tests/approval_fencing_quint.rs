@@ -184,9 +184,6 @@ impl Replay {
     /// The model's step from `before` to `after`, `at` naming it.
     fn step(&mut self, at: &str, before: &Value, after: &Value) {
         if int(after, "revisions") > int(before, "revisions") {
-            // The writer the model's action version names: a revision that
-            // changes the action installs the other writer, any other one
-            // reinstalls the current writer unchanged.
             let action = str_map(&after["active"])["action"]
                 .as_i64()
                 .expect("version");
@@ -202,8 +199,6 @@ impl Replay {
             return;
         }
         if int(after, "issuerChanges") > int(before, "issuerChanges") {
-            // The issuer's grant alone: the cell keeps no membership store,
-            // so nothing changes until the requester's next token.
             self.counts.issuer_changes = self.counts.issuer_changes.saturating_add(1);
             return;
         }
@@ -301,14 +296,10 @@ impl Replay {
                 }
                 (200, json!({ "committed": true, "state": "committed" }))
             }
-            // The denial records nothing: the approval stays not executed
-            // and the melt absent.
             ("approved", 403) => {
                 self.counts.denied = self.counts.denied.saturating_add(1);
                 (404, not_executed())
             }
-            // The stale approval is never consumed: it stays not executed,
-            // the melt absent, and the call waits on the fresh decision.
             ("parked", 202) => {
                 self.decision.insert(c, fresh.expect("the fresh decision"));
                 self.counts.reparked = self.counts.reparked.saturating_add(1);

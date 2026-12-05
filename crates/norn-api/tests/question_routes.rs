@@ -291,8 +291,6 @@ fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
                     frontier: single.body.commit_seq,
                 });
                 cutoff_receipt = Some(single.hash.clone());
-                // The as-of instant and the historical clock are the cutoff's
-                // knowledge time, one second after K1.
                 plan = asof_plan(&store, &plan, "2026-10-26T00:00:01Z");
                 context.now_ms = single.body.logical_time;
             }
@@ -300,7 +298,6 @@ fn configured(mode: Mode) -> (DevHost<NativeEngine>, Runtime) {
         Mode::Fresh => context.now_ms = context.now_ms.checked_add(1000).expect("fresh clock"),
         Mode::Stale => context.now_ms = context.now_ms.checked_add(6000).expect("stale clock"),
         Mode::Incomplete => {
-            // An incomplete source watermark, not a caller exclusion (DATA-QUARANTINE).
             for watermark in context
                 .watermarks
                 .values_mut()
@@ -796,8 +793,6 @@ fn with_value_events(historical: bool) -> (DevHost<NativeEngine>, Runtime, Chain
         })
         .expect("K2 with a set event");
     let head = store.verified_head().expect("K2 head");
-    // The precondition of the oracle: the new head chains exactly one event,
-    // carrying the restricted value, from a predecessor the reader saw.
     assert!(predecessor.seq > 0, "K1 chains its created events");
     assert_eq!(Some(head.seq), predecessor.seq.checked_add(1));
     let entries = store.read().ledger(head.seq).expect("ledger");
@@ -1101,8 +1096,6 @@ fn the_public_lineage_handle_is_keyed_and_not_a_guessing_oracle() {
     let (host, runtime) = configured(Mode::Live);
     let answer = fixture_answer(&host, Some("reader"), &runtime).expect("answer");
     let answer = answer.live().expect("live");
-    // The internal pin, recomputed from the same rows restored unredacted: an
-    // identically seeded store, the reader's context, every row visible.
     let (mut store, plan, _) = fixture();
     store
         .commit(&crate::cell_fixture::writes(
@@ -1129,7 +1122,6 @@ fn the_public_lineage_handle_is_keyed_and_not_a_guessing_oracle() {
         keyed_lineage_handle(&[8; 32], &internal)
     );
     assert_eq!(answer.lineage_ref.len(), 64);
-    // The internal pin (what a guesser would compute) does not open a trace.
     assert!(fixture_trace(&host, &trace_query(&internal), Some("reader"), &runtime).is_err());
     let trace = fixture_trace(
         &host,
@@ -1318,8 +1310,6 @@ fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
             })
             .collect()
     };
-    // Every pack at once over the core base packs implement, as the registry's
-    // admission test checks them (registry standards such as iso4217 are not installed).
     let mut set: Vec<norn_ir::ArtifactEnvelope> = [
         "core.Change.interface",
         "core.Evidence.interface",
@@ -1397,7 +1387,6 @@ fn no_listed_metric_names_an_internal_encoding_in_any_pack() {
             assert_eq!(summary.time_property.as_deref(), Some(expected));
         }
     }
-    // The posting and settlement sums of the three systems take their event's time.
     assert!(linked > 0);
 }
 
@@ -2012,7 +2001,6 @@ fn a_question_trace_projects_marked_values_and_withholds_digest_and_source() {
     let raw_head = store.verified_head().expect("head").hash;
     let host = question_host(store);
     let runtime = Runtime::new(plan, context);
-    // `auditor` holds whole-world Population, Values, and Sources grants.
     let answer = fixture_answer(&host, Some("auditor"), &runtime)
         .expect("question over unmarked fields answers cleanly");
     let answer = answer.live().expect("live");

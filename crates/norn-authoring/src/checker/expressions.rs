@@ -12,8 +12,6 @@ use super::{Ctx, FileWalk};
 impl FileWalk<'_> {
     pub(super) fn expr(&mut self, expr: P<Node>, mut ctx: Ctx) {
         let kind = expr.kind();
-        // Only calls (and transparent wrappers) can occupy an effect position;
-        // the operands of every other expression are data.
         if ctx.effect()
             && kind != Kind::CallExpression
             && kind != Kind::ParenthesizedExpression
@@ -519,7 +517,6 @@ impl FileWalk<'_> {
                 &format!("`.{prop_name}` is a host property, not a declared data path"),
             );
         }
-        // `ns.name` through a namespace import of a local module.
         if self.diagnostics.len() == before
             && ctx.flow()
             && let Some(decl) = resolved.declaration

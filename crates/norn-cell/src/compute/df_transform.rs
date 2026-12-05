@@ -67,7 +67,6 @@ impl<E: SqlEngine> CellStore<E> {
         scope: &str,
         access: impl FnMut(&ObjectRecord) -> Result<RowAccess, CellError>,
     ) -> Result<TransformResult, CellError> {
-        // Lower first: an unsupported plan refuses before any read.
         let lowered = lower::lower(plan)?;
         self.evaluate_transform_with(
             plan,
@@ -141,8 +140,6 @@ async fn execute(
             | Spec::Union { .. }
             | Spec::Dedupe { .. }) => node(&ctx, input, derived, &tables).await?,
         };
-        // A node past the bound refuses the whole result, as the exact
-        // engine's does; no node computes more than one row past it.
         if table.rows() > MAX_ROWS {
             return Err(bounded());
         }

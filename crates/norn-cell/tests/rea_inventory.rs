@@ -361,7 +361,6 @@ fn writer_helpers(
     helpers
 }
 
-// The fixture supplies scoped principal/grant inputs to the real Cedar PDP.
 struct Principals {
     pdp: Pdp,
 }

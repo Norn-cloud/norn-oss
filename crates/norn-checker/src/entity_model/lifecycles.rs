@@ -108,8 +108,6 @@ impl<'a> Checker<'a, '_> {
                 && let States::Enum(states) = states(member)
             {
                 let mut machine = Machine::declared(lifecycle, states);
-                // Guards conjoin: an inherited guard a (rejected) redeclaration
-                // drops still applies.
                 if let Some(wide) = inherited.machines.get(property) {
                     conjoin_machine(&mut machine, wide);
                 }
@@ -178,8 +176,6 @@ impl<'a> Checker<'a, '_> {
         for (position, lifecycle) in def.lifecycles.iter().enumerate() {
             let position = position.to_string();
             let at = [base, &["lifecycles", position.as_str()]].concat();
-            // Guards are expression sites: checked even when the rest of the
-            // lifecycle is skipped (a duplicate or invalid property).
             self.check_guards(&at, lifecycle);
             if !declared.insert(&lifecycle.property) {
                 self.out.push(error(
@@ -197,7 +193,6 @@ impl<'a> Checker<'a, '_> {
             };
             let clean = self.check_declaration(&at, lifecycle, &states);
             if clean {
-                // The declaration's own shape; malformed members are local.
                 let findings = crate::lifecycle_soundness::check_declaration(lifecycle, &states);
                 self.soundness(&at, findings);
             }
@@ -206,9 +201,6 @@ impl<'a> Checker<'a, '_> {
                 self.check_default(&at, &["initial"], lifecycle, member, &machine);
             }
             if clean {
-                // Soundness and structure hold of the effective machine: the
-                // inherited triggers, modes, guards, endings, events and
-                // compensation apply with the redeclaration's own.
                 let effective = self.machines(&def.name);
                 let machine = effective.get(&lifecycle.property).unwrap_or(&machine);
                 let findings =
@@ -245,8 +237,6 @@ impl<'a> Checker<'a, '_> {
                 span_at(base, &["implements", pos.as_str()]),
             ));
         }
-        // An interface lifecycle governs a stored property: reject an
-        // implementing type that satisfies the property with a computed one.
         let mut reported_computed: BTreeSet<&'a PropertyId> = BTreeSet::new();
         for &(pos, iface_def) in &inherited.direct_new_interfaces {
             let (iface_machines, _) = self.interface_machines(&iface_def.name);
@@ -583,9 +573,6 @@ impl<'a> Checker<'a, '_> {
     /// satisfiable on a runtime object.
     fn check_path_properties(&mut self, at: &[&str], machine: &Machine<'a>) {
         for property in &machine.path_properties {
-            // A subtype may remove the target from its enum. The inherited
-            // law then holds vacuously. Locally declared names were checked
-            // against the enum by check_declaration.
             if !machine.states.contains(&property.target.as_str()) {
                 continue;
             }
@@ -900,8 +887,6 @@ mod tests {
     #[test]
     fn effective_lifecycle_guards_conjoin_along_inheritance() {
         assert_eq!(effective_guards(&["a", "b"]), ["a", "b"]);
-        // A redeclaration that drops the inherited guard is rejected, and the
-        // effective machine still keeps it.
         assert_eq!(effective_guards(&[]), ["a"]);
         assert_eq!(effective_guards(&["b"]), ["a", "b"]);
     }

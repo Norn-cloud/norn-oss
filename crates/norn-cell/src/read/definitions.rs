@@ -67,8 +67,6 @@ pub(crate) fn refuse_stale_model(
 pub(crate) fn validate_active_definition_pointer(
     engine: &impl SqlEngine,
 ) -> Result<Option<u64>, CellError> {
-    // One statement pins both values to the same SQLite snapshot, including
-    // when another CellStore installs definitions on a separate connection.
     let (active, latest): (Option<i64>, Option<i64>) = engine.query_row(
         &format!(
             "SELECT (SELECT \"version\" FROM \"{DEFINITION_ACTIVE}\" WHERE \"id\" = 1), \

@@ -80,7 +80,6 @@ fn json_text_round_trips_exactly() {
         RuntimeValue::from_json_text(&written).expect("re-parses"),
         value
     );
-    // Strings are kept verbatim (a decomposed "é" stays decomposed).
     let decomposed = RuntimeValue::from_json_text("\"Cafe\u{301}\"").expect("parses");
     assert_eq!(decomposed.as_str(), Some("Cafe\u{301}"));
 }
@@ -106,10 +105,7 @@ fn nested_in_typed_data_and_in_memory_values() {
         serde_json::from_str::<Fact>(&text).expect("re-decodes"),
         fact
     );
-    // An inexact number inside typed data is a decode error, not a rounding.
     assert!(serde_json::from_str::<Fact>(r#"{"values":{},"total":1e40}"#).is_err());
-    // From an in-memory `serde_json::Value`: integers exact, floats by their
-    // shortest round-trip text.
     let from_value: RuntimeValue =
         serde_json::from_value(serde_json::json!({ "a": 1, "b": 0.1 })).expect("decodes");
     assert_eq!(
@@ -130,8 +126,6 @@ fn hashing_is_norn1_over_exact_decimals() {
         canonical,
         br#"{"a":"x","b":1.5,"c":0.3000000000000000000000000001}"#
     );
-    // The same bytes as Norn1 over the text, and as the generic
-    // `canonical_json_of` over the serde form.
     assert_eq!(
         canonical,
         norn_ir::canonical::canonicalize_json(text).expect("norn1")
@@ -140,8 +134,6 @@ fn hashing_is_norn1_over_exact_decimals() {
         canonical,
         norn_ir::canonical::canonical_json_of(&value).expect("serde")
     );
-    // Pinned Norn1 bytes and hash of the golden document (native and wasm32
-    // must agree).
     let corpus = golden();
     let value = RuntimeValue::from_json_text(include_str!("golden/runtime-decimals-document.json"))
         .expect("parses");
@@ -173,8 +165,6 @@ fn ir_numbers_convert_by_shortest_text() {
 
 #[test]
 fn an_in_memory_serde_json_value_never_silently_rounds() {
-    // Text serialization is exact; a `serde_json::Value` cannot hold every
-    // decimal, so building one fails loudly instead of rounding.
     let exact = RuntimeValue::from_json_text(r#"{"price":0.3000000000000000000000000001}"#)
         .expect("parses");
     assert!(serde_json::to_value(&exact).is_err());
@@ -182,7 +172,6 @@ fn an_in_memory_serde_json_value_never_silently_rounds() {
         serde_json::to_string(&exact).expect("text"),
         r#"{"price":0.3000000000000000000000000001}"#
     );
-    // Decimals that `f64` holds exactly (in JSON terms) convert.
     let short =
         RuntimeValue::from_json_text(r#"{"price":0.3,"big":9007199254740992}"#).expect("parses");
     let value = serde_json::to_value(&short).expect("converts");
@@ -194,7 +183,6 @@ fn an_in_memory_serde_json_value_never_silently_rounds() {
         serde_json::from_value::<RuntimeValue>(value).expect("back"),
         short
     );
-    // Integers in u64 range are exact `serde_json` integers; beyond, refused.
     let integer = RuntimeValue::from_json_text("9007199254740993").expect("parses");
     assert_eq!(
         serde_json::to_value(&integer).expect("u64").as_u64(),
@@ -206,8 +194,6 @@ fn an_in_memory_serde_json_value_never_silently_rounds() {
 
 #[test]
 fn binary_conversion_never_reparses_through_serde_json() {
-    // `0.9999999999999999` is an exact f64 shortest text; serde_json's own
-    // default float parser would read its raw token as 1.0.
     let value = RuntimeValue::from_json_text(
         r#"{"x":0.9999999999999999,"list":[0.9999999999999999],"nested":{"y":0.9999999999999999}}"#,
     )
@@ -238,7 +224,6 @@ fn a_pointer_selects_an_array_item_only_by_an_rfc_6901_index() {
     for pointer in ["/01", "/+1", "/-1", "/00", "/", "/2"] {
         assert_eq!(at(pointer), None, "{pointer}");
     }
-    // `01` is still an object member's name.
     let object = RuntimeValue::from_json_text(r#"{"01":"x","1":"y"}"#).expect("parses");
     assert_eq!(
         object.pointer("/01").cloned(),
@@ -264,7 +249,6 @@ fn fact_changes_decode_exactly_and_refuse_foreign_members_even_when_null() {
         value,
         RuntimeValue::Number(dec("0.3000000000000000000000000001"))
     );
-    // A present `null` value is a value.
     let null: FactChange = serde_json::from_str(
         r#"{"op":"set","objectType":"T","key":"1","property":"p","value":null}"#,
     )
@@ -276,8 +260,6 @@ fn fact_changes_decode_exactly_and_refuse_foreign_members_even_when_null() {
         panic!("a set");
     };
     assert_eq!(null_value, RuntimeValue::Null);
-    // A member of another op is unknown, also as `null`; a missing one is
-    // missing; a wrong type is refused.
     for refused in [
         r#"{"op":"delete","objectType":"T","key":"1","values":null}"#,
         r#"{"op":"create","objectType":"T","key":"1"}"#,

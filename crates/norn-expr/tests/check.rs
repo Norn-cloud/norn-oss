@@ -505,31 +505,25 @@ fn f2_dynamic_key_counterexample_is_rejected() {
 fn checker_rule_tables() {
     use codes::*;
     let accepted: &[(&str, &str, Type)] = &[
-        // literals
         (SKU, "null", Type::text().optional()),
         (SKU, "true", Type::Bool),
         (SKU, "1.25", decimal(2)),
         (SKU, "'x'", Type::text()),
         (SKU, "[1, 2]", Type::Number.list()),
         (SKU, "{a: 'x', b: [true]}", Type::Json),
-        // field select, by name and by literal key
         (SKU, "self.price", decimal(2)),
         (SKU, "self['stock']", Type::Integer),
         (SKU, "({a: 1}).a", Type::Number),
-        // index into a list literal, in bounds
         (SKU, "[self.name, 'x'][1]", Type::text()),
         (SKU, "([1, 2, 3])[2]", Type::Number),
         (SKU, "[[1], [2, 3]][0]", Type::Number.list()),
-        // null coalescing
         (SKU, "self.weight ?? 0", Type::Number),
         (SKU, "(actor.agentSessionId ?? '') + '!'", Type::text()),
-        // operators
         (SKU, "self.price * 2 - self.stock / 4", Type::Number),
         (SKU, "self.name + ' ' + self.sku_code", Type::text()),
         (SKU, "self.stock >= 0 and not self.is_taxable", Type::Bool),
         (SKU, "self.status != 'draft'", Type::Bool),
         (SKU, "self.stock > 0 ? 'a' : 'b'", Type::text()),
-        // membership and ranges
         (SKU, "self.status in ['draft', 'active']", Type::Bool),
         (SKU, "self.status not in ['draft']", Type::Bool),
         (SKU, "'admin' in actor.roles", Type::Bool),
@@ -555,7 +549,6 @@ fn checker_rule_tables() {
         ("number('x')", UNSUPPORTED_CONSTRUCT),
         ("number(self.name)", UNSUPPORTED_CONSTRUCT),
         ("(actor.actorKind == 'user' ? {a: 1} : {}).a + 1", NULLABLE),
-        // Removed legacy date methods and d() registry entries fail to compile.
         ("self.launched_at.year()", SYNTAX),
         ("d(self.name, 'UTC').year()", SYNTAX),
         ("`${self.order_lines}`", UNSUPPORTED_CONSTRUCT),
@@ -594,17 +587,13 @@ fn checker_rule_tables() {
         ("round(self.price, self.stock)", TYPE_ERROR),
         ("round(self.price, 29)", TYPE_ERROR),
         ("'a' + 1", TYPE_ERROR),
-        // literals
         ("[1, 'x']", TYPE_ERROR),
         ("[]", UNTYPED_EMPTY_LIST),
         ("{a: 1, a: 2}", TYPE_ERROR),
-        // field select
         ("self.nope", UNKNOWN_MEMBER),
-        // `$` is bound only in a unary test.
         ("$ > 1", UNKNOWN_VARIABLE),
         ("({a: 1}).b", UNKNOWN_MEMBER),
         ("self[self.name]", DYNAMIC_READ),
-        // index: only a literal in-bounds index into a list literal
         ("[1, 2][2]", INDEX),
         ("[1, 2][-1]", INDEX),
         ("[1, 2][0.5]", INDEX),
@@ -614,14 +603,10 @@ fn checker_rule_tables() {
         ("self.name[0]", UNSUPPORTED_CONSTRUCT),
         ("[1]['0']", INDEX),
         ("actor.roles['0']", INDEX),
-        // zen's strict analysis types every index read as nullable, so the
-        // cross-check rejects an index result used as an operand.
         ("[1, 2, 3][2] + 1", UPSTREAM),
-        // null coalescing
         ("self.price ?? 0", TYPE_ERROR),
         ("self.weight ?? 'x'", TYPE_ERROR),
         ("self.weight + 1", NULLABLE),
-        // operators
         ("self.name + 1", TYPE_ERROR),
         ("1 + self.name", TYPE_ERROR),
         ("self.name - 'x'", TYPE_ERROR),
@@ -629,7 +614,6 @@ fn checker_rule_tables() {
         ("self.name < 'x'", TYPE_ERROR),
         ("self.stock == 'x'", TYPE_ERROR),
         ("self.stock and true", TYPE_ERROR),
-        // membership and ranges
         ("self.status in ['retired']", CONSTANT_COMPARISON),
         ("self.stock in []", CONSTANT_COMPARISON),
         ("self.stock in ['1']", TYPE_ERROR),
@@ -695,7 +679,6 @@ fn closures_type_check() {
             "`{source}`"
         );
     }
-    // `flatMap` splices one level: the result is `map`'s element type.
     let InferredType::List(nested) =
         accepts(ORDER, "map(self.customer.orders, #.lines)", &Type::Json)
     else {
@@ -832,7 +815,7 @@ fn contexts() -> Vec<Value> {
             "item": {"sku_code": "SKU-1", "name": "Widget", "order_lines": []}
         })
     };
-    let long = "\u{390}".repeat(40_000); // Uppercase expansion is threefold in bytes.
+    let long = "\u{390}".repeat(40_000);
     let mut contexts = Vec::new();
     for (name, price, weight, stock, date, lines, session, roles) in [
         ("", "0", None, 0, None, vec![], None, vec![]),
@@ -933,7 +916,6 @@ fn contexts() -> Vec<Value> {
 #[test]
 fn generated_accepted_expressions_are_total_and_typed() {
     let atoms = [
-        // numbers
         "self.price",
         "self.stock",
         "0",
@@ -948,7 +930,6 @@ fn generated_accepted_expressions_are_total_and_typed() {
         "floor(self.price)",
         "ceil(self.stock)",
         "trunc(self.price)",
-        // strings
         "self.name",
         "'x'",
         "self.status",
@@ -959,7 +940,6 @@ fn generated_accepted_expressions_are_total_and_typed() {
         "trim(self.name)",
         "(actor.agentSessionId ?? '')",
         "self.launched_at",
-        // bools
         "self.is_taxable",
         "true",
         "self.weight == null",
@@ -977,7 +957,6 @@ fn generated_accepted_expressions_are_total_and_typed() {
         "one(self.order_lines, #.quantity > 1)",
         "flatMap(self.order_lines, [#.quantity, #.amount])",
         "flatMap(self.order_lines as l, map(actor.roles, l.quantity))",
-        // lists, records, nullables
         "actor.roles",
         "map(self.order_lines, #.amount)",
         "filter(self.order_lines, #.quantity > 0)",
@@ -1017,11 +996,8 @@ fn generated_accepted_expressions_are_total_and_typed() {
             candidates.push(format!("[{a}, {b}][1]"));
         }
     }
-    // Candidates are independent: workers check interleaved slices, each with
-    // its own environment, and the totals are order-independent.
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let (accepted, rejected, peak, admitted) = std::thread::scope(|scope| {
-        // Spawn every worker before joining any, so they run concurrently.
         let mut handles = Vec::with_capacity(workers);
         for worker in 0..workers {
             let sources: Vec<&str> = candidates
@@ -1127,16 +1103,13 @@ fn status() -> Type {
 #[test]
 fn unary_tests_check_against_the_subject_type() {
     let accepted: &[(&str, Type)] = &[
-        // The wildcard: an empty cell is skipped by the engine.
         ("", Type::Json),
-        // Comparison operators compare `$`.
         ("> 10000", decimal(2)),
         ("<= self.price", Type::Number),
         ("!= 0", Type::Integer),
         ("== 'x'", Type::text()),
         ("> 5 and < 10", Type::Number),
         ("> 10, < -5", Type::Number),
-        // A bare value is an equality test.
         ("5", Type::Number),
         ("-1.5", Type::Number),
         ("self.stock * 2", Type::Number),
@@ -1145,7 +1118,6 @@ fn unary_tests_check_against_the_subject_type() {
         ("self.status", status()),
         ("true", Type::Bool),
         ("self.is_taxable", Type::Bool),
-        // A list or range is a membership test.
         ("[1..5]", Type::Integer),
         ("(0..self.stock]", Type::Number),
         ("[1, 2, 3]", Type::Number),
@@ -1153,10 +1125,8 @@ fn unary_tests_check_against_the_subject_type() {
         ("not in ['draft']", status()),
         ("in actor.roles", Type::text()),
         ("map(self.order_lines, #.quantity)", Type::Integer),
-        // `null` tests a nullable subject.
         ("null", decimal(3).optional()),
         ("!= null", Type::text().optional()),
-        // A boolean-valued part is used as is.
         ("$ > 5 and $ < 10", Type::Number),
         ("($ ?? 0) > 5", Type::Number.optional()),
         ("$ == 0 or $ > 0", Type::Number),
@@ -1188,12 +1158,10 @@ fn unary_tests_check_against_the_subject_type() {
 fn unary_tests_outside_the_profile_are_rejected() {
     use codes::*;
     let cases: &[(&str, Type, &str)] = &[
-        // Nullable subjects must be handled explicitly.
         ("> 5", Type::Number.optional(), NULLABLE),
         ("'x'", Type::text().optional(), NULLABLE),
         ("[1..5]", Type::Number.optional(), NULLABLE),
         ("len($) > 0", Type::text().optional(), NULLABLE),
-        // Operand types.
         ("> 'a'", Type::text(), TYPE_ERROR),
         ("< 5", Type::text(), TYPE_ERROR),
         ("'5'", Type::Number, TYPE_ERROR),
@@ -1210,13 +1178,11 @@ fn unary_tests_outside_the_profile_are_rejected() {
             Type::Record("commerce.OrderLine".into()),
             TYPE_ERROR,
         ),
-        // Always-constant tests.
         ("'retired'", status(), CONSTANT_COMPARISON),
         ("'retired', 'draft'", status(), CONSTANT_COMPARISON),
         ("['retired']", status(), CONSTANT_COMPARISON),
         ("null", Type::Number, CONSTANT_COMPARISON),
         ("[]", Type::Number, CONSTANT_COMPARISON),
-        // Reads.
         (
             "$.nope > 1",
             Type::Record("commerce.OrderLine".into()),
@@ -1227,7 +1193,6 @@ fn unary_tests_outside_the_profile_are_rejected() {
         ("$[0] == 1", Type::Number.list(), INDEX),
         ("$['a'] == 1", Type::Number.list(), INDEX),
         ("> x", Type::Number, UNKNOWN_VARIABLE),
-        // Constructs outside the allowlist.
         ("5 % 2", Type::Number, UNSUPPORTED_CONSTRUCT),
         ("2 ^ 3", Type::Number, UNSUPPORTED_CONSTRUCT),
         ("max([3, 5, 8])", Type::Number, UNSUPPORTED_CONSTRUCT),
@@ -1260,7 +1225,6 @@ fn unary_tests_outside_the_profile_are_rejected() {
             ),
         }
     }
-    // Only the empty cell is the wildcard; zen does not parse these.
     for source in [" ", "-", "> > 1", "[1..", "'open"] {
         assert!(UnaryTest::compile(source).is_err(), "`{source}` compiled");
     }
@@ -1298,7 +1262,6 @@ fn subjects() -> Vec<(Type, Vec<Value>)> {
                 Value::from("draft"),
                 Value::from("  Widget "),
                 Value::from("ümlaut"),
-                // A max-size subject: `ΐ` upper-cases from 2 to 6 bytes.
                 Value::from("\u{390}".repeat(100_000)),
             ],
         ),
@@ -2329,7 +2292,6 @@ fn literal_table_lookup_admits_non_null_string_key_and_refuses_invalid_shapes()
         assert_eq!(check(&env, source, &output), Err(vec![code]), "{source}");
     }
 
-    // Condition null-guard narrows optional record links for both Norn and zen's strict cross-check.
     let guarded_env = ZenTypeEnv::input_only_with_records(
         std::collections::BTreeMap::from([(
             "test.Receipt".to_owned(),
@@ -2421,8 +2383,6 @@ fn inherited_expression_permits_narrowed_null_checks_without_weakening_strict_mo
         Ok(InferredType::Bool)
     );
 
-    // Guarded inherited checking works cleanly whether the condition's path is still optional
-    // or already narrowed to non-null on the specializing subtype.
     let narrowed_cond = Expression::compile("input.resource != null")?;
     let narrowed_body = Expression::compile(
         "(input.resource.unit == null) or ((input.resource.unit ?? '') == '')",
@@ -2515,8 +2475,6 @@ fn heterogeneous_patches_join_missing_fields_as_nullable() {
         "{:?}",
         check(&env, source, &Type::Json)
     );
-    // Missing members remain nullable; a heterogeneous list cannot establish
-    // that every patch carries the invoice-only field.
     let unsafe_read = format!("map({source}, #.patch.paid + 1)");
     assert!(check(&env, &unsafe_read, &Type::Json).is_err());
 }
@@ -2587,7 +2545,6 @@ fn guarded_computed_lookup_reaches_nullable_decimal_output() {
         }
     }
 
-    // Only the identical read is narrowed in the guarded branch.
     for source in [
         "round(({sale: input.saleAmount})[input.kind], 2, 'floor')",
         "({sale: input.saleAmount})[input.kind] + input.refundAmount",

@@ -30,10 +30,8 @@ use norn_checker::codes::{self, REGISTRY};
 /// (`scripts/non-code-literals-shrink-only.sh`): a new code cannot be
 /// smuggled past the registry by listing it here.
 const NON_CODE_LITERALS: &[&str] = &[
-    // Hash domain separators for quantity-ledger commitments.
     "norn.quantity.evaluation.v1",
     "norn.quantity.parameters.v1",
-    // Legacy dotted diagnostic paths.
     "payload.approval.required",
     "payload.approval.state",
     "payload.auth.kind",
@@ -98,7 +96,6 @@ fn dotted_source_literals() -> BTreeMap<String, BTreeSet<String>> {
             .display()
             .to_string();
         for line in text.lines() {
-            // Unit-test modules sit at the end of each file.
             if line.starts_with("#[cfg(test)]") {
                 break;
             }
@@ -115,8 +112,6 @@ fn dotted_source_literals() -> BTreeMap<String, BTreeSet<String>> {
             }
         }
     }
-    // Tool diagnostics have a separate emission authority; checker codes still
-    // require a Rust emission regardless of TypeScript mentions.
     let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts");
     #[allow(
         clippy::disallowed_methods,
@@ -492,7 +487,6 @@ const INTEGRITY_FORMAT_CODES: [&str; 1] = ["source_schema.validation.invalid_evi
 #[test]
 fn integrity_codes_carry_no_generic_fix() {
     for entry in REGISTRY {
-        // The category and the detail, as in `ledger.certificate.claim_mismatch`.
         let subject = entry.code.split_once('.').map_or("", |(_, rest)| rest);
         let integrity = INTEGRITY_WORDS.iter().any(|word| subject.contains(word));
         if integrity && !INTEGRITY_FORMAT_CODES.contains(&entry.code) {
@@ -589,7 +583,6 @@ fn every_environment_variable_named_in_guidance_is_in_the_source() {
         "the scan found no variables: {named:?}"
     );
     for name in named {
-        // The name as a whole word: `NORN_HOST_BIN` is not inside `NORN_DEV_HOST_BIN`.
         let bytes = source.as_bytes();
         let whole = source.match_indices(name).any(|(at, _)| {
             let before = at.checked_sub(1).and_then(|index| bytes.get(index));

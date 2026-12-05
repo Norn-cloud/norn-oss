@@ -478,8 +478,6 @@ fn law_operands(
             continue;
         };
         for path in paths {
-            // An inverse role's sources are reported by what the law's
-            // closures read from them, below.
             if path.first().is_some_and(|role| sources.contains_key(role)) {
                 continue;
             }

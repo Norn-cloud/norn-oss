@@ -116,11 +116,9 @@ fn mixed_layers_report_only_local_members_and_snapshots_never_share_state() {
         ("test.Child", Some("test.Local")),
     ]);
     assert_eq!(findings(&local, &base), [cycle(0, "test.Local")]);
-    // Equal names in a distinct selected catalog do not inherit the prior cycle.
     let other_base = types(&[("test.Base", None)]);
     assert_eq!(findings(&local, &other_base), []);
     assert_eq!(findings(&local, &base), [cycle(0, "test.Local")]);
-    // Unrelated base-only cycles are not re-reported as local diagnostics.
     assert_eq!(
         findings(
             &types(&[("test.Clear", None)]),
@@ -199,7 +197,6 @@ fn more_than_the_type_budget_refuses_the_effective_view_instead_of_returning_an_
         "object_type.validation.inheritance_budget_exhausted"
     );
     assert!(refusal.to_string().contains("budget"));
-    // The model check refuses the same input, so the two never disagree.
     assert!(
         check_entity_model(&model, &context)
             .iter()

@@ -110,7 +110,6 @@ fn model() -> Model {
 fn same_display_name_different_identity_refuses_without_partial_commit() {
     type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
     let initial = model();
-    // Export/reopen cannot discard declarations or change their hash.
     let restored = Model::from_snapshot(&initial.definitions_snapshot()).expect("restore");
     assert_eq!(initial.model_hash(), restored.model_hash());
     let mut cell = Cell::new(
@@ -170,7 +169,6 @@ fn same_display_name_different_identity_refuses_without_partial_commit() {
             .expect("read")
             .is_none()
     );
-    // Updating both sides atomically is valid; a refused removal did not consume CAS.
     let mut valid = CellCommit::empty();
     valid.links = vec![
         edge(("test.Settlement", "s"), "payer", ("test.Party", "a"), true),
@@ -263,8 +261,6 @@ const SCOPE: &str = "org_demo/dev";
     reason = "a failed test step reports its fixture or commit context"
 )]
 fn install(plain: &Model, equation: bool, at: u64) -> (Model, InstalledDefinitionInput) {
-    // Installed sets hold admitted tenant artifacts only, never the host-owned
-    // manifest type the projected model adds.
     let mut artifacts: Vec<serde_json::Value> = plain
         .object_types()
         .filter(|object_type| object_type.name.as_str() != norn_kernel::OWNED_ROWS_TYPE)
@@ -372,7 +368,6 @@ fn install_refuses_an_equation_the_live_graph_already_violates() {
     )
     .expect("cell");
     cell.install_definitions(v1, input, Some(0)).expect("v1");
-    // Buyer A, settlement payer B: admitted while no equation is installed.
     cell.commit(invoice_graph("a", "b"))
         .expect("no equation governs v1");
     let (v2, input) = install(&plain, true, 2);
@@ -397,11 +392,9 @@ fn install_refuses_an_equation_the_live_graph_already_violates() {
         Some(1),
         "a refused install leaves v1 active"
     );
-    // Once the live graph satisfies the equation, the same install admits it.
     cell.commit(repay("b", "a")).expect("repair under v1");
     cell.install_definitions(v2, input, Some(1))
         .expect("a satisfied equation installs");
-    // A payer link never held before, so the refusal is the equation's own.
     let mut breaking = repay("a", "c");
     breaking.writes = vec![put("test.Party", "c")];
     assert_eq!(
@@ -432,7 +425,6 @@ fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
     first
         .commit(invoice_graph("a", "a"))
         .expect("consistent graph");
-    // The second handle caches the v1 model, which declares no equation.
     let mut stale = Cell::open(&path, v1, StoreOptions::default(), SCOPE, |c| {
         c.payload.clone()
     })
@@ -459,7 +451,6 @@ fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
         receipts,
         "the stale handle committed nothing"
     );
-    // The handle holding the active model refuses the same write on its merits.
     first.advance_to(LogicalTime::from_millis(10));
     assert_eq!(
         first
@@ -551,7 +542,6 @@ fn stale_handle_backfill_install_is_refused_inside_its_transaction() {
     first
         .install_definitions(v2, input, Some(1))
         .expect("the first handle installs v2");
-    // No expected version: only the stale-model fence can refuse it.
     let (v3, input) = install(&plain, true, 3);
     let error = stale
         .install_definitions_with_backfill(v3, &input, None, &[], &NoCalls)

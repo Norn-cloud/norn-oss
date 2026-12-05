@@ -215,7 +215,6 @@ fn ordered_items<'a>(
         }
         ordered.push((keys, item));
     }
-    // Insertion sort has a fixed metered comparison schedule, including refusal.
     for i in 1..ordered.len() {
         let mut j = i;
         while let Some(previous) = j.checked_sub(1) {

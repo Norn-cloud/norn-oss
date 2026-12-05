@@ -20,8 +20,8 @@ unicode-normalization = "0.1.25"
 preserve-order-probe = ["serde_json/preserve_order"]
 counters = []
 
-[dev-dependencies]
-proptest = "1.11.0"
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+norn-testkit = { path = "../norn-testkit" }
 
 [lib]
 path = "src/lib.rs"

@@ -109,8 +109,6 @@ fn identifies_removed_stored_members_and_lifecycle_state() {
         .unwrap()
         .retain(|link| link["id"] != "counterparty");
 
-    // Keep the candidate lifecycle internally coherent while dropping the
-    // old terminal state and the transition that targeted it.
     let lifecycle = &mut candidate["payload"]["objectType"]["lifecycles"][0];
     lifecycle["terminal"] = json!([]);
     lifecycle["transitions"]
@@ -278,7 +276,6 @@ fn reparenting_between_series_owners_changes_the_effective_contract() {
 
 #[test]
 fn integrity_invariant_narrowing_is_directional_and_ignores_quality() {
-    // `None` omits the `invariants` field entirely.
     let entity = |invariants: Option<Value>| {
         let mut object_type = json!({"name": "commerce.Item"});
         if let Some(invariants) = invariants {

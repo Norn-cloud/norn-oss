@@ -402,8 +402,6 @@ fn retained_env_v2_decimal_binding_receipt_verifies_and_relabelling_to_v3_refuse
     let fresh_hash = admission_receipt_sha256(&fresh_body)?;
     verify_admission_receipt(&fresh_body, &fresh_hash, &artifacts, &[], &limits)?;
 
-    // Historical main-era norn.expr.env/2 receipt pinned to origin/main's literal
-    // digest (without decimalBindingOwners) must verify and recover by hash.
     let derived = ScopedView::uniform(&artifacts, &BTreeSet::new())
         .receipt_env(&limits)
         .map_err(|err| format!("derive env: {err:?}"))?;
@@ -437,7 +435,6 @@ fn retained_env_v2_decimal_binding_receipt_verifies_and_relabelling_to_v3_refuse
         retained_v2_body
     );
 
-    // Relabelling a historical /2 hash as /3 must refuse.
     let relabelled_body = with_type_env(&fresh_body, 3, MAIN_CONVERSION_ENV_V2_SHA256)?;
     let relabelled_hash = admission_receipt_sha256(&relabelled_body)?;
     assert!(

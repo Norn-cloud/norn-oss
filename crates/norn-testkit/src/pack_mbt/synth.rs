@@ -176,8 +176,6 @@ fn effective_required_links(
 ) -> Vec<(String, String, Vec<Property>)> {
     let mut by_id: BTreeMap<String, (String, bool, Vec<Property>)> = BTreeMap::new();
     let concrete_chain = super::object_type_ancestors(pack, object_type);
-    // Pass 1: concrete `extends` chain (subtype -> ancestor) takes precedence
-    // for narrowed link targets and merges inherited link properties.
     for def in &concrete_chain {
         for link in &def.links {
             by_id
@@ -199,8 +197,6 @@ fn effective_required_links(
                 });
         }
     }
-    // Pass 2: interface contracts add interface-only links and tighten
-    // `required`, never overriding a narrower concrete declaration.
     for owner in super::object_type_interfaces(pack, &concrete_chain) {
         for link in &owner.links {
             by_id

@@ -396,8 +396,6 @@ impl HoldsRolePdp {
             return None;
         }
         let request = AccessRequest {
-            // Membership reads the principal's roles alone: its scoped
-            // attributes are not part of the `holdsRole` schema.
             principal: PrincipalInput {
                 attributes: BTreeMap::new(),
                 ..context.principal.clone()

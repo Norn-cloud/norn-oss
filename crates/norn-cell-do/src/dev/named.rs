@@ -30,9 +30,6 @@ pub(super) fn named_principals(dev: &ManifestDev) -> Result<policy::NamedPrincip
             dev.principals.len()
         )));
     }
-    // `developer` and `reviewer` also name the built-in principals to the
-    // local Studio (`--as developer`, `--as reviewer`), so no named principal
-    // takes either name.
     let reserved = [
         dev.actor.clone(),
         policy::reviewer(&dev.actor),

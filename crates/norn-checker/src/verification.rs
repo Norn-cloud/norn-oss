@@ -154,8 +154,6 @@ fn check_exception_tree(law: &LawIR, artifact: &ArtifactEnvelope, out: &mut Vec<
             "an invariant identity is an unconditional always law; an exception would change its meaning",
         ));
     }
-    // The translation goal's premise is the law's condition alone; an
-    // exception would make that goal stronger than the law.
     if matches!(law.response, LawResponse::TranslationPreserves { .. }) {
         out.push(finding(
             exception_codes::UNSUPPORTED_RESPONSE,
@@ -230,7 +228,6 @@ pub(crate) fn check_law_set_in<'a>(
         return Vec::new();
     }
     let pool: Vec<_> = base.iter().chain(artifacts).cloned().collect();
-    // The whole-set inventory is identical for every law; compute it once.
     let closure_refused = pool
         .iter()
         .find(|a| a.kind() == ArtifactKind::Law)
@@ -270,8 +267,6 @@ pub(crate) fn check_law_set_in<'a>(
         for (parent, inherited) in laws.get(&law.id).into_iter().flatten() {
             if inherited != &law || crate::scope_conflict(&artifact.scope, &parent.scope).is_some()
             {
-                // A law is closed: exceptions live only in its owner's
-                // artifact, so a redeclaration that changes them is refused.
                 let message = if inherited.exceptions == law.exceptions {
                     "an existing law identity cannot be replaced; retain it and add a new conjunctive law identity"
                 } else {
@@ -1451,12 +1446,10 @@ fn link_reads(
         }))
         .chain(response.map(|(p, s)| (Cow::Borrowed(p), s)));
     for (pointer, source) in sources {
-        // An unparsable source is reported by its predicate check.
         let Ok(paths) = norn_expr::expression_read_paths(source, "self") else {
             continue;
         };
         let elements = norn_expr::expression_element_paths(source, "self").unwrap_or_default();
-        // One finding per distinct reason, however often the source repeats a read.
         let mut said = BTreeSet::new();
         for message in paths
             .iter()
@@ -1597,7 +1590,6 @@ pub fn conservative_closure(
     let by_id: BTreeMap<_, _> = pool.iter().map(|a| (a.artifact_id.as_str(), a)).collect();
     let mut edges = Vec::new();
     for a in pool {
-        // Whole-set invalidation is deliberately broader than field-level influence.
         if edges.len() >= budget.max_edges {
             return Err(norn_datalog::graph::Error::BudgetExceeded(
                 norn_datalog::graph::BudgetExceeded {
@@ -1669,8 +1661,6 @@ pub fn conservative_closure(
     })
 }
 
-// Graphs borrow names: a large artifact id is never copied once per edge.
-// Only an actual refusal is projected back to the public owned diagnostic type.
 fn owned_graph_error(
     error: norn_datalog::graph::Error<&str>,
 ) -> norn_datalog::graph::Error<String> {

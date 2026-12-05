@@ -305,7 +305,6 @@ pub fn payload_sha256(payload: &str) -> String {
     let mut hex = String::with_capacity(64);
     for byte in Sha256::digest(payload.as_bytes()) {
         for nibble in [byte >> 4, byte & 0x0f] {
-            // Every nibble is below 16, so a hex digit always exists.
             hex.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
         }
     }

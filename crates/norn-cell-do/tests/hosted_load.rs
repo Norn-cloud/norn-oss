@@ -171,8 +171,6 @@ fn the_synthetic_snapshots_land_whole_on_a_hosted_style_tenant() {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         let rows = document["snapshot"].as_array().unwrap();
-        // A slice past the per-load row bound is refused 413 before anything
-        // is captured: every row still lands exactly once below.
         let mut oversized = header.clone();
         oversized.insert(
             "snapshot".into(),
@@ -196,7 +194,6 @@ fn the_synthetic_snapshots_land_whole_on_a_hosted_style_tenant() {
             );
             let (status, answer) = load(&mut connect, &tenant, &Value::Object(body).to_string());
             if status == 413 && count > 1 {
-                // A slice past the per-load bounds is halved.
                 limit = count / 2;
                 continue;
             }
@@ -216,7 +213,6 @@ fn the_synthetic_snapshots_land_whole_on_a_hosted_style_tenant() {
         0,
         "{landed} of {total} rows landed; quarantined: {quarantined:#?}"
     );
-    // Every snapshot row is a distinct source event: each lands, once.
     assert_eq!(landed, total, "every row lands");
     assert!(
         total >= 21,

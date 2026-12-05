@@ -267,8 +267,6 @@ impl Scrub {
                 validated: Some(Box::new(checkpoint)),
             }
         } else if head.commits > open_checkpoint::MAX_ADVANCE {
-            // A shorter history is checkpointed by the next commit that is
-            // due one, from genesis, within the commit's bound.
             let run = Run::new(
                 None,
                 None,

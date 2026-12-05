@@ -261,8 +261,6 @@ fn a_load_the_cell_splits_is_charged_per_commit_and_resumes() {
             json!({ "profile": export()["profile"], "snapshot": snapshot[from..] }).to_string();
         let (status, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
         assert_eq!(status, 200, "{loaded}");
-        // The connect budget (16.4 s: 0.1 s a row, 0.8 s a commit) bounds each
-        // call's commits by the rows it captured: 100 rows leave eight.
         let rows = u64::try_from(snapshot.len() - from).unwrap();
         let fits = (16_400 - 100 * rows) / 800;
         assert!(loaded["commits"].as_u64().unwrap() <= fits, "{loaded}");
@@ -385,9 +383,6 @@ fn a_near_limit_malformed_row_never_aborts_its_page() {
         .iter()
         .position(|row| row["dataset"] == "Warehouse Lot Balance")
         .unwrap();
-    // Quotes escape on every copy: the request is under the dev body bound
-    // (512 KiB), and four escaped copies of the field were over the 2 MiB
-    // inbox row bound, which aborted the whole page's capture.
     snapshot[at]["record"]["quantity"] = json!("\"".repeat(200_000));
     let document = json!({ "profile": export["profile"], "snapshot": snapshot });
     assert!(document.to_string().len() < 512 * 1024);
@@ -539,9 +534,9 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
         let load = threads.spawn(|| {
             started.wait();
             let at = std::time::Instant::now();
-            let ingested = host.ingest(&rows).unwrap();
+            let ingested = host.ingest(&rows);
             loading.store(false, std::sync::atomic::Ordering::Release);
-            assert_eq!(ingested.len(), 120);
+            assert_eq!(ingested.unwrap().len(), 120);
             at.elapsed().as_millis()
         });
         started.wait();
@@ -555,7 +550,6 @@ fn a_read_during_a_load_answers_before_the_load_ends() {
                 at.elapsed().as_millis(),
                 loading.load(std::sync::atomic::Ordering::Acquire),
             ));
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         (load.join().unwrap(), reads)
     });
@@ -601,7 +595,7 @@ fn a_load_commits_nothing_while_a_read_is_pinned() {
 
 #[test]
 fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_and_quarantine() {
-    const REAL_MS: u64 = 1_796_294_400_000; // 2026-12-03T10:40:00Z
+    const REAL_MS: u64 = 1_796_294_400_000;
     let ((host, principals), mut connect) = (host(), connect());
     let mut call = |p: &str, b: &str, t: u64, f: Option<&[u8]>| {
         post_admin(&mut connect, &host, &principals, p, b, t, f)

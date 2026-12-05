@@ -332,9 +332,6 @@ impl PrincipalAttributeCatalog {
     /// # Errors
     /// An invalid entry, or one that differs from an earlier declaration.
     pub fn declare(&mut self, entry: &PrincipalCatalogEntry) -> Result<(), PrincipalCatalogError> {
-        // A scoped attribute is read as `principal.<name>` by Cedar and by
-        // decisions, so it is an identifier; a role or role profile name is a
-        // role id, which may also carry `.` and `-` after its first character.
         let attribute = entry.source == PrincipalAttributeSource::Attribute;
         let named = entry
             .name
@@ -650,8 +647,6 @@ pub struct PrincipalAttributeOperand {
     pub principal_attribute: String,
 }
 
-// Artifact payloads expose numbers through JsonValue's f64 representation.
-// Accept exactly integral values as Long while rejecting fractions and overflow.
 fn literal_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]

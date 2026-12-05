@@ -47,11 +47,8 @@ pub fn internal_ipv4(ip: std::net::Ipv4Addr) -> bool {
         || ip.is_link_local()
         || ip.is_broadcast()
         || ip.is_multicast()
-        // 0.0.0.0/8 ("this network") and 100.64.0.0/10 (shared address space).
         || a == 0
         || (a == 100 && (b & 0xc0) == 64)
-        // 192.0.0.0/24 (protocol assignments), 198.18.0.0/15 (benchmarking)
-        // and 240.0.0.0/4 (reserved).
         || (a == 192 && b == 0 && c == 0)
         || (a == 198 && (b & 0xfe) == 18)
         || a >= 240
@@ -64,20 +61,12 @@ pub fn internal_ipv4(ip: std::net::Ipv4Addr) -> bool {
 pub fn internal_ipv6(ip: std::net::Ipv6Addr) -> bool {
     let segments = ip.segments();
     let [first, second, third, ..] = segments;
-    // Addresses that carry or reach an IPv4 destination are refused whatever
-    // the IPv4 part: IPv4-mapped (::ffff:0:0/96), IPv4-translated
-    // (::ffff:0:0:0/96), IPv4-compatible (::/96), NAT64 (64:ff9b::/96 and the
-    // local-use 64:ff9b:1::/48), 6to4 (2002::/16) and Teredo (2001::/32).
     let carries_ipv4 = matches!(segments, [0, 0, 0, 0, 0, 0xffff | 0, _, _])
         || matches!(segments, [0, 0, 0, 0, 0xffff, 0, _, _])
         || matches!(segments, [0x64, 0xff9b, 0, 0, 0, 0, _, _])
         || (first == 0x64 && second == 0xff9b && third == 1)
         || first == 0x2002
         || (first == 0x2001 && second == 0);
-    // Non-globally-reachable special-purpose IPv6 ranges: discard-only
-    // (100::/64), benchmarking (2001:2::/48), ORCHID / ORCHIDv2
-    // (2001:10::/28, 2001:20::/28), and documentation (2001:db8::/32,
-    // 3fff::/20).
     let special_reserved = matches!(segments, [0x0100, 0, 0, 0, ..])
         || (first == 0x2001 && second == 0x0002 && third == 0)
         || (first == 0x2001 && matches!(second & 0xfff0, 0x0010 | 0x0020))
@@ -88,7 +77,6 @@ pub fn internal_ipv6(ip: std::net::Ipv6Addr) -> bool {
         || ip.is_multicast()
         || carries_ipv4
         || special_reserved
-        // fc00::/7 unique-local, fe80::/10 link-local, fec0::/10 site-local.
         || (first & 0xfe00) == 0xfc00
         || (first & 0xffc0) == 0xfe80
         || (first & 0xffc0) == 0xfec0

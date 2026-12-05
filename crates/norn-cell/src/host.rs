@@ -340,9 +340,6 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         idempotency_key: &str,
         change: MarkingDeclassification,
     ) -> Result<CommitOutcome, CellError> {
-        // Keep retries identical after the host clock advances. The store
-        // still compares the complete request hash, so reusing a key with a
-        // different change remains a conflict.
         let logical_time = self
             .store
             .read()
@@ -775,7 +772,6 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
     }
 
     fn link_version(&self, key: &LinkKey) -> Result<FactVersion, CellError> {
-        // The key is canonical (hierarchy roots); the version is too.
         self.0
             .link_version(
                 MAIN_WORLD,
@@ -852,8 +848,6 @@ impl<S: SqlEngine> CommitView for GuardView<'_, '_, S> {
             self.0
                 .root_row(MAIN_WORLD, source.object_type.as_str(), &source.key)?
         else {
-            // A missing source has an empty adjacency set. If it appears
-            // before this commit, the same complete-set comparison refuses.
             return Ok(Some(Vec::new()));
         };
         let limits = norn_ir::ResourceLimitProfile::norn_limits_v1().slice;
@@ -1009,10 +1003,6 @@ where
             .collect::<Vec<_>>();
         let marking_reads = [commit.reads.as_slice(), marking_value_reads.as_slice()].concat();
         let marking_events = self.rule_event_reads(&writes)?;
-        // CAS-only expectations preserve destination values through the
-        // writer's immutable snapshots. Only the kernel's declared reads are
-        // decision inputs on ordinary turns; attributed rule/action turns also
-        // retain reads folded into their write expectations by the kernel.
         let mut marking_reads =
             Self::occurrence_reads(commit, &marking_reads, !marking_events.is_empty());
         crate::link_guard::extend_predicate_marking_reads(
@@ -1023,10 +1013,6 @@ where
             crate::link_guard::predicate_marking_specs(&commit.predicate_reads);
         let mut marking_events = marking_events;
         let mut marking_historical_reads = Vec::new();
-        // Function freshness and information lineage are separate contracts.
-        // Resolve lineage from the cell-owned dispatch, never from a producer's
-        // receipt. Dispatch snapshots survive destination-CAS/append-only
-        // acceptance, refusals, and rescheduling just like ordinary read inputs.
         if let Some(Consumed::Result {
             command,
             generation,
@@ -1086,9 +1072,6 @@ where
         reads: &mut Vec<norn_kernel::FactExpectation>,
         events: &mut Vec<u64>,
     ) -> Result<(), CellError> {
-        // One exact journal lookup, never a scan or a recursive walk. A retry
-        // enqueue shares the preceding result commit, so its retained batch
-        // already carries the complete materialized lineage of earlier runs.
         let Some(record) = self.store.local_export_record(pending.commit_seq)? else {
             events.push(0);
             return Ok(());
@@ -1103,11 +1086,6 @@ where
                 "Function dispatch does not match its trusted enqueue record".to_owned(),
             ));
         }
-        // The command-state snapshot was written alongside enqueue, under
-        // every dispatch input (current reads, immutable events and prior
-        // generation state). Its immutable classification freezes exactly
-        // the visibility admitted then: a pre-dispatch declassification is
-        // respected, and a later one cannot declassify in-flight inputs.
         let state_key = FactKey::new(
             crate::function_receipt::FUNCTION_COMMAND_TYPE,
             pending.command.command_id.as_str(),
@@ -1175,7 +1153,7 @@ where
             norn_ir::runtime::decode::<norn_ir::function::FunctionInvocation>(value).ok()
         });
         let Some(invocation) = invocation else {
-            events.push(0); // Unproven dispatch attribution fails closed.
+            events.push(0);
             return;
         };
         let mut pins = invocation.dependency.facts;
@@ -1191,8 +1169,6 @@ where
                     }),
             );
         }
-        // An epoch does not identify the historical members that contributed
-        // values. Until that proof exists it cannot authorize public output.
         if !invocation.dependency.collections.is_empty() {
             events.push(0);
         }
@@ -1207,12 +1183,6 @@ where
         marking_reads: &[norn_kernel::FactExpectation],
         attributed_rule: bool,
     ) -> Vec<norn_kernel::FactExpectation> {
-        // Ordinary destination expectations retain property-value lineage;
-        // they are not evidence of a classified decision predicate. Kernel
-        // decisions may fold reads of written targets into their expectations,
-        // so retain that full set for attributed rule/action turns.
-        // Live link commits additionally fold `marking_value_reads` into
-        // `Writer::link_read_markings` inside `Writer::apply_writes`.
         if attributed_rule
             || commit
                 .writes
@@ -1226,9 +1196,6 @@ where
     }
 
     fn rule_event_reads(&self, writes: &[FactWriteRow]) -> Result<Vec<u64>, CellError> {
-        // Rule inputs include the immutable trigger event even when the
-        // declared current-state slice is empty. Verify the recorded input
-        // against its ledger source before admitting its receipt lineage.
         let mut marking_events = Vec::new();
         for write in writes {
             let FactWriteRow::Put {
@@ -1326,10 +1293,6 @@ where
                 input,
             }));
         }
-        // D1: if `command` is a superseded prior generation that was durably
-        // claimed and has no attached outcome yet, journal its late evidence
-        // durably via `RecordLateOutcome` so it survives export and restore
-        // even before consumption or after compensation.
         if let Some(proof) = self
             .store
             .pending_late_dispatch_proof(&command.id.0, command.generation.0)?
@@ -1628,8 +1591,6 @@ where
             dispute_resolve,
         } = options;
         check_commit_identifiers(&commit)?;
-        // Include the complete kernel input, including read/write expectations,
-        // before defaults. The host's injected logical time is not retry input.
         let submitted = quantity
             .map(|(request, key)| {
                 to_runtime(&(
@@ -1642,8 +1603,6 @@ where
             })
             .transpose()
             .map_err(CommitError::Host)?;
-        // Exact submitted-intent retries reach the store before current-model
-        // materialization; the store rechecks identity inside its transaction.
         let prior = if let Some((_, key)) = quantity {
             self.store
                 .read()
@@ -1707,17 +1666,11 @@ where
             Some(event) => batch.events.push(event),
             None => batch.events.append(&mut self.attached),
         }
-        // Only the non-serializable, kernel-bound proof reaches this path.
-        // Persist additive occurrence inputs so export/restore replays the
-        // same classification without trusting a serialized subtraction.
         batch
             .marking_reads
             .retain(|read| !references.contains(read));
         batch.marking_reference_reads = references.to_vec();
         batch.marking_property_reads = property_reads.to_vec();
-        // A proven input-only patch preserves each old property's own labels
-        // through immutable snapshots. Its CAS does not read every old value
-        // to derive the changed fields; retain only actual expression operands.
         batch
             .marking_value_reads
             .retain(|read| !property_reads.iter().any(|(source, _)| source == read));
@@ -1764,8 +1717,6 @@ where
                     }
                 }
                 for member in commit.predicate_reads.iter().flat_map(|read| &read.members) {
-                    // A member of no stored type holds no subject to dispute;
-                    // the kernel's shape check refuses it.
                     if reader
                         .model()
                         .object_types()

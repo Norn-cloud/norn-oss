@@ -67,7 +67,7 @@ pub(super) fn seed_derived_slots_and_receipt_bytes<X>(
     }
     check_canonical_object_bound::<X>("effective input", effective_input, max_input_bytes)?;
     let effective_bytes = if action.derive.is_empty() && *effective_input == *raw_input {
-        0 // Raw input already describes the exact execution value.
+        0
     } else {
         canonical_object_bytes::<X>(effective_input)?
     };

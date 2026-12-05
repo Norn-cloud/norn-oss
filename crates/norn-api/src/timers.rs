@@ -588,7 +588,6 @@ fn expire_decision<E: SqlEngine>(
     if resolved {
         Ok(())
     } else {
-        // A retired flow's run keeps waiting on its decision.
         Err("its run's flow is retired".to_owned())
     }
 }
@@ -715,7 +714,6 @@ fn fire_timer<E: SqlEngine>(
                     .map_err(|refusal| Refusal::host(refusal.code()))?;
                     (commit, Some(run_id))
                 }
-                // The run object is gone: the run ended.
                 None => (empty(consumed), None),
             }
         }

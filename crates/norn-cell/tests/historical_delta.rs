@@ -152,7 +152,6 @@ fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pi
     );
     let pins = old.result.exclusions.clone();
     assert_eq!(pins.len(), 1);
-    // Same result-context reuse as check_restatement_delta, with no manual clearing.
     let mut restated = IncrementalQuestion::rebuild_known_at(
         host.store(),
         &plan,

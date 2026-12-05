@@ -432,8 +432,6 @@ fn defined_concepts_refuse_out_of_scope_transitive_dependencies_and_extensions()
         "global DefinedConcept must not read narrower extension property",
     );
 
-    // Transitive out-of-scope base dependency: middle (global) depends on leaf (tenant_a);
-    // global DefinedConcept targeting middle must fail closed on transitive closure scope check.
     let leaf_a = envelope(
         "retail.LeafAlpha.entity",
         "entity",

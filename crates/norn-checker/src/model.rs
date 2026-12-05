@@ -942,7 +942,6 @@ fn column_mismatch(output: &PropertyType, column: &PropertyType) -> Option<Strin
                 .find(|value| !held.contains(value.value.as_str()))
                 .map(|value| format!("does not declare the output's value {:?}", value.value))
         }
-        // Not an output column kind (refused locally); never a match.
         PropertyType::DecimalBinding { .. }
         | PropertyType::Timestamp { .. }
         | PropertyType::Date {}

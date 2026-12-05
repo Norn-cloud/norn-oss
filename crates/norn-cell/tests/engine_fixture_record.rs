@@ -34,7 +34,7 @@ use crate::engine::SqlEngine as _;
 use super::engine_fixture;
 
 #[test]
-#[ignore = "records a fixture for a later engine's upgrade test; run on the release it records"]
+#[ignore = "tracked in #143: records a fixture for a later engine's upgrade test; run on the release it records"]
 fn record_engine_storage_fixture() {
     let out = std::env::var_os("NORN_RECORD_ENGINE_FIXTURE").expect("fixture output path");
     let dir = tempfile::tempdir().expect("directory");

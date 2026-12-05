@@ -383,7 +383,6 @@ proptest! {
             &json!({ "labelsVersion": "0.1", "entries": entries(&upstream, "ar") }));
         let candidate = envelope("tenant.labels", "labels",
             &json!({ "labelsVersion": "0.1", "requiredLocales": ["ar"], "entries": entries(&overlay, overlay_tag) }));
-        // A regional tag never satisfies its base language: no fallback.
         let covers = overlay_tag.eq_ignore_ascii_case("ar");
         let findings = missing_label_findings(&[candidate], &[invoice(), installed]);
         let expected: Vec<String> = invoice_targets().iter().zip(upstream.iter().zip(&overlay))

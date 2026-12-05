@@ -600,8 +600,6 @@ fn evaluate_as_starter<E: SqlEngine>(
     };
     let key = handle_key(disclosure)?;
 
-    // Check whether the question id names a retained `"question"` definition
-    // (no nested definition_read lock before admission helpers).
     let has_retained_question = {
         let _epoch = host.definition_read()?;
         let cell = host.cell()?;
@@ -739,9 +737,6 @@ fn evaluate_retained_question<E: SqlEngine>(
     let mut question_ir: QuestionIR =
         serde_json::from_str(&initial_record.definition.payload).map_err(Refusal::host)?;
 
-    // Authorize starter Population and Values BEFORE evaluating retained
-    // overrides / parameter collisions, checking pins, or revealing retirement
-    // (zero existence or predicate-collision oracle for unauthorized callers).
     let mut admitted = check_ad_hoc(host, scope, &starter.subject, &question_ir, ad_hoc)?;
     require_values_access(
         host,
@@ -770,8 +765,6 @@ fn evaluate_retained_question<E: SqlEngine>(
         max_rows: ad_hoc.max_rows(),
     };
 
-    // Hold one definition_read epoch; pin verification runs atomically inside
-    // `answer_plan_inner`'s held cell lock and snapshot version bracket.
     let _epoch = host.definition_read()?;
     let verify_pin =
         |reader: &StoreReader<'_, E>| verify_retained_pin_on(host.scope(), reader, &pin_target);
@@ -835,7 +828,6 @@ fn evaluate_named_question<E: SqlEngine>(
     ),
     disclosure: &dyn QuestionRuntime<E>,
 ) -> Result<(QuestionPlan, QuestionStepEval), Refusal> {
-    // `admit_named_question` authorizes Population and acquires one definition_read epoch.
     let (_epoch, actor, key, plan) = admit_named_question(
         host,
         scope,
@@ -2058,7 +2050,6 @@ mod tests {
             (allowed, state.linked_denied)
         };
 
-        // 1. Concrete linked target literally named `ALL_MEMBERS` denied -> sets `linked_denied`.
         let denied_store = CellStore::open_in_memory(
             Model::from_definitions(std::slice::from_ref(&def), &[]).unwrap(),
         )
@@ -2081,7 +2072,6 @@ mod tests {
             "synthetic LinkedTargetProbe must not poison linked_denied"
         );
 
-        // 2. Row-conditional policy allows concrete `:all` via read(), denies unconditional probe.
         let cond_store =
             CellStore::open_in_memory(Model::from_definitions(&[def], &[]).unwrap()).unwrap();
         let cond_host = DevHost::from_store(cond_store, scope, |cmd| cmd.payload.clone())

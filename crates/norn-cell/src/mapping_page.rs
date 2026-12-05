@@ -174,7 +174,6 @@ impl<E: SqlEngine> CellStore<E> {
         )> = Vec::new();
         let mut records = Vec::with_capacity(raws.len());
         let mut split = false;
-        // Whether a record this page commits was captured yet.
         let mut member = false;
         for raw in raws {
             let row_bytes = raw
@@ -353,9 +352,6 @@ impl<E: SqlEngine> CellStore<E> {
                     records,
                 } => (
                     matched_digest.clone(),
-                    // Exact replay returns the originally captured observation
-                    // ids without creating fresh inbox rows (even if wall-clock
-                    // `extracted_at` changed).
                     CapturedPage {
                         pages: pages.iter().cloned().map(|id| (id, false)).collect(),
                         records: records.clone(),
@@ -582,7 +578,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             PageAttempt::Consumed => Ok(None),
             PageAttempt::Landed(outcomes) => Ok(Some(outcomes)),
             PageAttempt::Refused(members) => {
-                // The per-record path: the same outcomes one-by-one delivery has.
                 let mut outcomes = Vec::with_capacity(members.len());
                 for id in members {
                     let outcome = self.process_mapping_outcome(&id)?;

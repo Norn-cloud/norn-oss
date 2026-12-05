@@ -110,8 +110,6 @@ fn runs<E: SqlEngine>(
         (RunsRoute::Collection, "POST") => {
             let mut fields = parse(request.query, &["orgId", "environmentId"])?;
             let scope = scope_of(&mut fields);
-            // A caller with no verified principal is refused by the start
-            // itself, with the same document as any other denied start.
             let subject = actor.unwrap_or_default();
             let body: StartRunRequest = serde_json::from_str(request.body).map_err(|error| {
                 Refusal::invalid(format!("the request body is not a run start: {error}"))
@@ -216,8 +214,6 @@ fn decisions<E: SqlEngine>(
     let now = norn_kernel::LogicalTime::from_millis(request.now.saturating_mul(1000));
     match (route, request.method) {
         (DecisionsRoute::Collection, "GET") => {
-            // A cell with no disclosure authority decides nothing, so it lists
-            // nothing either: the list shows exactly what :decide accepts.
             if questions.is_none() {
                 return Err(norn_api::authz::read_denied());
             }
@@ -253,7 +249,6 @@ fn decisions<E: SqlEngine>(
                 org_id: fields.get("orgId").cloned(),
                 environment_id: fields.get("environmentId").cloned(),
             };
-            // No disclosure authority or no caller: the decision is absent.
             let (Some(runtime), Some(subject)) = (questions, actor) else {
                 return Err(norn_api::decisions::not_found());
             };
@@ -290,7 +285,6 @@ fn decisions<E: SqlEngine>(
                         call.code.as_deref()
                             == Some(norn_api::approvals::approval_codes::DEFINITION_CHANGED)
                     });
-                    // The decision may have moved the run onto action steps.
                     if !stale
                         && steps.drive(&decided.run.id, now)
                         && let Ok(run) = get_run(host, &scope, subject, &decided.run.id, &reads)
@@ -299,8 +293,6 @@ fn decisions<E: SqlEngine>(
                     }
                     Ok((StatusCode::OK, document_json(&decided)?))
                 }
-                // A refusal carries who resolved the decision first, when
-                // someone did, plus the boundary timestamp and incident id.
                 Err(mut refused) => {
                     crate::incident::prepare(&mut refused.refusal, Some(request.now));
                     Ok((

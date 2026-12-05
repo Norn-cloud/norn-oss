@@ -195,7 +195,6 @@ fn a_transform_reads_the_cell_snapshot_with_row_lineage() {
     assert!(result.complete);
     assert_eq!(result.grain, ["region", "placed_at"]);
     assert_eq!(result.revision, store.verified_head().expect("head"));
-    // The plan's volume: the rows each node produced.
     let output = u64::try_from(result.rows.len()).expect("rows");
     assert_eq!(result.node_rows.get("order"), Some(&5));
     assert_eq!(result.node_rows.get("customer"), Some(&2));
@@ -207,12 +206,10 @@ fn a_transform_reads_the_cell_snapshot_with_row_lineage() {
     assert_eq!(north.values["week_number"], decimal("1"));
     let north_next = row(&result, "north", "2026-11-09");
     assert_eq!(north_next.values["to_date"], decimal("22.75"));
-    // o5 has no customer: the left join keeps it under "unknown".
     assert_eq!(
         row(&result, "unknown", "2026-11-09").values["revenue"],
         decimal("2")
     );
-    // Row lineage names every order and customer version the row derives from.
     let ids: Vec<&str> = north.members.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["c-north", "o1", "o2"]);
     assert!(north.members.contains(&TransformMember {
@@ -221,7 +218,6 @@ fn a_transform_reads_the_cell_snapshot_with_row_lineage() {
         id: "o1".into(),
         version: 1,
     }));
-    // The same snapshot gives the same pins; a new commit moves them.
     let again = store
         .evaluate_transform(&plan, WORLD, SCOPE, |_| Ok(RowAccess::Read))
         .expect("again");
@@ -332,18 +328,15 @@ fn a_materialization_is_served_exact_until_its_inputs_change() {
         .expect("served");
     let label = first.materialization.clone().expect("stored");
     assert_eq!((label.refreshed_at_ms, label.stale), (1_000, false));
-    // The stored result is the live evaluation's envelope.
     let live = store
         .evaluate_transform(&plan, WORLD, SCOPE, whole)
         .expect("live");
     assert_eq!(first.result, live);
-    // The same snapshot is answered from the store: same rows, same refresh time.
     let again = store
         .serve_transform(&plan, (WORLD, SCOPE), whole, 2_000)
         .expect("served");
     assert_eq!(again.result, first.result);
     assert_eq!(again.materialization, Some(label));
-    // A changed snapshot refreshes on read.
     correct(&mut store);
     let refreshed = store
         .serve_transform(&plan, (WORLD, SCOPE), whole, 3_000)
@@ -352,8 +345,6 @@ fn a_materialization_is_served_exact_until_its_inputs_change() {
     assert_eq!((label.refreshed_at_ms, label.stale), (3_000, false));
     assert_eq!(north_first_week(&refreshed.result), decimal("16.5"));
 
-    // With maxAgeMs, a younger stored result is served for a changed
-    // snapshot, labelled stale with its frontier; an older one refreshes.
     let aged = plan_with(json!({"maintenance": "materialized",
         "refresh": {"policy": "on_read", "maxAgeMs": 10_000}}));
     let mut store = self::store();
@@ -383,7 +374,6 @@ fn a_manual_materialization_serves_its_frontier_labelled_stale() {
     let plan = plan_with(json!({"maintenance": "materialized", "refresh": {"policy": "manual"}}));
     let mut store = store();
     load(&mut store);
-    // Nothing is stored until a refresh: the read is live.
     let before = store
         .serve_transform(&plan, (WORLD, SCOPE), whole, 1_000)
         .expect("live");
@@ -394,7 +384,6 @@ fn a_manual_materialization_serves_its_frontier_labelled_stale() {
         .expect("a whole reader refreshes");
     assert!(!refreshed.stale);
     correct(&mut store);
-    // Reads never refresh a manual transform: the frontier is served, labelled.
     let stale = store
         .serve_transform(&plan, (WORLD, SCOPE), whole, 9_000_000)
         .expect("served");
@@ -437,7 +426,6 @@ fn a_partial_reader_gets_a_live_evaluation_and_cannot_refresh() {
             RowAccess::Read
         })
     };
-    // A reader who may not read every input row is evaluated live.
     let partial = store
         .serve_transform(&plan, (WORLD, SCOPE), counted, 2_000)
         .expect("served");
@@ -462,7 +450,6 @@ fn a_partial_reader_gets_a_live_evaluation_and_cannot_refresh() {
             .flat_map(|row| &row.members)
             .all(|member| member.id != "o4")
     );
-    // Neither may refresh, and neither changed what is stored.
     assert_eq!(
         store
             .refresh_transform(&plan, (WORLD, SCOPE), counted, 3_000)
@@ -495,7 +482,6 @@ fn a_materialization_is_scoped_to_its_world() {
         .expect("refreshed")
         .expect("a whole reader refreshes");
     assert!(!refreshed.stale);
-    // Reading in another world with no rows must not reuse WORLD's cached rows.
     let other = store
         .serve_transform(&plan, ("other-world", SCOPE), whole, 3_000)
         .expect("live other world");

@@ -142,7 +142,6 @@ fn lineage_why_is_order_1001_on_hold() {
         ]
     );
 
-    // The hold itself: commit 3's ledger event is the declared transition.
     let hold = chain.node("commit:main/3").expect("the hold commit");
     assert_eq!(hold.label, "commit main/3 by credit.hold_policy@2");
     assert_eq!(hold.events.len(), 1);
@@ -150,7 +149,6 @@ fn lineage_why_is_order_1001_on_hold() {
     assert_eq!(event["op"], "transitioned");
     assert_eq!(event["to"], "on_hold");
 
-    // Transforms ride on the mappedBy edges.
     let mapped: Vec<Option<&str>> = chain
         .edges
         .iter()
@@ -162,7 +160,6 @@ fn lineage_why_is_order_1001_on_hold() {
         [Some("sales_order.header"), Some("customer.credit")]
     );
 
-    // The causes of the hold commit, in order.
     let causes: Vec<&str> = chain
         .causes("commit:main/3")
         .map(|edge| edge.to.as_str())
@@ -177,7 +174,6 @@ fn lineage_why_is_order_1001_on_hold() {
         ]
     );
 
-    // The pipeline that runs a mapping is not a cause of the order.
     assert!(
         chain
             .node("object:technical.Pipeline/erpnext.nightly")

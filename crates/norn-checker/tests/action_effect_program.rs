@@ -297,7 +297,6 @@ fn fire_transition_names_its_lifecycle_and_transition_by_member_id() {
         );
     }
 
-    // The transition members belong to `fire_transition` only.
     let diagnostics = action_artifact(upsert_with("transition", serde_json::json!("approve")))
         .validate()
         .expect_err("an upsert carries no transition");
@@ -450,7 +449,6 @@ fn input_labels_and_groups_are_refused_with_typed_diagnostics() {
             "{expected:?} in {found:?}"
         );
     }
-    // `x-norn` belongs to the input root only.
     let nested = with_input(|schema| {
         schema["properties"]["nested"] = serde_json::json!({
             "type": "object", "properties": {}, "additionalProperties": false, "x-norn": {} });

@@ -273,7 +273,6 @@ fn refusal_categories_are_stable() {
         );
         assert_ne!(refusal.message.len(), 0);
     }
-    // A wrapped decision refusal keeps its code and category.
     let wrapped = ActionRefusal::<Infallible>::Decision(DecisionRefusal::Stale {
         key,
         expected: FactVersion(1),
@@ -283,7 +282,6 @@ fn refusal_categories_are_stable() {
         (wrapped.code(), wrapped.category()),
         ("decision.stale_state", RefusalCategory::Conflict)
     );
-    // The wire form.
     let refusal = ActionCommandRejection::BlankField.refusal();
     assert_eq!(
         serde_json::to_value(&refusal).unwrap(),

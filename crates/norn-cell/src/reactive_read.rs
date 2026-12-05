@@ -483,8 +483,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if budget.rows == 0 || budget.remaining_bytes() < IDENTITY_ROW_BYTES {
             return Ok(None);
         }
-        // CROSS JOIN fixes the root table as the driving key-ordered stream;
-        // dead high-water rows cannot turn this into an unbounded version scan.
         let from = format!(
             "FROM {table} AS r CROSS JOIN \"{VERSIONS}\" AS v ON v.\"world\" = r.\"_world\" AND v.\"root_type\" = ?2 AND v.\"id\" = r.\"_id\" WHERE r.\"_world\" = ?1{after} ORDER BY r.\"_id\" LIMIT 2"
         );
@@ -554,7 +552,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             return Ok(BudgetedLinksRead::Exhausted);
         }
         let fetch = i64::try_from(cap.saturating_add(1)).unwrap_or(MAX_SAFE_INTEGER);
-        // Inverse lookup forces the target index so SQLite does not scan the source PK.
         let (table_sql, order_sql) = if query.lookup_column == TARGET_COLUMN {
             let index = format!("{}/target", query.table);
             (
@@ -1221,8 +1218,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 let tombstone_root = self.root_type(OBSERVED_TOMBSTONE_TYPE)?;
                 let tombstone_table = self.model().table(tombstone_root)?;
                 let type_clause = hierarchy_type_clause(&tombstone_types, "t");
-                // The projected primary key is (_world, _id), so each correlated
-                // tombstone probe can use its world-scoped anchor index.
                 #[expect(
                     clippy::let_underscore_must_use,
                     reason = "fmt::Write for String is infallible; its trait signature still returns Result"
@@ -1281,8 +1276,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             quote_identifier(&table.table),
             quote_identifier(WORLD_COLUMN)
         );
-        // octet_length uses stored length metadata without fetching text/blob
-        // contents. This first pass returns integers only, even for huge IDs.
         let lengths =
             format!("SELECT octet_length({id}) + octet_length({concrete}) + {headers} {from}");
         let safe_max_rows = usize::try_from(MAX_SAFE_INTEGER)
@@ -1291,8 +1284,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         let cap = max_rows.min(budget.rows).min(safe_max_rows);
         let minimum_header_bytes = u64::try_from(headers).unwrap_or(u64::MAX);
         if cap == 0 || budget.remaining_bytes() < minimum_header_bytes {
-            // Do not let an empty table appear complete when the requested
-            // scan cannot admit one row even at its fixed header floor.
             return Ok((Vec::new(), false));
         }
         let fetch = i64::try_from(cap.saturating_add(1)).unwrap_or(MAX_SAFE_INTEGER);
@@ -1315,8 +1306,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             }
             admitted = admitted.saturating_add(1);
         }
-        // The cell's single writer holds this view through both passes.
-        // Fetch only charged rows, with no uncharged lookahead metadata.
         let sql = format!("SELECT {id}, {concrete} {from}");
         if let Some(limit) = bindings.get_mut(1) {
             *limit = SqlValue::from(i64::try_from(admitted).unwrap_or(MAX_SAFE_INTEGER));
@@ -1405,8 +1394,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         let page_rows = i64::try_from(page_rows)
             .unwrap_or(MAX_SAFE_INTEGER)
             .min(MAX_SAFE_INTEGER);
-        // This pass reads only integer length metadata; legacy IDs over the
-        // fixed caller cutoff never become owned strings in this reader.
         let lengths = self.conn.query(
             &format!(
                 "SELECT octet_length({id}) FROM {table} WHERE {world_column} = ?1 AND {id} > ?2 AND octet_length({id}) <= ?3 ORDER BY {id} LIMIT ?4"
@@ -1431,8 +1418,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             admitted = admitted.saturating_add(1);
         }
 
-        // Fetch only the IDs whose lengths were charged above, using the same
-        // ordered predicate while the caller holds this committed cell view.
         let ids = if admitted == 0 {
             Vec::new()
         } else {
@@ -1553,7 +1538,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             if table.has_overflow {
                 columns.push(OVERFLOW_COLUMN);
             }
-            // Charge property keys and a minimum cost per value, including nulls.
             let overhead = table.columns.iter().fold(0_u64, |total, column| {
                 total
                     .saturating_add(
@@ -1567,8 +1551,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             if columns.is_empty() {
                 continue;
             }
-            // SQLite octet_length(column) uses stored byte-length metadata;
-            // it does not load large text/blob contents just to measure them.
             let projection = columns
                 .iter()
                 .map(|column| format!("COALESCE(octet_length({}), 8)", quote_identifier(column)))
@@ -1598,7 +1580,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             if !budget.charge(size) {
                 return Ok(BudgetedRead::Exhausted);
             }
-            // The cell lock holds this committed view throughout both reads.
             values.extend(self.read_row(
                 table,
                 world,
@@ -1930,7 +1911,6 @@ mod binding_read_tests {
         reason = "direction, null, tie and query-plan regressions share one fixture"
     )]
     fn binding_sorted_candidates_keep_direction_ties_and_nulls_last_across_pages() {
-        // Equal sort values must not also be a declared unique identity.
         let mut definitions = model().definitions_snapshot();
         let customer = definitions
             .object_types

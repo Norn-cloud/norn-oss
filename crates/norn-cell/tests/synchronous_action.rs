@@ -290,8 +290,6 @@ fn late_link_failure_and_secondary_denial_persist_no_partial_proposal() {
     }
 }
 
-// The scheduler interposes only at the commit boundary; both proposals execute
-// their declared rules, CAS checks and writes through the production SQLite host.
 struct DeliveryRace<'a, F> {
     loser: &'a mut Cell,
     winner: Cell,
@@ -412,7 +410,6 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
     let rules = [rule];
     let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
     let directory = tempfile::tempdir().unwrap();
-    // Exercise both operation orderings; no thread timing or sleeps decide a winner.
     for (winning, losing) in [("ONE", "TWO"), ("TWO", "ONE")] {
         let path = directory.path().join(format!("{winning}.sqlite"));
         let mut cell = open(&path, &definitions);
@@ -469,8 +466,6 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
         let winner_only = race.winner_only.take().unwrap();
         assert!(race.run_winner.is_none());
         drop(race);
-        // Every authoritative table, including receipts, links, ledger and pending
-        // effects, must equal the real winner-only state without any exclusions.
         assert_eq!(cell.store().read().dump().unwrap(), winner_only);
         assert_eq!(
             serde_json::to_value(cell.load(&holding).unwrap().values.unwrap()).unwrap(),
@@ -557,7 +552,7 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
         .filter_map(|d| d["payload"].get("objectType"))
         .map(|d| serde_json::from_value(d.clone()).unwrap())
         .collect();
-    definitions.push(types().pop().unwrap()); // The ordinary action receipt schema.
+    definitions.push(types().pop().unwrap());
     let action: ActionRoot = serde_json::from_value(
         documents.iter().find(|d| d["kind"] == "action").unwrap()["payload"].clone(),
     )
@@ -658,7 +653,6 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
     request.input =
         serde_json::from_value(json!({"holding":"LOT","destination":"B","movement":"MOVE"}))
             .unwrap();
-    // Wrong company, no-op and absent destination refuse before any consequences.
     let before = cell.store().read().dump().unwrap();
     for destination in ["OTHER", "A", "MISSING"] {
         request
@@ -708,7 +702,6 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
         .unwrap();
     assert!(complete);
     assert_eq!(holdings.len(), 2);
-    // Complete account population, including versions, must be byte-identical.
     assert_eq!(
         cell.store()
             .read()
@@ -765,7 +758,6 @@ fn quantity_inputs(mut schema: Value) -> Value {
     schema
 }
 
-// Typed Rust composition reuses the generated writer and the existing quantity contract.
 fn quantity_action() -> (ActionRoot, SynchronousRule) {
     let mut artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(include_str!(
         "../../norn-kernel/tests/fixtures/action-writer.json"

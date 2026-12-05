@@ -160,12 +160,8 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     let path = directory.path().join("cell.sqlite");
     let mut cell = provisioned(&path);
     let base = cell.version();
-    // Before the pack, the cell serves no batches.
     assert_ne!(cell.batches().status, 200);
 
-    // A broken pack: the law reads a property the Batch does not have. Plan
-    // and apply refuse it with the checker's diagnostic, placed in the
-    // submission; nothing changes.
     let broken = with_law("self.input_g == self.output_g + self.loss_kg");
     let planned = cell.change(PLAN_PATH, Some("owner"), &broken, None);
     assert_eq!(planned.status, 422, "{}", planned.body);
@@ -184,8 +180,6 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(json_of(&applied)["diagnostics"], refusal["diagnostics"]);
     assert_eq!(cell.version(), base);
 
-    // Only a definition writer (owner, admin) plans or applies; anyone else
-    // gets the one opaque denial, whatever the body.
     let denied = cell.change(APPLY_PATH, None, &batches_pack(), Some(base));
     assert_eq!(denied.status, 403);
     for role in ["member", "viewer"] {
@@ -203,7 +197,6 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(other_org, denied);
     assert_eq!(cell.version(), base);
 
-    // The owner's plan: four artifacts added, the Batch a new type.
     let planned = cell.change(PLAN_PATH, Some("owner"), &batches_pack(), None);
     assert_eq!(planned.status, 200, "{}", planned.body);
     let plan = json_of(&planned);
@@ -214,7 +207,6 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(plan["newObjectTypes"], json!([BATCH]));
     assert_eq!(cell.version(), base, "a plan writes nothing");
 
-    // Apply needs the planned revision; an admin applies it.
     let unplanned = cell.change(APPLY_PATH, Some("admin"), &batches_pack(), None);
     assert_eq!(unplanned.status, 400);
     let stale = cell.change(APPLY_PATH, Some("admin"), &batches_pack(), Some(base - 1));
@@ -226,13 +218,10 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(receipt["definitionsVersion"], base + 1);
     assert_eq!(receipt["receiptSha256"], plan["receiptSha256"]);
     assert_eq!(cell.version(), base + 1);
-    // The same apply again installs nothing.
     let again = cell.change(APPLY_PATH, Some("admin"), &batches_pack(), Some(base + 1));
     assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
     assert_eq!(cell.version(), base + 1);
 
-    // The new type is served at once, and its action is callable: a batch
-    // that loses mass is refused by the law, a correct one is accepted.
     assert_eq!(cell.batches().status, 200);
     let lossy = cell.batch("m1", "100.000", "98.000", "0.000");
     assert!(lossy.status >= 400, "{}", lossy.body);
@@ -271,7 +260,6 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     let applied = cell.change(APPLY_PATH, Some("owner"), &stricter, Some(base + 1));
     assert_eq!(json_of(&applied)["code"], "defs.live_data_refused");
     assert_eq!(cell.version(), base + 1);
-    // A law the stored batch keeps installs, with the stored batch checked.
     let looser = with_law("self.input_g >= self.output_g + self.loss_g");
     let applied = cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1));
     assert_eq!(applied.status, 200, "{}", applied.body);
@@ -477,8 +465,6 @@ fn an_agent_plans_and_applies_a_pack_through_mcp() {
     assert_eq!(planned["structuredContent"], route);
     assert_eq!(planned["structuredContent"]["baseVersion"], json!(base));
 
-    // A member calling the tool by name: it is not in their catalog, so the
-    // protocol refuses it before any route runs (no result, a JSON-RPC error).
     let denied = cell.mcp(
         "member",
         "norn_apply_definitions",
@@ -524,8 +510,6 @@ fn an_agent_plans_and_applies_a_pack_through_mcp() {
             .any(|tool| tool["_meta"]["norn/actionId"] == RECORD),
         "the pack's action is a tool now"
     );
-    // An agent whose tool list predates the install calls the new action by id,
-    // through the same route and policy: the law refuses, then commits.
     let batch = |id: &str, loss: &str| {
         json!({"action": RECORD, "input": {"id": id, "material": "copper",
             "input_g": "100.000", "output_g": "99.000", "loss_g": loss, "loss_reason": "spill"}})
@@ -792,7 +776,6 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
     ];
     let plain = [approval_rule("0.2.0", false), approve_action("0.1.0", None)];
 
-    // Without: the approval pins no decision, and a call commits.
     let mut without = review_base(&admin_role());
     without.push(approve_action("0.1.0", None));
     cell.applied(&without, base);
@@ -803,8 +786,6 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
             .is_none()
     );
 
-    // With: an admin's approval is confirmed and a member's is not; each
-    // receipt keeps its caller's own resolved value.
     cell.applied(&ruled, base + 1);
     assert_eq!(cell.approve("r2", "admin", "a2")["outcome"], "committed");
     assert_eq!(cell.approve("r3", "member", "a3")["outcome"], "committed");
@@ -829,8 +810,6 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
         json!({ "isAdmin": false })
     );
 
-    // Without again (a rollback): the set declares no principal inputs, the
-    // stored values are kept, and the install is not refused.
     cell.applied(&plain, base + 2);
     assert_eq!(cell.approve("r4", "member", "a4")["outcome"], "committed");
     let replayed = cell.act(APPROVE, "member", &json!({ "id": "r1" }), "a1");
@@ -860,8 +839,6 @@ fn principal_inputs_survive_a_rollback_and_a_restart() {
         replayed.body
     );
 
-    // With again: the calls recorded under that decision replay from their
-    // receipts, with nothing resolved again.
     cell.applied(&ruled, base + 3);
     for (id, role, key) in [("r2", "admin", "a2"), ("r3", "member", "a3")] {
         let replayed = cell.act(APPROVE, role, &json!({ "id": id }), key);
@@ -926,7 +903,6 @@ fn a_request_body_carrying_principal_is_refused_on_the_action_and_decide_routes(
         );
         assert!(!refused.body.contains("isAdmin"), "{}", refused.body);
     }
-    // Nothing was committed under the refused keys.
     for key in ["p1", "p2"] {
         let page = cell.call(
             "GET",
@@ -950,8 +926,6 @@ fn a_catalog_that_disagrees_with_the_access_rules_is_refused_before_install() {
     let directory = tempfile::tempdir().unwrap();
     let mut cell = provisioned(&directory.path().join("cell.sqlite"));
     let base = cell.version();
-    // The access rules compare a text property with the principal's `id`, so
-    // `id` is a string; the catalog declares it an integer.
     let owners = json!({ "ruleId": "owners", "actions": [APPROVE], "resourceType": DOCUMENT,
         "scope": { "dimensions": ["org", "environment"] },
         "allOf": [{ "resource": { "name": "owner", "op": "eq",
@@ -995,7 +969,6 @@ fn a_catalog_that_disagrees_with_the_access_rules_is_refused_before_install() {
         }
         assert_eq!(cell.version(), base, "nothing was installed");
     }
-    // The same rules with `id` declared a string install and serve actions.
     let agreeing = json!([{ "name": "id", "type": "string", "source": { "kind": "attribute" } }]);
     cell.applied(&with_catalog(agreeing), base);
     let recorded = cell.act(
@@ -1111,8 +1084,6 @@ fn an_approved_call_resolves_principal_inputs_on_its_requesters_own_retry() {
         .as_str()
         .unwrap()
         .to_owned();
-    // The approver's request is not the requester's: it runs nothing, and
-    // nothing is resolved for the approver.
     let decided = cell.decided(&id);
     assert_eq!(
         cell.stored(DOCUMENT, "r1")["values"]["status"],
@@ -1121,7 +1092,6 @@ fn an_approved_call_resolves_principal_inputs_on_its_requesters_own_retry() {
     );
     assert_eq!(cell.recorded_principal_inputs(APPROVE), Vec::<Value>::new());
 
-    // The requester's own retry: its live, verified principal is resolved.
     let released = cell.act(APPROVE, "admin", &json!({ "id": "r1" }), "a1");
     assert_eq!(released.status, 200, "{}", released.body);
     assert_eq!(
@@ -1207,7 +1177,6 @@ fn a_flow_step_calling_for_its_starter_resolves_no_principal_input() {
         (&json!("convert"), &json!("failed")),
         "{run}"
     );
-    // The run keeps why its step failed: the kernel's refusal, by code.
     let failure = cell.stored("ops.ApproveMeltRun", "run-1")["values"]["slots"]["failure"].clone();
     assert_eq!(
         failure,

@@ -140,8 +140,6 @@ fn wrong_view_and_out_of_range_put_refuse() {
 
 #[test]
 fn putput_checks_history_dependence_even_when_round_trips_hold() {
-    // False states 0,2 and true states 1,3. Each update is a section,
-    // but a false -> true -> false cycle changes the hidden complement.
     let mapping = mapping("input.approved", json!([[0, 1], [2, 1], [2, 3], [0, 3]]));
     assert!(
         admit(&mapping, &source_schema("other"))

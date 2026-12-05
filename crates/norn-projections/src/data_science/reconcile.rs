@@ -279,7 +279,6 @@ fn build_weight_inverse(
                 .collect();
             let stds: Vec<f64> = diag_vars.iter().map(|v| v.sqrt()).collect();
 
-            // Schäfer-Strimmer correlation shrinkage intensity lambda in [0, 1].
             let mut num = 0.0_f64;
             let mut den = 0.0_f64;
             let denom_scale = t_f * usize_to_f64(t_len.saturating_sub(1)).max(1.0);

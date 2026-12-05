@@ -81,10 +81,6 @@ mod val_join;
 pub(super) use report::Assessment;
 use val_join::join;
 
-// ---------------------------------------------------------------------------
-// Symbolic sizes
-// ---------------------------------------------------------------------------
-
 /// Which elements a `[*]` path step denotes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Each {
@@ -357,28 +353,15 @@ impl Val {
 /// plus the builtin's epilogue (`End`, result opcodes).
 const fn overhead(function: ClosureFunction) -> (u64, u64) {
     match function {
-        // + Jump(IfFalse|IfTrue), Pop | PushBool, End
         ClosureFunction::All | ClosureFunction::Some => (5, 3),
-        // + Not, Jump(IfFalse), Pop | PushBool, End
         ClosureFunction::None => (6, 3),
-        // + Jump(IfFalse), Pop, IncrementCount, Jump(Forward)
-        //   | GetCount, End ...
         ClosureFunction::Count => (7, 3),
-        //   | GetCount, PushNumber, Equal (+2 data), End
         ClosureFunction::One => (7, 7),
-        // + Jump(IfFalse), Pop, IncrementCount, Pointer, Jump(Forward)
-        //   | GetCount, End, Array
         ClosureFunction::Filter => (8, 4),
-        //   | GetLen, End, Array
         ClosureFunction::Map => (3, 4),
-        //   | GetLen, End, Array, Flatten (+ data, charged separately)
         ClosureFunction::FlatMap => (3, 5),
     }
 }
-
-// ---------------------------------------------------------------------------
-// The estimator
-// ---------------------------------------------------------------------------
 
 struct Out {
     cost: Lin,
@@ -471,8 +454,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
         }
         if let Some(elem) = &val.elem {
             if let Some(items_copy_size) = &val.items_copy_size {
-                // `tokens` only returns non-empty strings. Keep the element
-                // overhead per token while applying the aggregate byte cap.
                 return items_copy_size.clone().plus(val.count).plus(1);
             }
             let elem = elem.bind(&val.markers, level);
@@ -487,10 +468,8 @@ impl<'a, 'n> Estimator<'a, 'n> {
             return total;
         }
         if val.record {
-            // A slice record whose position is not tracked.
             return Lin::constant(self.bytes);
         }
-        // A scalar or string: at least 1 (an atom is at least one byte).
         val.copy_size
             .as_ref()
             .unwrap_or(&val.size)
@@ -609,8 +588,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
             },
             T::List(item) => {
                 let count = Self::list_cap(item, bytes, records);
-                // Inside a closure the list's length is summed over disjoint
-                // positions; otherwise the element bound is tighter.
                 let size = match &origin {
                     Some(path) if varies(path) => Lin::atom(path.clone(), count),
                     _ => Lin::constant(count),
@@ -735,7 +712,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
                     val: Val::scalar(),
                 }
             }
-            // Outside the admitted grammar: the checker rejected it already.
             Node::TemplateString(_)
             | Node::Slice { .. }
             | Node::MethodCall { .. }
@@ -821,7 +797,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
                     val,
                 };
             }
-            // Bounded literal-table lookup: build table, evaluate key, Fetch (1 + key size).
             let key = self.eval(property);
             let mut cost = base.cost.plus(1);
             cost.add(&key.cost);
@@ -868,7 +843,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
         let r = self.eval(right);
         let mut cost = l.cost.clone();
         cost.add(&r.cost);
-        // Both operands' shallow sizes, for opcodes that charge them.
         let mut sizes = l.val.size.clone();
         sizes.add(&r.val.size);
         match operator {
@@ -893,7 +867,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
                     val: Val::scalar(),
                 }
             }
-            // `Equal`/`In` then `Not`.
             Operator::Comparison(ComparisonOperator::NotEqual | ComparisonOperator::NotIn) => {
                 cost.add(&sizes);
                 Out {
@@ -901,7 +874,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
                     val: Val::scalar(),
                 }
             }
-            // The left, a conditional jump, `Pop`, the right.
             Operator::Logical(LogicalOperator::NullishCoalescing) => Out {
                 cost: cost.plus(2),
                 val: join(&l.val, &r.val),
@@ -962,13 +934,9 @@ impl<'a, 'n> Estimator<'a, 'n> {
                 copy_size: Some(Lin::constant(30)),
                 ..Val::default()
             },
-            // Unicode case mapping grows UTF-8 text by at most 3x (upper:
-            // `ΐ`, 2 bytes, is 3 characters, 6 bytes) and 1.5x (lower: `İ`).
             FunctionKind::Internal(InternalFunction::Upper) => Val::sized(first.scaled(3)),
             FunctionKind::Internal(InternalFunction::Lower) => Val::sized(first.scaled(2)),
             FunctionKind::Internal(InternalFunction::Trim) => Val::sized(first),
-            // Only the empty separator is admitted: at most one element
-            // per UTF-8 byte plus two empty ends, each at most four bytes.
             FunctionKind::Internal(InternalFunction::Split) => Val {
                 size: first.clone().plus(2),
                 count: self.total(&first).saturating_add(2),
@@ -1135,8 +1103,6 @@ impl<'a, 'n> Estimator<'a, 'n> {
                 }
             }
             ClosureFunction::FlatMap => {
-                // `Flatten` is charged the collected list's length plus the
-                // length of every collected list.
                 let flattened = loop_sum(&body.val.size, level, n);
                 cost.add(&list.val.size);
                 cost.add(&flattened);

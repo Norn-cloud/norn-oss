@@ -246,8 +246,6 @@ fn validate_closed_schema_keywords(
         "number" => vec!["type", "nornType"],
         "object" => vec!["type", "properties", "required", "additionalProperties"],
         "array" => vec!["type", "items"],
-        // An ActionIR input may declare a string enum; the artifact-set check
-        // requires it to be a subset of the enum property it writes.
         "string"
             if profile.string_enums
                 || action_input
@@ -259,7 +257,6 @@ fn validate_closed_schema_keywords(
         _ => vec!["type"],
     };
     if action_input {
-        // Display-only labels: they change no admission semantics.
         allowed.extend(["title", "description"]);
         if schema_type == "object" && depth == 0 {
             allowed.push(X_NORN);

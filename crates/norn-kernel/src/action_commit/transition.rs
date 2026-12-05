@@ -51,8 +51,6 @@ where
     if accept_receipt.is_some()
         && (action.synchronous_rule.is_some() || call.turn.consumes.is_some())
     {
-        // One commit consumes at most one delivery, and a rule writer's
-        // closure has not been qualified against receipt-bound values.
         return Err(ActionRefusal::UnsupportedEffect {
             action_id: action.action_id.clone(),
         });
@@ -189,7 +187,6 @@ where
     }
     let change = FactChange::Transition {
         object_type,
-        // The owned target key: no borrow of the preparation outlives the writer.
         key: target.key.clone(),
         lifecycle: lifecycle.clone(),
         transition: transition.clone(),
@@ -310,7 +307,6 @@ where
             ));
         }
         if primary && mode == WriterTarget::Created {
-            // The created target is authorized as its complete proposed state.
             continue;
         }
         if operation == norn_ir::WriteChange::Created {

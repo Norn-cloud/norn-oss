@@ -77,8 +77,6 @@ fn types() -> Vec<ObjectTypeDef> {
             ]
         }]
     });
-    // The subtype restates the inherited guard and appends its own: its
-    // declaration is the effective guard set.
     let big = json!({
         "name": BIG,
         "extends": ORDER,
@@ -94,8 +92,6 @@ fn types() -> Vec<ObjectTypeDef> {
             ]
         }]
     });
-    // Narrows the inherited status enum (no `approved`) without redeclaring
-    // the lifecycle: the effective lifecycle drops `approve`.
     let quick = json!({
         "name": QUICK,
         "extends": ORDER,
@@ -276,8 +272,6 @@ fn assert_refused(
     assert_eq!(visible(cell, &keys), before, "a refused decision committed");
     refusal
 }
-
-// ------------------------------------------------------------- fixtures
 
 #[test]
 fn decision_result_is_one_prepared_transition() {
@@ -855,8 +849,6 @@ fn assert_timestamp_fold(edits: &[(bool, u8)]) {
     if changed_properties.is_empty() {
         assert!(modified.is_empty(), "{edits:?}");
     } else {
-        // The aggregate event has effective values, including the nullable
-        // property which is absent from the legacy stored row.
         let mut before_values = before;
         before_values.insert("optional_at".to_owned(), JsonValue::Null);
         let mut after_values = after.clone();
@@ -956,7 +948,6 @@ fn decision_refuses_invalid_output() {
             ],
             "lifecycle.validation.undeclared_write",
         ),
-        // A later refusal aborts the earlier, valid change.
         (
             vec![
                 set(ORDER, "SO-1", "amount", &json!(7)),
@@ -1036,8 +1027,6 @@ fn decision_world_rules() {
     );
 }
 
-// ------------------------------------------------------------- CAS and races
-
 #[test]
 fn decision_consumed_delivery_is_refused() {
     let types = types();
@@ -1053,7 +1042,6 @@ fn decision_consumed_delivery_is_refused() {
     fired.consumes = Some(due.consumed());
     let empty = facts_output(&[]);
     commit_decision(&mut cell, &catalog, &FactSlice::new(), &fired, &empty).unwrap();
-    // A redelivered (duplicate) turn for the same timer commits nothing.
     assert_refused(
         &mut cell,
         &catalog,
@@ -1166,8 +1154,6 @@ fn decision_race_property() {
     }
 }
 
-// ------------------------------------------- correspondence with the checker
-
 /// `fixtures/ir/action-firing/*.case.json`: each case's
 /// `fire_transition` call, committed as a `transition` fact change on an
 /// object holding the case's values, is accepted exactly when
@@ -1252,8 +1238,6 @@ fn decision_effective_lifecycle_follows_subtype_enum_narrowing() {
     let mut cell = cell();
     let quick = key(QUICK, "Q-1");
 
-    // The nearest declaration narrows the enum but inherits the base type's
-    // default. Creation therefore persists the initial lifecycle state.
     create_order(&mut cell, &catalog, "t1-omitted-status", QUICK, "Q-1", 5.0);
     assert_eq!(
         fact_value(&cell, &quick, "status"),
@@ -1304,8 +1288,6 @@ fn decision_missing_state_is_an_undeclared_write_before_the_transition_id() {
     }
 }
 
-// ------------------------------- extension properties and fail-closed lifecycles
-
 fn ticket_types() -> (Vec<ObjectTypeDef>, norn_ir::ObjectTypeExtension) {
     let base = json!({
         "name": "commerce.Ticket",
@@ -1314,7 +1296,6 @@ fn ticket_types() -> (Vec<ObjectTypeDef>, norn_ir::ObjectTypeExtension) {
             { "id": "tier", "type": { "kind": "ref", "name": "commerce.tier" } }
         ]
     });
-    // A lifecycle over an extension-added property.
     let sub = json!({
         "name": "commerce.AcmeTicket",
         "extends": "commerce.Ticket",
@@ -1328,8 +1309,6 @@ fn ticket_types() -> (Vec<ObjectTypeDef>, norn_ir::ObjectTypeExtension) {
             ]
         }]
     });
-    // A lifecycle whose states come from a shared property type the kernel
-    // does not resolve: enforced fail-closed.
     let tiered = json!({
         "name": "commerce.TieredTicket",
         "extends": "commerce.Ticket",
@@ -1528,8 +1507,6 @@ fn decision_unresolved_lifecycle_fails_closed() {
         assert_refused(&mut cell, &catalog, &slice, &turn("t2"), &refused, code);
     }
 
-    // Without the extension, the extension lifecycle is unresolved too: a
-    // direct write of its state is still refused.
     let bare = TypeCatalog::new(&types);
     let direct = facts_output(&[
         json!({ "op": "create", "objectType": "commerce.AcmeTicket", "key": "T-9",
@@ -2057,8 +2034,6 @@ fn inherited_immutable_objects_refuse_atomically_and_outrank_conflict_only_when_
         .unwrap();
     let before = visible(&host, std::slice::from_ref(&key));
     let observed = before.0[0].version;
-    // Observed-present writes permanently refuse with `commit.immutable_object` atomically;
-    // absent-expecting writes lost a race and report retryable `commit.conflict`.
     for (expected, code) in [
         (observed, "commit.immutable_object"),
         (FactVersion::ABSENT, "commit.conflict"),
@@ -2081,9 +2056,6 @@ fn inherited_immutable_objects_refuse_atomically_and_outrank_conflict_only_when_
         }
     }
 }
-
-// A catalog whose effective view is refused never materializes values or
-// resolves types from an empty view.
 
 fn budget_types(count: usize) -> Vec<ObjectTypeDef> {
     (0..count)
@@ -2158,7 +2130,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
         }]
     }))
     .unwrap();
-    // Object type declares NO lifecycles of its own; it inherits the contract from `core.Commitment`.
     let impl_type: ObjectTypeDef = serde_json::from_value(json!({
         "name": "sales.SupplyCommitment",
         "implements": ["core.Commitment"],
@@ -2188,7 +2159,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
     let catalog = TypeCatalog::new(&types).with_interfaces(&interfaces);
     let mut cell = cell();
 
-    // 1. Create with amount == 0 -> default initial state "proposed".
     let k0 = key(IMPL, "CM-0");
     create_order(&mut cell, &catalog, "c0", IMPL, "CM-0", 0.0);
     assert_eq!(
@@ -2196,7 +2166,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
         Some(JsonValue::from("proposed"))
     );
 
-    // 2. Guard refusal: activate requires `self.amount > 0`.
     let guard_err = decide(
         &mut cell,
         &catalog,
@@ -2211,7 +2180,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
         Some(JsonValue::from("proposed"))
     );
 
-    // 3. Undeclared transition (wrong source state): fulfill requires `active`, not `proposed`.
     let wrong_from = decide(
         &mut cell,
         &catalog,
@@ -2222,7 +2190,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
     .unwrap_err();
     assert_eq!(wrong_from.code(), "lifecycle.validation.undeclared_write");
 
-    // 4. Direct write of interface lifecycle property is refused.
     let direct_err = decide(
         &mut cell,
         &catalog,
@@ -2233,7 +2200,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
     .unwrap_err();
     assert_eq!(direct_err.code(), "artifact_set.lifecycle.direct_write");
 
-    // 5. Update amount while mutable ("proposed"), then activate succeeds.
     decide(
         &mut cell,
         &catalog,
@@ -2250,7 +2216,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
         Some(JsonValue::from("active"))
     );
 
-    // 6. Immutable state write refusal: "active" is immutable in `core.Commitment`.
     let imm_err = decide(
         &mut cell,
         &catalog,
@@ -2261,7 +2226,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
     .unwrap_err();
     assert_eq!(imm_err.code(), "lifecycle.validation.immutable_state_write");
 
-    // 7. Declared transition out of immutable state ("active" -> "fulfilled") still succeeds.
     decide(
         &mut cell,
         &catalog,
@@ -2275,7 +2239,6 @@ fn interface_declared_lifecycle_is_enforced_at_commit() {
         Some(JsonValue::from("fulfilled"))
     );
 
-    // 8. Missing interface in TypeCatalog fails closed on prepare_decision (no silent bypass).
     let incomplete_catalog = TypeCatalog::new(&types);
     let missing_err = decide(
         &mut cell,

@@ -572,8 +572,6 @@ fn coefficient_sum(text: &str) -> Result<i128, CellError> {
 fn publish_reported(total: &str, magnitude: &str, non_null: u64) -> Result<i128, CellError> {
     let total = coefficient_sum(total)?;
     let magnitude = coefficient_sum(magnitude)?;
-    // From T=P-N and M=P+N recover the two nonnegative subtotals
-    // without forming M+T, which could overflow for an invalid response.
     let excess = magnitude
         .checked_sub(
             total
@@ -697,8 +695,6 @@ fn check_members(members: &[MemberRow], bucket: &BucketTotals) -> Result<(), Cel
         .all(|w| matches!(w, [a, b] if a.id < b.id));
     let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
     let mut sums = vec![norn_ir::ExactSum::ZERO; bucket.totals.len()];
-    // Members without a coefficient for an operand: a null measurement or a
-    // row outside that operand. A bucket can report at most that many nulls.
     let mut valueless = vec![0_u64; sums.len()];
     for member in members {
         if member.amounts.len() != sums.len() {

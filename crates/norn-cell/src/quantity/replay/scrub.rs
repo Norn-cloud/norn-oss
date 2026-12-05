@@ -75,7 +75,6 @@ pub(crate) struct QuantityScrub {
     progress: QuantityProgress,
 }
 
-// Pending append maps are immutable while their keyset cursors advance.
 #[derive(Clone, Default)]
 #[cfg_attr(test, derive(Debug))]
 struct QuantityProgress {

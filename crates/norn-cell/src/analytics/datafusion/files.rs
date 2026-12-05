@@ -225,8 +225,6 @@ fn read_csv(
         reader.consume(3);
     }
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(unreadable);
-    // NB5: a header of more than `MAX_FIELDS` fields is refused as a Parquet
-    // file of as many is, before another field is allocated.
     let headers = next_header(&mut reader, meter, MAX_FIELDS)?
         .map_or_else(Vec::new, |record| record.fields)
         .into_iter()
@@ -333,8 +331,6 @@ fn parquet_plan(
         };
         let encoding = match (column.kind, field.data_type()) {
             (ColumnKind::Timestamp, _) if int96.contains(name) => return Err(lossy()),
-            // N6.1: a UTC-adjusted nanosecond field is read zoned, at
-            // microseconds, by `DuckDB`: lossy, so refused.
             (ColumnKind::Timestamp, DataType::Timestamp(TimeUnit::Nanosecond, None))
                 if nanos.contains(name) =>
             {
@@ -387,8 +383,6 @@ fn read_parquet(
     let mut source =
         std::fs::File::open(file).map_err(|e| refusal("bulk.unreadable", e.to_string()))?;
     check_footer(&mut source, meter.caps)?;
-    // N6.4: the file's own Arrow schema hint is ignored; values are read as
-    // their Parquet types say, as `DuckDB` reads them.
     let options = ArrowReaderOptions::new().with_skip_arrow_metadata(true);
     let metadata = ArrowReaderMetadata::load(&source, options.clone()).map_err(unreadable)?;
     if metadata.metadata().num_row_groups() > MAX_ROW_GROUPS
@@ -400,7 +394,6 @@ fn read_parquet(
     let options = options.with_schema(Arc::new(viewed(metadata.schema())));
     let metadata = ArrowReaderMetadata::try_new(Arc::clone(metadata.metadata()), options)
         .map_err(unreadable)?;
-    // Only the declared columns are decoded; the batch holds them in file order.
     let roots: Vec<usize> = plan
         .iter()
         .map(|(index, _, _)| *index)
@@ -408,7 +401,6 @@ fn read_parquet(
         .into_iter()
         .collect();
     let mask = ProjectionMask::roots(metadata.parquet_schema(), roots.iter().copied());
-    // NB1: the projected leaves, whose real pages bound every batch.
     let schema = metadata.parquet_schema();
     let leaves: Vec<usize> = (0..schema.num_columns())
         .filter(|leaf| {
@@ -424,8 +416,6 @@ fn read_parquet(
     };
     let mut number = 0_u64;
     for group in 0..metadata.metadata().num_row_groups() {
-        // NB1: decode each row group in batches its projected columns' real
-        // page sizes allow, so no batch decodes past half a chunk.
         let rows = super::pages::group_rows(&source, &metadata, group, &leaves, meter)?;
         let file = source.try_clone().map_err(unreadable)?;
         let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(file, metadata.clone())
@@ -450,7 +440,6 @@ fn decode_group(
 ) -> Outcome<u64> {
     for batch in reader {
         let batch = batch.map_err(unreadable)?;
-        // Past the page bound already, and checked again as decoded.
         meter.batch(batch.get_array_memory_size())?;
         for row in 0..batch.num_rows() {
             number = number.saturating_add(1);

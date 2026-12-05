@@ -449,8 +449,6 @@ fn submitter_creates_and_only_an_independent_approver_decides() {
         json!({"invoice_id": "INV-1"}),
         "a-1",
     );
-    // An embedded caller that bound no transition guards fails closed on a
-    // type with protected actors: sibling guards are unknown, not absent.
     let refusal = commit_action(&mut cell, &unbound, &independent, &members).unwrap_err();
     assert_eq!(refusal.code(), "action.permission_denied", "{refusal}");
     assert!(refusal.to_string().contains("not bound"), "{refusal}");
@@ -461,7 +459,6 @@ fn submitter_creates_and_only_an_independent_approver_decides() {
     ));
     let invoice = values(&cell, INVOICE, "INV-1").unwrap();
     assert_eq!(text(&invoice, "status"), Some("approved"));
-    // The historical creator is unchanged by the approval.
     assert_eq!(text(&invoice, "submitted_by"), Some(SUBMITTER));
 }
 
@@ -503,7 +500,6 @@ fn writer_create_refuses_an_existing_target_and_a_violated_law_atomically() {
     assert_eq!(refusal.code(), "action.write_mode_failed", "{refusal}");
     assert_eq!(cell.store().read().dump().unwrap(), dump);
 
-    // A negative fee makes the computed total fall below the amount.
     let violating = call(
         &submit_action,
         SUBMITTER,
@@ -571,8 +567,6 @@ fn protected_creator_cannot_be_spoofed_or_overwritten_at_commit() {
     commit_action(&mut cell, &catalog, &first, &members).unwrap();
     let dump = cell.store().read().dump().unwrap();
 
-    // An admission-refused shape forced through the kernel: caller-written
-    // protected creator, as an update and as a create.
     let mut forged = submit_action.clone();
     forged.derive.clear();
     forged.synchronous_rule = None;
@@ -608,7 +602,6 @@ fn protected_creator_cannot_be_spoofed_or_overwritten_at_commit() {
         );
         assert_eq!(cell.store().read().dump().unwrap(), dump);
     }
-    // A stamp derivation that a second derivation rewrites is not a stamp.
     let mut rewritten = submit_action.clone();
     rewritten.derive.push(norn_ir::ActionInputDerivation {
         field: "submitted_by".into(),
@@ -912,8 +905,6 @@ fn guarded_transition_holds_for_writers_and_sibling_actions() {
     assert!(refusal.to_string().contains(GUARDED), "{refusal}");
     assert_eq!(cell.store().read().dump().unwrap(), dump);
 
-    // The same guard on an object the writer captured in its slice: the
-    // refusal is the guard's, not an out-of-slice write.
     let rules = [admit_rule(&rule_document(
         "ledger.payable.match_writer.rule",
     ))];
@@ -1334,7 +1325,6 @@ fn a_stamped_create_at_its_event_ceiling_refuses_one_attached_event() {
         max_events,
         ..norn_ir::EnvelopeLimits::V1
     };
-    // The exact ceiling: the smallest event limit the linked create commits under.
     let ceiling = (1..=norn_ir::EnvelopeLimits::V1.max_events)
         .find(|max_events| {
             let path = directory.path().join(format!("probe-{max_events}.sqlite"));
@@ -1362,8 +1352,6 @@ fn a_stamped_create_at_its_event_ceiling_refuses_one_attached_event() {
         .event()
         .unwrap()
     };
-    // At the ceiling, the one attached event is refused by the stamp's event
-    // check itself, before ledger intake ever reads it.
     let refused = cell
         .attributed(vec![audit()], |cell| {
             commit_action_with_limits(cell, &catalog, &request, &members, &limits(ceiling))
@@ -1379,9 +1367,6 @@ fn a_stamped_create_at_its_event_ceiling_refuses_one_attached_event() {
         )
     );
     assert_eq!(cell.store().read().dump().unwrap(), dump);
-    // Control: one more admitted event lets the same attachment past the
-    // ceiling check, so the refusal above was the ceiling's, not the ledger's
-    // (which rejects this unseeded approval on its own).
     let past = cell
         .attributed(vec![audit()], |cell| {
             commit_action_with_limits(

@@ -734,8 +734,6 @@ fn candidate(
     }
 }
 
-// This recognizes a bounded structural equality, not an algebraic solver. Any
-// subtraction, coefficient, conditional or non-property term is left unknown.
 fn conservation_terms(expression: &str) -> Option<(PropertyId, Vec<PropertyId>)> {
     if expression.len() > 16_384 {
         return None;

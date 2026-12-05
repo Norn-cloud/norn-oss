@@ -189,8 +189,6 @@ fn committed_core_profile_pins_every_core_artifact() {
         &generator::time_profile(&time_members),
     );
 
-    // Roles and Lineage pin packs that installs already use unpinned, so
-    // their pins live in the opt-in profile area, not in the pack.
     assert_committed_pin(
         &profile_dir("roles"),
         generator::ROLES_PROFILE_FILE,
@@ -304,7 +302,6 @@ fn c7_supersede_never_erase() {
         commit
     };
 
-    // Admits: create v1, supersede with v2, tombstone at v3.
     let c1 = cell
         .commit(commit_writes(vec![put(FactVersion::ABSENT, "v1")]))
         .expect("v1 creates");
@@ -315,14 +312,12 @@ fn c7_supersede_never_erase() {
     let v2 = c2.written[0].version;
     assert!(v2 > v1, "superseding correction must advance version");
 
-    // Refuses: attempting to overwrite superseded version v1 fails with Conflict.
     let stale = cell.commit(commit_writes(vec![put(v1, "overwrite-v1")]));
     assert!(
         matches!(stale, Err(CommitError::Conflict { .. })),
         "overwriting a superseded version must refuse: {stale:?}"
     );
 
-    // Tombstone delete advances version rather than erasing to ABSENT.
     let c3 = cell
         .commit(commit_writes(vec![FactWrite {
             key: key.clone(),
@@ -333,8 +328,6 @@ fn c7_supersede_never_erase() {
     let v3 = c3.written[0].version;
     assert!(v3 > v2, "tombstone must advance version");
 
-    // Refuses: recreating as if the key had been erased (ABSENT) or reusing the
-    // tombstoned identity is refused.
     let erase_attempt = cell.commit(commit_writes(vec![put(FactVersion::ABSENT, "erased")]));
     assert!(
         matches!(

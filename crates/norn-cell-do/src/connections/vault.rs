@@ -294,7 +294,6 @@ impl LocalKeyring {
     /// environment and region (VAULT-KEK-SCOPE-1), or the public development
     /// key's bytes under any id (VAULT-DEV-KEY-1).
     pub fn new(current: &str, keys: BTreeMap<String, [u8; KEY_BYTES]>) -> Result<Self, VaultError> {
-        // Built first, so every key is wiped however this returns.
         let mut boxed = BTreeMap::new();
         for (id, mut key) in keys {
             boxed.insert(id, Box::new(Zeroizing::new(key)));

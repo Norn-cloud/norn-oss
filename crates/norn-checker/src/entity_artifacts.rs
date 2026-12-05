@@ -183,8 +183,6 @@ pub fn check_artifact_set_entity_model(
             }
         }
 
-        // The catalog: base definitions first, so a local definition that
-        // repeats a base name is the one reported.
         let catalog: Vec<PropertyTypeDef> = base
             .catalog
             .iter()
@@ -292,8 +290,6 @@ pub fn dedupe_findings(findings: impl IntoIterator<Item = Diagnostic>) -> Vec<Di
                 || diagnostic.code.as_str() == "consistency.normative.conflict"
                 || diagnostic.code.as_str() == "labels.lint.missing_label"
                 || STATE_FINDINGS.contains(&diagnostic.code.as_str())
-                // A finding with its own run (one per stuck or violating pair) is distinct
-                // from another at the same pointer.
                 || diagnostic.witness.is_some())
             .then(|| diagnostic.message.clone()),
         );
@@ -329,7 +325,6 @@ fn catalog_findings(
         }) else {
             continue;
         };
-        // Base definitions are already checked.
         let Some((artifact, member, def)) = position
             .checked_sub(base_catalog)
             .and_then(|position| local.catalog.get(position))
@@ -337,8 +332,6 @@ fn catalog_findings(
         else {
             continue;
         };
-        // The catalog check names the first definition by its index in the
-        // combined catalog; name its artifact instead.
         if diagnostic.code == crate::property_types::codes::DUPLICATE_NAME
             && let Some(first) = catalog.iter().position(|other| other.name == def.name)
             && first < position
@@ -525,9 +518,6 @@ pub(crate) fn decode_v2(artifact: &ArtifactEnvelope) -> Decoded {
     let Ok(value) = serde_json::to_value(payload.to_json_value()) else {
         return Decoded::Invalid;
     };
-    // The v2 roots are disjoint and each rejects fields from the other forms.
-    // Select the strict decoder by its required member to avoid buffering the
-    // entire payload for untagged deserialization.
     let root = if !payload.object_type.is_absent() {
         serde_json::from_value(value).map(EntityRoot::V2)
     } else if !payload.interface.is_absent() {

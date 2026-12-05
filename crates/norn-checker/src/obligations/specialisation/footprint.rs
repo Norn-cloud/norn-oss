@@ -70,7 +70,6 @@ impl CatalogIndex {
                     .insert(name.to_owned());
             }
         }
-        // Ensure declared interfaces with zero implementers still resolve to `{}`.
         for artifact in pool {
             if let Decoded::Root(root) = decode_v2(artifact)
                 && let EntityRoot::V2Interface(iface) = *root
@@ -300,8 +299,6 @@ fn action_writer_footprint(
     let Ok(action) = serde_json::from_value::<ActionRoot>(payload) else {
         return WriterFootprint::Opaque;
     };
-    // Outbound commands and quantity-ledger effects reach outside the closed
-    // EntityIR write footprint; fail closed to Opaque.
     if !action.commands.is_empty() || action.quantity_effect.is_some() {
         return WriterFootprint::Opaque;
     }
@@ -430,7 +427,6 @@ fn rule_writer_footprint(
     if !is_decide {
         return WriterFootprint::Opaque;
     }
-    // External write-back commands on a rule leave the closed entity footprint.
     if object
         .get("sourceCommands")
         .is_some_and(|cmds| !cmds.as_array().is_some_and(<[_]>::is_empty))
@@ -460,8 +456,6 @@ fn rule_writer_footprint(
             return WriterFootprint::Opaque;
         }
     }
-    // If `links` is declared and not guaranteed empty, include every sourceType
-    // and targetType in its closed enum (fail closed to Opaque otherwise).
     if !schema_array_must_be_empty(output_schema, "links") {
         let Some(links_obj) = output_schema
             .as_object()
@@ -671,9 +665,6 @@ fn collect_linked_footprint_types(
             pending.push(concrete.clone());
         }
     }
-    // Transitive fixed-point closure over precomputed forward and inverse links
-    // so multi-hop reads (via computed properties, invariants, or conditions)
-    // are covered in linear time under `MAX_PROJECTED_WORK`.
     let mut linked_types = BTreeSet::new();
     while let Some(current) = pending.pop() {
         for neighbors in [

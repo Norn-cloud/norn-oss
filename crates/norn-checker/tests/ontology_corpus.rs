@@ -867,8 +867,6 @@ fn verdict(findings: &[Diagnostic]) -> Vec<String> {
     reason = "frozen corpus fixtures panic with full context"
 )]
 fn replay(scenario: &Scenario) -> Vec<String> {
-    // A duplicated artifact makes whole-set law closure refuse on its own, so
-    // a scenario must never install one twice.
     let mut ids = BTreeSet::new();
     for value in scenario.base.iter().chain(&scenario.candidates) {
         let id = value["artifactId"].as_str().expect("artifact id");
@@ -983,8 +981,6 @@ fn every_frozen_scenario_replays_to_its_verdict() {
     }
     let (_, frozen) = frozen();
 
-    // Every frozen row still exists. A pack added after the freeze is not part
-    // of the baseline, but it must admit cleanly like every pack row.
     let missing: Vec<&String> = frozen
         .keys()
         .filter(|id| !replayed.contains_key(*id))
@@ -1042,9 +1038,6 @@ fn row_prefixes_match_their_verdicts() {
     }
 }
 
-// PINNED-PRESERVATION-1 (#1450 item 9, 4b): writer coverage, non-vacuity and
-// the rename test.
-
 #[allow(
     clippy::indexing_slicing,
     reason = "frozen corpus fixtures panic with full context"
@@ -1092,8 +1085,6 @@ fn every_protected_writer_of_every_pack_closure_has_an_analyzer() {
             }
         }
     }
-    // The mappings that write types implementing protected core interfaces
-    // are decided by the mapping analyzer, not skipped.
     for (mapping, target) in [
         ("erpnext.three.mapping", "canon.Delivery"),
         ("erpnext.three.mapping", "canon.Posting"),
@@ -1143,8 +1134,6 @@ fn preservation_lines(lines: &[String]) -> Vec<&String> {
 fn a_mapping_that_fixes_a_violating_value_is_refused() {
     let violation = "error|core.laws.preservation_violated|erpnext.three.mapping|violates:canon.Delivery>core.EconomicEvent.positive_quantity";
 
-    // Non-vacuity: a mapped delivery with a fixed positive quantity reaches
-    // the law, which holds.
     let mut holds = pack_row("erpnext");
     set_map_property(
         &mut holds,
@@ -1264,9 +1253,6 @@ fn pinned_pack_law(
 )]
 #[test]
 fn an_installed_mapping_broken_through_an_indirect_pin_is_refused() {
-    // `acme` depends on canon (and through it on core) but not on erpnext. Its
-    // pinned law reads the currency the installed erpnext mapping fixes to
-    // null, so installing it breaks that mapping and must be refused.
     let law = pinned_pack_law(
         "acme",
         "acme.Delivery.priced",
@@ -1284,7 +1270,6 @@ fn an_installed_mapping_broken_through_an_indirect_pin_is_refused() {
         "the installed mapping must be re-checked against the new pinned law: {lines:#?}"
     );
 
-    // Without an installed mapping, the same pack admits.
     let mut canon_only = core_base_values();
     canon_only.push(read_json(
         &repo_root().join("registry/privacy/artifacts/privacy.reveal.policy.json"),

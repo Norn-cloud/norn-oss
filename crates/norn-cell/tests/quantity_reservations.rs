@@ -627,7 +627,6 @@ fn append_pre_pr_event(path: &std::path::Path, event: &serde_json::Value) -> nor
             events: vec![norn_ir::RuntimeValue::from_json(event.clone()).expect("runtime event")],
             ..CommitBatch::default()
         };
-        // Explicit pre-PR batch fields: quantity did not exist in that contract.
         let original_batch = serde_json::json!({
             "world":"main", "scope":"tenant/dev", "logicalTime":0,
             "idempotencyKey":batch.idempotency_key, "writes":[], "facts":[],

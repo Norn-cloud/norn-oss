@@ -1145,8 +1145,6 @@ fn effective_key<'a>(key: &'a KeySpec, components: BTreeSet<&'a PropertyId>) -> 
     let steps = components
         .into_iter()
         .map(|id| {
-            // The first normalization of a component applies; a second one is
-            // reported as `duplicate_normalization`.
             let steps = rule
                 .and_then(|rule| rule.normalize.iter().find(|entry| &entry.property == id))
                 .map_or(&[][..], |entry| entry.steps.as_slice());
@@ -1343,7 +1341,6 @@ fn check_default(
             ));
             return;
         }
-        // The unresolved ref is reported on the type.
         TypeResolution::Unresolved { .. } => return,
     };
     let value = &default.0;
@@ -1424,8 +1421,6 @@ fn check_default(
                 out.push(mismatch("one of the declared enum values"));
             }
         }
-        // `json-ext` is opaque: its schema is not interpreted, and `null` is
-        // rejected at decode. `resolve_type` never ends on a `ref`.
         PropertyType::Record { .. } => check_record_default(at, value, resolved, out),
         PropertyType::JsonExt { .. }
         | PropertyType::DecimalBinding { .. }
@@ -1497,7 +1492,6 @@ fn check_text_default(
                 ),
             ));
         }
-        // A pattern that does not compile is reported on the constraint.
         if let Some(pattern) = &constraints.pattern
             && let Ok(regex) = regex_lite::RegexBuilder::new(pattern)
                 .size_limit(PATTERN_SIZE_LIMIT)
@@ -1569,7 +1563,6 @@ fn check_numeric_default(
                 ));
                 return;
             }
-            // The engine's own constructor decides representability.
             if let Err(range_error) = text.parse::<norn_expr::Number>() {
                 out.push(error(
                     codes::DEFAULT_OUT_OF_RANGE,
@@ -1597,7 +1590,6 @@ fn check_numeric_default(
             ("min", &constraints.min, std::cmp::Ordering::Less),
             ("max", &constraints.max, std::cmp::Ordering::Greater),
         ] {
-            // Malformed bounds are reported on the constraint.
             let Some(bound) = bound else { continue };
             if Decimal::parse_str(bound.as_str())
                 .is_some_and(|limit| parsed.cmp(&limit) == violated)

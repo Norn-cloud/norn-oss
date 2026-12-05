@@ -24,7 +24,6 @@ mod tests {
         let strings: Vec<String> = (0..=u16::MAX)
             .filter_map(|n| String::from_utf8(n.to_be_bytes().to_vec()).ok())
             .collect();
-        // 128 x 128 ASCII pairs plus 30 x 64 two-byte scalars (C2..=DF, 80..=BF).
         assert_eq!(strings.len(), 18_304);
         for expected in &strings {
             assert!(!receipt_digest_matches(None, expected));

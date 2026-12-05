@@ -42,7 +42,6 @@ pub(crate) fn validate_candidate_path_equations<E: SqlEngine>(
         return Ok(0);
     }
     let catalog = candidate.type_catalog();
-    // After a backfill the candidate's projection holds the live rows.
     let active = if post_backfill { candidate } else { previous };
     let reader = StoreReader::new(engine, active);
     let view = GuardView(&reader);
@@ -50,7 +49,6 @@ pub(crate) fn validate_candidate_path_equations<E: SqlEngine>(
     let mut findings = Vec::new();
     for object_type in candidate.object_types() {
         let name = object_type.name.as_str();
-        // Before a backfill, a type the installed model lacks has no live objects.
         if !active.has_type(name) {
             continue;
         }

@@ -29,14 +29,6 @@ use serde::{Deserialize, Serialize};
 use crate::members::present_non_null;
 use crate::{JsonValue, ZenExpression};
 
-// JDM members that may be omitted but must not be `null` mirror the pinned
-// `zen-engine` model, whose `#[serde(default)]` members (node `content`, column
-// `name`, `hitPolicy`, `executionMode`, `passThrough`) and string row values
-// (`_description`) reject `null` when present. Members that are `Option` or
-// empty-string-is-none in `zen-engine` (`schema`, `field`, `inputField`,
-// `outputPath`, column `type`, `sourceHandle`) and editor-only members
-// `zen-engine` ignores keep accepting `null`.
-
 /// The JDM `contentType` emitted by `jdm-editor`.
 pub const JDM_CONTENT_TYPE: &str = "application/vnd.gorules.decision";
 

@@ -355,10 +355,6 @@ impl DeclaredReads {
             }
         }
 
-        // Within a declaring type the rules are alternatives. Between types
-        // in a concrete row's lineage each group must permit independently.
-        // Generic entitlement rules stay in their own compiled layer so they
-        // never share a layer with an ancestor policy or create empty layers.
         let mut layers: Vec<Vec<AccessIr>> = Vec::new();
         let mut reads = Self::none();
         let ranges = types
@@ -815,7 +811,6 @@ fn install(slot: &RwLock<ReadsState>, from: CompiledFrom, reads: Result<Declared
     };
     match slot.write() {
         Ok(mut guard) => *guard = state,
-        // A poisoned slot still takes the new rules: never the old ones.
         Err(poisoned) => *poisoned.into_inner() = state,
     }
 }

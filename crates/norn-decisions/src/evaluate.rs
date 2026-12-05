@@ -365,7 +365,6 @@ fn evaluate_with(
         meter.clone(),
         Some(engine_tzdb(tzdb)),
     ))?;
-    // Exhaustion wins over whatever the engine made of it.
     if let Some(exhausted) = meter.exhausted() {
         return Err(DecisionError::BudgetExhausted {
             limit: exhausted.limit,
@@ -447,7 +446,6 @@ fn collect_rows(mut nodes: Vec<NodeTrace>, rows: &mut Vec<MatchedRow>, depth: us
                 });
                 continue;
             }
-            // A sub-decision: the child graph's node traces, keyed by id.
             let children: Vec<NodeTrace> = fields
                 .values()
                 .filter_map(|child| {

@@ -120,7 +120,6 @@ pub(crate) fn resolve_fields(
                     }
                 }
             }
-            // A field that can occur more than once is a list, never a scalar.
             let base = if repeating.contains(&field.name) {
                 None
             } else {
@@ -135,8 +134,6 @@ pub(crate) fn resolve_fields(
                 Some("date") => NormalizedType::Date,
                 Some("dateTime") => NormalizedType::Datetime,
                 Some("time") => NormalizedType::Time,
-                // Unbounded numeric lexical values remain strings in the runtime
-                // projection; never silently narrow to Norn's fixed decimal scale.
                 _ => NormalizedType::Json,
             };
         }

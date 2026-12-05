@@ -239,10 +239,6 @@ fn decimal_binding_preserves_unit_invariant_unary_sign_and_abs_zero_checks() -> 
         assert!(checked.is_ok(), "{source} should be admitted: {checked:?}");
     }
 
-    // `abs` is unit-invariant around zero (so unit algebra admits `abs(Bound) > 0`
-    // without `core.values.unit_mismatch`, even though the exact scaled VM
-    // currently restricts function calls to `len` and 3-arg `round`), while
-    // `abs(Bound) > 1` still refuses with `core.values.unit_mismatch`.
     for source in [
         "abs(input.quantity) > 0",
         "abs(input.quantity) == 0",
@@ -457,11 +453,6 @@ fn nested_alias_shadowing_isolates_and_restores_bound_scopes() -> TestResult {
     let conv_env = interface_env(&interfaces, "core.Conversion")?;
     let outer_env = interface_env(&interfaces, "toy.OuterConversion")?;
 
-    // `all(...)` is outside the exact scaled VM function set (emitting only
-    // `core.values.inexact`), so unit-sound nested shadowing must never emit
-    // `core.values.unit_mismatch`: inner `x` resolves to the inner scope
-    // (matching inner `#`), and outer `x` (with `outer_only` absent on inner
-    // `core.Conversion`) is restored after the inner closure pops.
     for (env, source) in [
         (
             &conv_env,

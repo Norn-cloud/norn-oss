@@ -376,7 +376,6 @@ fn guard_detects_corrupted_tzdb_bundle_structure() -> Result<(), Box<dyn std::er
         Ok(())
     );
 
-    // 1. Bad magic header rejected.
     let mut bad_magic = good_bytes.clone();
     *bad_magic.first_mut().ok_or("missing byte 0")? = b'X';
     assert!(
@@ -384,19 +383,16 @@ fn guard_detects_corrupted_tzdb_bundle_structure() -> Result<(), Box<dyn std::er
             .is_err_and(|e| e.contains("magic"))
     );
 
-    // 2. Wrong embedded release rejected.
     assert!(
         validate_bundle_structure(&good_bytes, "2099z", pin.zone_count)
             .is_err_and(|e| e.contains("embedded release"))
     );
 
-    // 3. Wrong zone count rejected.
     assert!(
         validate_bundle_structure(&good_bytes, pin.release, 598)
             .is_err_and(|e| e.contains("expected 598 zones"))
     );
 
-    // 4. Synthetic bundle containing `Factory` rejected.
     let mut factory_bundle = Vec::new();
     let tzif_stub = [b'T', b'Z', b'i', b'f', b'2', 0];
     let mut tzif_44 = vec![0_u8; 44];
@@ -437,7 +433,6 @@ fn guard_detects_tzdb_digest_source_and_swapped_rust_pins() -> Result<(), Box<dy
         *last ^= 0xff;
     }
 
-    // 1. Digest drift, source-pin drift, and commented-out Rust hash detected.
     let dir = tempfile::tempdir()?;
     let bundle_dest = dir.path().join(pin.path);
     std::fs::create_dir_all(bundle_dest.parent().ok_or("bundle parent")?)?;
@@ -469,7 +464,6 @@ fn guard_detects_tzdb_digest_source_and_swapped_rust_pins() -> Result<(), Box<dy
     );
     assert!(rules.contains(&"tzdb-rust-pin"), "{}", render(&violations));
 
-    // 2. Swapped 2025b / 2026c SHA-256 constants rejected even when both hashes appear.
     let make_rust = |sha25: &str, sha26: &str, inc25: &str, inc26: &str| {
         format!(
             "pub const TZDB_RELEASE_2025B: &str = \"2025b\";\n\
@@ -505,7 +499,6 @@ fn guard_detects_tzdb_digest_source_and_swapped_rust_pins() -> Result<(), Box<dy
         render(&swapped_violations)
     );
 
-    // 3. Swapped include_bytes! paths rejected.
     let swapped_paths = make_rust(
         pin.sha256,
         pin_26.sha256,
@@ -532,7 +525,6 @@ fn guard_rejects_decoy_and_non_inherent_tzdb_loaders() -> Result<(), Box<dyn std
     let rust_dest = dir.path().join("crates/norn-expr/src/tzdb.rs");
     std::fs::create_dir_all(rust_dest.parent().ok_or("rust parent")?)?;
 
-    // 1. Dead decoy statement preceding a different returned loader must be rejected.
     let decoy = format!(
         "pub const TZDB_RELEASE_2025B: &str = \"2025b\";\n\
          pub const TZDB_RELEASE_2026C: &str = \"2026c\";\n\
@@ -562,7 +554,6 @@ fn guard_rejects_decoy_and_non_inherent_tzdb_loaders() -> Result<(), Box<dyn std
         render(&decoy_violations)
     );
 
-    // 2. Non-inherent / wrong-type impl must be rejected even with exact loader body.
     let wrong_impl = format!(
         "pub const TZDB_RELEASE_2025B: &str = \"2025b\";\n\
          pub const TZDB_RELEASE_2026C: &str = \"2026c\";\n\
@@ -604,7 +595,6 @@ fn guard_rejects_cfg_gated_and_qualified_wrong_tzdb_loaders()
     let rust_dest = dir.path().join("crates/norn-expr/src/tzdb.rs");
     std::fs::create_dir_all(rust_dest.parent().ok_or("rust parent")?)?;
 
-    // 1. Disabled #[cfg(any())] impl TzdbBundle (valid pins) + live qualified impl (wrong pins) -> rejected.
     let cfg_bypass = format!(
         "pub const TZDB_RELEASE_2025B: &str = \"2025b\";\n\
          pub const TZDB_RELEASE_2026C: &str = \"2026c\";\n\
@@ -644,7 +634,6 @@ fn guard_rejects_cfg_gated_and_qualified_wrong_tzdb_loaders()
         render(&cfg_violations)
     );
 
-    // 2. cfg-gated const pin must be rejected even with valid impl.
     let cfg_const = format!(
         "pub const TZDB_RELEASE_2025B: &str = \"2025b\";\n\
          pub const TZDB_RELEASE_2026C: &str = \"2026c\";\n\
@@ -710,7 +699,6 @@ fn guard_accepts_valid_qualified_tzdb_impl_and_flags_mismatched_loader()
         )
     };
 
-    // 1. Valid qualified `impl crate::tzdb::TzdbBundle` produces zero `tzdb-rust-pin` violations.
     std::fs::write(
         &rust_dest,
         qualified_source("BUILTIN_2026C_BYTES", "TZDB_SHA256_2026C"),
@@ -726,7 +714,6 @@ fn guard_accepts_valid_qualified_tzdb_impl_and_flags_mismatched_loader()
         render(&valid_rust_pins)
     );
 
-    // 2. Mutating only `v2026c` to load 2025b produces one exact `v2026c`-specific violation.
     std::fs::write(
         &rust_dest,
         qualified_source("BUILTIN_2025B_BYTES", "TZDB_SHA256_2025B"),
@@ -811,7 +798,6 @@ fn guard_detects_unlisted_ring0_third_party_dependency() {
             render(&v)
         );
     }
-    // Listed crates pass; ring-1 third-party is governed by bans + cargo-deny.
     assert_eq!(check_dependencies(&with_dep("norn-ir", "schemars")), []);
     for ok in ["serde", "serde_json", "sha2", "unicode-normalization"] {
         let v = check_dependencies(&with_dep("norn-canonical", ok));
@@ -835,7 +821,6 @@ fn guard_detects_dev_dependency_violations() {
     assert_eq!(rules_of(&v), ["ring0-host"], "{}", render(&v));
     let v = check_dependencies(&with_dep_as("norn-cli", "rusqlite", Some("dev"), None));
     assert_eq!(rules_of(&v), ["single-owner"], "{}", render(&v));
-    // Plain dev tooling in ring 0 is not part of the shipped surface.
     assert_eq!(
         check_dependencies(&with_dep_as("norn-kernel", "proptest", Some("dev"), None)),
         []
@@ -931,10 +916,8 @@ fn zen_pin_manifest_source_is_vendored_path() {
         Some("git+https://github.com/gorules/zen?tag=zen-engine-v2.0.1"),
     ];
     for bad in git_sources {
-        // A registry or git source, with the vendored path still set.
         let v = check_dependencies(&with_dep_as("norn-expr", "zen-expression", None, bad));
         assert_eq!(rules_of(&v), ["zen-source"], "{bad:?}: {}", render(&v));
-        // The same source as a plain (pathless) dependency.
         let pathless = edit_injected(
             &with_dep_as("norn-expr", "zen-expression", None, bad),
             "norn-expr",
@@ -1087,7 +1070,6 @@ fn vendored_zen_crates_are_classified_and_bounded() {
     assert_eq!(rules_of(&v), ["zen-source"], "{}", render(&v));
     let v = check_dependencies(&with_dep("zen-engine", "zen-schema-resolvers"));
     assert!(rules_of(&v).contains(&"zen-profile"), "{}", render(&v));
-    // Outside the vendored set the single-owner rule still bites.
     let v = check_dependencies(&with_dep("norn-kernel", "zen-expression"));
     assert!(rules_of(&v).contains(&"single-owner"), "{}", render(&v));
 }
@@ -1342,8 +1324,6 @@ fn run_tree_gate(fixture: &str, pin_json: Option<&str>, name: &str) -> (bool, St
 /// dedupe marker. `overrides` replaces a zen package's feature list.
 fn both_zen_fixture(overrides: &[(&str, &str)], extra: &[&str]) -> String {
     let pin = zen_pin();
-    // The script derives the workspace root from its own location in
-    // fixture mode, so vendored rows use the canonical root.
     let root = workspace_root();
     let src_of = |krate: &str| -> String {
         format!(
@@ -1440,8 +1420,6 @@ fn zen_pin_tree_gate_handles_shared_zen_packages() {
         "{out}"
     );
 
-    // A zen package resolved from the former fork tag, or from a path
-    // outside its vendored directory, fails even with profile features.
     let pin = zen_pin();
     let profiled_types = pin.profile["zen-types"]
         .iter()
@@ -1500,12 +1478,9 @@ fn guard_detects_allowlist_growth_beyond_baseline() {
         .as_array_mut()
         .expect("validators")
         .push(json!("lib.rs::validate_extra"));
-    // Against the empty real allowlists, a baseline entry is stale.
     let v = check_baseline(&value.to_string()).expect("parse");
     assert_eq!(rules_of(&v), ["stale-baseline"], "{}", render(&v));
 
-    // Against a synthetic allowlist, an entry missing from baseline.json is
-    // reported as `allowlist-grew` alongside any stale baseline entry.
     let v = check_baseline_against(
         &value.to_string(),
         &[],
@@ -1548,7 +1523,6 @@ fn test_support_crates_are_dev_dependencies_only() {
         )),
         []
     );
-    // Its own third-party dependencies are an exhaustive list.
     for dep in ["reqwest", "tokio", "serde"] {
         let v = check_dependencies(&with_dep("norn-testkit", dep));
         assert!(
@@ -1566,8 +1540,6 @@ fn test_support_crates_are_dev_dependencies_only() {
         )),
         []
     );
-    // The test-support crate's own `norn-*` edges still follow the table.
-    // 2026-10-14: real-cell Quint replay may use cell only in test code.
     for kind in [None, Some("build")] {
         let v = check_dependencies(&with_dep_as("norn-testkit", "norn-cell", kind, None));
         assert_eq!(rules_of(&v), ["norn-dev-only-edge"], "{}", render(&v));
@@ -1586,7 +1558,6 @@ fn guard_detects_new_norn_ir_validator_and_stale_allowlist() {
     let v = check_norn_ir_validators(&found);
     assert_eq!(rules_of(&v), ["norn-ir-validate"], "{}", render(&v));
 
-    // The stale-entry rule, against a synthetic allowlist.
     let removed = "sealing.rs::validate_seal_upgrade";
     let v = check_validators_against(&found, &["lib.rs::validate_new_thing", removed]);
     assert_eq!(rules_of(&v), ["stale-allowlist"], "{}", render(&v));

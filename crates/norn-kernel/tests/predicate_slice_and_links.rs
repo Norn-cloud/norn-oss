@@ -460,8 +460,6 @@ fn atomic_multi_object_rule_commits_above_16_links_under_v1_and_enforces_combine
 -> TestResult {
     let types = schedule_types()?;
 
-    // 1. Under default `EnvelopeLimits::V1` (`max_events = 32`), 10 commitments x 2 links
-    //    (20 links > old 16-link cap, total 1 + 10 + 20 = 31 <= 32) commits atomically.
     let tags = (1..=10)
         .map(|idx| format!("'{idx:02}'"))
         .collect::<Vec<_>>()
@@ -476,14 +474,11 @@ fn atomic_multi_object_rule_commits_above_16_links_under_v1_and_enforces_combine
     let catalog_20 = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule_20));
     let mut cell = seeded_cell()?;
 
-    // Also verifies deduplication when both a predicate slice and an aggregate
-    // read the exact same PredicateQuery.
     let action = schedule_action(50, true)?;
     let request = plan_call(&action)?;
     let outcome = commit_action(&mut cell, &catalog_20, &request, &ALLOW)?;
     assert!(matches!(outcome, ActionOutcome::Committed { .. }));
 
-    // Primary transition committed.
     let plan = cell.load(&FactKey::new("schedule.Plan", "P1"))?;
     assert_eq!(
         plan.values
@@ -492,7 +487,6 @@ fn atomic_multi_object_rule_commits_above_16_links_under_v1_and_enforces_combine
             .and_then(norn_ir::RuntimeValue::as_str),
         Some("committed")
     );
-    // All 10 commitments and all 20 typed links persisted atomically (above old 16-link cap).
     for idx in 1..=10 {
         let key = format!("C-batch-{idx:02}");
         assert!(
@@ -516,9 +510,6 @@ fn atomic_multi_object_rule_commits_above_16_links_under_v1_and_enforces_combine
         }
     }
 
-    // 2. Combined `events + links` budget: 1 plan + 18 commitments + 18 links = 37 > 32
-    //    refuses under default `EnvelopeLimits::V1` and commits + charges 37 under a
-    //    wider per-decision limit with `TurnEnvelopeMeter`.
     verify_combined_events_and_links_budget(&types, &request)?;
     Ok(())
 }
@@ -573,7 +564,6 @@ fn overlapping_commitment_in_predicate_slice_refuses_with_zero_writes() -> TestR
     let mut cell = seeded_cell()?;
 
     let action = schedule_action(50, false)?;
-    // Overlaps existing C0 (09:00..10:00).
     let request = schedule_call(
         &action,
         "P1",
@@ -724,7 +714,6 @@ fn unauthorized_predicate_member_and_invalid_decision_links_refuse_with_zero_wri
     let action = schedule_action(50, false)?;
     let request = plan_call(&action)?;
 
-    // 1. Unauthorized predicate member refuses as target_not_found with zero writes.
     let hidden = Authorizer {
         hidden_key: Some("C0"),
     };
@@ -736,7 +725,6 @@ fn unauthorized_predicate_member_and_invalid_decision_links_refuse_with_zero_wri
             .exists()
     );
 
-    // 2. Dangling link target (uncaptured agent A-MISSING) refuses with zero writes.
     let bad_target_links = "[{op: 'add', sourceType: 'schedule.Commitment', sourceKey: 'C-batch-01', link: 'for_agent', targetType: 'schedule.Agent', targetKey: 'A-MISSING'}]";
     let bad_rule = batch_writer_rule(&facts_expr, bad_target_links, &["for_agent"])?;
     let bad_catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&bad_rule));
@@ -749,7 +737,6 @@ fn unauthorized_predicate_member_and_invalid_decision_links_refuse_with_zero_wri
             .exists()
     );
 
-    // 3. Cardinality violation: `for_agent` is to-one, emitting two targets for the same commitment refuses with zero writes.
     put_fact(&mut cell, "schedule.Agent", "A2", json!({"agent_id": "A2"}))?;
     let mut two_agent_action = schedule_action(50, false)?;
     two_agent_action.slice.push(serde_json::from_value(json!({
@@ -913,7 +900,6 @@ fn blocker3_decision_links_enforce_max_output_bytes_and_charge_turn_envelope_met
     let (types, mut cell, slice) = doc_node_fixture(None)?;
     let catalog = TypeCatalog::new(&types);
 
-    // 1. Oversized LinkChange::Add.values (> 32 KiB EnvelopeLimits::V1.max_output_bytes) refuses.
     let huge_note = "x".repeat(40_000);
     let oversized = linked_output(&[doc_link("rel", "N2", Some(json!({"note": huge_note})))])?;
     let turn = main_turn("turn-oversized".to_owned(), 1_000);
@@ -925,7 +911,6 @@ fn blocker3_decision_links_enforce_max_output_bytes_and_charge_turn_envelope_met
         "expected envelope bytes refusal, got: {refusal}"
     );
 
-    // 2. Link-only decisions charge TurnEnvelopeMeter and refuse once exhausted.
     let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
         max_events: 2,
         max_commands: 4,
@@ -1153,22 +1138,17 @@ fn blocker7_remove_validates_capture_subtypes_and_concrete_protected_and_owned_l
     let turn = main_turn("turn-b7".to_owned(), 1_000);
 
     let mut spy = HookCell::new(base_cell);
-    // Every case refuses as invalid output BEFORE host.load_link.
     for (label, change) in [
-        // B2 is NOT in the slice.
         (
             "uncaptured remove",
             json!({ "op": "remove", "sourceType": "hier.Base", "sourceKey": "B1",
                 "link": "peer", "targetType": "hier.Base", "targetKey": "B2" }),
         ),
-        // The slice has `hier.Base/B1`; the Remove claims `hier.Sub/B1`.
         (
             "subtype mismatch on remove",
             json!({ "op": "remove", "sourceType": "hier.Sub", "sourceKey": "B1",
                 "link": "peer", "targetType": "hier.Base", "targetKey": "B1" }),
         ),
-        // The link declares a `hier.Base` target, but the concrete slice object `O1`
-        // is `hier.OwnedSub` (an owned child type): refused for both Add and Remove.
         (
             "protected concrete subtype add",
             json!({ "op": "add", "sourceType": "hier.Parent", "sourceKey": "P1",
@@ -1179,7 +1159,6 @@ fn blocker7_remove_validates_capture_subtypes_and_concrete_protected_and_owned_l
             json!({ "op": "remove", "sourceType": "hier.Parent", "sourceKey": "P1",
                 "link": "related", "targetType": "hier.Base", "targetKey": "O1" }),
         ),
-        // The owned-collection owning link (`children` on `hier.Parent`).
         (
             "owned-collection link add",
             json!({ "op": "add", "sourceType": "hier.Parent", "sourceKey": "P1",
@@ -1206,10 +1185,6 @@ fn blocker7_remove_validates_capture_subtypes_and_concrete_protected_and_owned_l
     }
     Ok(())
 }
-
-// =========================================================================
-// Round-2 adversarial regression tests (Blockers 3b, 6, 7a, 7b)
-// =========================================================================
 
 fn r2_agg_only_action(max_items: u32) -> TestResult<ActionRoot> {
     Ok(serde_json::from_value(json!({
@@ -1266,7 +1241,6 @@ fn r2_blocker3b_fresh_aggregate_authorizes_before_bound_and_byte_overflow() -> T
     let hide_c1 = Authorizer {
         hidden_key: Some("C1"),
     };
-    // Hidden overflow row MUST refuse as TargetNotFound, NEVER AggregateBoundExceeded.
     let refusal = commit_action(&mut cell, &catalog, &request, &hide_c1)
         .expect_err("hidden aggregate overflow row must conceal as TargetNotFound");
     assert!(
@@ -1274,7 +1248,6 @@ fn r2_blocker3b_fresh_aggregate_authorizes_before_bound_and_byte_overflow() -> T
         "got {refusal:?}"
     );
 
-    // Hidden oversized row MUST also conceal as TargetNotFound, NEVER AggregateBytesExceeded.
     let big_action = r2_agg_only_action(10)?;
     let big_request = ActionCall {
         action: &big_action,

@@ -35,7 +35,6 @@ fn retained_bytes(object: &JsonObject, limit: usize) -> Option<usize> {
     const ITEM: usize = size_of::<RuntimeValue>();
     let node = |fields: &JsonObject| if fields.is_empty() { 0 } else { NODE };
     let mut total = node(object);
-    // One frame per nesting level, not per value.
     let mut frames = vec![Frame::Fields(object.iter())];
     while let Some(frame) = frames.last_mut() {
         let next = match frame {
@@ -82,7 +81,6 @@ struct Adjacency {
 
 impl Adjacency {
     fn keep(&mut self, object: &FactKey, links: &Arc<BTreeSet<LinkKey>>) {
-        // An empty adjacency still takes an entry.
         let Some(edges) = self.edges.checked_add(links.len().max(1)) else {
             return;
         };
@@ -290,7 +288,6 @@ impl<'c, 'a, V: CommitView + ?Sized> Projection<'c, 'a, V> {
         })
     }
 
-    // Preparation needs the same projection before admission runs its CAS checks.
     pub(crate) fn preview(
         writes: &'c [FactWrite],
         links: &'c [LinkWrite],
@@ -558,7 +555,6 @@ mod tests {
 
     #[test]
     fn sparse_singleton_maps_are_charged_their_whole_leaf() {
-        // 256 singleton objects per row: each allocates an eleven-slot leaf.
         let row: RuntimeObject = (0..256)
             .map(|i| {
                 let one: RuntimeObject =
@@ -574,7 +570,6 @@ mod tests {
             bytes >= leaf.saturating_mul(257),
             "every leaf is charged: {bytes}"
         );
-        // 64 such rows hold 16,384 leaves; the cache refuses before then.
         let mut reads = SnapshotReads::default();
         for i in 0..64 {
             let room = reads.value_room().unwrap_or(0);
@@ -609,13 +604,11 @@ mod tests {
             kept > 0 && kept < 1_024,
             "reads through past the bound: {kept}"
         );
-        // A row too large to charge is returned but not kept.
         let before = reads.value_bytes;
         let fresh = FactKey::new("doc.Row", "huge");
         let huge = reads.keep_values(&fresh, Arc::new(row(1)), None);
         assert!(!reads.values.contains_key(&fresh));
         assert_eq!(huge.len(), 2);
-        // A second miss on a kept key reuses the winner and charges nothing.
         let first = reads.values.get(&key(0)).cloned();
         let again = reads.keep_values(&key(0), Arc::new(row(1)), Some(1));
         assert!(first.is_some_and(|first| Arc::ptr_eq(&first, &again)));

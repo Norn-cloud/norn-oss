@@ -166,7 +166,6 @@ impl<'m> MachineChecker<'m> {
             }
             self.check_fields(&event.payload, &format!("events/{index}/payload"), true);
         }
-        // A control does nothing but raise events: one that raises none is dead.
         for (node_id, component) in &nodes {
             if matches!(component, WidgetComponent::Control { .. }) && !raised.contains(node_id) {
                 self.push(
@@ -262,8 +261,6 @@ impl<'m> MachineChecker<'m> {
                     }
                     if let Some(env) = env {
                         for (member, expression) in input {
-                            // Any type fits here; the operation's request schema judges the value and
-                            // the server refuses a body that does not fit it.
                             self.check_expression_with_env(
                                 expression.as_str(),
                                 env,
@@ -330,8 +327,6 @@ impl<'m> MachineChecker<'m> {
                 );
             }
         }
-        // A page's guards are ZEN the checker reads; only a catalog component's own machine may
-        // leave a guard to the component's code.
         if transition.component_guard.is_some() && !self.in_catalog {
             self.push(
                 COMPONENT_GUARD_OUTSIDE_CATALOG,
@@ -492,7 +487,6 @@ impl<'m> MachineChecker<'m> {
             | WidgetMachineEventSource::Subscription { .. }
             | WidgetMachineEventSource::Timer { .. } => None,
         };
-        // A failure leaves the page somewhere a person can Retry or Close (L4).
         if let Some((outcome, _)) = outcome
             && is_failure(outcome)
             && check.target_state.role != WidgetStateRole::Pending
@@ -502,7 +496,6 @@ impl<'m> MachineChecker<'m> {
                 .entry(check.target_state.state_id.as_str())
                 .or_insert(index);
         }
-        // Outcome events belong to pending states, and only to outcomes their call can have.
         if let Some((outcome, category)) = outcome {
             match (from_state.role, &from_state.awaits) {
                 (WidgetStateRole::Pending, Some(call)) => {
@@ -605,7 +598,6 @@ impl<'m> MachineChecker<'m> {
         } = check;
         let from = from_state.state_id.as_str();
         let target = target_state.state_id.as_str();
-        // A call in flight is left only by its outcome.
         if from_state.role == WidgetStateRole::Pending && outcome.is_none() && from != target {
             self.push(
                 PENDING_ABANDONED,
@@ -617,7 +609,6 @@ impl<'m> MachineChecker<'m> {
             );
         }
 
-        // Calls start exactly when a pending state is entered, and only the call it awaits.
         let starts: Vec<&WidgetMachineCall> = transition
             .effects
             .iter()
@@ -826,8 +817,6 @@ impl<'m> MachineChecker<'m> {
             }
         }
         for (state, transition) in &facts.failures {
-            // An error state answers to its own law; a terminal one is the page's declared end,
-            // which the host closes.
             let judged_elsewhere = machine.states.iter().any(|declared| {
                 declared.state_id == *state
                     && matches!(

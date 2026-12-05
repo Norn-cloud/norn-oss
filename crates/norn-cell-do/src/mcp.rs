@@ -173,10 +173,6 @@ fn session<E: SqlEngine>(
         ));
     }
     let scope = scope_query(request.query)?;
-    // Nothing is answered, not even `initialize`, before the caller is verified
-    // and the scope is this cell's: the same opaque denial the read routes give.
-    // The catalog is built under that principal, which ends before any tool
-    // call re-enters the routes with its own.
     let catalog = {
         let _request = RequestScope::new(principals);
         let actor = principals.resolve(request.authorization, request.now);
@@ -294,8 +290,6 @@ impl Catalog {
         } else {
             Vec::new()
         };
-        // The definition tools are offered only to a caller the cell lets write
-        // definitions; the routes decide every call again.
         let writer = norn_api::definition_routes::authorize(
             host,
             &norn_api::scope::ScopeQuery {
@@ -320,7 +314,6 @@ impl Catalog {
             environment_id: Some(scope.environment_id.clone()),
             version: None,
         };
-        // A caller who may call no action is offered none, not refused the catalog.
         let callable = callable_actions(host, &query, Some(actor)).ok();
         let version = callable.as_ref().map_or(0, |callable| callable.version);
         let mut actions = BTreeMap::new();
@@ -418,7 +411,6 @@ fn with_view(meta: &mut JsonObject, view: View) {
         "ui".into(),
         JsonValue::Object(JsonObject::from([("resourceUri".into(), uri.clone())])),
     );
-    // ChatGPT reads this alias of `ui.resourceUri` too.
     meta.insert("openai/outputTemplate".into(), uri);
 }
 
@@ -959,7 +951,6 @@ fn titled_metrics(mut value: RuntimeValue) -> RuntimeValue {
             continue;
         }
         let title = if let Some(model) = field(&snapshot, "objectType") {
-            // norn_list_metrics: objectType, expression, timeProperty, timeLinks, additivity.
             let links: Vec<String> = snapshot
                 .get("timeLinks")
                 .and_then(RuntimeValue::as_array)
@@ -981,7 +972,6 @@ fn titled_metrics(mut value: RuntimeValue) -> RuntimeValue {
                 latest,
             )
         } else if let Some(params) = snapshot.pointer("/type_params/metric_aggregation_params") {
-            // norn_question_catalog: MetricFlow-shaped type_params and x-norn.
             let links: Vec<String> = snapshot
                 .pointer("/x-norn/timeDimension/links")
                 .and_then(RuntimeValue::as_array)
@@ -1154,9 +1144,7 @@ fn catalog_full(mut catalog: RuntimeValue, names: &[String]) -> RuntimeValue {
         });
     }
     if let Some(root) = catalog.as_object_mut() {
-        // The full admission receipt restates every artifact; the digest names it.
         root.remove("receipt");
-        // Studio's built-in pages are the host's, served for Studio to draw records with.
         root.remove("builtins");
     }
     catalog
@@ -1300,7 +1288,6 @@ impl<E: SqlEngine> Loopback<'_, E> {
             },
         );
         let value = RuntimeValue::from_json_text(&response.body).map_err(Refusal::host)?;
-        // A route's success is any 2xx: a call an approval holds answers 202 (APPROVAL-1).
         Ok(((200..300).contains(&response.status), value))
     }
 

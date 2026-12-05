@@ -322,7 +322,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 current.as_deref(),
                 seen,
             )?;
-            // A steward's accepted review acknowledges an open disagreement.
             if finding.status == DataQualityFindingStatus::Open
                 && self.accepted(world, &finding.id, frontier)?
             {

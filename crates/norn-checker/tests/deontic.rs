@@ -41,7 +41,6 @@ fn lowering_matches_the_closed_normative_fragment() {
     let mismatch = Some(Refusal::ModalityMismatch);
     let permission = Some(Refusal::Permission);
 
-    // Every grade and temporal operator, with both deadline forms and without a deadline.
     for (grade, operator, ordinary, timed) in [
         (Obligation, always.clone(), None, None),
         (Obligation, eventually.clone(), None, None),
@@ -456,7 +455,6 @@ fn core_physics_bilingual_views_round_trip_one_semantic_target() {
     use norn_expr::{EntityDefinitions, EnvOptions, Type, ZenTypeEnv};
     use norn_ir::requirement_display::RequirementView;
     use std::collections::BTreeMap;
-    // Bounded, partitioned authoring inputs; not aggregate-law admission or preservation.
     let corpus = include_str!("../../../docs/platform/structured-physics.tsv");
     assert_eq!(corpus.lines().count(), 8);
     let mut fields = BTreeMap::new();
@@ -557,7 +555,6 @@ fn wording_third_locale_is_data_only_and_unknown_locale_refuses() {
     view.locale = "fr-CA".into();
     assert_eq!(view.slots(), Err("law.wording.unknown_locale"));
     assert_eq!(view.direction(), Err("law.wording.unknown_locale"));
-    // Direction is declared data, independently of the language tag.
     view.locale = "fr".into();
     view.requirement
         .wording
@@ -1093,7 +1090,6 @@ fn admitted_normative_resolution_survives_installation() {
         check_set(&[unrelated], std::slice::from_ref(&installed)),
         []
     );
-    // A candidate cannot redeclare the inherited law under its existing identity.
     let (_, mut replacement, high) = admission_fixture();
     replacement.defeated_by.push(high.law.id);
     let mut candidate = serde_json::to_value(&installed).expect("wire");
@@ -1125,7 +1121,6 @@ fn admitted_normative_resolution_survives_installation() {
             .0,
         "Normative admission refused: Expression(\"invalid normative source or binding\"). Limits: 64 declarations, 256 contexts, 8192 evaluations, 4096 diagnosis queries."
     );
-    // Changing only the identity reaches conflict diagnosis instead of refusing lowering.
     replacement.law.id = "sales.candidate".into();
     let findings = run(&replacement);
     assert_ne!(findings, []);
@@ -1310,7 +1305,6 @@ fn within_admits_only_an_untimed_free_obligation_to_eventually_respond() {
         norn_checker::deontic::render_requirement(&view).err(),
         Some("law.wording.incomplete_locale")
     );
-    // Lowering never drops the activation policy; theorem lowering stays closed.
     let ok = within_requirement();
     assert_eq!(
         norn_checker::deontic::lower_requirement(&ok),
@@ -1464,7 +1458,6 @@ fn within_refuses_every_variation_with_a_typed_reason() {
             R::PredicateType,
         ),
     ];
-    // The cap itself is admitted: 2^63 − 1 + 2^63 = u64::MAX never overflows.
     let mut boundary = within_requirement();
     set_millis(
         &mut boundary,
@@ -1493,7 +1486,6 @@ fn activation_identity_is_canonical_and_events_are_closed() {
     };
     let id = key.id().expect("canonical");
     assert_eq!((id.len(), key.id().expect("canonical")), (64, id.clone()));
-    // Moving a separator between fields must change the identity.
     let shifted = ActivationKey {
         law_id: "a".into(),
         subject_id: "b:c".into(),
@@ -1527,7 +1519,6 @@ fn law_exception(id: &str, overrides: &str, condition: &str) -> norn_ir::LawExce
 fn exceptions_have_one_home_on_a_rule_or_its_law() {
     use norn_checker::deontic::{RequirementRefusal as R, check_requirement, exception_home};
     use norn_checker::law_exceptions::{ExceptionTreeRefusal, codes};
-    // R4: a law-level tree is still defeasible for whole-law lowering.
     let mut rule = obligation().expect("fixture");
     rule.law.exceptions.push(law_exception(
         "emergency",
@@ -1569,8 +1560,6 @@ fn exceptions_have_one_home_on_a_rule_or_its_law() {
     };
     assert!(view.slots().is_err());
     r.norm.exceptions.clear();
-    // An invariant identity is unconditional: no exception may lift it, from
-    // either home, exactly as law admission refuses it.
     let mut invariant = r.clone();
     invariant.norm.law.response = norn_ir::LawResponse::Invariant {
         object_type: "example.Type".into(),
@@ -1619,26 +1608,21 @@ fn native_order_folds_a_law_exception_tree() {
     let both = lower_declared_order(&[low.clone()], &norn_expr::schema::Schema::Boolean)
         .expect("overlapping siblings lower");
     assert_eq!(both.norms[0].excepted, both.norms[0].applicable);
-    // A matching child removes only its own parent; the sibling still lifts.
     low.law.exceptions.push(law_exception("not_a", "a", "true"));
     let sibling = lower_declared_order(&[low.clone()], &norn_expr::schema::Schema::Boolean)
         .expect("nested tree lowers");
     assert_eq!(sibling.norms[0].excepted, sibling.norms[0].applicable);
-    // Without the sibling the child re-enables the law everywhere.
     low.law.exceptions.remove(1);
     let reenabled = lower_declared_order(&[low.clone()], &norn_expr::schema::Schema::Boolean)
         .expect("nested tree lowers");
     assert_eq!(reenabled.norms[0].excepted.len(), 0);
     assert_ne!(reenabled.norms[0].applicable.len(), 0);
-    // A malformed tree or two homes never ground.
     let mut dangling = low.clone();
     dangling.law.exceptions[1].overrides = "missing".into();
     assert!(lower_declared_order(&[dangling], &norn_expr::schema::Schema::Boolean).is_err());
     let mut two = low.clone();
     two.exceptions.push(law_exception("c", &id, "true"));
     assert!(lower_declared_order(&[two], &norn_expr::schema::Schema::Boolean).is_err());
-    // A non-Boolean condition anywhere in the tree refuses, even under a
-    // parent that does not match.
     low.law.exceptions[0].condition = norn_ir::ZenExpression("false".into());
     low.law.exceptions[1].condition = norn_ir::ZenExpression("1".into());
     assert!(lower_declared_order(&[low], &norn_expr::schema::Schema::Boolean).is_err());
@@ -1646,9 +1630,6 @@ fn native_order_folds_a_law_exception_tree() {
 
 #[test]
 fn layer_protection_reads_law_exception_trees_in_both_directions() {
-    // R1: only declared exceptions narrow a rule; a clash between layers is
-    // refused whichever layer is higher, and an exception that a child
-    // re-enables does not narrow anything.
     for (exempt_base, reenabled) in [(false, false), (false, true), (true, false), (true, true)] {
         let (entity, mut low, mut high) = admission_fixture();
         let narrowed = if exempt_base { &mut low } else { &mut high };
@@ -1669,8 +1650,6 @@ fn layer_protection_reads_law_exception_trees_in_both_directions() {
             ));
         }
         let findings = check_layered(entity, &low, &high);
-        // Every error is the expected conflict, and one appears exactly when
-        // the child re-enables the base rule; informational notes may remain.
         let errors: Vec<_> = findings.iter().filter(|d| d.is_error()).collect();
         assert!(
             errors
@@ -1688,8 +1667,6 @@ fn layer_protection_reads_law_exception_trees_in_both_directions() {
 
 #[test]
 fn ordinary_admission_upgrades_flat_legacy_exceptions() {
-    // A rule stored before exception trees carries `{ id, condition, source }`
-    // exceptions. They still admit, with the same meaning: each lifts its rule.
     let (entity, low, high) = admission_fixture();
     let run = |rules: serde_json::Value| {
         let mut candidate = entity.clone();
@@ -1705,15 +1682,12 @@ fn ordinary_admission_upgrades_flat_legacy_exceptions() {
         }]);
         rules
     };
-    // Lifted everywhere: no clash, exactly as the tree form with the law as parent.
     assert_eq!(run(legacy("true")), []);
-    // Never lifted: the clash stays.
     assert!(
         run(legacy("false"))
             .iter()
             .any(norn_checker::Diagnostic::is_error)
     );
-    // A partial new shape is not upgraded and refuses.
     let mut partial = legacy("true");
     partial[0]["exceptions"][0]["overrides"] = json!(low.law.id.clone());
     assert!(run(partial).iter().any(norn_checker::Diagnostic::is_error));
@@ -1721,9 +1695,6 @@ fn ordinary_admission_upgrades_flat_legacy_exceptions() {
 
 #[test]
 fn installed_flat_legacy_exceptions_admit_through_the_base_decode() {
-    // An installed (base) `norn.normative/1.0.0` rule stored with flat
-    // `{ id, condition, source }` exceptions still decodes during artifact-set
-    // admission, and admits exactly like the same rule in tree form.
     let codes = |base_rule: serde_json::Value| {
         let (entity, _low, high) = admission_fixture();
         let findings = check_layered(entity, &base_rule, &high);
@@ -1754,7 +1725,6 @@ fn installed_flat_legacy_exceptions_admit_through_the_base_decode() {
             "{condition}: same meaning as the tree form"
         );
     }
-    // A partly upgraded base exception is not guessed at: decoding refuses.
     let mut partial = serde_json::to_value(&low).expect("rule");
     partial["exceptions"] = json!([{
         "id": "exempt", "condition": "true", "source": low.source,
@@ -1780,7 +1750,6 @@ fn a_defeasible_within_is_admitted_only_with_a_cancellation_proof() {
         .law
         .exceptions
         .push(law_exception("exempt", &law_id, "input.active"));
-    // Reading B is still the law without a proof.
     assert_eq!(
         check_requirement(&defeasible, &env),
         Err(R::UnsupportedActivation)
@@ -1816,7 +1785,6 @@ fn a_defeasible_within_is_admitted_only_with_a_cancellation_proof() {
     };
     assert_eq!(failure.states, ["posted"]);
     assert_eq!(failure.unreachable, ["posted"]);
-    // The proof relaxes only the exception: a condition or defeat edge still refuses.
     let mut conditioned = defeasible.clone();
     conditioned.norm.law.condition = Some(norn_ir::ZenExpression("input.active".into()));
     assert_eq!(
@@ -1825,7 +1793,6 @@ fn a_defeasible_within_is_admitted_only_with_a_cancellation_proof() {
             R::UnsupportedActivation
         ))
     );
-    // The trigger must be a transition of the subject's lifecycle.
     let mut unbound = defeasible.clone();
     if let norn_ir::deontic::RequirementTiming::Within(within) = &mut unbound.timing {
         within.trigger = "settle".into();

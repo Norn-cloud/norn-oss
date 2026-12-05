@@ -244,10 +244,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             }
             return Ok(observed);
         }
-        // Legacy pre-v13 generically-consumed dispute resolved at v13 without
-        // re-consuming: require the prior consuming commit's export journal
-        // record and its hash-verified `consumed_input` (never trust raw
-        // `_norn_inbox.observed` bytes).
         let Some(consumed_seq) = self.conn.query_optional(
             &format!(
                 "SELECT \"consumed_commit_seq\" FROM \"{}\" WHERE \"observation_id\" = ?1",

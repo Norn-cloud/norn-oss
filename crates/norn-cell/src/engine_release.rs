@@ -290,8 +290,6 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
             |row| row.get_ref(0).cloned(),
         )
     };
-    // The column is TEXT but not STRICT, so it can hold a non-text value: a
-    // stamp that is not text is unreadable, as malformed JSON is.
     let text = |stamp: SqlValue| match stamp {
         SqlValue::Text(stamp) => Ok(stamp),
         SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) | SqlValue::Blob(_) => {
@@ -356,12 +354,7 @@ fn migrate_to<E: SqlEngine>(engine: &E, to: u32) -> Result<(), CellError> {
         2..=7 | 9 | 12 => Ok(()),
         8 => migrate_v8_sparse_markings(engine),
         10 => migrate_v10_outbox_queue(engine),
-        // Version 11 (D1): create and backfill `_norn_outbox_record` from the
-        // cell's existing outbox, claims, runs, and restore fences.
         11 => crate::outbox_ledger_migrate::migrate_v11_outbox_ledger(engine),
-        // Version 13 (#1028, #1549, #1931): create and backfill
-        // `_norn_link_claim_frontier` and `_norn_dispute_resolution` from
-        // immutable `_norn_fact_values`, `_norn_ledger`, and `_norn_receipt`.
         13 => crate::link_claim_frontier::migrate_v13_link_claim_frontier(engine),
         _ => Err(CellError::EngineUpgradeUnsupported {
             cell: to.saturating_sub(1),

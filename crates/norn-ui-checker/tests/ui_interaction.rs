@@ -224,7 +224,6 @@ fn a_dialog_needs_an_invoker_or_a_named_container() {
         )
     };
     let mut value = widget();
-    // Nothing inside the dialog, an unnamed section and a blank page name.
     ux(&mut value)["pages"][0] = layout("   ", "-", &json!([]));
     let found = findings(value.clone());
     assert!(has(
@@ -232,7 +231,6 @@ fn a_dialog_needs_an_invoker_or_a_named_container() {
         "widget.interaction.dialog_no_restore_target",
         "/payload/ux/pages/0/root/children/0"
     ));
-    // A named page, a named enclosing region, or an action inside each give a target.
     ux(&mut value)["pages"][0] = layout("Main", "-", &json!([]));
     assert_none(&findings(value.clone()));
     ux(&mut value)["pages"][0] = layout("   ", "Region", &json!([]));
@@ -317,10 +315,8 @@ fn every_app_page_needs_a_control_that_reaches_it() {
         "widget.interaction.control_missing_for_transition",
         "/payload/ux/navigationItems/0"
     ));
-    // The shell lists the item on every page: the transition has a control.
     ux(&mut value)["app"]["navigationItemIds"] = json!(["go_other"]);
     assert_none(&findings(value.clone()));
-    // A navigation node in the entry page's tree is an equally good control.
     ux(&mut value)["app"]["navigationItemIds"] = json!([]);
     ux(&mut value)["pages"][0]["root"]["children"] = json!([
         invoke_node(),
@@ -553,7 +549,6 @@ fn a_host_label_override_of_a_composed_control_is_checked() {
 fn a_reusable_page_outside_the_app_is_not_stranded() {
     let mut value = widget();
     two_page_app(&mut value);
-    // `other` is reachable; `shared` is a reusable page that another widget composes, not an app page.
     ux(&mut value)["app"]["navigationItemIds"] = json!(["go_other"]);
     ux(&mut value)["pages"]
         .as_array_mut()

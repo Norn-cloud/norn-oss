@@ -539,10 +539,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             SqlValue::from(source),
             SqlValue::from(fetch),
         ];
-        // SQLite's octet_length reads the stored UTF-8 byte length without
-        // returning the key text. Keep this pass on the exact bounded,
-        // ordered link query used below so even oversized keys stay out of
-        // host memory until the aggregate fits the caller's remaining budget.
         let preflight = format!(
             "SELECT COALESCE(SUM(target_bytes), 0) FROM (SELECT octet_length({}) AS target_bytes {from})",
             quote_identifier(TARGET_COLUMN),
@@ -595,8 +591,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             let Some((version, target_type)) =
                 self.link_version_row(world, &table.table, source, &target)?
             else {
-                // A live row without a retained CAS identity is corrupt or
-                // outside this host's supported snapshot representation.
                 return Ok(None);
             };
             reads.push((target, target_type, version));
@@ -817,9 +811,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if budget.as_deref().is_some_and(|budget| {
             budget.remaining_rows() < limit || budget.remaining_bytes() < minimum_candidate_bytes
         }) {
-            // Refuse before reading neighborhood metadata when the requested
-            // page cannot fit its minimum row and byte cost. Empty and
-            // non-empty neighborhoods then take the same exhaustion path.
             return Ok(None);
         }
         let Some((concrete, _, _)) = self.root_row(world, object_type, id)? else {
@@ -839,8 +830,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 .map(str::to_owned),
         );
 
-        // The read admits stored interface targets as well as concrete types.
-        // Capture those same aliases even for an empty edge range.
         if let Some(budget) = budget.as_deref_mut() {
             for name in &names {
                 let outgoing = direction != LinkDirection::In && self.model.is_a(&concrete, name);
@@ -939,9 +928,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                     max_candidate_bytes,
                 );
             }
-            // This candidate cannot supply a complete bounded authorization
-            // view. Omit it fail-closed, and advance only an internal locator
-            // without fetching or exposing its oversized identity.
             let locator = length_rows
                 .first()
                 .ok_or(CellError::OutOfRange("link scan metadata"))?;
@@ -966,8 +952,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             }
             budget.rows = budget.rows.saturating_sub(selected);
         }
-        // The extra metadata row proves raw continuation but its strings are
-        // never fetched: an unreadable oversized lookahead cannot fail a page.
         let selected_locators = length_rows
             .iter()
             .take(limit)
@@ -994,8 +978,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
         let mut live = Vec::new();
         for (table, edge, version) in candidates {
-            // The version table can retain rows across definition changes;
-            // only query physical tables in the active model.
             if !self
                 .model
                 .schema()
@@ -1416,7 +1398,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         budget: &mut DecodeBudget,
     ) -> Result<(Vec<String>, bool), CellError> {
         self.check_live()?;
-        // Charge the lookup itself, including empty target neighborhoods.
         if !budget.charge_rows(1)
             || !budget.charge(
                 u64::try_from(target_type.len().saturating_add(target_key.len()))

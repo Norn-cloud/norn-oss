@@ -159,7 +159,6 @@ fn exchange_from<E: SqlEngine>(
                         EngineCall::new("sync", &batch.request)?
                     }
                 }
-                // A moved mirror or an answer to a stale call: start from the frontier again.
                 (_, 409 | 200) => frontier.clone(),
                 (_, _) => return Err(refused(&done.body)),
             };
@@ -526,8 +525,6 @@ fn dispatch_export<E: SqlEngine>(
     ]));
     let answer = exchange(store, transport, &tenant, mirror_world(&source), &call)
         .map_err(engine_failure)?;
-    // A streamed export ends the request with the call; any answer that
-    // re-enters is the engine's refusal.
     Err(engine_failure(refused(&answer.body)))
 }
 
@@ -701,14 +698,11 @@ pub fn load_dataset<E: SqlEngine>(
     )?;
     let request: DatasetLoadRequest =
         serde_json::from_str(body).map_err(|e| Refusal::invalid(e.to_string()))?;
-    // The type's upload connection, whichever path loads it: an `:define`d
-    // type `upload.<Name>` reports where a cell load of it does.
     let named = request.object_type.strip_prefix("upload.");
     let connection_id = format!(
         "upload.{}",
         named.unwrap_or(&request.object_type).to_ascii_lowercase()
     );
-    // MANIFEST-03: the destination's own grant, as a sync of it is decided.
     crate::definition_routes::authorize(
         host,
         scope,
@@ -727,17 +721,9 @@ pub fn load_dataset<E: SqlEngine>(
             })
             .ok_or_else(dataset_not_found)?,
     };
-    // S5: a record is data in the cell, not the host's word. Before anything
-    // is signed or the engine is called, the upload id must be one this host
-    // issued for this scope, sealed to the very URI the record names; a
-    // record pointing anywhere else answers as no such upload.
     if !uploads.issued(&request.upload_id, &host.scope().key(), &record.uri) {
         return Err(dataset_not_found());
     }
-    // MANIFEST-04: a request is fingerprinted by what it asks (the upload,
-    // the type and the mapping it names), never by what the definitions
-    // resolve it to now: a retry after a mapping edit keeps its first
-    // receipt. A request already committed answers with that receipt.
     let keyed = request
         .request_key
         .as_deref()
@@ -766,7 +752,6 @@ pub fn load_dataset<E: SqlEngine>(
     let (manifest, hash, receipt) =
         match commit_manifest(host, &request.object_type, &record, &landed, keyed.as_ref()) {
             Ok(committed) => committed,
-            // A concurrent commit of the same key: its request decides.
             Err(conflict) if conflict.code == "dataset.request_conflict" => {
                 let Some(first) = keyed
                     .as_ref()
@@ -786,7 +771,6 @@ pub fn load_dataset<E: SqlEngine>(
             Err(refusal) => return Err(refusal),
         };
     let loaded = &landed.land.load;
-    // Reported after the cell is released: the report commits through it.
     crate::sources::report_upload(
         host,
         &crate::sources::UploadRun {
@@ -798,7 +782,6 @@ pub fn load_dataset<E: SqlEngine>(
             actor: actor.unwrap_or_default(),
             started_ms: now_ms,
             ended_ms: now_ms.saturating_add(loaded.millis),
-            // LAW-02: rows a rule holds back are not landed as trusted.
             counts: (
                 manifest.counts.source,
                 manifest.counts.admitted,
@@ -980,8 +963,6 @@ fn bulk_contract<E: SqlEngine>(
             "the mapping maps onto the type more than once; load it through observations",
         ));
     };
-    // A map that filters, joins or computes beyond reading its fields is
-    // not one bulk ingest can enforce.
     let plain = map.as_object().is_some_and(|fields| {
         fields.keys().all(|key| {
             matches!(
@@ -1035,8 +1016,6 @@ fn bulk_contract<E: SqlEngine>(
             binding.insert(column.id.clone(), field.clone());
         }
     }
-    // Write-side markings: a declared marking of a column, or a marked
-    // source field the mapping reads, would mark every row a write lands.
     let declared = store
         .model()
         .effective_property_markings(object_type)
@@ -1286,8 +1265,6 @@ fn land_upload<E: SqlEngine>(
     transport: &dyn Transport,
     now_ms: u64,
 ) -> Result<Landing, Refusal> {
-    // The steps run without the cell, so the definitions may change under
-    // them; the commit decides by the contract's pins, carried here.
     let table = contract.table.clone();
     let pins = contract.pins.clone();
     let checks = contract.checks.clone();
@@ -1327,8 +1304,6 @@ fn land_upload<E: SqlEngine>(
         [&identity, &settle_digest, &store_digest].contains(&&answer.digest)
     };
     let mut answer = transport.resumed().filter(ours);
-    // OLAP-02: the engine mints the attempt (a landing names none); an
-    // answer names the attempt it ran as, and the store takes exactly that.
     let unconfigured = || Refusal::host("the object store is not configured");
     let mut call = EngineCall {
         op: "land".to_owned(),
@@ -1503,7 +1478,6 @@ fn commit_manifest<E: SqlEngine>(
             rows: held.rows,
             bytes: held.bytes,
         },
-        // LAW-02: the data file holds the typed rows no rule holds back.
         counts: ManifestCounts {
             source: land.load.rows.saturating_add(land.load.rejected),
             admitted: data.rows,
@@ -1776,8 +1750,6 @@ pub fn page_objects<E: SqlEngine>(
             .and_then(|cursor| cursor.p.parse::<u64>().ok())
             .ok_or_else(object_query::cursor_invalid)?,
     };
-    // A caller without Values reads every row withheld: a withheld row
-    // matches no clause and has no sort value, so only identity orders it.
     let (filters, sort) = if values {
         page_order(&query)?
     } else {
@@ -2383,7 +2355,6 @@ mod tests {
         assert_eq!(values["amount"].canonical_json().expect("json"), b"12.5");
         assert_eq!(read.masked["customer"].mode, NornMaskMode::Pseudonym);
         assert!(!read.masked.contains_key("amount"));
-        // A refused mask withholds the column.
         let refused = queried(
             "bench.Line",
             "org_demo/dev",
@@ -3082,7 +3053,6 @@ mod tests {
                     "linked target ALL_MEMBERS must be checked: {recorded:?}"
                 );
             }
-            // Confirm the exact engine alone rejects this query above its bound.
             let exact_err = answer_plan_inner(
                 &host,
                 &inner,
@@ -3843,8 +3813,6 @@ mod tests {
                     assert_eq!(transport.evaluate_calls.load(Ordering::SeqCst), 0);
                 }
 
-                // Direct exact default runtime also refuses loaded datasets rather than
-                // returning an empty exact answer.
                 let exact_inner = RunSplitRuntime {
                     grain: "demo.Entry",
                     catalog: catalog.clone(),
@@ -4242,9 +4210,6 @@ mod tests {
                 .expect("item table")
                 .pin;
 
-            // Listed members in `finish_answer` must be authorized using their
-            // concrete subtype (`demo.DerivedItem`) and attributes (`tier = "secret"`),
-            // matching exact evaluation for both live and historical answers.
             for mode_cutoff in [None, Some(cutoff)] {
                 let (sidecar_res, calls) = eval_items_on_engine(
                     &host,
@@ -4419,9 +4384,6 @@ mod tests {
             };
             let (defs, catalog, compact_plan) = item_subtype_fixture(1);
 
-            // Restricted compact (`probe_withheld = true`): large bucket (`count = 5 >= 3`)
-            // discloses its total/value while clearing value-bearing `membership_digest`;
-            // small bucket (`count = 1 < 3`) is suppressed and also clears `membership_digest`.
             let (restricted_host, _) =
                 seed_item_subtype_host(&defs, &scope, SubtypeAndAttrValuesAuthz);
             let schema_pin = restricted_host
@@ -4461,8 +4423,6 @@ mod tests {
             assert!(small.value.is_none() && small.totals.is_empty());
             assert!(small.membership_digest.is_none());
 
-            // Unrestricted compact (`probe_withheld = false`): both buckets retain
-            // `membership_digest`.
             let checked = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
             let (unrestricted_host, _) =
                 seed_item_subtype_host(&defs, &scope, UnconditionalAllowAllAuthz { checked });
@@ -4495,7 +4455,6 @@ mod tests {
             let (defs, catalog, plan) = item_subtype_fixture(100);
             let (host, _) = seed_item_subtype_host(&defs, &scope, SubtypeAndAttrValuesAuthz);
 
-            // Supersede `i-pub` from version 1 (`tier = "public"`) to version 2 (`tier = "secret"`).
             let cutoff_v2 = {
                 let mut cell = host.cell().expect("cell");
                 let recorded_at = LogicalTime::from_millis(2_000);
@@ -4535,9 +4494,6 @@ mod tests {
                 .expect("item table")
                 .pin;
 
-            // `ItemSidecarTransport` claims `i-pub` at superseded version 1; both live and
-            // historical ordinary mirrored evaluation must reject it and fall back to exact
-            // evaluation where version 2 (`tier = "secret"`) is withheld.
             for cutoff in [None, Some(cutoff_v2)] {
                 let (res, calls) = eval_items_on_engine(
                     &host,
@@ -4583,10 +4539,6 @@ mod tests {
                 .expect("host")
                 .with_authorizer(SubtypeAndAttrValuesAuthz);
 
-            // `SubtypeAndAttrValuesAuthz` permits empty-attribute `gate_record` for Values
-            // but is NOT `read_unconditional` for Values (`probe_withheld = true`).
-            // Inline loaded-dataset buckets must withhold all inline amounts rather than
-            // disclosing them via synthetic empty-attribute records.
             let (res, calls) = eval_items_on_engine(
                 &host,
                 &scope,

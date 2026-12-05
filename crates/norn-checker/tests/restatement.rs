@@ -76,7 +76,6 @@ fn every_golden_dashboard_restates_its_title_then_one_numbered_line_per_tile() {
 
 #[test]
 fn the_hash_is_lower_case_hex_sha256_of_the_utf8_bytes() {
-    // SHA-256 of "abc" (FIPS 180-2 test vector).
     assert_eq!(
         restatement_sha256("abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

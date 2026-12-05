@@ -70,8 +70,6 @@ fn an_approved_step_runs_as_the_starter() {
         ],
         "{run}"
     );
-    // Each request ends with no caller recorded: the step's starter never
-    // outlives its one call, and the request's own principal ends with it.
     assert_eq!(cell.caller.current(), None);
 }
 
@@ -221,8 +219,6 @@ fn a_parked_step_refuses_when_its_action_definition_changes() {
     assert_eq!(status, 201, "{opened}");
     assert_eq!(opened["state"], json!("awaiting_perform_ask_review"));
 
-    // Revise the action definition from DERIVES_LOSS to OMITS_LOSS while the
-    // run is parked on `ask_review`, keeping all installed flow artifacts intact.
     revise_action_to_omits_loss(&cell);
 
     let pending = format!("{SCOPE}&state=pending");
@@ -457,14 +453,12 @@ fn retry_after_commit_and_definition_change_recovers_committed_outcome() {
     let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending, APPROVER, "");
     let id = page["items"][0]["id"].as_str().unwrap().to_owned();
 
-    // Decide `ask_review` directly without driving `convert`, leaving it parked.
     decide_ask_review_without_driving(&cell, &id, "k-recover");
 
     let now_ms = step_cell::NOW.saturating_mul(1000);
     let no_requester =
         |_p: &norn_cell::flow_run::RunStarter,
          _c: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| None;
-    // First drive commits the action, then simulates an interruption before `settle`.
     let crash_after_commit =
         |starter: &norn_cell::flow_run::RunStarter,
          dispatch: &mut dyn FnMut() -> Result<(), norn_api::refusal::Refusal>| {
@@ -489,7 +483,6 @@ fn retry_after_commit_and_definition_change_recovers_committed_outcome() {
     let (_, mid_run) = call(&cell, "GET", "/v1/runs/melt-run-recover", OPERATOR, "");
     assert_eq!(mid_run["state"], json!("awaiting_perform_convert"));
 
-    // Mutate action definition before retry; retry recovers committed outcome.
     revise_action_to_omits_loss(&cell);
     let as_starter =
         |starter: &norn_cell::flow_run::RunStarter,
@@ -550,7 +543,6 @@ fn an_approved_step_preserves_pin_mismatch_when_definitions_version_drifts() {
     assert_eq!(page["total"], json!(1), "{page}");
     let approval_id = page["items"][0]["id"].as_str().unwrap().to_owned();
 
-    // Advance definitions version past `pinned_version` while keeping the action present.
     revise_action_to_omits_loss(&cell);
 
     let as_requester =

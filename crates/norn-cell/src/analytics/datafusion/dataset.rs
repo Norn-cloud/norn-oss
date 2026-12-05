@@ -134,7 +134,6 @@ fn open_files(tenant: &mut Tenant, table: &str, load: &str) -> Outcome<(TableSch
     if tenant.catalog.meta(&format!("load:{table}"))?.as_deref() != Some(load) {
         hydrate(tenant, table, load)?;
     }
-    // N7: the dataset's schema and files from one catalog state.
     let (schema, files) = tenant.catalog.read(|tx| {
         Ok((
             catalog::get(tx, &format!("dataset:{table}"))?,
@@ -152,7 +151,6 @@ fn open_files(tenant: &mut Tenant, table: &str, load: &str) -> Outcome<(TableSch
             .map_err(|e| engine_error(e.to_string()))?;
     let files: Files =
         serde_json::from_str(&files.ok_or_else(cold)?).map_err(|e| engine_error(e.to_string()))?;
-    // N8: each file is the bytes its record names before it is read.
     tenant.verify(&files.data, &files.data_sha256)?;
     tenant.verify(&files.held, &files.held_sha256)?;
     Ok((schema, files))

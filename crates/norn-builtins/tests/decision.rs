@@ -23,12 +23,16 @@ use norn_ir::function::{
     RunRef,
 };
 use norn_kernel::result_reconciliation::{
-    Completion, DispatchedCommand, InvalidReceipt, ReceiptValidator, ReconcileContext,
-    ReconcilePolicy, Reconciliation, ResultAuthorizer, ResultAuthzRequest, ResultChecks,
-    ResultDenial, StateView, reconcile,
+    CommandState, Completion, DispatchedCommand, InvalidReceipt, ReceiptValidator,
+    ReconcileContext, ReconcilePolicy, Reconciliation, ResultAuthorizer, ResultAuthzRequest,
+    ResultChecks, ResultDenial, StateView, reconcile,
 };
-use norn_kernel::{CommandId, FactKey, FactVersion, Generation, LogicalTime};
-use norn_testkit::proptest::prelude::*;
+use norn_kernel::{FactKey, FactVersion, Generation, LogicalTime};
+#[cfg(not(target_arch = "wasm32"))]
+use norn_testkit::hegel::{
+    self, Hegel, Settings,
+    generators::{self as gs, Generator as _},
+};
 use serde_json::json;
 
 const TENANT: &str = "org_demo";
@@ -150,15 +154,30 @@ fn deliver(
     issued: &BTreeSet<Digest>,
     receipt: &FunctionReceipt,
 ) -> Reconciliation {
-    let dispatched = DispatchedCommand::pin(
-        invocation.clone(),
-        manifest.manifest().execution_profile_digest().unwrap(),
+    let profile = manifest.manifest().execution_profile_digest().unwrap();
+    let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
+    reconcile_issued(
+        &dispatched,
+        &CommandState::dispatched(&dispatched),
+        manifest.digest(),
+        issued,
+        receipt,
+        5_000,
+        ReconcilePolicy::DEFAULT,
     )
-    .unwrap();
-    let state = norn_kernel::result_reconciliation::CommandState::dispatched(&dispatched);
-    let digest = manifest.digest().clone();
+}
+
+fn reconcile_issued(
+    dispatched: &DispatchedCommand,
+    state: &CommandState,
+    digest: &Digest,
+    issued: &BTreeSet<Digest>,
+    receipt: &FunctionReceipt,
+    at: u64,
+    policy: ReconcilePolicy,
+) -> Reconciliation {
     let validator = IssuedOnly {
-        manifest: &digest,
+        manifest: digest,
         issued,
         inner: &Contract,
     };
@@ -166,14 +185,14 @@ fn deliver(
         &ReconcileContext {
             tenant: TENANT,
             world: "main",
-            now: LogicalTime::from_millis(5_000),
-            policy: ReconcilePolicy::DEFAULT,
+            now: LogicalTime::from_millis(at),
+            policy,
         },
-        &dispatched,
-        &state,
+        dispatched,
+        state,
         &Completion {
             receipt,
-            command: &CommandId(invocation.command_id.clone()),
+            command: &dispatched.command_id(),
             generation: Generation(1),
             authenticated_executor: Some(receipt.provenance.executor.as_str()),
         },
@@ -247,7 +266,6 @@ fn a_client_supplied_result_is_refused_however_well_formed() {
         5_000,
     )
     .unwrap();
-    // A client copies the issued shape but chooses "publish".
     let mut forged = issued.receipt().clone();
     if let FunctionOutcome::Success(success) = &mut forged.outcome {
         success.summary.insert(
@@ -258,11 +276,7 @@ fn a_client_supplied_result_is_refused_however_well_formed() {
             norn_ir::function::output_manifest_digest(&success.outputs, &success.summary).unwrap();
     }
     let ledger = BTreeSet::from([issued.digest().clone()]);
-    for (receipt, ledger) in [
-        (&forged, ledger),
-        // Even the genuine bytes are refused when the cell has no record of issuing them.
-        (issued.receipt(), BTreeSet::new()),
-    ] {
+    for (receipt, ledger) in [(&forged, ledger), (issued.receipt(), BTreeSet::new())] {
         let Reconciliation::Refused(refused) = deliver(&manifest, &invocation, &ledger, receipt)
         else {
             panic!("a receipt the cell did not issue is refused")
@@ -341,7 +355,6 @@ fn answers_and_requests_are_bounded() {
         answer(&decide("hold"), DEADLINE + 1),
         Err(DecisionRefusal::Expired)
     );
-    // Another request than the dispatched blob does not bind.
     let other = request(&json!({ "question": "Something else?" }));
     assert_eq!(
         issue(
@@ -419,7 +432,6 @@ fn an_oversized_request_is_refused_before_parsing_and_issuance() {
     let too_large = DecisionRefusal::InvalidRequest("decision.request_too_large");
     assert_eq!(parse_request(&body).unwrap_err(), too_large);
     assert_eq!(too_large.code(), "decision.request_too_large");
-    // A dispatch whose blob digest and size match the oversized bytes.
     let invocation = invocation(&manifest, &body);
     let held = roles(&["finance.approver"]);
     let laws = roles(&["law.two_person"]);
@@ -515,7 +527,6 @@ fn a_withdrawal_refuses_at_the_deadline_and_for_an_unknown_withdrawer() {
             now,
         )
     };
-    // At or after the deadline only Expired resolves the decision.
     for now in [DEADLINE, DEADLINE + 1] {
         assert_eq!(
             withdraw_as(&owner, &none, now),
@@ -534,12 +545,12 @@ fn a_withdrawal_refuses_at_the_deadline_and_for_an_unknown_withdrawer() {
             "{actor:?}"
         );
     }
-    // The run's own authority, or a decider, may withdraw before the deadline.
     assert!(withdraw_as(&owner, &none, 5_000).is_ok());
     assert!(withdraw_as(&ada(), &approver, 5_000).is_ok());
 }
 
 /// One cell-side attempt to resolve the decision at a logical time.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 enum Attempt {
     Decide(usize),
@@ -547,92 +558,70 @@ enum Attempt {
     Expire,
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-    /// DECISION-TERMINAL-1: for any interleaving of decide, withdraw and
-    /// expire, delivered in order to reconciliation, exactly one terminal
-    /// receipt is accepted per decision: the first one issued.
-    #[test]
-    fn any_interleaving_accepts_exactly_one_terminal_receipt(
-        attempts in prop::collection::vec(
-            (
-                prop_oneof![
-                    (0_usize..3).prop_map(Attempt::Decide),
-                    Just(Attempt::Withdraw),
-                    Just(Attempt::Expire),
-                ],
-                0_u64..2 * DEADLINE,
-            ),
-            1..12,
-        ),
-    ) {
-        let manifest = manifest();
-        let body = request(&json!({}));
-        let invocation = invocation(&manifest, &body);
-        let held = roles(&["finance.approver"]);
-        let laws = roles(&["law.two_person"]);
-        let evidence = DeciderEvidence { actor: &ada(), roles: &held, satisfied_laws: &laws };
-        let choices = ["publish", "hold", "ship"];
-        let mut attempts = attempts;
+/// DECISION-TERMINAL-1: for any interleaving of decide, withdraw and
+/// expire, delivered in order to reconciliation, exactly one terminal
+/// receipt is accepted per decision: the first one issued.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn any_interleaving_accepts_exactly_one_terminal_receipt() {
+    let manifest = manifest();
+    let body = request(&json!({}));
+    let invocation = invocation(&manifest, &body);
+    let held = roles(&["finance.approver"]);
+    let laws = roles(&["law.two_person"]);
+    let evidence = DeciderEvidence {
+        actor: &ada(),
+        roles: &held,
+        satisfied_laws: &laws,
+    };
+    let profile = manifest.manifest().execution_profile_digest().unwrap();
+    let dispatched = DispatchedCommand::pin(invocation.clone(), profile).unwrap();
+    let choices = ["publish", "hold", "ship"];
+    let policy = ReconcilePolicy {
+        accept_late: true,
+        ..ReconcilePolicy::DEFAULT
+    };
+    Hegel::new(|tc| {
+        let attempt = hegel::one_of![
+            gs::integers::<usize>().max_value(2).map(Attempt::Decide),
+            gs::just(Attempt::Withdraw),
+            gs::just(Attempt::Expire),
+        ];
+        let times = gs::integers::<u64>().max_value(2 * DEADLINE - 1);
+        let mut attempts = tc.draw(gs::vecs(hegel::tuples!(attempt, times)).min_size(1).max_size(11));
         attempts.sort_by_key(|(_, at)| *at);
-        // The cell's alarm always expires an unresolved decision eventually.
         attempts.push((Attempt::Expire, 2 * DEADLINE));
-        let dispatched = DispatchedCommand::pin(
-            invocation.clone(),
-            manifest.manifest().execution_profile_digest().unwrap(),
-        )
-        .unwrap();
-        let digest = manifest.digest().clone();
-        let mut state = norn_kernel::result_reconciliation::CommandState::dispatched(&dispatched);
+
+        let mut state = CommandState::dispatched(&dispatched);
         let mut ledger = BTreeSet::new();
         let mut first_issued = None;
-        let mut accepted = Vec::new();
+        let mut accepted = None;
         for (attempt, at) in attempts {
             let issued = match attempt {
-                Attempt::Decide(choice) => issue(&manifest, &invocation, &body, &evidence, &decide(choices[choice]), at),
+                Attempt::Decide(choice) => {
+                    issue(&manifest, &invocation, &body, &evidence, &decide(choices[choice]), at)
+                }
                 Attempt::Withdraw => withdraw(&manifest, &invocation, &body, &evidence, at),
                 Attempt::Expire => expire(&manifest, &invocation, &body, at),
             };
             let Ok(issued) = issued else { continue };
-            // The issuers' windows never overlap: before the deadline a
-            // decision or withdrawal, at or after it only expiry.
-            let expiry = matches!(&issued.receipt().outcome, FunctionOutcome::Failure(failure) if failure.code == "Expired");
-            prop_assert_eq!(expiry, at >= DEADLINE);
+            let receipt = issued.receipt();
+            let expiry = matches!(&receipt.outcome, FunctionOutcome::Failure(failure) if failure.code == "Expired");
+            assert_eq!(expiry, at >= DEADLINE);
             ledger.insert(issued.digest().clone());
             first_issued.get_or_insert_with(|| issued.digest().clone());
-            let validator = IssuedOnly { manifest: &digest, issued: &ledger, inner: &Contract };
-            let outcome = reconcile(
-                &ReconcileContext {
-                    tenant: TENANT,
-                    world: "main",
-                    now: LogicalTime::from_millis(at),
-                    // The cell issues every decision receipt itself, so the
-                    // issuers, not the delivery time, enforce the deadline.
-                    policy: ReconcilePolicy { accept_late: true, ..ReconcilePolicy::DEFAULT },
-                },
-                &dispatched,
-                &state,
-                &Completion {
-                    receipt: issued.receipt(),
-                    command: &CommandId(invocation.command_id.clone()),
-                    generation: Generation(1),
-                    authenticated_executor: Some(issued.receipt().provenance.executor.as_str()),
-                },
-                &ResultChecks { authorizer: &Allow, validator: &validator },
-                &Unchanged,
-            )
-            .unwrap();
-            match outcome {
+            state = match reconcile_issued(&dispatched, &state, manifest.digest(), &ledger, receipt, at, policy) {
                 Reconciliation::Accepted(acceptance) => {
-                    accepted.push(acceptance.record.receipt.clone());
-                    state = acceptance.state;
+                    assert!(accepted.replace(acceptance.record.receipt).is_none());
+                    acceptance.state
                 }
-                Reconciliation::Refused(refused) => state = refused.state,
-            }
+                Reconciliation::Refused(refused) => refused.state,
+            };
         }
-        prop_assert_eq!(accepted.len(), 1, "exactly one terminal receipt");
-        prop_assert_eq!(Some(&accepted[0]), first_issued.as_ref());
-    }
+        assert_eq!(accepted, Some(first_issued.expect("alarm issued a receipt")));
+    })
+    .settings(Settings::new().test_cases(64))
+    .run();
 }
 
 #[test]
@@ -675,7 +664,6 @@ fn only_the_registered_manifest_binds() {
             Err(DecisionRefusal::NotThisCommand)
         );
     }
-    // The registry is the only source of a `Registered` manifest.
     assert_eq!(
         norn_builtins::resolve("norn.decision", 1).unwrap(),
         Some(registered)
@@ -710,8 +698,6 @@ fn every_accepted_choice_fits_the_receipt_summary() {
             "{field}"
         );
     }
-    // The widest accepted answer: the longest id and the longest note of the
-    // widest characters (4-byte UTF-8; U+0958 also changes under NFC).
     let body = request(&json!({ "options": [option(&longest)], "agentPick": null }));
     let registered = manifest();
     let dispatch = invocation(&registered, &body);

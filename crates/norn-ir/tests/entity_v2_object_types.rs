@@ -180,7 +180,6 @@ fn closed_shapes_reject_unknown_members() {
             "properties": [{ "id": "code", "type": { "kind": "text" }, "readOnly": true }] }),
         serde_json::json!({ "name": "retail.Sku",
             "identity": [{ "name": "primary", "properties": ["code"], "unique": true }] }),
-        // A key lists property ids, not objects.
         serde_json::json!({ "name": "retail.Sku",
             "identity": [{ "name": "primary", "properties": [{ "property": "code" }] }] }),
         serde_json::json!({ "name": "retail.Sku",
@@ -189,7 +188,6 @@ fn closed_shapes_reject_unknown_members() {
         serde_json::json!({ "name": "retail.Sku",
             "identity": [{ "name": "primary", "properties": ["code"],
                 "rule": { "normalize": [{ "property": "code", "steps": ["trim"], "locale": "tr" }] } }] }),
-        // `properties` is required on a key.
         serde_json::json!({ "name": "retail.Sku", "identity": [{ "name": "primary" }] }),
     ];
     for value in rejected {
@@ -224,8 +222,6 @@ fn canonical_form_omits_empty_members() {
 
 #[test]
 fn a_numeric_default_decodes_the_same_under_every_number_profile() {
-    // The checker rejects JSON-number defaults for integer and decimal
-    // properties; decoding them must still be profile-independent.
     let def = decode(&serde_json::json!({
         "name": "retail.Sku",
         "properties": [{ "id": "extra", "type": { "kind": "json-ext" }, "default": { "n": 9_007_199_254_740_993_u64 } }]

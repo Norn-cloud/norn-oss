@@ -181,8 +181,6 @@ pub const MAX_LEDGER_DIAGNOSTICS: usize = 64;
 /// Maximum JSON bytes of the returned diagnostic array, including escaping.
 pub const MAX_LEDGER_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 
-// Keep the deterministic first N findings and reserve room for a small typed
-// refusal. The marker never copies caller-controlled identifiers or messages.
 #[derive(Default)]
 struct LedgerDiagnostics {
     entries: Vec<Diagnostic>,
@@ -197,7 +195,6 @@ impl LedgerDiagnostics {
             return;
         }
         let remaining = MAX_LEDGER_DIAGNOSTIC_BYTES - MARKER_RESERVE;
-        // Avoid serializing a single oversized diagnostic just to reject it.
         let string_bytes = diagnostic
             .code
             .len()
@@ -209,7 +206,6 @@ impl LedgerDiagnostics {
         } else {
             serde_json::to_string(&diagnostic).map_or(usize::MAX, |json| json.len())
         };
-        // Include the enclosing array and a comma for every entry.
         let next_bytes = self
             .json_bytes
             .max(2)
@@ -1523,10 +1519,6 @@ fn validate_normalized_bounds(
     artifact_id: Option<&str>,
     diagnostics: &mut LedgerDiagnostics,
 ) {
-    // Runtime iterates this BTreeMap in parameter-id order. Prove bounds in
-    // exactly that order; declaration-order analysis would be unsound because
-    // checked addition can overflow in one order even when the final sum and a
-    // different order fit i128.
     let mut runtime_range_min = Some(constant_for_bounds);
     let mut runtime_range_max = Some(constant_for_bounds);
     for (parameter_id, factor_unit) in coefficients {

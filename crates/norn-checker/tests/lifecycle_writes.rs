@@ -305,7 +305,6 @@ fn lifecycle_fact_change_schema_is_the_canonical_record() {
 
 #[test]
 fn lifecycle_string_enums_are_admitted_in_rule_ir_schemas_only() {
-    // A malformed enum in a RuleIR v2 schema is an invalid schema.
     for (bad, at) in [
         (json!([]), "/enum"),
         (json!(["create", "transition", "create"]), "/enum/2"),
@@ -436,8 +435,6 @@ fn effective_lifecycles_are_the_declared_list_narrowed_along_inheritance() {
         purchase_order_entity()["payload"]["objectType"]["lifecycles"].clone(),
     )
     .expect("lifecycles decode");
-    // The checker's list is the declared list (descriptions aside), so the
-    // diagram and the write checks render and enforce one machine.
     let effective: Vec<norn_ir::Lifecycle> = order
         .lifecycles
         .iter()
@@ -472,7 +469,6 @@ fn effective_lifecycles_are_the_declared_list_narrowed_along_inheritance() {
         .map(|transition| transition.id.as_str())
         .collect();
     assert_eq!(ids, ["submit", "approve", "receive", "cancel"]);
-    // Inherited unchanged.
     assert_eq!(
         rush.lifecycle("payment_status"),
         order.lifecycle("payment_status")
@@ -566,9 +562,6 @@ fn action_transitions_are_checked_against_the_effective_machine() {
         codes::UNKNOWN_TRANSITION.to_owned(),
         "/payload/effectProgram/transition".to_owned(),
     )];
-    // `reject` is declared by the purchase order and dropped by the rush
-    // subtype, which narrows its status lifecycle; `pay` is inherited
-    // unchanged: the subtype does not redeclare the payment lifecycle.
     for (object, lifecycle, transition, expected) in [
         ("PurchaseOrder", "status", "reject", Vec::new()),
         ("RushPurchaseOrder", "status", "reject", unknown),
@@ -601,7 +594,6 @@ fn update_only_declares_only_a_modify_and_never_targets_a_series_key() {
         Vec::new(),
         "an update-only upsert declares exactly one modify"
     );
-    // A `created` write it can never make is refused, and its modify is undeclared.
     let created = series_create_action(true, true, &update_only);
     let found = set_findings(vec![purchase_order_entity(), created]);
     assert!(
@@ -614,7 +606,6 @@ fn update_only_declares_only_a_modify_and_never_targets_a_series_key() {
             .any(|(code, _)| code == UNDECLARED_EFFECT_WRITE),
         "{found:?}"
     );
-    // A generated series key is created only by create_only allocation.
     assert!(
         set_findings(vec![series_purchase_order_entity(), modify])
             .iter()

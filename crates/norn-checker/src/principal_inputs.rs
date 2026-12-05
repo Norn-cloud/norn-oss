@@ -426,7 +426,6 @@ pub(crate) fn check_set(
 ) -> Vec<crate::Diagnostic> {
     let mut findings = Vec::new();
     let mut catalog = PrincipalAttributeCatalog::default();
-    // The installed base is read-only and already admitted: its entries win.
     for entry in context.base.iter().flat_map(declared_entries) {
         let _already_reported = catalog.declare(&entry);
     }

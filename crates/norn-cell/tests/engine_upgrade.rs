@@ -1569,9 +1569,6 @@ fn the_v1_window_does_not_admit_a_cell_this_engine_upgraded() {
     let dir = tempfile::tempdir().expect("directory");
     let path = v1_cell(dir.path());
     drop(open(&path).expect("upgrade"));
-    // Simulated: this engine's admission with the storage version 1 window,
-    // against the upgraded cell. The shipped version 1 engines read no stamp,
-    // so they cannot refuse it themselves (`docs/platform/engine-upgrades.md`).
     let previous = EngineVersion {
         storage: 1,
         upgrades_from: 1,
@@ -1592,8 +1589,6 @@ fn every_open_refuses_a_cell_a_newer_engine_wrote() {
     let dir = tempfile::tempdir().expect("directory");
     let path = v1_cell(dir.path());
     drop(open(&path).expect("upgrade"));
-    // This engine, against a cell the next storage version wrote: every open
-    // path refuses with the registered code and names the writer.
     let next = STORAGE_VERSION + 1;
     set_stamp(&path, &newer_stamp());
     every_open_refuses(&path, |refusal| {
@@ -1613,9 +1608,7 @@ fn an_unknown_future_engine_stamp_refuses() {
     let path = v1_cell(dir.path());
     drop(open(&path).expect("upgrade"));
     for stamp in [
-        // A stamp encoding from a future release.
         r#"{"format":"norn.cell.engine/2","storage":7,"writer":"drop-120","layout":"columnar"}"#,
-        // A version past any this engine can count.
         r#"{"format":"norn.cell.engine/1","storage":99999999999,"writer":"drop-120"}"#,
         "not a stamp",
     ] {
@@ -1627,7 +1620,6 @@ fn an_unknown_future_engine_stamp_refuses() {
                     .starts_with(norn_checker::ENGINE_UNKNOWN_VERSION)
         });
     }
-    // A stamp that is not text is as unreadable as malformed JSON.
     let stamp = serde_json::to_string(&EngineStamp::current()).expect("stamp");
     set_blob_stamp(&path, stamp.as_bytes());
     every_open_refuses(&path, |refusal| {
@@ -1657,7 +1649,6 @@ fn pin_refused(error: &CellError) -> bool {
 fn a_v1_cell_that_fails_verification_stays_byte_identical() {
     let image: Value = serde_json::from_str(STORAGE_V1).expect("fixture");
     let mut tampered_ledger = image.clone();
-    // The second event's text no longer hashes to its chained hash.
     tampered_ledger["tables"]["_norn_ledger"]["rows"][1][4] =
         r#"{"key":"a3","type":"fixture.deleted"}"#.into();
     let mut pinned_past_head = image;
@@ -1684,7 +1675,6 @@ fn a_v1_cell_that_fails_verification_stays_byte_identical() {
         ("fork pin", pinned_past_head, pin_refused),
     ];
     for (name, image, refused) in cases {
-        // A refused open keeps the stored journal mode, even one that asked for WAL.
         for (mode, options) in [("delete", StoreOptions::default()), ("wal", wal())] {
             let dir = tempfile::tempdir().expect("directory");
             let path = dir.path().join("cell.sqlite");
@@ -1956,8 +1946,6 @@ async fn an_export_a_newer_engine_wrote_refuses_before_staging() {
         .collect();
     assert_eq!(records[3].storage_version, Some(STORAGE_VERSION));
 
-    // The same history as a newer engine would export it: every record names
-    // the newer version inside its content address, and the chain verifies.
     let mut previous = norn_cell::system::GENESIS_HASH.to_owned();
     for record in &mut records {
         record.storage_version = Some(STORAGE_VERSION + 1);
@@ -2147,7 +2135,6 @@ fn a_storage_v7_cell_opens_on_this_engine_and_backfills_nonempty_slots()
     assert_eq!(store.read().receipts()?, receipts);
     drop(store);
 
-    // Deleting `m2`'s marked row while leaving its backfilled snapshot pin intact must fail closed.
     raw(&path).execute(
         "DELETE FROM _norn_marking_current WHERE world = 'main' AND object_type = 'fixture.MarkedItem' AND subject = (SELECT subject FROM _norn_marking_subject WHERE world = 'main' AND object_type = 'fixture.MarkedItem' AND id = 'm2') AND property = 'secret'",
         &[],

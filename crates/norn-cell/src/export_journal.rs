@@ -335,9 +335,6 @@ pub(crate) fn record<E: SqlEngine>(
             });
         }
         None if commit_seq == 1 => GENESIS_HASH.to_owned(),
-        // A pre-export cell file has receipts but no original CommitBatch payloads.
-        // Keep new writes working while leaving a visible chain gap that the exporter
-        // rejects instead of presenting a partial export as complete.
         None => String::new(),
     };
 
@@ -353,8 +350,6 @@ pub(crate) fn record<E: SqlEngine>(
             reason: "export journal event span disagrees with the receipt".to_owned(),
         });
     }
-    // Each proven event as a ledger reader decodes it, against the receipt
-    // just inserted: one read-only pass, so the receipt is verified once.
     let receipts = std::cell::RefCell::default();
     let reader = StoreReader::new(engine, model).with_transaction_verified_receipts(&receipts);
     for entry in entries {
@@ -432,8 +427,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// fenced cell; engine errors, invalid JSON, or an export record whose
     /// content hash does not verify.
     pub fn export_record(&self, commit_seq: u64) -> Result<Option<ExportRecord>, CellError> {
-        // The lineage's main horizon, not this fork's base: a fork of a fork
-        // inherits its parent fork's minted commits below its own base.
         if self
             .fork_pin()
             .is_some_and(|pin| commit_seq > pin.main_horizon)
@@ -607,10 +600,6 @@ fn conflict_export_candidates<E: SqlEngine>(
         )?
         .is_some();
     let mut candidates = Vec::new();
-    // When `_norn_export_journal` exists, gather every conflict commit without
-    // filtering on mutable `_norn_inbox.observed` JSON so tampered inbox bytes
-    // cannot hide an earlier dependency-only export of `obs_id` (the caller
-    // checks each candidate's hash-verified `pending_observations`).
     let dep_filter = if has_journal {
         ""
     } else {
@@ -741,9 +730,6 @@ pub(crate) fn authenticated_claim_observed<E: SqlEngine>(
                 "claim observation_id missing from consuming commit consumed_input",
             ));
         }
-        // Legacy pre-v13 generically-consumed dispute resolved at v13
-        // `commit_seq` without re-consuming: authenticate from its prior
-        // consuming commit's journal record.
         return authenticated_legacy_claim_observed(conn, reader, observation_id, &corrupt);
     }
     if committed {

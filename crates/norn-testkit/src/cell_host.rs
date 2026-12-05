@@ -297,8 +297,6 @@ impl<E, C, I> MemoryCell<E, C, I> {
     fn enqueue(&mut self, effect: Effect<C, I>, seq: LedgerSeq) {
         match effect {
             Effect::Perform(command) => {
-                // Same or older generation than any enqueued before: a
-                // re-issue, never a re-execution.
                 if self
                     .generations
                     .get(&command.id)
@@ -2243,8 +2241,6 @@ impl CellModel {
         {
             sent_at = Some(self.in_flight.remove(ix).2);
         }
-        // Delayed: other operations or network steps came between the
-        // result's sending and this delivery (a retransmission included).
         let delayed = sent_at.is_some_and(|at| self.steps.saturating_sub(at) > 1);
         let current = self.outbox.first().is_some_and(|head| {
             head.id == delivery.command.id && head.generation == delivery.command.generation
@@ -2405,7 +2401,6 @@ impl CellModel {
                 if plan.transaction != 0 {
                     return (Expect::Commit(self.commit(commit)), Firing::Never);
                 }
-                // A trial copy: a faulted commit applies nothing.
                 match self.clone().commit(commit) {
                     Ok(_) => (Expect::Failed, Firing::Fires),
                     Err(refusal) => (Expect::Commit(Err(refusal)), Firing::Either),
@@ -2414,8 +2409,6 @@ impl CellModel {
             FaultTarget::Perform => match plan.transaction {
                 0 if self.fresh_head() => (Expect::Failed, Firing::Fires),
                 1 if self.fresh_head() => {
-                    // The claim is durable and the outside world ran, but no
-                    // result was recorded.
                     self.claim();
                     if let Some(head) = self.outbox.first() {
                         self.dispatched_in_epoch
@@ -2443,7 +2436,6 @@ impl CellModel {
         if self.fresh_head() {
             return Just(None).boxed();
         }
-        // The generation after the newest one enqueued; 0 for a new command.
         let next = |id: &CommandId| {
             self.generations
                 .get(id)
@@ -2637,7 +2629,6 @@ impl CellModel {
     fn consume_candidates(&self) -> Vec<Option<Consumed>> {
         let mut candidates = vec![None, None, None];
         candidates.extend(self.timers.values().map(|due| Some(due.consumed())));
-        // A stale incarnation of each pending timer (an earlier schedule).
         candidates.extend(self.timers.values().map(|due| {
             Some(Consumed::Timer {
                 id: due.timer.id.clone(),
@@ -2837,7 +2828,6 @@ impl CellModel {
         let versions: Vec<FactVersion> = (0..LAW_UNIVERSE)
             .map(|n| self.version(&law_key(n)))
             .collect();
-        // Sometimes through the base type: `law.Thing/k2` is `law.Child/k2`.
         let expectation = (
             0..LAW_UNIVERSE,
             any::<bool>(),

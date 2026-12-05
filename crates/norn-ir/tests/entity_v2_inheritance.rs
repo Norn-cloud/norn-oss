@@ -81,7 +81,6 @@ fn fixtures_cover_inheritance_interfaces_status_and_extensions() {
     assert!(matches!(wholesale.status, ResourceStatus::Experimental {}));
     assert!(customer.status.is_active(), "omitted status is active");
 
-    // The name's namespace is the domain namespace.
     assert_eq!(customer.name.domain(), Some("crm"));
     assert_eq!(customer.name.local_name(), "Customer");
     assert_eq!(wholesale.name.domain(), Some("acme"));
@@ -128,19 +127,16 @@ fn optional_members_may_be_omitted_but_not_null() {
 #[test]
 fn closed_shapes_reject_unknown_members() {
     let rejected_types = [
-        // One supertype, never a list.
         serde_json::json!({ "name": "retail.Sku", "extends": ["a.B"] }),
         serde_json::json!({ "name": "retail.Sku", "domain": "retail" }),
         serde_json::json!({ "name": "retail.Sku", "status": "active" }),
         serde_json::json!({ "name": "retail.Sku", "status": { "state": "retired" } }),
         serde_json::json!({ "name": "retail.Sku", "status": { "state": "active", "since": "2026-09-30" } }),
-        // `since` is required when deprecated.
         serde_json::json!({ "name": "retail.Sku", "status": { "state": "deprecated" } }),
     ];
     for value in &rejected_types {
         assert!(!decodes::<ObjectTypeDef>(value), "{value} is rejected");
     }
-    // A requirement has no default and is never computed.
     for member in [
         serde_json::json!({ "default": "x" }),
         serde_json::json!({ "computed": "x" }),
@@ -152,7 +148,6 @@ fn closed_shapes_reject_unknown_members() {
         let value = serde_json::json!({ "name": "party.Party", "properties": [property] });
         assert!(!decodes::<InterfaceDef>(&value), "{value} is rejected");
     }
-    // An extension cannot declare keys or a supertype.
     for member in ["identity", "extends"] {
         let mut value = serde_json::json!({ "namespace": "acme", "target": "crm.Customer" });
         value[member] = serde_json::json!([]);

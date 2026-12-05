@@ -195,7 +195,6 @@ fn is_platform(name: &str, globs: &[&str]) -> bool {
 }
 
 fn render(value: &SqlValue, out: &mut Sha256) {
-    // Tagged and length-prefixed, so `1` and `'1'` digest differently.
     match value {
         SqlValue::Null => out.update(b"n;"),
         SqlValue::Integer(integer) => out.update(format!("i{integer};")),
@@ -308,7 +307,6 @@ fn upgrade(fresh: &dyn Fn() -> RivetEngine, fixture: &str, from: u32) -> Result<
     let upgraded = digest(&raw, None)?;
     drop(raw);
 
-    // A current open migrates nothing and writes nothing.
     let store = CellStore::from_engine(fresh(), model()?)?;
     let reopened = opened(&store)?;
     drop(store);

@@ -70,8 +70,6 @@ impl UxChecker<'_, '_, '_, '_> {
                 }
             }
         }
-        // Only the page whose context names the object reads it: no other page's machine, and no
-        // catalog entry's, which any page may place.
         let mut machines: Vec<(String, Option<&str>, &WidgetMachine)> = Vec::new();
         for (index, page) in self.ux.pages.iter().enumerate() {
             if let Some(machine) = &page.machine {
@@ -111,7 +109,6 @@ impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_messages(&self) {
         let mut found = Texts::default();
         found.ux(self.ux);
-        // One id names one text in one context, so a translation keyed by it is never another's.
         let mut named: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
         for (pointer, message) in found.0 {
             let (id, source, context) = (

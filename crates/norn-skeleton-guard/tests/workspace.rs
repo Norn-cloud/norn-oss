@@ -110,6 +110,11 @@ fn workspace_markdown_respects_byte_ceilings() -> TestResult {
 }
 
 #[test]
+fn workspace_rust_has_no_non_doc_comments() {
+    assert_no_violations("non-doc Rust comments", &metrics().rust_comments);
+}
+
+#[test]
 fn norn_ir_validate_fns_only_shrink() {
     let found =
         pub_validate_fns(&workspace_root().join("crates/norn-ir/src")).expect("scan norn-ir");
@@ -133,7 +138,6 @@ fn raw_json_bytes_only_in_norn_canonical() {
 
 #[test]
 fn ring0_crates_are_the_wasm32_set() {
-    // The enabled WASM target checks cover every ring-0 crate.
     let ring0: Vec<&str> = CRATES
         .iter()
         .filter(|rule| rule.ring == Ring::Zero)
@@ -430,7 +434,6 @@ fn ring0_stays_io_free_transitively() {
     );
     let violations = check_ring0_io_free(metadata);
     assert_eq!(violations, [], "{}", render(&violations));
-    // The native dev host does reach tokio, so the check has teeth.
     assert!(
         metadata
             .packages

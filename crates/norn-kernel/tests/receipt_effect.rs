@@ -364,7 +364,6 @@ fn accepted_receipt_and_transition_commit_together_once() {
     );
     assert_eq!(cell.cell.ledger().len(), ledger + 1, "one commit");
 
-    // An exact retry replays the original outcome; nothing new commits.
     let retry = commit_action(
         &mut cell,
         &catalog,
@@ -399,16 +398,12 @@ fn a_consumed_receipt_is_refused_under_a_new_call() {
         &Allow,
     )
     .unwrap_err();
-    // The run already left its waiting state; nothing commits.
     assert_ne!(refused.code(), "action.unsupported_effect", "{refused}");
     assert_eq!(cell.cell.ledger().len(), ledger);
 }
 
 #[test]
 fn replay_against_a_reissued_waiting_run_is_refused_by_the_delivery_fence() {
-    // The run is back in its waiting state (as after a retry step), but the
-    // receipt's delivery was consumed: the host refuses the second consumption
-    // and the transition does not fire.
     let types = run_types();
     let catalog = TypeCatalog::new(&types);
     let action = decide_action();
@@ -469,7 +464,6 @@ fn a_receipt_of_another_run_or_generation_is_refused() {
         );
         assert_eq!(value(&cell, "run-1", "choice"), None);
     }
-    // A receipt whose acceptance disagrees with its own run generation.
     let digest = issue(&mut cell, "run-1", 1, "approve");
     cell.issued
         .get_mut(&digest)
@@ -494,7 +488,6 @@ fn no_transition_without_consumption_and_no_consumption_without_transition() {
     let catalog = TypeCatalog::new(&types);
     let action = decide_action();
 
-    // Transition refused (run not waiting): the delivery stays pending.
     let mut cell = fresh();
     waiting_run(&mut cell, "run-1", 1);
     let receipt = issue(&mut cell, "run-1", 1, "approve");
@@ -515,8 +508,6 @@ fn no_transition_without_consumption_and_no_consumption_without_transition() {
         "no consumption without the transition"
     );
 
-    // Unknown receipt, a body instead of a reference, and a result that does
-    // not fit the bindings: no transition fires.
     let mut cell = fresh();
     waiting_run(&mut cell, "run-1", 1);
     let ledger = cell.cell.ledger().len();
@@ -645,7 +636,6 @@ fn evidence_never_consumes_a_delivery_other_than_its_own_command_and_generation(
             "the generation-2 delivery stays pending"
         );
     }
-    // The run's own generation-2 evidence still resolves it.
     let own = issue(&mut cell, "run-1", 2, "approve");
     commit_action(
         &mut cell,

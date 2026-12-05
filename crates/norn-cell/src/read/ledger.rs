@@ -141,8 +141,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// SQL engine or decode errors.
     pub fn ledger_page(&self, after: u64, limit: usize) -> Result<Vec<LedgerEntry>, CellError> {
         self.check_ledger(after)?;
-        // No stored sequence exceeds the host's exact-integer bound, so a cursor at or past it
-        // has nothing after it.
         match i64::try_from(after) {
             Ok(after) if after < MAX_SAFE_INTEGER => {}
             _ => return Ok(Vec::new()),
@@ -216,9 +214,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         {
             return Ok(None);
         }
-        // Definition-install metadata is attributed to retained declarative
-        // definitions, rather than to a business fact. An ordinary event with
-        // the same name cannot borrow an earlier install's public lineage.
         if entry.event.get("type").and_then(Value::as_str) == Some("definitions.installed")
             && body.definitions_version != 0
             && let Some(installed) = self.installed_definitions(Some(body.definitions_version))?
@@ -235,8 +230,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             return Ok(Some(BTreeSet::new()));
         }
         let mut written = body.written;
-        // Visibility-only changes emit no fact version. Their audit payload
-        // is still bound to the exact historical subject they authorized.
         if entry.event.get("type").and_then(Value::as_str) == Some("marking.declassified") {
             let Some(object_type) = entry.event.get("objectType").and_then(Value::as_str) else {
                 return Ok(None);
@@ -306,8 +299,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         let mut projected = entry.clone();
         projected.event = verified;
         let event = entry.rule_input();
-        // A projection can omit unproven envelope text. Raw rule evaluation
-        // must not inherit public labels for text absent from that proof.
         if projected.rule_input() != event {
             return Ok(None);
         }
@@ -585,7 +576,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         limit: Option<usize>,
         verify: bool,
     ) -> Result<Vec<LedgerEntry>, CellError> {
-        // SQLite: a negative LIMIT is no limit.
         let limit = match limit {
             Some(limit) => i64::try_from(limit)
                 .unwrap_or(MAX_SAFE_INTEGER)
@@ -681,8 +671,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 if let Err(error) =
                     self.verify_durable_event(&entry.world, entry.commit_seq, &entry.event)
                 {
-                    // Only a refused proof marks the entry; an engine or
-                    // decode failure is no verdict and propagates.
                     return if matches!(
                         error,
                         CellError::HistoricalValueUnproven(_) | CellError::LedgerCorrupt { .. }
@@ -730,8 +718,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     /// Receipts with `commit_seq >= from`, in commit order.
     fn receipts_from(&self, from: u64) -> Result<Vec<Receipt>, CellError> {
-        // The full scan deliberately has no lower bound: filtering by the
-        // host's integer range could hide a corrupt out-of-range receipt.
         let rows = if from == 0 {
             self.conn.query(
                 &format!(
@@ -1032,8 +1018,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         let mut expected_seq = base;
         let mut expected_commit = checkpoint.commits;
         let mut prev = checkpoint.hash.clone();
-        // Consume one receipt and one event at a time. Memory is bounded by the
-        // receipt page plus the largest individual retained event, not history.
         let receipts = self.receipt_stream_from(checkpoint.commits);
         for receipt in receipts {
             let receipt = receipt?;
@@ -1064,7 +1048,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             {
                 return Err(corrupt("quantity receipt provenance is incomplete"));
             }
-            // The stream's decode verified the receipt hash.
             if receipt.body.first_event_seq != next(expected_seq, "seq")? {
                 return Err(corrupt("receipt span does not continue the ledger"));
             }
@@ -1100,8 +1083,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 {
                     return Err(corrupt("an event does not belong to its receipt"));
                 }
-                // `ledger_range` served the entry only because it hashes, over
-                // its own `prev_hash`, to its stored digest; that is `prev`.
                 let hash = entry.hash.clone();
                 if receipt.body.quantity.is_some() {
                     if let Some(marker) = crate::quantity::boundary_marker(&entry, &receipt.body)?

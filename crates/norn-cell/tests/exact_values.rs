@@ -41,7 +41,6 @@ fn decimals_and_payloads_round_trip_exactly() {
     let path = dir.path().join("cell.sqlite");
     let mut store =
         CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("opens");
-    // Beyond f64: 20 integer digits and 9 fractional digits.
     let price = "12345678901234567890.123456789";
     let event = exact(EVENT);
     store
@@ -124,7 +123,6 @@ fn a_decimal_beyond_the_engine_range_is_refused_never_rounded() {
     values.insert("order_number".to_owned(), RuntimeValue::from("SO-1"));
     values.insert("line_number".to_owned(), exact("1"));
     values.insert("currency".to_owned(), RuntimeValue::from("EGP"));
-    // 30 significant digits: not an exact 96-bit decimal.
     values.insert(
         "unit_price".to_owned(),
         RuntimeValue::from("123456789012345678901234567890.5"),
@@ -207,7 +205,6 @@ fn old_pending_link_layout_is_refused_before_open_or_definition_reads() {
         let path = dir.path().join("old-pending.sqlite");
         let mut store =
             CellStore::open(&path, model.clone(), StoreOptions::default()).expect("fixture store");
-        // The actual pre-rework shape: status and required are both absent.
         let links = exact(
             r#"[{"sourceType":"test.Source","sourceKey":"source","link":"owner","targetType":"test.Target","targetKey":"missing","at":"2026-10-01T00:00:00Z","source":"source:erpnext/Source/source","mappingVersion":"test.mapping@1","provenance":{"source":{"system":"erpnext","record":"Source/source"},"mappingVersion":"test.mapping@1","recordedAt":"2026-10-01T00:00:00Z"}}]"#,
         );
@@ -234,7 +231,6 @@ fn old_pending_link_layout_is_refused_before_open_or_definition_reads() {
             [old_format],
         )
         .expect("old format");
-        // Remove the index to detect attempted DDL before format refusal.
         raw.execute_batch("DROP TABLE _norn_pending_link")
             .expect("old schema");
         drop(raw);

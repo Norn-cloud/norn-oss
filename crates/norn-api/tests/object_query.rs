@@ -413,7 +413,6 @@ fn a_cursor_binds_its_query_caller_and_snapshot() {
     );
     invalid(query(&host, "full", &with(&sorted, "not-a-cursor")).unwrap_err());
     invalid(query(&host, "full", &with(&sorted, &format!("{next}x"))).unwrap_err());
-    // The page size may change between pages; the query may not.
     assert!(
         query(
             &host,
@@ -635,8 +634,6 @@ fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
         )
         .unwrap();
         let mut page = serde_json::to_value(page).unwrap();
-        // Continuation tokens bind the committed cut, which changes on any
-        // commit. Their authority fence is not a visible-row count.
         page.as_object_mut().unwrap().remove("next");
         let facets = norn_api::object_facets::get_object_facets_within(
             &host,

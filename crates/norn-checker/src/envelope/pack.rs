@@ -37,8 +37,6 @@ pub(super) fn validate_business_pack_payload(
         CODE,
     );
 
-    // IR 0.1 composition packs predate the discriminator. Preserve their wire compatibility;
-    // ontology packs remain explicit and all newly authored packs should emit `packKind`.
     let pack_kind = if payload.contains_key("packKind") {
         require_literal_field(
             payload,

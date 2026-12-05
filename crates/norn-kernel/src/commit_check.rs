@@ -486,8 +486,6 @@ pub fn check_commit_owned_rows<E: 'static, C, T, V: CommitView + ?Sized>(
     view: &V,
     proof: OwnedRowsCommitProof,
 ) -> Result<CommitVersions, CommitError<V::Error>> {
-    // Perimeter adapters may append audit events after action preparation.
-    // Recheck the final ledger payload against the exact admitted envelope.
     if u32::try_from(commit.events.len()).map_or(true, |actual| actual > proof.max_events()) {
         return Err(CommitError::EventLimitExceeded {
             limit: proof.max_events(),
@@ -495,9 +493,10 @@ pub fn check_commit_owned_rows<E: 'static, C, T, V: CommitView + ?Sized>(
         });
     }
     let trusted_owned_rows = if proof.consumes() != commit.consumes.as_ref()
-        // Perimeter adapters may append visibility/tombstone CAS reads, but
-        // cannot remove or alter any read sealed by kernel preparation.
-        || proof.reads().iter().any(|read| !commit.reads.contains(read))
+        || proof
+            .reads()
+            .iter()
+            .any(|read| !commit.reads.contains(read))
         || proof.link_reads() != commit.link_reads.as_slice()
         || proof.predicate_reads() != commit.predicate_reads.as_slice()
         || proof.writes().len() != commit.writes.len()
@@ -575,7 +574,6 @@ pub(crate) fn proposed_type<E, C, T, V: CommitView + ?Sized>(
     match commit
         .writes
         .iter()
-        // `canonical` keeps the key: compare it first, the type walk second.
         .find(|fact| fact.key.key == canonical.key && model.canonical(&fact.key) == *canonical)
     {
         Some(fact) => Ok(match fact.mutation {
@@ -734,8 +732,6 @@ fn evaluate_invariants_for_class(
     let environment = catalog.shared_expression_environment(&key.object_type);
 
     for effective in invariants {
-        // Charge one deterministic unit to dispatch each declaration. This
-        // also bounds a catalog with many zero-cost/invalid expressions.
         if remaining.charge(1).is_err() {
             return Err(InvariantEvaluationError::BudgetExceeded);
         }
@@ -1194,8 +1190,6 @@ pub(crate) fn check_link_authority<E, C, T, V: CommitView + ?Sized>(
 ) -> Result<(), CommitError<V::Error>> {
     let model = post.model();
     let view = post.before();
-    // One write index for every claim write (not a scan of the authorized
-    // writes per claim).
     let indexed = authorization.map(ObservationAuthorization::indexed);
     if commit.writes.iter().any(|write| {
         model.canonical(&write.key).object_type.as_str()
@@ -1236,7 +1230,6 @@ pub(crate) fn check_link_authority<E, C, T, V: CommitView + ?Sized>(
         )
         .collect();
     for source in sources {
-        // Ownership fences the old identity even when this commit removes the row.
         let concrete = view.concrete(&source).map_err(CommitError::Host)?;
         let source_type = if let Some(old) = &concrete {
             old.clone()
@@ -1251,7 +1244,6 @@ pub(crate) fn check_link_authority<E, C, T, V: CommitView + ?Sized>(
         let source_is_owned = model.catalog.contains(&marker.object_type)
             && view.concrete(&marker).map_err(CommitError::Host)?.is_some();
         let Some(authorization) = authorization else {
-            // Creating an ownership marker cannot launder an authored edge.
             if source_is_owned || commit.writes.iter().any(|write| write.key == marker) {
                 return Err(CommitError::ObservationAuthorization);
             }

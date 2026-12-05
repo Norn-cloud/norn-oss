@@ -283,7 +283,6 @@ impl FileWalk<'_> {
         if kind == Kind::ExpressionStatement {
             let before = self.diagnostics.len();
             let expr = stmt.as_expression_statement().expression;
-            // Walked as an effect position so a discarded effect reports as discarded, not as data.
             self.expr(expr, ctx.with_effect(true));
             let is_yield_star = expr.kind() == Kind::YieldExpression
                 && expr.as_yield_expression().asterisk_token.is_some();

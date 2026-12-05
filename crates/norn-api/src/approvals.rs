@@ -333,8 +333,6 @@ pub(crate) fn call_command_id(gate: &Gate, parts: &CallParts<'_>) -> Result<Stri
     let call = (
         parts.action,
         parts.action_digest,
-        // The gate revision the decider roles come from: a changed gate
-        // asks anew.
         &gate.definition,
         gate.revision,
         parts.idempotency_key,
@@ -452,7 +450,6 @@ pub(crate) fn attempt_live<E: SqlEngine>(
         return Ok(true);
     };
     let (held, state) = approved_state(cell, &row)?;
-    // A committed call replays, live or not.
     if matches!(state, CallState::Committed(_)) {
         return Ok(true);
     }
@@ -600,7 +597,6 @@ pub(crate) fn hold<E: SqlEngine>(
         .map_err(Refusal::host)?
         .ok_or_else(|| Refusal::host("a parked call is missing"))?;
     let Some(decision) = crate::decisions::open_decision(cell.store(), &parked)? else {
-        // Answered, and its resolution is committing.
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             crate::decisions::decision_codes::RESOLVED,
@@ -700,8 +696,6 @@ fn park<E: SqlEngine>(
         })],
         ..CellCommit::<FactEvent, RuntimeObject, RuntimeObject>::empty()
     };
-    // Under the cell lock nothing else parks this id: any refusal is the
-    // host's.
     CellHost::commit(cell, commit).map_err(|error| Refusal::from_commit_host_error(&error))?;
     Ok(())
 }
@@ -759,8 +753,6 @@ pub(crate) fn approved_state<E: SqlEngine>(
                 .and_then(held_call)
         })
         .ok_or_else(|| Refusal::host("an approved call's parked command is missing"))?;
-    // S6c: a recorded refusal is final: no later commit under the same key
-    // (another gate revision's approval of the same call) makes it committed.
     if let Some(refused) = &row.refused {
         return Ok((held, CallState::Refused(refused.code.clone())));
     }
@@ -779,25 +771,18 @@ pub(crate) fn approved_state<E: SqlEngine>(
     });
     let conflict = || CallState::Refused("action.idempotency_conflict".to_owned());
     let state = match (row.consumed_seq, exact) {
-        // S6c: the commit that consumed this approval wrote the record.
         (Some(_seq), Some(Some(record))) => CallState::Committed(Box::new(record)),
         (Some(_seq), _missing) => {
             return Err(Refusal::host(
                 "an approved call's consuming commit lost its record",
             ));
         }
-        // S6b: a step's call whose attempt no longer waits on it never runs.
         (None, None) => match &held.call.attempt {
             Some(attempt) if !attempt.waiting(cell.store())? => {
                 CallState::Refused(approval_codes::ATTEMPT_ENDED.to_owned())
             }
             _waiting_or_direct => CallState::NotExecuted,
         },
-        // S6c: exactly this call, committed by a commit that consumed no
-        // approval (one made before consumption was recorded, or an ungated
-        // one): its commit. Read from the ledger-derived rows alone, so an
-        // opened file and its restored export answer alike; a commit that
-        // consumed another approval is never this one's.
         (None, Some(Some(record))) => {
             let seq = crate::actions::record_commit_seq(
                 cell.store(),
@@ -814,8 +799,6 @@ pub(crate) fn approved_state<E: SqlEngine>(
                 Some(_other) => conflict(),
             }
         }
-        // Another call used the key: never this approval's commit, and it
-        // can never run.
         (None, Some(None)) => conflict(),
     };
     Ok((held, state))
@@ -873,8 +856,6 @@ pub(crate) fn recorded_refusal<E: SqlEngine>(
                 "this approved call was refused when it ran",
                 "its approval never runs it again; call with a new idempotency key to ask for a new approval",
             )
-            // S11: the category it was served with, never one rebuilt from
-            // the status.
             .with_category(
                 crate::refusal::RefusalCategory::from_wire_name(&refused.category)
                     .unwrap_or_else(|| crate::refusal::RefusalCategory::of_status(status)),
@@ -912,10 +893,6 @@ pub(crate) fn refuse<E: SqlEngine>(
     if refusal.is_unrecorded_approval_refusal() {
         return Ok(refusal);
     }
-    // Under the hold the refused try holds, the call's state is read again
-    // before anything is recorded: a refusal recorded first stands, and an
-    // exact commit is never masked by a later refusal (it is the call's
-    // answer, and the try's refusal is not recorded).
     if let Some(recorded) = recorded_refusal(cell, decision_id)? {
         return Ok(recorded);
     }
@@ -1224,7 +1201,6 @@ mod tests {
         ));
         assert!(applies(&at_least, &request(&json!("1000.10")), typed));
         assert!(!applies(&at_least, &request(&json!("1000.09")), typed));
-        // A fractional JSON number is not exact: it holds the call.
         let inexact = gate(Some(
             json!({ "property": "amount", "op": "gt", "value": 2000.5 }),
         ));
@@ -1240,7 +1216,6 @@ mod tests {
         assert!(applies(&large, &request(&json!(1000.01)), typed));
         assert!(!applies(&large, &request(&json!("1000.00")), typed));
         assert!(!applies(&large, &request(&json!("990")), typed));
-        // The kernel's own records never stand in for the call's record.
         assert!(!applies(&large, &request(&json!("12")), typed));
     }
 
@@ -1254,7 +1229,6 @@ mod tests {
             json!({ "property": "status", "op": "ne", "value": "submitted" }),
         ));
         assert!(!applies(&other, &request(&json!("5")), typed));
-        // Fail closed: an unordered comparison, a missing property, no record.
         let ordered = gate(Some(
             json!({ "property": "status", "op": "lt", "value": "z" }),
         ));
@@ -1289,12 +1263,10 @@ mod tests {
             json!({ "property": "code", "op": "eq", "value": "1" }),
         ));
         assert!(!applies(&is_one, &coded("1.0"), typed));
-        // Text is not ordered: an ordered comparison holds the call.
         let above = gate(Some(
             json!({ "property": "code", "op": "gt", "value": "1" }),
         ));
         assert!(applies(&above, &coded("0"), typed));
-        // A property whose type has no comparison holds the call.
         let untyped = gate(Some(
             json!({ "property": "amount", "op": "gt", "value": "1" }),
         ));

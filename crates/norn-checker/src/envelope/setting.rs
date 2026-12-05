@@ -82,8 +82,6 @@ fn validate_setting_window(
         artifact_id,
         CODE,
     );
-    // Endpoints are instants, ordered as resolution orders them: by text,
-    // `.100Z` would sort before `Z` and offsets would not be normalized.
     let from = effective_from.as_deref().and_then(|from| {
         let key = timestamp_ordering_key(from);
         if key.is_err() {
@@ -287,7 +285,6 @@ mod tests {
 
     #[test]
     fn a_fractional_second_end_is_after_its_whole_second_start() {
-        // By text `.` sorts before `Z`: this valid window was refused.
         assert_eq!(
             window("2026-01-01T00:00:00Z", "2026-01-01T00:00:00.100Z"),
             Vec::<String>::new()
@@ -296,12 +293,10 @@ mod tests {
 
     #[test]
     fn a_reversed_or_empty_window_is_refused_by_instant() {
-        // By text this reversed window was admitted.
         assert_eq!(
             window("2026-01-01T00:00:00.100Z", "2026-01-01T00:00:00Z"),
             [AFTER]
         );
-        // One instant spelled with two offsets is an empty window.
         assert_eq!(
             window("2026-07-01T00:00:00Z", "2026-07-01T02:00:00+02:00"),
             [AFTER]

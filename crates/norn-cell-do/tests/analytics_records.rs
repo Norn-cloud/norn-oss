@@ -49,7 +49,6 @@ impl Transport for Loading {
         let engine = &self.0.0;
         let landed = match call.op.as_str() {
             "land" => {
-                // MANIFEST-02: the download goes into the attempt's own file.
                 let request: LandRequest = serde_json::from_str(&call.body).expect("a landing");
                 let bytes = self.1.lock().unwrap()[&request.load.file.url].clone();
                 engine.land(&request, |mut file| {
@@ -255,8 +254,6 @@ fn csv(table: &TableSchema, records: &[Value]) -> Option<String> {
 /// takes `eq`, `ne` and `in` only).
 fn clauses(column: &Column, value: &Value) -> Vec<Value> {
     let id = column.id.as_str();
-    // A query value is a JSON string (a boolean excepted): a number the grid
-    // answers is asked back by its text.
     let text;
     let value = if let Value::Number(number) = value {
         text = Value::String(number.to_string());
@@ -324,7 +321,6 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
     let host = DevHost::from_store(store, scope, |command| command.payload.clone())
         .unwrap()
         .with_authorizer(policy);
-    // MANIFEST-03: types an admitted mapping binds, loaded as observations.
     let uploads = [
         (
             "Orders",
@@ -332,8 +328,6 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         ),
         ("Regions", "code,label\nN,North\nS,South\nE,East\n"),
     ];
-    // After the demo rows (`DEMO_ROWS_AT`), each install and load at its own
-    // later time: the cell's clock never runs back.
     let times = (norn_cell::provision::DEMO_ROWS_AT + 1..).step_by(2);
     for (at, (name, text)) in times.zip(uploads) {
         let table = norn_api::uploads::parse_csv(text).unwrap();
@@ -382,7 +376,6 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         let Some(file) = csv(table, &raw).filter(|_| plain_kinds && records.len() > 1) else {
             continue;
         };
-        // Every query's native answer, before the dataset exists.
         let mut queries: Vec<(Option<Value>, Option<String>)> = vec![(None, None)];
         for column in &table.columns {
             queries.push((None, Some(format!("{}:asc", column.id))));
@@ -423,9 +416,6 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         let load = load_dataset(&host, &principals, &transport, &id, name);
         let loaded: Value = serde_json::from_str(&load.body).unwrap();
         if load.status != 200 || loaded["rejected"] != 0 {
-            // A type no plain mapping binds (MANIFEST-03), whose laws the
-            // engine does not evaluate, or whose rows a CSV cannot carry as
-            // themselves, is not a correspondence case.
             assert!(
                 !matches!(name.as_str(), "upload.Orders" | "upload.Regions"),
                 "{name}: {}",
@@ -468,7 +458,6 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
             let (want, want_total, _) = rows(native);
             let (got, got_total, _) = rows(&engine);
             assert_eq!(got_total, want_total, "{name} {filter:?} {sort:?}");
-            // Ties order by identity, which differs: compare the sorted column.
             if let Some(sort) = sort {
                 let column = sort.split(':').next().unwrap();
                 let project =
@@ -482,7 +471,6 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
                 assert_eq!(sorted(got), sorted(want), "{name} {filter:?}");
             }
         }
-        // A row of the grid reads alone by its identity; an absent one is 404.
         let listed: Value = serde_json::from_str(
             &get(
                 &host,
@@ -574,7 +562,6 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
             .unwrap();
     norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
 
-    // Row 1 is valid; row 2 fails integer typing so it is held back.
     let data_csv = "row_id,code,units\nr1,A1,10\nr2,A2,not-an-int\n";
     let dir = tempfile::tempdir().unwrap();
     let transport = open_loading_transport(dir.path());
@@ -617,14 +604,12 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
             );
             bodies.push(resp.body);
         }
-        // Every probe gets the exact same opaque 403 regardless of row existence or syntax.
         assert!(
             bodies.windows(2).all(|w| w[0] == w[1]),
             "{caller:?} got distinguishable 403 bodies: {bodies:?}"
         );
     }
 
-    // Admin (Population + Values + Sources) traces both admitted and held rows.
     let (admitted, routed) = get(
         &host,
         &principals,
@@ -738,7 +723,6 @@ fn dataset_point_reads_decide_the_fetched_row() {
     };
     let (low, high) = (id_of("alice@example.com"), id_of("bob@example.com"));
 
-    // Admins read a contact only while its score is under 50.
     let rule: norn_ir::ArtifactEnvelope = serde_json::from_value(json!({
         "artifactId": "upload.contacts.read.policy", "dependencies": [], "irVersion": "0.1",
         "kind": "policy", "lifecycle": "active", "name": "contact reads", "namespace": "upload",
@@ -868,14 +852,11 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     );
     assert_eq!(load.status, 200, "{}", load.body);
 
-    // Confirm the committed v1 manifest has empty markings.
     let v1_manifest = norn_api::analytics_routes::current_manifest(&host, "upload.Contacts")
         .unwrap()
         .expect("committed manifest");
     assert!(v1_manifest.manifest.markings.is_empty());
 
-    // Positive controls at v1 (unmarked): raw email readable, profile runs on DuckDB,
-    // question succeeds.
     let (page_v1, routed) = get(
         &host,
         &principals,
@@ -951,7 +932,6 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     );
     assert_eq!(answer_v1.status, 200, "{}", answer_v1.body);
 
-    // Definitions v2: add `pii.contact` marking catalog and mark `upload.Contacts.email`.
     let markings_artifact: ArtifactEnvelope = serde_json::from_value(json!({
         "artifactId": "privacy.markings.entity",
         "dependencies": [],
@@ -999,8 +979,6 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     )
     .expect("install v2 adding marking to email");
 
-    // 1. `page_objects` and `record_object` mask `email`, leave `score` clear,
-    //    and refuse filter/sort on `email`.
     let (page_v2, routed) = get(
         &host,
         &principals,
@@ -1074,7 +1052,6 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         "privacy.marked_column"
     );
 
-    // 2. `profile_objects` refuses with `privacy.marked_column` before touching DuckDB.
     let profile_v2 = server::analytics(
         &host,
         &principals,
@@ -1096,7 +1073,6 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         "privacy.marked_column"
     );
 
-    // 3. Questions over the dataset refuse with `privacy.marked_column`.
     let dq_v2 = DerivedQuestions::new([7; 32], scope);
     let derived_v2 = dq_v2.questions(&host).expect("derived metrics at v2");
     let engine_q_v2 = EngineQuestions::new(&derived_v2, &PanicTransport, host.scope());
@@ -1120,7 +1096,6 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         "privacy.marked_column"
     );
 
-    // 4. `export_objects` refuses without touching DuckDB.
     let export_v2 = server::analytics(
         &host,
         &principals,
@@ -1182,7 +1157,6 @@ fn profile_refuses_load_time_marked_dataset_and_stays_monotone() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("marked-dataset.sqlite");
 
-    // Load time: commit a manifest with `email` marked `pii.contact`.
     let mut store = CellStore::open(&db_path, make_model(true), StoreOptions::default()).unwrap();
     let table = store.analytics_table("test.Customer").unwrap();
     let binding = BTreeMap::new();

@@ -272,8 +272,6 @@ pub(crate) fn admit_with_work(
     budget: ChaseBudget,
     work: &AdmissionWork,
 ) -> Result<PreservationEvidence, Vec<Diagnostic>> {
-    // Charge input bytes before lowering; large theories and long paths
-    // consume the same admission allowance as search and unfolding work.
     norn_canonical::meter_json_verbatim(work, &(source, target, mapping)).map_err(|error| {
         vec![super::refusal(
             &Theory::default(),
@@ -326,9 +324,6 @@ pub(crate) fn admit_with_work(
     };
     let obligations = target_theory.dependencies.len();
     if obligations > 0 {
-        // Validate before certifying, so a malformed exchange refuses as it
-        // does under the search. A certified mapping preserves every target
-        // dependency on every source instance, so the search is skipped.
         exchange
             .validate()
             .map_err(|error| vec![super::refusal(&lowered, &error)])?;
@@ -497,8 +492,6 @@ mod tests {
             admit(10_000_000).unwrap().evidence,
             PreservationClass::Certified
         );
-        // Ample for reading the input, with a few units left for the search:
-        // the refusal comes from the certificate path, not input metering.
         let input = input_len(&source, &target, &mapping);
         work_refusal(&admit(input.saturating_add(16)).unwrap_err());
     }
@@ -578,9 +571,7 @@ mod tests {
             )
         };
         let input = input_len(&source, &target, &mapping);
-        // The setup alone costs over four million iterations.
         work_refusal(&admit(input.saturating_add(1_000_000)).unwrap_err());
-        // With the work to do it, the same mapping is certified.
         assert_eq!(
             admit(1_000_000_000).unwrap().evidence,
             PreservationClass::Certified

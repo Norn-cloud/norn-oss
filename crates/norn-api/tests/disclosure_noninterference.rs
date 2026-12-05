@@ -495,7 +495,6 @@ mod tests {
     fn dynamic_marked_world(secret_text: &str) -> (DevHost<NativeEngine>, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dyn.sqlite");
-        // No static markings declared on any property of `shop.Note`.
         let note: ObjectTypeDef = serde_json::from_value(json!({"name": NOTE, "properties": [{"id": "title", "type": {"kind": "text"}}, {"id": "body", "type": {"kind": "text"}, "constraints": {"nullable": true}}]}))
             .expect("note type");
         let model =
@@ -767,13 +766,11 @@ mod tests {
         let lin = |ty: &str, id: &str| get_object_lineage(&host, &s, v, ty, id, &Mapping);
         let lin_at =
             |ty: &str, id: &str| get_object_lineage_at(&host, &s, v, (ty, id, 1), &Mapping);
-        // Unmarked mapped object discloses its retained source provenance on both routes.
         let pub_lin = lin("shop.PublicDoc", "p1").expect("unmarked mapped lineage discloses");
         assert!(pub_lin.bundle_digest.is_some());
         let pub_lin_at =
             lin_at("shop.PublicDoc", "p1").expect("unmarked mapped lineage_at discloses");
         assert_eq!(json_of(&pub_lin), json_of(&pub_lin_at));
-        // Marked mapped object WITH retained source bundle refuses identically to absent.
         let absent = refusal_json(&lin("shop.SecretDoc", "absent").expect_err("absent"));
         assert_eq!(
             refusal_json(&lin("shop.SecretDoc", "s1").expect_err("marked lineage must refuse")),

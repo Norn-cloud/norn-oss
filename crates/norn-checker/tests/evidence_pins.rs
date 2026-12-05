@@ -257,7 +257,6 @@ fn mapping_pool() -> Vec<Value> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
-    // Every case edits all 11 fields; 16 seeds cover each field 16 times.
     #[test]
     fn any_pin_or_result_edit_is_unknown(seed in any::<u64>()) {
         let challenge = challenge(&pool());
@@ -296,7 +295,7 @@ proptest! {
             1 => pool[0]["payload"]["objectType"]["properties"][2]["type"]["unit"]["code"] = json!("kg"),
             _ => pool.iter_mut().find(|a| a["artifactId"] == "toy.rows").expect("mapping")["payload"]["maps"][0]["id"] = json!("changed_row"),
         }
-        let new = challenge(&pool); // separate approval of the changed reference contract
+        let new = challenge(&pool);
         let current = pins(&new, seed);
         prop_assert_ne!(old.sha256(), new.sha256());
         prop_assert_eq!(new.evidence_identity(&current, &record.result_sha256, &record), EvidenceIdentity::Unknown);

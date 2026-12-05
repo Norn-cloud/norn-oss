@@ -238,7 +238,6 @@ fn structural_and_shared_traversal_budgets_fail_closed() {
             max_work: 0,
             ..Budget::default()
         },
-        // Clears preflight, then refuses graph work on the same meter.
         Budget {
             max_work: 100,
             ..Budget::default()

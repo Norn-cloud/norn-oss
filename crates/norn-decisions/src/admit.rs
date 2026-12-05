@@ -97,9 +97,6 @@ impl AdmittedDecision {
         let mut loaded_keys = BTreeSet::new();
         let mut contracts = crate::step::StepContracts::default();
         contracts.bind_expressions_in(root, tzdb)?;
-        // Deepest depth each key has been expanded at: a key is re-expanded
-        // only on a deeper path (which may exceed the bound), so the walk is
-        // at most MAX_SUB_DECISION_DEPTH expansions per key.
         let mut expanded: BTreeMap<&str, usize> = BTreeMap::new();
         let mut checked = BTreeMap::new();
         let mut stack = vec![(root.rule_id.as_str(), root_graph, 0_usize)];
@@ -674,7 +671,6 @@ fn expression_content(content: &JdmExpressionContent) -> ExpressionNodeContent {
 
 fn table_content(content: &JdmDecisionTableContent) -> DecisionTableContent {
     DecisionTableContent {
-        // As zen's own decoder does: every row member, values trimmed.
         rules: Arc::new(
             content
                 .rules

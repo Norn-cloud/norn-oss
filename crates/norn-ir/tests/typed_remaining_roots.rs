@@ -122,7 +122,6 @@ fn connector_fixture_decodes_into_the_typed_root() {
         .dead_letter_policy
         .expect("fixture has a dead-letter policy");
     assert_eq!(policy.max_failures, WholeNumber(3));
-    // Members today's validator does not check stay verbatim.
     let cursor = connector.cursor.expect("fixture has a cursor");
     assert_eq!(
         cursor.additional.keys().collect::<Vec<_>>(),
@@ -771,8 +770,6 @@ fn optional_members_may_be_omitted_but_not_null() {
     view["scopeRequired"] = Value::Null;
     assert!(!decodes::<ViewIrPayload>(view));
 
-    // The obligations form of an Access policy keeps the approval-form
-    // members optional, with their approval-form types.
     let policy = payload_json(POLICY_FIXTURE);
     for (member, valid, invalid) in [
         ("appliesTo", json!("purchase_order"), json!(7)),

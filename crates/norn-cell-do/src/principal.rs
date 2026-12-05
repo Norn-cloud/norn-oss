@@ -324,10 +324,6 @@ impl IssuerKeys {
         let mut keys = self.keys.lock().ok()?;
         let now = now();
         keys.observe(now);
-        // Keys older than the stale bound are not honoured: a removed key
-        // must not verify forever because the issuer cannot be reached. Nor
-        // are keys once the clock has moved backward: their age is unknown
-        // until a refetch succeeds.
         if !keys.usable(now) {
             return None;
         }

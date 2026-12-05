@@ -378,7 +378,6 @@ fn a_first_put_in_an_initial_state_or_its_default_is_admitted() {
         .expect("an omitted lifecycle takes its initial default");
     assert_eq!(status(&cell, &defaulted).as_deref(), Some("draft"));
 
-    // Updates of existing objects are outside initialization.
     cell.commit(CellCommit {
         writes: vec![FactWrite {
             key: explicit,
@@ -473,7 +472,6 @@ fn a_legal_create_and_transition_in_one_commit_is_admitted() {
     .expect("create, submit and publish in one decision");
     assert_eq!(status(&cell, &document()).as_deref(), Some("published"));
 
-    // The same legal sequence submitted directly is replayed and admitted.
     let mut direct = self::cell();
     let prepared = prepared_create_and_publish(&direct, 3);
     direct
@@ -515,7 +513,6 @@ fn stripped_or_skipped_transitions_are_refused_with_no_effects() {
         "the kernel records its transitions"
     );
 
-    // The final row alone: without its transitions it is a forged state.
     let mut stripped = legal.clone();
     stripped
         .events
@@ -529,7 +526,6 @@ fn stripped_or_skipped_transitions_are_refused_with_no_effects() {
         "{stripped:?}"
     );
 
-    // A skipped step: publish straight from draft is undeclared.
     let mut skipped = legal;
     skipped.events.retain(|event| {
         !matches!(event, FactEvent::Transitioned { transition, .. } if transition.as_str() == "submit")
@@ -559,7 +555,6 @@ fn forged_creations_and_unrecorded_writes_are_refused_with_no_effects() {
     let legal = prepared_create_and_publish(&cell, 3);
     let int = |value: i64| serde_json::from_value(json!(value)).expect("int");
 
-    // The submit guard does not hold for the recorded creation.
     let mut guarded = legal.clone();
     edit_created(&mut guarded, |values| {
         values.insert("pages".into(), int(0));
@@ -570,7 +565,6 @@ fn forged_creations_and_unrecorded_writes_are_refused_with_no_effects() {
         LifecycleInitRefusal::IllegalTransition { ref transition, .. } if transition == "submit"
     ));
 
-    // A recorded creation in a non-initial state.
     let mut created = legal.clone();
     edit_created(&mut created, |values| {
         values.insert("status".into(), "submitted".into());
@@ -581,7 +575,6 @@ fn forged_creations_and_unrecorded_writes_are_refused_with_no_effects() {
         LifecycleInitRefusal::InvalidInitialState { .. }
     ));
 
-    // A written row its recorded changes never produced.
     let mut diverged = legal.clone();
     if let FactMutation::Put { values } = &mut diverged.writes[0].mutation {
         values.insert("pages".into(), int(9));
@@ -595,8 +588,6 @@ fn forged_creations_and_unrecorded_writes_are_refused_with_no_effects() {
         "{unrecorded:?}"
     );
 
-    // A direct lifecycle set recorded as an ordinary property write, after a
-    // recorded transition so the replay (not the final-row check) refuses it.
     let mut direct_set = legal;
     direct_set.events = vec![
         FactEvent::Created {
@@ -652,7 +643,6 @@ fn replayed_guards_read_the_effective_created_values() {
     let mut cell = cell();
     let key = FactKey::new("test.Batch", "B-1");
     let before = snapshot(&cell, &key);
-    // An explicit `size` of 0 fails the seal guard.
     let (_, zero) = refusal(
         cell.commit(seal_batch(values(json!({ "size": 0 }))))
             .expect_err("a zero-size batch cannot be sealed"),
@@ -662,8 +652,6 @@ fn replayed_guards_read_the_effective_created_values() {
         LifecycleInitRefusal::IllegalTransition { ref transition, .. } if transition == "seal"
     ));
     assert_eq!(snapshot(&cell, &key), before);
-    // An omitted defaulted property is guarded on its effective default (1),
-    // the same value the written row is compared with, as a decision would.
     cell.commit(seal_batch(JsonObject::new()))
         .expect("the guard reads the effective default");
     assert_eq!(
@@ -764,7 +752,6 @@ fn a_sealed_observation_exempts_only_its_own_writes() {
         before
     );
 
-    // The sealed write alone is admitted under its own contract.
     let (commit, authorization) = observe_document(&cell);
     cell.commit_observed(commit, authorization)
         .expect("the sealed observation commits");
@@ -777,9 +764,6 @@ fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects
     let key = document();
     let before = snapshot(&cell, &key);
 
-    // Two turns read the same absent pre-state. The forged one commits first
-    // and is refused without effect or a burned version, so the legal one
-    // still creates the object at version 1.
     let forged = put(
         &key,
         values(json!({ "status": "published", "pages": 1 })),
@@ -800,12 +784,10 @@ fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects
     let receipt = cell.commit(legal).expect("the legal first write wins");
     assert_eq!(receipt.written[0].version, FactVersion(1));
 
-    // A second first write against the same absent pre-state is stale.
     assert!(matches!(
         cell.commit(racing).expect_err("the object now exists"),
         CommitError::Conflict { .. }
     ));
-    // A forged first write that lost the race is stale too, never applied.
     assert!(matches!(
         cell.commit(forged).expect_err("the object now exists"),
         CommitError::Conflict { .. }
@@ -853,8 +835,6 @@ fn a_replayed_temporal_set_is_canonical_before_the_next_guard() {
     let mut cell = cell();
     let key = FactKey::new("test.Window", "W-1");
     let before = snapshot(&cell, &key);
-    // `a` is set to the same instant as `b` in another offset: the guard
-    // `self.a != self.b` must read the canonical instant and refuse.
     let commit = evidence(
         &key,
         json!({ "status": "accepted", "a": "2024-02-29T10:00:00Z", "b": "2024-02-29T10:00:00Z" }),
@@ -877,7 +857,6 @@ fn a_replayed_temporal_set_is_canonical_before_the_next_guard() {
         "{guard:?}"
     );
     assert_eq!(snapshot(&cell, &key), before);
-    // Positive control: unequal instants satisfy the guard.
     let unequal = FactKey::new("test.Window", "W-2");
     cell.commit(evidence(
         &unequal,
@@ -898,8 +877,6 @@ fn a_replayed_set_cannot_write_a_rules_only_guard_input() {
     let mut cell = cell();
     let key = FactKey::new("test.Claim", "C-1");
     let before = snapshot(&cell, &key);
-    // Set the rules-only input for the guard, fire, then restore it so the
-    // final row matches: the transient write itself is refused.
     let commit = evidence(
         &key,
         json!({ "status": "granted", "verified": false }),
@@ -921,7 +898,6 @@ fn a_replayed_set_cannot_write_a_rules_only_guard_input() {
 #[test]
 fn a_sibling_subtypes_evidence_cannot_justify_another_subtype() {
     let mut cell = cell();
-    // `test.Memo` and `test.Report` share the root `test.Record` and the key.
     let written = FactKey::new("test.Memo", "R-9");
     let sibling = FactKey::new("test.Report", "R-9");
     let before = snapshot(&cell, &written);
@@ -943,7 +919,6 @@ fn a_sibling_subtypes_evidence_cannot_justify_another_subtype() {
         "{spoofed:?}"
     );
     assert_eq!(snapshot(&cell, &written), before);
-    // The same evidence under the written type is a legal sequence.
     cell.commit(evidence(
         &written,
         json!({ "phase": "closed" }),
@@ -961,7 +936,6 @@ fn contradictory_evidence_is_refused_even_when_the_row_ends_initial() {
     let key = document();
     let before = snapshot(&cell, &key);
     let written = json!({ "status": "draft", "pages": 1 });
-    // A recorded creation in a non-initial state.
     let (_, created_late) = refusal(
         cell.commit(evidence(
             &key,
@@ -974,7 +948,6 @@ fn contradictory_evidence_is_refused_even_when_the_row_ends_initial() {
         created_late,
         LifecycleInitRefusal::InvalidInitialState { .. }
     ));
-    // A direct lifecycle set that ends back in the initial state.
     let (_, direct) = refusal(
         cell.commit(evidence(
             &key,
@@ -995,7 +968,6 @@ fn contradictory_evidence_is_refused_even_when_the_row_ends_initial() {
         "{direct:?}"
     );
     assert_eq!(snapshot(&cell, &key), before);
-    // Consistent evidence ending in the initial state is admitted.
     cell.commit(evidence(
         &key,
         written,
@@ -1025,8 +997,6 @@ fn a_replayed_transition_of_a_rules_only_lifecycle_is_refused() {
         "{protected:?}"
     );
     assert_eq!(snapshot(&cell, &key), before);
-    // A final row at the canonical default passes that check, so the replay
-    // of the recorded transition itself refuses the rules-only lifecycle.
     let commit = evidence(
         &key,
         json!({ "state": "open" }),
@@ -1068,8 +1038,6 @@ fn a_created_event_cannot_supply_a_rules_only_property() {
         "{protected:?}"
     );
     assert_eq!(snapshot(&cell, &key), before);
-    // A final row at the canonical default passes that check, so the replay
-    // of the recorded creation itself refuses the supplied rules-only input.
     let commit = evidence(
         &key,
         json!({ "status": "granted", "verified": false }),
@@ -1088,7 +1056,6 @@ fn a_created_event_cannot_supply_a_rules_only_property() {
         "{supplied:?}"
     );
     assert_eq!(snapshot(&cell, &key), before);
-    // A kernel creation already holds the canonical default: admitted.
     cell.commit(evidence(
         &key,
         json!({ "status": "draft", "verified": false }),
@@ -1127,9 +1094,6 @@ fn a_replayed_deletion_follows_the_decision_deletion_rule() {
         "{protected:?}"
     );
     assert_eq!(snapshot(&cell, &grant), before);
-    // An unprotected type may be created, deleted and created again. The
-    // SQLite ledger proves each `Created` against its own stored emission,
-    // so this sequence is checked against the shared admission directly.
     let model = cell.store().model().clone();
     let catalog = model.type_catalog();
     let key = document();
@@ -1212,8 +1176,6 @@ fn a_modification_aggregate_cannot_describe_a_first_write() {
         "{aggregate:?}"
     );
     assert_eq!(snapshot(&cell, &fresh), before);
-    // An aggregate of an existing object beside a first write is unaffected.
-    // The host proves it against the stored and written snapshots.
     let mut commit = put(
         &FactKey::new("test.Document", "D-2"),
         values(json!({ "pages": 1 })),

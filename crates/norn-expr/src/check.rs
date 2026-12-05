@@ -1141,8 +1141,6 @@ pub(super) fn check_guarded(
             span: (0, 0),
         }]);
     };
-    // Only declared exact sites use error-on-zero division. Plain Number keeps
-    // the legacy nullable division contract in this same checker.
     if options.exact_enabled && !exact {
         return check_guarded(
             expr,
@@ -1174,10 +1172,6 @@ pub(super) fn check_guarded(
     if options.exact_enabled && exact {
         diagnostics.extend(validate_lowered_source(&runtime_source.text, span));
     }
-    // Cross-check: zen's strict analysis must not report an error either.
-    // The local checker has already proved every nullable use safe. ZEN's
-    // cross-check lacks scalar branch narrowing, so retain those established
-    // read types for its secondary structural analysis.
     let mut cross_check_guards = cross_check_guards;
     cross_check_guards.extend_from_slice(options.assumed);
     let root = narrow_zen_assumed(&ZenEnv::new(env).root(None), &cross_check_guards);
@@ -1364,16 +1358,15 @@ fn assignable(found: &InferredType, expected: &Type, env: &ZenTypeEnv) -> bool {
                 (I::Bool, Type::Bool)
                     | (
                         I::Number,
-                        Type::Number | Type::Integer | Type::Decimal { .. } | Type::DecimalBinding { .. }
+                        Type::Number
+                            | Type::Integer
+                            | Type::Decimal { .. }
+                            | Type::DecimalBinding { .. }
                     )
                     | (
                         I::String | I::Const(_) | I::Enum(_),
                         Type::Text { .. } | Type::Duration,
                     )
-                    // Temporal values are JSON strings, so a checked rule
-                    // output may project them to a closed string schema.
-                    // Their inferred type stays temporal and cannot then
-                    // participate in ordinary string operations.
                     | (I::Date | I::Timestamp, Type::Text { format: None })
                     | (I::Date, Type::Date)
                     | (I::Timestamp, Type::Timestamp { .. })
@@ -1403,10 +1396,6 @@ fn structural(found: &InferredType, expected: &Type, env: &ZenTypeEnv) -> bool {
         _ => false,
     }
 }
-
-// ---------------------------------------------------------------------------
-// The environment as a zen root type
-// ---------------------------------------------------------------------------
 
 struct ZenEnv<'a> {
     env: &'a ZenTypeEnv,
@@ -1443,9 +1432,6 @@ impl<'a> ZenEnv<'a> {
     fn lower(&mut self, ty: &Type, depth: u32) -> VariableType {
         match ty {
             Type::Bool => VariableType::Bool,
-            // Temporal properties have semantic checker types, but their
-            // runtime representation is still the canonical string wire form.
-            // Keep ZEN's cross-check aligned with the values it receives.
             Type::Text { .. } | Type::Timestamp { .. } | Type::Date | Type::Duration => {
                 VariableType::String
             }
@@ -1455,7 +1441,6 @@ impl<'a> ZenEnv<'a> {
             Type::Enum { values } => {
                 VariableType::Enum(None, values.iter().map(|v| Rc::from(v.as_str())).collect())
             }
-            // Opaque: any read of it is rejected (`expr.read.opaque`).
             Type::Json => VariableType::Any,
             Type::Record(name) => self.record(name, depth),
             Type::List(item) => VariableType::Array(Rc::new(self.lower(item, depth))),
@@ -1491,12 +1476,6 @@ impl<'a> ZenEnv<'a> {
         object
     }
 }
-
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// The checker for the norn-expr/4 grammar / norn-zen/7 profile
-// ---------------------------------------------------------------------------
 
 /// A checker type: the admitted value shapes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2272,7 +2251,6 @@ impl<'a> Checker<'a> {
                 let saved = self.non_null.len();
                 let saved_currency = self.currency_guards.len();
                 let empty = |n: &Node<'_>| matches!(n, Node::Array(items) if items.is_empty());
-                // An empty-list branch takes the other branch's type.
                 let (yes, no) = if expected.is_none() && empty(on_true) {
                     self.non_null.extend(guards_no);
                     self.currency_guards.extend(currency_no);
@@ -2331,9 +2309,6 @@ impl<'a> Checker<'a> {
                 self.unary_test(left);
                 self.unary_test(right);
             }
-            // zen's `AsBoolean` wrapper: `bool(x)` on a checked `bool` is `x`.
-            // A `bool(...)` the author wrote is compared with `$` instead, so
-            // it never reaches this arm.
             Node::FunctionCall {
                 kind: FunctionKind::Internal(InternalFunction::Bool),
                 arguments: [part],
@@ -2391,10 +2366,6 @@ impl<'a> Checker<'a> {
                 ),
             };
         }
-        // A string-shaped output schema is not an expression context that
-        // erases semantic date/timestamp kinds. Infer non-empty string lists
-        // from their elements, then let the final structural assignability
-        // check project typed temporal values to JSON strings.
         let mut element: Option<T> = None;
         let mut failed = false;
         for item in items {
@@ -2498,8 +2469,6 @@ impl<'a> Checker<'a> {
 
     fn member(&mut self, node: &Node<'_>, target: &Node<'_>, property: &Node<'_>) -> Option<T> {
         let base = self.member_base(target)?;
-        // Every read on a list is an index read, a string key included
-        // (`[1]['0']`: zen reads `null`).
         if let T::List(item) = base {
             return self.index(node, target, property, *item);
         }
@@ -2761,8 +2730,6 @@ impl<'a> Checker<'a> {
                 ),
             };
         }
-        // Only an empty literal takes the needle's type; otherwise the list
-        // keeps its own element type, so disjoint literal sets are detected.
         let expected = match (&needle, unparenthesized(right)) {
             (Some(ty), Node::Array([])) => Some(T::List(Box::new(ty.clone()))),
             _ => None,
@@ -3369,8 +3336,6 @@ impl<'a> Checker<'a> {
         });
         let mut result = match function {
             C::Map => self.value(body, None).map(|ty| T::List(Box::new(ty))),
-            // zen flattens one level: every element of a list body is spliced
-            // in, so the result has the body's element type.
             C::FlatMap => match self.value(body, None)? {
                 list @ T::List(_) => Some(list),
                 ty @ (T::Null

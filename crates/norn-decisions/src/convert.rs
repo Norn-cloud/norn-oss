@@ -69,7 +69,6 @@ fn convert_to_variable(
                 .collect::<Result<Vec<_>, _>>()?,
         ),
         Value::Object(entries) => {
-            // Keys are inserted literally (never as dot paths), in key order.
             let object = Variable::empty_object();
             if let Variable::Object(map) = &object {
                 let mut map = map.borrow_mut();
@@ -115,9 +114,6 @@ fn from_variable_at(variable: &Variable, depth: usize) -> Result<Value, Decision
                 .map(|(key, item)| Ok((key.to_string(), from_variable_at(item, next)?)))
                 .collect::<Result<BTreeMap<_, _>, DecisionError>>()?,
         ),
-        // Only the closed S5 registry can produce these dynamic kinds: input
-        // values are JSON-shaped, and function/custom nodes are refused.
-        // zen-engine re-exports Variable, but not the private Temporal type.
         Variable::Dynamic(temporal) if matches!(temporal.type_name(), "date" | "timestamp") => {
             let encoded = temporal.to_value();
             let text = encoded

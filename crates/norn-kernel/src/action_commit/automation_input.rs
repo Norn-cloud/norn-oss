@@ -552,7 +552,6 @@ mod tests {
             );
         }
 
-        // A link endpoint matching the server-injected target id field stays exempt.
         raw["createLinks"] = serde_json::json!([{
             "source": { "objectType": "demo.Order", "idField": "orderId" },
             "link": "related",
@@ -598,7 +597,6 @@ mod tests {
                 .max_output_bytes,
         )
         .expect("bound");
-        // The exact input the runtime submits: static input plus target id.
         let call_bytes = |input: &JsonObject| {
             let mut call = input.clone();
             call.insert(
@@ -633,16 +631,11 @@ mod tests {
                 .as_str()
             )]
         );
-        // The 40 KiB case from the audit: under the 256 KiB slice bound, over
-        // the receipt input bound.
         assert!(
             validate_automation_static_input(&action, Some(&input_with_tag("a".repeat(40_960))))
                 .is_err()
         );
 
-        // An action without preparation whose input normalizes to itself
-        // keeps the runtime fast path, which has no receipt input bound: its
-        // admission does not invent one.
         let mut raw = serde_json::to_value(sample_action()).expect("action JSON");
         raw["derive"] = serde_json::json!([]);
         raw["inputSchema"]["required"] = serde_json::json!(["orderId", "meta"]);

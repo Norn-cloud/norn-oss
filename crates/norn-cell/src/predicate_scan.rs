@@ -37,8 +37,6 @@ pub(crate) fn predicate_objects<S: SqlEngine>(
             .max_records,
     )
     .unwrap_or(usize::MAX);
-    // Interfaces have no stored table chain; a predicate over one is
-    // unsupported on every host.
     if !reader
         .model()
         .object_types()
@@ -46,9 +44,6 @@ pub(crate) fn predicate_objects<S: SqlEngine>(
     {
         return Ok(None);
     }
-    // Candidate bytes are charged before each object is decoded, matching
-    // or not: the scan stops at the byte bound instead of loading every
-    // candidate first.
     let mut limits = ReactiveLimits::from_profile(&norn_ir::ResourceLimitProfile::norn_limits_v1());
     limits.max_candidate_bytes_per_commit = max_bytes;
     let mut budget = DecodeBudget::new(&limits);

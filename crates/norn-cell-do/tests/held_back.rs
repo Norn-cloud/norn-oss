@@ -307,7 +307,6 @@ fn a_held_back_invoice_is_read_and_corrected_through_its_own_routes() {
     for id in ["SCAN-INV-1042", "SCAN-INV-1043"] {
         cell.held_back(id);
     }
-    // The host reopens the cell (a restart, or the next request's reload).
     drop(cell);
     let mut cell = opened(&path, Some(&HANDLE_KEY));
     for id in ["SCAN-INV-1042", "SCAN-INV-1043"] {
@@ -333,13 +332,11 @@ fn a_held_back_invoice_is_read_and_corrected_through_its_own_routes() {
         "{viewer}"
     );
 
-    // "Use 72.00".
     let (status, receipt) = cell.correct("admin", "72.00");
     assert_eq!(status, 200, "{receipt}");
     assert_eq!(receipt["outcome"], "committed", "{receipt}");
     cell.released("SCAN-INV-1042", 72);
 
-    // INV-1043's line was misread too: its line and its total, together.
     let body = json!({ "idempotencyKey": "inv-0043",
         "input": { "id": "SCAN-INV-1043~line-1", "currency": "USD", "amount": "72.00",
                    "document_total": "72.00",
@@ -454,7 +451,6 @@ fn an_agent_reads_why_an_invoice_is_held_and_corrects_it_through_mcp() {
             .is_none(),
         "{correct}"
     );
-    // A member may not write definitions: no definition tools.
     let member = cell.mcp("member", "", &json!({}));
     assert!(!member.to_string().contains("norn_plan_definitions"));
 
@@ -500,7 +496,6 @@ fn an_agent_reads_why_an_invoice_is_held_and_corrects_it_through_mcp() {
     );
     assert_eq!(found["structuredContent"]["findings"], route["findings"]);
     assert_eq!(found["structuredContent"]["quarantined"], true);
-    // A viewer is refused exactly as the route refuses them.
     let viewer = cell.mcp(
         "viewer",
         "norn_get_findings",
@@ -592,9 +587,6 @@ fn a_link_law_change_is_checked_against_the_stored_documents() {
         "{held}"
     );
 
-    // A ledger law every booked document keeps is evaluated on each of them
-    // through the link: no finding names it, and none is left unchecked.
-    // (The held-back invoices still break the lines law.)
     let (_, kept) = plan(
         &mut cell,
         "self.ledger_entry.amount == self.ledger_entry.amount",
@@ -661,8 +653,6 @@ fn a_law_reads_the_default_the_migration_gives_a_linked_target() {
     );
     assert_eq!(status, 409, "{held}");
     assert_eq!(held["code"], "defs.live_data_refused", "{held}");
-    // The admitted booked document reads a draft through its link (the
-    // held-back invoices are not evaluated again).
     let drafts: Vec<&Value> = held["diagnostics"]
         .as_array()
         .unwrap()
@@ -689,7 +679,6 @@ fn a_change_confined_to_a_linked_type_rechecks_its_subjects() {
     let mut cell = loaded(&directory.path().join("linked.sqlite"));
     let (status, planned) = plan(&mut cell, &[ledger_entry_with_default()]);
     assert_eq!(status, 200, "{planned}");
-    // The ledger entries have no laws; only their linked subjects count.
     assert!(
         planned["checkedObjects"].as_u64().unwrap() >= 1,
         "the linked documents were evaluated: {planned}"

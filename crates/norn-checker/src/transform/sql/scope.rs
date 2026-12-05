@@ -14,7 +14,6 @@ impl Scope {
     ) -> Result<String, Refusal> {
         let alias = match alias {
             Some(alias) => alias,
-            // Unqualified in a joined row: the one source that has it.
             None if self.aliases.len() > 1 => {
                 let mut owners = self.columns.iter().filter(|(_, has)| has.contains(column));
                 match (owners.next(), owners.next()) {
@@ -37,9 +36,6 @@ impl Scope {
             .get(alias)
             .ok_or_else(|| refusal(format!("no source is named {alias:?}"), at))?;
         let name = format!("{prefix}{column}");
-        // The joined row is flat: a column is read only when its source has
-        // it and no other source's column flattens to the same name, so
-        // neither `o.c_region` nor `placed.at` reads another source's column.
         let has = |source: &str, column: &str| {
             self.columns
                 .get(source)
@@ -75,9 +71,6 @@ impl Scope {
             Ex::Text(text) => zen_text(text, at)?,
             Ex::Bool(flag) => flag.to_string(),
             Ex::Null => "null".to_owned(),
-            // Every compound form is wrapped whole: ZEN binds `not` looser
-            // than `??`, so an unwrapped `not (a) ?? b` would read as
-            // `not (a ?? b)`.
             Ex::Not(inner) => format!("(not ({}))", self.zen(inner, at)?),
             Ex::Negate(inner) => format!("(-({}))", self.zen(inner, at)?),
             Ex::Binary(op, left, right) => {
@@ -98,8 +91,6 @@ impl Scope {
                 if args.len() < 2 {
                     return Err(refusal("COALESCE takes two or more values", at));
                 }
-                // Nested left to right, so the tree does not rest on how ZEN
-                // associates `??`.
                 let mut parts = args.iter().map(|arg| self.zen(arg, at));
                 let first = parts
                     .next()

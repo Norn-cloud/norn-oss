@@ -91,7 +91,6 @@ fn preferred(high: &GroundedNorm, low: &GroundedNorm) -> Option<PriorityReason> 
     if high.authority_level > low.authority_level {
         return Some(PriorityReason::Superior);
     }
-    // Different authorities at the same level are incomparable, not equal.
     if high.authority_level != low.authority_level || high.authority != low.authority {
         return None;
     }
@@ -525,7 +524,6 @@ pub(crate) fn diagnose_candidate_order(
     let (core, reach) = decision_inputs(norms, layers, edges, &audit, contexts);
     if decision::admits(&core, edges, &reach, contexts) {
         require_decision_budget(max_calls)?;
-        // Nothing to explain: no core, and the empty relaxation is the only one.
         return Ok(DeclaredOrderReport {
             diagnosis: crate::consistency::diagnosis::Diagnosis {
                 cores: BTreeSet::new(),
@@ -692,7 +690,6 @@ fn order_conflicts(
     active: &BTreeSet<usize>,
 ) -> Vec<BTreeSet<usize>> {
     let mut conflicts = Vec::new();
-    // Reject even inactive or exception-masked lower-to-higher override declarations.
     for &(high, low) in edges {
         if layers.get(high) > layers.get(low) || protected.contains(&low) {
             conflicts.push(BTreeSet::from([high, low]));

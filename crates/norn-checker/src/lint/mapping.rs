@@ -142,7 +142,6 @@ fn target_members<'s>(
             );
         }
     } else {
-        // Own members shadow inherited ones (an override only narrows).
         let declared = ancestry
             .iter()
             .flat_map(|owned| owned.def.properties.iter())

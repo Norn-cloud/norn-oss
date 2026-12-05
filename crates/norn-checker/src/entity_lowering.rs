@@ -257,8 +257,6 @@ pub fn entity_object_type(payload: &EntityPayload) -> Result<Option<EntityObject
     reject_lenient_leftovers(payload.unknown_fields(), payload.has_invalid_extensions())?;
     let value = serde_json::to_value(payload.to_json_value()).map_err(|error| error.to_string())?;
     if payload.is_entity_ir_v2() {
-        // Selected exactly as the per-artifact check does: an `objectType`
-        // payload decodes into the strict root, so its error is located.
         if payload.object_type.as_value().is_some() {
             let root =
                 serde_json::from_value::<EntityRootV2>(value).map_err(|error| error.to_string())?;

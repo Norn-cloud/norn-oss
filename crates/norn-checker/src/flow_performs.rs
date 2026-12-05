@@ -628,7 +628,6 @@ mod tests {
             assert_eq!(refs.len(), 1, "{cell}");
             assert_eq!(refs[0].name, None, "{cell}");
         }
-        // A record that is not a perform is not reported.
         assert_eq!(
             perform_refs(&table_payload("[{kind: 'timer', due: 1}]")).unwrap(),
             []
@@ -658,8 +657,6 @@ mod tests {
                 "{cell}"
             );
         }
-        // The graph is lowerFlow's: another node kind, or no single commands
-        // output, is unverifiable.
         let mut extra = table_payload("[]");
         extra["graph"]["nodes"]
             .as_array_mut()
@@ -702,7 +699,6 @@ mod tests {
                 "{field:?}"
             );
         }
-        // A padded field in place of the real column is refused too.
         let mut padded = table_payload("[]");
         padded["graph"]["nodes"][1]["content"]["outputs"][1]["field"] = json!(" commands");
         assert_eq!(
@@ -798,7 +794,6 @@ mod tests {
         );
         assert_eq!(refs[0].step.as_deref(), Some("check_stock"));
 
-        // Missing literal step or input member refuses.
         assert!(
             perform_refs(&table_payload(
                 "[{kind: 'perform', function: 'norn.question', functionVersion: '1', input: {}}]"
@@ -812,19 +807,16 @@ mod tests {
             .is_err()
         );
 
-        // Unknown input property refuses.
         let mut unknown_field = payload.clone();
         unknown_field["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
             ["check_stock"]["properties"]["bogus"] = json!({ "type": "string" });
         assert!(perform_refs(&unknown_field).is_err());
 
-        // Missing required `question` refuses.
         let mut no_question = payload.clone();
         no_question["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
             ["check_stock"]["required"] = json!([]);
         assert!(perform_refs(&no_question).is_err());
 
-        // Missing outputSchema altogether refuses fail-closed when norn.question@1 is present.
         let mut no_output_schema = payload.clone();
         no_output_schema
             .as_object_mut()
@@ -835,7 +827,6 @@ mod tests {
             "/outputSchema"
         );
 
-        // outputSchema missing the commands input properties path refuses fail-closed.
         let mut missing_input_path = payload;
         missing_input_path["outputSchema"] = json!({ "type": "object", "properties": {} });
         assert_eq!(
@@ -848,7 +839,6 @@ mod tests {
     fn question_performs_reject_empty_or_wrong_typed_pin_and_freshness() {
         let payload = valid_question_perform_payload();
 
-        // Empty pin schema refuses.
         let mut empty_pin = payload.clone();
         empty_pin["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
             ["check_stock"]["properties"]["pin"] = json!({
@@ -858,7 +848,6 @@ mod tests {
         });
         assert!(perform_refs(&empty_pin).is_err());
 
-        // Pin schema admitting `{}` (no `required` and no `minProperties >= 1`) refuses.
         let mut optional_pin = payload.clone();
         optional_pin["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
             ["check_stock"]["properties"]["pin"] = json!({
@@ -868,7 +857,6 @@ mod tests {
         });
         assert!(perform_refs(&optional_pin).is_err());
 
-        // Freshness schema admitting `{}` (no `required` and no `minProperties >= 1`) refuses.
         let mut optional_freshness = payload.clone();
         optional_freshness["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]
             ["properties"]["check_stock"]["properties"]["freshness"] = json!({
@@ -878,7 +866,6 @@ mod tests {
         });
         assert!(perform_refs(&optional_freshness).is_err());
 
-        // Wrong field types inside pin or freshness refuse.
         let mut bad_pin_type = payload.clone();
         bad_pin_type["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
             ["check_stock"]["properties"]["pin"]["properties"]["definitionsVersion"] =
@@ -900,7 +887,6 @@ mod tests {
     fn question_performs_validate_scalar_params_contracts() {
         let payload = valid_question_perform_payload();
 
-        // Nested object param refuses.
         let mut bad_params_type = payload.clone();
         bad_params_type["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]
             ["properties"]["check_stock"]["properties"]["params"] = json!({
@@ -910,13 +896,11 @@ mod tests {
         });
         assert!(perform_refs(&bad_params_type).is_err());
 
-        // Bare `{ "type": "object" }` params (no additionalProperties) refuses.
         let mut bare_params = payload.clone();
         bare_params["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
             ["check_stock"]["properties"]["params"] = json!({ "type": "object" });
         assert!(perform_refs(&bare_params).is_err());
 
-        // Unrestricted `additionalProperties: true` params refuses.
         let mut open_params = payload.clone();
         open_params["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]["properties"]
             ["check_stock"]["properties"]["params"] = json!({
@@ -926,7 +910,6 @@ mod tests {
         });
         assert!(perform_refs(&open_params).is_err());
 
-        // Non-scalar `additionalProperties` schema refuses.
         let mut object_extra_params = payload.clone();
         object_extra_params["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]
             ["properties"]["check_stock"]["properties"]["params"] = json!({
@@ -935,7 +918,6 @@ mod tests {
         });
         assert!(perform_refs(&object_extra_params).is_err());
 
-        // Scalar-only `additionalProperties` matching `norn-builtins` accepts.
         let mut scalar_map_params = payload.clone();
         scalar_map_params["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]
             ["properties"]["check_stock"]["properties"]["params"] = json!({
@@ -944,7 +926,6 @@ mod tests {
         });
         assert!(perform_refs(&scalar_map_params).is_ok());
 
-        // Closed `additionalProperties: false` with scalar properties accepts.
         let mut closed_scalar_params = payload;
         closed_scalar_params["outputSchema"]["properties"]["commands"]["items"]["properties"]["input"]
             ["properties"]["check_stock"]["properties"]["params"] = json!({

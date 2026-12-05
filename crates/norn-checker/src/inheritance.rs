@@ -102,11 +102,6 @@ impl Meter {
             self.budget.steps,
             "frontier steps",
         )?;
-        // Three input rows, at most two derived rows, and fresh indexes every
-        // time. The fixed AST has no recursive SCC: two rules, each joining
-        // singleton relations. Reserve all five rows and 256 logical work
-        // units for setup, input/index rebuild, both joins, fixed-point control,
-        // output materialization and teardown, plus ordered seen-set work.
         self.facts(5)?;
         self.work(256_usize.saturating_add(tree_height.saturating_mul(16)))
     }
@@ -136,7 +131,7 @@ pub(crate) fn classify<'a>(
         usage: Usage::default(),
     };
     meter.work(size)?;
-    meter.facts(size.saturating_mul(2))?; // registered types and possible parent edges
+    meter.facts(size.saturating_mul(2))?;
     let mut catalog = Vec::with_capacity(size);
     let mut longest = 0;
     for (name, parent) in entries {
@@ -149,8 +144,6 @@ pub(crate) fn classify<'a>(
         meter.work(2)?;
         catalog.push((name, parent));
     }
-    // Binary-search name comparisons and ordered seen sets are charged with
-    // conservative bounds before their operations, including variable strings.
     let height = usize::try_from(usize::BITS.saturating_sub(size.leading_zeros()))
         .unwrap_or(usize::MAX)
         .saturating_add(1);
@@ -160,7 +153,6 @@ pub(crate) fn classify<'a>(
         if let [(left, _), (right, _)] = pair
             && left >= right
         {
-            // Only the private sorted registered adapter is admitted.
             return Err(Refusal {
                 dimension: "catalog ordering",
                 limit: 0,
@@ -185,8 +177,6 @@ pub(crate) fn classify<'a>(
         while let Some(parent) = parents.get(current).copied().flatten() {
             meter.step(height)?;
             let mut query = generated::RegisteredInheritanceStep::default();
-            // Scope zero is private to this single selected catalog invocation;
-            // it is not a wildcard and cannot join another catalog's facts.
             query.query_root.push((0, root));
             query.frontier.push((0, current));
             query.extends.push((0, current, parent));

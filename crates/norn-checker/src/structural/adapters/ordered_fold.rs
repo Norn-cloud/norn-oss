@@ -27,8 +27,6 @@ impl<'a> FoldFingerprints<'a> {
             return "jdm:decisionNode".to_owned();
         };
         let helper = self.helper(owner, json_str(content, "key", ""), MAX_SUB_DECISION_DEPTH);
-        // Expressions and order paths bind to concrete schema fields. Preserve their
-        // spelling so swapping two same-typed fields still changes the fingerprint.
         format!("jdm:orderedFold:{}", digest(json!([fold, helper])))
     }
 
@@ -58,8 +56,6 @@ impl<'a> FoldFingerprints<'a> {
     }
 
     fn project_graph(&mut self, owner: &ArtifactEnvelope, graph: &Value, depth: usize) -> Value {
-        // Graph IDs are editor bindings. Array positions preserve how nodes and
-        // switch branches are linked while keeping evaluation order intact.
         let nodes = json_arr(graph, "nodes");
         let positions: BTreeMap<_, _> = nodes
             .iter()

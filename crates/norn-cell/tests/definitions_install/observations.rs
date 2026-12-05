@@ -577,8 +577,6 @@ fn mapping_bundle_processing_replay_has_one_bundle_and_finding() {
     let raw = bundle_raw("MEAS-1", "1.20");
     let input = bundle_input();
     let model = store.model().clone();
-    // The two- and three-delivery histories are prefixes of the four-delivery
-    // history. Check the same state and restart after every delivery.
     for index in 0..4 {
         let (id, inserted) = store.inject_mapping_bundle(&raw, &input).expect("capture");
         assert_eq!(inserted, index == 0);
@@ -884,9 +882,6 @@ fn mapping_plan_hit_refuses_like_a_fresh_store() {
         });
         assert_eq!(warm, cold, "{name}: warm and cold refusals differ");
     }
-    // The only hit-specific guard: the installed row, journal record hash and
-    // receipt all still verify, but the journal's model snapshot differs from
-    // the one the plan was proven on.
     let (warm, cold) = warm_and_fresh_refusals(|store, engine, version| {
         let commit = store
             .read()
@@ -1327,7 +1322,6 @@ norn_testkit::proptest::proptest! {
         norn_testkit::proptest::prop_assert!(matches!(norn_kernel::CellHost::commit(&mut cell, stale), Err(norn_kernel::CommitError::Host(CellError::SourceIdentityDisputed))));
         let mut written = norn_kernel::CellCommit::empty();
         let predicate: norn_kernel::PredicateQuery = serde_json::from_value(serde_json::json!({"objectType": "quality.Measurement"})).expect("predicate");
-        // A disputed stored object refuses the governed read; without one there is nothing to match.
         if first_nfc {
             norn_testkit::proptest::prop_assert!(matches!(norn_kernel::CellHost::read_predicate(&cell, &predicate, 4, u64::MAX), Err(CellError::SourceIdentityDisputed)));
         } else {
@@ -2068,7 +2062,6 @@ fn r2_blocker3a_hidden_disputed_row_in_predicate_slice_refuses_as_target_not_fou
         trace: None,
     };
 
-    // 1. Unauthorized actor CANNOT learn MEAS-1 is disputed -> TargetNotFound.
     let hidden_refusal = norn_kernel::commit_action(
         &mut cell,
         &catalog,
@@ -2081,7 +2074,6 @@ fn r2_blocker3a_hidden_disputed_row_in_predicate_slice_refuses_as_target_not_fou
         "expected TargetNotFound for hidden disputed row, got {hidden_refusal:?}"
     );
 
-    // 2. Authorized actor gets SourceIdentityDisputed (fail closed).
     let authorized_refusal = norn_kernel::commit_action(
         &mut cell,
         &catalog,
@@ -2210,8 +2202,6 @@ fn observed_law_failures_remain_quarantined_across_retries_until_correction() {
             "0.50",
         );
     };
-    // Exercise every delivery count for the fixed spelling once. The generated
-    // cases independently vary the spelling and history length.
     for deliveries in 2..=5 {
         check("1.20", deliveries);
     }
@@ -2308,7 +2298,6 @@ norn_testkit::proptest::proptest! {
             norn_testkit::proptest::prop_assert!(matches!(cell.process_mapping_bundle(&id), Err(CellError::UnsupportedMappingProfile)));
             if attempt.checked_add(1) == Some(deliveries) {
                 let delivery = norn_kernel::CellHost::observe(&mut cell).expect("queue").expect("conflict");
-                // #1549: generic commits cannot consume a mapping dispute row; only governed `mapping.dispute.resolve` can.
                 norn_testkit::proptest::prop_assert!(matches!(
                     norn_kernel::CellHost::commit(&mut cell, norn_kernel::CellCommit::empty().consuming(delivery.consumed())),
                     Err(norn_kernel::CommitError::Host(CellError::UnsupportedMappingProfile))

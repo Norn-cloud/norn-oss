@@ -304,7 +304,6 @@ pub(crate) fn lower(
                 .push((index, range));
         }
     }
-    // The single named range of each placeable property, when it has one.
     let mut range_of: BTreeMap<&str, &str> = BTreeMap::new();
     for (property, list) in &ranges {
         let named_ranges: BTreeSet<&str> = list
@@ -325,7 +324,6 @@ pub(crate) fn lower(
         }
     }
 
-    // Every asserted named superclass, for whether a filler covers a range.
     let mut named_sups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for item in &model.items {
         if let Item::Axiom(Axiom::SubClassOf {
@@ -339,8 +337,6 @@ pub(crate) fn lower(
                 .push(sup.as_str());
         }
     }
-    // Classes on which a datatype property holds at most one value, by a
-    // `max 1` or `exactly 1` over every value of it.
     let mut capped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for item in &model.items {
         if let Item::Axiom(Axiom::SubClassOf {
@@ -379,7 +375,6 @@ pub(crate) fn lower(
         witnesses,
     };
 
-    // Every axiom that asks a class for a member.
     let mut own: Vec<(String, Own)> = Vec::new();
     for (index, item) in model.items.iter().enumerate() {
         let Item::Axiom(axiom) = item else { continue };
@@ -518,8 +513,6 @@ pub(crate) fn lower(
         }
     }
 
-    // Superclass edges between owned classes; an edge closing a cycle is an
-    // implied equivalence.
     let mut edges: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     for (index, item) in model.items.iter().enumerate() {
         if let Item::Axiom(Axiom::SubClassOf {
@@ -580,9 +573,6 @@ pub(crate) fn lower(
         }
     };
 
-    // Interfaces. `described` records, per documented IRI, which annotation
-    // its emitted description carries (a definition before a label) and
-    // where it was first emitted: only that annotation is mapped.
     let mut described: BTreeMap<String, (&'static str, Target)> = BTreeMap::new();
     for (iri, name) in &lowered.names {
         let artifact = artifact_id(name);
@@ -819,10 +809,8 @@ fn restriction_shape(
     };
     let filler = read_filler(filler);
     let range = context.range_of.get(property).copied();
-    // (at least, at most) values the restriction counts.
     let (least, most) = match kind {
         Restriction::All => {
-            // Every value is a filler: the whole link targets it.
             return if is_object {
                 let (target, uses_range) = match filler {
                     Filler::Unqualified => (range, true),
@@ -875,8 +863,6 @@ fn restriction_shape(
         Restriction::Max(n) => (0, Some(*n)),
     };
     let closed = context.witnesses == WitnessPolicy::Closed;
-    // Does the restriction speak of every value? Only when its filler
-    // covers the property's established range.
     let covered = match (&filler, is_object) {
         (Filler::Unqualified, _) => true,
         (Filler::Named(iri), true) => range.is_some_and(|range| context.subsumed(range, iri)),
@@ -900,8 +886,6 @@ fn restriction_shape(
                 ),
             ),
         );
-        // Under the closed-world policy, the existence of some value still
-        // holds for the whole link.
         if closed && least >= 1 && range.is_some() {
             let degraded = Some(Degradation {
                 code: codes::OWL_FILLER_SCOPED.code.to_owned(),
@@ -1296,10 +1280,7 @@ fn dispose(
             |member| Target::member(&artifact, member),
         )
     };
-    // Where each property landed first (by class IRI), for the property's
-    // own declaration, range, characteristics and annotations.
     let mut placed: BTreeMap<&str, &str> = BTreeMap::new();
-    // Where each property's named range typed a lowered member first.
     let mut ranged: BTreeMap<&str, &str> = BTreeMap::new();
     let mut dispositions = dropped_edges;
     for (class, ask) in own {
@@ -1345,7 +1326,6 @@ fn dispose(
         })
     };
     let mapped_property = |property: &str| mapped_in(&placed, property);
-    // A range axiom is mapped only where it typed a lowered member.
     let mapped_range = |property: &str| mapped_in(&ranged, property);
     let unplaced = || {
         deferred(
@@ -1515,9 +1495,6 @@ fn axiom_disposition(
             NornHome::RuleIr,
             "disjointness of interfaces (no type implements both) has no construct; it needs a law".into(),
         ),
-        // A domain on an owned class with a placeable property became a
-        // member (or was deferred) when the members were asked for; here
-        // the domain itself contributes nothing.
         Axiom::Domain { domain: Expr::Named(domain), .. } if !owned(domain) => deferred(
             &codes::OWL_EXTERNAL_REFERENCE,
             NornHome::MappingIr,

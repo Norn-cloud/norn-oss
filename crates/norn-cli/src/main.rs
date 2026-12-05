@@ -753,7 +753,6 @@ mod tests {
             base,
             "a hidden symlink is never followed"
         );
-        // A hidden directory is never visited: what it holds would refuse.
         let unvisited = Tree::new("hidden-dir");
         std::fs::create_dir_all(unvisited.path().join(".git")).unwrap();
         symlink(
@@ -764,7 +763,6 @@ mod tests {
         {
             use std::os::unix::ffi::OsStrExt;
             let name = std::ffi::OsStr::from_bytes(b"\xff");
-            // Some filesystems refuse non-UTF-8 names themselves.
             let _optional = std::fs::write(unvisited.path().join(".git").join(name), b"x");
         }
         assert_eq!(
@@ -799,7 +797,7 @@ mod tests {
         let tree = Tree::new("non-utf8");
         let name = std::ffi::OsStr::from_bytes(b".\xff");
         if std::fs::write(tree.path().join(name), b"x").is_err() {
-            return; // the filesystem refuses non-UTF-8 names itself
+            return;
         }
         assert!(tree.digest().unwrap_err().contains("non-UTF-8"));
     }

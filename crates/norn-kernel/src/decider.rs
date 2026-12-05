@@ -5,8 +5,6 @@ use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
 
-// The pure decision core lives in its own file so Charon can extract it
-// standalone (`scripts/verify-kernel-decider-aeneas.sh`).
 #[path = "decider_fold.rs"]
 pub(crate) mod decider_fold;
 

@@ -317,7 +317,6 @@ fn law_exceptions_round_trip_and_have_one_encoding() {
         canonical_json_of(&law).expect("canonical"),
         canonicalize_json(serde_json::to_vec(&wire).expect("raw")).expect("canonical raw")
     );
-    // Dropping the list gives back the original law and its bytes.
     let mut plain = law;
     plain.exceptions.clear();
     let mut original = wire.clone();
@@ -326,7 +325,6 @@ fn law_exceptions_round_trip_and_have_one_encoding() {
         .expect("object")
         .remove("exceptions");
     assert_eq!(serde_json::to_value(&plain).expect("encoded"), original);
-    // An explicit empty list, null, or an unknown exception member is refused.
     for invalid in [serde_json::json!([]), Value::Null] {
         let mut law = wire.clone();
         law["exceptions"] = invalid;
@@ -341,7 +339,6 @@ fn law_exceptions_round_trip_and_have_one_encoding() {
         .expect("object")
         .remove("overrides");
     assert!(serde_json::from_value::<LawIR>(law).is_err());
-    // The published schema carries the field as optional and nonempty.
     let schema = serde_json::to_value(schemars::schema_for!(LawIR)).expect("schema");
     assert_eq!(schema["properties"]["exceptions"]["minItems"], 1);
     assert!(

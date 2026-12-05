@@ -687,7 +687,6 @@ pub(crate) fn transform_column_type(inferred: &norn_expr::InferredType) -> Optio
     } else if matches!(inferred, InferredType::Number) {
         Some(Type::Number)
     } else {
-        // Null, lists and records are not column values.
         None
     }
 }

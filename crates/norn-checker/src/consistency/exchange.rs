@@ -110,7 +110,6 @@ pub(crate) fn check_schema_compatibility_with_work(
         }
     }
     let source_side = join(&[exchange.source, exchange.mapping], |_| true);
-    // Validated above, so the source signature is available.
     let source_signature = exchange.source.signature().unwrap_or_default();
     let source: BTreeSet<&str> = exchange
         .source_schema
@@ -167,9 +166,6 @@ fn unpreserved(
         Dependency::Tgd(tgd) => &tgd.body,
         Dependency::Egd(egd) => &egd.body,
     };
-    // The target side as `check_instance` sees it: the mapping plus the
-    // target's equations, which may still resolve a mapping's unknown
-    // (existential) values.
     let mut equations = mapping.clone();
     equations.dependencies.extend(
         target
@@ -183,13 +179,10 @@ fn unpreserved(
         else {
             continue;
         };
-        // Report the verified source instance, not the unfolding seed.
         let witness: Vec<Fact> = model
             .into_iter()
             .filter(|fact| source.contains(fact.relation.as_str()))
             .collect();
-        // Source data is concrete: each of the witness's nulls is its own
-        // value, distinct from every other and from every constant in play.
         let prefix = fresh_prefix(&[source_side, &equations, &single(constraint)], &witness);
         let grounded: Vec<Fact> = witness
             .iter()
@@ -295,8 +288,6 @@ fn unfoldings(
                     find(&parent, key(left, None)),
                     find(&parent, key(right, Some(copy))),
                 );
-                // Constants stay roots, so a class holds at most one constant;
-                // two different constants are left apart and caught below.
                 let (a_const, b_const) = (matches!(a, Key::Const(_)), matches!(b, Key::Const(_)));
                 if a == b || (a_const && b_const) {
                     continue;
@@ -368,7 +359,6 @@ pub fn check_instance(
     }
     let empty = Theory::default();
     let (mut findings, normalized) = closed_world(exchange.source, &empty, facts, budget);
-    // The mapping reads the data as the source's own equations resolve it.
     let mapped = normalized.as_deref().unwrap_or(facts);
     findings.extend(closed_world(exchange.target, exchange.mapping, mapped, budget).0);
     findings
@@ -469,8 +459,6 @@ pub fn check_mapping_totality(exchange: &Exchange<'_>, gaps: &BTreeSet<String>) 
         let reads: Vec<(&Atom, BTreeSet<&str>)> = cores
             .iter()
             .flat_map(|(tgd, core)| {
-                // A variable repeated in the body's core (a join or filter)
-                // selects what reaches the target, like a constant does.
                 let mut used = super::theory::variables(&tgd.head);
                 let mut seen = BTreeSet::new();
                 for term in core.iter().flat_map(|atom| &atom.terms) {

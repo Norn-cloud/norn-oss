@@ -487,8 +487,6 @@ fn marking_request(request: &AccessRequest, marking_id: &str, action_id: &str) -
     let mut marking_request = request.clone();
     let valid_action = matches!(action_id, REVEAL_ACTION_ID | DECLASSIFY_ACTION_ID);
     if !valid_action || !crate::lower::canonical_marking_id(marking_id) {
-        // Reuse the PDP's stable malformed-request denial. This helper is
-        // an allow-list boundary as well as a convenience constructor.
         marking_request.capability.clear();
         return marking_request;
     }
@@ -564,9 +562,6 @@ fn principal_attributes(
 ) -> Option<HashMap<String, RestrictedExpression>> {
     let mut out = HashMap::with_capacity(values.len().saturating_add(2));
     out.insert(SCOPE_ATTRIBUTE.to_owned(), scope_record(scope)?);
-    // Verified membership keys are inputs to the typed entitlement matcher,
-    // not Cedar entity attributes; keeping them out also preserves old
-    // projected schemas without generic rules.
     for (name, value) in values {
         if matches!(name.as_str(), "entitlement_roles" | "entitlement_groups") {
             continue;

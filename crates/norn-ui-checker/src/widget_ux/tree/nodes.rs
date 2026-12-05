@@ -489,9 +489,6 @@ impl UxChecker<'_, '_, '_, '_> {
                         | WidgetComponent::ChildGrid { .. }
                 )
             }),
-            // A UI SDK primitive with a `content` part (a dialog, a drawer, a popover) renders
-            // its children there; any other catalog component is a leaf joined only by its props
-            // and events.
             WidgetComponent::Catalog { .. } => {
                 node.children.is_empty()
                     || crate::ui_sdk::primitive_of(node)

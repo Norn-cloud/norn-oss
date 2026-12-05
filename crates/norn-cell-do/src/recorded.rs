@@ -115,8 +115,6 @@ impl Recorded {
             let changes = changes
                 .as_array()
                 .ok_or("\"incremental\" is a list of changes")?;
-            // Any recorded version, on a snapshot row or on any change in
-            // the file, wherever it stands relative to a version-less one.
             let versioned = rows.iter().any(|row| row.version.is_some())
                 || changes
                     .iter()
@@ -133,8 +131,6 @@ impl Recorded {
                     .get("sequence")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| format!("incremental row {index} has no \"sequence\""))?;
-                // A synthesised version orders only against other synthesised
-                // versions, so it is refused beside a recorded one.
                 let version = match source_version(change) {
                     Some(version) => version,
                     None if versioned => {

@@ -248,8 +248,6 @@ impl<E: SqlEngine> CellStore<E> {
                 if !result.complete || result.freshness != Freshness::Exact {
                     return Err(refused("core.compute.stale_input"));
                 }
-                // The answer the handle names is not the one the cell gives now:
-                // the data or the reader's view changed since it was answered.
                 if !matches(&result.lineage_ref) {
                     return Err(refused("core.projection.answer_moved"));
                 }
@@ -445,7 +443,6 @@ pub fn keyed_lineage_handle(key: &[u8], lineage_ref: &str) -> String {
     let mut handle = String::with_capacity(64);
     for byte in outer {
         for nibble in [byte >> 4, byte & 0x0f] {
-            // Every nibble is below 16, so a hex digit always exists.
             if let Some(digit) = char::from_digit(u32::from(nibble), 16) {
                 handle.push(digit);
             }

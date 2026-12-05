@@ -193,8 +193,6 @@ impl<'de> Deserialize<'de> for FactChange {
         let op = FactChangeOp::parse(&wire.op).ok_or_else(|| {
             D::Error::unknown_variant(&wire.op, &["create", "set", "delete", "transition"])
         })?;
-        // Exactly the members of `op`: a member of another op is unknown,
-        // also when it is `null`.
         let present = [
             ("values", &wire.values),
             ("property", &wire.property),

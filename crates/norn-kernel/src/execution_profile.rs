@@ -219,8 +219,6 @@ impl<V: CommitView + ?Sized> CommitView for ProfileView<'_, V> {
         for key in excluded {
             self.fact(key);
         }
-        // Preserve bounded existence reads on hosts whose adjacency is large.
-        // Their ownership contract covers the source's entire link partition.
         self.inner.has_link_target(source, link, excluded)
     }
 

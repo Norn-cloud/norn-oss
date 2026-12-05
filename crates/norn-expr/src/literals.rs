@@ -128,8 +128,6 @@ fn literal(entries: &[(&Node<'_>, &Node<'_>)]) -> ObjectLiteral {
     let mut object = ObjectLiteral::default();
     for (key, value) in entries {
         let name = match key {
-            // The parser makes a bare key a string; an identifier in key
-            // position comes only from a bracketed, evaluated key.
             Node::String(name) => (*name).to_owned(),
             Node::Identifier(_)
             | Node::Null
@@ -224,7 +222,6 @@ mod tests {
         .unwrap();
         assert_eq!(fixed.len(), 1);
         assert_eq!(command_records("[]").unwrap(), Some(vec![]));
-        // A bracketed string-literal key is that literal key, so it is fixed.
         assert!(matches!(
             command_records("[{['kind']: 'perform', function: 'a', functionVersion: '1'}]"),
             Ok(Some(records)) if records.len() == 1
@@ -238,7 +235,6 @@ mod tests {
             "map([1], {kind: 'perform', function: 'a', functionVersion: '1'})",
             "x ? [{kind: 'perform', function: 'a', functionVersion: '1'}] : event.more",
         ] {
-            // Refused either way: no fixed records (or the source does not parse).
             assert!(
                 !matches!(command_records(constructed), Ok(Some(_))),
                 "{constructed}"

@@ -147,7 +147,6 @@ fn each_capability_is_granted_only_where_the_policy_grants_it() {
 fn a_mapping_that_asks_for_another_capability_or_action_is_denied() {
     let host = host();
     let scope = host.scope().clone();
-    // Population's grant name never stands in for Values or Sources.
     let population = access("guest@demo", ReadCapability::Population, &scope);
     assert_eq!(gate(&host, &population, ReadCapability::Values), Some(403));
     assert_eq!(gate(&host, &population, ReadCapability::Sources), Some(403));
@@ -186,7 +185,6 @@ fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {
     let mut undeclared = access("admin@demo", ReadCapability::Values, &scope);
     undeclared.resource_mut().object_type = "canon.Undeclared".into();
     assert_eq!(denied(&undeclared).as_deref(), Some(baseline.as_str()));
-    // A request naming a foreign cell in its explicit scope is denied too.
     host.as_caller("admin@demo");
     let mismatched = host.read_access(
         &explicit(&foreign),
@@ -243,7 +241,6 @@ fn undeclared_roles_and_other_subjects_get_no_grant() {
                 .map(|r| r.status),
             Some(403)
         );
-        // The recorded caller is admin@demo; a request for another subject is not theirs.
         host.as_caller("admin@demo");
         let request = ReadRequest {
             capability,
@@ -286,17 +283,13 @@ fn the_grant_table_is_pinned_exactly() {
     let held = |roles: &[&str]| {
         DEMO_GRANTS.capabilities(&roles.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>())
     };
-    // Roles match exactly: no case folding, no trimming.
     for variant in ["Admin", "ADMIN", "admin ", " admin", "Viewer"] {
         assert_eq!(held(&[variant]), [], "{variant:?}");
     }
-    // Duplicates and unions add nothing beyond the declared grants.
     assert_eq!(held(&["viewer", "viewer"]), [Population]);
     assert_eq!(held(&["viewer", "member"]), [Population, Values]);
     assert_eq!(held(&["viewer", "analyst"]), [Population]);
-    // Only admins and owners write retained definitions.
     assert_eq!(DEMO_GRANTS.definition_writers, ["admin", "owner"]);
-    // Only an owner provisions a cell.
     assert_eq!(DEMO_GRANTS.provisioners, ["owner"]);
     for (roles, provisions) in [
         (&["owner"][..], true),
@@ -385,7 +378,6 @@ fn a_kept_grant_is_never_another_caller_s() {
             gate(&host, &access("guest@demo", values, &scope), values),
             Some(403)
         );
-        // admin@demo's subject, verified this time with only the viewer role.
         host.slot.record(Some(Caller {
             subject_id: "admin@demo".into(),
             roles: vec!["viewer".into()],
@@ -403,7 +395,6 @@ fn a_kept_grant_is_never_another_caller_s() {
                 .map(|refusal| refusal.status),
             Some(403)
         );
-        // A request naming the kept subject while another caller is verified.
         host.as_caller("guest@demo");
         let request = ReadRequest {
             capability: values,
@@ -454,8 +445,6 @@ fn a_model_change_replaces_every_kept_grant() {
     policy.model_changed(&grown);
     assert!(reads("canon.Added"));
     assert!(reads("canon.Item"));
-    // The PDP kept under the grown rules allows canon.Added; it must not
-    // outlive them.
     policy.model_changed(&types);
     assert!(!reads("canon.Added"));
     assert!(reads("canon.Item"));

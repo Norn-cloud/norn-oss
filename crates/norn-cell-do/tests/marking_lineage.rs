@@ -164,8 +164,6 @@ fn loaded(path: &Path) -> Cell {
         .to_string();
     let provisioned = cell.call("POST", PROVISION_PATH, &user("owner"), &body);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
-    // ERPNext first, as the alpha loads them: its Parties are written by
-    // pages that read no marked value; the later systems' pages read them.
     for system in ["erpnext", "shopify"] {
         cell.load(system);
     }
@@ -177,8 +175,6 @@ fn a_property_carries_only_the_markings_of_the_values_it_was_computed_from() {
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));
 
-    // A member reads every Party's name as its pseudonym and its kind as is,
-    // whichever source fed it.
     let parties = cell.masked("canon.Party");
     assert_eq!(parties.len(), 3, "{parties:?}");
     for (id, masked) in &parties {
@@ -196,9 +192,6 @@ fn a_property_carries_only_the_markings_of_the_values_it_was_computed_from() {
             "{id}: kind is unmarked: {masked}"
         );
     }
-    // The record read, the facets and the profile agree: the name is the
-    // pseudonym (never the source's "Owner", "Custodian" or "Customer"), the
-    // kind is the value.
     let names = ["Owner", "Custodian", "Customer"];
     let record = cell.call(
         "GET",
@@ -228,7 +221,6 @@ fn a_property_carries_only_the_markings_of_the_values_it_was_computed_from() {
         }
     }
 
-    // A Holding declares no marking: nothing of it is masked.
     let holdings = cell.masked("canon.Holding");
     assert_ne!(holdings, []);
     for (id, masked) in &holdings {
@@ -237,7 +229,6 @@ fn a_property_carries_only_the_markings_of_the_values_it_was_computed_from() {
             "{id}: {masked}"
         );
     }
-    // Its profile is of the values, never of pseudonyms.
     let profile = cell.call(
         "GET",
         "/v1/objects/canon.Holding:profile",
@@ -321,7 +312,6 @@ fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
         )
     };
 
-    // v1: the admin may reveal `pii.contact`.
     let revealed = reveal(&mut cell, "v1");
     assert_eq!(revealed.status, 200, "{}", revealed.body);
     let denied = cell.call(
@@ -335,8 +325,6 @@ fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
         serde_json::from_str::<Value>(&response.body).unwrap()["code"].clone()
     };
 
-    // v2 drops that rule for one whose marking condition names no marking:
-    // it widens nothing, so the install is admitted, but it does not compile.
     let read = cell.call("GET", "/v1/definitions", &admin, "");
     assert_eq!(read.status, 200, "{}", read.body);
     let version = serde_json::from_str::<Value>(&read.body).unwrap()["version"]
@@ -353,8 +341,6 @@ fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
     let applied = cell.call("POST", APPLY_PATH, &user("owner"), &body);
     assert_eq!(applied.status, 200, "{}", applied.body);
 
-    // The same reveal is now refused as a member's is, and stays refused on
-    // every retry.
     for key in ["v2", "v2-retry"] {
         let refused = reveal(&mut cell, key);
         assert_eq!(refused.status, 403, "{key}: {}", refused.body);

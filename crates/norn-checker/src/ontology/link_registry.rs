@@ -130,7 +130,6 @@ fn resolve<'a>(
         ))
     });
     let Some((pack_id, version)) = pinned else {
-        // A malformed link never drops out of the coverage silently.
         report(
             format!("{field} must pin a packId and a version"),
             format!("payload.{field}"),

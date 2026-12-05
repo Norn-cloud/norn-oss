@@ -593,7 +593,6 @@ fn parameter_slice_complete_tax_resolves_windows_pins_receipts_and_retains_pins_
     seed_invoice(&mut store, "inv-june", "100.00");
     seed_invoice(&mut store, "inv-july", "100.00");
 
-    // June 30 boundary: selects 10% (tax = 10, gross = 110).
     let june_req = invocation_for(
         &action,
         "inv-june",
@@ -619,7 +618,6 @@ fn parameter_slice_complete_tax_resolves_windows_pins_receipts_and_retains_pins_
     assert_eq!(june_pin.version, 1);
     assert!(june_pin.digest.starts_with("sha256:"));
 
-    // July 1 boundary: selects 12% (tax = 12, gross = 112).
     let july_req = invocation_for(
         &action,
         "inv-july",
@@ -636,7 +634,6 @@ fn parameter_slice_complete_tax_resolves_windows_pins_receipts_and_retains_pins_
     assert_eq!(july_pin.setting, july_key);
     assert_ne!(june_pin.digest, july_pin.digest);
 
-    // COMPLETE-TAX: revise both settings to new versions; stored receipts keep original pins.
     revise_june_july_settings(&mut store, june_key, july_key);
     assert_eq!(
         load_call_record(&store, "billing.invoice.post/post-inv-june").parameter_pins,
@@ -647,7 +644,6 @@ fn parameter_slice_complete_tax_resolves_windows_pins_receipts_and_retains_pins_
         vec![july_pin.clone()]
     );
 
-    // Exact idempotent replay returns original pins; changing effective_at refuses IdempotencyConflict.
     let replayed = commit_action(&mut store, &catalog, &june_req, &Allow).expect("replay");
     assert_eq!(
         replayed,
@@ -733,7 +729,6 @@ fn parameter_slice_scope_precedence_fallthrough_supersession_and_default() {
     let mut store = new_cell();
     let (org_fallback, explicit_default) = seed_precedence_settings(&mut store);
 
-    // Higher precedence env setting is superseded -> falls through to org setting (8%).
     seed_invoice(&mut store, "inv-org", "100.00");
     let req_org = invocation_for(
         &action_with_default,
@@ -750,7 +745,6 @@ fn parameter_slice_scope_precedence_fallthrough_supersession_and_default() {
         Some(&decimal("8"))
     );
 
-    // Gap on July 15 without default -> refuses core.composition.parameter_missing with zero writes.
     seed_invoice(&mut store, "inv-gap", "100.00");
     let req_gap = invocation_for(
         &action_without_default,
@@ -773,7 +767,6 @@ fn parameter_slice_scope_precedence_fallthrough_supersession_and_default() {
         Some(&RuntimeValue::String("draft".to_owned()))
     );
 
-    // Same gap WITH explicit defaultFrom -> uses explicit default (5%) and pins it.
     let req_default = invocation_for(
         &action_with_default,
         "inv-gap",
@@ -830,7 +823,6 @@ fn parameter_slice_refuses_overlap_wrong_scope_malformed_and_unauthorized_candid
     seed_ambiguous_settings(&mut store);
     seed_invoice(&mut store, "inv-1", "100.00");
 
-    // Shadowed equal-precedence overlap refuses Ambiguous even when higher precedence exists.
     let request = invocation_for(&action, "inv-1", "2026-06-15T00:00:00Z", "post-ambig", None);
     let err = commit_action(&mut store, &catalog, &request, &Allow).expect_err("ambiguous");
     assert_eq!(err.code(), "core.composition.parameter_ambiguous");
@@ -842,7 +834,6 @@ fn parameter_slice_refuses_overlap_wrong_scope_malformed_and_unauthorized_candid
         }
     ));
 
-    // Read denial on any candidate fails closed as TargetNotFound before parameter resolution.
     let denied = commit_action(
         &mut store,
         &catalog,
@@ -852,7 +843,6 @@ fn parameter_slice_refuses_overlap_wrong_scope_malformed_and_unauthorized_candid
     .expect_err("unauthorized candidate");
     assert!(matches!(denied, ActionRefusal::TargetNotFound));
 
-    // Wrong scope in precedence (conflicts with caller's environmentId="dev") refuses Invalid.
     let wrong_scope_action = post_tax_action(
         None,
         &json!([{"orgId": "org_demo", "environmentId": "prod"}]),
@@ -868,7 +858,6 @@ fn parameter_slice_refuses_overlap_wrong_scope_malformed_and_unauthorized_candid
         commit_action(&mut store, &catalog, &wrong_scope_req, &Allow).expect_err("wrong scope");
     assert_eq!(wrong_scope_err.code(), "setting.validation.invalid_payload");
 
-    // Malformed candidate setting (blank scope dimension) refuses Invalid.
     let mut bad_values = setting_values(SettingFixture {
         id: "vat-org-b",
         setting_key: "billing.vat_rate",
@@ -917,7 +906,6 @@ fn parameter_slice_concurrent_candidate_edit_and_link_mutation_refuse_stale_read
         None,
     );
 
-    // 1. Concurrent edit of a NON-winning candidate setting still triggers conflict.
     let mut non_winner_race = HookCell::on_commit_once(seeded_race_cell(), |store| {
         put(
             store,
@@ -946,7 +934,6 @@ fn parameter_slice_concurrent_candidate_edit_and_link_mutation_refuse_stale_read
         Some(&RuntimeValue::String("draft".to_owned()))
     );
 
-    // 2. Concurrent link addition (phantom candidate setting) triggers LinkReadConflict.
     let mut phantom_link_race = HookCell::on_commit_once(seeded_race_cell(), |store| {
         let phantom = FactKey::new("billing.NumericSetting", "vat-phantom");
         put(
@@ -1021,7 +1008,6 @@ fn action_call_record_parameter_pins_roundtrip_and_reject_corrupt_values() {
     let decoded: ActionCallRecord = serde_json::from_value(json).expect("deserialize");
     assert_eq!(decoded, record);
 
-    // Corrupt pin (bad digest / zero version) must fail closed in from_values.
     let mut corrupt = object(serde_json::to_value(&record).expect("value"));
     corrupt.insert(
         "parameterPins".to_owned(),
@@ -1037,7 +1023,6 @@ fn action_call_record_parameter_pins_roundtrip_and_reject_corrupt_values() {
     );
     assert!(ActionCallRecord::from_values(&corrupt).is_none());
 
-    // Corrupt pin (invalid RFC 3339 effectiveAt) must fail closed in from_values.
     let mut bad_effective_at = object(serde_json::to_value(&record).expect("value"));
     bad_effective_at.insert(
         "parameterPins".to_owned(),
@@ -1081,7 +1066,6 @@ fn parameter_slice_enforces_type_read_authz_when_optional_parent_is_omitted() {
     );
     request.input.remove("registry_id");
 
-    // Denied caller must receive TargetNotFound even though the optional registry parent is omitted.
     let denied = commit_action(&mut store, &catalog, &request, &DenySettingType)
         .expect_err("denied setting type must fail closed");
     assert!(matches!(denied, ActionRefusal::TargetNotFound));

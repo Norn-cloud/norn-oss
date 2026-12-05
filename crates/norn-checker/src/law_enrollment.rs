@@ -102,8 +102,6 @@ pub fn inherited_laws(base: &[ArtifactEnvelope]) -> Result<Vec<LawEnrollment>, R
                 continue;
             }
             let Some((law_id, digest)) = laws.get(&(&member.artifact_id, &member.version)) else {
-                // An unresolved reference supplies no retained law to enroll.
-                // It must not block an unrelated admission or imply an origin.
                 continue;
             };
             enrollment.push(LawEnrollment {

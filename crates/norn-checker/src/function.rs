@@ -722,10 +722,6 @@ fn check_bounds(bounds: &ResourceBounds, out: &mut Vec<Diagnostic>) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Invocation
-// ---------------------------------------------------------------------------
-
 /// Fragments that name a credential anywhere in an input name, matched
 /// against the name's words joined without separators (so `accessToken`,
 /// `access_token`, `accesstoken`, and `api_key_value` all match).
@@ -811,8 +807,6 @@ fn secret_name(name: &str) -> bool {
         || words
             .iter()
             .any(|word| SECRET_WORDS.contains(&word.as_str()))
-        // A final `token` is a credential (`token`, `csrfToken`); a
-        // qualifying one is not (`tokenCount`, `maxTokens`).
         || words.last().is_some_and(|word| word == "token")
 }
 
@@ -1090,10 +1084,6 @@ fn check_ceilings(
         ));
     }
 }
-
-// ---------------------------------------------------------------------------
-// Receipt
-// ---------------------------------------------------------------------------
 
 fn mismatch(member: &str, expected: &str, found: &str, out: &mut Vec<Diagnostic>) {
     out.push(error(

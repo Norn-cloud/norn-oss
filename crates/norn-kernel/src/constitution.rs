@@ -72,10 +72,6 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-// ---------------------------------------------------------------------------
-// C2: observation time roles
-// ---------------------------------------------------------------------------
-
 /// A closed phenomenon interval `[start, end]` with `start <= end` (C2).
 ///
 /// A zero-length interval (`start == end`) is allowed; an interval that ends
@@ -179,10 +175,6 @@ impl ObservationTimeRoles {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// C3: attribution with the verified delegation chain
-// ---------------------------------------------------------------------------
 
 /// A delegation chain the authorization boundary verified (C3).
 ///
@@ -379,10 +371,6 @@ impl From<CommitAttribution> for CommitAttributionWire {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// C4: evidence bound to issuer, version and local acceptance frontier
-// ---------------------------------------------------------------------------
 
 /// A reference to foreign evidence (C4): bound to its issuer, the issuer's
 /// source version, the evidence's content digest and the local knowledge cut

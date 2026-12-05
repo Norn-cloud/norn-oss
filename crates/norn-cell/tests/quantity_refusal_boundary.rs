@@ -173,7 +173,6 @@ fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission() {
             );
         }
         for kind in ["post", "void", "expire"] {
-            // Expire has no selection field: its only contract is the full remainder.
             let selections = if kind == "expire" {
                 vec![QuantityResolution::All]
             } else {
@@ -187,7 +186,6 @@ fn missing_and_terminal_resolution_matrix_matches_discovery_and_admission() {
                 assert_refusal(&mut store, &invalid, 4, &QuantityError::InvalidContract);
                 invalid = quantity.clone();
                 invalid.ledger_id = " stock".into();
-                // An invalid envelope wins even when the named ledger/reservation is absent.
                 assert_eq!(
                     quantity_balance_keys(&invalid, &pure_state(&store, &quantity)),
                     Err(QuantityError::InvalidContract)
@@ -325,7 +323,7 @@ fn forged_reservation_status_and_remainder_refuse_before_terminal_or_duplicate()
         for kind in ["post", "void", "expire"] {
             let mut quantity = request(0, resolution_operation(kind, subset(1)));
             if let QuantityOperation::PostReservation { posting_id, .. } = &mut quantity.operation {
-                *posting_id = "fund".into(); // Duplicate must not mask forged provenance.
+                *posting_id = "fund".into();
             }
             assert!(matches!(
                 store.read().quantity_balance_versions("main", &quantity),

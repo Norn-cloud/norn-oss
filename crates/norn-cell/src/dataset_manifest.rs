@@ -408,8 +408,6 @@ impl<E: SqlEngine> CellStore<E> {
             event,
         };
         let pinned = manifest.pins.definitions_version;
-        // The definitions version is re-read inside the commit transaction:
-        // an install between the landing's first step and this commit refuses.
         let outcome = self.apply_system_guarded(
             &at,
             write,

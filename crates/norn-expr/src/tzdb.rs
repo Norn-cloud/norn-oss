@@ -381,7 +381,6 @@ fn parse_zone_entries(
     sections: &ParsedSections<'_>,
 ) -> Result<(Vec<ZoneEntry>, Arc<[TimeZone]>), TzdbBundleError> {
     let mut zones = Vec::with_capacity(sections.zone_count);
-    // Maps distinct (offset, len) payload slices to (blob_index, representative_zone_name).
     let mut blob_slots: BTreeMap<(usize, usize), (usize, String)> = BTreeMap::new();
     let mut previous_name: Option<String> = None;
 
@@ -447,8 +446,6 @@ fn parse_zone_entries(
         });
     }
 
-    // Verify exact non-overlapping payload partitioning BEFORE per-blob TZif parsing
-    // so overlapping distinct ranges always fail deterministically with the partition error.
     verify_exact_payload_partition(&blob_slots, sections.payload_slice.len())?;
     let parsed_zones = parse_distinct_tzif_blobs(&blob_slots, sections.payload_slice)?;
     Ok((zones, parsed_zones))

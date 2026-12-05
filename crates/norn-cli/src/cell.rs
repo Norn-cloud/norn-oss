@@ -137,7 +137,6 @@ fn read_path(path: &Path, budget: &mut u64, read: &mut Vec<Artifact>) -> Result<
     let shown = path.display();
     let raw = path.as_os_str().as_bytes();
     let must_be_dir = raw.ends_with(b"/") || raw.ends_with(b"/.");
-    // Strip trailing `/` and `/.` so `O_NOFOLLOW` applies to the named path.
     let target: PathBuf = path.components().collect();
     let opened = open_no_follow(rustix::fs::CWD, &target).map_err(|e| format!("{shown}: {e}"))?;
     let kind = opened
@@ -453,7 +452,6 @@ impl Endpoint {
     /// Parse `url`: absolute, HTTP or HTTPS, with a host and no userinfo.
     /// Errors never echo the URL, which may hold a secret.
     pub(super) fn parse(url: &str) -> Result<Self, String> {
-        // `Uri` drops a fragment silently; refuse it before parsing.
         if url.contains('#') {
             return Err("URL must not contain a fragment".into());
         }
@@ -562,7 +560,6 @@ fn check_authority(authority: &ureq::http::uri::Authority) -> Result<(), String>
             return Err("URL has a malformed IPv6 host".into());
         }
     } else if host.contains(['[', ']']) {
-        // `http` admits balanced brackets inside a name (`host[x]`).
         return Err("URL has a malformed host".into());
     }
     let rest = authority
@@ -588,7 +585,6 @@ impl Client {
         let base = target.url.trim_end_matches('/').to_owned();
         let endpoint = Endpoint::parse(&base)?;
         if endpoint.has_query() {
-            // API paths are appended to the base; a query there would swallow them.
             return Err("URL must not contain a query".into());
         }
         let agent: ureq::Agent = endpoint
@@ -662,7 +658,6 @@ impl Client {
             call = call.header("authorization", authorization);
         }
         if let Some(cookie) = &self.cookie {
-            // Studio accepts a state change only from its own origin.
             call = call.header("cookie", cookie).header("origin", &self.origin);
         }
         let mut response = call
@@ -739,8 +734,6 @@ pub(super) fn encode(value: &str) -> String {
 use crate::cell_render::{answer, plan_summary, text};
 
 fn body(artifacts: &[Artifact], expected_version: Option<u64>) -> Result<String, String> {
-    // Each artifact's exact text is spliced in as read: never through
-    // `Value`, which would round a high-precision number.
     let artifacts = serde_json::to_string(artifacts).map_err(|e| e.to_string())?;
     let body = match expected_version {
         Some(version) => format!(r#"{{"artifacts":{artifacts},"expectedVersion":{version}}}"#),
@@ -782,7 +775,6 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             target,
             expected_version,
         } => {
-            // One snapshot: the plan shown is exactly the pack applied.
             let resolved = crate::cell_source::resolve_target(target)?;
             let pack = load_pack(target, &resolved)?;
             let client = Client::new(&resolved)?;
@@ -946,7 +938,6 @@ mod tests {
                 let Err(refused) = Client::new(&target(url, Some(credential))) else {
                     return Err(format!("{url} was admitted").into());
                 };
-                // Refused on the URL, before any secret is read or sent.
                 assert!(
                     !refused.contains("environment variable"),
                     "{url}: {refused}"
@@ -1082,7 +1073,6 @@ mod tests {
         Ok(())
     }
 
-    // `mkfifoat` is Linux-only in rustix; the open path under test is all Unix.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_fifo_artifact_is_refused_without_blocking() -> TestResult {
@@ -1102,7 +1092,6 @@ mod tests {
     #[test]
     fn the_byte_budget_spans_the_whole_pack() -> TestResult {
         let pack = scratch("budget")?;
-        // Each file is under the bound; together they exceed it.
         for name in ["a.json", "b.json"] {
             std::fs::write(pack.join(name), format!("{}{{}}", " ".repeat(600_000)))?;
         }
@@ -1143,7 +1132,6 @@ mod tests {
         let pack = scratch("snapshot")?;
         std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":1}"#)?;
         let snapshot = artifacts(std::slice::from_ref(&pack))?;
-        // A build replacing the artifact after the read changes nothing sent.
         std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":2}"#)?;
         let plan: Value = serde_json::from_str(&body(&snapshot, None)?)?;
         let apply: Value = serde_json::from_str(&body(&snapshot, Some(7))?)?;

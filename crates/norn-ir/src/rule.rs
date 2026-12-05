@@ -455,9 +455,6 @@ pub enum RuleTrigger {
     },
 }
 
-// Lenient IR numbers are binary64, so a typed trigger must accept an
-// integral value after a JsonValue round trip while still rejecting null,
-// fractions, negative numbers and values outside its public u8 contract.
 fn deserialize_optional_u8<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
 where
     D: serde::Deserializer<'de>,

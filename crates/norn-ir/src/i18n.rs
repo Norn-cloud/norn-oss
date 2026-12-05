@@ -124,7 +124,6 @@ mod tests {
 
     #[test]
     fn a_message_id_is_the_hash_of_its_text_and_context() {
-        // `tools/norn-ts`'s `messageId` holds the same rows (test/studio-pages.test.ts).
         assert_eq!(
             message_id("Reading the record", None).as_deref(),
             Some("mab651c50e3d7818b")
@@ -137,7 +136,6 @@ mod tests {
             message_id("Close", Some("a dialog")),
             message_id("Close", None)
         );
-        // U+0000 separates the context from the text, so neither may hold it.
         assert_eq!(message_id("b\0c", Some("a")), None);
         assert_eq!(message_id("c", Some("a\0b")), None);
     }
@@ -148,7 +146,6 @@ mod tests {
             serde_json::from_str(r#"{"msg":{"id":"m1","source":"Retry"}}"#).expect("message");
         assert!(matches!(message, WidgetText::Message(_)));
         assert_eq!(message.entries(), vec![("source", "Retry")]);
-        // A locale whose tag is `msg` is still a locale.
         let locales: WidgetText =
             serde_json::from_str(r#"{"msg":"Retry","ar":"إعادة"}"#).expect("locales");
         assert!(matches!(locales, WidgetText::Locales(_)));

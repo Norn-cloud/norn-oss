@@ -481,7 +481,6 @@ pub(crate) fn check_commit_link_slots<E, C, I, S: SqlEngine>(
         }
         let source_type = write.key.source.object_type.as_str();
         let Ok((declaration, table)) = reader.model().link(source_type, &write.key.link) else {
-            // Undeclared links are refused by `check_commit` as `LinkTarget`.
             continue;
         };
         let target_root = reader.canonical_type(write.key.target.object_type.as_str());
@@ -698,9 +697,6 @@ pub(crate) fn has_link_source<S: SqlEngine>(
         {
             continue;
         }
-        // Pin `INDEXED BY "{table}/target"` (present on both unique `from: one`
-        // and non-unique `from: many` link tables) so SQLite always seeks
-        // `(_world=? AND _target=?)` instead of scanning the PK by `_world`.
         let target_index = format!("{}/target", table.table);
         let rows = reader.conn.query(
             &format!(
@@ -966,9 +962,6 @@ pub(crate) fn read_predicate_for_action<S: SqlEngine>(
     ) -> Result<Option<Vec<PredicateObject>>, CellError>,
 ) -> Result<PredicateActionRead, CellError> {
     reader.check_live()?;
-    // Pass `usize::MAX` so `select_members` does not truncate away a hidden
-    // row past `max_members + 1` before authorization; `load` still bounds the
-    // scan by `scan_cap` (`max_records`) and `max_bytes`.
     let Some(mut objects) = load(reader, predicate, usize::MAX, max_bytes)? else {
         return Ok(PredicateActionRead::Concealed);
     };

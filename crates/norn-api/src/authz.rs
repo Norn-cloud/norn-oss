@@ -740,8 +740,6 @@ mod tests {
                 .expect("valid receipt reference");
         let manifest = Digest(format!("sha256:{}", "b".repeat(64)));
 
-        // Default wiring installs HostResultAuthorizer, so resolve runs and
-        // returns Unknown rather than Ok(None) (receipt_effect_unsupported).
         {
             let cell = host.cell().expect("cell guard");
             assert!(matches!(
@@ -750,9 +748,6 @@ mod tests {
             ));
         }
 
-        // Custom overrides stay wrapped with ScopedResultAuthorizer so tenant
-        // scope and non-blank identity checks are always enforced and the
-        // authorizer is never cleared to None.
         let scoped_custom =
             ScopedResultAuthorizer::boxed("org_demo/dev", Box::new(AllowAllResults));
         let worker = norn_ir::function::Authority {
@@ -782,8 +777,6 @@ mod tests {
             ));
         }
 
-        // Rebinding via with_authorizer and with_result_authorizer keeps an
-        // authorizer installed at all times.
         let host = host
             .with_authorizer(DenyAll)
             .with_result_authorizer(Box::new(AllowAllResults));

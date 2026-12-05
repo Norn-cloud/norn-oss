@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-// The recorded catalog leaves the Odoo pack out for now (see three-systems.definitions.json).
 const SYSTEMS: [&str; 2] = ["erpnext", "shopify"];
 const RECORDED_AT: &str = "2026-11-02T12:00:00Z";
 
@@ -54,9 +53,6 @@ fn registry_artifacts() -> Vec<ArtifactEnvelope> {
         "commerce.SalesOrder.entity",
         "core.Order.interface",
         "core.Entitlement.entity",
-        // The L1 constitution concepts (decision 2026-11-29) and new L2 REA
-        // duality/conversion extensions are not in the hosted trusted base yet;
-        // the core profile pin is.
         "core.Change.interface",
         "core.Evidence.interface",
         "core.Measure.interface",
@@ -265,7 +261,6 @@ fn three_systems_object_reads_are_the_cells_exact_documents() {
         let page = NornObjectPage::new(object_type, page);
         for record in &page.records {
             let name = file_name(&record.id);
-            // Each record is read and retained under its concrete type, as Studio links it.
             let concrete = record.object_type.as_str();
             let object = reader
                 .authoritative_object(MAIN_WORLD, concrete, &record.id)

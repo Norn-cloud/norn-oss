@@ -230,8 +230,6 @@ impl<E: SqlEngine> Reads<'_, E> {
             environment_id: self.scope.environment_id.clone(),
             version: None,
         };
-        // Only "not installed" means there is no current revision; any other
-        // read failure is reported, never taken for a first install.
         let current = match get_definition(
             self.host,
             &read,
@@ -902,7 +900,6 @@ mod read_tests {
             dashboard_def(&amount),
         ];
 
-        // Install: each is its next definitions version.
         let installed = sync(&host, &declared, 10_000);
         assert!(installed.refused.is_empty(), "{:?}", installed.refused);
         assert_eq!(
@@ -914,7 +911,6 @@ mod read_tests {
         );
         assert_eq!(version(&host), base + 2);
 
-        // The same sources again append nothing.
         let again = sync(&host, &declared, 11_000);
         assert!(
             again.events.is_empty() && again.refused.is_empty(),
@@ -922,7 +918,6 @@ mod read_tests {
         );
         assert_eq!(version(&host), base + 2);
 
-        // A changed question appends its next revision; the dashboard stays.
         let changed = [
             question_def(&amount, "2026-11-15T00:00:00Z"),
             dashboard_def(&amount),
@@ -932,7 +927,6 @@ mod read_tests {
         assert_eq!(summary(&updated), [row("question", QUESTION, 2, "active")]);
         assert_eq!(version(&host), base + 3);
 
-        // Dropping both retires the dashboard before the question.
         let dropped = sync(&host, &[], 13_000);
         assert!(dropped.refused.is_empty(), "{:?}", dropped.refused);
         assert_eq!(
@@ -1011,7 +1005,6 @@ mod read_tests {
             10_000,
         );
         assert!(synced.events.is_empty(), "{synced:?}");
-        // The read of the question is refused, and so is each kind's retire pass.
         let refused: Vec<(&Value, &Value)> = synced
             .refused
             .iter()
@@ -1045,9 +1038,7 @@ mod read_tests {
         let mut reported = |moved, readback: Result<Option<InstalledDefinitionSet>, String>| {
             crate::dev::reported(&mut out, installed.clone(), moved, readback)
         };
-        // No read moved the version: the install is what serves.
         assert_eq!(reported(false, Err("gone".into())), Some(installed.clone()));
-        // A read moved it and the readback failed: no version is claimed.
         assert_eq!(reported(true, Err("gone".into())), None);
         assert_eq!(reported(true, Ok(Some(after.clone()))), Some(after));
         assert_eq!(reported(false, Ok(None)), Some(installed.clone()));
@@ -1131,7 +1122,6 @@ mod read_tests {
             metric(&session.metrics, guard.as_ref().unwrap(), "amount", false)
         };
 
-        // The set is unchanged; only a question is new.
         let asked = save(
             &artifacts(true),
             &[question_def(&amount, "2026-11-08T00:00:00Z")],
@@ -1147,7 +1137,6 @@ mod read_tests {
             .is_none()
         );
 
-        // A new set and a changed question: the version after both.
         let mut edited = artifacts(true);
         edited[0]["payload"]["objectType"]["properties"]
             .as_array_mut()

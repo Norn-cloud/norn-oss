@@ -229,7 +229,6 @@ pub(crate) fn verify_step_pin<E: SqlEngine>(
         verify_explicit_fields(installed_version, active_artifact, active_digest, explicit)?;
     }
     let started_version = pin.run_definitions_version.ok_or_else(pin_unavailable)?;
-    // Fast path: definitions have not changed since the run started.
     if started_version == installed_version {
         return Ok(());
     }

@@ -229,9 +229,6 @@ pub(crate) fn diagnose_subsets(
     let mut cores = BTreeSet::new();
     let mut corrections = BTreeSet::new();
     if unsat(&all)? {
-        // Non-monotone diagnosis visits every subset, including inherited rules.
-        // The full-set query is included in that count. At least one minimal
-        // core must also be independently revalidated after enumeration.
         let minimum_calls = u32::try_from(declarations)
             .ok()
             .and_then(|n| 1_usize.checked_shl(n))
@@ -275,7 +272,6 @@ pub(crate) fn diagnose_subsets(
     } else {
         corrections.insert(BTreeSet::new());
     }
-    // Independent checks consume the same ceiling as subset recomputation.
     require_validation_budget(&cores, &corrections, max_calls.saturating_sub(calls.get()))?;
     for core in &cores {
         verify_core(&mut unsat, core)?;
@@ -413,8 +409,6 @@ mod subset_tests {
     fn twelve_declarations_search_and_recheck_overlapping_cores() {
         let editable = (0..12).collect();
         let mut oracle = CountingOracle { calls: 0 };
-        // 4096 subsets, two three-query core checks, two repair/restoration
-        // checks (two and three queries): the exact complete budget is 4107.
         let result = diagnose_subsets(&mut oracle, 12, &editable, 4107).expect("fits");
         assert_eq!(result.calls, 4107);
         assert_eq!(oracle.calls, result.calls);
@@ -431,7 +425,6 @@ mod subset_tests {
             diagnose_subsets(&mut oracle, 12, &editable, result.calls - 1),
             Err(Unknown::Budget)
         );
-        // Refuse the known-incomplete validation batch before querying it.
         assert_eq!(oracle.calls, 4096);
     }
 }

@@ -255,7 +255,6 @@ impl Alarm {
                 return Ok(());
             };
             if row.at > now.saturating_add(EARLY_MS) {
-                // An early or stale trigger: the row's time stands.
                 *armed = None;
                 arm(ctx, row.at).await?;
                 *armed = Some(row.generation);

@@ -98,11 +98,9 @@ pub(super) fn validate_derived_payload(
         );
     }
 
-    // temporal_scope: optional; if present must be a valid mode; as_of_param requires "as_of" input.
     let temporal_mode =
         validate_view_temporal_scope(payload.get("temporalScope"), diagnostics, artifact_id, CODE);
     if matches!(temporal_mode, Some(TemporalScopeMode::AsOfParam)) {
-        // The read-set inputs must include an alias named "as_of".
         let has_as_of = payload
             .get("inputs")
             .and_then(JsonValue::as_array)
@@ -251,69 +249,63 @@ fn validate_view_calc(
                 code,
             ));
         }
-        Some(JsonValue::Object(calc)) => {
-            match calc.get("kind") {
-                Some(JsonValue::String(k)) if k == "effectful_ts" => {
-                    // IO inside a Derived view is rejected — fail closed.
-                    diagnostics.push(Diagnostic {
-                        code: "derived.validation.io_in_view".to_string(),
-                        severity: DiagnosticSeverity::Error,
-                        message: "calc kind \"effectful_ts\" is not allowed inside a Derived view \
+        Some(JsonValue::Object(calc)) => match calc.get("kind") {
+            Some(JsonValue::String(k)) if k == "effectful_ts" => {
+                diagnostics.push(Diagnostic {
+                    code: "derived.validation.io_in_view".to_string(),
+                    severity: DiagnosticSeverity::Error,
+                    message: "calc kind \"effectful_ts\" is not allowed inside a Derived view \
                                   (IO must be in an Effect artifact)"
+                        .to_string(),
+                    artifact_id: artifact_id.map(str::to_string),
+                    path: Some("payload.calc.kind".to_string()),
+                    remediation: Some(DiagnosticRemediation::FixDefinition),
+                });
+            }
+            Some(JsonValue::String(k)) if k == "raw_promise" => {
+                diagnostics.push(Diagnostic {
+                    code: "derived.validation.io_in_view".to_string(),
+                    severity: DiagnosticSeverity::Error,
+                    message:
+                        "calc kind \"raw_promise\" is never allowed; use an Effect artifact for IO"
                             .to_string(),
-                        artifact_id: artifact_id.map(str::to_string),
-                        path: Some("payload.calc.kind".to_string()),
-                        remediation: Some(DiagnosticRemediation::FixDefinition),
-                    });
-                }
-                Some(JsonValue::String(k)) if k == "raw_promise" => {
-                    diagnostics.push(Diagnostic {
-                        code: "derived.validation.io_in_view".to_string(),
-                        severity: DiagnosticSeverity::Error,
-                        message: "calc kind \"raw_promise\" is never allowed; use an Effect artifact for IO"
-                            .to_string(),
-                        artifact_id: artifact_id.map(str::to_string),
-                        path: Some("payload.calc.kind".to_string()),
-                        remediation: Some(DiagnosticRemediation::FixDefinition),
-                    });
-                }
-                Some(JsonValue::String(k)) if k == "field_projection" => match calc.get("fields") {
-                    Some(JsonValue::Array(fields)) if !fields.is_empty() => {
-                        for (i, f) in fields.iter().enumerate() {
-                            if !matches!(f, JsonValue::String(s) if !s.trim().is_empty()) {
-                                diagnostics.push(kind_invalid(
-                                    &format!("payload.calc.fields[{i}] must be a non-empty string"),
-                                    &format!("payload.calc.fields[{i}]"),
-                                    artifact_id,
-                                    code,
-                                ));
-                            }
+                    artifact_id: artifact_id.map(str::to_string),
+                    path: Some("payload.calc.kind".to_string()),
+                    remediation: Some(DiagnosticRemediation::FixDefinition),
+                });
+            }
+            Some(JsonValue::String(k)) if k == "field_projection" => match calc.get("fields") {
+                Some(JsonValue::Array(fields)) if !fields.is_empty() => {
+                    for (i, f) in fields.iter().enumerate() {
+                        if !matches!(f, JsonValue::String(s) if !s.trim().is_empty()) {
+                            diagnostics.push(kind_invalid(
+                                &format!("payload.calc.fields[{i}] must be a non-empty string"),
+                                &format!("payload.calc.fields[{i}]"),
+                                artifact_id,
+                                code,
+                            ));
                         }
                     }
-                    _ => {
-                        diagnostics.push(kind_invalid(
+                }
+                _ => {
+                    diagnostics.push(kind_invalid(
                                 "payload.calc.fields must be a non-empty array for kind \"field_projection\"",
                                 "payload.calc.fields",
                                 artifact_id,
                                 code,
                             ));
-                    }
-                },
-                // ViewIR v1: the strict typed root reports a malformed plan
-                // (`derived.validation.invalid_payload`), and the plan's
-                // operators are typed against the whole artifact set
-                // (`transform::check_transform_set`).
-                Some(JsonValue::String(k)) if k == "relational" => {}
-                _ => {
-                    diagnostics.push(kind_invalid(
-                        "payload.calc.kind must be \"field_projection\" or \"relational\"",
-                        "payload.calc.kind",
-                        artifact_id,
-                        code,
-                    ));
                 }
+            },
+            Some(JsonValue::String(k)) if k == "relational" => {}
+            _ => {
+                diagnostics.push(kind_invalid(
+                    "payload.calc.kind must be \"field_projection\" or \"relational\"",
+                    "payload.calc.kind",
+                    artifact_id,
+                    code,
+                ));
             }
-        }
+        },
         Some(_) => {
             diagnostics.push(kind_invalid(
                 "payload.calc must be an object",

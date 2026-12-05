@@ -130,14 +130,12 @@ fn rest_rows_land_through_the_mapping_path_once() {
             rows.len(),
             "{system}"
         );
-        // The same source events again are the same observations: nothing lands twice.
         let again = host.ingest(&rows).expect("re-ingested");
         assert_eq!(
             count(&again, &MappingOutcome::AlreadyLanded),
             rows.len(),
             "{system}"
         );
-        // Every feed's watermark is its last row's position.
         let profile = profile(system);
         assert_eq!(
             watermarks.keys().collect::<BTreeSet<_>>(),
@@ -309,7 +307,6 @@ fn a_manual_sync_lands_rows_and_reports_the_connection_as_objects() {
     assert_eq!(summary.outcome, "ok", "{summary:#?}");
     assert!(summary.rows_read > 0);
     assert_eq!(summary.rows_landed, summary.rows_read);
-    // Credentials and the site header ride every request; the URL is the base plus the planned path.
     for request in &sent {
         assert!(
             request
@@ -355,7 +352,6 @@ fn a_manual_sync_lands_rows_and_reports_the_connection_as_objects() {
         run.get("trigger").and_then(RuntimeValue::as_str),
         Some("manual")
     );
-    // The next sync starts from the recorded watermark, read back from the cell.
     sources
         .claim(
             "erpnext.rest",
@@ -537,7 +533,6 @@ fn another_cell_never_syncs_with_this_cells_connection_or_secret() -> Result<(),
                 "source.scope_mismatch"
             );
         }
-        // One secret bound by connections of two scopes is refused outright.
         let shared = theirs(&other, &["erpnext-rest-token"])?;
         let refused = Sources::with_allowed_hosts(&other, &shared, &secrets(), SANDBOX_HOSTS)
             .err()
@@ -689,7 +684,6 @@ fn configuration_refuses_the_cells_own_instance_and_a_public_http_base() {
         )
         .is_ok()
     );
-    // An internal host is refused unless the operator lists it.
     assert!(refused(one("sandbox", "http://erpnext.example:8000")).contains("base URL"));
     assert!(refused(one("sandbox", "https://169.254.169.254")).contains("base URL"));
     assert!(
@@ -763,10 +757,8 @@ fn the_scans_connector_pulls_extractor_rows_into_the_source_schema_fields() {
         assert_eq!(row.dataset, "Scanned Document");
         assert!(row.source_id.starts_with("SCAN-"), "{}", row.source_id);
     }
-    // Lines and evidence stay nested arrays (a report may print no lines).
     assert!(rows.iter().map(|r| nested(r, "lines")).sum::<usize>() > 0);
     assert!(rows.iter().all(|r| nested(r, "evidence") > 0));
-    // A short page ends the feed; the next sync resumes after its last row.
     assert!(pull.next_request().is_none());
     pull.confirm(&accepted.advance);
     let mut resumed = Pull::new(profile, pull.watermarks().clone(), Limits::default());
@@ -858,7 +850,6 @@ impl norn_api::analytics_routes::Transport for ThreeAndOne {
                 };
                 let answer = norn_cell::analytics::LandResponse {
                     landing: request.landing.clone(),
-                    // OLAP-02: the engine mints the attempt.
                     attempt: "aMinted".to_owned(),
                     load: norn_cell::analytics::LoadResponse {
                         load: request.load.load.clone(),
@@ -949,8 +940,6 @@ fn install_items(
     )
     .expect("generated");
     if marked {
-        // The `sku` field carries a declared marking; the mapping is bound
-        // again to the marked source schema's own hash.
         let mut source_hash = None;
         let mut scope = Value::Null;
         for artifact in &mut generated.artifacts {
@@ -1186,69 +1175,45 @@ fn a_mapping_pin_is_stable_under_key_reordering() {
 /// MANIFEST-01/03: mapping edits installed while loads run never commit a
 /// manifest that pairs one revision's mapping with another's pins: every
 /// committed manifest's mapping pin is the mapping of the definitions
-/// version it is pinned to, and every other load refuses as stale. The
-/// loads pause between them, so the edits are not starved of the cell.
+/// version it is pinned to, and loads interrupted by an edit refuse as stale.
 #[test]
 fn mapping_edits_racing_loads_never_commit_a_mixed_snapshot() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    /// Ends the loads however the edits end, a panic among them.
-    struct Finished<'a>(&'a AtomicBool);
-    impl Drop for Finished<'_> {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
     const EDITS: u64 = 12;
-    let host = items_revision_host();
-    let (version, pin) = items_mapping_pin(&host);
-    let pins = std::sync::Mutex::new(BTreeMap::from([(version, pin)]));
-    let done = AtomicBool::new(false);
-    let committed = std::thread::scope(|threads| {
-        threads.spawn(|| {
-            let _finished = Finished(&done);
-            for revision in 1..=EDITS {
-                host.install_artifacts(
-                    &[renamed_items_mapping(&host, revision)],
-                    EXTRACTED_AT_MS + revision,
-                )
-                .expect("the edit installs");
-                let (version, pin) = items_mapping_pin(&host);
-                pins.lock().expect("pins").insert(version, pin);
-            }
-        });
-        let engine = ThreeAndOne::default();
-        let mut committed = Vec::new();
-        loop {
-            let last = done.load(Ordering::SeqCst);
-            match load_items(&host, &engine, "u1", None) {
-                Ok(_) => committed.push(
-                    norn_api::analytics_routes::current_manifest(&host, "upload.Items")
-                        .expect("read")
-                        .expect("the committed manifest")
-                        .manifest
-                        .pins,
-                ),
-                Err(refused) => assert_eq!(
-                    (refused.status, refused.code.as_str()),
-                    (409, "dataset.stale_pins"),
-                    "a racing load refuses only as stale"
-                ),
-            }
-            if last {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        committed
-    });
-    assert_ne!(committed, [], "the last load commits");
-    let pins = pins.into_inner().expect("pins");
-    for manifest in &committed {
+    let host = std::sync::Arc::new(items_revision_host());
+    let stable = ThreeAndOne::default();
+    for revision in 0..=EDITS {
+        let expected = items_mapping_pin(&host);
+        let accepted = load_items(&host, &stable, "u1", None).expect("the stable load commits");
+        let committed = norn_api::analytics_routes::current_manifest(&host, "upload.Items")
+            .expect("read")
+            .expect("the committed manifest");
+        assert_eq!(committed.hash, accepted.manifest);
+        let pins = committed.manifest.pins;
         assert_eq!(
-            Some(&manifest.mapping),
-            pins.get(&manifest.definitions_version),
-            "a manifest pinned to version {} names that version's mapping",
-            manifest.definitions_version
+            (pins.definitions_version, pins.mapping),
+            expected,
+            "revision {revision} uses the mapping of its pinned definitions"
+        );
+        if revision == EDITS {
+            break;
+        }
+        let editor = std::sync::Arc::clone(&host);
+        let next = revision + 1;
+        let editing = ThreeAndOne {
+            between: Some(Box::new(move || {
+                editor
+                    .install_artifacts(
+                        &[renamed_items_mapping(&editor, next)],
+                        EXTRACTED_AT_MS + next,
+                    )
+                    .expect("the edit installs");
+            })),
+            ..ThreeAndOne::default()
+        };
+        let refused = load_items(&host, &editing, "u2", None).expect_err("the pins moved");
+        assert_eq!(
+            (refused.status, refused.code.as_str()),
+            (409, "dataset.stale_pins")
         );
     }
 }
@@ -1426,8 +1391,6 @@ fn a_dataset_load_is_decided_as_an_observation_load_and_reported_as_its_run() {
         .expect_err("only the destination's loader loads");
         assert_eq!(refused.status, 403, "{actor:?}");
     }
-    // canon.Item is mapped by two REST mappings: a load names one, and one
-    // that computes its properties is not one bulk ingest can enforce.
     let canon = |mapping: Option<&str>| {
         let mut body = json!({"uploadId": "u1", "objectType": "canon.Item"});
         if let Some(mapping) = mapping {
@@ -1474,8 +1437,6 @@ fn a_dataset_load_is_decided_as_an_observation_load_and_reported_as_its_run() {
     let calls = engine.landed.lock().expect("calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].load.table.name, "upload.Items");
-    // The GET URL is signed into each land call; the landing's identity is
-    // the request without it (MANIFEST-01).
     assert_eq!(
         calls[0].load.file.url,
         "https://objects.example/uploads/demo/u1.csv"
@@ -1617,7 +1578,6 @@ fn a_completed_upload_is_kept_in_the_cell_and_read_back() {
         csv: true,
         columns: parse_csv(csv).expect("parsed").columns,
         owner: "user:owner".into(),
-        // The cell keeps an instant in its canonical RFC 3339 form.
         completed_at: "2026-11-12T12:00:05Z".into(),
     };
     assert_eq!(kept_upload(&host, &kept.upload_id).expect("read"), None);
@@ -1625,7 +1585,6 @@ fn a_completed_upload_is_kept_in_the_cell_and_read_back() {
     let mut read = kept_upload(&host, &kept.upload_id)
         .expect("read")
         .expect("the record");
-    // The profile's scale is not part of the record; the load re-profiles.
     for column in &mut read.columns {
         column.scale = 0;
     }
@@ -1649,9 +1608,6 @@ fn a_completed_upload_is_kept_in_the_cell_and_read_back() {
         replaced.sha256
     );
     assert_eq!(kept_upload(&host, "u00.ffff").expect("read"), None);
-
-    // A cell whose definitions predate source.Upload gets the cell's sources
-    // pack through the governed install on its first record, then keeps it.
     let older = host_with(
         &artifacts()
             .into_iter()
@@ -1908,8 +1864,6 @@ fn faultable_owning_host(
 #[test]
 fn a_mid_page_ingest_failure_does_not_advance_the_durable_watermark() {
     let good_host = host();
-    // A second host without `odoo.rest.mapping` causes `host.ingest` to fail on
-    // the second drained chunk of the same page while still recording the run.
     let without_mapping: Vec<_> = artifacts()
         .into_iter()
         .filter(|a| a.artifact_id.as_str() != "odoo.rest.mapping")
@@ -1934,7 +1888,6 @@ fn a_mid_page_ingest_failure_does_not_advance_the_durable_watermark() {
     let (status, body) = recorded("odoo")
         .remove(&feed.dataset)
         .expect("recorded multi-row page");
-    // Accept the page and drain only the first row (`pace = 1`).
     let step = sources.step(
         &good_host,
         "odoo.rest",
@@ -1945,15 +1898,11 @@ fn a_mid_page_ingest_failure_does_not_advance_the_durable_watermark() {
         matches!(step, Step::Continue),
         "multi-row page with pace=1 must yield Continue after first row"
     );
-    // Now fail ingest on the second chunk of the same page.
     let Step::Done(summary) = sources.step(&failing_host, "odoo.rest", None, EXTRACTED_AT_MS + 1)
     else {
         panic!("ingest failure must terminate the run");
     };
     assert_eq!(summary.outcome, "failed");
-    // The durable `source.Connection` watermark on `good_host` must remain
-    // empty (`"{}"`) rather than advancing past uncaptured rows, and
-    // `failing_host` (holding neither the lease nor mapping) must stay fenced.
     let recorded_conn = good_host
         .host_object("source.Connection", "odoo.rest")
         .expect("read connection")
@@ -1970,10 +1919,6 @@ fn a_mid_page_ingest_failure_does_not_advance_the_durable_watermark() {
             .is_none(),
         "fenced host without lease must not record an end report"
     );
-
-    // Restarting with fresh `Sources` state against the same `failing_host`
-    // store (which reloads the persisted watermark) must re-request from the
-    // initial cursor, not the unfinished page's advanced cursor.
     let mut restarted = self::sources();
     restarted
         .claim("odoo.rest", Trigger::Manual, "user:a", EXTRACTED_AT_MS + 2)
@@ -1988,11 +1933,6 @@ fn a_mid_page_ingest_failure_does_not_advance_the_durable_watermark() {
         "failed mid-page drain must not advance the durable cursor past uncaptured rows"
     );
     assert_eq!(retry_req.body, first_req.body);
-
-    // Same-cell mid-page drain fault on a single lease-owning host: the failed
-    // end report commits `status = "failed"` and `watermark = "{}"`, leaving
-    // the unfinished page in `_norn_source_pending`, and a restart recovers
-    // from that durable state before advancing `source.Connection.watermark`.
     let fail_next_ledger = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let injected_faults = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let owning_host = faultable_owning_host(
@@ -2085,9 +2025,6 @@ fn a_mid_page_ingest_failure_does_not_advance_the_durable_watermark() {
             .is_empty(),
         "stranded mid-page rows must remain in _norn_source_pending"
     );
-
-    // Restarting on the same owning cell recovers the stranded pending rows
-    // and advances `source.Connection.watermark` once drained.
     let mut recover = self::sources();
     recover
         .claim("odoo.rest", Trigger::Manual, "user:a", EXTRACTED_AT_MS + 2)

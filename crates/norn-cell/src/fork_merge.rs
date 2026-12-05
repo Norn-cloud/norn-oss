@@ -373,7 +373,6 @@ fn scope_binding_event(
 }
 
 fn normalize_event_for_replay(event: &RuntimeValue) -> RuntimeValue {
-    // `FactEvent` is internally tagged with `#[serde(tag = "op", rename_all = "snake_case")]`.
     if let RuntimeValue::Object(map) = event
         && map.get("op").and_then(RuntimeValue::as_str) == Some("naming_series_allocated")
     {
@@ -499,8 +498,6 @@ pub fn promote_decision_fork<S: ForkEngine>(
         &authenticated,
         start_time_ms,
     )?;
-    // Atomically reserve the source fork at its authenticated head before
-    // mutating `main` so no sibling can append commands that would be stranded.
     fork.store_mut().reserve_fork_promotion(&fork_head)?;
     let (promoted, main_head_after) = match replay_into_main(
         main,

@@ -165,8 +165,6 @@ fn prepared_intent_digest<X>(
         effects: commit.effects,
         quantity: commit.quantity.map(|request| clock_relative(request, call)),
     };
-    // Exact spelling: the text a call writes is kept as written, so its
-    // commitment must not identify Unicode-equivalent spellings.
     let exact = norn_ir::canonical::canonical_json_exact_of(&canonical).map_err(|error| {
         ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
             reason: format!("failed to compute prepared intent digest: {error}"),

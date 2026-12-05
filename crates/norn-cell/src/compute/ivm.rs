@@ -488,7 +488,6 @@ impl IncrementalQuestion {
                         };
                         self.members.insert(id.clone());
                         if authorized {
-                            // The member's contributions exactly as recompute derives them.
                             let (entries, timeless) = if let Some(as_of) = as_of.as_ref() {
                                 as_of.subject_contributions(
                                     &self.plan,

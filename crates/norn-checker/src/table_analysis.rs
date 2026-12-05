@@ -124,8 +124,6 @@ fn supported_mode(table: &JdmDecisionTableContent) -> Result<(), Unknown> {
     {
         return Err(Unknown::ArrayOutput);
     }
-    // Conservative lexical refusal includes dollars inside string literals.
-    // Never infer an independent-cell result for the engine's shared isolate.
     let shared_subject = table
         .input_field
         .as_deref()
@@ -181,8 +179,6 @@ pub fn analyze_table(
     if work > MAX_EVALUATIONS {
         return Err(Unknown::Limit);
     }
-    // Bound result construction as well as evaluator work: row identities can
-    // otherwise multiply across all overlap witnesses before the caller can meter them.
     let row_bytes = table
         .rules
         .iter()
@@ -226,7 +222,6 @@ pub fn analyze_table(
         }
         let count = match table.hit_policy {
             JdmHitPolicy::First => usize::from(!matching.is_empty()),
-            // Every match is reported: more than one is the overlap unique forbids.
             JdmHitPolicy::Collect | JdmHitPolicy::Unique => matching.len(),
         };
         for (index, _) in matching.iter().take(count) {

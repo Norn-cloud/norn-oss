@@ -68,7 +68,6 @@ mod suite {
     }
 
     fn entity_payload() -> JsonValue {
-        // Minimal valid entity payload: `fields` is required and must be an object.
         let mut fields_map: BTreeMap<String, JsonValue> = BTreeMap::new();
         let mut field_def: BTreeMap<String, JsonValue> = BTreeMap::new();
         field_def.insert("type".to_string(), JsonValue::String("text".to_string()));
@@ -987,10 +986,6 @@ mod suite {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Entity / Relation payload validation (closing lib.rs:487 hole)
-    // -----------------------------------------------------------------------
-
     #[test]
     fn validates_entity_with_fields() {
         let artifact = artifact_with_payload(
@@ -1188,10 +1183,6 @@ mod suite {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // Derived / ViewIR v0 tests
-    // -----------------------------------------------------------------------
-
     fn valid_derived_payload() -> serde_json::Value {
         json!({
             "viewVersion": "0.1",
@@ -1236,7 +1227,6 @@ mod suite {
                 "payload.inputs",
             ),
             (
-                // Only entity / relation / derived are valid input kinds.
                 "action input kind",
                 "inputs",
                 json!([{

@@ -244,12 +244,10 @@ struct Active<'a>(&'a RivetEngine);
 impl Drop for Active<'_> {
     fn drop(&mut self) {
         let open = self.0.active.borrow_mut().take();
-        if let Some(tx) = open {
-            // A rollback that fails leaves the transaction to RivetKit's
-            // expiry; nothing of it was committed.
-            if let Err(error) = self.0.runtime.block_on(tx.rollback()) {
-                tracing::warn!(error = %error, "rollback failed; the transaction expires");
-            }
+        if let Some(tx) = open
+            && let Err(error) = self.0.runtime.block_on(tx.rollback())
+        {
+            tracing::warn!(error = %error, "rollback failed; the transaction expires");
         }
     }
 }
@@ -320,8 +318,6 @@ impl SqlEngine for RivetEngine {
             );
         };
         if let Err(error) = self.runtime.block_on(tx.commit()) {
-            // A commit whose outcome is unknown fails closed in Rivet's VFS
-            // and the actor restarts; the caller retries idempotently.
             if let Err(rollback) = self.runtime.block_on(tx.rollback()) {
                 tracing::warn!(error = %rollback, "rollback after a failed commit failed");
             }

@@ -1,18 +1,7 @@
 import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -22,65 +11,32 @@ import { CHECKER_PKG_ENV, checkerPackageDir, loadChecker } from "../src/checker-
 import { hostBinary, hostLookup } from "../src/dev.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { ProjectError } from "../src/project.ts"
-import {
-  RUNTIME_MANIFEST_FORMAT,
-  activeRuntimeDir,
-  cachedCheckerWasmDir,
-  detectPlatform,
-  readActiveGenerationId,
-} from "../src/runtime-cache.ts"
-import {
-  extractArchive,
-  fetchBounded,
-  inspectTarGzArchive,
-  isFetchableUrl,
-  parseSha256Sums,
-  resolveReleaseBaseUrl,
-  sanitizeUrlForDiagnostic,
-  setupLocalRuntime,
-  withPublishLock,
-} from "../src/setup.ts"
+import { RUNTIME_MANIFEST_FORMAT, activeRuntimeDir, cachedCheckerWasmDir, detectPlatform, readActiveGenerationId } from "../src/runtime-cache.ts"
+import { extractArchive, fetchBounded, inspectTarGzArchive, isFetchableUrl, parseSha256Sums, resolveReleaseBaseUrl, sanitizeUrlForDiagnostic, setupLocalRuntime, withPublishLock } from "../src/setup.ts"
 
 const enc = new TextEncoder()
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
 async function withScratch<T>(fn: (root: string) => Promise<T> | T): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), "norn-local-runtime-"))
-  try {
-    return await fn(root)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
+  try { return await fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
-async function runAsync(
-  cmd: string[],
-  env?: Record<string, string | undefined>,
-): Promise<{ readonly status: number; readonly stdout: string; readonly stderr: string }> {
+async function runAsync(cmd: string[], env?: Record<string, string | undefined>): Promise<{ readonly status: number; readonly stdout: string; readonly stderr: string }> {
   const proc = Bun.spawn(cmd, { ...(env ? { env } : {}), stdout: "pipe", stderr: "pipe" })
-  const [stdout, stderr, status] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
+  const [stdout, stderr, status] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
   return { status, stdout, stderr }
 }
 
 function makeTarGz(files: Record<string, string | Uint8Array>): Uint8Array {
   const dir = mkdtempSync(join(tmpdir(), "norn-tar-"))
   try {
-    const names: string[] = []
-    for (const [name, content] of Object.entries(files)) {
-      writeFileSync(join(dir, name), content)
-      names.push(name)
-    }
+    const names = Object.entries(files).map(([name, content]) => { writeFileSync(join(dir, name), content); return name })
     const out = join(dir, "archive.tar.gz")
     const run = spawnSync("tar", ["-czf", out, "-C", dir, ...names], { encoding: "utf8" })
     if (run.status !== 0) throw new Error(`tar failed: ${run.stderr}`)
     return readFileSync(out)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
 function finalizeTarChecksum(header: Uint8Array): void {

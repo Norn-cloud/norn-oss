@@ -154,8 +154,6 @@ fn old_result_never_settles_new_generation_and_attaches_to_original_via_dispatch
     );
     assert_eq!(ledger, snapshot);
 
-    // Valid late outcome for gen 1 attaches strictly to gen 1, leaving gen 2
-    // and the entire HeadProjection completely unchanged.
     let late_gen1_outcome = dispatch_outcome(op, 1, gen1_proof, true, 0x11, 14);
     assert_eq!(ledger.apply(&late_gen1_outcome), Ok(ApplyStatus::Applied));
     assert_eq!(
@@ -271,7 +269,6 @@ fn ambiguous_dispatch_with_idempotent_dedup_contract_requires_matching_payload()
     ])
     .unwrap();
 
-    // Payload change under OperationKeyIdempotent still requires reconciliation.
     assert_eq!(
         ledger.apply(&req(
             op,
@@ -283,7 +280,6 @@ fn ambiguous_dispatch_with_idempotent_dedup_contract_requires_matching_payload()
         )),
         Err(OutboxLedgerRefusal::AmbiguousDispatchRequiresReconciliation { generation: 1 })
     );
-    // Identical payload reissues automatically while preserving gen 1's dispatch proof.
     assert_eq!(
         ledger.apply(&req(
             op,
@@ -579,8 +575,6 @@ fn restore_fence_invalidates_pre_restore_confirmation_and_reissue_authorization(
         },
     ])
     .unwrap();
-    // Pre-restore ConfirmedOutcome does not satisfy post-restore consumption,
-    // and replaying the pre-restore sequence-3 confirmation is also refused.
     assert_eq!(
         confirmed.head_projection().state,
         OutboxState::ReconciliationRequired { fenced_at: 1 }
@@ -645,8 +639,6 @@ fn reissue_authorization_is_invalidated_when_head_advances_to_another_generation
             ReconciliationDecision::AuthorizeReissue { next_generation: 3 },
             3,
         ),
-        // Advance to gen 2 through the idempotent dedup path; gen 1's
-        // authorization for gen 3 must be invalidated.
         req(
             op,
             2,
@@ -702,13 +694,10 @@ fn same_generation_divergence_fails_closed_even_after_supersession_or_consumptio
     assert_applies(
         &mut ledger,
         &[
-            // Superseded gen 1: identical replay is idempotent, divergent payload fails closed.
             (req(op, 1, Fifo, 0x10, NoDedup, 6), duplicate),
             (req(op, 1, Fifo, 0x11, NoDedup, 6), Err(PayloadDiverged)),
-            // Consumed gen 2: identical replay is idempotent, divergent payload fails closed.
             (req(op, 2, Fifo, 0x20, NoDedup, 7), duplicate),
             (req(op, 2, Fifo, 0x21, NoDedup, 7), Err(PayloadDiverged)),
-            // A brand-new generation after terminal Consumed still refuses Terminal.
             (req(op, 3, Fifo, 0x30, NoDedup, 8), Err(Terminal)),
         ],
     );

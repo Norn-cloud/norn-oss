@@ -550,8 +550,6 @@ impl Expression {
         let result = (|| {
             let context = to_variable(context)?;
             let result = self.compiled.evaluate_with(context, &mut vm);
-            // A swallowed charge failure still leaves the meter exhausted;
-            // report it rather than a partial result.
             if let Some(exhausted) = meter.exhausted() {
                 return Err(ExprError::BudgetExhausted {
                     limit: exhausted.limit,
@@ -840,9 +838,6 @@ fn copy_cost(value: &Variable, cap: u64) -> u64 {
     let mut total: u64 = 0;
     let mut stack: Vec<Variable> = vec![value.clone()];
     while let Some(value) = stack.pop() {
-        // Every item already waiting on `stack` and every child about to be
-        // pushed costs at least 1, so `total + own + stack.len() + children`
-        // is a strict lower bound on the final cost and keeps `stack.len() <= cap`.
         let (own, children) = match &value {
             Variable::String(text) => (u64::try_from(text.len()).unwrap_or(u64::MAX).max(1), 0),
             Variable::Dynamic(dynamic) => (

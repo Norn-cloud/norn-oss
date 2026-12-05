@@ -121,7 +121,6 @@ impl Transact for WorkersEngine {
         &self,
         callback: &mut F,
     ) -> Result<(), JsValue> {
-        // The closure type is named: a generic `F` alone does not pin its arity.
         let closure =
             ScopedClosure::<dyn FnMut() -> Result<(), JsValue> + '_>::borrow_mut_aborting(callback);
         transact(&self.storage, closure.as_js_value()).map(|_| ())

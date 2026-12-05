@@ -98,9 +98,6 @@ pub fn lower_guard_conjunction(expr: &str) -> Result<GuardLoweringResult, Octago
         }
     }
 
-    // Sound projection pass for 3-variable bounds when the third variable has
-    // a finite bound derived from earlier conjuncts (e.g. `reserved + spend <= limit`
-    // with `limit <= 100` soundly entails `reserved + spend <= 100`).
     for (raw, parsed) in deferred_three_var {
         if !try_project_three_var(&mut domain, &parsed)? {
             unsupported_atoms.push(raw);

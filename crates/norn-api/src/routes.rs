@@ -212,8 +212,6 @@ pub fn get_defs_counted<E: SqlEngine>(
     access: &dyn ObjectAccess,
 ) -> Result<DefsResponse, Refusal> {
     let mut response = get_defs(host, query, actor)?;
-    // Counted after the catalog's epoch guard is released: each count takes
-    // its own, as the list does.
     let scope = ScopeQuery {
         org_id: query.org_id.clone(),
         environment_id: query.environment_id.clone(),
@@ -236,7 +234,6 @@ pub fn object_counts<E: SqlEngine>(
     access: &dyn ObjectAccess,
     bound: usize,
 ) -> BTreeMap<String, NornQueryTotal> {
-    // The type names only; the cell lock is released before any count.
     let types: Vec<String> = match host.cell() {
         Ok(cell) => cell
             .store()
@@ -345,7 +342,6 @@ pub(crate) fn admit_retained(
         tenant: None,
     };
     let limits = ResourceLimitProfile::norn_limits_v1();
-    // Both rings, as the set was admitted: a retained widget is judged by the UI laws.
     let checked = norn_ui_checker::check_artifact_set_with_verified_receipt(
         &sources,
         &context,
@@ -429,7 +425,6 @@ fn retained_receipt(
             candidates.push(source);
         }
     }
-    // An external base (absent from the retained set) cannot be verified here.
     if base.len() != base_refs.len() {
         return Err(context_unavailable());
     }

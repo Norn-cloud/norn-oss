@@ -432,7 +432,6 @@ fn definitions<E: SqlEngine>(
                 .map(|law| (artifact.artifact_id.clone(), (artifact, law)))
         })
         .collect();
-    // The catalog's own gate; a caller it denies is offered no fix.
     let callable = crate::action_catalog::callable_actions(
         host,
         &ActionQuery {
@@ -485,7 +484,6 @@ fn scan_type<E: SqlEngine>(
             let last = rows.last().map(|row| row.id.clone());
             let mut batch = Vec::new();
             for row in rows {
-                // Rows of a subtype are scanned with their own type.
                 if row.object_type != object_type
                     || !reader
                         .observation_is_quarantined(MAIN_WORLD, &row)
@@ -540,8 +538,6 @@ fn held_back<E: SqlEngine>(
     let mut groups: Vec<NornHeldBackGroup> = Vec::new();
     let mut records = 0_u64;
     for object_type in types {
-        // The collection gate of `:quarantined`: a type the caller may not
-        // read is never scanned, so it adds no group and no count.
         let Ok((_epoch, _actor)) = collection(host, scope, Some(actor), &object_type, access)
         else {
             continue;
@@ -570,7 +566,6 @@ fn held_back<E: SqlEngine>(
         for held in &visible {
             for finding in &held.open {
                 let entry = by_rule.entry(finding.rule_ref.clone()).or_default();
-                // One record per rule, whatever its findings under it.
                 if entry
                     .last()
                     .is_none_or(|(last, _)| last.row.id != held.row.id)
@@ -731,7 +726,6 @@ fn dry_run(
         DataQualityRuleRef::Invariant { .. } | DataQualityRuleRef::Builtin { .. } => None,
     };
     let Some(outbound) = &review.outbound else {
-        // Past the link bound nothing can be decided: no other law is checked, so no fix.
         return vec![undecided(
             finding.id.as_str(),
             "This record has too many links to check a fix against its other laws.",
@@ -774,7 +768,6 @@ fn dry_run(
     }
     let mut broken = Vec::new();
     for id in &review.applicable {
-        // This finding's own law, and laws whose open findings expect this same fix.
         if Some(id.as_str()) == current || agreeing.contains(id) {
             continue;
         }
@@ -796,7 +789,6 @@ fn dry_run(
             continue;
         }
         let undecidable = || undecided(id, &law.rationale);
-        // A condition this can decide: `self.role != null`.
         if let Some(text) = &condition {
             let compact = normalized(text);
             let Some(role) = compact
@@ -907,7 +899,6 @@ fn record<E: SqlEngine>(
             } else {
                 (Some(Vec::new()), Vec::new(), Some(Vec::new()))
             };
-        // The laws whose scope takes this record's type (its own, a supertype or an interface).
         let applicable = definitions
             .laws
             .iter()
@@ -922,8 +913,6 @@ fn record<E: SqlEngine>(
             })
             .map(|(id, _)| id.clone())
             .collect();
-        // Each linked row with the properties the cell marks on it; a row
-        // whose marking snapshot is unavailable discloses no linked value.
         let neighbors = match neighbors {
             Some(rows) => {
                 let mut marked_rows = Some(Vec::new());
@@ -962,7 +951,6 @@ fn record<E: SqlEngine>(
         })
     })?;
     if review.unavailable {
-        // An unavailable marking snapshot discloses nothing value-derived.
         listed.finding = Some(NornInboxFinding {
             id: finding.id.clone(),
             words: finding.message.clone(),
@@ -971,7 +959,6 @@ fn record<E: SqlEngine>(
         });
         return Ok(listed);
     }
-    // Whether the caller may read each linked row.
     let readable: Option<Vec<bool>> = review.neighbors.as_ref().map(|rows| {
         rows.iter()
             .map(|(neighbor, _)| {
@@ -981,11 +968,8 @@ fn record<E: SqlEngine>(
             })
             .collect()
     });
-    // One finding in words: what its law expected, when every value it compared
-    // is disclosed as is; otherwise its own message.
     let read = |finding: &DataQualityFinding| {
         let compared = disclosed(&finding.values, &review, readable.as_deref());
-        // A fix is computed from raw values: only when every one is disclosed as is.
         let complete = compared.len() == finding.values.len()
             && !compared.keys().any(|path| review.marked.contains(path));
         let law = match &finding.rule_ref {
@@ -1004,9 +988,6 @@ fn record<E: SqlEngine>(
         (compared, derived, said)
     };
     let (compared, derived, words) = read(finding);
-    // The record's open findings under other rules. One that expects the same
-    // property to take the same value agrees with this fix (two laws, one
-    // correction); any other disagrees, and the record needs review.
     let mut agreeing = BTreeSet::new();
     let mut others: Vec<NornInboxFinding> = Vec::new();
     for other in open
@@ -1029,9 +1010,6 @@ fn record<E: SqlEngine>(
             });
         }
     }
-    // The fix, tried against every other law that takes the record and reads the
-    // property it sets: a law it would break (or one this cannot decide) means
-    // the record needs review, not a one-click fix.
     if let Some((property, value)) = &derived
         && others.is_empty()
     {
@@ -1163,7 +1141,6 @@ fn normalized(text: &str) -> String {
         .strip_prefix('(')
         .and_then(|inner| inner.strip_suffix(')'))
     {
-        // Only when the outer pair encloses everything: `(a)+(b)` keeps its own.
         Some(inner) if balanced(inner) => inner.to_owned(),
         Some(_) | None => compact,
     }
@@ -1358,7 +1335,6 @@ fn fix<E: SqlEngine>(
     review: &Review,
 ) -> Option<NornSuggestedFix> {
     let scale = decimal_scale(&review.properties, property);
-    // A decimal travels as its exact text at the property's scale.
     let argument = match value {
         RuntimeValue::Number(number) if scale.is_some() => {
             RuntimeValue::String(at_scale(&number.canonical(), scale))
@@ -1439,7 +1415,6 @@ fn offer<E: SqlEngine>(
         if arguments.contains_key(&field) {
             continue;
         }
-        // An evidence input: the evidence linked to the record for `property`.
         let evidence = action
             .slice
             .iter()
@@ -1466,7 +1441,6 @@ fn offer<E: SqlEngine>(
             arguments.insert(field, RuntimeValue::String(evidence));
             continue;
         }
-        // An input the record already holds, unmarked.
         match row.values.get(&field) {
             Some(held)
                 if !matches!(held, RuntimeValue::Null) && !review.marked.contains(&field) =>
@@ -1476,7 +1450,6 @@ fn offer<E: SqlEngine>(
             _ => needs.push(field),
         }
     }
-    // The action's own per-target authorization, as the kernel asks it.
     let scope = BTreeMap::from([
         ("orgId".to_owned(), host.scope().org_id.clone()),
         (
@@ -1564,9 +1537,6 @@ fn failing_sources<E: SqlEngine>(
     };
     let failing =
         || serde_json::json!({ "property": "status", "op": "in", "value": ["failed", "partial"] });
-    // A failed sync always carries its error code and a partial one never
-    // does; the filter grammar has no "or", so the not-set-up connections
-    // are counted apart and subtracted, and skipped in the listed page.
     let not_set_up = query(
         vec![
             failing(),
@@ -1581,7 +1551,6 @@ fn failing_sources<E: SqlEngine>(
         .min(crate::object_query::MAX_LIMIT);
     let page = match (query(vec![failing()], limit), not_set_up) {
         (Ok(page), Ok(_)) => page,
-        // Past the scan bound: there are more connections than one scan.
         (Err(refusal), _) | (_, Err(refusal)) if refusal.code == "object.scan_bound_exceeded" => {
             return (Vec::new(), 0, true);
         }

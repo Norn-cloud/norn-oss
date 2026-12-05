@@ -209,8 +209,6 @@ fn scans() -> serde_json::Map<String, Value> {
 
 fn with(extra: Value) -> Value {
     let mut nodes = extra.as_object().expect("nodes").clone();
-    // Add the scan of every alias a node reads that no node defines; the plan
-    // refuses unreachable nodes, so only read aliases are scanned.
     let mut read = BTreeSet::new();
     for node in nodes.values() {
         for member in ["input", "left", "right"] {
@@ -243,7 +241,6 @@ fn link_and_key_joins_are_the_only_joins() {
         BTreeSet::from([("order".to_owned(), "customer".to_owned())])
     );
 
-    // A declared key equivalence: an uploaded lead's email to the customer's email key.
     let key = json!({"j": {"op": "join", "left": "lead", "right": "customer",
         "on": {"key": {"left": ["email"], "right": "email"}}, "kind": "left", "prefix": "c_"}});
     let plan = admitted(with(key), "j");
@@ -345,7 +342,6 @@ fn link_and_key_joins_are_the_only_joins() {
         refuses(with(json!({"j":join(left,right,on,prefix)})), "j", code);
     }
 
-    // The target must still have identity grain.
     refuses(
         with(json!({
             "by": {"op": "aggregate", "input": "customer", "groupBy": [{"column": "region"}],
@@ -359,8 +355,6 @@ fn link_and_key_joins_are_the_only_joins() {
 
 #[test]
 fn fanned_sums_refuse_and_aggregating_first_counts_once() {
-    // QUERY-FANOUT: summing an order's amount after a to-many tag join would
-    // count it once per tag.
     refuses(
         with(json!({
         "j": {"op": "join", "left": "order", "right": "tag",
@@ -370,7 +364,6 @@ fn fanned_sums_refuse_and_aggregating_first_counts_once() {
         "a",
         codes::AMBIGUOUS_GRAIN,
     );
-    // A to-one join repeats the customer for each of its orders.
     refuses(
         with(json!({
         "j": {"op": "join", "left": "order", "right": "customer",
@@ -380,7 +373,6 @@ fn fanned_sums_refuse_and_aggregating_first_counts_once() {
         "a",
         codes::AMBIGUOUS_GRAIN,
     );
-    // Deduplicating by the owner's id makes the value single again.
     admits(
         with(json!({
         "j": {"op": "join", "left": "order", "right": "customer",
@@ -391,8 +383,6 @@ fn fanned_sums_refuse_and_aggregating_first_counts_once() {
             "measures": [{"name": "credit", "fn": "sum", "column": "c_credit"}]}})),
         "a",
     );
-    // One order worth 80 with two tags: summing at the order grain is 80, and
-    // counting the joined rows is two.
     let input = TransformInput {
         rows: BTreeMap::from([
             (
@@ -485,7 +475,6 @@ fn aggregates_follow_the_metric_additivity_law() {
         links: BTreeMap::new(),
     };
     let out = evaluate(&plan, &input).expect("evaluated");
-    // o1 is 2026-11-01T01:30Z: both EGP orders fall in November (UTC).
     assert_eq!(out.rows.len(), 2);
     assert_eq!(out.rows[0].values["total"], num("15"));
     assert_eq!(out.rows[0].values["orders"], num("2"));
@@ -552,12 +541,10 @@ fn windows_and_dedupes_need_a_total_order() {
         RuntimeValue::Null
     );
     assert_eq!(by_id[&format!("{:?}", s("o3"))].values["n"], num("1"));
-    // A numeric offset decodes as an IR whole number.
     assert_eq!(
         by_id[&format!("{:?}", s("o1"))].values["after_next"],
         RuntimeValue::Null
     );
-    // A running sum of money partitions by its currency.
     refuses(
         with(
             json!({"w": {"op": "window", "input": "order", "partitionBy": [],
@@ -631,7 +618,6 @@ fn unions_need_one_shape() {
         "u": {"op": "union", "inputs": ["a", "b"], "branch": "system"}})),
         "u",
     );
-    // Two types' ids name different objects: the union identity is the branch.
     assert_eq!(plan.output_schema().grain, ["system", "id"]);
 }
 
@@ -744,7 +730,6 @@ proptest! {
         shuffled.reverse();
         let backward = evaluate(&plan, &build(&shuffled)).expect("backward");
         prop_assert_eq!(&forward, &backward);
-        // Every positive order is counted exactly once across the buckets.
         let positive = rows.iter().filter(|(_, _, amount, _)| Decimal::parse(amount).expect("d") > Decimal::ZERO).count();
         let counted: i64 = forward.rows.iter().map(|r| {
             let RuntimeValue::Number(n) = &r.values["orders"] else { panic!("a count") };
@@ -757,7 +742,6 @@ proptest! {
 
     #[test]
     fn calendar_buckets_follow_iso_utc(day in 0u32..3_000) {
-        // Dates from 2020-01-01 on, built by repeated addition from a known Monday.
         let date = add_days("2019-12-30", day);
         let week = bucket(&date, TimeGrain::Week);
         prop_assert_eq!(weekday(&week), 0);
@@ -918,7 +902,6 @@ fn every_aggregate_of_a_quantity_groups_by_its_unit_and_currency() {
             "expected {code}, found {found:#?}"
         );
     };
-    // Summing, or taking the extreme of, weights in kg and lb mixes units.
     for function in ["sum", "min", "max"] {
         refused(
             by(
@@ -935,8 +918,6 @@ fn every_aggregate_of_a_quantity_groups_by_its_unit_and_currency() {
             "metric.validation.mixed_currency",
         );
     }
-    // Counting rows carries no unit; counting distinct amounts does: 10 USD
-    // and 10 EGP are one number but two amounts.
     let counted = shipments(
         by(
             json!([{"column": "lane"}]),
@@ -971,10 +952,7 @@ fn every_aggregate_of_a_quantity_groups_by_its_unit_and_currency() {
     assert_eq!(found, [], "{found:#?}");
     let plan =
         admit(distinct.last().expect("view"), &distinct, &BTreeSet::new()).expect("admitted");
-    // The count is a number of amounts, not an amount: it carries no source.
     assert_eq!(plan.output_schema().column("d").expect("d").currency, None);
-    // Grouped by its unit and currency, each quantity is admitted, and its
-    // output column still names where its unit and currency come from.
     let pool = shipments(
         by(
             json!([{"column": "weight_unit"}, {"column": "currency"}]),
@@ -1002,9 +980,7 @@ fn every_aggregate_of_a_quantity_groups_by_its_unit_and_currency() {
         column("p").currency.as_ref().map(|c| c.property.as_str()),
         Some("currency")
     );
-    // A one-value currency enum is one currency: `fee` needs no partition.
     assert_eq!(column("f").currency, None);
-    // A running sum is partitioned the same way.
     let window = |partition: Value| {
         shipments(
             json!({"s": scan, "w": {"op": "window", "input": "s", "partitionBy": partition,
@@ -1045,13 +1021,11 @@ fn a_column_label_travels_with_the_column_and_a_blank_one_refuses() {
     let plan = admit(pool.last().expect("view"), &pool, &BTreeSet::new()).expect("admitted");
     let schema = plan.output_schema();
     let label = |name: &str| schema.column(name).expect("column").label.clone();
-    // Declared where the column is defined, kept wherever it passes through.
     assert_eq!(label("lane").as_deref(), Some("Lane"));
     assert_eq!(label("weight_unit").as_deref(), Some("Unit"));
     assert_eq!(label("total").as_deref(), Some("Total weight"));
     assert_eq!(label("place").as_deref(), Some("Place"));
     assert_eq!(label("n"), None);
-    // A blank label names nothing.
     let mut blank = nodes;
     blank["a"]["measures"][1]["label"] = json!("  ");
     let found = findings_of(&shipments(blank, "w"));
@@ -1074,7 +1048,6 @@ fn admission_refuses_an_expression_every_evaluation_would_refuse() {
         "f",
         codes::TYPE_MISMATCH,
     );
-    // A plain decimal compares as before, and what is admitted evaluates.
     let plan = admitted(
         with(json!({"f": {"op": "filter", "input": "order", "predicate": "input.flat > 0"}})),
         "f",
@@ -1125,7 +1098,6 @@ fn exact_temporal_division_with_dynamic_divisor_admits_evaluates_and_refuses_zer
         ])
     };
 
-    // Dynamic integer divisor under explicit exact `round(...)` with `seconds_between` admits and evaluates.
     let valid_nodes = json!({
         "s": {"op": "scan", "input": "shift"},
         "f": {
@@ -1175,7 +1147,6 @@ fn exact_temporal_division_with_dynamic_divisor_admits_evaluates_and_refuses_zer
         ]),
     };
 
-    // Nonzero divisor: 1 / 3 rounded half_even at scale 2 = 0.33 (> 0).
     let nonzero_input = TransformInput {
         rows: BTreeMap::from([("shift".to_owned(), vec![row_with_divisor("s1", 3)])]),
         links: BTreeMap::new(),
@@ -1189,7 +1160,6 @@ fn exact_temporal_division_with_dynamic_divisor_admits_evaluates_and_refuses_zer
         Some(&RuntimeValue::Number(Decimal::parse("0.33")?))
     );
 
-    // Zero divisor refuses at runtime rather than returning null.
     let zero_input = TransformInput {
         rows: BTreeMap::from([("shift".to_owned(), vec![row_with_divisor("s-zero", 0)])]),
         links: BTreeMap::new(),
@@ -1199,7 +1169,6 @@ fn exact_temporal_division_with_dynamic_divisor_admits_evaluates_and_refuses_zer
         "zero divisor must fail closed at transform runtime"
     );
 
-    // Negative control: plain non-exact dynamic division without explicit exact round still refuses admission.
     let plain_div_nodes = json!({
         "s": {"op": "scan", "input": "shift"},
         "f": {"op": "filter", "input": "s", "predicate": "input.count / input.divisor > 0"}

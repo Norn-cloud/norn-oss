@@ -403,8 +403,6 @@ pub fn validate_discovered_schema(
             ));
         }
     }
-    // Newly introduced keys/relationships over mapped fields also change the
-    // source contract, even if the author's required constraint still exists.
     let mapped = expected
         .fields
         .iter()

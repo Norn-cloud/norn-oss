@@ -179,7 +179,6 @@ fn matches(
             if fact.rel != atom.rel || es.len() != atom.args.len() {
                 continue;
             }
-            // Saving and restoring the assignment, and comparing the arguments.
             work.charge_units(asg.len().saturating_mul(2).saturating_add(es.len()))?;
             let saved = asg.clone();
             let mut ok = true;
@@ -274,7 +273,6 @@ fn chase_case(
         let Some(step) = next_step(theory, &state, work)? else {
             return Ok(None);
         };
-        // The step is applied here and once more in `check`.
         work.charge_units(step_cost(theory, &state, &step).saturating_mul(2))?;
         let Some(next) = apply(theory, state, &step) else {
             return Ok(None);
@@ -298,13 +296,11 @@ pub(crate) fn certify(
     right: usize,
     work: &AdmissionWork,
 ) -> Result<Option<Vec<Vec<Step>>>, ChaseError> {
-    // Give up rather than enumerate no choices or more than the limit.
     let Some(choices) = bounded_choices(rules, body, work)? else {
         return Ok(None);
     };
     let mut traces = Vec::new();
     for choice in choices {
-        // The case is set up here and once more in `check`.
         work.charge_units(setup_cost(rules, body, &choice).saturating_mul(2))?;
         let Some(state) = initial(rules, body, &choice) else {
             return Ok(None);
@@ -390,7 +386,6 @@ impl Interner {
         };
         let head = self.atoms(std::slice::from_ref(head), &mut variables)?;
         let head = head.into_iter().next()?;
-        // A mapping rule is full: every head variable occurs in the body.
         if head.args.iter().any(|v| !contains_var(&body, *v)) {
             return None;
         }
@@ -483,7 +478,6 @@ mod tests {
             certify(&[], &rules, &chain(32), 0, 32, &counting_only),
             Ok(None)
         );
-        // Within the limit the choices are enumerated, which is charged.
         assert!(certify(&[], &rules, &chain(1), 0, 1, &AdmissionWork::new(2)).is_err());
     }
 

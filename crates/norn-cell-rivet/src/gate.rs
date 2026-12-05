@@ -164,8 +164,6 @@ impl Gate {
         if keys.principal_with(token, scope, now_secs).is_some() {
             return Admission::Admit;
         }
-        // A key the issuer rotated in since the last fetch: refetch once (at
-        // most once a minute), then check again.
         if keys.take_unknown_kid_with(now_secs)
             && refresh(keys, &tokens.http, &tokens.jwks_url).await
             && keys.principal_with(token, scope, now_secs).is_some()

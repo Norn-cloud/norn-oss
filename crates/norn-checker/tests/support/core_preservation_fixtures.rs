@@ -463,7 +463,6 @@ pub(crate) fn profile_pin(profile_id: &str, members: &[Value], laws: &[&str]) ->
             })
         })
         .collect();
-    // Every member is installed with the test profile, so each is required.
     let artifacts: Vec<Value> = envelopes
         .iter()
         .map(|artifact| {

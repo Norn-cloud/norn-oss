@@ -185,11 +185,9 @@ fn the_registry_layer_and_the_tenant_layer_check_clean() {
         check_set(&[json_of(EXTENSION)], &registry, Some(&acme())),
         []
     );
-    // Order within the set does not matter.
     let mut reversed = registry.clone();
     reversed.reverse();
     assert_eq!(check_set(&reversed, &[], None), []);
-    // A layer built on part of the registry layer resolves the rest from it.
     assert_eq!(
         check_set(&registry[2..], &registry[..2], None),
         [],
@@ -235,7 +233,6 @@ fn a_conflicting_inverse_role_is_reported_on_the_link_that_declares_it() {
 
 #[test]
 fn refs_resolve_across_catalog_artifacts_and_the_base_layer() {
-    // Without the catalog, each `ref` is unknown on its own artifact.
     let registry = registry_layer();
     let found = check_set(&registry[1..], &[], None);
     assert_eq!(
@@ -254,7 +251,6 @@ fn refs_resolve_across_catalog_artifacts_and_the_base_layer() {
         ]
     );
 
-    // Two catalogs may not define one name; the later one is reported.
     let mut second = json_of(CATALOG);
     second["artifactId"] = json!("commerce.property_types.entity.v2.copy");
     second["payload"]["propertyTypes"] = json!([second["payload"]["propertyTypes"][1].clone()]);
@@ -280,7 +276,6 @@ fn refs_resolve_across_catalog_artifacts_and_the_base_layer() {
         message,
         "property type \"party.display_name\" is already defined by artifact \"commerce.property_types.entity.v2\""
     );
-    // ...nor redefine a base-layer name.
     one(
         &check_set(&[second], &registry, None),
         "commerce.property_types.entity.v2.copy",
@@ -288,7 +283,6 @@ fn refs_resolve_across_catalog_artifacts_and_the_base_layer() {
         "/payload/propertyTypes/0/name",
     );
 
-    // A catalog `ref` into another catalog artifact resolves.
     let mut alias = json_of(CATALOG);
     alias["artifactId"] = json!("commerce.aliases.entity.v2");
     alias["payload"]["propertyTypes"] = json!([
@@ -307,7 +301,6 @@ fn refs_resolve_across_catalog_artifacts_and_the_base_layer() {
 
 #[test]
 fn interfaces_and_extensions_resolve_across_artifacts() {
-    // An object type implementing an interface that no artifact defines.
     let registry = registry_layer();
     let without_interface: Vec<Value> = registry
         .iter()
@@ -321,7 +314,6 @@ fn interfaces_and_extensions_resolve_across_artifacts() {
         "/payload/objectType/implements/0",
     );
 
-    // An interface requirement the implementing type does not meet.
     let mut interface = json_of(INTERFACE);
     interface["payload"]["interface"]["properties"]
         .as_array_mut()
@@ -335,7 +327,6 @@ fn interfaces_and_extensions_resolve_across_artifacts() {
         "/payload/objectType/implements/0",
     );
 
-    // An extension whose target is not installed.
     let mut extension = json_of(EXTENSION);
     extension["payload"]["objectTypeExtension"]["target"] = json!("retail.Item");
     one(
@@ -345,7 +336,6 @@ fn interfaces_and_extensions_resolve_across_artifacts() {
         "/payload/objectTypeExtension/target",
     );
 
-    // An extension member that is not in the tenant namespace.
     let mut extension = json_of(EXTENSION);
     extension["payload"]["objectTypeExtension"]["properties"][0]["id"] = json!("shelf_label");
     one(
@@ -355,7 +345,6 @@ fn interfaces_and_extensions_resolve_across_artifacts() {
         "/payload/objectTypeExtension/properties/0/id",
     );
 
-    // An extension in another tenant's namespace.
     let other = ExtensionNamespace("globex".to_owned());
     one(
         &check_set(&[json_of(EXTENSION)], &registry, Some(&other)),
@@ -369,8 +358,6 @@ fn interfaces_and_extensions_resolve_across_artifacts() {
 fn layer_scope_mismatch_is_reported_at_the_scope() {
     let registry = registry_layer();
 
-    // A tenant-scoped artifact in a registry layer.
-    // Mutating an unreferenced type reports only LAYER_SCOPE_MISMATCH.
     let mut set = registry.clone();
     set[3]["scope"]["tenantId"] = json!("tenant_acme");
     one(
@@ -380,9 +367,6 @@ fn layer_scope_mismatch_is_reported_at_the_scope() {
         "/scope/tenantId",
     );
 
-    // Mutating an interface implemented by a registry type reports both
-    // LAYER_SCOPE_MISMATCH on the interface and INCOMPATIBLE_SCOPE on the
-    // implementing registry type.
     let mut iface_set = registry.clone();
     iface_set[1]["scope"]["tenantId"] = json!("tenant_acme");
     let iface_findings = check_set(&iface_set, &[], None);
@@ -403,7 +387,6 @@ fn layer_scope_mismatch_is_reported_at_the_scope() {
         "expected INCOMPATIBLE_SCOPE on purchasing.Supplier: {iface_findings:#?}"
     );
 
-    // A tenant-layer artifact without a tenant.
     let mut extension = json_of(EXTENSION);
     extension["scope"]
         .as_object_mut()
@@ -416,7 +399,6 @@ fn layer_scope_mismatch_is_reported_at_the_scope() {
         "/scope",
     );
 
-    // Two tenants in one tenant layer.
     let mut other = json_of(EXTENSION);
     other["artifactId"] = json!("acme.retail.Sku.extension.v2.other");
     other["scope"]["tenantId"] = json!("tenant_globex");
@@ -428,8 +410,6 @@ fn layer_scope_mismatch_is_reported_at_the_scope() {
         "/scope/tenantId",
     );
 
-    // A whole layer scoped uniformly to the wrong tenant: every artifact is
-    // compared against the layer's tenant id, not against the first one.
     let mut first = json_of(EXTENSION);
     first["scope"]["tenantId"] = json!("tenant_globex");
     let mut second = first.clone();
@@ -459,8 +439,6 @@ fn layer_scope_mismatch_is_reported_at_the_scope() {
         ]
     );
 
-    // Base-layer scopes are not re-checked, and v1 artifacts are not part of
-    // the v2 model.
     let v1 = json_of(include_str!("../../../fixtures/ir/retail-sku.entity.json"));
     let mut tenant_scoped_v1 = v1;
     tenant_scoped_v1["scope"]["tenantId"] = json!("tenant_acme");
@@ -469,8 +447,6 @@ fn layer_scope_mismatch_is_reported_at_the_scope() {
 
 #[test]
 fn the_set_check_is_fail_closed_alone_and_the_combined_check_reports_once() {
-    // A duplicate property id: the per-artifact check reports it, the set
-    // check alone reports it too, and the combined entry point once.
     let mut sku = json_of(SKU);
     sku["payload"]["objectType"]["properties"]
         .as_array_mut()
@@ -493,7 +469,6 @@ fn the_set_check_is_fail_closed_alone_and_the_combined_check_reports_once() {
     assert_eq!(check_set(&set, &[], None), std::slice::from_ref(&duplicate));
     assert_eq!(check_combined(&set, &[], None), [duplicate]);
 
-    // An EntityIR v2 artifact that does not decode fails the set alone.
     let mut broken = json_of(SUPPLIER);
     broken["payload"]["objectType"]["properties"] = json!("nope");
     let mut set = registry_layer();
@@ -508,9 +483,6 @@ fn the_set_check_is_fail_closed_alone_and_the_combined_check_reports_once() {
         "{found:?}"
     );
 
-    // A v2 payload with no definition member: the set check alone reports
-    // it (no suppression), and the combined entry point reports it exactly
-    // once, though the per-artifact check reports the identical finding.
     let mut empty = json_of(SKU);
     empty["payload"]
         .as_object_mut()
@@ -560,7 +532,6 @@ fn the_combined_entry_point_checks_the_fixture_layers() {
 
 #[test]
 fn a_v2_entity_carries_exactly_one_definition() {
-    // Two definitions: the second is reported.
     let mut artifact = json_of(SKU);
     artifact["payload"]["interface"] = json_of(INTERFACE)["payload"]["interface"].clone();
     assert_eq!(
@@ -568,7 +539,6 @@ fn a_v2_entity_carries_exactly_one_definition() {
         [(ENTITY.to_owned(), "payload.interface".to_owned())]
     );
 
-    // None.
     let mut artifact = json_of(SKU);
     artifact["payload"]
         .as_object_mut()
@@ -579,7 +549,6 @@ fn a_v2_entity_carries_exactly_one_definition() {
         [(ENTITY.to_owned(), "payload".to_owned())]
     );
 
-    // A mutation authority belongs to an object type only.
     let mut artifact = json_of(INTERFACE);
     artifact["payload"]["mutationAuthority"] = json!({ "kind": "generic_action" });
     assert_eq!(
@@ -587,7 +556,6 @@ fn a_v2_entity_carries_exactly_one_definition() {
         [(ENTITY.to_owned(), "payload.mutationAuthority".to_owned())]
     );
 
-    // Each form's member has its shape.
     let mut artifact = json_of(CATALOG);
     artifact["payload"]["propertyTypes"] = json!([]);
     assert_eq!(
@@ -610,7 +578,6 @@ fn a_v2_entity_carries_exactly_one_definition() {
 
 #[test]
 fn new_forms_decode_with_located_failures_and_run_their_local_checks() {
-    // Decode failures are located at the member or element.
     let mut artifact = json_of(CATALOG);
     artifact["payload"]["propertyTypes"][1]["type"] = json!({ "kind": "float" });
     assert_eq!(
@@ -636,7 +603,6 @@ fn new_forms_decode_with_located_failures_and_run_their_local_checks() {
         )]
     );
 
-    // Per-definition rules run on each form.
     let mut artifact = json_of(CATALOG);
     artifact["payload"]["propertyTypes"][1]["name"] = json!("commerce.sku_code");
     assert_eq!(
@@ -665,7 +631,6 @@ fn new_forms_decode_with_located_failures_and_run_their_local_checks() {
         "invalid extension namespace is a per-artifact finding"
     );
 
-    // A `ref` to another catalog is not a per-artifact finding.
     let mut artifact = json_of(CATALOG);
     artifact["payload"]["propertyTypes"][1]["type"] =
         json!({ "kind": "ref", "name": "party.name" });
@@ -695,7 +660,6 @@ fn v2_definitions_are_closed_at_every_level() {
         assert_eq!(found.len(), 1, "{path:?}: {found:?}");
         assert_eq!(found[0].0, ENTITY, "{path:?}");
     }
-    // The property shape inside the object type is closed too.
     let mut artifact = json_of(SKU);
     artifact["payload"]["objectType"]["properties"][0]["unexpected"] = json!(true);
     assert_eq!(

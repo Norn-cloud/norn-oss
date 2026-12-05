@@ -72,7 +72,6 @@ fn granted_principals_get_the_exact_live_answer() {
     let cell = cell(NativeEngine::open_in_memory().unwrap());
     let viewer = get(&cell, &answer_path(), SCOPE, VIEWER);
     assert_eq!(viewer.status, 200, "{}", viewer.body);
-    // The DO smoke compares its answer bytes with this native answer (parity).
     if let Some(out) = std::env::var_os("NORN_CELL_DO_ANSWER_OUT") {
         std::fs::write(out, &viewer.body).unwrap();
     }
@@ -220,8 +219,6 @@ fn traces_disclose_values_only_under_their_own_grant() {
                 .iter()
                 .all(|c| c["restricted"] == false && c["values"].is_object())
         );
-        // The lineage pin covers the principal's population, so each principal
-        // traces its own answer.
         let own = json(&get(&cell, &answer_path(), SCOPE, GUEST));
         let guest = get(&cell, &path, &trace_query(&own, bucket), GUEST);
         assert_eq!(guest.status, 200, "{bucket}: {}", guest.body);
@@ -397,7 +394,6 @@ fn the_configured_lineage_key_serves_authenticated_answers_and_traces() {
     let bucket = answer["rows"].as_object().unwrap().keys().next().unwrap();
     let traced = get(&ours, &trace, &trace_query(&answer, bucket), VIEWER);
     assert_eq!(traced.status, 200, "{}", traced.body);
-    // The same configured key reproduces the handle; another stage's does not.
     let again = json(&get(
         &cell_configured(Some(key)).unwrap(),
         &answer_path(),
@@ -429,7 +425,6 @@ fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
     let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
     let scope = analytics::analytics_scope();
     {
-        // The previous provisioning: a model-only store and one K1 commit.
         let object = analytics::object_type().unwrap();
         let model = norn_cell::Model::from_definitions(std::slice::from_ref(&object), &[]).unwrap();
         let mut old = norn_cell::CellStore::from_engine(open(), model).unwrap();
@@ -457,7 +452,6 @@ fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
         .unwrap();
     assert_eq!((v1.version, v1.commit_seq), (1, 2));
     drop(upgraded);
-    // A second open is a no-op.
     let reopened = analytics::provision(open(), &scope).unwrap();
     assert_eq!(reopened.store.verified_head().unwrap().commits, 2);
     assert_eq!(
@@ -470,9 +464,6 @@ fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
         v1
     );
     drop(reopened);
-    // The rows answer as a fresh cell's do, and the catalog read serves v1.
-    // Only the ledger-bound revision hash and the lineage handle keyed by it
-    // differ: the upgraded cell's history is K1, then v1.
     let served = cell(open());
     let history_free = |body: &str| {
         let mut answer: Value = serde_json::from_str(body).unwrap();

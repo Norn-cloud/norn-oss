@@ -247,8 +247,6 @@ pub(crate) fn infer(
         Expr::Compare { op, left, right } => infer_compare(*op, left, right, scope, binders),
         Expr::Logical { op, left, right } => {
             let l = infer(left, scope, binders)?;
-            // The right operand runs only when `left` is true (`&&`) or
-            // false (`||`), so it sees the reads that outcome proves non-null.
             let narrowed = narrowed_scope(left, *op == LogicalOp::And, scope);
             let r = infer(right, narrowed.as_ref().unwrap_or(scope), binders)?;
             if !matches!(l, ValueSchema::Boolean { .. })
@@ -496,7 +494,6 @@ fn infer_compare(
             ));
         }
     } else if temporal_kind(left).is_some() && temporal_kind(left) == temporal_kind(right) {
-        // Same-kind parsed temporal values order semantically.
     } else if !l.is_numeric() || !r.is_numeric() {
         return Err(ExprError::new(
             "NORN-FLOW-EXPRESSION",

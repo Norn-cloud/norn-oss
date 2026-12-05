@@ -128,7 +128,6 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
             if message.contains("not a flow installs over the active model")
     ));
 
-    // An unused id is required without an expected revision.
     let again = change(
         "studio.dashboard.a",
         1,
@@ -150,7 +149,6 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
             ..
         })
     ));
-    // A stale expected revision conflicts and changes nothing.
     let stale = change(
         "studio.dashboard.a",
         3,
@@ -268,7 +266,6 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
         []
     );
 
-    // The export journal carries each revision; a restore rebuilds them.
     let records: Vec<_> = (1..=5)
         .map(|seq| store.export_record(seq).expect("journal").expect("record"))
         .collect();
@@ -286,7 +283,6 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
     }
     exporter.verify().await.expect("verify");
     let restored_path = directory.path().join("restored.sqlite");
-    // CELL-ID-RESTORE: restore names the source's logical identity.
     let bindings = BTreeMap::from([
         ("scope".to_owned(), SCOPE.to_owned()),
         ("cell_id".to_owned(), records[0].bindings["cell_id"].clone()),
@@ -383,7 +379,6 @@ fn provisioning_reopen_adds_the_retained_table_to_an_older_file() {
             .expect("fresh provisioning"),
     );
 
-    // An older file: the retained table is absent.
     let engine = open();
     engine
         .definition_writes(|| engine.execute_batch(r#"DROP TABLE "_norn_retained_definition""#))

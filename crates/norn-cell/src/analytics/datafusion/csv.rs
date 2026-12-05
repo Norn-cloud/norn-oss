@@ -190,7 +190,6 @@ fn next_bounded(
             if parse.content {
                 return parse.finish().map(Some);
             }
-            // A blank line: skipped.
             parse.fields.clear();
             parse.field.clear();
             parse.width = 0;

@@ -147,8 +147,6 @@ type ReaCase = (&'static str, &'static str, Value);
 /// Records every core REA invariant admits.
 fn rea_admitted() -> Vec<ReaCase> {
     vec![
-        // Depleted resource (0), monetary resource, positive commitment/hold/event,
-        // signed credit & debit ledger effects, positive claim.
         (
             "test.Holding",
             "h-zero",
@@ -189,8 +187,6 @@ fn rea_admitted() -> Vec<ReaCase> {
             "inv-1",
             json!({"amount":250.25,"currency":"USD","due_date":"2026-12-31"}),
         ),
-        // Omitting one nullable measure key while supplying the other satisfies
-        // single_measure; omitting both violates it.
         (
             "test.Holding",
             "h-unit-only",
@@ -486,9 +482,6 @@ fn core_physics_hold_escrow_measure_and_lifecycle_enforce_at_commit() -> TestRes
         ], vec![add_link(&hold1, "resource", &res)]))
     .map_err(|err| format!("first 60-unit hold must admit: {err:?}"))?;
 
-    // A hold with mismatched unit against its resource is refused by
-    // core.Hold.measure_matches_resource; a second 60-unit open hold exceeds the
-    // 100 balance (60 + 60 > 100) and is refused.
     for (hold, quantity, unit, law) in [
         (&bad_unit, 10, "kg", "core.Hold.measure_matches_resource"),
         (
@@ -507,7 +500,6 @@ fn core_physics_hold_escrow_measure_and_lifecycle_enforce_at_commit() -> TestRes
         assert_eq!(violated_law_id(&refusal), Some(law), "{}", hold.key);
     }
 
-    // Releasing hold-1 frees its 60 units so hold-2 admits; reopening hold-1 is refused by core.Hold lifecycle.
     let h1_ver = cell.load(&hold1).map_err(|e| format!("{e:?}"))?.version;
     cell.commit(CellCommit {
         writes: vec![
@@ -560,9 +552,6 @@ fn core_physics_valued_event_balance_and_currency_enforce_at_commit() -> TestRes
         )?]))
     .map_err(|e| format!("seed resource: {e:?}"))?;
 
-    // Unbalanced postings (+100 / -90) are refused by core.ValuedEvent.effects_balance;
-    // mixed currency (+100 EGP / -100 USD) by core.ValuedLedgerEffect.currency_matches_event;
-    // balanced same-currency (+100 USD / -100 USD) admits cleanly.
     for (suffix, dr_currency, cr_amount, violated) in [
         (
             "unbal",
@@ -625,9 +614,6 @@ fn core_physics_reversal_measure_and_commitment_lifecycle_enforce_at_commit() ->
         ], vec![add_link(&orig, "resource", &res)]))
     .map_err(|e| format!("seed original event: {e:?}"))?;
 
-    // A reversal flag without a reverses link is refused; a reversal with a
-    // mismatched quantity is refused; an exact reversal admits; reversing that
-    // reversal is refused.
     let rev = FactKey::new("test.ValuedDelivery", "ev-rev");
     for (key, minute, quantity, reverses, violated) in [
         (

@@ -252,7 +252,6 @@ impl Plan {
                     links,
                 },
             );
-            // Every required target gets a planned type that implements it.
             for link in plan.types[&name].links.iter().filter(|l| required(l)) {
                 let target = link["target"].as_str().expect("target").to_owned();
                 if plan.choice.contains_key(&target) {
@@ -690,7 +689,7 @@ fn ledger_lending_cell_admits_and_refuses() {
 }
 
 #[test]
-#[ignore = "reads an OWL import fetched by pin; run in a disposable sandbox with NORN_OWL_EMIT_DIR and NORN_LENDING_MODE"]
+#[ignore = "tracked in #143: reads an OWL import fetched by pin; run in a disposable sandbox with NORN_OWL_EMIT_DIR and NORN_LENDING_MODE"]
 fn owl_lending_cell() {
     let dir = std::env::var("NORN_OWL_EMIT_DIR").expect("NORN_OWL_EMIT_DIR: an owl --emit-dir");
     let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(
@@ -702,7 +701,6 @@ fn owl_lending_cell() {
     let ontology = std::env::var("NORN_LENDING_MODE").map_or(true, |mode| mode != "plain");
     let loans = std::env::var("NORN_LENDING_LOANS").map_or(200, |n| n.parse().expect("count"));
     if let Ok(path) = std::env::var("NORN_LENDING_DUMP") {
-        // The installed definitions, for a Studio rendering of the cell.
         let plan = Plan::new(&vocabulary, &FIBO);
         let set = definitions(&vocabulary, &plan, &FIBO, ontology);
         std::fs::write(&path, serde_json::to_string(&set).expect("set")).expect("dump");

@@ -87,8 +87,6 @@ fn fixtures_cover_one_to_one_one_to_many_and_many_to_many() {
         object_type(3),
     );
 
-    // 1:N with an inverse pair: each order has one customer; a customer has
-    // many orders through the inverse role.
     let customer = link(&order, "customer");
     assert_eq!(
         (customer.cardinality.to, customer.cardinality.from),
@@ -101,7 +99,6 @@ fn fixtures_cover_one_to_one_one_to_many_and_many_to_many() {
         Some("orders")
     );
 
-    // 1:1.
     let account = link(&profile, "account");
     assert_eq!(
         (account.cardinality.to, account.cardinality.from),
@@ -112,7 +109,6 @@ fn fixtures_cover_one_to_one_one_to_many_and_many_to_many() {
         Some("billing_profile")
     );
 
-    // N:M with link properties.
     let members = link(&project, "members");
     assert_eq!(
         (members.cardinality.to, members.cardinality.from),
@@ -128,11 +124,9 @@ fn fixtures_cover_one_to_one_one_to_many_and_many_to_many() {
     assert_eq!(link(&order, "backed_by").target.as_str(), "meta.Table");
     assert_eq!(link(&table, "derived_from").target.as_str(), "meta.Table");
 
-    // Invariants.
     assert_eq!(order.invariants[0].id.as_str(), "non_negative_total");
     assert_eq!(order.invariants[0].expression.as_str(), "self.total >= 0");
 
-    // A required link on an interface, and an extension link.
     let interface: InterfaceDef = serde_json::from_str(INTERFACES[0].1).expect("decodes");
     assert_eq!(interface.links[0].target.as_str(), "party.Party");
     assert!(interface.links[0].cardinality.required);
@@ -179,7 +173,6 @@ fn optional_members_may_be_omitted_but_not_null() {
     assert!(!decodes::<ObjectTypeExtension>(
         &serde_json::json!({ "namespace": "acme", "target": "crm.Customer", "links": null })
     ));
-    // Every optional member omitted.
     assert!(decodes::<ObjectTypeDef>(
         &serde_json::json!({ "name": "commerce.SalesOrder",
         "links": [{ "id": "customer", "target": "crm.Customer", "cardinality": cardinality }] })
@@ -190,7 +183,6 @@ fn optional_members_may_be_omitted_but_not_null() {
 fn closed_shapes_reject_unknown_and_missing_members() {
     let with_link = |link: serde_json::Value| serde_json::json!({ "name": "commerce.SalesOrder", "links": [link] });
     for link in [
-        // Both ends are declared; there is no ambient default.
         serde_json::json!({ "id": "customer", "target": "crm.Customer", "cardinality": { "to": "one" } }),
         serde_json::json!({ "id": "customer", "target": "crm.Customer" }),
         serde_json::json!({ "id": "customer", "cardinality": { "to": "one", "from": "many" } }),
@@ -198,7 +190,6 @@ fn closed_shapes_reject_unknown_and_missing_members() {
             "cardinality": { "to": "single", "from": "many" } }),
         serde_json::json!({ "id": "customer", "target": "crm.Customer",
             "cardinality": { "to": "one", "from": "many", "min": 1 } }),
-        // One target, never a list; the source is the declaring type.
         serde_json::json!({ "id": "customer", "target": ["crm.Customer"],
             "cardinality": { "to": "one", "from": "many" } }),
         serde_json::json!({ "id": "customer", "from": "commerce.SalesOrder", "target": "crm.Customer",
@@ -207,7 +198,6 @@ fn closed_shapes_reject_unknown_and_missing_members() {
         let value = with_link(link);
         assert!(!decodes::<ObjectTypeDef>(&value), "{value} is rejected");
     }
-    // An interface requirement names no inverse and no link properties.
     for member in [
         ("inverse", serde_json::json!("orders")),
         ("properties", serde_json::json!([])),
@@ -218,7 +208,6 @@ fn closed_shapes_reject_unknown_and_missing_members() {
         let value = serde_json::json!({ "name": "commerce.Order", "links": [requirement] });
         assert!(!decodes::<InterfaceDef>(&value), "{value} is rejected");
     }
-    // An invariant needs an expression and a message.
     for invariant in [
         serde_json::json!({ "id": "x", "expression": "true" }),
         serde_json::json!({ "id": "x", "message": "m" }),
@@ -227,7 +216,6 @@ fn closed_shapes_reject_unknown_and_missing_members() {
         let value = serde_json::json!({ "name": "commerce.SalesOrder", "invariants": [invariant] });
         assert!(!decodes::<ObjectTypeDef>(&value), "{value} is rejected");
     }
-    // An extension adds no invariants.
     assert!(!decodes::<ObjectTypeExtension>(&serde_json::json!({
         "namespace": "acme", "target": "crm.Customer",
         "invariants": [{ "id": "acme__x", "expression": "true", "message": "m" }]

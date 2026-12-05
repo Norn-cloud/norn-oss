@@ -51,7 +51,6 @@ fn get(host: &Demo, path: &str, query: &str, auth: Option<&str>) -> (u16, Value)
 fn viewer_reads_the_admitted_demo_definitions() {
     let host = host(NativeEngine::open_in_memory().unwrap());
     let raw = call(&host, "GET", "/v1/definitions", SCOPE, VIEWER);
-    // The DO smoke compares its body bytes with this native body (parity).
     if let Some(out) = std::env::var_os("NORN_CELL_DO_PARITY_OUT") {
         std::fs::write(out, &raw.body).unwrap();
     }
@@ -129,7 +128,6 @@ fn malformed_requests_and_other_routes_refuse_without_reading() {
 
 #[test]
 fn reprovisioning_a_restarted_cell_reopens_the_same_revision() {
-    // Exclusive to this run and removed on drop, including after a failure.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let open = || NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap();
@@ -177,8 +175,6 @@ fn demo_rows_are_withheld_for_a_viewer_and_read_by_an_admin() {
     assert_eq!(ids(&viewer), expected);
     assert_eq!(ids(&admin), expected);
     assert_eq!(viewer["total"], admin["total"]);
-    // The catalog counts each type as its list does, for the same caller;
-    // an anonymous caller is refused the catalog, counts and all.
     for (auth, page) in [(guest, &viewer), (VIEWER, &admin)] {
         let (status, catalog) = get(&demo, "/v1/definitions", SCOPE, auth);
         assert_eq!(status, 200, "{catalog}");
@@ -195,7 +191,6 @@ fn demo_rows_are_withheld_for_a_viewer_and_read_by_an_admin() {
         assert_eq!(record["withheld"], Value::Bool(false));
         assert!(record["values"]["display_name"].is_string());
     }
-    // A filter never matches a withheld row; the admin's narrows.
     let filtered = |auth| {
         get(
             &demo,
@@ -265,7 +260,6 @@ fn object_links_and_lineage_routes_dispatch() {
     assert_eq!(page["id"], "SYN-PARTY-01");
     assert_eq!(page["items"].as_array().unwrap().len(), 0);
     assert!(page["next"].is_null());
-    // The demo rows were seeded, not mapped from a source: no lineage to show.
     let (status, lineage) = get(
         &demo,
         "/v1/objects/canon.Party/SYN-PARTY-01/lineage",
@@ -431,9 +425,6 @@ fn studio_object_refusals_match_the_served_routes() {
 
 /// Served routes the `OpenAPI` document does not describe, each with its reason.
 const UNDOCUMENTED: &[server::Route] = &[
-    // Served only by the published host's entry point, for the access view:
-    // the dev host and `server::handle` refuse it. Its document types live in
-    // this crate, outside the generated contract.
     server::Route::Access,
     server::Route::SourceSync,
     server::Route::UploadBegin,
@@ -467,8 +458,6 @@ fn concrete(template: &str) -> String {
 /// does not serve, and each route's method is the one the router accepts.
 #[test]
 fn every_served_route_is_documented_or_named_as_undocumented() {
-    // `Route` and `Route::ALL` come from one list (`routes!`), so every
-    // variant is in `ALL`, once.
     let document: Value =
         serde_json::from_str(&norn_api::openapi::openapi_json().unwrap()).unwrap();
     let documented: std::collections::BTreeSet<(String, String)> = document["paths"]
@@ -499,12 +488,10 @@ fn every_served_route_is_documented_or_named_as_undocumented() {
     for &route in server::Route::ALL {
         let (method, template) = route.signature();
         let path = concrete(template);
-        // Each template names its own route, so the list and the router agree.
         assert_eq!(server::Route::of(&path), Some(route), "{template}");
         if UNDOCUMENTED.contains(&route) {
             continue;
         }
-        // The router serves the route on its method, and only on it.
         let served = call(&demo, method, &path, SCOPE, VIEWER);
         let code: Value = serde_json::from_str(&served.body).unwrap();
         assert!(
@@ -518,8 +505,6 @@ fn every_served_route_is_documented_or_named_as_undocumented() {
         assert_eq!(refused.status, 405, "{other} {template}: {}", refused.body);
     }
 
-    // A path the list does not name is not served, and neither is the one
-    // route this dispatch leaves to the published host's entry point.
     for path in [
         "/v1/nothing",
         "/v1/access",

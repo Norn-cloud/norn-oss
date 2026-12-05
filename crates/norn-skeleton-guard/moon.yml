@@ -20,12 +20,16 @@ tasks:
       - "**/*"
       - "/verification/**/*"
       - "/.github/workflows/**/*"
+    options:
+      mutex: guard-cargo
   clippy:
     command: "cargo clippy --locked --all-targets -- -D warnings"
     inputs:
       - "**/*"
       - "/verification/**/*"
       - "/.github/workflows/**/*"
+    options:
+      mutex: guard-cargo
   doc:
     script: |
       set -euo pipefail
@@ -34,3 +38,5 @@ tasks:
       - "**/*"
       - "/verification/**/*"
       - "/.github/workflows/**/*"
+    options:
+      mutex: guard-cargo

@@ -58,8 +58,6 @@ fn types() -> Vec<norn_ir::ObjectTypeDef> {
     ]
 }
 
-// Only the dense-order derivation scenarios declare this additional required
-// stored value. It is produced by the action, not an EntityIR computed field.
 fn types_with_derived_idx() -> Vec<norn_ir::ObjectTypeDef> {
     let mut definitions = types();
     definitions
@@ -574,8 +572,6 @@ impl CellHost for RacingNative {
             if let Some(authorized) = &self.revoke_child_authorization {
                 authorized.store(false, Ordering::SeqCst);
             }
-            // The inner commit is the competing writer's winner. Surface the
-            // CAS loss to the caller so it exercises replay-after-race.
             return Err(CommitError::Conflict {
                 key,
                 expected,
@@ -1565,8 +1561,6 @@ fn mixed_row_operations_apply_original_versions_once_and_commit_final_order() {
         2,
         "the added and removed child links share the parent commit"
     );
-    // The updated and reordered row-a retains its membership link; only
-    // the added row-c and removed row-b write links in this commit.
     let added_link = LinkKey::new(parent_key(), COLLECTION, row_key("row-c"));
     let removed_link = LinkKey::new(parent_key(), COLLECTION, row_key("row-b"));
     let linked: BTreeSet<_> = receipt.linked.iter().map(|write| &write.key).collect();
@@ -1739,7 +1733,6 @@ impl CellHost for PreparedRowsHost {
         assert!(commit.reads.iter().any(|read| read.key == guard_key()));
         assert_eq!(commit.link_reads.len(), 1);
         match self.interference {
-            // Model a perimeter adapter appending a ledger audit event.
             PreparationInterference::ExtraEvent => {
                 commit.events.push(FactEvent::CommandEnqueued {
                     command_id: "perimeter-audit".to_owned(),
@@ -2175,8 +2168,6 @@ fn owned_rows_and_declared_dependencies_share_the_record_budget() {
     let maximum = norn_ir::ResourceLimitProfile::norn_limits_v1()
         .slice
         .max_records;
-    // The existing owned-row budget charges the manifest and current child;
-    // the declared single guard consumes one more record before its flag list.
     let remaining = maximum
         .checked_sub(3)
         .expect("profile admits owned snapshot and guard");

@@ -693,7 +693,6 @@ fn unchanged_quality_findings_refresh_evidence_without_rewriting_the_object() {
     let catalog = TypeCatalog::new(&types);
     let key = FactKey::new(ITEM, "quality-invalid");
     let values = |amount| object(json!({"item_id":key.key, "amount":amount}));
-    // Quality-invalid values are allowed by the raw command path.
     let mut observed = seed_observed_cell(types.to_vec(), &[(&key, &values(0))]);
     assert_eq!(observed.load(&key).unwrap().values, Some(values(0)));
     let mut previous: Option<DataQualityFinding> = None;
@@ -1142,9 +1141,6 @@ fn omitted_nullable_default_is_evaluated_and_observed_value_is_retained() {
     assert!(command_cell.load(&key).unwrap().values.is_none());
     assert_eq!(command_cell.ledger(), []);
 
-    // Seed a legacy/incomplete host value before attaching the model. The
-    // observation path must materialize the same default, report the finding,
-    // and retain exactly that value.
     let mut observation_cell: ObservationCell = MemoryCell::new(|_| JsonObject::new());
     observation_cell
         .commit(create_commit(key.clone(), JsonObject::new()))
@@ -1828,8 +1824,6 @@ fn observed_aggregate_shares_one_invariant_fuel_budget_and_commits_nothing_on_ex
 fn observed_findings_count_toward_the_existing_event_budget() {
     let limit = norn_kernel::EnvelopeLimits::V1.max_events;
     assert_eq!(limit, 32);
-    // Leave room for the aggregate modification and observation receipt so
-    // preparation reaches the two invariant findings before exceeding the cap.
     let changed_fields = usize::try_from(limit).unwrap() - 2;
     let extra_fields = changed_fields - 2;
     let mut properties = vec![
@@ -3290,14 +3284,12 @@ fn law_exception_reading_links_rechecks_on_target_mutation_and_supports_observat
     let doc = FactKey::new(DOC, "d");
     let line = FactKey::new(SPECIAL_LINE, "l");
 
-    // Unlinked line: `when: self.doc != null` is false, so exception link read is skipped.
     cell.commit(commit_writes(vec![put_new(
         SPECIAL_LINE,
         "unlinked",
         json!({"amount": 500}),
     )?]))?;
 
-    // Linked line: `doc.limit == 1000` satisfies `high_limit_doc` exception, lifting the cap.
     cell.commit(commit_writes_and_links(
         vec![
             put_new(DOC, "d", json!({"limit": 1000}))?,
@@ -3306,7 +3298,6 @@ fn law_exception_reading_links_rechecks_on_target_mutation_and_supports_observat
         vec![add_link(&line, "doc", &doc)],
     ))?;
 
-    // Lowering `doc.limit` revokes the exception and refuses the target mutation with link + operand evidence.
     let lowered = cell.commit(put_commit(
         doc,
         FactVersion(1),
@@ -3329,7 +3320,6 @@ fn law_exception_reading_links_rechecks_on_target_mutation_and_supports_observat
         Some(&RuntimeValue::Number(norn_ir::Decimal::parse("50")?))
     );
 
-    // Observed snapshot path: lifted write records zero findings; unexcepted write records a finding.
     let mut obs_law = serde_json::to_value(direct_amount_law())?;
     obs_law["payload"]["exceptions"] = json!([law_exception(
         "vip",
@@ -3414,7 +3404,6 @@ fn val_exact_invariants_admit_and_evaluate_temporal_functions_with_decimals()
         }
     }
 
-    // Negative control: bare division alongside temporal/decimal still refuses at admission.
     let bad_def: ObjectTypeDef = serde_json::from_value(json!({
         "name": ITEM,
         "properties": [
@@ -3882,7 +3871,6 @@ fn law_plan_follows_law_content_across_catalogs_of_one_definition_work() {
     let work = first.definition_work();
     assert_eq!(violated(&first), 1);
     assert_eq!(violated(&first.clone()), 1);
-    // An equal law set at other addresses reuses the plan.
     let copied = strict.clone();
     let again = catalog(&types, &interfaces)
         .with_definition_work(std::sync::Arc::clone(&work))
@@ -3895,7 +3883,6 @@ fn law_plan_follows_law_content_across_catalogs_of_one_definition_work() {
             .len(),
         1
     );
-    // No laws, or another law, over the same work never inherits it.
     let unbound = catalog(&types, &interfaces).with_definition_work(std::sync::Arc::clone(&work));
     assert_eq!(violated(&unbound), 0);
     let mut relaxed = serde_json::to_value(direct_amount_law()).expect("law");
@@ -3907,7 +3894,6 @@ fn law_plan_follows_law_content_across_catalogs_of_one_definition_work() {
         .with_governing_laws(&relaxed);
     assert_eq!(violated(&other), 0);
     assert_eq!(violated(&first), 1);
-    // Rebinding a clone's laws starts its own plan.
     assert_eq!(violated(&first.clone().with_governing_laws(&relaxed)), 0);
 }
 

@@ -488,14 +488,11 @@ mod tests {
             Err(Denied::BodyMismatch)
         );
         assert_eq!(verified.body(b""), Err(Denied::BodyMismatch));
-        // A declared digest swapped for another body's breaks the signature.
         let swapped = credential.replace(&digest(), &body_digest(b"{}"));
         assert_eq!(
             keyring.verify_head(&swapped, OP, NOW),
             Err(Denied::BadSignature)
         );
-        // A forged signature under a key id the keyring holds is refused
-        // from the head alone, as are an unknown key and an expired one.
         let forged = issuer("k1", 9).mint(&tenant("a"), OP, BODY, NOW);
         assert_eq!(
             keyring.verify_head(&forged, OP, NOW),
@@ -510,7 +507,6 @@ mod tests {
             keyring.verify_head(&credential, OP, NOW + CREDENTIAL_LIFETIME_MS),
             Err(Denied::Expired)
         );
-        // A digest that is not lowercase hex SHA-256 is not a credential.
         let declared = digest();
         for bent in [
             declared.to_uppercase(),
@@ -566,7 +562,6 @@ mod tests {
             keyring.verify(&padded, OP, &digest(), NOW),
             Err(Denied::Malformed)
         );
-        // The retired `nolap1` format carried no digest: it is not one of these.
         let retired = credential.replacen("nolap2", "nolap1", 1);
         for junk in [
             "",
@@ -607,7 +602,6 @@ mod tests {
             only_new.verify(&by_new, OP, &digest(), NOW),
             Ok(tenant("a"))
         );
-        // The same key id with another key does not verify the old credentials.
         let impostor = Keyring::parse(&issuer("old", 3).public_spec()).unwrap();
         assert_eq!(
             impostor.verify(&by_old, OP, &digest(), NOW),

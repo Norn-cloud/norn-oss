@@ -492,7 +492,6 @@ pub fn effective_lifecycles_with_interfaces<'a>(
     let mut machines: BTreeMap<PropertyId, Option<Lifecycle>> = BTreeMap::new();
     let mut seen_interfaces: BTreeSet<&'a str> = BTreeSet::new();
     let mut interface_cache: InterfaceLifecycleCache<'a> = BTreeMap::new();
-    // Root first; `visible` is the type and its supertypes, nearest first.
     for depth in (0..chain.len()).rev() {
         let visible = chain.get(depth..).unwrap_or(&[]);
         let Some(def) = visible.first() else {

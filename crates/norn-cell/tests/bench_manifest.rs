@@ -87,7 +87,7 @@ fn env_u64(name: &str, default: u64) -> u64 {
 }
 
 #[test]
-#[ignore = "requires the BPI 2019 log flattened outside the checkout"]
+#[ignore = "tracked in #143: requires the BPI 2019 log flattened outside the checkout"]
 fn bpi_2019_through_one_manifest() {
     let path = std::env::var("NORN_BENCH_BPI_CSV").expect("flattened log path");
     let threads = u32::try_from(env_u64("NORN_BENCH_THREADS", 4)).expect("threads");
@@ -234,8 +234,6 @@ fn bpi_2019_through_one_manifest() {
     let commit = at.elapsed();
     let total = started.elapsed();
     let rows = response.load.rows + response.load.rejected;
-
-    // The per-row path on the first rows of the same log, for the same laws.
     let baseline = (per_row > 0).then(|| per_row_rate(&mut cell, &path, per_row));
     println!(
         "BENCH-MANIFEST {}",
@@ -288,7 +286,6 @@ fn per_row_rate(cell: &mut Cell, path: &str, limit: u64) -> serde_json::Value {
             if value.is_empty() {
                 continue;
             }
-            // A decimal field is a JSON number in the source, as an extract carries it.
             let value = if name == "net_worth" {
                 serde_json::from_str(&value).unwrap_or_else(|_| json!(value))
             } else {

@@ -80,7 +80,6 @@ fn allowlisted_file_growing_by_one_line_fails_and_shrinking_passes() {
         Vec::<Violation>::new()
     );
 
-    // Growing by +1 line fails closed.
     write_file(dir.path(), rel, &repeat_lines(ceiling.saturating_add(1)));
     let grew = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
     assert_eq!(rules_of(&grew), ["loc-cap-exceeded"], "{}", render(&grew));
@@ -91,12 +90,10 @@ fn allowlisted_file_growing_by_one_line_fails_and_shrinking_passes() {
         render(&grew)
     );
 
-    // Shrinking by -1 line is accepted.
     write_file(dir.path(), rel, &repeat_lines(ceiling.saturating_sub(1)));
     let shrunk = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
     assert!(shrunk.is_empty(), "{}", render(&shrunk));
 
-    // Dropping below the 1,000 cap is also accepted.
     write_file(dir.path(), rel, &repeat_lines(10));
     let tiny = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
     assert!(tiny.is_empty(), "{}", render(&tiny));
@@ -104,29 +101,24 @@ fn allowlisted_file_growing_by_one_line_fails_and_shrinking_passes() {
 
 #[test]
 fn non_test_loc_excludes_cfg_test_items_and_test_files_accurately() {
-    // Inline #[cfg(test)] mod tests at the end does not count toward non-test LOC.
     let mut with_tail_tests = repeat_lines(MAX_NON_TEST_LOC);
     with_tail_tests.push_str("#[cfg(test)]\nmod tests {\n");
     with_tail_tests.push_str(&repeat_lines(500));
     with_tail_tests.push_str("}\n");
     assert_eq!(non_test_loc(&with_tail_tests), MAX_NON_TEST_LOC);
 
-    // An external `#[cfg(test)] mod sub_tests;` near the top must NOT hide
-    // production code below it.
     let top_decl = format!(
         "#[cfg(test)]\nmod sub_tests;\n{}",
         repeat_lines(MAX_NON_TEST_LOC.saturating_add(5))
     );
     assert_eq!(non_test_loc(&top_decl), MAX_NON_TEST_LOC.saturating_add(5));
 
-    // A `#[cfg(test)]` string inside a comment or string literal must not stop counting.
     let commented = format!(
         "// #[cfg(test)]\nconst S: &str = \"#[cfg(test)]\\nmod fake {{}}\";\n{}",
         repeat_lines(10)
     );
     assert_eq!(non_test_loc(&commented), 12);
 
-    // Integration tests under tests/ and #[cfg(test)]-only submodules are excluded.
     let dir = tempfile::tempdir().expect("tempdir");
     write_file(
         dir.path(),
@@ -373,7 +365,6 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
     let over = MAX_NON_TEST_LOC.saturating_add(5);
     let body = repeat_lines(over);
 
-    // Struct field `#[cfg(test)]` followed by >1,000 production lines.
     let struct_field = format!("struct S {{\n    #[cfg(test)]\n    _x: (),\n}}\n{body}");
     assert!(
         non_test_loc(&struct_field) > MAX_NON_TEST_LOC,
@@ -381,7 +372,6 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
         non_test_loc(&struct_field)
     );
 
-    // Enum variant `#[cfg(test)]` followed by >1,000 production lines.
     let enum_variant = format!("enum E {{\n    #[cfg(test)]\n    Variant,\n}}\n{body}");
     assert!(
         non_test_loc(&enum_variant) > MAX_NON_TEST_LOC,
@@ -389,7 +379,6 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
         non_test_loc(&enum_variant)
     );
 
-    // Function parameter `#[cfg(test)]` followed by >1,000 lines in fn body.
     let mut fn_body = String::new();
     for idx in 0..over {
         writeln!(fn_body, "    let _v_{idx} = {idx};").expect("write stmt");
@@ -401,7 +390,6 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
         non_test_loc(&fn_param)
     );
 
-    // Closure parameter `#[cfg(test)]` followed by >1,000 lines in closure body.
     let closure_param =
         format!("pub fn wrap() {{\n    let _f = |#[cfg(test)] _x: ()| {{\n{fn_body}    }};\n}}\n");
     assert!(
@@ -410,7 +398,6 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
         non_test_loc(&closure_param)
     );
 
-    // Same-line production code next to a `#[cfg(test)]` item still counts.
     let same_line =
         "const A: usize = 1; #[cfg(test)] mod t {}\n#[cfg(test)] mod u {} const B: usize = 2;\n";
     assert_eq!(non_test_loc(same_line), 2);
@@ -422,7 +409,6 @@ fn dual_included_and_src_tests_production_files_are_not_exempted() {
     let baseline = loc_baseline_json(&BTreeMap::new()).to_string();
     let over_body = repeat_lines(MAX_NON_TEST_LOC.saturating_add(5));
 
-    // Dual-included production file: `pub mod huge;` + `#[cfg(test)] #[path = "huge.rs"] mod _alias;`.
     write_file(
         dir.path(),
         "crates/foo/src/lib.rs",
@@ -430,7 +416,6 @@ fn dual_included_and_src_tests_production_files_are_not_exempted() {
     );
     write_file(dir.path(), "crates/foo/src/huge.rs", &over_body);
 
-    // Production file under `crates/foo/src/tests/big.rs` reached via `pub mod tests;`.
     write_file(dir.path(), "crates/foo/src/tests/mod.rs", "pub mod big;\n");
     write_file(dir.path(), "crates/foo/src/tests/big.rs", &over_body);
 
@@ -477,9 +462,6 @@ fn inline_path_and_cfg_attr_path_mods_cannot_be_exempted_by_test_decoy() {
     let baseline = loc_baseline_json(&BTreeMap::new()).to_string();
     let over_body = repeat_lines(MAX_NON_TEST_LOC.saturating_add(5));
 
-    // Inline `#[path = "real"] pub mod a { pub mod huge; }` + `#[cfg(test)] #[path = "real/huge.rs"] mod _decoy;`,
-    // inline `#[cfg_attr(all(), path = "real_cfg")] pub mod b { pub mod huge_cfg; }` + decoy,
-    // and out-of-line `#[cfg_attr(all(), path = "...")]` / `#[cfg_attr(true, path = "...")]` + decoys.
     write_file(
         dir.path(),
         "crates/foo/src/lib.rs",
@@ -553,7 +535,6 @@ fn inline_path_and_cfg_attr_path_mods_cannot_be_exempted_by_test_decoy() {
         );
     }
 
-    // Malformed `cfg_attr` on a `mod` item fails closed.
     let bad_dir = tempfile::tempdir().expect("tempdir");
     write_file(
         bad_dir.path(),

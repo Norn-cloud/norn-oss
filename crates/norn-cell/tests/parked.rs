@@ -126,7 +126,6 @@ fn a_parked_question_never_blocks_the_fifo_head() {
         &mut cell,
         vec![command("q1", question()), command("t1", tool())],
     );
-    // `norn.question@1` parks outside the FIFO queue; `t1` is still at the FIFO head.
     let head = cell.store().read().head_command().unwrap().unwrap();
     assert_eq!(head.command.command_id, "t1");
     assert_eq!(head.queue, Queue::Fifo);
@@ -157,14 +156,11 @@ fn a_parked_decision_never_blocks_the_fifo_head() {
         vec![command("ask", decision()), command("notify", tool())],
     );
     assert_eq!(cell.store().read().parked_commands().unwrap().len(), 1);
-    // The decision was enqueued first, yet the head is the tool call.
     let performed = cell.perform().unwrap().expect("the tool call is performed");
     assert_eq!(performed.command.0, "notify");
     consume(&mut cell, "notify").unwrap();
-    // With the tool call consumed, the queue is empty: the decision is never performed.
     assert!(cell.perform().unwrap().is_none());
     assert_eq!(cell.claim_perform().unwrap(), ClaimOutcome::Empty);
-    // The decision completes out of order whenever the cell resolves it.
     settle(&mut cell, "ask", 1, answer("approve")).unwrap();
     assert_eq!(cell.store().read().parked_commands().unwrap(), []);
 }
@@ -177,7 +173,6 @@ fn non_parked_commands_keep_strict_fifo() {
         vec![command("first", tool()), command("second", tool())],
     );
     let second = command("second", tool());
-    // The second command can be completed only after the first.
     assert!(
         cell.complete_perform(&second, answer("x"))
             .unwrap()
@@ -217,7 +212,6 @@ fn concurrent_decide_and_expire_complete_a_parked_command_once() {
         1,
         "one recorded result"
     );
-    // Replay: the delivery is consumed exactly once.
     assert!(not_pending(&consume(&mut cell, "ask")));
     assert!(not_pending(&settle(&mut cell, "ask", 1, answer("approve"))));
 }
@@ -249,7 +243,6 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
         .unwrap();
         let approve = RuntimeValue::Object(answer("approve"));
         assert!(store.record_parked_apart("ask", 1, &approve).unwrap());
-        // Crash after the result is recorded, before its delivery is consumed.
     }
     {
         let mut cell = open_at(&path);
@@ -271,7 +264,6 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
             Settlement::Recorded,
         )
         .unwrap();
-        // Crash after the consuming commit, before the caller hears of it.
     }
     let mut cell = open_at(&path);
     assert!(
@@ -288,13 +280,11 @@ fn a_result_recorded_apart_is_final_and_consumed_once() {
 fn a_refused_settlement_records_no_result() {
     let mut cell = fresh();
     dispatch(&mut cell, vec![command("ask", decision())]);
-    // A settlement for a command that is not parked is refused whole.
     let refused = settle(&mut cell, "missing", 1, answer("approve"));
     assert!(matches!(
         refused,
         Err(CommitError::Host(CellError::NotPending(_)))
     ));
-    // A settlement on a commit that consumes no result is refused up front.
     let mismatched = cell.commit_settled(CellCommit::empty(), Settlement::Record(answer("x")));
     assert!(matches!(
         mismatched,
@@ -333,9 +323,6 @@ fn racing_connections_resolve_and_consume_a_parked_command_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cell.sqlite");
     dispatch(&mut open_at(&path), vec![command("ask", decision())]);
-    // Decide races expire on two connections. The loser either finds the
-    // command settled and writes nothing, or hits the documented SQLite
-    // contention (busy); it never records a second result.
     let settled = |result: Result<(), CommitError<CellError>>| {
         if not_pending(&result) {
             return Ok(false);
@@ -446,16 +433,13 @@ proptest! {
                 }
                 Step::ConsumeParked(at) => {
                     if let Some(id) = parked.get(at.checked_rem(parked.len()).unwrap_or(0)) {
-                        // A settled result was consumed by its own commit.
                         prop_assert!(not_pending(&consume(&mut cell, id)));
                     }
                 }
             }
         }
-        // Ordinary commands were performed in enqueue order.
         let expected: Vec<String> = ordinary.iter().take(performed_order.len()).map(|id| (*id).clone()).collect();
         prop_assert_eq!(performed_order, expected);
-        // Every consumption happened once.
         let mut unique = consumed.clone();
         unique.sort();
         unique.dedup();
@@ -465,9 +449,6 @@ proptest! {
 
 #[test]
 fn a_claim_on_a_parked_command_is_refused_by_name() {
-    // The same writer applies claims for live commits and retained replay, so
-    // a journal that claims a parked command fails loudly, not as a generic
-    // not-pending claim.
     let mut cell = fresh();
     dispatch(&mut cell, vec![command("ask", decision())]);
     let mut store =
@@ -554,7 +535,6 @@ fn queue_progress_never_decodes_unrelated_parked_results() {
         .unwrap();
     assert_eq!(corrupted, 8);
     drop(raw);
-    // The corruption is real: a queue-wide read of parked rows fails.
     assert!(cell.store().read().parked_commands().is_err());
     let performed = cell.perform().unwrap().expect("the tool call is the head");
     assert_eq!(performed.command.0, "notify");
@@ -599,8 +579,6 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
     ];
     assert_eq!(queues(&cell), stored);
     reissue(&mut cell, command("notify", tool())).unwrap();
-    // D1: an equal-generation reissue with a different payload fails closed
-    // (`PayloadDiverged`) and leaves the stored payload unchanged.
     let diverged = reissue(&mut cell, command("notify", perform("billing.notify", "2")));
     assert!(
         matches!(
@@ -637,7 +615,6 @@ fn the_queue_is_stored_at_enqueue_and_a_reissue_never_moves_or_rewrites_it() {
         (head.command.command_id.as_str(), head.command.generation),
         ("notify", 1)
     );
-    // The diverged and the older payloads were never written.
     let version = head
         .command
         .command
@@ -661,7 +638,6 @@ fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_cla
         &mut cell,
         vec![command("notify", tool()), command("later", tool())],
     );
-    // What a restore records for the command it fences.
     let raw = rusqlite::Connection::open(&path).unwrap();
     raw.execute(
         "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES ('restore:perform_fence:notify', '1')",
@@ -687,7 +663,6 @@ fn a_fenced_head_is_not_an_empty_queue_and_only_its_reconciled_generation_is_cla
     ));
     let mut next = command("notify", tool());
     next.generation = Generation(2);
-    // D1: reissuing over an active restore fence requires durable reconciliation first.
     let unfenced = reissue(&mut cell, next.clone());
     assert!(
         matches!(

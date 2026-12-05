@@ -239,11 +239,9 @@ fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
         document["values"]["name"], "Ada",
         "unmarked values are untouched"
     );
-    // Stable across reads, equal for equal values, distinct for others.
     assert_eq!(email(&cell, "org_a", "viewer", "c1").0, first);
     assert_eq!(email(&cell, "org_a", "viewer", "c2").0, first);
     assert_ne!(email(&cell, "org_a", "viewer", "c3").0, first);
-    // A grid query: filters and counts work on the pseudonym, never the value.
     let query = |filter: Option<Json>| {
         get_object_query(
             &cell,
@@ -278,7 +276,6 @@ fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
         })
         .collect();
     assert_eq!(distinct.len(), 2);
-    // Another cell keys its pseudonyms differently.
     let (other, _other_dir) = host("org_b", &pseudonym(), Some(&SECRET));
     assert_ne!(email(&other, "org_b", "viewer", "c1").0, first);
 }
@@ -583,7 +580,6 @@ fn retained_privacy_documents_are_the_servers_own() {
         assert!(name.starts_with("Customer #"), "{name}");
         assert!(rows.iter().all(|(_, raw, _)| !name.contains(raw)), "{name}");
     }
-    // The auditor policy here reveals pii.contact; the walk's auditor role.
     let revealed = reveal(
         &cell,
         &scope,
@@ -711,7 +707,6 @@ fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_throu
         !document.contains("example.com") && !document.contains("4111"),
         "{document}"
     );
-    // The reply restores for the auditor (a logged reveal) and the author's own literals.
     let reply = "Refunded [CARD_1] for [CUSTOMER_2]; we will call [PHONE_1].";
     let restore_as = |actor: &str, key: &str| {
         restore(
@@ -739,7 +734,6 @@ fn the_guard_tokenizes_marked_fields_and_detected_identifiers_and_restores_throu
         1,
         "one logged reveal for the one field"
     );
-    // A viewer reads the pseudonym and keeps the placeholders it did not type.
     let viewer = restore_as("viewer", "r2");
     let joined: String = viewer.segments.iter().map(|s| s.text.as_str()).collect();
     assert!(
@@ -827,7 +821,6 @@ fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() -> Resul
             equal.safe_prompt
         );
     }
-    // The non-email guess stays as typed: nothing marks it as a known value.
     let text = "Is the contact on file vip-grace?";
     let viewer = guarded_in(
         &[vec![customer("c3", "Grace", "vip-grace")]],
@@ -840,7 +833,6 @@ fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() -> Resul
         "{}",
         viewer.safe_prompt
     );
-    // A reader who may reveal the field still has the guess matched to it.
     let auditor = guarded_in(
         &[vec![customer("c3", "Grace", "vip-grace")]],
         "auditor",
@@ -1084,8 +1076,6 @@ fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
     };
     let owner = |property: &str| json!({ "links": ["owner"], "property": property });
 
-    // The unmarked baseline passes the checker's admission, where the marking
-    // rule lives (the count itself is outside the exact engine's profile).
     let by_kind = question(json!([{ "path": owner("kind") }]), json!([]));
     let findings = norn_checker::check_metrics_and_questions(
         std::slice::from_ref(&metric),
@@ -1218,7 +1208,6 @@ fn a_declassified_history_is_never_served_clear_from_an_empty_catalog() {
     );
     {
         use norn_cell::engine::SqlEngine as _;
-        // As the declassification flow leaves the current labels.
         NativeEngine::open(
             &dir.path().join("cell.sqlite"),
             norn_cell::StoreOptions::default(),
@@ -1366,8 +1355,6 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
         let foreign = (path.clone(), model.clone());
         let engine = Hooked {
             inner: NativeEngine::open(&path, norn_cell::StoreOptions::default()).unwrap(),
-            // The source read's first query, between the decision and the
-            // frontier: the type's committed dataset manifest, if any.
             marker: norn_cell::dataset_manifest::MANIFEST_EVENT.to_owned(),
             hook: std::sync::Mutex::new(hooked.then(|| -> Box<dyn FnOnce() + Send> {
                 Box::new(move || {
@@ -1405,10 +1392,8 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
         let calls = transport.0.into_inner().unwrap();
         (outcome, calls)
     };
-    // Unlabelled at one version: the export reaches the engine.
     let (_outcome, calls) = export(false);
     assert_ne!(calls.len(), 0, "an unlabelled export reaches the engine");
-    // The labelled row lands between the decision and the frontier.
     let (outcome, calls) = export(true);
     let refused = outcome.expect_err("the export is refused");
     assert_eq!(refused.status, 403, "{refused:?}");

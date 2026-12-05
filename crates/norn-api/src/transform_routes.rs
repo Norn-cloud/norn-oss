@@ -331,8 +331,6 @@ fn installed_plan<E: SqlEngine>(
         .map(|name| PropertyTypeName(name.clone()))
         .collect();
     admit(artifact, &pool, &registry).map_err(|_findings| {
-        // Installed definitions were admitted as a set; a transform that no
-        // longer admits is stale, never partially evaluated.
         Refusal::from_compute(norn_cell::CellError::ComputeRefused(
             "core.compute.stale_input",
         ))
@@ -873,8 +871,6 @@ pub fn compile_transform<E: SqlEngine>(
         };
     let envelope: ArtifactEnvelope =
         serde_json::from_value(artifact.clone()).map_err(Refusal::host)?;
-    // The verdict is an install's: the whole installed set re-admitted with
-    // this transform added, through the path installs take.
     match crate::kernel_set::admit_over(
         &installed.canonical_set,
         installed.admission_receipt.as_deref(),

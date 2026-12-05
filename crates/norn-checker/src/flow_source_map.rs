@@ -79,8 +79,6 @@ pub fn validate_flow_source_map(
         let Some(graph) = payload.graph.as_value() else {
             continue;
         };
-        // Payload fields retain their raw wire value so ordinary artifact
-        // validation can report malformed graphs. Index only a decoded graph.
         let Ok(graph) = serde_json::to_value(graph).and_then(serde_json::from_value::<JdmGraph>)
         else {
             continue;
@@ -396,8 +394,6 @@ fn check_containment_edges(
             ));
         }
     }
-    // Completed ancestry paths are reused so a deep or wide submitted graph
-    // is visited once instead of walking every ancestor for every step.
     let mut completed = BTreeSet::new();
     for start in parents.keys().copied() {
         let mut path = BTreeSet::new();

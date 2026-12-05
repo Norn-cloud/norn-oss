@@ -225,9 +225,6 @@ pub(crate) fn same_up_to_f64(decoded: &JsonValue, source: &RuntimeValue) -> bool
         match (decoded, source) {
             (JsonValue::Null, RuntimeValue::Null) => {}
             (JsonValue::Bool(left), RuntimeValue::Bool(right)) if left == right => {}
-            // IR decoding reads numbers with `serde_json`'s historical parser
-            // (`norn_ir::JsonNumber`); a correctly rounded parse is also
-            // accepted, so no spelling of this artifact's own number is refused.
             (JsonValue::Number(left), RuntimeValue::Number(right)) => {
                 let left_bits = f64_bits(*left);
                 let text = right.canonical();

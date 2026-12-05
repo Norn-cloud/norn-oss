@@ -111,14 +111,11 @@ const fn rule(name: &'static str, ring: Ring, allowed_norn: &'static [&'static s
 
 /// The SKELETON.md crate table (rings 0/1 plus unscoped and tooling crates).
 pub const CRATES: &[CrateRule] = &[
-    // Canonical JSON (Norn1 + Legacy0 compatibility), SHA-256 digests, and
-    // Unicode NFC normalization; sole owner of raw `serde_json` byte encoding.
     r0(
         "norn-canonical",
         &[],
         &["serde", "serde_json", "sha2", "unicode-normalization"],
     ),
-    // Shared data/validator only; no executor.
     r0("norn-datalog", &["norn-canonical", "norn-ir"], &["serde"]),
     r0(
         "norn-ir",
@@ -126,8 +123,6 @@ pub const CRATES: &[CrateRule] = &[
         &["serde", "schemars", "rust_decimal", "serde_json"],
     ),
     r0("norn-expr", &["norn-ir"], &["zen-expression", "jiff"]),
-    // Bounded inheritance classification: Ascent (vendored, clock-free profile)
-    // at runtime; norn-datalog and quote only at build time.
     r0(
         "norn-checker",
         &["norn-ir", "norn-expr", "norn-canonical", "norn-datalog"],
@@ -597,8 +592,6 @@ impl ZenPin {
         let license_copyright = json_str(&root, "/vendor/license/copyright")?;
         let repository = json_str(&root, "/fork/repository")?;
         let tag = json_str(&root, "/fork/tag")?;
-        // `tag` mirrors `fork.tag` for `.github/workflows/zen-upstream-watch.yml`,
-        // whose step is frozen in `.github/ci/escape-hatch-baseline.json`.
         let watch_tag = json_str(&root, "/tag")?;
         if watch_tag != tag {
             return Err(PinError(format!(
@@ -999,11 +992,8 @@ pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
             }
             check_calendar_dependencies(name, dep, &mut out);
             if dep_name == name {
-                // Self dev-dependency used to enable test-only features.
                 continue;
             }
-            // Vendored zen crates are workspace members but keep the zen
-            // source/profile rules rather than the `norn-*` edge table.
             if member_names.contains(dep_name) && !is_zen_crate(dep_name) {
                 check_norn_edge(rule, dep, &mut seen_edges, &mut out);
             } else {
@@ -1045,15 +1035,6 @@ pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
 fn check_calendar_dependencies(name: &str, dep: &Dependency, out: &mut Vec<Violation>) {
     let dep_name = dep.name.as_str();
     if name == "norn-expr" && dep_name == "jiff" && dep.kind != DependencyKind::Development {
-        // Any feature beyond `std` admits another timezone source: the host's
-        // zoneinfo (`tz-system`, `tzdb-zoneinfo`), a bundled database other
-        // than the pinned `jiff-tzdb` below (`tzdb-*`), or serde/logging.
-        // `std` alone does NOT keep the clock out: it compiles
-        // `Timestamp::now`, `Zoned::now`, `TimeZone::system`/`try_system` and
-        // `tz::db`, and feature unification (serde_with turns on `tz-system`
-        // and `tzdb-zoneinfo`) can point `tz::db` at host zoneinfo. Those five
-        // are banned in the root `clippy.toml` `disallowed-methods` instead;
-        // `clippy_bans_jiff_clock_and_host_tz` in tests/skeleton.rs pins that.
         if dep.uses_default_features || dep.features != ["std"] {
             out.push(violation(
                 "norn-expr-temporal-features",
@@ -1131,9 +1112,6 @@ fn check_norn_cell_native_feature(pkg: &Package, out: &mut Vec<Violation>) {
             ));
         }
 
-        // Cargo creates an implicit feature named after an optional
-        // dependency unless the manifest uses `dep:<name>`. Such a feature
-        // would expose the native adapter outside `native`.
         if pkg.features.contains_key(*dependency_name) {
             out.push(violation(
                 RULE,
@@ -1234,8 +1212,6 @@ fn check_third_party(
     {
         check_zen_dependency(name, dep, kind, pin, workspace_root, out);
     }
-    // Inside the vendored crate set, zen crates use each other (deny.toml
-    // `wrappers` mirror these edges); every other owner rule still applies.
     let intra_vendor = rule.ring == Ring::Vendored && is_zen_crate(dep_name);
     if let Some((_, owner)) = SINGLE_OWNER.iter().find(|(krate, _)| *krate == dep_name)
         && *owner != name

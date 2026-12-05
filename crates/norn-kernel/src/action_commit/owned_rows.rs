@@ -585,8 +585,6 @@ fn authorize_owned_proposals<X>(
     }
     for target in targets {
         let Some(write) = writes.iter_mut().find(|write| write.key == target) else {
-            // An exact no-op update/reorder has no proposed write. Its
-            // committed snapshot was already authorized above.
             continue;
         };
         let FactMutation::Put { values } = &mut write.mutation else {
@@ -845,7 +843,6 @@ where
             action_id: call.action.action_id.clone(),
         });
     };
-    // Coverage belongs to the action's pinned type, not subtype-added collections.
     if action_type.owned_collections.is_empty()
         || action_type.owned_collections.len() != configs.len()
         || action_type
@@ -1089,9 +1086,6 @@ where
     };
     let recorded = host.load(&record_key).map_err(host_failure)?;
     if !parent_state.exists() && replay_slot_occupied(&recorded) {
-        // A deleted parent cannot be used to reveal a formerly successful
-        // mutation through its idempotency record. Create retries still
-        // replay because their current parent exists and was authorized.
         authorize_current_target(
             call,
             &preparation.effective_input,
@@ -1118,7 +1112,6 @@ where
         });
     }
 
-    // Reserve the bounded owned-state/input work before loading declared dependencies.
     let mut slice_meter = SliceMeter::new(slice_limits);
     for record_index in 0..snapshot_cost {
         let bytes = if record_index == 0 {
@@ -1163,7 +1156,6 @@ where
         .clone_from(&action_slice.parameter_pins);
     check_action_record_size::<H::Error>(call.action, &record, limits)?;
 
-    // Resolve replays before CAS validation; current authorization already ran above.
     if delete_parent && !parent_state.exists() {
         return Err(ActionRefusal::TargetNotFound);
     }
@@ -1615,7 +1607,6 @@ where
         }
     }
 
-    // Materialize link defaults before sealing so host canonicalization is unchanged.
     for write in &mut link_writes {
         if let LinkMutation::Add { values } = &mut write.mutation {
             *values = catalog
@@ -1693,7 +1684,6 @@ where
         },
         &mut prepared.writes,
     )?;
-    // Check row preconditions only after every proposed write passes authorization.
     for ((collection_id, _), values) in &guarded_rows {
         let child_type = &declared
             .get(collection_id)

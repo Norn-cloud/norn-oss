@@ -267,9 +267,6 @@ impl OperationLedger {
         if record.operation != self.operation {
             return Err(OutboxLedgerRefusal::OperationMismatch);
         }
-        // Same-generation `Requested` checks run uniformly across active,
-        // superseded, and consumed generations so payload divergence always
-        // fails closed and identical replays remain idempotent.
         if let OutboxRecordKind::Requested {
             queue,
             payload_digest,
@@ -465,8 +462,6 @@ impl OperationLedger {
         };
         let previous = std::mem::replace(&mut self.active, next);
         self.prior_generations.insert(previous.generation, previous);
-        // Any head advance invalidates prior reissue authorization bound to
-        // the superseded active generation.
         self.authorized_reissue = None;
         Ok(ApplyStatus::Applied)
     }
@@ -668,9 +663,6 @@ impl OperationLedger {
             self.fence
                 .map_or(generation, |existing| existing.max(generation)),
         );
-        // Every restore invalidates pre-restore reissue authorizations and
-        // pre-restore outcome confirmations so fresh post-restore reconciliation
-        // is strictly required.
         self.authorized_reissue = None;
         self.active.reconciled_since_restore = false;
         self.active.fenced_commit_seq = Some(

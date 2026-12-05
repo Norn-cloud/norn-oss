@@ -433,10 +433,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         {
             return Err(CellError::MappingBundleMismatch);
         }
-        // Verify `accepted` at `accepted_position` strictly precedes every
-        // existing `mapping-bundle:` for this source event in `_norn_inbox`,
-        // proving it is genuinely the first capture even if a later capture
-        // matching `conflict.incoming` is already in `_norn_inbox`.
         let [connector, partition, source, source_id, event_id] = keys;
         let min_existing: Option<i64> = self
             .conn
@@ -562,9 +558,6 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         scope: &mut ClaimScope,
     ) -> Result<Vec<(ObservedLinkClaim, [String; 5])>, CellError> {
         let mut fresh_claims = Vec::new();
-        // OBS-LINK-CONTRIBUTION-1: incoming correction claims supersede
-        // strictly older claims per source-version ordering plus any active
-        // claim from THIS disputed event (never erasing a newer active claim).
         let incoming_version = crate::mapping_links::parse_source_version(
             incoming,
             self.bundle_version_kind(incoming)?,

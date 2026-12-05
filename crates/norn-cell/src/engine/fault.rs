@@ -219,10 +219,7 @@ impl<S: SqlEngine> SqlEngine for FaultEngine<S> {
         let targeting = Targeting(&state.targeting);
         let result = self.inner.transaction(|| match f() {
             Err(error) => Err(error),
-            // Never commit once the fault fired, even if the caller swallowed
-            // the statement's error; otherwise this is the commit point.
             Ok(_) if state.fired.get() => Err(Self::error(fault.kind).into()),
-            // The storage fails its own commit (still targeted until it returns).
             Ok(value) if fault.kind == EngineFaultKind::Commit => Ok(value),
             Ok(_) => Err(self.fire(fault.kind).into()),
         });
@@ -406,9 +403,6 @@ impl super::Transact for DoStorageEmulator {
         }
         self.in_transaction.set(true);
         let open = Open(&self.in_transaction);
-        // Commit on Ok; on Err roll back and rethrow; a begin, commit or
-        // rollback failure becomes the storage's own throw. An injected
-        // commit failure rolls back the same way and throws as the storage.
         let result = self.native.transaction(|| {
             callback()?;
             if self

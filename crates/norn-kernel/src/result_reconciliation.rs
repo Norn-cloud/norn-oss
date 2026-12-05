@@ -989,10 +989,6 @@ fn stale(
     refused
 }
 
-// ---------------------------------------------------------------------------
-// Fan-in
-// ---------------------------------------------------------------------------
-
 /// How many children a fan-in needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

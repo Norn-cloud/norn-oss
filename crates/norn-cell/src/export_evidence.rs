@@ -216,9 +216,6 @@ fn append_conflict_dependencies<E: SqlEngine>(
     let table = crate::source_cursor::SOURCE_EVIDENCE;
     for (dep_id, allow_retired_at_current) in collect_conflict_dep_flags(conn, ctx, pending)? {
         if allow_retired_at_current {
-            // Preserve any same-window `_norn_source_evidence` attribution on a
-            // first capture retired at `current_seq` by a no-consumption legacy
-            // resolution (the main query skips `consumed_commit_seq == current_seq`).
             let retired_ev = conn.query(
                 &format!(
                     "SELECT e.\"connection_id\", e.\"captured_commit_seq\" \
@@ -892,8 +889,6 @@ pub(crate) fn restore_observation_input<E: SqlEngine>(
         return Err(mismatch());
     }
     let mut pre_existing = BTreeSet::new();
-    // Restore members first so a conflict row whose accepted bundle was still
-    // pending at resolution time can recheck against that bundle in `_norn_inbox`.
     for member in members {
         if ensure_pending_inbox_row(
             reader.conn,

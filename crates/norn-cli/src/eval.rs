@@ -74,8 +74,6 @@ impl OfflineDecision {
         artifact_id: &str,
     ) -> Result<Self, String> {
         let error = |reason: String| format!("{artifact_id}: {reason}");
-        // The same pinned-dependency closure admission checked, through the
-        // checker ABI.
         let closure: Value = serde_json::from_str(
             &norn_checker_wasm::rule_closure_json(artifacts_json, artifact_id)
                 .map_err(|failure| error(failure.to_string()))?,
@@ -232,7 +230,6 @@ mod tests {
         let offline = prepare(&set, &json).expect("the closure resolves");
         let output = offline.run(INPUT, 1_000_000).expect("evaluates");
         assert_eq!(offline.run(INPUT, 1_000_000).as_ref(), Ok(&output));
-        // The cell's path: the same graphs through `AdmittedDecision::admit`.
         let subs = BTreeMap::from([(
             set[1].artifact_id.clone(),
             rule_root(&set[1]).expect("rule"),

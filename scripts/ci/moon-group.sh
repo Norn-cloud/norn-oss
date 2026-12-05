@@ -31,6 +31,12 @@ if [[ ${targets[0]} == scripts:secrets && ${#targets[@]} -gt 1 ]]; then
   moon run scripts:secrets "$@"
   targets=("${targets[@]:1}")
 fi
+# The checks graph overlaps native, WASM and Rivet Cargo builds. Leave each
+# build a share of the runner instead of giving every Cargo process all CPUs.
+if [[ $group == checks && -z ${CARGO_BUILD_JOBS:-} ]]; then
+  cpus=$(getconf _NPROCESSORS_ONLN)
+  export CARGO_BUILD_JOBS=$(( (cpus + 2) / 3 ))
+fi
 # Activate mbx remote compiler cache only when an R2/S3 remote is configured.
 # Without a remote store, ephemeral runners would only pay the cold-store overhead.
 if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KEY_ID:-} && -n ${AWS_SECRET_ACCESS_KEY:-} ]] \

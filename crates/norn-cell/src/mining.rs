@@ -105,9 +105,6 @@ pub fn suggest_conservation(
         .map(|o| Writer {
             id: o.record.clone(),
             delta: Delta::Affine(o.delta.iter().map(|v| vec![*v]).collect()),
-            // An observation assigns what it changed. It is bound to no
-            // executable action, so every stored key pair stays possibly
-            // equal.
             assigns: coordinates
                 .iter()
                 .zip(&o.delta)
@@ -206,7 +203,7 @@ mod tests {
             o.iter().map(|v| v.record.clone()).collect::<Vec<_>>()
         );
         assert_eq!(result.counterexamples, []);
-        assert_eq!(c[0].weight, q(1, 1)); // Discovery cannot edit the input functional.
+        assert_eq!(c[0].weight, q(1, 1));
     }
     #[test]
     fn near_miss_retains_exact_counterexample() {

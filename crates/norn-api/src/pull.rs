@@ -797,8 +797,6 @@ impl Pull {
                 reason: format!("more than {} pages", self.limits.max_pages),
             })
         } else if matches!(feed.paging, Paging::Keyset { .. }) {
-            // A completed keyset page yields a durable cursor advance once
-            // atomically captured by the cell.
             Ok(Some(self.position.clone()))
         } else {
             Ok(None)

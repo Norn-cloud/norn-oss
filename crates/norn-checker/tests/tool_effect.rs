@@ -85,7 +85,6 @@ fn a_command_admits_with_a_provider_key_a_reconcile_query_or_both() {
         ),
         Ok(command(None, Some("status-binding")))
     );
-    // `["string"]` is a string input too.
     let both = check_effect(
         &json!({ "kind": "command", "providerKey": "note", "reconcile": "status-binding" }),
         &schema,
@@ -129,7 +128,6 @@ fn the_provider_key_is_an_own_string_input_the_binding_does_not_fix() {
         )),
         vec![(EFFECT_KEY_FIXED, "/effect/providerKey".to_owned())]
     );
-    // A schema without properties has no inputs to carry the key.
     assert_eq!(
         codes_of(check_effect(
             &json!({ "kind": "command", "providerKey": "requestRef" }),

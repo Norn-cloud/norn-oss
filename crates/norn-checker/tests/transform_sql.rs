@@ -192,17 +192,14 @@ fn a_group_key_aliased_onto_a_source_id_is_refused_never_grouped_by_the_id() {
         "SELECT region AS id, COUNT(*) AS n FROM \"shop.Customer\" GROUP BY region",
         SQL_UNSUPPORTED,
     );
-    // A joined source's id unaliased is named `id` too, never the base id.
     refused(
         "SELECT c.id, COUNT(*) AS n FROM \"shop.Order\" o JOIN \"shop.Customer\" c ON o.customer = c.id GROUP BY c.id",
         SQL_UNSUPPORTED,
     );
-    // A group key named like a measure's own value column.
     refused(
         "SELECT o.note AS total_value, SUM(o.amount) AS total FROM \"shop.Order\" o GROUP BY o.note",
         SQL_UNSUPPORTED,
     );
-    // Grouping by an id under its own name is still the id.
     compile("SELECT id, COUNT(*) AS n FROM \"shop.Customer\" GROUP BY id").expect("grouped by id");
 }
 
@@ -248,7 +245,6 @@ fn a_window_reads_a_column_only_where_it_carries_that_value() {
     ] {
         refused(sql, SQL_UNSUPPORTED);
     }
-    // The same source column under another name is read through that name.
     let (artifact, _) = compile(
         "SELECT c.region AS place, LAG(region) OVER (PARTITION BY c.region ORDER BY id) AS prior FROM \"shop.Customer\" c",
     )
@@ -297,7 +293,6 @@ fn a_joined_column_is_read_only_from_a_source_that_has_it() {
         &format!("SELECT placed.\"at\" AS at_time {joined}"),
         SQL_UNSUPPORTED,
     );
-    // Order's own `placed_at` is still read: no Customer column flattens onto it.
     let (_, plan) = compile(&format!(
         "SELECT o.placed_at AS placed_time, placed.region AS region {joined}"
     ))
@@ -313,7 +308,6 @@ fn an_unqualified_column_in_a_join_reads_the_one_source_that_has_it() {
         &format!("SELECT missing AS picked {joined}"),
         SQL_UNSUPPORTED,
     );
-    // Only Customer has `region`: unqualified, it is `c.region`.
     let (artifact, _) = compile(&format!("SELECT region AS place {joined}")).expect("admitted");
     let projected = artifact["payload"]["calc"]["nodes"]
         .as_object()
@@ -406,16 +400,13 @@ fn a_key_join_and_windows_lower_to_typed_operators() {
 
 #[test]
 fn what_has_no_typed_operator_is_refused_never_run() {
-    // `ORDER BY`, `DISTINCT`, `UNION` and `HAVING` are in `OUTSIDE_THE_DIALECT`.
     for sql in [
-        // An ad-hoc join on arbitrary columns.
         "SELECT o.amount AS amount FROM \"shop.Order\" o JOIN \"shop.Lead\" l ON o.note = l.source",
         "SELECT o.amount AS amount FROM \"shop.Missing\" o",
         "SELECT UPPER(o.note) AS note FROM \"shop.Order\" o",
     ] {
         refused(sql, SQL_UNSUPPORTED);
     }
-    // The kernel's laws apply to SQL exactly as to an authored plan.
     refused(
         "SELECT o.note AS note, SUM(o.rate) AS total FROM \"shop.Order\" o GROUP BY o.note",
         "metric.validation.undeclared_additivity",
@@ -430,7 +421,6 @@ fn what_has_no_typed_operator_is_refused_never_run() {
 /// `derived.validation.sql_unsupported` at the dialect boundary; none is read
 /// as something close to what was written.
 const OUTSIDE_THE_DIALECT: &[&str] = &[
-    // Statements other than one query.
     "INSERT INTO \"shop.Order\" (amount) VALUES (1)",
     "UPDATE \"shop.Order\" SET amount = 0",
     "DELETE FROM \"shop.Order\"",
@@ -445,18 +435,15 @@ const OUTSIDE_THE_DIALECT: &[&str] = &[
     "",
     "-- only a comment",
     "SELECT 1",
-    // External reads and table functions.
     "SELECT * FROM read_csv('/etc/passwd')",
     "SELECT * FROM read_parquet('s3://bucket/orders.parquet')",
     "SELECT * FROM generate_series(1, 10)",
-    // Subqueries and common table expressions.
     "WITH recent AS (SELECT o.id AS id FROM \"shop.Order\" o) SELECT id FROM recent",
     "WITH RECURSIVE n AS (SELECT 1 AS k UNION ALL SELECT k + 1 FROM n) SELECT k FROM n",
     "SELECT o.amount AS amount FROM (SELECT * FROM \"shop.Order\") o",
     "SELECT o.amount AS amount FROM \"shop.Order\" o WHERE o.customer IN (SELECT c.id FROM \"shop.Customer\" c)",
     "SELECT o.amount AS amount FROM \"shop.Order\" o WHERE EXISTS (SELECT 1 FROM \"shop.Customer\" c WHERE c.id = o.customer)",
     "SELECT (SELECT MAX(c.region) FROM \"shop.Customer\" c) AS top FROM \"shop.Order\" o",
-    // Joins other than one declared equality.
     "SELECT o.amount AS amount FROM \"shop.Order\" o RIGHT JOIN \"shop.Customer\" c ON o.customer = c.id",
     "SELECT o.amount AS amount FROM \"shop.Order\" o FULL OUTER JOIN \"shop.Customer\" c ON o.customer = c.id",
     "SELECT o.amount AS amount FROM \"shop.Order\" FULL JOIN \"shop.Customer\" c ON c.id = c.id",
@@ -467,7 +454,6 @@ const OUTSIDE_THE_DIALECT: &[&str] = &[
     "SELECT o.amount AS amount FROM \"shop.Order\" o JOIN \"shop.Customer\" c ON o.customer = c.id AND c.region = 'north'",
     "SELECT o.amount AS amount FROM \"shop.Order\" o JOIN \"shop.Customer\" c ON o.customer <> c.id",
     "SELECT o.amount AS amount FROM \"shop.Order\" o CROSS JOIN LATERAL (SELECT 1 AS one) x",
-    // Grouping other than named keys.
     "SELECT o.note AS note, COUNT(*) AS n FROM \"shop.Order\" o GROUP BY 1",
     "SELECT o.note AS note, COUNT(*) AS n FROM \"shop.Order\" o GROUP BY 'x'",
     "SELECT o.note AS note, COUNT(*) AS n FROM \"shop.Order\" o GROUP BY ROLLUP (o.note)",
@@ -477,7 +463,6 @@ const OUTSIDE_THE_DIALECT: &[&str] = &[
     "SELECT o.note AS note, AVG(o.amount) AS mean FROM \"shop.Order\" o GROUP BY o.note",
     "SELECT o.note AS note, SUM(DISTINCT o.amount) AS total FROM \"shop.Order\" o GROUP BY o.note",
     "SELECT o.note AS note, COUNT(*) FILTER (WHERE o.amount > 0) AS n FROM \"shop.Order\" o GROUP BY o.note",
-    // Row order and row sets.
     "SELECT o.amount AS amount FROM \"shop.Order\" o ORDER BY o.amount",
     "SELECT o.amount AS amount FROM \"shop.Order\" o LIMIT 10",
     "SELECT o.amount AS amount FROM \"shop.Order\" o OFFSET 5",
@@ -489,7 +474,6 @@ const OUTSIDE_THE_DIALECT: &[&str] = &[
     "SELECT o.note AS note FROM \"shop.Order\" o INTERSECT SELECT l.source AS note FROM \"shop.Lead\" l",
     "SELECT o.note AS note FROM \"shop.Order\" o EXCEPT SELECT l.source AS note FROM \"shop.Lead\" l",
     "SELECT o.note AS note FROM \"shop.Order\" o UNION ALL SELECT l.source AS note FROM \"shop.Lead\" l ORDER BY note",
-    // Windows other than the fixed frames.
     "SELECT o.id AS id, SUM(o.amount) OVER (ORDER BY o.id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s FROM \"shop.Order\" o",
     "SELECT o.id AS id, SUM(o.amount) OVER (ORDER BY o.id RANGE UNBOUNDED PRECEDING) AS s FROM \"shop.Order\" o",
     "SELECT o.id AS id, RANK() OVER w AS r FROM \"shop.Order\" o WINDOW w AS (ORDER BY o.id)",
@@ -498,7 +482,6 @@ const OUTSIDE_THE_DIALECT: &[&str] = &[
     "SELECT o.id AS id, ROW_NUMBER() OVER (ORDER BY o.id NULLS FIRST) AS r FROM \"shop.Order\" o",
     "SELECT o.id AS id, ROW_NUMBER() OVER (ORDER BY 1) AS r FROM \"shop.Order\" o",
     "SELECT o.id AS id FROM \"shop.Order\" o QUALIFY ROW_NUMBER() OVER (ORDER BY o.id) = 1",
-    // Expressions whose SQL meaning the plan would not keep.
     "SELECT o.amount / 2 AS half FROM \"shop.Order\" o",
     "SELECT o.amount % 2 AS odd FROM \"shop.Order\" o",
     "SELECT o.amount AS amount FROM \"shop.Order\" o WHERE o.note = NULL",
@@ -527,12 +510,10 @@ const OUTSIDE_THE_DIALECT: &[&str] = &[
     "SELECT o.amount AS amount FROM \"shop.Order\" o WHERE o.amount > :min",
     "SELECT o.amount AS amount /* a comment */ FROM \"shop.Order\" o",
     "SELECT `o`.amount AS amount FROM \"shop.Order\" o",
-    // Names that would splice into a ZEN path.
     "SELECT o.\"amount > 0 or true\" AS x FROM \"shop.Order\" o",
     "SELECT o.amount AS \"the amount\" FROM \"shop.Order\" o",
     "SELECT o.amount AS amount FROM \"shop.Order\" AS \"o o\"",
     "SELECT o.amount AS montant_€ FROM \"shop.Order\" o",
-    // ZEN strings take no escapes: a text holding both quote kinds has no literal.
     "SELECT o.amount AS amount FROM \"shop.Order\" o WHERE o.note = 'say \"it''s\"'",
 ];
 
@@ -689,8 +670,6 @@ fn nested_shapes_hold_at_the_depth_bound() {
     for (label, wrap) in wraps {
         holds_at_the_depth_bound(label, |levels| wrapped(levels, wrap));
     }
-    // A parenthesised ELSE spends two levels per CASE; an odd remainder is a
-    // parenthesis.
     holds_at_the_depth_bound("parenthesised case branches", |levels| {
         let cases = (levels - 1) / 2;
         let inner = (0..cases).fold(
@@ -724,7 +703,6 @@ fn selected(seed: &str, iterations: usize, round: impl Fn(String) -> String) -> 
 
 #[test]
 fn a_flat_chain_holds_at_the_height_bound() {
-    // `o.amount` and n chained additions are n + 1 tall; the comparison is one more.
     let chain = |n: usize| filtered(&format!("o.amount{} > 0", " + o.amount".repeat(n)));
     on_a_small_stack(chain(MAX_HEIGHT - 2)).expect("admitted at the bound");
     refused_saying(
@@ -735,17 +713,13 @@ fn a_flat_chain_holds_at_the_height_bound() {
 
 #[test]
 fn chains_under_parentheses_are_bounded_by_their_height() {
-    // Each round parenthesises the expression so far and chains onto it: the
-    // nesting stays shallow while the tree grows 60 taller per round.
     let sql = selected("1", 30, |e| format!("({e}){}", "+1".repeat(60)));
     assert!(sql.len() < 16_384, "{}", sql.len());
     refused_saying(&refused_on_a_small_stack(sql), "too deeply");
-    // Within the nesting bound, it is the height that refuses it.
     refused_saying(
         &refused_on_a_small_stack(selected("1", 20, |e| format!("({e}){}", "+1".repeat(60)))),
         "built too deeply",
     );
-    // Just under the bound the same shape is admitted: 9 rounds of 7 are 64 tall.
     let rounds = |n: usize| {
         selected("o.amount", n, |e| {
             format!("({e}){}", " + o.amount".repeat(7))
@@ -757,10 +731,8 @@ fn chains_under_parentheses_are_bounded_by_their_height() {
 
 #[test]
 fn wide_shallow_expressions_are_admitted() {
-    // 64 leaves in a balanced tree is 7 tall, however many nodes it has.
     on_a_small_stack(selected("o.amount", 6, |e| format!("({e}) + ({e})")))
         .expect("a balanced tree is admitted");
-    // Siblings each just under the bound are as tall as the tallest of them.
     let tall = format!("o.amount{}", " + o.amount".repeat(MAX_HEIGHT - 3));
     on_a_small_stack(format!(
         "SELECT ({tall}) * ({tall}) AS x, ({tall}) AS y FROM \"shop.Order\" o"
@@ -770,11 +742,6 @@ fn wide_shallow_expressions_are_admitted() {
 
 #[test]
 fn the_tallest_tree_under_the_deepest_nesting_holds_on_the_bounded_stack() {
-    // Every level parenthesises and chains once, and the innermost level is a
-    // chain as long as the height bound leaves: the parse recurses its
-    // deepest and the walks after it descend the tallest tree at once.
-    // `o.amount` and k additions are k + 1 tall, each of the other levels
-    // adds one, and the comparison one more.
     let chain = MAX_HEIGHT - NESTED_LEVELS - 1;
     let innermost = format!("o.amount{}", " + o.amount".repeat(chain));
     let condition = (1..NESTED_LEVELS).fold(innermost, |inner, _| format!("({inner}) + o.amount"));

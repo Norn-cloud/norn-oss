@@ -527,7 +527,6 @@ fn creation_survives_replacement_reopen_and_resets_after_removal_or_cascade() {
         Err(norn_cell::CellError::IdentityReuse)
     ));
     assert_eq!(store.read().dump().expect("authored refusal"), deleted);
-    // Exercise low-level link history through the trusted embedding primitive.
     store
         .commit(&CommitBatch {
             facts: Vec::new(),
@@ -799,8 +798,6 @@ fn oversized_raw_candidates_and_lookahead_do_not_block_readable_edges() {
         })
         .expect("seed links");
     drop(store);
-    // A historical/stale version identity may exceed today's admitted key
-    // sizes. It must not turn the readable a/z neighborhood into a refusal.
     let engine = NativeEngine::open(&path, norn_cell::StoreOptions::default()).expect("engine");
     engine
         .execute(

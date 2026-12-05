@@ -593,8 +593,6 @@ fn trace_plan<E: SqlEngine>(
         row_visible((host, runtime, cell.store()), ctx, r, role, &mut disclosure)
     };
     let outcome = exact_or_refuse(cell.store(), plan, |store| match answered {
-        // The answer as it was given: recomputed from its commit, at its clock
-        // and historical connector frontier.
         Some((frontier, _now)) => store.trace_question_answered_matching_with_role(
             plan,
             snapshot.context,
@@ -889,8 +887,6 @@ pub fn check_ad_hoc<E: SqlEngine>(
             .as_ref()
             .map(|params| params.semantic_model.0.clone())
     }));
-    // The whole read set, before admission: each type as a collection, each
-    // metric as a collection resource of a type the question reads.
     let resources = types
         .iter()
         .map(|object_type| (object_type.as_str(), None))
@@ -1114,7 +1110,6 @@ pub fn list_metrics<E: SqlEngine>(
         .iter()
         .map(|definition| metric_summary(definition, runtime.unit_partition(&definition.name)))
         .collect();
-    // A ratio is listed when both of its operands are.
     let simple: BTreeSet<String> = metrics
         .iter()
         .filter(|metric| metric.object_type.as_deref().is_some_and(&readable))
@@ -1200,8 +1195,6 @@ pub struct QuestionCatalog {
     pub max_buckets: usize,
 }
 
-// `schema_with` replaces the field's schema, doc comment included, so each
-// helper restates its field's description.
 fn property_type_schema() -> utoipa::openapi::schema::Object {
     crate::objects::free_form(
         "The resolved type (kind, unit, scale, additivity), or null for a registry or unresolved type.",
@@ -1236,7 +1229,6 @@ pub fn question_catalog<E: SqlEngine>(
         .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
         .map_err(|_scope| read_denied())?;
     let named: &dyn QuestionRuntime<E> = runtime;
-    // Whether `actor` may read `resource`'s population, governed by `over`.
     let readable = |resource: &str, over: &dyn Fn(&str) -> bool| {
         mapped(host, named, actor, resource, Population, None).is_ok_and(|access| {
             over(access.resource().object_type.as_str())
@@ -1265,7 +1257,6 @@ pub fn question_catalog<E: SqlEngine>(
             types.insert(over);
         }
     }
-    // A ratio is listed only when both its operands are.
     let operands_listed = |metric: &MetricDefinition| {
         [
             &metric.type_params.numerator,

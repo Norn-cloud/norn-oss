@@ -200,7 +200,6 @@ fn crate_root_levels_and_member_lint_tables_are_held() {
     });
     assert_eq!(rules_of(&own), ["crate-lints"], "{}", render(&own));
 
-    // Conditional `#![cfg_attr(..., deny(...))]` must NEVER satisfy a pinned floor.
     for conditional in [
         "#![cfg_attr(any(), deny(clippy::disallowed_types))]\n",
         "#![cfg_attr(feature = \"never\", deny(clippy::disallowed_types))]\n",
@@ -218,15 +217,12 @@ fn crate_root_levels_and_member_lint_tables_are_held() {
 
 #[test]
 fn inner_level_sequential_overrides_and_sticky_forbid() {
-    // Unconditional later weakening overrides an earlier `#![deny(...)]`.
     for weakened in [
         "#![deny(clippy::disallowed_types)]\n#![warn(clippy::disallowed_types)]\n",
         "#![deny(clippy::disallowed_types)]\n#![allow(clippy::disallowed_types)]\n",
         "#![deny(clippy::disallowed_types)]\n#![expect(clippy::disallowed_types)]\n",
-        // Conditional later weakening conservatively lowers an earlier `#![deny(...)]`.
         "#![deny(clippy::disallowed_types)]\n#![cfg_attr(true, warn(clippy::disallowed_types))]\n",
         "#![deny(clippy::disallowed_types)]\n#![cfg_attr(all(), allow(clippy::disallowed_types))]\n",
-        // Conditional `#![cfg_attr(..., deny(...))]` cannot raise an earlier `#![warn(...)]`.
         "#![warn(clippy::disallowed_types)]\n#![cfg_attr(true, deny(clippy::disallowed_types))]\n",
     ] {
         let v = after("crates/a/src/lib.rs", |_| weakened.to_owned());
@@ -238,8 +234,6 @@ fn inner_level_sequential_overrides_and_sticky_forbid() {
         );
     }
 
-    // `#![forbid(...)]` is sticky: a subsequent `#![warn(...)]` or conditional
-    // weakening leaves the effective level at `Forbid`.
     let dir = tempfile::tempdir().expect("tempdir");
     seed(dir.path());
     write(
@@ -256,7 +250,6 @@ fn inner_level_sequential_overrides_and_sticky_forbid() {
     let sticky = check_lint_pin(dir.path(), &pin).expect("ok");
     assert!(sticky.is_empty(), "{}", render(&sticky));
 
-    // Malformed `#![cfg_attr(...)]` fails closed.
     let bad_dir = tempfile::tempdir().expect("tempdir");
     seed(bad_dir.path());
     let bad_pin = current_pin(bad_dir.path()).expect("pin").to_string();

@@ -353,8 +353,6 @@ fn definitions_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, String> {
             EntityRoot::V2(root) => objects.push(root.object_type),
             EntityRoot::V2Interface(root) => interfaces.push(root.interface),
             EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
-            // A markings catalog declares no object type; reads take it from
-            // the retained set, as the hosted path does.
             EntityRoot::V2Markings(_) => {}
             EntityRoot::V2Extension(_) | EntityRoot::V1(_) => {
                 return Err(format!(

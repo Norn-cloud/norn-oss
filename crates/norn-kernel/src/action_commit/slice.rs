@@ -35,46 +35,44 @@ fn reference_action(
         return false;
     };
     let patch = matches!(write_mode, UpsertWriteMode::Upsert);
-    if !authorizer.supports_action_reference_lineage(action)
-        || !matches!(write_mode, UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert)
-        || !action.commands.is_empty()
-        || action.synchronous_rule.is_some()
-        || (patch && !action.aggregates.is_empty())
-        || norn_expr::schema::first_slice_derivation_index(action).is_some()
-        || action.slice.is_empty()
-        // A patch reads the full target to preserve its other values. Only
-        // caller-input assignments with a required direct target slice qualify.
-        // Invariants and lifecycles may make admission depend on stored values.
-        || (patch
-            && (!action.create_links.is_empty()
-                || action.quantity_effect.is_some()
-                || !catalog.lifecycles(&target.object_type).is_empty()
-                || catalog.ancestry(&target.object_type).iter().any(|ty| ty.accounting_leg.is_some())
-                || patch_read_properties(catalog, action, target).is_none()))
-        || (!patch
-            && super::receipt::create_slice_property_reads(catalog, action, target).is_none())
-        || action.slice.iter().any(|entry| {
-            entry.optional
-                || match &entry.key {
+    authorizer.supports_action_reference_lineage(action)
+        && matches!(
+            write_mode,
+            UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert
+        )
+        && action.commands.is_empty()
+        && action.synchronous_rule.is_none()
+        && (!patch || action.aggregates.is_empty())
+        && norn_expr::schema::first_slice_derivation_index(action).is_none()
+        && !action.slice.is_empty()
+        && (!patch
+            || (action.create_links.is_empty()
+                && action.quantity_effect.is_none()
+                && catalog.lifecycles(&target.object_type).is_empty()
+                && catalog
+                    .ancestry(&target.object_type)
+                    .iter()
+                    .all(|ty| ty.accounting_leg.is_none())
+                && patch_read_properties(catalog, action, target).is_some()))
+        && (patch || super::receipt::create_slice_property_reads(catalog, action, target).is_some())
+        && action.slice.iter().all(|entry| {
+            !entry.optional
+                && match &entry.key {
                     SliceKey::Property { from, property } => {
-                        from != "input"
-                            || (patch
-                                && (entry.object_type.as_str() != object_kind.as_str()
-                                    || property.as_str() != object_id_field.as_str()))
+                        from == "input"
+                            && (!patch
+                                || (entry.object_type.as_str() == object_kind.as_str()
+                                    && property.as_str() == object_id_field.as_str()))
                     }
-                    SliceKey::Predicate { .. } => patch,
+                    SliceKey::Predicate { .. } => !patch,
                     SliceKey::Link { .. }
                     | SliceKey::Parameter { .. }
                     | SliceKey::TriggerObject
                     | SliceKey::TriggerBefore
                     | SliceKey::TriggerAfter
-                    | SliceKey::TriggerChanges => true,
+                    | SliceKey::TriggerChanges => false,
                 }
         })
-    {
-        return false;
-    }
-    true
 }
 
 fn patch_read_properties(
@@ -84,8 +82,6 @@ fn patch_read_properties(
 ) -> Option<Vec<String>> {
     let effective = catalog.effective_type(&target.object_type)?;
     let mut properties = BTreeSet::new();
-    // Derivations run before the slice is loaded and consume only caller
-    // input and earlier derived values. No stored values enter that phase.
     for expression in &action.preconditions {
         for path in norn_expr::expression_read_paths(&expression.0, "slice").ok()? {
             let [alias, property] = path.as_slice() else {
@@ -98,9 +94,6 @@ fn patch_read_properties(
             properties.insert(property.clone());
         }
     }
-    // Admission also evaluates effective invariants against the final object.
-    // Their operands remain classified even when they are unrelated to an
-    // action's explicit preconditions or supplied by the caller this time.
     for invariant in catalog.invariants(&target.object_type).ok()? {
         for path in
             norn_expr::expression_read_paths(invariant.invariant.expression.as_str(), "self")
@@ -157,10 +150,6 @@ pub(super) fn reference_read_proof<E, C, I>(
     if patch && !commit.predicate_reads.is_empty() {
         return None;
     }
-    // The decider folds a written slice target's read into its write CAS.
-    // Retain that exact reference as well as ordinary non-written reads,
-    // excluding any fact also touched by a predicate read so it retains full
-    // whole-object lineage.
     let model = crate::CommitModel::new(catalog);
     let predicate_members: BTreeSet<FactKey> = commit
         .predicate_reads
@@ -536,8 +525,6 @@ fn load_action_slice_links<H: CellHost + ?Sized>(
         return Ok(());
     };
     let Some(source_key) = entry_keys.get(from).and_then(Option::as_ref) else {
-        // A list sourced from an omitted optional entry is an empty
-        // list; there is no existing source whose adjacency can change.
         values.insert(entry.name.clone(), RuntimeValue::Array(Vec::new()));
         entry_keys.insert(entry.name.clone(), None);
         entry_list_keys.insert(entry.name.clone(), Vec::new());
@@ -698,10 +685,6 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
         context.effective_input,
         &mut reference_only,
     );
-    // Keep the separately authorized target snapshot out of the slice cache
-    // until declared entries have passed their read-type gates. If an entry
-    // aliases the target, it must be loaded through the same bounded read and
-    // object authorization path as every other slice fact.
     let facts = FactSlice::new();
     let values = JsonObject::new();
     let link_reads = Vec::new();
@@ -755,8 +738,6 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
             reason: error.to_string(),
         })?
         .len();
-    // An undeclared slice contributes no materialized input; do not charge
-    // the empty object's braces against existing owned-row-only calls.
     let combined_bytes = reserved_bytes.saturating_add(if call.action.slice.is_empty() {
         0
     } else {
@@ -805,8 +786,6 @@ fn load_action_aggregates<H: CellHost + ?Sized>(
         ..
     } = *context;
     let mut values = JsonObject::new();
-    // Aggregates over the same predicate (or a predicate slice entry) fold one
-    // snapshot: the commit pins each distinct predicate once.
     for aggregate in &call.action.aggregates {
         let unavailable = |reason: String| ActionRefusal::AggregateUnavailable {
             aggregate: aggregate.name.clone(),
@@ -850,12 +829,7 @@ pub(super) fn reconcile_action_target_snapshot<X>(
                 link: None,
             });
         }
-        // Keep the concrete, authorized slice identity and snapshot in the
-        // prepared fact cache. Its read version is also recorded as a
-        // precondition read by the declared entry.
     } else {
-        // The action target still participates in decision preparation and
-        // write CAS even when the declared slice does not read it.
         facts.insert(action_target.clone(), target_state.clone());
     }
     Ok(())
@@ -903,9 +877,6 @@ fn load_action_fact<H: CellHost + ?Sized>(
         .iter()
         .find(|(key, _)| model.canonical(key) == canonical)
     {
-        // Reuse the first authorized snapshot for aliases of the same fact.
-        // A single CAS identity must never acquire a later alias's newer
-        // version or values while the action is still being prepared.
         if !catalog
             .lineage(&previous_key.object_type)
             .contains(&requested.object_type)
@@ -946,9 +917,6 @@ fn load_action_fact<H: CellHost + ?Sized>(
     let bounded = read_mode
         .load(host, requested, remaining_bytes)
         .map_err(host_failure)?
-        // Unsupported and over-bound snapshots are indistinguishable from an
-        // unreadable object. Do not expose row existence or size before
-        // object-level authorization can run.
         .ok_or(ActionRefusal::TargetNotFound)?;
     let fact_key = bounded.concrete_type.as_ref().map_or_else(
         || requested.clone(),
@@ -969,8 +937,6 @@ fn load_action_fact<H: CellHost + ?Sized>(
         target: &fact_key,
         target_values,
     }) {
-        // Read denial and invisibility share the same response so the action
-        // cannot probe protected object identities or values.
         return Err(ActionRefusal::TargetNotFound);
     }
     admit_action_fact_record::<H::Error>(

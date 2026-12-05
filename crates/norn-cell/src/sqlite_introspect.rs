@@ -93,8 +93,6 @@ fn check_snapshot(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// SQLite can create WAL shared-memory sidecars for a plain read-only connection.
-// Immutable mode is for the checkpointed input snapshot and disables those writes.
 fn snapshot_uri(path: &Path) -> Result<String, String> {
     let path = path.to_str().ok_or("SQLite source path must be UTF-8")?;
     let mut uri = String::from("file:");

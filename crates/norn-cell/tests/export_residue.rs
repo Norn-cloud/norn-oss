@@ -181,7 +181,6 @@ fn steady_main_commits_store_residues_that_rebuild_their_hashed_records() {
     }
     assert_eq!(assert_exact(&store, 3, true).batch.links.len(), 3);
     assert_eq!(count(&store, "_norn_export_context"), 1);
-    // A residue references no stored body: the DDL is the context's.
     let referenced: i64 = store
         .conn
         .query_row(
@@ -224,7 +223,6 @@ fn a_batch_command_result_and_another_world_keep_the_packed_encoding() {
     what_if.world = "what-if".to_owned();
     what_if.writes = vec![put("a", 9, "nine")];
     fork.commit(&what_if).expect("fork commit");
-    // The fork reads the inherited residue and writes its own world packed.
     assert_exact(&fork, 3, true);
     assert_exact(&fork, 4, false);
 }
@@ -379,7 +377,6 @@ fn budgeted_reads_charge_every_row_a_residue_is_rebuilt_from() {
             assert!(bound > u64::try_from(raw.len()).expect("length"));
         }
     }
-    // The multi-fact commit's three entries take several four-row wakes.
     let expected = store.local_export_record(2).expect("reads").expect("row");
     let mut budget = RowBudget::new(4);
     let mut cursor = ExportDecodeCursor::open(&store.conn, 2, &mut budget)
@@ -396,7 +393,6 @@ fn budgeted_reads_charge_every_row_a_residue_is_rebuilt_from() {
     };
     assert_eq!(record.as_ref(), &expected);
     assert!(wakes >= 3, "the rows were charged: {wakes} wakes");
-    // An unbounded wake rebuilds it at once.
     let mut budget = RowBudget::new(usize::MAX);
     let mut cursor = ExportDecodeCursor::open(&store.conn, 2, &mut budget)
         .expect("opens")
@@ -408,7 +404,6 @@ fn budgeted_reads_charge_every_row_a_residue_is_rebuilt_from() {
             .as_deref(),
         Some(&expected)
     );
-    // A tampered rebuild refuses through the cursor too.
     store
         .conn
         .execute(

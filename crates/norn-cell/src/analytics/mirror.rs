@@ -189,7 +189,6 @@ impl<E: SqlEngine> CellStore<E> {
             let mut through = head;
             let mut complete = true;
             if rows.len() > limit {
-                // Cut at the last whole commit; a single larger commit goes whole.
                 let last = delta_commit_seq(rows.get(limit))?;
                 let first = delta_commit_seq(rows.first())?;
                 complete = false;
@@ -224,10 +223,6 @@ impl<E: SqlEngine> CellStore<E> {
                     continue;
                 };
                 let snapshot = crate::history::decode_snapshot(world, &root, &id, version, &encoded, &hash)?;
-                // A value commitment is canonical JSON, whose text is NFC; the
-                // exact engine reads current rows as written. A current version
-                // is sent as written; a superseded one (never read by an answer
-                // at the verified head) from its commitment.
                 let values = match reader.object(world, &object_type, &id)? {
                     Some(record) if record.version == version => snapshot.values.map(|_| record.values),
                     Some(_) | None => snapshot.values,

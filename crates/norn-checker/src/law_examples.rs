@@ -166,7 +166,6 @@ mod tests {
                 applied: vec!["vip".into()]
             })
         );
-        // The nested exception re-applies the law to a huge VIP order.
         assert_eq!(
             evaluate(&law, &order("confirmed", 2_000_000, "vip")),
             Ok(Verdict::Violated)

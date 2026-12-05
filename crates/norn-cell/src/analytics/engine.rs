@@ -157,7 +157,6 @@ impl TryFrom<u8> for StoreReceiptVersion {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordedStore {
-    // Unversioned receipts are from before the introduction of row laws.
     #[serde(default)]
     version: StoreReceiptVersion,
     request: Box<RawValue>,
@@ -238,8 +237,6 @@ impl Drop for Lease<'_> {
             );
             return;
         }
-        // Held by this lease alone, so no other operation can be using the
-        // directory, and its token is never minted again.
         let _removed = std::fs::remove_dir_all(&self.dir);
         self.engine.attempts().remove(&key);
     }
@@ -364,8 +361,6 @@ impl Engine {
             .map_err(|error| refusal("analytics.engine", error.to_string()))?;
         let conn = db(Connection::open(&path))?;
         let scratch = scratch.to_string_lossy().replace('\'', "''");
-        // MANIFEST-02: the tenant's private directory is its own; no other
-        // tenant's connection names it.
         let private = self.private(tenant)?;
         let private = private.to_string_lossy().replace('\'', "''");
         db(conn.execute_batch(&format!(
@@ -406,9 +401,6 @@ impl Engine {
     fn begin_attempt(&self, tenant: &TenantId) -> Outcome<(Lease<'_>, std::fs::File)> {
         let failed = |error: std::io::Error| refusal("analytics.engine", error.to_string());
         let scratch = self.private(tenant)?.join("scratch");
-        // Created exclusively under a random name (retried on a clash), so
-        // the token names no directory that existed before, even one a
-        // previous process left.
         let dir = tempfile::Builder::new()
             .prefix("a")
             .rand_bytes(31)
@@ -423,8 +415,6 @@ impl Engine {
         let key = (tenant.clone(), token);
         let mut attempts = self.attempts();
         if attempts.contains_key(&key) {
-            // The directory is new, so this cannot happen; if it did, the
-            // entry is another lease's and only the new directory goes.
             drop(attempts);
             let _removed = std::fs::remove_dir_all(&dir);
             return Err(refusal("analytics.engine", "a landing token was reused"));
@@ -802,8 +792,6 @@ impl Engine {
             self.lease_attempt(land, Phase::Staged, None, Some(request.through))?;
         let staged_table = staged(&land.load.table, &land.attempt);
         let settled = self.with(&land.load.tenant, |conn| {
-            // Taken: from here every refusal drops the staging with the
-            // attempt, so nothing of it is left behind.
             let settled = (|| {
                 if meta(conn, &format!("load:{}", staged_table.name))?.as_deref()
                     != Some(land.load.load.as_str())
@@ -1487,8 +1475,6 @@ fn apply_links(conn: &Connection, request: &SyncRequest) -> Outcome<()> {
                 format!("no link table {}", edge.table),
             ));
         }
-        // An edge changed again since carries the cell's head, past the batch;
-        // none is older than the batch.
         if edge.commit_seq <= request.after {
             return Err(refusal(
                 "analytics.frontier_moved",
@@ -1601,7 +1587,6 @@ fn apply_sync(conn: &Connection, request: &SyncRequest) -> Outcome<()> {
             db(appender.flush())?;
         }
         let target = mirror_table(name);
-        // Close every open version a staged version supersedes.
         db(conn.execute(
             &format!(
                 "UPDATE {target} SET \":to\" = s.first FROM (SELECT \":id\", min(\":from\") AS first FROM \":stage\" GROUP BY \":id\") s \
@@ -2294,14 +2279,12 @@ impl Projection {
         let q = Frag::raw("\":q\"");
         let (base, reach, mut refusals, untimed) = if let Some(as_of) = &query.as_of {
             let (pick, untimed) = as_of_versions(scope, as_of)?;
-            // Each picked version is read whatever its own instant: no window.
             let base = Frag::fmt(
                 "SELECT *, {} AS \":q\", {} AS \":qr\" FROM ({}) AS pk",
                 &[&question.holds, &question.refuse, &pick],
             );
             (base, q, vec![Frag::raw("\":qr\"")], Some(untimed))
         } else {
-            // The base layer evaluates the question's filters once per row.
             let rows = Frag::fmt(
                 &format!(
                     "SELECT *, {{}} AS \":q\", {{}} AS \":qr\" FROM {} WHERE {{}}",
@@ -2323,8 +2306,6 @@ impl Projection {
                 ],
             );
             let refusals = if linked {
-                // A linked object without its time, or more than one, refuses
-                // as the exact engine does; no link is no time (`unlinked`).
                 vec![
                     Frag::raw("\":qr\""),
                     Frag::fmt("({} AND \":lk\" AND {} IS NULL)", &[&q, &time]),
@@ -2345,7 +2326,6 @@ impl Projection {
         let mut groups = Vec::new();
         for (i, dimension) in query.dimensions.iter().enumerate() {
             let (group, representative, kind) = match dimension {
-                // A snapshot's time grouping is the period it was read as of.
                 super::Dimension::Period { .. } if query.as_of.is_some() => (
                     "\":label\"".to_owned(),
                     "\":label\"".to_owned(),
@@ -2363,7 +2343,6 @@ impl Projection {
                             "a period of a value that is not an instant",
                         ));
                     }
-                    // Reaching a row without the instant refuses, as the exact engine does.
                     refusals.push(Frag::fmt(
                         "({} AND {} IS NULL)",
                         &[&reach, &Frag::raw(ident(column))],
@@ -2374,8 +2353,6 @@ impl Projection {
                 super::Dimension::Column { column } => {
                     let c = ident(column);
                     match scope.column(column)?.kind {
-                        // At a knowledge cutoff the exact engine reads values from
-                        // their commitments, whose text is NFC; now, as written.
                         ColumnKind::Text | ColumnKind::Timestamp | ColumnKind::Date => {
                             let normal = format!("nfc_normalize({c})");
                             let shown = if scope.model.is_some() {
@@ -2405,8 +2382,6 @@ impl Projection {
             let c = ident(&operand.column);
             let own = filters_sql(scope, &operand.filters)?;
             if linked {
-                // A row with no linked object counts as unlinked when some
-                // operand's own filters hold; one that refuses refuses.
                 let none = Frag::raw("(\":q\" AND NOT \":lk\" AND NOT \":lm\")");
                 refusals.push(Frag::fmt("({} AND {})", &[&none, &own.refuse]));
                 counted.push(Frag::fmt("({} AND {})", &[&none, &own.holds]));
@@ -2556,7 +2531,6 @@ impl Projection {
             ));
             aggregates.push(format!("CAST(sum(n{k}) AS UBIGINT)"));
         }
-        // One representative per dimension, all from the bucket's first member.
         let representatives = (0..self.groups.len()).fold(String::new(), |mut out, i| {
             out.push_str("arg_min(r");
             out.push_str(&i.to_string());
@@ -2564,8 +2538,6 @@ impl Projection {
             out
         });
         let dims = self.groups.len();
-        // Without a grouping the aggregate still answers one row; an empty
-        // contribution set is no bucket, as the exact engine answers it.
         let group_by = if dims == 0 {
             " HAVING count(*) > 0".to_owned()
         } else {
@@ -2761,8 +2733,6 @@ fn parse_sql(kind: ColumnKind, i: usize) -> Parsed {
             columns: vec![format!(
                 "CASE WHEN translate({c}, '0123456789', '') IN ('', '-', '+') THEN TRY_CAST({c} AS DECIMAL(38,0)) END AS {v}"
             )],
-            // S4: an Integer is a signed 64-bit integer to the per-row
-            // property codec, not a decimal, so its range is i64's.
             reason: format!(
                 "CASE WHEN {v} IS NULL THEN 'bulk.not_integer' WHEN NOT ({v} BETWEEN {} AND {}) THEN '{OUT_OF_RANGE}' END",
                 i64::MIN,
@@ -2805,11 +2775,6 @@ fn parse_sql(kind: ColumnKind, i: usize) -> Parsed {
             reason: format!("CASE WHEN t{i} IS NULL THEN 'bulk.not_date' END"),
         },
         ColumnKind::Timestamp => {
-            // RFC 3339 as the cell reads it (`norn_expr::temporal::
-            // canonical_timestamp`): `YYYY-MM-DDTHH:MM:SS`, then an optional
-            // `.` and 1–9 digits, then `Z` or `±HH:MM` other than `-00:00`
-            // (an unknown local offset), and a UTC instant whose year is
-            // 0000–9999.
             let zone = format!(
                 "CASE WHEN right({c}, 1) = 'Z' THEN 'Z' WHEN substr(right({c}, 6), 1, 1) IN ('+', '-') AND translate(right({c}, 6), '0123456789', '') IN ('+:', '-:') \
                  AND substr(right({c}, 6), 4, 1) = ':' AND substr(right({c}, 6), 2, 2) <= '23' AND substr(right({c}, 6), 5, 2) <= '59' \
@@ -2831,8 +2796,6 @@ fn parse_sql(kind: ColumnKind, i: usize) -> Parsed {
             Parsed {
                 columns: vec![
                     format!("{c} AS {v}"),
-                    // The UTC second must lie between 0000-01-01T00:00:00Z
-                    // and 9999-12-31T23:59:59Z.
                     format!(
                         "CASE WHEN {shape} THEN CASE WHEN {utc} BETWEEN -62167219200 AND 253402300799 THEN {utc} END END AS t{i}"
                     ),
@@ -2963,9 +2926,6 @@ fn check_file(conn: &Connection, request: &LoadRequest, file: &Path) -> Outcome<
             ));
         };
         let f = ident(name);
-        // LAW-03: an instant is imported exactly or not at all: its every
-        // nanosecond and its instant (never the session's zone), so a rule
-        // decides the value the file holds.
         let lossy = || {
             refusal(
                 "bulk.unsupported_encoding",
@@ -2974,9 +2934,6 @@ fn check_file(conn: &Connection, request: &LoadRequest, file: &Path) -> Outcome<
         };
         let text = match (column.kind, data_type.as_str()) {
             (ColumnKind::Timestamp, "TIMESTAMP_NS") => {
-                // The second is taken in HUGEINT: near the lower bound of
-                // TIMESTAMP_NS, the nanoseconds less their fraction are
-                // below BIGINT's range though the microseconds are not.
                 let fraction =
                     format!("(((epoch_ns({f}) % 1000000000) + 1000000000) % 1000000000)");
                 format!(
@@ -3580,7 +3537,6 @@ fn lower_node(node: &RowPredicate, table: &TableSchema) -> Outcome<LoweredRule> 
 /// the predicate) and, if it is not, whether it fails the rule.
 fn check_sql(check: &RuleCheck, table: &TableSchema) -> Outcome<(Frag, Frag)> {
     let Some(predicate) = &check.predicate else {
-        // Outside the lowered subset: every row goes to the per-row evaluator.
         return Ok((Frag::raw("TRUE"), Frag::raw("FALSE")));
     };
     let mut reads = predicate.reads();
@@ -3727,10 +3683,6 @@ fn check_rules(conn: &Connection, table: &TableSchema, request: &LandRequest) ->
     }
     let mut select = vec![Frag::raw(ident(":row"))];
     let mut columns = vec![format!("{} UBIGINT", ident(":row"))];
-    // S2: a row whose rules may cost the per-row evaluator more fuel than
-    // it gives a row is left to it for every rule, so the engine never
-    // decides a row the per-row path refuses. A rule outside the lowered
-    // subset already leaves every row to it.
     let over = request
         .checks
         .iter()
@@ -3748,7 +3700,6 @@ fn check_rules(conn: &Connection, table: &TableSchema, request: &LandRequest) ->
         columns.push(format!("\"r{i}\" BOOLEAN"));
         columns.push(format!("\"f{i}\" BOOLEAN"));
     }
-    // Values are bound, so the outcome is inserted rather than created from a query.
     db(conn.execute_batch(&format!(
         "CREATE OR REPLACE TEMP TABLE \":outcome\" ({});",
         columns.join(", ")
@@ -3765,7 +3716,6 @@ fn check_rules(conn: &Connection, table: &TableSchema, request: &LandRequest) ->
             &format!("INSERT INTO {residue} SELECT \":row\", ? FROM \":outcome\" WHERE \"r{i}\""),
             params_from_iter([Sql::Text(check.rule.clone())]),
         ))?;
-        // S3: a finding carries the row's values, as the per-row path's does.
         db(conn.execute(
             &format!(
                 "INSERT INTO {quarantine} ({held_into}) SELECT {held} FROM \":outcome\" AS o \
@@ -3847,9 +3797,6 @@ fn residue_page(
         },
     ))?
     .collect::<Result<Vec<_>, _>>())?;
-    // S7: a page's JSON is its rows, a comma between each two, and its two
-    // brackets: the count starts at one bracket and each row adds itself
-    // and one separator (the last one's is the closing bracket).
     let mut lower = 1usize;
     let mut fits = 0usize;
     for (_, _, bytes) in &candidates {
@@ -3901,7 +3848,6 @@ fn residue_page(
                 values,
                 rules: rules.split('\n').map(str::to_owned).collect(),
             };
-            // The row's JSON and the separator after it.
             let size = serde_json::to_string(&residue)
                 .map_err(|e| refusal("analytics.engine", e.to_string()))?
                 .len()
@@ -3916,8 +3862,6 @@ fn residue_page(
             page.push(residue);
         }
     }
-    // Every candidate read fits: the first one left unread starts the next
-    // page, unless its value bytes alone already pass a page.
     match candidates.get(fits) {
         Some((row, _, value_bytes))
             if usize::try_from(*value_bytes)
@@ -3935,8 +3879,6 @@ fn residue_page(
 /// row's id, its rules and its text values' bytes. It reads no value
 /// itself, so the result `DuckDB` materializes holds no wide value.
 fn residue_candidates_sql(table: &TableSchema) -> String {
-    // Only text is wide, and its JSON holds every byte of it; a number's or
-    // a Boolean's text is short, and its canonical form may be shorter.
     let mut value_bytes = vec!["0".to_owned()];
     for column in &table.columns {
         if matches!(
@@ -4238,7 +4180,6 @@ fn profile_column(conn: &Connection, scope: &Scope, id: &str, rows: u64) -> Outc
                 "CAST(NULL AS INTEGER)".to_owned(),
             )
         };
-        // Temporal values are ordered by their text, as the exact profile orders them.
         let sql = Frag::fmt(
             &format!(
                 "SELECT rn, CAST(v AS VARCHAR), t, n FROM (SELECT {c} AS v, {t} AS t, {n} AS n, row_number() OVER (ORDER BY {c}) AS rn FROM {} WHERE {{}} AND {c} IS NOT NULL) AS x WHERE rn IN ({{}})",
@@ -4300,7 +4241,6 @@ fn temporal_labels(
     let read = |width: u32| -> Outcome<Vec<(String, u64)>> {
         let sql = Frag::fmt(
             &format!(
-                // A reserved alias: a property may itself be named `label`.
                 "SELECT left({c}, {width}) AS \":label\", count(*) FROM {} WHERE {{}} AND {c} IS NOT NULL GROUP BY \":label\" ORDER BY \":label\"",
                 scope.table
             ),
@@ -4346,8 +4286,6 @@ fn outliers(
         return Ok(None);
     };
     let (lower, upper) = (lower.canonical(), upper.canonical());
-    // Fences of declared-scale quartiles keep that scale; wider than the
-    // column's storage they cannot be compared exactly, so none is reported.
     if [&lower, &upper]
         .iter()
         .any(|fence| norn_ir::Decimal::parse(fence).map_or(true, |d| d.scale() > scale))

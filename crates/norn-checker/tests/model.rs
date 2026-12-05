@@ -216,7 +216,6 @@ fn a_link_a_timestamp_or_a_text_target_is_not_an_admitted_kind() {
     ] {
         let mut payload = with(pointer, value);
         if pointer == "/target" {
-            // `region` stops being a feature, so only its kind is refused.
             payload["features"] = json!(["tenure_months", "monthly_spend", "plan"]);
         }
         assert_eq!(
@@ -319,7 +318,6 @@ fn an_output_is_an_inline_scalar_column() {
         json!({ "kind": "ref", "name": "sales.grade" }),
         json!({ "kind": "decimal", "scale": 2, "unitSource": ["unit"] }),
     ] {
-        // Opaque and without contracts, so only the column itself is refused.
         let mut payload = with("/outputs/0/type", value.clone());
         payload["trust"] = json!("opaque");
         payload
@@ -405,7 +403,6 @@ fn a_predictions_type_with_every_output_is_admitted() {
         ),
         BTreeSet::new()
     );
-    // Installed, the type resolves from the base.
     assert_eq!(
         model_set_codes(
             &[model(&payload)],
@@ -531,7 +528,6 @@ fn personal_data_never_trains_a_model_unless_pseudonymized_or_dropped() {
         message.contains("pseudonym") && message.contains("dropped"),
         "{message}"
     );
-    // A pseudonymized marking passes: the model trains on pseudonyms.
     let pseudonym = json!({ "kind": "pseudonym", "subject": "Customer" });
     assert_eq!(
         refusal(&[
@@ -542,7 +538,6 @@ fn personal_data_never_trains_a_model_unless_pseudonymized_or_dropped() {
         ]),
         None
     );
-    // So does dropping the field.
     let dropped = with(
         "/features",
         json!(["tenure_months", "monthly_spend", "plan"]),
@@ -556,7 +551,6 @@ fn personal_data_never_trains_a_model_unless_pseudonymized_or_dropped() {
         ]),
         None
     );
-    // A marking outside the personal-data category is not this law's concern.
     assert_eq!(
         refusal(&[
             account(),
@@ -743,7 +737,6 @@ fn privacy_3_follows_bracket_dynamic_and_when_mapping_reads() {
     .expect("map.when reading PII source field must refuse");
     assert!(when_msg.contains("contacts.postal_region"), "{when_msg}");
 
-    // PII in subject/sourceRecord must not falsely taint an unrelated non-PII feature.
     let key_only_mapping = envelope(
         "crm.contacts.mapping",
         "mapping",

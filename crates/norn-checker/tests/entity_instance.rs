@@ -58,7 +58,6 @@ fn ref_and_interface_constraints_conjoin_on_the_effective_property() {
         display_name.kind,
         EffectiveKind::Base(PropertyType::Text { format: None })
     );
-    // Its own ref chain (party.display_name) and the interface requirement.
     assert_eq!(display_name.constraints.len(), 3);
     display_name
         .check_value(&json!("Acme"))
@@ -438,8 +437,6 @@ fn a_finding_in_an_unrelated_catalog_does_not_block_a_type() {
         "catalog.a",
         &json!([{ "name": "commerce.sku_code", "type": { "kind": "text" } }]),
     );
-    // Catalog B has an unknown ref and duplicates a name catalog E defines;
-    // neither touches commerce.sku_code.
     let b = catalog(
         "catalog.b",
         &json!([broken("other.thing"), { "name": "other.dup", "type": { "kind": "text" } }]),
@@ -470,7 +467,6 @@ fn a_finding_in_a_referenced_catalog_or_on_the_ref_chain_blocks_a_type() {
         catalog("catalog.a", &Value::Array(defs))
     };
 
-    // An error in the catalog that defines the referenced type.
     assert_eq!(
         availability(
             &[
@@ -481,8 +477,6 @@ fn a_finding_in_a_referenced_catalog_or_on_the_ref_chain_blocks_a_type() {
         ),
         Err("property_type.validation.unknown_ref in catalog.a".to_owned())
     );
-    // The chain commerce.short_sku (A) -> base.code (C): clean, then an
-    // error in C, which the type reads only through the chain.
     assert_eq!(
         availability(
             &[
@@ -505,7 +499,6 @@ fn a_finding_in_a_referenced_catalog_or_on_the_ref_chain_blocks_a_type() {
         ),
         Err("property_type.validation.unknown_ref in catalog.c".to_owned())
     );
-    // A referenced name that a second catalog also defines is ambiguous.
     let duplicate = catalog(
         "catalog.d",
         &json!([{ "name": "commerce.sku_code", "type": { "kind": "text" } }]),
@@ -517,8 +510,6 @@ fn a_finding_in_a_referenced_catalog_or_on_the_ref_chain_blocks_a_type() {
         ),
         Err("property_type.validation.duplicate_name in catalog.d".to_owned())
     );
-    // An interface requirement's ref counts too (a property meeting a `ref`
-    // requirement narrows through the same chain).
     let interface = entity(
         "interface.party",
         &ir::interface(ir::object_type(

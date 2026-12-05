@@ -276,7 +276,6 @@ fn staged_parts_are_written_without_dictionaries() {
         let group = metadata.row_group(0);
         uses_dictionary.push(group.column(0).dictionary_page_offset().is_some());
         if staged {
-            // The average a staged reader sizes batches by is the real row.
             let average = group
                 .total_byte_size()
                 .checked_div(group.num_rows())
@@ -302,12 +301,10 @@ fn held(row: u64, bytes: usize) -> HeldRow {
 /// the memory bound is.
 #[test]
 fn held_rows_and_chunks_stay_within_the_batch_bound() {
-    // Each `held(row, n)` carries a 1-byte rule id plus `n` value bytes.
     let rows = [held(1, 40), held(2, 40), held(3, 40), held(4, 99)];
     let slices = held_slices(&rows, 100).expect("slices");
     assert_eq!(slices, vec![0..2, 2..3, 3..4]);
     assert_eq!(held_slices(&[], 100).expect("none").len(), 0);
-    // 1 byte for rule + 100 value bytes = 101 > 100 refuses.
     let refused = held_slices(&[held(1, 100)], 100).expect_err("one row past the bound");
     assert_eq!(refused.code, EXHAUSTED);
     assert_eq!(Caps::of(64 << 30).flush, MAX_BATCH_BYTES);

@@ -487,7 +487,6 @@ impl BoundedVfs {
         if let Some(pinned) = self.pinned_files.get(normalized) {
             return Some(pinned.as_str());
         }
-        // Never fall back to caller files inside any reserved pinned namespace.
         if self.is_reserved_prefix(normalized) {
             return None;
         }

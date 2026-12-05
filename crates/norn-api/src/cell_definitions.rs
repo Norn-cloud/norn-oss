@@ -565,7 +565,6 @@ fn install_input(
         admission_receipt: Some(admitted.receipt.clone()),
         readmission: None,
         diff: serde_json::json!({}),
-        // The logical install time never runs backwards.
         installed_at: installed_at.max(active.installed_at.saturating_add(1)),
         layout: None,
     }
@@ -616,7 +615,6 @@ pub fn live_law_refusal(error: &CellError) -> Option<Refusal> {
             witness: None,
         })
         .collect();
-    // Nothing is admitted over a finding, whatever its severity.
     Some(
         held_back(&diagnostics)
             .unwrap_or_else(|| Refusal::host("a refused live-law check carried no finding")),
@@ -767,7 +765,6 @@ pub fn source_approvals<E: SqlEngine>(
         if planned.unchanged {
             continue;
         }
-        // The actor signs the server's own words, through the same check.
         request.expected_version = planned.from_revision;
         request.signoff = Some(SignoffRequest {
             restatement_sha256: planned.restatement_sha256,

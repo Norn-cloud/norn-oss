@@ -53,7 +53,6 @@ fn the_cells_weekly_yield_question_is_admitted_with_its_plan() {
         .collect();
     assert_eq!(sums, vec![json!("recovered"), json!("input")]);
     assert_eq!(out["plan"]["question"]["name"], question["name"]);
-    // The plan carries each declaration as admitted, not just its name.
     for metric in out["plan"]["metrics"].as_array().expect("metrics") {
         assert!(metric["type_params"].is_object(), "{metric:#}");
         assert!(metric["x-norn"].is_object(), "{metric:#}");

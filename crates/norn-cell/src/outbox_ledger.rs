@@ -445,9 +445,6 @@ pub(crate) fn record_enqueue<E: SqlEngine>(
     if command.generation < ledger.active_generation() {
         return Ok(EnqueueAction::Noop);
     }
-    // A newer generation after a cleanly consumed prior epoch opens a fresh
-    // epoch while keeping the fixed queue on v11+ live writes (legacy pre-v11
-    // retained journals classified each post-consumption row independently).
     if ledger.active().consumed_commit_seq.is_some() && ledger.compensation().is_none() {
         if queue != ledger.queue() && !legacy_outbox {
             return Err(refused(OutboxLedgerRefusal::QueueChanged.to_string()));
@@ -504,8 +501,6 @@ fn check_existing_generation_replays(
         generation,
         reason,
     };
-    // Check same-generation replays across every epoch (active, superseded, or
-    // consumed) so payload divergence always fails closed on v11+ commits.
     for (_, records) in epochs {
         let mut ledger = replay_records(records)?;
         if ledger.generation(generation).is_some() {
@@ -1040,7 +1035,6 @@ mod tests {
 
     #[test]
     fn load_epochs_rejects_corrupt_or_contradictory_rows() -> Result<(), CellError> {
-        // 1. Valid contiguous epochs (0: seq 1..=2, 1: seq 1).
         let valid = NativeEngine::open_in_memory()?;
         valid.execute_batch(DDL)?;
         let req0 = requested_record("ok-cmd", 0)?;
@@ -1058,7 +1052,6 @@ mod tests {
         let epochs = load_epochs(&valid, "ok-cmd")?;
         assert_eq!(epochs.len(), 2);
 
-        // 2. Column `generation` disagrees with JSON payload `record.generation`.
         let gen_mismatch = NativeEngine::open_in_memory()?;
         gen_mismatch.execute_batch(DDL)?;
         insert_raw(&gen_mismatch, "bad-gen", 0, 1, 9, &req0)?;
@@ -1067,7 +1060,6 @@ mod tests {
             Err(CellError::LedgerCorrupt { seq: 0, .. })
         ));
 
-        // 3. Non-zero starting epoch.
         let bad_start_epoch = NativeEngine::open_in_memory()?;
         bad_start_epoch.execute_batch(DDL)?;
         insert_raw(&bad_start_epoch, "bad-epoch", 1, 1, 0, &req0)?;
@@ -1076,7 +1068,6 @@ mod tests {
             Err(CellError::LedgerCorrupt { seq: 0, .. })
         ));
 
-        // 4. Non-1 starting seq (seq = 0).
         let bad_start_seq = NativeEngine::open_in_memory()?;
         bad_start_seq.execute_batch(DDL)?;
         insert_raw(&bad_start_seq, "bad-seq0", 0, 0, 0, &req0)?;
@@ -1085,7 +1076,6 @@ mod tests {
             Err(CellError::LedgerCorrupt { seq: 0, .. })
         ));
 
-        // 5. Seq gap within epoch (1 -> 3).
         let seq_gap = NativeEngine::open_in_memory()?;
         seq_gap.execute_batch(DDL)?;
         insert_raw(&seq_gap, "seq-gap", 0, 1, 0, &req0)?;
@@ -1095,7 +1085,6 @@ mod tests {
             Err(CellError::LedgerCorrupt { seq: 0, .. })
         ));
 
-        // 6. Epoch gap (0 -> 2).
         let epoch_gap = NativeEngine::open_in_memory()?;
         epoch_gap.execute_batch(DDL)?;
         insert_raw(&epoch_gap, "epoch-gap", 0, 1, 0, &req0)?;

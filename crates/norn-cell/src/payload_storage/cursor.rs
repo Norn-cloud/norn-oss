@@ -254,8 +254,6 @@ fn step_packed(
         blobs.push(body);
         state.blobs_loaded = state.blobs_loaded.saturating_add(1);
     }
-    // Blobs from earlier wakes are shared with the live cursor and cloned;
-    // this wake's blobs move into the tree, which drops before hashing.
     let record: ExportRecord = {
         let mut value = state.inline.as_ref().clone();
         let loaded = state.blobs.iter().cloned().chain(blobs);

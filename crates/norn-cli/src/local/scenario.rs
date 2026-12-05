@@ -193,8 +193,6 @@ struct Bindings {
     uploads: BTreeMap<String, RuntimeValue>,
 }
 
-// One literal per line: the contract lexer and its line-regex cross-check (scripts/ci) must
-// agree, and a dotted action id inside a multi-line raw string reads as a code to the regex.
 const SCENARIO_AFTER_HELP: &str = concat!(
     "Example scenario JSON (run `norn test --schema` for the full JSON Schema):\n",
     "{\n",
@@ -358,7 +356,6 @@ fn collect_scenario_files_confined(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, S
     let mut files: Vec<PathBuf> = Vec::new();
     let mut visits = MAX_VISITED_ENTRIES;
     for path in inputs {
-        // One past the room left, so a directory over the file cap is refused below.
         let stop_at = CALL_MAX_FILES.saturating_sub(files.len()).saturating_add(1);
         let found = match list_confined(path, is_json, &mut visits, stop_at)? {
             None => vec![path.clone()],
@@ -425,7 +422,6 @@ fn load_bounded_scenario(
         return load_scenario(file, args);
     };
     let path = confine(file, root)?;
-    // Charge the bytes actually read, and never let one read exceed what the call has left.
     let text = read_confined_text(&path, *budget, CALL_SCENARIO_BYTES_LABEL)
         .map_err(|err| format!("{err}: {CALL_BUDGET_HINT}"))?;
     *budget = budget.saturating_sub(u64::try_from(text.len()).unwrap_or(u64::MAX));
@@ -668,7 +664,6 @@ fn read_upload_fixture(fixture: &UploadFixture, scenario_path: &Path) -> Result<
         UploadFixture::Base64(text) => {
             let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
             let max_encoded = MAX_OBJECT_BYTES.div_ceil(3).saturating_mul(4);
-            // Bound the allocation before decoding, then check the actual decoded size at intake.
             if len > max_encoded {
                 check_upload_size(len)?;
             }
@@ -938,9 +933,6 @@ fn run_observation_step(
     Ok(())
 }
 
-// The findings review route decides disclosure for the step's actor, and the
-// cell refuses a subject no captured observation wrote, so a quarantine
-// assertion never passes on an unobserved row that simply has no findings.
 fn run_assert_quarantine_step(
     cell: &ScenarioCell,
     scenario: &Scenario,

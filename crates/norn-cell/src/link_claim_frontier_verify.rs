@@ -256,9 +256,6 @@ pub(crate) fn decode_claims_from_fact_values<E: SqlEngine>(
         let Some(values) = snapshot.values else {
             continue;
         };
-        // Verify canonical equality against immutable `_norn_fact_values` and
-        // decode live exact Unicode spelling (for resealing) when `reader` is
-        // available; fail closed if the immutable live claim is missing or tampered.
         let claim_values = if let Some(reader) = reader {
             let Some(live) = reader.object(
                 crate::MAIN_WORLD,

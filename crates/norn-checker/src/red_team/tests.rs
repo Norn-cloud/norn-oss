@@ -186,7 +186,6 @@ mod suite {
                 "missingConstraints": ["precondition:hr.attendance.clock_out:slice.grant.branch_id == slice.shift.branch_id"]
             }]))
         );
-        // Also flags when an unscoped write policy exists for the precondition-scoped action.
         let unscoped_write = policy(
             "hr.write",
             &[shift_rule(
@@ -200,12 +199,10 @@ mod suite {
                 .read_scope_broader_than_write,
             report.read_scope_broader_than_write
         );
-        // Matching scoped read policy satisfies the branch-grant precondition.
         assert_eq!(
             analyze_red_team(&[scoped_read, clock_out]).read_scope_broader_than_write,
             []
         );
-        // Pure domain validation preconditions (e.g. input.amount > 0) must not be flagged.
         let domain_only = shift_action("hr.attendance.adjust", &["input.amount > 0"])?;
         assert_eq!(
             analyze_red_team(&[unscoped_read, domain_only]).read_scope_broader_than_write,

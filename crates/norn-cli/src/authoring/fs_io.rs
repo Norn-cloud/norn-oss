@@ -775,7 +775,6 @@ fn discover_tool_root_confined(
     explicit: Option<&Path>,
     boundary_root: &Path,
 ) -> Result<Option<PathBuf>, String> {
-    // The boundary is the session root, already resolved; never re-resolve it per call.
     let canonical_bound = boundary_root.to_path_buf();
     if let Some(root) = explicit {
         let candidate = if root.is_absolute() {

@@ -541,7 +541,6 @@ mod tests {
             "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json",
         ))
         .expect("mapping json");
-        // Make `resource_code` read BOTH `input.resource_code` and `input.location`.
         let maps = mapping_doc["payload"]["maps"].as_array_mut().expect("maps");
         let holding_map = maps
             .iter_mut()
@@ -630,8 +629,6 @@ mod tests {
             .iter_mut()
             .find(|m| m["source"]["dataset"] == "Warehouse Lot Balance")
             .expect("holding map");
-        // Guard reads nullable `valuation_method`; omitting it on a Patch must
-        // refuse rather than evaluating `input.valuation_method == null` as true.
         holding_map["when"] = json!("input.valuation_method == null");
         let mapping: ArtifactEnvelope = serde_json::from_value(mapping_doc).expect("mapping");
         let compiled =
@@ -718,8 +715,6 @@ mod tests {
             "custodian_ref": "demo/party/custodian", "stock_cost": 100.0,
             "cost_currency": "USD", "valuation_method": "moving_average"
         });
-        // Unbound snapshot/lexical profile omits `feed_mode` and `version_kind`:
-        // cell MUST refuse so pull-fabricated nulls never enter a Patch mapping.
         let mut unbound = holding_profile(FeedMode::FullSnapshot, VersionKind::Lexicographical);
         unbound.feeds[0].version_path = "/seq".into();
         let mut unbound_pull = Pull::new(unbound.clone(), BTreeMap::new(), Limits::default());
@@ -734,7 +729,6 @@ mod tests {
                 .is_err(),
             "unbound snapshot/lexical envelope must refuse under Patch/Uint64 mapping"
         );
-        // Explicit `full_snapshot` / `lexicographical` on connector MUST refuse binding against Patch/Uint64.
         let mut explicit_contradiction = unbound;
         explicit_contradiction.feeds[0].initial.version = "0".into();
         assert!(
@@ -742,7 +736,6 @@ mod tests {
             "explicit full_snapshot/lexicographical must not be silently overridden by norn.feed/1"
         );
 
-        // Omitted connector mode/versionKind (`None`) adopts mapping `norn.feed/1` BEFORE pull projection:
         let mut bound = holding_profile(FeedMode::FullSnapshot, VersionKind::Lexicographical);
         bound.feeds[0].mode = None;
         bound.feeds[0].version_kind = None;
@@ -777,8 +770,6 @@ mod tests {
     #[test]
     fn keyset_decimal_id_survives_watermark_and_next_request() {
         let keyset_uint = holding_profile(FeedMode::Patch, VersionKind::Uint64);
-        // High-precision decimals above 2^53 stay exact across watermark, next request, and advance,
-        // while arbitrary fixed JSON literals like `1e100` stay intact (never turned into `null`).
         let mut exact_profile = keyset_uint;
         exact_profile.feeds[0].paging = Paging::Keyset { size: 1 };
         exact_profile.feeds[0].request.method = Method::Post;
@@ -865,8 +856,6 @@ mod tests {
             ingest_patch_row(&host, &full_profile, &row, T0.saturating_add(1)),
             MappingOutcome::Landed
         );
-        // Repeating the exact same event with explicit default `"feed_mode": "full_snapshot"`
-        // matches canonically without raising a spurious conflict.
         let mut pull = Pull::new(full_profile.clone(), BTreeMap::new(), Limits::default());
         let _req = pull.next_request().expect("req");
         let rows = pull
@@ -923,9 +912,6 @@ mod tests {
             ingest_patch_row(&host, &uint_profile, &row_100, T0.saturating_add(2)),
             MappingOutcome::Landed
         );
-        // Replaying version 99 spelled as `"099"` with identical payload is a true
-        // idempotent replay: it reuses the existing bundle ID and must NOT overwrite
-        // version 100's quantity (11) back to 10.
         let mut row_099_same = row_99;
         row_099_same["seq"] = json!("099");
         assert_eq!(
@@ -942,7 +928,6 @@ mod tests {
             Some(&RuntimeValue::from_json_text("11").expect("11")),
             "equivalent replay of version 99 as 099 must never overwrite version 100"
         );
-        // Equivalent spelling `"099"` with differing payload triggers FEED-CONFLICT.
         let mut row_099_diff = row_099_same;
         row_099_diff["quantity"] = json!(99.0);
         let clash = ingest_patch_row(&host, &uint_profile, &row_099_diff, T0.saturating_add(4));
@@ -1053,7 +1038,6 @@ mod tests {
             )
         };
 
-        // 1. Bare lossy JSON numbers (including Serde-rounded 1000000000000000.1) refuse at admission.
         let serde_lossy = base_connector.replacen(r#""id": """#, r#""id": 1000000000000000.1"#, 1);
         let (base_json, lossy_tenant) = erpnext_with_sources_raw_json(&lossy_connector);
         let (_, serde_lossy_tenant) = erpnext_with_sources_raw_json(&serde_lossy);
@@ -1068,7 +1052,6 @@ mod tests {
         );
         assert!(admit_submission(&trusted_base, &scope, &lossy_sub).is_err());
 
-        // 2. Two versions differing only in `idDecimal` get distinct receipts and plan diffs.
         let (_, tenant_v1) = erpnext_with_sources_raw_json(&conn_v1);
         let (_, tenant_v2) = erpnext_with_sources_raw_json(&conn_v2);
         let admitted_v1 = admit_kernel_set_json(&join_all(&base_json, &tenant_v1)).expect("v1");
@@ -1116,7 +1099,6 @@ mod tests {
             "definitions:plan must also refuse bare lossy binary64 numbers"
         );
 
-        // 3. Installed v2 -> admit_over -> Sources::step emits exact 9007199254740992.1 in first request.
         let host = install_admitted(admitted_v2, &scope);
         host.install_artifacts(&[], T0)
             .expect("admit_over re-install must preserve idDecimal");

@@ -127,7 +127,6 @@ fn type_clause(scope: &Scope, clause: &PageClause) -> Outcome<Clause> {
 
 fn holds(clause: &Clause, row: &Row) -> bool {
     let cell = row.cells.get(clause.index).unwrap_or(&Cell::Null);
-    // A temporal value's presence (its key) is checked by the caller.
     let present = cell.is_present();
     let first = clause.operands.first();
     let cmp = |o: Option<&Operand>| o.and_then(|o| against(cell, o));

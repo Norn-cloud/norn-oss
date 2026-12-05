@@ -233,10 +233,6 @@ fn has_newer_or_incomparable_landed<E: SqlEngine>(
     )? {
         return Ok(true);
     }
-    // Use `_norn_inbox/source_delete` when `deletes_only` (O(log D), backed by
-    // `read_frontier_consistent` + `verify_zero_write_delete_inbox` so zero-write
-    // absent-subject deletes never require scanning receipts on ordinary upserts)
-    // or `_norn_inbox/source_event` otherwise.
     let kind_filter = if deletes_only {
         " AND json_extract(i.\"observed\", '$.input.raw.kind') = 'delete'"
     } else {
@@ -742,9 +738,6 @@ pub(crate) fn verify_delete_and_tombstone_eligibility<E: 'static, C, I, S: SqlEn
     bundle: &crate::mapping_bundle::MappingBundle,
     commit: &CellCommit<E, C, I>,
 ) -> Result<(), norn_kernel::CommitError<CellError>> {
-    // Fast path: check whether `commit` actually attempts a delete mutation
-    // (tombstone Put / withdrawal claim / link removal / `ObservedDeleted`),
-    // tombstone lift (Delete), or absent-record create BEFORE querying history.
     let has_delete_effect = bundle.deletes.iter().any(|delete| {
         let target_key = FactKey::new(delete.object_type.as_str(), &delete.key);
         let buried = tombstone_key(&target_key);

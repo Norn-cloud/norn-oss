@@ -363,8 +363,6 @@ impl<'de> Deserialize<'de> for DefaultValue {
     where
         D: serde::Deserializer<'de>,
     {
-        // Through `JsonValue`, so numbers decode identically under both
-        // `serde_json` number profiles.
         match JsonValue::deserialize(deserializer)? {
             JsonValue::Null => Err(serde::de::Error::custom(
                 "a default must not be null; omit it instead",

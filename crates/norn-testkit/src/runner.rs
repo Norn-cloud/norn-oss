@@ -19,7 +19,7 @@ pub const DEFAULT_CASES: u32 = 64;
 
 /// Seed used unless `PROPTEST_RNG_SEED` is set, so a plain `cargo test` is
 /// reproducible run to run.
-pub const DEFAULT_SEED: u64 = 0x6e6f_726e_2d70_736d; // "norn-psm"
+pub const DEFAULT_SEED: u64 = 0x6e6f_726e_2d70_736d;
 
 /// Extension of the committed regression file written beside the test source
 /// (`tests/psm_foo.rs` → `tests/psm_foo.proptest-regressions`).

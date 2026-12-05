@@ -89,7 +89,6 @@ fn empty_checkpoint() -> Value {
 
 fn receipt_input(index: usize, operation: &Value) -> Value {
     let id = format!("R{}", index + 1);
-    // Frozen whole-number inputs are parsed as exact JSON integer tokens.
     let quantity: serde_json::Number = operation["quantity"].as_str().unwrap().parse().unwrap();
     let rate: serde_json::Number = operation["rate"].as_str().unwrap().parse().unwrap();
     json!({"id":format!("RECEIPT-{id}"),"holding":id,"vault":"VAULT","company":"BUSINESS","party":"PARTY","event":format!("{id}-EVENT"),"debit":format!("{id}-INVENTORY"),"credit":format!("{id}-RNB"),"quantity":quantity,"rate":rate,"valuation_method":"fifo"})

@@ -40,7 +40,6 @@ fn base() -> Result<Vec<ArtifactEnvelope>> {
     .collect()
 }
 
-// The host's existing action idempotency record is infrastructure, not a business writer.
 fn audit_type(mut object: ObjectTypeDef) -> ObjectTypeDef {
     object.name = norn_ir::ObjectTypeName(ACTION_CALL_TYPE.into());
     object.identity.clear();

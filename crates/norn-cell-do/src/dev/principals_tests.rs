@@ -326,8 +326,6 @@ fn a_named_principal_holds_no_hosted_admin_operation_its_roles_lack() {
     assert!(lab.authorize(CLERK, Operation::CallAction(RECORD.into())));
     assert!(!lab.authorize("stranger", Operation::ReadDefinitions));
 
-    // Over the routes: the clerk loads no observations (answered as a scope
-    // with no cell) and admits no definition; the developer reaches both.
     let load = json!({ "profile": "synthetic-erpnext-three/1", "snapshot": [] }).to_string();
     let outside = crate::server::outside::<NativeEngine>(&Request {
         method: "POST",

@@ -108,18 +108,13 @@ fn lifecycle_optional_members_may_be_omitted_but_not_null() {
         with(serde_json::json!({ "property": "stage", "initial": ["open"], "description": null })),
         with(serde_json::json!({ "property": "stage", "initial": ["open"], "terminal": null })),
         with(serde_json::json!({ "property": "stage", "initial": ["open"], "transitions": null })),
-        // `initial` is required; `property` is required.
         with(serde_json::json!({ "property": "stage" })),
         with(serde_json::json!({ "initial": ["open"] })),
-        // Unknown members, including a `states` list: the states are the
-        // property's enum values.
         with(serde_json::json!({ "property": "stage", "initial": ["open"], "states": ["open"] })),
         transition(serde_json::json!({ "guards": null })),
-        // `guards` is a list; the single-guard form is not the wire.
         transition(serde_json::json!({ "guard": "true" })),
         transition(serde_json::json!({ "description": null })),
         transition(serde_json::json!({ "action": "close_order" })),
-        // `from` is a list.
         with(
             serde_json::json!({ "property": "stage", "initial": ["open"],
             "transitions": [{ "id": "close", "from": "open", "to": "closed" }] }),

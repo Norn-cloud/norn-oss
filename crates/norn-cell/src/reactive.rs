@@ -544,13 +544,7 @@ impl Registry {
             .filter(|(_, entry)| {
                 let slice_type = entry.query.object_type.as_str();
                 changes.iter().any(|change| {
-                    // The written type may be an ancestor alias of the
-                    // slice's type (a delete through a supertype), so
-                    // relatedness runs both ways.
                     let Some(last) = entry.last.as_ref().filter(|last| last.complete) else {
-                        // Stale or incomplete (scan- or byte-bounded): any
-                        // change in the same root hierarchy may move the
-                        // result, siblings included (they share the scan).
                         return same_root(model, &change.object_type, slice_type);
                     };
                     let related = model.is_a(&change.object_type, slice_type)
@@ -727,8 +721,6 @@ pub fn evaluate_visible_with_shared_budget<E: SqlEngine>(
             })
             .collect(),
     })?;
-    // Ids and types only, at most `max_scan` examined rows of the hierarchy:
-    // full records are read one at a time, only for candidates.
     let scan = limits.max_scan.min(budget.rows);
     let mut scan_budget = DecodeBudget {
         bytes: budget.bytes.min(limits.max_canonical_bytes),

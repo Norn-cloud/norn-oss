@@ -152,15 +152,12 @@ fn property_type_diagnostic_matrix() {
             constrained_type(json!({ "kind": "integer" }), json!({ "max": "9223372036854775808" }));
         codes::BOUND_EXCEEDS_SCALE, "/0/constraints/max" =>
             constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "max": "10.005" }));
-        // Trailing zeros carry the literal's scale, so they count.
         codes::BOUND_EXCEEDS_SCALE, "/0/constraints/min" =>
             constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "min": "1.000" }));
-        // 2^96: one past the engine's largest scale-0 decimal.
         codes::BOUND_OUT_OF_RANGE, "/0/constraints/max" =>
             constrained_type(json!({ "kind": "decimal", "scale": 0 }), json!({ "max": "79228162514264337593543950336" }));
         codes::BOUND_OUT_OF_RANGE, "/0/constraints/min" =>
             constrained_type(json!({ "kind": "decimal", "scale": 0 }), json!({ "min": "-79228162514264337593543950336" }));
-        // Within scale 28, but the mantissa exceeds 96 bits.
         codes::BOUND_OUT_OF_RANGE, "/0/constraints/max" =>
             constrained_type(json!({ "kind": "decimal", "scale": 28 }), json!({ "max": "7.9228162514264337593543950336" }));
         codes::INVERTED_RANGE, "/0/constraints/min" =>
@@ -206,7 +203,6 @@ fn equal_bounds_and_negative_zero_are_accepted() {
           "constraints": { "min": "-0", "max": "0" } },
         { "name": "a.wide", "type": { "kind": "integer" },
           "constraints": { "min": "-9223372036854775808", "max": "9223372036854775807" } },
-        // The engine's exact edges: +/-(2^96 - 1) at scale 0, and scale 28.
         { "name": "a.edge", "type": { "kind": "decimal", "scale": 0 },
           "constraints": { "min": "-79228162514264337593543950335", "max": "79228162514264337593543950335" } },
         { "name": "a.fine", "type": { "kind": "decimal", "scale": 28 },

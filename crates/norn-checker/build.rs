@@ -42,8 +42,6 @@ pub(crate) fn generate(directory: &Path, guidance_path: &Path) -> Result<String,
         let object = entry
             .as_object()
             .ok_or("diagnostic entry must be an object")?;
-        // Five string keys and five string values are exactly ten JSON string tokens.
-        // Extra tokens expose duplicate keys that Value would otherwise discard.
         if object.len() != 5 || strings.find_iter(&text).count() != 10 {
             return Err(
                 "diagnostic entry must contain exactly five unique string fields".to_owned(),
@@ -144,8 +142,6 @@ fn read_guidance(path: &Path) -> Result<BTreeMap<String, (String, String)>, Stri
 )]
 fn emit_inheritance_ascent() -> Result<(), Box<dyn std::error::Error>> {
     let program = overlap::registered_inheritance_step_v1();
-    // The same admission gate is used by every backend. This tiny profile also
-    // bounds the build adapter before it allocates token sequences.
     let plan = validate(
         &program,
         Budget {
@@ -181,8 +177,6 @@ fn emit_inheritance_ascent() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err(refused().into());
     }
-    // No arbitrary source, general-purpose compiler, constants, negation or
-    // executable callbacks. Every admitted column is a catalog-local usize ID.
     let identifier = |name: &str| {
         if name.is_empty()
             || !name

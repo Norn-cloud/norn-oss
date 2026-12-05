@@ -668,8 +668,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         readable: &[(String, String)],
         evidence_access: crate::combined_view::RowAccessDecider<'_>,
     ) -> Result<usize, CellError> {
-        // Case-insensitive range bounds (`:` = 0x3A, `;` = 0x3B) use `_norn_inbox/id_nocase`
-        // with bound parameters so no literal `;` appears in SQL (`WriteRevision::read_only`).
         let conflict_rows = self.conn.query(
             &format!(
                 "SELECT position, observation_id, observed FROM {INBOX} \

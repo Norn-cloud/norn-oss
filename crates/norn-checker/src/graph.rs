@@ -79,7 +79,6 @@ pub fn cycle_groups(
             })
             .collect();
         if group.is_empty() {
-            // On no cycle itself, only behind one.
             continue;
         }
         grouped.extend(group.iter().copied());
@@ -120,14 +119,12 @@ mod tests {
 
     #[test]
     fn orders_acyclic_graphs_and_groups_cycles() {
-        // 0 needs 1, 1 needs 2: order 2, 1, 0.
         let requires = graph(&[(0, 1), (1, 2)], 3);
         assert_eq!(
             topological_order(&requires, |v| v),
             (vec![2, 1, 0], BTreeSet::new())
         );
 
-        // 0 <-> 1 is a cycle, 2 is behind it, 3 has a self-loop.
         let edges = graph(&[(0, 1), (1, 0), (2, 0), (3, 3)], 4);
         let (order, blocked) = topological_order(&edges, |v| v);
         assert_eq!(order.len(), 0);

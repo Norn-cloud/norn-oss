@@ -22,6 +22,7 @@ tasks:
     deps:
       - "rust:refresh"
     options:
+      mutex: wasm-cargo
       runFromWorkspaceRoot: true
   checker:
     command: "bash scripts/ci/wasm-build.sh checker"
@@ -34,6 +35,8 @@ tasks:
     outputs:
       - "/target/moon/wasm/checker/**/*"
     options:
+      mutex: wasm-cargo
+      priority: high
       runFromWorkspaceRoot: true
   engine:
     command: "bash scripts/ci/wasm-build.sh engine"
@@ -47,6 +50,8 @@ tasks:
     outputs:
       - "/target/moon/wasm/engine/**/*"
     options:
+      mutex: wasm-cargo
+      priority: high
       runFromWorkspaceRoot: true
   parity:
     command: "bash scripts/ci/wasm-parity.sh"

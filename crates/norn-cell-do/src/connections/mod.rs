@@ -803,8 +803,6 @@ impl<E: SqlEngine> Routes<E> {
             key,
         };
         let evicted = admission.reserve(state, &binding, started.expires_at_ms, now_ms);
-        // The evicted and the expired go from the store too; what this
-        // misses expires and goes on a later request.
         let _ignored = connections.forget_pending(&evicted, now_ms);
         Ok(json!({
             "authorizeUrl": started.authorize_url,
@@ -864,7 +862,6 @@ impl<E: SqlEngine> Routes<E> {
             return server::outside::<E>(request);
         }
         let (Some(state), Some(code)) = (params.get("state"), params.get("code")) else {
-            // The person declined at the provider, or the redirect is malformed.
             return coded(
                 400,
                 "connection.oauth_callback",

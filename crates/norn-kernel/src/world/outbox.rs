@@ -290,14 +290,11 @@ const fn reissue(
         };
     }
     match state {
-        // A newer generation replaces the pending one in place; a recorded
-        // result or claim of the older generation no longer applies.
         OutboxState::Requested
         | OutboxState::Dispatched { .. }
         | OutboxState::Succeeded
         | OutboxState::Failed
         | OutboxState::OutcomeUnknown { .. } => Ok((OutboxState::Requested, next)),
-        // A reissue never lifts a fence: only reconciliation does.
         OutboxState::ReconciliationRequired { fenced_at } => {
             Ok((OutboxState::ReconciliationRequired { fenced_at }, next))
         }
@@ -427,8 +424,6 @@ const fn restored(
         return Err(OutboxRefusal::StaleGeneration);
     }
     match state {
-        // The fence takes precedence over a saved claim and a saved result:
-        // whether the outside world saw this generation is not known.
         OutboxState::Requested
         | OutboxState::Dispatched { .. }
         | OutboxState::Succeeded
@@ -575,7 +570,6 @@ impl OperationKey {
         self.0
             .iter()
             .fold(String::with_capacity(64), |mut text, byte| {
-                // Writing to a `String` cannot fail.
                 let _written = write!(text, "{byte:02x}");
                 text
             })
@@ -823,7 +817,6 @@ mod tests {
                         next.generation
                     );
                 }
-                // Failed compensation attempts only count up; three bound it.
                 let bounded_attempts = !matches!(
                     next.state,
                     OutboxState::CompensationPending { attempts } if attempts > 3

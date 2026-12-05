@@ -349,7 +349,6 @@ mod cases {
             );
         }
 
-        // Exact retry replays the original receipt and adds no duplicate candidate.
         let (status, replayed) = call(
             &cell,
             "POST",
@@ -387,7 +386,6 @@ mod cases {
                 ),
             )?;
 
-            // A call that violates the action precondition aborts before commit and records 0 candidates.
             let (bad_status, bad_body) = call(
                 &cell,
                 "POST",
@@ -398,7 +396,6 @@ mod cases {
             assert_ne!(bad_status, 200, "{bad_body}");
             assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 0);
 
-            // A committed write records its candidate inside the same SQLite transaction.
             let (ok_status, committed) = call(
                 &cell,
                 "POST",
@@ -412,7 +409,6 @@ mod cases {
                 .ok_or("missing commit sequence")?
         };
 
-        // Reopen the SQLite database from disk as a fresh process after a crash.
         let reopened_engine = NativeEngine::open(&path, StoreOptions::default())?;
         let reopened = cell_on(reopened_engine, false);
         let pending = checked(pending_automation_triggers(&reopened.host, 16))?;
@@ -935,7 +931,6 @@ mod cases {
             );
         }
 
-        // Nothing committed, nothing parked, and zero candidates or continuations recorded.
         let (get_status, _) = call(
             cell,
             "GET",

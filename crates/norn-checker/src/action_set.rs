@@ -594,8 +594,6 @@ fn action_slice_findings(
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     if !root.slice.is_empty() || !root.aggregates.is_empty() {
-        // An aggregate-only action has no slice to type; its aggregates report
-        // their own findings.
         let slice = if root.slice.is_empty() {
             ActionSliceTypes {
                 findings: Vec::new(),
@@ -725,8 +723,6 @@ fn action_slice_types(
             typed_slice = false;
             continue;
         };
-        // The host loads properties only. Related records must be separate,
-        // bounded slice declarations; model links are never implicit reads.
         let fields = record
             .fields
             .iter()
@@ -962,7 +958,6 @@ fn sum_result_type(
     findings: &mut Vec<Diagnostic>,
 ) -> Option<Type> {
     let id = property.as_str();
-    // Only stored properties are folded; links are never implicit reads.
     let stored = record
         .fields
         .get(id)
@@ -2417,9 +2412,6 @@ impl<'a> Model<'a> {
                     Ok(effective.lifecycles.clone()),
                     Some(Ok(effective.clone())),
                 ),
-                // A v1 type is a flattened read-side view and declares no
-                // lifecycle. Preserve its standalone stored-property
-                // contracts when the catalog cannot supply that view.
                 _ if object_type.form == EntityForm::V1 => (
                     declared(),
                     Ok(Vec::new()),

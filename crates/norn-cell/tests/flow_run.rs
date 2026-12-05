@@ -334,7 +334,6 @@ fn live_runs_count_only_non_terminal_existing_runs_of_one_flow() {
 #[test]
 fn only_a_creating_write_starts_a_run() {
     let mut store = store();
-    // An object written before any start is not a new run.
     store
         .commit(&batch(10, vec![put("run-1", "started")], &[]))
         .expect("untracked object");
@@ -355,7 +354,6 @@ fn only_a_creating_write_starts_a_run() {
             .expect("read")
             .is_none()
     );
-    // A tracked run still refuses run.exists.
     store
         .commit(&batch(
             12,
@@ -522,7 +520,6 @@ fn provisioning_replay_adds_a_system_table_an_older_file_lacks() {
         )
     };
     drop(provision().expect("first provision"));
-    // A file created before the run ledger existed has no such table.
     NativeEngine::open(&path, StoreOptions::default())
         .expect("engine")
         .execute_batch(r#"DROP TABLE "_norn_flow_run""#)

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{IpAddr, TcpListener};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,8 +40,6 @@ const ACCESS: &str = "access-token-SECRET-0001-wxyz";
 const REFRESH: &str = "refresh-token-SECRET-0002";
 const NEW_ACCESS: &str = "access-token-ROTATED-0003-abcd";
 const NEW_REFRESH: &str = "refresh-token-ROTATED-0004";
-
-// ---------------------------------------------------------------- helpers
 
 fn keyring(current: &str, ids: &[(&str, u8)]) -> LocalKeyring {
     LocalKeyring::new(
@@ -128,7 +127,6 @@ impl Mock {
                     for (name, value) in extra {
                         head = format!("{head}{name}: {value}\r\n");
                     }
-                    // A client that hung up is not this server's failure.
                     if write!(out, "{head}\r\n{body}").is_ok() {
                         out.flush().ok();
                     }
@@ -198,20 +196,46 @@ fn connections(path: &std::path::Path, port: u16) -> Connections<NativeEngine> {
     .expect("connections")
 }
 
-fn token_server(count: Arc<AtomicUsize>, delay: Duration) -> Mock {
-    token_server_with(count, delay, Duration::ZERO)
+#[derive(Debug)]
+struct PendingResponse {
+    received: Sender<()>,
+    release: Mutex<Receiver<()>>,
 }
 
-/// A token endpoint answering after `delay`, and a revocation endpoint
-/// answering after `revoke_delay`.
-fn token_server_with(count: Arc<AtomicUsize>, delay: Duration, revoke_delay: Duration) -> Mock {
+impl PendingResponse {
+    fn new() -> (Self, Receiver<()>, Sender<()>) {
+        let (received, request) = mpsc::channel();
+        let (release, response) = mpsc::channel();
+        (
+            Self {
+                received,
+                release: Mutex::new(response),
+            },
+            request,
+            release,
+        )
+    }
+
+    fn hold(&self) {
+        let _received = self.received.send(());
+        let _released = self.release.lock().expect("response gate").recv();
+    }
+}
+
+fn token_server(count: Arc<AtomicUsize>) -> Mock {
+    token_server_with(count, |_| {})
+}
+
+fn token_server_with(
+    count: Arc<AtomicUsize>,
+    before_response: impl Fn(&Seen) + Send + Sync + 'static,
+) -> Mock {
     Mock::start(Arc::new(move |seen: &Seen| {
+        before_response(seen);
         if seen.line.starts_with("POST /revoke") {
-            std::thread::sleep(revoke_delay);
             (200, Vec::new(), String::new())
         } else if seen.line.starts_with("POST /token") {
             count.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(delay);
             (
                 200,
                 vec![("content-type".to_owned(), "application/json".to_owned())],
@@ -263,8 +287,6 @@ impl FromParts for SetCredentials {
     }
 }
 
-// ------------------------------------------------------------------ vault
-
 #[test]
 fn vault_round_trips_and_binds_each_value_to_its_cell_slot_and_revision() {
     let (_dir, path) = temp_db();
@@ -293,7 +315,6 @@ fn vault_round_trips_and_binds_each_value_to_its_cell_slot_and_revision() {
         vault.open_sealed("connection:a", 3, &tampered),
         Err(VaultError::Integrity)
     );
-    // A keyring of the right shape but another key does not unwrap the DEK.
     let wrong = Vault::open(
         engine(&path),
         SCOPE,
@@ -301,7 +322,6 @@ fn vault_round_trips_and_binds_each_value_to_its_cell_slot_and_revision() {
     )
     .expect("vault");
     assert_eq!(wrong.get("connection:a").err(), Some(VaultError::Integrity));
-    // The plaintext is nowhere in the cell's file.
     let bytes = std::fs::read(&path).expect("file");
     assert!(!bytes.windows(5).any(|w| w == b"hello"));
 }
@@ -322,8 +342,6 @@ fn rotation_rewraps_the_cell_dek_from_v1_to_v2_without_touching_ciphertext() {
         [(1, "prod-eu-v1".to_owned())]
     );
     drop(v1);
-
-    // v2 is current; v1 is still listed, unwrap only.
     let both = Vault::open(
         engine(&path),
         SCOPE,
@@ -344,8 +362,6 @@ fn rotation_rewraps_the_cell_dek_from_v1_to_v2_without_touching_ciphertext() {
         before
     );
     drop(both);
-
-    // v1 retired: v2 alone opens the credential.
     let v2 = Vault::open(
         engine(&path),
         SCOPE,
@@ -360,7 +376,6 @@ fn rotation_rewraps_the_cell_dek_from_v1_to_v2_without_touching_ciphertext() {
             .expose(),
         b"credential"
     );
-    // v1 alone no longer can.
     let old = Vault::open(
         engine(&path),
         SCOPE,
@@ -461,8 +476,6 @@ fn a_keyring_holds_one_environment_and_region_and_never_prints_a_key() {
     );
 }
 
-// ----------------------------------------------------------------- egress
-
 /// Answers public first, then loopback: a rebinding name.
 #[derive(Debug, Default)]
 struct Rebinding(AtomicUsize);
@@ -505,12 +518,9 @@ fn dns_rebinding_is_refused_and_never_reaches_the_internal_address() {
     )
     .with_sleep(|_| {});
     let url = format!("https://rebind.example.com:{}/x", internal.port);
-    // First answer public: connected to that pinned address only (it does
-    // not answer), never re-resolved to the second, internal answer.
     let first = egress.send(post(&url));
     assert!(matches!(first, Err(EgressError::Transport(_))), "{first:?}");
     assert_eq!(lookup.0.load(Ordering::SeqCst), 1);
-    // The next resolution answers loopback: refused after resolution.
     let second = egress.send(post(&url));
     assert!(
         matches!(&second, Err(EgressError::Forbidden(why)) if why.contains("127.0.0.1")),
@@ -625,8 +635,6 @@ fn a_cross_origin_redirect_drops_credentials_and_a_same_origin_one_keeps_them() 
         after.headers.get("authorization").map(String::as_str),
         Some(format!("Bearer {ACCESS}").as_str())
     );
-
-    // 303 after a POST is a body-less GET, credentials dropped across origins.
     egress
         .send(request("POST", "/see-other"))
         .expect("followed");
@@ -634,8 +642,6 @@ fn a_cross_origin_redirect_drops_credentials_and_a_same_origin_one_keeps_them() 
     assert!(got.line.starts_with("GET /got"), "{}", got.line);
     assert!(got.body.is_empty() && !got.headers.contains_key("content-type"));
     assert!(!got.headers.contains_key("authorization"));
-
-    // A redirect to an internal host is refused like a first request.
     let refused = egress.send(request("GET", "/internal"));
     assert!(
         matches!(refused, Err(EgressError::Forbidden(_))),
@@ -643,21 +649,29 @@ fn a_cross_origin_redirect_drops_credentials_and_a_same_origin_one_keeps_them() 
     );
 }
 
-// ---------------------------------------------------------------- refresh
-
 #[test]
 fn concurrent_refreshes_make_exactly_one_token_endpoint_call() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::from_millis(200));
+    let (pending, request, release) = PendingResponse::new();
+    let server = token_server_with(Arc::clone(&calls), move |_| pending.hold());
     let conns = connections(&path, server.port);
-    set(&conns, Some(2_000)); // expires at once
+    set(&conns, Some(2_000));
+    let start = std::sync::Barrier::new(17);
     let tokens: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..16)
             .map(|_| {
-                scope.spawn(|| conns.access_token("connection:acme.main", "acme.main", 10_000))
+                scope.spawn(|| {
+                    start.wait();
+                    conns.access_token("connection:acme.main", "acme.main", 10_000)
+                })
             })
             .collect();
+        start.wait();
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("refresh requested");
+        drop(release);
         handles
             .into_iter()
             .map(|h| h.join().expect("thread"))
@@ -693,7 +707,6 @@ fn concurrent_refreshes_make_exactly_one_token_endpoint_call() {
             .count(),
         16
     );
-    // The rotated refresh token was saved: the next refresh sends it.
     let status = conns.status("acme.main").expect("status");
     assert_eq!(status.last4.as_deref(), Some("abcd"));
     conns
@@ -761,7 +774,6 @@ fn assert_refresh_recovery(failure: RefreshFailure) {
 
     match failure {
         RefreshFailure::Revoked => {
-            // The retry never reaches the provider until connected again.
             let before = server.seen().len();
             assert_eq!(access(20_000).err(), Some(ConnError::ReconnectNeeded));
             assert_eq!(server.seen().len(), before);
@@ -783,8 +795,6 @@ fn refresh_recovery_depends_on_whether_the_provider_revoked_the_grant() {
         assert_refresh_recovery(outcome);
     }
 }
-
-// ------------------------------------------------------------------ oauth
 
 fn query_param(url: &str, name: &str) -> String {
     url::Url::parse(url)
@@ -816,7 +826,7 @@ fn parts(started: &Started) -> (String, u64, String) {
 fn oauth_state_is_single_use_bound_to_its_principal_and_expires() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
+    let server = token_server(Arc::clone(&calls));
     let conns = connections(&path, server.port);
 
     let (url, expires, key) = parts(
@@ -847,15 +857,12 @@ fn oauth_state_is_single_use_bound_to_its_principal_and_expires() {
         .expect("the starting session still completes");
     assert_eq!(first.state, "connected");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    // Spent: a replay is refused.
     assert_eq!(
         conns
             .complete("owner", "acme.main", &state, &key, &code("code-1"), 2_000)
             .err(),
         Some(ConnError::BadState)
     );
-
-    // Expired after ten minutes.
     let (url, _, key) = parts(
         &conns
             .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 1_000)
@@ -875,8 +882,6 @@ fn oauth_state_is_single_use_bound_to_its_principal_and_expires() {
             .err(),
         Some(ConnError::BadState)
     );
-
-    // The right principal in time: exchanged once with the matching verifier.
     let (url, _, key) = parts(
         &conns
             .start(
@@ -918,7 +923,6 @@ fn oauth_state_is_single_use_bound_to_its_principal_and_expires() {
             .err(),
         Some(ConnError::BadState)
     );
-    // Unoffered scopes are refused before anything is stored.
     assert!(matches!(
         conns.start(
             "owner",
@@ -932,8 +936,6 @@ fn oauth_state_is_single_use_bound_to_its_principal_and_expires() {
     ));
 }
 
-// ------------------------------------------------------- routes and leaks
-
 /// `owner` manages connections; nobody else does.
 struct OwnerOnly;
 
@@ -944,7 +946,6 @@ impl Authorizer for OwnerOnly {
                 Operation::ManageConnection(_) | Operation::RevokeConnectionGrant(_),
                 Some("owner"),
             ) => Ok(()),
-            // Manages one connection, without authority over its grant.
             (Operation::ManageConnection(id), Some("manager")) if id == "acme.main" => Ok(()),
             _ => Err(norn_api::authz::read_denied()),
         }
@@ -1013,7 +1014,7 @@ fn request<'a>(
 fn the_write_only_api_is_owner_only_and_never_returns_or_stores_a_credential() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
+    let server = token_server(Arc::clone(&calls));
     let host = owner_host(&path);
     let opens = Arc::new(AtomicUsize::new(0));
     let routes = routes(&path, server.port, &opens);
@@ -1081,7 +1082,6 @@ fn the_write_only_api_is_owner_only_and_never_returns_or_stores_a_credential() {
         r#"{"provider":"acme","accessToken":"x","unknown":1}"#,
     );
     assert_eq!(bad.status, 400);
-    // The ciphertext is in the cell's storage; the plaintext is not.
     let bytes = std::fs::read(&path).expect("file");
     for (label, secret) in [("access token", ACCESS), ("refresh token", REFRESH)] {
         assert!(
@@ -1101,7 +1101,6 @@ fn the_write_only_api_is_owner_only_and_never_returns_or_stores_a_credential() {
         serde_json::from_str::<serde_json::Value>(&revoked.body).expect("json")["state"],
         "not_connected"
     );
-    // The provider's revocation endpoint got the refresh token, once.
     let revocation: Vec<Seen> = server
         .seen()
         .into_iter()
@@ -1109,7 +1108,6 @@ fn the_write_only_api_is_owner_only_and_never_returns_or_stores_a_credential() {
         .collect();
     assert_eq!(revocation.len(), 1);
     assert!(revocation[0].body.contains("token_type_hint=refresh_token"));
-    // No answer, audit row or printed status carries a credential.
     let conns = routes.connections().expect("opened");
     let trail = conns.audit_trail("acme.main").expect("audit");
     let events: Vec<&str> = trail.iter().map(|(_, event, ..)| event.as_str()).collect();
@@ -1219,8 +1217,6 @@ fn a_withheld_provider_is_refused_everywhere() {
     assert_eq!(conns.status("shop").expect("status").state, "not_connected");
 }
 
-// ------------------------------------------------------ round-1 findings
-
 /// S1, OAUTH-DIRECT-1: token exchange, refresh and revocation follow no
 /// redirect; nothing reaches the redirect's target.
 #[test]
@@ -1239,7 +1235,6 @@ fn oauth_calls_follow_no_redirect() {
         )
     }));
     let conns = connections(&path, server.port);
-    // Exchange.
     let (url, _, key) = parts(
         &conns
             .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 1_000)
@@ -1257,7 +1252,6 @@ fn oauth_calls_follow_no_redirect() {
         matches!(exchanged, Err(ConnError::Egress(EgressError::Redirect(_)))),
         "{exchanged:?}"
     );
-    // Refresh.
     set(&conns, Some(2_000));
     let refreshed = conns.access_token("connection:acme.main", "acme.main", 10_000);
     assert!(
@@ -1272,7 +1266,6 @@ fn oauth_calls_follow_no_redirect() {
             .as_deref(),
         Some("egress_redirect")
     );
-    // Revocation.
     conns
         .revoke("owner", "acme.main", true, 20_000)
         .expect("revoke");
@@ -1311,13 +1304,12 @@ fn a_body_is_never_resent_to_another_origin() {
     assert_eq!(thief.seen().len(), 0);
 }
 
-/// Never answers in time.
-#[derive(Debug, Default)]
-struct SlowLookup;
+#[derive(Debug)]
+struct SlowLookup(PendingResponse);
 
 impl Lookup for SlowLookup {
     fn lookup(&self, _host: &str, _port: u16) -> std::io::Result<Vec<IpAddr>> {
-        std::thread::sleep(Duration::from_secs(5));
+        self.0.hold();
         Ok(vec![IpAddr::from([192, 0, 2, 10])])
     }
 }
@@ -1346,13 +1338,19 @@ fn proxies_are_refused_and_lookups_and_calls_are_bounded() {
         resolve: Duration::from_millis(200),
         total: Duration::from_millis(600),
     };
-    let egress = Egress::with_timeouts(Vec::new(), Arc::new(SlowLookup), quick).with_sleep(|_| {});
+    let (pending, lookup, release) = PendingResponse::new();
+    let egress =
+        Egress::with_timeouts(Vec::new(), Arc::new(SlowLookup(pending)), quick).with_sleep(|_| {});
     let started = Instant::now();
     let unresolved = egress.send(
         http::Request::get("https://slow.example.com/")
             .body(Vec::new())
             .expect("request"),
     );
+    drop(release);
+    lookup
+        .recv_timeout(Duration::from_secs(2))
+        .expect("lookup started");
     assert!(
         matches!(unresolved, Err(EgressError::Unresolved(_))),
         "{unresolved:?}"
@@ -1362,11 +1360,9 @@ fn proxies_are_refused_and_lookups_and_calls_are_bounded() {
         "{:?}",
         started.elapsed()
     );
-
-    // A peer that never answers: the whole call, retries included, ends at
-    // the deadline.
-    let hung = Mock::start(Arc::new(|_: &Seen| {
-        std::thread::sleep(Duration::from_secs(5));
+    let (pending, request, release) = PendingResponse::new();
+    let hung = Mock::start(Arc::new(move |_: &Seen| {
+        pending.hold();
         (200, Vec::new(), String::new())
     }));
     let egress = Egress::with_timeouts(vec!["127.0.0.1".to_owned()], Arc::new(NoLookup), quick)
@@ -1377,6 +1373,10 @@ fn proxies_are_refused_and_lookups_and_calls_are_bounded() {
             .body(Vec::new())
             .expect("request"),
     );
+    drop(release);
+    request
+        .recv_timeout(Duration::from_secs(2))
+        .expect("request started");
     assert!(matches!(late, Err(EgressError::Deadline)), "{late:?}");
     assert!(
         started.elapsed() < Duration::from_secs(2),
@@ -1441,14 +1441,21 @@ fn provider_text_never_reaches_answers_status_or_audit() {
 fn a_stale_refresh_never_overwrites_a_replacement() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::from_millis(600));
+    let (pending, request, release) = PendingResponse::new();
+    let server = token_server_with(Arc::clone(&calls), move |seen| {
+        if seen.line.starts_with("POST /token") {
+            pending.hold();
+        }
+    });
     let conns = connections(&path, server.port);
     set(&conns, Some(2_000));
     let replacement = "access-token-REPLACED-0009-rplc";
     let stale = std::thread::scope(|scope| {
         let refreshing =
             scope.spawn(|| conns.access_token("connection:acme.main", "acme.main", 10_000));
-        std::thread::sleep(Duration::from_millis(200));
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("refresh requested");
         conns
             .revoke("owner", "acme.main", false, 10_100)
             .expect("revoke");
@@ -1460,6 +1467,7 @@ fn a_stale_refresh_never_overwrites_a_replacement() {
                 10_200,
             )
             .expect("replace");
+        drop(release);
         refreshing.join().expect("thread")
     });
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1483,7 +1491,8 @@ fn a_stale_refresh_never_overwrites_a_replacement() {
 fn a_disconnect_or_replacement_spends_pending_authorizations() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::from_millis(600));
+    let (pending, request, release) = PendingResponse::new();
+    let server = token_server_with(Arc::clone(&calls), move |_| pending.hold());
     let conns = connections(&path, server.port);
     let start = |at: u64| {
         let (url, _, key) = parts(
@@ -1493,7 +1502,6 @@ fn a_disconnect_or_replacement_spends_pending_authorizations() {
         );
         (query_param(&url, "state"), key)
     };
-    // Started, disconnected, then completed: refused, nothing exchanged.
     let (state, key) = start(1_000);
     conns
         .revoke("owner", "acme.main", false, 1_100)
@@ -1504,7 +1512,6 @@ fn a_disconnect_or_replacement_spends_pending_authorizations() {
             .err(),
         Some(ConnError::BadState)
     );
-    // Started, replaced by a PUT, then completed: refused too.
     let (state, key) = start(2_000);
     set(&conns, None);
     assert_eq!(
@@ -1514,15 +1521,17 @@ fn a_disconnect_or_replacement_spends_pending_authorizations() {
         Some(ConnError::BadState)
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    // Disconnected while the code is being exchanged: nothing is stored.
     let (state, key) = start(3_000);
     let completed = std::thread::scope(|scope| {
         let completing =
             scope.spawn(|| conns.complete("owner", "acme.main", &state, &key, &code("c3"), 3_100));
-        std::thread::sleep(Duration::from_millis(200));
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("exchange requested");
         conns
             .revoke("owner", "acme.main", false, 3_200)
             .expect("revoke");
+        drop(release);
         completing.join().expect("thread")
     });
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1538,18 +1547,16 @@ fn a_disconnect_or_replacement_spends_pending_authorizations() {
 #[test]
 fn a_slow_revoke_never_deletes_a_replacement() {
     let (_dir, path) = temp_db();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server_with(
-        Arc::clone(&calls),
-        Duration::ZERO,
-        Duration::from_millis(600),
-    );
+    let (pending, request, release) = PendingResponse::new();
+    let server = token_server_with(Arc::new(AtomicUsize::new(0)), move |_| pending.hold());
     let conns = connections(&path, server.port);
     set(&conns, None);
     let replacement = "access-token-REPLACED-0010-next";
     std::thread::scope(|scope| {
         let revoking = scope.spawn(|| conns.revoke("owner", "acme.main", true, 5_000));
-        std::thread::sleep(Duration::from_millis(200));
+        request
+            .recv_timeout(Duration::from_secs(5))
+            .expect("revocation requested");
         conns
             .set(
                 "owner",
@@ -1558,6 +1565,7 @@ fn a_slow_revoke_never_deletes_a_replacement() {
                 5_100,
             )
             .expect("replace");
+        drop(release);
         revoking.join().expect("thread").expect("revoked");
     });
     let status = conns.status("acme.main").expect("status");
@@ -1565,7 +1573,6 @@ fn a_slow_revoke_never_deletes_a_replacement() {
         (status.state.as_str(), status.last4.as_deref()),
         ("connected", Some("next"))
     );
-    // The provider was asked to revoke the old grant, not the new one.
     let revoked = server
         .seen()
         .into_iter()
@@ -1581,7 +1588,7 @@ fn a_slow_revoke_never_deletes_a_replacement() {
 fn plaintext_metadata_edits_cannot_redirect_a_credential() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
+    let server = token_server(Arc::clone(&calls));
     let conns = connections(&path, server.port);
     set(&conns, Some(2_000));
     let tamper = engine(&path);
@@ -1609,8 +1616,6 @@ fn plaintext_metadata_edits_cannot_redirect_a_credential() {
     assert!(matches!(dev, Err(VaultError::Config(why)) if why.contains("development key")));
 }
 
-// -------------------------------------------- authorization: ReadPolicy
-
 /// S7, CONN-AUTHZ-1: through the cell's own `ReadPolicy`, a viewer gets the
 /// empty-scope answer and the vault is never opened; an admin is served. The
 /// provider's browser redirect opens no vault either.
@@ -1630,7 +1635,7 @@ fn read_policy_decides_before_the_vault_opens() {
         .expect("host")
         .with_authorizer(policy);
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
+    let server = token_server(Arc::clone(&calls));
     let opens = Arc::new(AtomicUsize::new(0));
     let routes = routes(&path, server.port, &opens);
     let query = "orgId=org_demo&environmentId=analytics";
@@ -1701,7 +1706,7 @@ fn a_transient_vault_open_failure_is_not_cached_forever() {
     let (_dir, path) = temp_db();
     let host = owner_host(&path);
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
+    let server = token_server(Arc::clone(&calls));
     let attempts = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&attempts);
     let port = server.port;
@@ -1839,7 +1844,7 @@ fn oauth_handoffs_are_bounded_and_only_the_starting_session_exchanges() {
     use norn_cell_do::connections::{MAX_PARKED, MAX_PER_PRINCIPAL};
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
+    let server = token_server(Arc::clone(&calls));
     let driver = Driver::new(&path, server.port);
     let assert_bad_state = |refused: norn_cell_do::server::Response| {
         assert_eq!(refused.status, 400, "{}", refused.body);
@@ -1946,13 +1951,12 @@ impl Lookup for ToLoopback {
 fn oauth_calls_go_only_to_https_even_to_a_listed_host() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let server = token_server(Arc::clone(&calls), Duration::ZERO);
+    let server = token_server(Arc::clone(&calls));
     let host = "plain.acme.test";
     let mut provider = test_provider(server.port);
     provider.token_url = format!("http://{host}:{}/token", server.port);
     provider.revocation_url = Some(format!("http://{host}:{}/revoke", server.port));
     let egress = Egress::new(vec![host.to_owned()], Arc::new(ToLoopback)).with_sleep(|_| {});
-    // The listed host is reachable for ordinary calls ...
     let reachable = egress.send(
         http::Request::get(format!("http://{host}:{}/ping", server.port))
             .body(Vec::new())
@@ -1960,7 +1964,6 @@ fn oauth_calls_go_only_to_https_even_to_a_listed_host() {
     );
     assert_eq!(reachable.expect("reached").status(), 200);
     let conns = connections_with(&path, egress, provider);
-    // ... but no OAuth call goes there.
     let (url, _, key) = parts(
         &conns
             .start("owner", "acme.main", "acme", None, &BTreeMap::new(), 1_000)
@@ -2088,7 +2091,7 @@ fn timed_out_lookups_never_accumulate_beyond_the_bound() {
 fn disconnect_and_grant_revocation_follow_the_authority_and_flag_matrix() {
     let (_dir, path) = temp_db();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mock = token_server(Arc::clone(&calls), Duration::ZERO);
+    let mock = token_server(Arc::clone(&calls));
     let driver = Driver::new(&path, mock.port);
     let credentials =
         format!(r#"{{"provider":"acme","accessToken":"{ACCESS}","refreshToken":"{REFRESH}"}}"#);
@@ -2179,7 +2182,7 @@ fn debug_output_carries_no_secret() {
         assert!(!printed.contains(secret), "the {label} is printed");
     }
     let (_dir, path) = temp_db();
-    let server = token_server(Arc::new(AtomicUsize::new(0)), Duration::ZERO);
+    let server = token_server(Arc::new(AtomicUsize::new(0)));
     let driver = Driver::new(&path, server.port);
     let started = driver.call(
         "POST",
@@ -2268,7 +2271,7 @@ fn refused_evicted_and_expired_starts_leave_no_pending_records() {
     use norn_cell_do::connections::service::STATE_TTL_MS;
     use norn_cell_do::connections::{MAX_PARKED, MAX_PER_PRINCIPAL};
     let (_dir, path) = temp_db();
-    let server = token_server(Arc::new(AtomicUsize::new(0)), Duration::ZERO);
+    let server = token_server(Arc::new(AtomicUsize::new(0)));
     let store = CellStore::from_engine(
         engine(&path),
         Model::from_definitions(&[], &[]).expect("model"),
@@ -2312,8 +2315,6 @@ fn refused_evicted_and_expired_starts_leave_no_pending_records() {
     }
     assert_eq!(routes.handoffs().len(1_000), MAX_PARKED);
     assert_eq!(pending_records(&path), (live, live));
-
-    // At capacity: a new principal's start is refused and stores nothing.
     let refused = start(full, 1_000);
     assert_eq!(
         (refused.status, &json_of(&refused)["code"]),
@@ -2326,8 +2327,6 @@ fn refused_evicted_and_expired_starts_leave_no_pending_records() {
         (live, live),
         "a refused start stored"
     );
-
-    // A principal at its own cap replaces its oldest: row and verifier go.
     let replaced = start(0, 1_500);
     assert_eq!(replaced.status, 200, "{}", replaced.body);
     assert_eq!(routes.handoffs().len(1_500), MAX_PARKED);
@@ -2336,8 +2335,6 @@ fn refused_evicted_and_expired_starts_leave_no_pending_records() {
         (live, live),
         "an evicted flow kept its rows"
     );
-
-    // Expired: the next request drops the reservations and their records.
     let expired = 1_000 + STATE_TTL_MS;
     let callback = routes
         .route(

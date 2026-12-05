@@ -145,7 +145,7 @@ fn another_handle_is_included_before_and_after_our_commit() {
 }
 
 #[test]
-#[ignore = "bounded cost measurement; run explicitly with --ignored --nocapture"]
+#[ignore = "tracked in #143: bounded cost measurement; run explicitly with --ignored --nocapture"]
 fn measure_append_and_proofs() {
     let mut tree =
         ct_merkle::mem_backed_tree::MemoryBackedTree::<transparency_sha2::Sha256, String>::new();

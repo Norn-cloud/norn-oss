@@ -90,8 +90,6 @@ fn legacy0_keeps_constructed_float_bits_under_both_profiles() {
     let value = serde_json::json!({ "z": array });
     let canonical = norn_canonical::legacy_canonicalize_value(&value).expect("canonicalize");
     let canonical_text = String::from_utf8(canonical).expect("utf8");
-    // The rendered numbers round-trip (correctly rounded parse) to the
-    // constructed bits, not to a historical-parser neighbour.
     let rendered = canonical_text
         .trim_start_matches(r#"{"z":["#)
         .trim_end_matches("]}")

@@ -96,8 +96,6 @@ fn linked_crm_source(scratch: &TempWorkspace) -> Result<PathBuf, Box<dyn Error>>
     if source.matches(upsert).count() != 1 {
         return Err("CRM fixture upsert changed".into());
     }
-    // createLinks admits only a create_only upsert whose link target is read
-    // by a required slice entry keyed by the same input field.
     let source = source.replace(
         upsert,
         r#"  writes: [{ type: Contact, change: "created" }],
@@ -237,7 +235,6 @@ fn crm_authz_and_action_steps() -> Vec<Value> {
         json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-anon", "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
         json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "denied-scope", "org": "other_org", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": false, "refusalCode": "authz.denied" } }),
         json!({ "op": "action", "actionId": "localtest.account.seed", "idempotencyKey": "seed-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": { "account_id": "c-1" }, "expect": { "ok": true, "assertReceipt": true } }),
-        // Monotonic +1ms after initial tenant definition install at 1_767_225_600_000.
         json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "create-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": true, "assertReceipt": true, "replayed": false, "objectType": "crm.Contact", "objectId": "c-1", "version": 1, "outputContains": { "receipt": { "recordedAtMs": 1_767_225_600_001_u64 } } } }),
         json!({ "op": "action", "actionId": "crm.contact.upsert", "idempotencyKey": "create-c1", "actor": { "userId": "m1", "roles": ["member"] }, "input": upsert_in, "expect": { "ok": true, "replayed": true, "objectId": "c-1", "version": 1 } }),
     ]
@@ -532,8 +529,6 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
             .and_then(Value::as_str),
         Some("dev+1")
     );
-    // A role alone confers no relation. An unreadable row and an absent row
-    // have the exact same response, with no field payload.
     let unrelated = [
         ("x-norn-dev-token", tok),
         ("x-norn-actor", "other-staff"),
@@ -621,7 +616,6 @@ fn http_wire_rejects_malformed_framing_and_enforces_deadline() -> TestResult {
         let too_large = send_raw_http(addr, &oversized)?;
         assert!(too_large.starts_with("HTTP/1.1 413 Payload Too Large\r\n"));
 
-        // Stalled client held past the 120ms whole-request deadline receives 408.
         let mut slow = TcpStream::connect(addr)?;
         slow.write_all(b"GET /he")?;
         slow.flush()?;
@@ -639,7 +633,6 @@ fn http_wire_rejects_malformed_framing_and_enforces_deadline() -> TestResult {
 
 #[test]
 fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() -> TestResult {
-    // Distinct numeric-looking strings must never compare equal.
     assert!(!values_match(
         &RuntimeValue::String("01".to_owned()),
         &RuntimeValue::String("1.0".to_owned()),
@@ -653,7 +646,6 @@ fn scenario_assert_preserves_exact_decimals_and_distinguishes_numeric_strings() 
         &RuntimeValue::from_json_text("1.0")?,
     ));
 
-    // High-precision decimals (>53 bits) must survive parsing and encoding without f64 rounding.
     let high_a = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.0001}"#)?;
     let high_a_zero = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.00010}"#)?;
     let high_b = RuntimeValue::from_json_text(r#"{"amount":12345678901234567890.0002}"#)?;
@@ -683,7 +675,6 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
         &json!([{ "artifactId": "core.a.entity" }]).to_string(),
     )?;
 
-    // App artifact with same reserved ID stays in app_artifacts and does not replace base.
     let loaded = load_packs(
         std::slice::from_ref(&base_a),
         Some(&PackInput::Artifacts(app_spoof)),
@@ -697,13 +688,11 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
     assert_eq!(loaded.base_artifacts.len(), 1);
     assert_eq!(loaded.app_artifacts.len(), 1);
 
-    // Duplicate reserved ID across repeatable --base packs refuses fail-closed.
     assert!(
         load_packs(&[base_a.clone(), base_a.clone()], None, "org_demo", "dev").is_err(),
         "duplicate base artifactId must fail closed"
     );
 
-    // Aggregate budget shared across repeatable --base packs refuses when combined size exceeds cap.
     let single_len = std::fs::metadata(&base_a)?.len();
     let combined_cap = single_len.saturating_add(10);
     assert!(

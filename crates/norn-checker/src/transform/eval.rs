@@ -613,7 +613,6 @@ fn bucket_start(days: i64, grain: TimeGrain) -> Option<(i64, u32, u32)> {
     let (year, month, day) = norn_ir::calendar::civil_from_days(days)?;
     Some(match grain {
         TimeGrain::Day => (year, month, day),
-        // 1970-01-01 is a Thursday: Monday is three days earlier.
         TimeGrain::Week => norn_ir::calendar::civil_from_days(
             days.checked_sub(days.checked_add(3)?.rem_euclid(7))?,
         )?,

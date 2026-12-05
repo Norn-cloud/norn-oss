@@ -244,9 +244,24 @@ fn validate_kind_payload(
             }
         }
         ArtifactPayload::Derived(_) => validate_derived_payload(&payload, diagnostics, artifact_id),
-        ArtifactPayload::Action(_) => validate_action_payload(&payload, &mut ExpressionDiagnostics { legacy: diagnostics, locations }, artifact_id),
+        ArtifactPayload::Action(_) => validate_action_payload(
+            &payload,
+            &mut ExpressionDiagnostics {
+                legacy: diagnostics,
+                locations,
+            },
+            artifact_id,
+        ),
         ArtifactPayload::Rule(_) => {
-            validate_rule_payload(&payload, &artifact.dependencies, &mut ExpressionDiagnostics { legacy: diagnostics, locations }, artifact_id);
+            validate_rule_payload(
+                &payload,
+                &artifact.dependencies,
+                &mut ExpressionDiagnostics {
+                    legacy: diagnostics,
+                    locations,
+                },
+                artifact_id,
+            );
         }
         ArtifactPayload::Policy(_) => validate_policy_payload(&payload, diagnostics, artifact_id),
         ArtifactPayload::Connector(_) => {
@@ -259,12 +274,7 @@ fn validate_kind_payload(
         ArtifactPayload::BusinessPack(_) => {
             validate_business_pack_payload(&payload, diagnostics, artifact_id);
         }
-        // Widget payload validation lives in Ring-1 `norn-ui-checker`. Ring-0
-        // completes root-shape and typed-root validation first, then emits
-        // `WIDGET_RING1_REQUIRED` after `check_typed_root` so Ring-0 alone
-        // always fails closed on widget artifacts.
         ArtifactPayload::Widget(_)
-        // The remaining strict-serde roots are checked by their dedicated modules.
         | ArtifactPayload::SourceSchema(_)
         | ArtifactPayload::Mapping(_)
         | ArtifactPayload::Law(_)
@@ -288,10 +298,6 @@ fn validate_kind_payload(
                 }),
         );
     }
-    // Typed-root agreement: a payload Ring-0 accepts must decode into its
-    // strict typed root. For `Widget`, run typed-root checks even when
-    // `validate_root_shape` reported unknown fields so Ring-0 surfaces every
-    // structural widget error before emitting `WIDGET_RING1_REQUIRED`.
     if diagnostics.len() == before || matches!(artifact.payload, ArtifactPayload::Widget(_)) {
         crate::typed_roots::check_typed_root(&artifact.payload, diagnostics, artifact_id);
     }
@@ -306,12 +312,16 @@ fn validate_kind_payload(
 }
 
 /// The payload object the kind validators walk: the bare payload without the
-/// reserved `extensions` slots (moved from the `norn-ir` payload roots).
+/// reserved `extensions` slots or top-level unknown fields already reported by
+/// `validate_root_shape`.
 #[must_use]
 pub fn validation_json_value(payload: &ArtifactPayload) -> JsonValue {
     let mut value = payload.to_json_value();
     if let JsonValue::Object(object) = &mut value {
         object.remove("extensions");
+        for field in payload.unknown_fields() {
+            object.remove(field);
+        }
     }
     value
 }

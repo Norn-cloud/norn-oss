@@ -111,9 +111,6 @@ fn registry_closure_does_not_bypass_the_existing_receipt_environment_refusal() {
     let source = DefinitionSource::parse(&serde_json::to_string(&pool).expect("source"), "[]")
         .expect("exact source");
     let registry = BTreeSet::from([norn_ir::PropertyTypeName("iso4217.currency_code".into())]);
-    // The closure accepts the real registry (covered in law_ir), while the
-    // existing receipt profile still refuses registry-only environment types.
-    // This repair must not expand that separate admission authority.
     assert_eq!(
         ApprovedContract::approve(
             &source,
@@ -168,8 +165,6 @@ fn exact_raw_literals_survive_or_are_refused_before_projection() {
             .expect("source")
             .replace("\"RAW_NUMBER\"", literal)
     };
-    // A payload number that typed JsonValue reduces to f64 may never share
-    // identity silently. Exact representable integers pass ingress; lossy ones refuse.
     assert!(DefinitionSource::parse(&make("9007199254740992"), "[]").is_ok());
     for literal in [
         "1e-999999",
@@ -751,8 +746,6 @@ fn all_authority_profiles_retain_non_nfc_keys_and_text_in_actual_challenges() {
         for profile in [
             json!({"e\u{301}":{"nested":[{"أ":"أ"}]}}),
             json!({"é":{"nested":[{"ا\u{654}":"ا\u{654}"}]}}),
-            // Exact profiles can even distinguish NFC-equivalent keys within
-            // one map: they never pass through Norn1 serialization.
             json!({"é":"أ","e\u{301}":"ا\u{654}"}),
         ] {
             profiles[index] = profile.clone();
@@ -785,8 +778,6 @@ fn verbatim_profiles_still_enforce_retained_byte_and_json_safety_limits() {
             json!({"proof":"checked"}),
         )
     };
-    // {"text":""} occupies 11 bytes. Measure the retained serialization,
-    // including decomposed UTF-8, rather than the shorter NFC equivalent.
     assert!(approve_profile(json!({"text":"a".repeat(65_525)})).is_ok());
     for text in ["a".repeat(65_526), "e\u{301}".repeat(22_000)] {
         assert_eq!(
@@ -829,7 +820,6 @@ fn verbatim_source_preserves_existing_json_and_ordinary_receipt_refusals() {
             );
         }
     }
-    // This is an existing Norn1 receipt collision, not a blanket NFC policy.
     documents[0]["payload"]["extensions"] =
         json!({"test.unicode/0.1.0":{"é":"one","e\u{301}":"two"}});
     let raw = serde_json::to_string(&documents).expect("source");
@@ -892,8 +882,6 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     };
     let mut local = base.clone();
     local.push(extension.clone());
-    // The same diagnostic is invalid in the candidate, but unsupported retained
-    // layer authority in the base. Neither placement is admitted.
     refuses(&local, &[], ChallengeError::NotAdmitted);
     for candidate in [vec![], vec![original[1].clone()]] {
         refuses(
@@ -909,7 +897,6 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     let mut malformed = base.clone();
     malformed[0]["payload"]["objectType"]["properties"][0]["type"] = json!({"kind":"unknown"});
     refuses(&[extension], &malformed, ChallengeError::NotAdmitted);
-    // Unrelated malformed content takes precedence over the layer refusal.
     let mut mixed = local;
     mixed[1]["payload"]["objectTypeExtension"]["properties"] = json!([
         ir::primitive_property("acme__flag", "boolean"),
@@ -918,7 +905,6 @@ fn protected_base_profile_distinguishes_retained_layers_from_invalid_definitions
     refuses(&[], &mixed, ChallengeError::NotAdmitted);
     mixed.reverse();
     refuses(&[], &mixed, ChallengeError::NotAdmitted);
-    // Base law depends on a candidate entity: candidate data cannot repair it.
     refuses(&base, &[original[3].clone()], ChallengeError::NotAdmitted);
 }
 
@@ -994,8 +980,6 @@ fn public_induction_goals_bind_exact_law_and_transition_commitments() {
         challenge(&documents)
     };
     let left = make("len('é') == 2");
-    // Keep the accepted law-edit case and add NFC-equivalent source whose
-    // literal spelling changes evaluation and the actual transition commitment.
     for expression in ["len('é') == 3", "len('e\u{301}') == 2"] {
         let right = make(expression);
         let statement = |challenge: &Challenge, table: &str, key: &str, value: &Value| {
@@ -1157,7 +1141,6 @@ fn conjunctive_layer_reuses_only_current_safety_records() {
         record: &record,
     }];
     assert_eq!(run(&extension, &stale).reused, []);
-    // An opaque writer declaration never qualifies for reuse under either rule.
     let changed = make(&[extra, rule("jewelry.opaque_writer")]);
     assert_eq!(
         approve(&changed)
@@ -1353,8 +1336,6 @@ fn projected_safety_reuses_disjoint_entity_and_action_across_multilayer_base() {
     let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
     let prior = priors(&records);
 
-    // (a) Unrelated new entity + action on that new entity preserves base safety
-    //     reuse under specialisation-projected/1, even with shifted writer indices.
     let (lot, lot_action) = disjoint_lot_artifacts();
     let disjoint_result = specialise(
         &[lot, lot_action],
@@ -1400,8 +1381,6 @@ fn projected_safety_forces_recheck_when_new_writer_touches_base_law_subject() {
     let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
     let prior = priors(&records);
 
-    // (b) Adding a new writer targeting a base law's subject forces recheck for
-    //     that law while leaving untouched sibling base laws reusable.
     let (lot, lot_action) = disjoint_lot_artifacts();
     let sales_action = fire_transition_action(
         "jewelry.ship_sales_order.action",
@@ -1492,7 +1471,6 @@ fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weak
         record: &rec,
     }];
 
-    // Control: adding an unrelated entity reuses under PROJECTED_RULE.
     let mut unrelated = pool()[2].clone();
     unrelated["artifactId"] = json!("jewelry.Assay.entity");
     unrelated["namespace"] = json!("jewelry");
@@ -1506,8 +1484,6 @@ fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weak
     assert_eq!(control_result.reused.len(), 1);
     assert_eq!(control_result.reused[0].rule, PROJECTED_RULE);
 
-    // (c) Adding a new concrete implementer of base interface core.Order with a
-    //     writer (lifecycle transitions + action) MUST force recheck!
     let mut gold_order = sales_order;
     gold_order["artifactId"] = json!("jewelry.GoldOrder.entity");
     gold_order["namespace"] = json!("jewelry");
@@ -1528,7 +1504,6 @@ fn projected_safety_forces_recheck_on_new_interface_implementer_and_refuses_weak
     );
     assert_eq!(impl_result.reused, []);
 
-    // (d) Weakening a protected base law still fails admission.
     let mut weakened = iface_law;
     weakened["payload"]["response"]["expression"] = json!("true");
     let weak_source = DefinitionSource::parse(
@@ -1555,8 +1530,6 @@ fn projected_safety_forces_recheck_on_v2_extension_targeting_base_law_subject() 
     let (flattened_base, base_source, base_contract, records) = multilayer_projected_base();
     let prior = priors(&records);
 
-    // Adding a V2Extension targeting erpnext.SalesOrder widens SalesOrder, so
-    // SalesOrder base laws must recheck while PurchaseOrder base law still reuses.
     let mut ext = pool()[0].clone();
     ext["artifactId"] = json!("jewelry.SalesOrder.extension");
     ext["namespace"] = json!("jewelry");

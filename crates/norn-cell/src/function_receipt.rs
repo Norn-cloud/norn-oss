@@ -257,7 +257,6 @@ where
         .map_err(|_overflow| CellError::OutOfRange("generation"))?;
     let outcome = store.write_tx(|| {
         let reader = store.read();
-        // A sibling handle may have committed past this handle's clock.
         let now = now.max(LogicalTime::from_millis(reader.clock_floor()?));
         let retained_at = i64::try_from(now.as_millis())
             .map_err(|_overflow| CellError::OutOfRange("retained_at"))?;
@@ -296,8 +295,6 @@ where
             Err(ReconcileError::Canonical(error)) => return Err(CellError::from(error)),
         }
         if let Some(existing) = load(&reader, scope, &reference)? {
-            // Every check passed again for this exact receipt; a retry under
-            // another dispatch is not the retained evidence.
             return Ok(if existing.dispatched == *dispatched {
                 Ok(())
             } else {
@@ -376,8 +373,6 @@ fn load<S: SqlEngine>(
         return Ok(None);
     };
     let retained: Retained = serde_json::from_str(&body)?;
-    // The key is the receipt's own content digest; a row that disagrees was
-    // not written by intake and is never evidence.
     if retained.receipt.content_digest()? != *reference {
         return Err(CellError::Encoding(
             "retained Function receipt does not match its digest".to_owned(),
@@ -473,8 +468,6 @@ pub(crate) fn follows_floor<E: SqlEngine>(
     else {
         return Ok(false);
     };
-    // No stored delivery has a generation outside the exact SQL integer
-    // range, so such a delivery is not pending and the delivery check refuses.
     let Some(generation) = i64::try_from(*generation)
         .ok()
         .filter(|generation| *generation <= crate::engine::MAX_SAFE_INTEGER)
@@ -534,7 +527,6 @@ pub(crate) fn check_consumption<S: SqlEngine, E, C, I>(
     let invocation = norn_ir::runtime::decode::<FunctionInvocation>(&invocation)
         .map_err(|_invalid| refused())?;
     let authorizer = receipts.authorizer.as_deref().ok_or_else(refused)?;
-    // A sibling handle may have committed past this handle's clock.
     let floor = reader.clock_floor().map_err(CommitError::Host)?;
     let now = now.max(LogicalTime::from_millis(floor));
     let expired =
@@ -609,7 +601,6 @@ impl AcceptedReceiptStore for Resolved {
     type Error = CellError;
 
     fn resolve(&self, _reference: &Digest) -> Result<ReceiptResolution<'_>, CellError> {
-        // `bind_receipt` checks the requested digest against the receipt.
         Ok(match self {
             Self::Unknown => ReceiptResolution::Unknown,
             Self::Replayed => ReceiptResolution::Replayed,
@@ -645,9 +636,6 @@ pub(crate) fn resolve<E, C, I, S: SqlEngine>(
         now: cell.now(),
         authorizer,
     };
-    // One transaction: the retained row, the pending delivery, the command
-    // state and its version, the pinned facts and the clock floor are read
-    // from one committed snapshot.
     let resolved = store
         .write_tx(|| Ok(evidence(store, &lookup, reference.digest(), manifest)))
         .map_err(ReceiptBindingError::Store)?;
@@ -669,7 +657,6 @@ fn evidence<S: SqlEngine>(
 ) -> Result<Resolved, ReceiptBindingError<CellError>> {
     let reader = store.read();
     let floor = reader.clock_floor().map_err(ReceiptBindingError::Store)?;
-    // A sibling handle may have committed past this handle's clock.
     let now = lookup.now.max(LogicalTime::from_millis(floor));
     let Some(retained) =
         load(&reader, lookup.scope, reference).map_err(ReceiptBindingError::Store)?
@@ -687,8 +674,6 @@ fn evidence<S: SqlEngine>(
         .pending_result(&receipt.command_id, receipt.run.generation)
         .map_err(ReceiptBindingError::Store)?
     else {
-        // An unconsumed row means a newer generation replaced this delivery;
-        // otherwise a commit consumed it.
         return if reader
             .pending_command(&receipt.command_id)
             .map_err(ReceiptBindingError::Store)?
@@ -718,7 +703,6 @@ fn evidence<S: SqlEngine>(
         receipt,
         command: &command,
         generation: Generation(receipt.run.generation),
-        // Intake authenticated this executor for this immutable receipt.
         authenticated_executor: Some(receipt.provenance.executor.as_str()),
     };
     let checks = ResultChecks {
@@ -740,8 +724,6 @@ fn evidence<S: SqlEngine>(
             return Err(ReceiptBindingError::Canonical(error));
         }
     };
-    // A re-issue or cancellation between resolution and the accepting
-    // commit moves the command state and refuses that commit.
     acceptance.reads.push(FactExpectation {
         key: FactKey::new(FUNCTION_COMMAND_TYPE, receipt.command_id.as_str()),
         expected: state_version,

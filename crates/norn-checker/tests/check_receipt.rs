@@ -476,7 +476,6 @@ fn three_step_containment_admits_exactly_forests() {
             .collect();
 
         let multiple_parents = (0..3).any(|to| (0..3).filter(|&from| edges(from, to)).count() > 1);
-        // Every cycle on three vertices has a simple witness of length 1, 2, or 3.
         let cycle = (0..3).any(|a| {
             edges(a, a)
                 || (0..3).any(|b| {
@@ -511,7 +510,6 @@ fn bound_env_is_the_derived_environment_of_the_set() {
     let limits = ResourceLimitProfile::norn_limits_v1();
     let env = derive_type_env(&envelopes(&artifacts), &[], &limits).expect("environment");
     assert_eq!(receipt.type_env, Some(env.reference().expect("hash")));
-    // Only `actor` is bound at the set level; sites bind `self`/`input`.
     assert_eq!(
         env.variables()
             .keys()
@@ -627,7 +625,6 @@ fn tenant_layer_env_includes_the_base_and_its_extension() {
     assert!(checked.receipt.admitted);
     assert_eq!(checked.receipt.artifact_set.artifacts.len(), 1);
     assert_eq!(checked.receipt.artifact_set.base.len(), 4);
-    // The extension's members are part of the environment.
     assert_ne!(
         env_sha(&checked.receipt),
         env_sha(&receipt(&registry_layer()))
@@ -656,8 +653,6 @@ fn a_set_with_errors_binds_no_env_and_is_not_admitted() {
 
 #[test]
 fn a_clean_set_whose_env_cannot_be_derived_is_rejected() {
-    // `core.label` is a registry value type the checker knows only by name:
-    // the model check resolves the `ref`, the environment cannot type it.
     let registry: BTreeSet<PropertyTypeName> = [PropertyTypeName("core.label".to_owned())].into();
     let mut artifacts = registry_layer();
     artifacts[3]["payload"]["objectType"]["properties"][1] =
@@ -781,10 +776,6 @@ fn historical_receipt_verification_does_not_rerun_current_admission() {
         "fixture must be rejected by current admission"
     );
 
-    // This body stands in for an older admitted receipt already authenticated
-    // by the cell's stored digest. Verification checks its integrity and
-    // bindings; it must not use the current checker's refusal as a reason to
-    // reinterpret that historical attestation.
     assert!(
         !candidate_envelopes.is_empty(),
         "fixture must carry a candidate envelope"
@@ -860,8 +851,6 @@ fn retained_warning_evidence_verifies_but_unreconstructable_legacy_hash_is_refus
     let (historical_body, digest) = as_legacy_receipt(&historical);
     verify_admission_receipt(&historical_body, &digest, &artifacts, &base, &limits)
         .expect("retained warning digest is integrity evidence independent of current findings");
-    // Artifact-set admission does not emit the BAC deprecation warning. A
-    // hash alone cannot recover that historical finding, so it fails closed.
     assert!(recover_legacy_admission_receipt(&digest, &artifacts, &base, &limits).is_err());
 }
 

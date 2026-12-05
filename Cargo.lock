@@ -3575,7 +3575,7 @@ dependencies = [
 name = "norn-canonical"
 version = "0.1.0"
 dependencies = [
- "proptest",
+ "norn-testkit",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3715,7 +3715,7 @@ version = "0.1.0"
 dependencies = [
  "norn-canonical",
  "norn-ir",
- "proptest",
+ "norn-testkit",
  "serde",
  "serde_json",
 ]
@@ -3726,7 +3726,7 @@ version = "0.1.0"
 dependencies = [
  "norn-expr",
  "norn-ir",
- "proptest",
+ "norn-testkit",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -3740,7 +3740,6 @@ dependencies = [
  "jiff",
  "norn-ir",
  "norn-testkit",
- "proptest",
  "serde",
  "serde_json",
  "strum 0.27.2",

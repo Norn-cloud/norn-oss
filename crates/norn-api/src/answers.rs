@@ -241,8 +241,6 @@ pub enum NornWorld {
     },
 }
 
-// `schema_with` replaces the field's schema, doc comment included, so each
-// helper restates its field's description.
 fn effective_as_of_schema() -> Ref {
     Ref::builder()
         .ref_location_from_schema_name("NornIrUtcTimestamp")

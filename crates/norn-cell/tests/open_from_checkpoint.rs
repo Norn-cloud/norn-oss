@@ -195,8 +195,6 @@ fn checkpoint_history_model() {
         assert_eq!(store.verified_head().expect("head"), anchored);
         assert!(store.scrub_pending());
 
-        // On each restart the same durable head is recoverable. A partial scrub
-        // does not change it, and an append after receipt verification grows it.
         for _ in 0..tc.draw(gs::integers::<u8>().max_value(4)) {
             match tc.draw(gs::integers::<u8>().max_value(2)) {
                 0 => { let _progress = store.scrub_step(); }

@@ -178,7 +178,6 @@ fn facts(value: &str) -> Value {
 #[test]
 fn a_held_role_a_role_profile_and_a_scoped_attribute_are_admitted() -> TestResult {
     assert_eq!(codes(&rule_payload(), &catalog()?)?, BTreeSet::new());
-    // A role at listed scope dimensions and an integer attribute are admitted too.
     let listed = rule_with(&[
         (
             "/principalInputs/0/kind/holdsRole/at",
@@ -197,16 +196,13 @@ fn a_held_role_a_role_profile_and_a_scoped_attribute_are_admitted() -> TestResul
 #[test]
 fn reading_an_undeclared_principal_name_is_refused() -> TestResult {
     for read in [
-        // A name the rule does not declare.
         "principal.isOwner",
-        // The record as a whole, and a computed name.
         "principal != null",
         "principal[event.expense_id] == true",
     ] {
         let rule = rule_with(&[(FACTS_CELL, facts(read))])?;
         assert_eq!(codes(&rule, &catalog()?)?, only(UNDECLARED), "{read}");
     }
-    // A column the rule does not declare.
     let mut extra = rule_payload();
     *extra
         .pointer_mut(COLUMNS)
@@ -223,7 +219,6 @@ fn a_rule_that_declares_nothing_reads_nothing_under_principal() -> TestResult {
     let mut rule = rule_payload();
     let payload = rule.as_object_mut().ok_or("payload")?;
     payload.remove("principalInputs");
-    // The read and the reserved input member both remain: each is refused.
     assert_eq!(
         codes(&rule, &catalog()?)?,
         BTreeSet::from([INVALID.to_owned(), UNDECLARED.to_owned()])
@@ -237,7 +232,6 @@ fn an_unknown_catalog_role_profile_or_attribute_is_refused() -> TestResult {
         ("/principalInputs/0/kind/holdsRole/role", "treasurer"),
         ("/principalInputs/1/kind/roleProfile/profile", "nobody"),
         ("/principalInputs/2/kind/attribute/name", "department"),
-        // A name of another source: a role is not a scoped attribute.
         ("/principalInputs/2/kind/attribute/name", "approver"),
         ("/principalInputs/0/kind/holdsRole/role", "finance"),
     ] {
@@ -248,7 +242,6 @@ fn an_unknown_catalog_role_profile_or_attribute_is_refused() -> TestResult {
             "{pointer}={name}"
         );
     }
-    // With no catalog at all, every input is unknown.
     assert_eq!(codes(&rule_payload(), &[])?, only(UNKNOWN));
     Ok(())
 }
@@ -267,7 +260,6 @@ fn a_column_of_another_type_than_its_catalog_entry_is_refused() -> TestResult {
         let pointer = format!("{COLUMNS}/{column}");
         let mut changes = vec![(pointer.as_str(), schema)];
         if column == "isApprover" {
-            // Keep the fact value boolean so only the column type differs.
             changes.push((FACTS_CELL, facts("true")));
         }
         let rule = rule_with(&changes)?;
@@ -316,19 +308,15 @@ fn the_catalog_has_one_definition_per_name() -> TestResult {
         policy("expense.other.policy", &other)?,
     ];
     assert!(codes(&rule_payload(), &conflicting)?.contains(CONFLICT));
-    // The same definition twice is one definition.
     let repeated = vec![
         policy("expense.access.policy", &catalog_entries())?,
         policy("expense.other.policy", &catalog_entries())?,
     ];
     assert_eq!(codes(&rule_payload(), &repeated)?, BTreeSet::new());
-    // A role is a boolean and a role profile bundles at least one role.
     for entry in [
         json!({"name": "approver", "type": "string", "source": {"kind": "role"}}),
         json!({"name": "finance", "type": "stringSet", "source": {"kind": "roleProfile", "roles": []}}),
         json!({"name": "", "type": "string", "source": {"kind": "attribute"}}),
-        // A scoped attribute is an identifier: the host's policy could not
-        // compile `cost-center`, so it is refused here, before install.
         json!({"name": "cost-center", "type": "string", "source": {"kind": "attribute"}}),
         json!({"name": "cost.center", "type": "string", "source": {"kind": "attribute"}}),
     ] {
@@ -379,10 +367,7 @@ fn table_rule(unary_cell: &str, standard_cell: &str) -> TestResult<Value> {
 
 #[test]
 fn unary_cells_and_names_that_only_spell_principal_are_not_principal_reads() -> TestResult {
-    // Unary tests of another field: a string that spells `principal`, and a
-    // member of another record whose name starts with it.
     for unary in ["'principal', 'interest'", "> event.principal_cap", ""] {
-        // Standard expressions that name other things spelled like it.
         for standard in [
             "event.principal_cap != 'principal'",
             "event.principal_cap == 'cap'",
@@ -395,7 +380,6 @@ fn unary_cells_and_names_that_only_spell_principal_are_not_principal_reads() -> 
             );
         }
     }
-    // The same cells in a rule that declares no principal inputs at all.
     let mut plain = table_rule("'principal', 'interest'", "event.principal_cap != ''")?;
     plain
         .as_object_mut()
@@ -424,7 +408,6 @@ fn an_undeclared_principal_read_in_a_unary_cell_is_still_refused() -> TestResult
         let rule = table_rule(unary, "")?;
         assert_eq!(codes(&rule, &catalog()?)?, only(UNDECLARED), "{unary}");
     }
-    // A declared input is read by name in either mode.
     let rule = table_rule("principal.actorId", "principal.isApprover")?;
     assert_eq!(codes(&rule, &catalog()?)?, BTreeSet::new());
     Ok(())

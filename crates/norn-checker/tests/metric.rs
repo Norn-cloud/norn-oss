@@ -169,7 +169,6 @@ fn fan_out_is_checked_at_every_hop_in_both_directions() {
         metric["x-norn"]["safeAggregation"] = json!("symmetric");
         assert_eq!(check(&metric, &question), []);
     }
-    // From a customer, the inverse role of an invoice's customer link is many.
     let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
     ontology[1]["payload"]["objectType"]["links"][0]["inverse"] = json!("invoices");
     let mut metric: Value = serde_json::from_str(CUSTOMERS).expect("metric");
@@ -209,10 +208,8 @@ fn sums_without_conversion_aggregate_per_currency() {
     assert_eq!(findings, [], "{findings:?}");
     fixed["filter"][0]["operator"] = json!("ne");
     assert_code(&check(&metric, &fixed), codes::MIXED_CURRENCY);
-    // An ISO 4217 code is upper case.
     fixed["filter"][0] = json!({"path": currency, "operator": "eq", "value": "sar"});
     assert_code(&check(&metric, &fixed), codes::INVALID_FILTER);
-    // A reaggregation never rolls up across the currency.
     let mut rolled = grouped.clone();
     rolled["aggregate"][0]["reaggregate"] =
         json!({"aggregate": "sum", "across": [currency], "overTime": false});
@@ -395,7 +392,6 @@ fn effective_shared_units_and_inherited_links_are_used() {
     types["artifactId"] = json!("erpnext.property_types.entity.v2");
     types["payload"] = json!({"entityVersion":"2.0","propertyTypes":[{"name":"erpnext.mass","type":{"kind":"decimal","additivity":{"kind":"additive"},"scale":3,"unit":{"system":"ucum","code":"kg"}}}]});
     ontology.as_array_mut().expect("array").push(types);
-    // Locate the physical weight property by id, rather than relying on order.
     for property in ontology[0]["payload"]["objectType"]["properties"]
         .as_array_mut()
         .expect("properties")
@@ -496,7 +492,6 @@ fn filters_validate_literal_types_without_stored_value_bounds() {
     assert_code(&check(&metric, &question), codes::INVALID_FILTER);
     question["filter"][0]["operator"] = json!("eq");
     assert_eq!(check(&metric, &question), []);
-    // A to-many filter is existential, and does not require symmetric aggregation.
     question["filter"] = json!([{"path":{"links":["parent_sales_invoice","items"],"property":"name"},"operator":"eq","value":"item-1"}]);
     assert_eq!(check(&metric, &question), []);
 }
@@ -521,7 +516,6 @@ fn ratio_dependency_depth_is_bounded_and_every_operand_is_checked() {
         &check_metrics_and_questions(&metrics, &[], &catalog(ONTOLOGY)),
         codes::COMPLEXITY_LIMIT,
     );
-    // No short-circuit around the denominator when the numerator is absent.
     let mut bad = ratio();
     bad["type_params"]["numerator"] = json!("erpnext.missing_a");
     bad["type_params"]["denominator"] = json!("erpnext.missing_b");
@@ -601,7 +595,6 @@ fn snapshot_questions_refuse_implicit_time_aggregation_and_unordered_mixed_reduc
     let (mut metric, question) = sales();
     metric["x-norn"]["additivity"] =
         json!({"kind":"semi_additive","over":"time","aggregate":"last"});
-    // 10 then 20 must not silently become 30 at day/month/window grain.
     for grain in ["day", "month", "year"] {
         let mut q = question.clone();
         q["groupBy"][1]["grain"] = json!(grain);
@@ -611,7 +604,6 @@ fn snapshot_questions_refuse_implicit_time_aggregation_and_unordered_mixed_reduc
     q["groupBy"] = json!([]);
     assert_code(&check(&metric, &q), codes::SNAPSHOT_AGGREGATION);
     let (_, mut q) = sales();
-    // Staggered store snapshots need last-per-store THEN sum, not one last.
     q["aggregate"][0]["reaggregate"] =
         json!({"aggregate":"last","across":[q["groupBy"][0]["path"]],"overTime":true});
     assert_code(&check(&metric, &q), codes::MIXED_AXIS_ROLLUP);
@@ -644,7 +636,6 @@ fn mandatory_paths_reject_optional_forward_and_unproven_inverse_existence() {
             && d.span.as_ref().expect("span").pointer == "/metrics/0/x-norn/currency/property"));
         assert!(!findings.iter().any(|d| d.code == codes::PARTIAL_PATH
             && d.span.as_ref().expect("span").pointer == "/metrics/0/x-norn/timeDimension"));
-        // A non-null terminal rate cannot repair a missing FX link.
         ontology[1]["payload"]["objectType"]["properties"]
             .as_array_mut()
             .expect("props")
@@ -661,7 +652,6 @@ fn mandatory_paths_reject_optional_forward_and_unproven_inverse_existence() {
             && d.span.as_ref().expect("span").pointer
                 == "/metrics/0/x-norn/currency/conversion/rate"));
     }
-    // Nullable group-by paths remain allowed, and eq null tests absence.
     let mut q = question;
     q["filter"] = json!([{"path":{"links":["parent_sales_invoice","store"],"property":"name"},"operator":"eq","value":null}]);
     assert_eq!(check(&metric, &q), []);
@@ -676,13 +666,11 @@ fn monetary_type_infers_its_currency_and_rejects_rebinding() {
         .as_object_mut()
         .expect("extension")
         .remove("currency");
-    // Omitted, the binding is the type's own source, summed per currency.
     assert_code(&check(&metric, &question), codes::MIXED_CURRENCY);
     let (mut metric, _) = sales();
     metric["x-norn"]["currency"] =
         json!({"property":{"links":["parent_sales_invoice"],"property":"base_currency"}});
     assert_code(&check(&metric, &question), codes::CURRENCY_SOURCE_MISMATCH);
-    // A genuinely fixed-currency monetary type can infer its singleton.
     let mut ontology: Value = serde_json::from_str(ONTOLOGY).expect("ontology");
     for property in ontology[0]["payload"]["objectType"]["properties"]
         .as_array_mut()
@@ -704,7 +692,6 @@ fn monetary_type_infers_its_currency_and_rejects_rebinding() {
         ),
         []
     );
-    // Non-monetary quantity types cannot acquire currency through an assertion.
     metric["type_params"]["expr"] = json!("weight");
     metric["x-norn"]["currency"] =
         json!({"property":{"links":["parent_sales_invoice"],"property":"base_currency"}});
@@ -902,7 +889,6 @@ fn query_grain_refuses_expansion_implicit_keys_and_unsupported_semantics() {
     );
     let mut symmetric = definitions.clone();
     symmetric[0].norn.safe_aggregation = Some(norn_ir::metric::SafeAggregation::Symmetric);
-    // A traversal grouping is refused by name, at its path.
     assert_code(
         &admit(&symmetric, &expanded, &catalog, 100).expect_err("unqualified traversal"),
         codes::LINKED_PATH,
@@ -989,7 +975,6 @@ fn query_grain_fanout_holding_80_with_two_tags_totals_80_and_expanded_grain_refu
         norn_ir::PropertyType::Decimal { unit: Some(unit), .. }
     ) if unit.code == "g")
     );
-    // The plan projects each root identity once; its two tags are not part of the row.
     let holding = std::collections::BTreeMap::from([
         ("value".into(), norn_ir::RuntimeValue::from(80_i64)),
         (
@@ -1475,7 +1460,6 @@ fn a_question_cannot_group_or_filter_across_a_link_except_by_its_linked_time() {
     use norn_checker::metric::compute::admit;
     let metric: MetricDefinition = decode(&serde_json::from_str::<Value>(SALES).expect("metric"));
     let mut base: Value = serde_json::from_str(SALES_QUESTION).expect("question");
-    // The fixture groups by the store across a link; the baseline groups by nothing.
     base["groupBy"] = json!([]);
     let catalog = catalog_of(&serde_json::from_str::<Vec<Value>>(ONTOLOGY).expect("ontology"));
     let findings = |question: &Value| {

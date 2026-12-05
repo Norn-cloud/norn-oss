@@ -44,8 +44,6 @@ fn setting_json_value_is_an_existing_wire_compatible_payload_surface() {
 
 #[test]
 fn entity_payload_admits_engine_generated_overlay_sources() {
-    // `bac.rs` appends `overlaySources` to entity payloads when applying `add_field`
-    // customizations; the closed root must admit it or overlays fail revalidation.
     let source = ir::Envelope::draft("entity.test.overlay", "entity", "test", "Overlay", "0.1.0")
         .scoped(json!({ "orgId": "org-1" }))
         .payload(json!({

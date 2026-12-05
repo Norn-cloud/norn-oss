@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind, strip_shebang};
+
 use crate::lint_pin::{
     InnerLevels, check_lint_pin_with_current, current_pin_with_levels, measure_inner_levels,
 };
@@ -10,7 +12,7 @@ use crate::loc_cap::{measure_loc, non_test_counts};
 use crate::ratchet::{RatchetCounts, count_ratchets};
 use crate::raw_json::{raw_json_byte_calls_parsed, raw_json_calls_in, read_raw_json_calls};
 use crate::test_loc::{TestLoc, count_rust_test_loc};
-use crate::{BaselineError, RAW_JSON_BYTES_OWNER, ScanError, Violation};
+use crate::{BaselineError, RAW_JSON_BYTES_OWNER, ScanError, Violation, violation};
 
 pub(crate) struct CrateSource {
     pub(crate) text: String,
@@ -51,6 +53,8 @@ pub struct SourceMetrics {
     pub ratchets: RatchetCounts,
     /// Raw JSON encoding outside the canonical crate.
     pub raw_json_calls: Vec<String>,
+    /// Non-doc Rust comments, with their source locations.
+    pub rust_comments: Vec<Violation>,
     inner_levels: InnerLevels,
 }
 
@@ -86,8 +90,54 @@ pub fn source_metrics(root: &Path) -> Result<SourceMetrics, ScanError> {
         non_test: non_test_counts(loc),
         ratchets: count_ratchets(root, &sources)?,
         raw_json_calls: workspace_raw_json_calls(root, &sources)?,
+        rust_comments: sources
+            .iter()
+            .flat_map(|(path, source)| rust_comments(path, &source.text))
+            .collect(),
         inner_levels: measure_inner_levels(root, &sources)?,
     })
+}
+
+fn rust_comments(path: &Path, text: &str) -> Vec<Violation> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let body = text
+        .get(strip_shebang(text).unwrap_or_default()..)
+        .unwrap_or(text);
+    let mut cursor = Cursor::new(body, FrontmatterAllowed::Yes);
+    let mut previous = text;
+    let mut line = 1usize;
+    let mut violations = Vec::new();
+    loop {
+        let remaining = cursor.as_str();
+        let token = cursor.advance_token().kind;
+        let kind = if matches!(token, TokenKind::LineComment { doc_style: None }) {
+            "line"
+        } else if matches!(
+            token,
+            TokenKind::BlockComment {
+                doc_style: None,
+                ..
+            }
+        ) {
+            "block"
+        } else if token == TokenKind::Eof {
+            return violations;
+        } else {
+            continue;
+        };
+        let consumed = previous.len().saturating_sub(remaining.len());
+        if let Some(prefix) = previous.get(..consumed) {
+            line = line.saturating_add(prefix.matches('\n').count());
+        }
+        previous = remaining;
+        violations.push(violation(
+            "non-doc-comment",
+            format!(
+                "{}:{line}: remove the non-doc {kind} comment",
+                path.display()
+            ),
+        ));
+    }
 }
 
 fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Result<Vec<String>, ScanError> {
@@ -112,4 +162,59 @@ fn workspace_raw_json_calls(root: &Path, sources: &CrateSources) -> Result<Vec<S
     }
     calls.sort();
     Ok(calls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_line_and_block_comments() {
+        let source = r"#!/usr/bin/env rust-script
+//! Module documentation.
+fn borrow<'a>(value: &'a str) -> &'a str {
+    let _ = value; // inline comment
+    /* outer
+       /* nested */ */
+    value
+}
+//// Four slashes.
+/*** Three stars. */
+/**/
+";
+        let path = Path::new("crates/example/src/lib.rs");
+        let diagnostics: Vec<_> = rust_comments(path, source)
+            .into_iter()
+            .map(|entry| entry.to_string())
+            .collect();
+        assert_eq!(
+            diagnostics,
+            [
+                "[non-doc-comment] crates/example/src/lib.rs:4: remove the non-doc line comment",
+                "[non-doc-comment] crates/example/src/lib.rs:5: remove the non-doc block comment",
+                "[non-doc-comment] crates/example/src/lib.rs:9: remove the non-doc line comment",
+                "[non-doc-comment] crates/example/src/lib.rs:10: remove the non-doc block comment",
+                "[non-doc-comment] crates/example/src/lib.rs:11: remove the non-doc block comment",
+            ],
+        );
+    }
+
+    #[test]
+    fn accepts_rustdoc_and_literal_contents() {
+        let source = r##"//! Module documentation with // and /* markers.
+/*! Inner block documentation. */
+/// Item documentation.
+/** Outer block documentation. */
+fn literals() {
+    let _ = "https://example.com/\"/*";
+    let _ = r#"raw "// /*"#;
+    let _ = b"// /*";
+    let _ = br#"// /*"#;
+    let _ = c"// /*";
+    let _ = cr#"// /*"#;
+    let _ = ('/', b'/', '\'');
+}
+"##;
+        assert_eq!(rust_comments(Path::new("example.rs"), source), []);
+    }
 }

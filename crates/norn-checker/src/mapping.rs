@@ -1380,9 +1380,6 @@ fn check_map(
         }
     };
     let text = Type::text();
-    // A guarded map evaluates its key rules only after the predicate matches.
-    // This permits a nullable key field on skipped records while preserving
-    // the runtime requirement that every matched key is non-empty text.
     let key_type = if map.when.is_some() {
         text.optional()
     } else {

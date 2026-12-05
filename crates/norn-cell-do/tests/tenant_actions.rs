@@ -292,7 +292,6 @@ fn a_policy_that_does_not_compile_yields_none() {
     all.extend(envelopes);
     let model = norn_api::kernel_set::kernel_model(&all).unwrap();
     assert!(ActionPolicy::compile(&model, &all, &scope()).is_err());
-    // Without a policy that names it, nothing is callable at all.
     let unreferenced = melt(None);
     let envelopes: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_value(Value::Array(unreferenced)).unwrap();
@@ -317,7 +316,6 @@ fn the_compiled_in_builtins_are_registered() {
 #[test]
 fn a_tenant_cell_lists_and_answers_its_derived_metrics() {
     let directory = tempfile::tempdir().unwrap();
-    // One concept with additive amounts at a timestamp derives metrics.
     let sale = json!({
         "irVersion": "0.1", "artifactId": "shop.Sale.entity", "kind": "entity",
         "namespace": "shop", "name": "Sale", "version": "0.1.0", "lifecycle": "active",
@@ -333,7 +331,6 @@ fn a_tenant_cell_lists_and_answers_its_derived_metrics() {
     assert_eq!(listed.status, 200, "{}", listed.body);
     let listed: Value = serde_json::from_str(&listed.body).unwrap();
     let metrics = listed["metrics"].as_array().unwrap();
-    // Each metric says how it aggregates, so a client never totals a stock.
     assert!(
         metrics
             .iter()
@@ -419,7 +416,6 @@ fn a_profile_of_an_undeclared_type_answers_as_the_object_routes_do() {
             "{auth:?}"
         );
     }
-    // A declared type still profiles.
     let melts = cell.call(
         "GET",
         &format!("/v1/objects/{MELT}:profile"),
@@ -516,8 +512,6 @@ fn a_call_reads_its_slice_only_with_the_callers_read_grant() {
     const RECHECK: &str = "constitution.melt.recheck";
     let directory = tempfile::tempdir().unwrap();
     let mut artifacts = melt(Some(&access()));
-    // The melt records which earlier melt it rechecks (`of`), so the stored
-    // input fits the type and a granted call commits (the positive control).
     for artifact in &mut artifacts {
         if artifact["artifactId"] == "constitution.Melt.entity" {
             artifact["payload"]["objectType"]["properties"]
@@ -574,8 +568,6 @@ fn a_call_reads_its_slice_only_with_the_callers_read_grant() {
     let denied = denial(&mut cell);
     assert_eq!(recheck(&mut cell, "viewer", "v"), denied);
     assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(1));
-    // The positive control: the same grant commits for a member, who holds
-    // Values on `constitution.Melt`. Without the `readers` rule it would not.
     let member = recheck(&mut cell, "member", "m");
     assert_eq!(member.status, 200, "{}", member.body);
     assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(2));
@@ -612,7 +604,6 @@ fn a_policy_compile_failure_is_reported_to_the_operator() {
     assert_eq!(cell.melt(MELT_ACTION, Some(&user("admin")), "n"), denied);
     assert_eq!(cell.tenant.action_policy_version(), settled);
     assert_eq!(cell.tenant.action_policy_compiles(), compiles);
-    // A new definitions version compiles again, once, and still refuses.
     install_flow(&mut cell);
     assert_eq!(cell.melt(MELT_ACTION, Some(&user("admin")), "o"), denied);
     let moved = cell.tenant.action_policy_version();
@@ -647,8 +638,6 @@ fn tile_question() -> Value {
 #[test]
 fn a_question_install_on_a_tenant_cell_is_unavailable_not_denied() {
     let directory = tempfile::tempdir().unwrap();
-    // A concept with no additive amount derives no metric: the cell publishes
-    // no questions, and its receipt handles answer none.
     let note = json!({
         "irVersion": "0.1", "artifactId": "shop.Note.entity", "kind": "entity",
         "namespace": "shop", "name": "Note", "version": "0.1.0", "lifecycle": "active",
@@ -673,8 +662,6 @@ fn a_question_install_on_a_tenant_cell_is_unavailable_not_denied() {
             let codes: Vec<&str> = document["diagnostics"]
                 .as_array()
                 .map_or_default(|found| found.iter().filter_map(|d| d["code"].as_str()).collect());
-            // `:admit` reports its findings (200, not admitted); `:install`
-            // refuses with them (422).
             let expected = if path.ends_with(":admit") { 200 } else { 422 };
             assert_eq!(response.status, expected, "{case} {path}: {document}");
             assert_ne!(
@@ -757,7 +744,6 @@ fn a_flow_install_is_readable_without_a_restart() {
     install_flow(&mut cell);
     let after = cell.call("GET", runs, Some(&user("admin")), "");
     assert_eq!(after.status, 200, "{}", after.body);
-    // The admin's grants now hold over the new collection too.
     let access = cell.call("GET", "/v1/access", Some(&user("admin")), "");
     assert_eq!(access.status, 200, "{}", access.body);
     let document: Value = serde_json::from_str(&access.body).unwrap();
@@ -1084,9 +1070,6 @@ fn each_role_is_told_what_it_may_read_and_call_on_a_collection() {
             json!("permit")
         ],
     );
-    // "See" is the cell's own answer, read from Population and Values for the
-    // role, and says it is the collection's: a marked fact is still projected
-    // per record.
     let see = |role: &str| {
         let entry = roles.iter().find(|entry| entry["role"] == role).unwrap();
         assert_eq!(entry["scope"], json!("collection"), "{entry}");
@@ -1115,8 +1098,6 @@ fn each_role_is_told_what_it_may_read_and_call_on_a_collection() {
         ["viewer", "member", "admin", "owner"].map(melt_decision),
         [json!("deny"), json!("deny"), json!("permit"), json!("deny")]
     );
-    // A collection the cell does not publish, and a caller with no grant,
-    // get the shared read denial.
     let shared = asked(&user("member"), "no.Such");
     assert_eq!(shared.status, 403, "{}", shared.body);
     let outsider = asked(&token("user", "org_b", "admin"), MELT);
@@ -1206,7 +1187,6 @@ fn a_member_reads_a_records_history_without_its_sources_or_the_calls_input() {
     fields.sort_unstable();
     assert_eq!(fields, ["actionId", "actor", "input", "kind"], "{admin}");
     assert_eq!(writer["input"], json!({}), "{admin}");
-    // The lineage is still Sources': the member is refused it.
     let lineage = cell.call(
         "GET",
         &format!("/v1/objects/{MELT}/h1/lineage"),

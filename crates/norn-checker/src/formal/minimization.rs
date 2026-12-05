@@ -435,7 +435,6 @@ fn build_reverse_transitions(
         }
     }
 
-    // `reverse_edges[sym_id][target_state_idx] = vec![source_state_idx, ...]`
     let mut reverse_edges: ReverseEdges = vec![BTreeMap::new(); alphabet.len()];
     for (src_idx, state) in reachable.iter().enumerate() {
         if let Some(edges) = lts.transitions.get(state) {
@@ -478,7 +477,6 @@ fn hopcroft_refine(
         }
     }
 
-    // Enqueue all initial blocks (required for partial transition functions).
     let mut worklist: BTreeSet<usize> = (0..blocks.len()).collect();
 
     while let Some(splitter_id) = worklist.pop_first() {

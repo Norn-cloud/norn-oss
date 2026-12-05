@@ -322,7 +322,7 @@ fn country_weekly_quantity(
 }
 
 #[test]
-#[ignore = "requires a test-time JSONL extract outside the checkout"]
+#[ignore = "tracked in #143: requires a test-time JSONL extract outside the checkout"]
 fn real_rows_through_retained_mapping_and_cell() {
     let path = std::env::var("NORN_BENCH_ROWS").expect("test-time rows path");
     let dataset = std::env::var("NORN_BENCH_DATASET").expect("dataset name");

@@ -619,8 +619,6 @@ fn seal_bound_analysis_uses_the_exact_sorted_runtime_parameter_order() {
                         result_scale: 0,
                         constant_unscaled: "0".to_string(),
                         constant_scale: 0,
-                        // Declaration order stays in range: MAX, then 0, then 1.
-                        // Compiled order a,b,c overflows at MAX + 1.
                         terms: vec![
                             term("a", max.clone()),
                             term("c", negative_max.clone()),
@@ -660,9 +658,6 @@ fn seal_bound_analysis_uses_the_exact_sorted_runtime_parameter_order() {
 
 #[test]
 fn seal_rejects_cross_leg_runtime_partition_prefix_overflow() {
-    // INV-QL-NUMERIC-BOUNDS: every leg is individually evaluable and the
-    // final symbolic residual is zero, but the concrete residual after the
-    // second leg would attempt i128::MAX + 1 at runtime.
     let fixed_parameter = |parameter_id: &str| LedgerParameterIr {
         parameter_id: parameter_id.to_string(),
         scale: 0,
@@ -775,8 +770,6 @@ fn checker_wire_types_roundtrip_losslessly() {
 #[test]
 fn pack_diagnostics_keep_first_findings_and_refuse_at_count_or_json_byte_budget() {
     use norn_checker::quantity_ledger::{MAX_LEDGER_DIAGNOSTIC_BYTES, MAX_LEDGER_DIAGNOSTICS};
-    // Small IDs exhaust count; escaped IDs exhaust wire bytes before count;
-    // the reviewer's huge ID cannot fit even one retained finding.
     for pack_id in [
         "pack.bounded".to_string(),
         "e\u{301}".repeat(4_096),
@@ -857,7 +850,6 @@ fn cons_linear_auto_lowering_certifies_sealed_pack_without_altering_digests() {
         Err(Failure::Unbalanced { ref writer, column: 0, .. }) if writer == "move"
     ));
 
-    // ActionQuantityEffect Reserve + PostReservation certify cleanly against the sealed pack.
     let ledgers = BTreeMap::from([("stock".to_string(), seal.compiled().clone())]);
     let mut reserve: ActionRoot = serde_json::from_value(serde_json::json!({
         "actionId": "stock.reserve_move",

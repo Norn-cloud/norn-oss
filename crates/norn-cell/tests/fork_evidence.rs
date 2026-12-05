@@ -305,8 +305,6 @@ fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths() -
     assert_eq!(seeded.s1_ev.exporting_pin, s1_pin);
     assert_eq!(seeded.s1_ev.lineage_chain, Vec::new());
 
-    // Exporting earlier inherited commit 2 from S_1 (base = commit 3) carries
-    // commit 3 in `lineage_chain`, cryptographically proving membership in S_1.
     let inherited_earlier = seeded
         .s1
         .store()
@@ -317,7 +315,6 @@ fn pin_bound_fork_writes_tag_receipts_rows_and_entries_across_nesting_depths() -
     assert_eq!(inherited_earlier.exporting_pin, s1_pin);
     assert_eq!(inherited_earlier.lineage_chain.len(), 1);
 
-    // Exporting inherited parent tip commit 3 needs no extra lineage links.
     let inherited_tip = seeded
         .s1
         .store()
@@ -401,8 +398,6 @@ fn same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry() -> TestResul
         .export_fork_commit_evidence(2)?
         .ok_or("s1 inherited commit 2")?;
 
-    // Construct a distinct fork with the EXACT SAME world ID ("decision-1") and
-    // identical `ForkPin` as `d1`, but a different commit 2 history.
     let base = seeded.main.store().verified_head()?;
     let mut alt_d1 = open_sim_cell(seeded.main.store().fork("decision-1", &base)?)?;
     commit_conversion(&mut alt_d1, "lot-evil", 99_000, CLOCK + 1)?;
@@ -412,8 +407,6 @@ fn same_world_id_sibling_commit_cannot_pose_as_inherited_ancestry() -> TestResul
         .ok_or("alt_d1 commit 2")?;
     assert_eq!(alt_ev.commit_pin, s1_inherited.commit_pin);
 
-    // Substituting `alt_d1`'s commit 2 under `s1`'s lineage chain must fail
-    // cryptographic hash chaining into `s1.base`.
     let mut forged = s1_inherited;
     forged.record = alt_ev.record;
     assert!(matches!(
@@ -517,7 +510,6 @@ fn simulated_decision_card_evidence_refuses_tampering_and_missing_tip() -> TestR
         .export_fork_commit_evidence(2)?
         .ok_or("d1 commit 2 evidence")?;
 
-    // Empty supporting commits when `question_revision.commits > main_horizon` must refuse.
     assert!(matches!(
         SimulatedDecisionCardEvidence::build(
             &cell_id,
@@ -528,7 +520,6 @@ fn simulated_decision_card_evidence_refuses_tampering_and_missing_tip() -> TestR
         Err(CellError::ForkInvalidWorld)
     ));
 
-    // Mutated `rows` under the original `lineage_ref` must refuse at build time.
     let mut tampered_answer = d1_answer.clone();
     for row in tampered_answer.result.rows.values_mut() {
         row.value = Some(Decimal::parse("999.000")?);

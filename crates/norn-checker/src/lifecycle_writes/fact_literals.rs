@@ -297,7 +297,6 @@ fn record_findings(
             outside(artifact, schema, name, literal, pointer)
         })
         .collect();
-    // The ops, and the object types, the record may be.
     let ops: Vec<FactChangeOp> = match record.get("op") {
         Some(Value::Str(op)) => FactChangeOp::parse(op).into_iter().collect(),
         _ => schema.ops(),
@@ -318,8 +317,6 @@ fn record_findings(
             None => schema.values("lifecycle").unwrap_or_default(),
         };
         let literal_type = record.literal("objectType").is_some();
-        // An unresolved written type already failed closed and may be the one
-        // that declares the lifecycle.
         let all_resolved = resolved.len() == schema.values("objectType").unwrap_or_default().len();
         let reason = undeclared_transition(&types, &lifecycles, id, literal_type, all_resolved);
         if let Some(reason) = reason {
@@ -623,9 +620,6 @@ fn check_schema_values(
                 matches!(schema_type, "integer" | "number")
             }
             EffectiveKind::Base(PropertyType::Boolean {}) => schema_type == "boolean",
-            // json-ext is checked against its actual schema by the runtime
-            // property contract for literal values and before commit for
-            // computed values.
             EffectiveKind::Base(_) | EffectiveKind::Registry(_) | EffectiveKind::Unresolved => true,
         };
         if !compatible {

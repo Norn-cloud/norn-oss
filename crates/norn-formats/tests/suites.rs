@@ -13,7 +13,6 @@
     reason = "each suite keeps the visibility it had as its own test binary"
 )]
 
-// Shared test support, compiled once for every suite in this binary.
 #[allow(
     clippy::expect_used,
     clippy::panic,

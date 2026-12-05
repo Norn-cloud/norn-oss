@@ -158,7 +158,6 @@ fn every_v1_entity_and_relation_fixture_has_a_current_lowering_golden() {
         );
     }
 
-    // No golden outlives its fixture.
     let on_disk: BTreeSet<String> = fs::read_dir(&dir)
         .expect("lowered golden directory should be readable")
         .map(|entry| {
@@ -189,7 +188,6 @@ fn lowered_entity_goldens_decode_as_entity_ir_v2_object_type_roots() {
             lowered,
             "{name}"
         );
-        // The typed `entity` root selects the v2 object type form for it.
         assert!(
             matches!(serde_json::from_value(lowered), Ok(EntityRoot::V2(_))),
             "{name} does not select the v2 objectType form"

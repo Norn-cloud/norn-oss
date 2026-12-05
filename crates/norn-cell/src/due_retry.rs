@@ -138,8 +138,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     /// SQL engine or decode errors.
     pub fn next_eligible_timer(&self) -> Result<Option<u64>, CellError> {
         self.check_live()?;
-        // The earliest timer with no retry record, through the due index: it
-        // passes over only the timers that failed.
         let fresh = self.conn.query_optional(
             &format!(
                 r#"SELECT t."due" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/due" {TIMER_JOIN} WHERE r."item" IS NULL ORDER BY t."due",t."timer_id" LIMIT 1"#
@@ -147,8 +145,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             params![],
             |row| to_u64(row.get(0)?, "timer due"),
         )?;
-        // Every timer that failed at its current incarnation: as many as the
-        // retry records.
         let retried = self.conn.query_optional(
             &format!(
                 r#"SELECT MIN(MAX(t."due",r."eligible_at")) FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq""#

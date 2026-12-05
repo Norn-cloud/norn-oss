@@ -65,7 +65,6 @@ impl CanonicalSink for ByteCounter {
     }
 
     fn push_unicode_escape(&mut self, _ch: char) {
-        // C0 controls (`\u{0}..=\u{1f}`) always format as 6 ASCII bytes: `\u00XX`.
         self.add(6);
     }
 }

@@ -151,8 +151,6 @@ impl<'a> FacetCounts<'a> {
     }
 
     fn finish(self, property: String) -> Result<NornFacet, fmt::Error> {
-        // Preserve the historical Debug order for equal counts, including
-        // escaped strings. One buffer holds the keys for all distinct values.
         let mut keys = String::new();
         let mut ordered = Vec::with_capacity(self.values.len());
         for (value, count) in self.values {
@@ -274,8 +272,6 @@ pub fn get_object_facets_within<E: SqlEngine>(
         object_type,
         (None, usize::MAX, max_scan),
     )?;
-    // A property asked for more than once is counted once; each occurrence
-    // gets its finished facet, in the order asked.
     let mut unique: Vec<String> = Vec::new();
     let mut slots: HashMap<&str, usize> = HashMap::new();
     let order: Vec<usize> = asked
@@ -372,8 +368,6 @@ mod tests {
         for (status, n) in [("open", 3), ("closed", 5), ("held", 3)] {
             rows.extend((0..n).map(|_| row(Some(status))));
         }
-        // The wire tie order compares escaped Debug values (a newline is
-        // after a quote escape, even though its raw byte sorts first).
         rows.extend([row(Some("\n")), row(Some("\""))]);
         rows.push(row(None));
         let mut facet = FacetCounts::default();

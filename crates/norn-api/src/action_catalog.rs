@@ -217,9 +217,6 @@ pub struct NornActionCatalog {
     pub items: Vec<NornActionSummary>,
 }
 
-// `schema_with` replaces the field's schema, doc comment included, so the
-// helper restates it. The input schema is a JSON Schema object whose members
-// this document does not enumerate, so it says so (`additionalProperties`).
 fn input_schema_schema() -> Object {
     crate::objects::free_form(
         "The input a caller supplies: the admitted input schema, in the action's closed input dialect, without the fields the server derives from the verified actor (ACTION-ACTOR-1), which a caller never supplies.",
@@ -274,7 +271,6 @@ fn existing_targets(action: &ActionRoot) -> Vec<NornActionInputLink> {
 
 fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
     let Some(program) = &action.effect_program else {
-        // Without an effect program the kernel has nothing it can run for a form.
         return Ok(None);
     };
     let effect = match program {

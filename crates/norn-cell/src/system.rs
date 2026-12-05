@@ -148,9 +148,6 @@ const MARKING_SUBJECT_DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_marking_s
 )"#;
 const MARKING_SUBJECT_INDEX_DDL: &str = r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_marking_subject/identity" ON "_norn_marking_subject" ("world", "object_type", "id")"#;
 
-// Match the complete DDL emitted by Norn. Normalize only whitespace, keyword
-// case and quotes around these known identifiers; retain every constraint
-// and reject additional clauses or unknown identifiers.
 fn marking_schema_signature(sql: &str) -> String {
     let mut sql = sql.to_ascii_lowercase();
     for identifier in [
@@ -175,7 +172,6 @@ fn marking_schema_signature(sql: &str) -> String {
         .replace(')', " ) ")
         .replace(',', " , ");
     let sql = sql.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-    // SQLite omits IF NOT EXISTS when retaining CREATE statements.
     for prefix in ["create table", "create index", "create unique index"] {
         if let Some(body) = sql.strip_prefix(&format!("{prefix} if not exists ")) {
             return format!("{prefix} {body}");
@@ -298,7 +294,6 @@ fn validate_marking_rows<E: SqlEngine>(
             )));
         }
     }
-    // Keep malformed payload checks bounded even for a large existing cell.
     let mut after = None;
     loop {
         let filter = if after.is_some() {
@@ -806,7 +801,6 @@ pub const SYSTEM_DDL: &[&str] = &[
 )"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_outbox/position" ON "_norn_outbox" ("position")"#,
     r#"CREATE INDEX IF NOT EXISTS "_norn_outbox/queue" ON "_norn_outbox" ("queue", "position") WHERE "consumed_commit_seq" IS NULL"#,
-    // D1: immutable per-generation outbox ledger, storage version 11.
     crate::outbox_ledger::DDL,
     r#"CREATE TABLE IF NOT EXISTS "_norn_perform_claim" (
   "command_id" TEXT NOT NULL,
@@ -842,9 +836,6 @@ pub const SYSTEM_DDL: &[&str] = &[
   PRIMARY KEY ("position")
 )"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "_norn_inbox/id" ON "_norn_inbox" ("observation_id")"#,
-    // Link-claim endpoints of consumed mapping bundles, one row per (side,
-    // key, bundle), written when a bundle is consumed (`CLAIM_ENDPOINTS_OF`):
-    // a plan finds the bundles touching its keys by lookup, not by scanning.
     r#"CREATE TABLE IF NOT EXISTS "_norn_claim_endpoint" (
   "side" TEXT NOT NULL,
   "key" TEXT NOT NULL,
@@ -853,8 +844,6 @@ pub const SYSTEM_DDL: &[&str] = &[
   "bytes" INTEGER NOT NULL,
   PRIMARY KEY ("side", "key", "observation_id")
 )"#,
-    // The source event a mapping bundle captures (`source_event_mapping_bundles`):
-    // looked up on every mapping, so an index, not a scan of every bundle.
     r#"CREATE INDEX IF NOT EXISTS "_norn_inbox/source_event" ON "_norn_inbox" (json_extract("observed", '$.input.input.connectorInstance'), json_extract("observed", '$.input.input.partition'), json_extract("observed", '$.input.raw.source'), json_extract("observed", '$.input.raw.source_id'), json_extract("observed", '$.input.raw.event_id')) WHERE "observation_id" LIKE 'mapping-bundle:%'"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_version" (
   "world" TEXT NOT NULL,

@@ -118,7 +118,6 @@ impl PseudonymKey {
         message.push(0);
         message.extend_from_slice(&canonical);
         let digest = crate::uploads::hmac(&self.0, &message);
-        // 50 bits as ten Crockford base32 digits.
         let mut bits = digest
             .iter()
             .take(8)
@@ -634,7 +633,6 @@ pub(crate) fn record_reveal<E: SqlEngine>(
     };
     let outcome = {
         let mut cell = host.cell()?;
-        // The value read must still be the current one.
         let current = cell
             .store()
             .read()

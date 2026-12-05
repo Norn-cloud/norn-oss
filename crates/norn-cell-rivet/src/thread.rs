@@ -140,11 +140,9 @@ impl CellThread {
         let job: Job = Box::new(move |slot: &mut Slot| {
             let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| f(slot)));
             let outcome = outcome.map_err(|_panic| {
-                // The cell's in-memory state may be half-updated: reopen it.
                 slot.core = None;
                 CellGone::Panicked
             });
-            // A caller that stopped waiting has nothing to receive.
             let _sent = reply.send(outcome);
         });
         self.jobs

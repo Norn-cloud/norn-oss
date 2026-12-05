@@ -247,8 +247,6 @@ pub fn check(
         })
         .collect();
 
-    // Complete static input admission via `norn-kernel` whenever `then.actionId`
-    // resolves to an admitted action with an executable effect program.
     if let Some(action_id) = payload.pointer("/then/actionId").and_then(Value::as_str)
         && let Some(action) = context
             .actions
@@ -700,7 +698,6 @@ mod tests {
             roles: &["admin"],
         };
 
-        // Omitting `then.input` must fail because `amount` is required.
         let omitted = json!({
             "title": "Adjust stalled order",
             "enabled": true,
@@ -715,7 +712,6 @@ mod tests {
             "{findings:?}"
         );
 
-        // Exact wire decimal passes; excess scale fails.
         let valid = json!({
             "title": "Adjust stalled order",
             "enabled": true,

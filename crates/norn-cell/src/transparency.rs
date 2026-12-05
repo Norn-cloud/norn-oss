@@ -110,7 +110,6 @@ impl Checkpoint {
         if size > MAX_TREE_SIZE || index >= size {
             return Err(ProofError);
         }
-        // The index helper is safe only after the size and index checks above.
         let hashes = ct_merkle::indices_for_inclusion_proof(size, index).len();
         if proof.as_bytes().len() != hashes.checked_mul(32).ok_or(ProofError)? {
             return Err(ProofError);

@@ -173,7 +173,6 @@ impl fmt::Display for ConnError {
             Self::Provider(code) => write!(f, "the provider refused: {code}"),
             Self::Vault(VaultError::Integrity) => f.write_str("a sealed value did not open"),
             Self::Vault(_) => f.write_str("the connection vault failed"),
-            // Fixed text: a host name or address stays out of answers.
             Self::Egress(error) => write!(f, "the outbound call failed: {}", egress_code(error)),
         }
     }
@@ -1011,7 +1010,6 @@ impl<E: SqlEngine> Connections<E> {
                 return Ok(Decided::Refused(ConnError::BadState));
             };
             let indexed = get_text(row, 0).unwrap_or_default();
-            // A sealed value that doesn't open refuses like any other.
             let pending = vault
                 .get(&state_slot(&hash))
                 .ok()
@@ -1034,7 +1032,6 @@ impl<E: SqlEngine> Connections<E> {
                 )?;
                 return Ok(Decided::Refused(ConnError::BadState));
             }
-            // Spent by its own session (or unreadable), whatever happens next.
             Self::forget_state(vault, &hash)?;
             let current = Self::epoch(vault, id)?.0;
             let Some(pending) = pending
@@ -1169,7 +1166,6 @@ impl<E: SqlEngine> Connections<E> {
         now_ms: u64,
     ) -> Result<Status, ConnError> {
         let held = self.transaction(|vault| {
-            // A credential that doesn't open is still deleted.
             let tokens = vault
                 .get(&slot(id))
                 .ok()
@@ -1382,7 +1378,6 @@ impl<E: SqlEngine> Connections<E> {
         now_ms: u64,
     ) -> Result<(), ConnError> {
         let (record, tokens) = self.read(id)?;
-        // A refresh that finished since this caller read is reused.
         if (record.generation, record.revision) != seen {
             return Ok(());
         }
@@ -1439,7 +1434,6 @@ impl<E: SqlEngine> Connections<E> {
             ),
             ..record
         };
-        // A rotated refresh token replaces the old one in this same write.
         let rotated = Tokens {
             provider: tokens.provider.clone(),
             params: tokens.params.clone(),

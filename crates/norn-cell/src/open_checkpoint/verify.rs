@@ -241,7 +241,6 @@ impl<E: SqlEngine> CellStore<E> {
         &self,
         pass: &RefCell<crate::history::VerifiedReceipts>,
     ) -> Result<VerifiedHistory, CellError> {
-        // S12: a cell fenced durably by an earlier scrub refuses reopen.
         open_checkpoint::check_fence(&self.conn)?;
         let mut drop_stale_checkpoint = false;
         let checkpoint = match open_checkpoint::load(&self.conn)? {
@@ -283,7 +282,6 @@ impl<E: SqlEngine> CellStore<E> {
         self.verify_definition_history(checkpoint.as_ref())?;
         self.verifier().verify_value_history_after(from.commits)?;
         crate::identity::validate(&self.verifier())?;
-        // A genesis verification replayed the quantity projections above.
         if let Some(checkpoint) = &checkpoint {
             self.verify_quantity_from_checkpoint(checkpoint)?;
         }
@@ -543,7 +541,6 @@ impl<E: SqlEngine> CellStore<E> {
             receipt.body.first_event_seq,
             receipt.body.event_count,
         );
-        // S12: never record a checkpoint on a durably fenced cell.
         open_checkpoint::check_fence(&self.conn)?;
         let current_dv = self.conn.external_data_version()?;
         let external_write = (baseline_dv.is_some() && current_dv != baseline_dv)
@@ -552,9 +549,6 @@ impl<E: SqlEngine> CellStore<E> {
         if external_write {
             return Ok(CheckpointAdvance::NeedsGenesisScrub);
         }
-        // S10: check the database tail inside the checkpoint transaction
-        // BEFORE verifying, so concurrent commits never advance the
-        // checkpoint past unverified state or exceed MAX_ADVANCE.
         let tail_commits = self.verifier().next_commit_seq()?.saturating_sub(1);
         if tail_commits != commits {
             return Ok(CheckpointAdvance::Skipped);

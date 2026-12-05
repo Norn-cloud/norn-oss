@@ -207,8 +207,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         else {
             return Ok(None);
         };
-        // D1: an outcome masked by an unreconciled restore fence (or a row
-        // waiting on compensation) is never consumable through SQL alone.
         if self
             .outbox_ledger(command_id)?
             .is_some_and(|ledger| ledger.head_projection().outcome.is_none())

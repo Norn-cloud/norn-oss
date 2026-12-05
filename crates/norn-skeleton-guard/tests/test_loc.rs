@@ -53,8 +53,6 @@ fn rust_test_loc_counts_test_sources_by_package_name() -> TestResult {
         "crates/demo/Cargo.toml",
         "[package]\nname = \"demo-pkg\"\n",
     )?;
-    // lib.rs: 3 production lines, a 4-line `#[cfg(test)] mod tests`, and a
-    // `#[cfg(test)] mod helper;` declaration (2 lines) whose file is test-only.
     let lib = format!(
         "{}#[cfg(test)]\nmod helper;\n#[cfg(test)]\nmod tests {{\n    const X: u8 = 1;\n}}\n",
         lines(3)?
@@ -66,18 +64,12 @@ fn rust_test_loc_counts_test_sources_by_package_name() -> TestResult {
     write_file(root, "crates/prod/src/lib.rs", &lines(9)?)?;
 
     let rust = rust_test_loc(root)?;
-    // 2 + 4 (lib.rs cfg(test) items) + 7 + 11 + 5, keyed by the package name;
-    // `crates/prod` has no tests.
     assert_eq!(rust, units(&[("demo-pkg", 29)]));
 
-    // Test and non-test lines partition every physical line.
     let non_test: usize = loc_counts(root)?.values().sum();
     let physical: usize = [lib.lines().count(), 7, 11, 5, 9].iter().sum();
     assert_eq!(non_test.saturating_add(29), physical);
 
-    // Ungated `#[test]` functions, Cargo `[[test]]` targets outside `tests/`
-    // (with the modules they declare) and every line of a test-support crate
-    // count as tests; the non-test LOC of the other files does not move.
     let before = loc_counts(root)?;
     write_file(
         root,
@@ -105,7 +97,6 @@ fn rust_test_loc_counts_test_sources_by_package_name() -> TestResult {
     )?;
     write_file(root, "crates/norn-testkit/src/lib.rs", &lines(6)?)?;
     let rust = rust_test_loc(root)?;
-    // prod: the 4 lines of `#[test] fn checks` plus 4 + 2 target lines.
     assert_eq!(
         rust,
         units(&[("demo-pkg", 29), ("norn-testkit", 6), ("prod", 10)])
@@ -168,7 +159,6 @@ fn units_above_ceiling_or_unrecorded_fail_and_shrinking_passes() -> TestResult {
         assert_eq!(rules_of(&v), expected, "{label}: {}", render(&v));
     }
 
-    // Against the base's baseline, an entry the base lacks must be exact.
     let base = test_loc_baseline_json(&units(&[("crates/a", 100)]), &TestLoc::new()).to_string();
     for (label, measured, expected) in [
         ("new entry exact", 40, &[][..]),
@@ -308,7 +298,6 @@ fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() ->
     ] {
         git(root, args)?;
     }
-    // A unit created by this change: its directory is absent on the base.
     write_file(root, "crates/new/src/lib.rs", "")?;
 
     let cases = [

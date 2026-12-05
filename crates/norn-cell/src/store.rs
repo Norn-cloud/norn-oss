@@ -111,7 +111,6 @@ fn preflight_mask_policy_changes(previous: Option<&str>, candidate: &str) -> Res
                 id.as_str()
             )));
         }
-        // PRIVACY-2: no rule may newly allow revealing a declared marking.
         if reveal_indexes.is_none() {
             reveal_indexes = Some((
                 RevealRuleIndex::from_artifacts(&previous_artifacts)?,
@@ -161,9 +160,6 @@ fn preflight_source_marking_changes<E: SqlEngine>(
             .map(|marking| (key, marking))
     });
     if let Some(((schema, dataset, field), marking)) = addition {
-        // Retained snapshots do not index source-field dependencies. Updating
-        // only the next observation would leave earlier derived values public;
-        // refuse until a bounded backfill can prove all affected versions.
         let retained: Option<i64> = engine.query_optional(
             &format!("SELECT 1 FROM \"{MARKING_SNAPSHOT}\" LIMIT 1"),
             params![],
@@ -265,10 +261,6 @@ pub(crate) fn apply_marking_definition_changes<E: SqlEngine>(
         .keys()
         .map(|(object_type, _)| object_type.clone())
         .collect::<BTreeSet<_>>();
-    // New declarations classify all retained versions, not only the next
-    // write. Otherwise a definition install could make an old raw value
-    // readable under the new catalog. The bounded scan refuses the whole
-    // install before publishing an incomplete classification update.
     for ((object_type, property), added) in additions {
         backfill_marking_table(engine, &object_type, &property, &added, true)?;
         backfill_marking_table(engine, &object_type, &property, &added, false)?;
@@ -309,7 +301,6 @@ fn backfill_computed_markings<E: SqlEngine>(
             Some(to_u64(version, "marking snapshot version")?)
         };
         let Some(snapshot) = reader.effective_markings(&world, object_type, &id, selected)? else {
-            // Existing incomplete snapshots continue to fail closed.
             continue;
         };
         let mut effective = snapshot
@@ -766,9 +757,6 @@ fn readmission_canonical_set_matches(
 
     let previous_layout_value = previous_layout.map(decode_layout_snapshot).transpose()?;
     let installed_layout_value = installed_layout.map(decode_layout_snapshot).transpose()?;
-    // A retained empty snapshot with an advanced layout revision is an
-    // explicit clear. Its absence of artifact entries intentionally
-    // suppresses the legacy geometry still present in historical bytes.
     if previous_layout_revision > 0
         && previous_layout_value.as_ref().is_some_and(|layout| {
             layout
@@ -1885,7 +1873,6 @@ fn preflight_retained(
     install: &DefinitionInstallContext<'_>,
     change: &crate::retained::RetainedDefinitionChange,
 ) -> Result<(), CellError> {
-    // Non-flow retained revisions keep the prior kernel identity.
     let unchanged = previous.is_some_and(|previous| {
         previous.canonical_set == install.input.canonical_set
             && previous.receipt_sha256 == install.input.receipt_sha256
@@ -2124,7 +2111,6 @@ impl<E: SqlEngine> CellStore<E> {
     /// SQL failures; existing metadata, ledger or history returns false.
     pub fn engine_is_fresh(engine: &E) -> Result<bool, CellError> {
         let platform = engine.platform_table_globs();
-        // An index is judged by the table it belongs to.
         let filter = " AND (CASE WHEN type = 'index' THEN tbl_name ELSE name END) NOT GLOB ?"
             .repeat(platform.len());
         let sql = format!(
@@ -2419,8 +2405,6 @@ impl<E: SqlEngine> CellStore<E> {
         store
             .transparency
             .replace(self.transparency.borrow().clone());
-        // A fork serves what its base serves: the same reads wait, and it
-        // records no checkpoint of its own.
         store.scrub.replace(self.scrub.borrow().for_fork());
         store.fork = Some(pin);
         store.fork_state.set(Some(crate::fork::ForkState::Open));
@@ -2497,8 +2481,6 @@ impl<E: SqlEngine> CellStore<E> {
         source: &mut impl FnMut(&E) -> Result<norn_ir::cell_id::CellId, CellError>,
     ) -> Result<(), CellError> {
         validate_store_format(conn)?;
-        // Ordered migrations see the layout they were written for: before
-        // this engine's schema statements, inside the open transaction.
         crate::engine_release::upgrade(conn)?;
         crate::system::init_core_tables(conn)?;
         crate::system::intern_marking_subjects(conn)?;
@@ -2506,11 +2488,7 @@ impl<E: SqlEngine> CellStore<E> {
         crate::retained::init(conn)?;
         crate::compute::materialize::init(conn)?;
         crate::payload_storage::init(conn)?;
-        // Claim endpoints and durable event/subject bindings of bundles consumed
-        // before the bindings existed; a no-op once indexed. Recheck retained bundle
-        // identity and derivation before creating any legacy binding.
         Self::backfill_verified_claim_endpoints(conn, model)?;
-        // Before the model's indexes name `p:` columns of an older file.
         crate::migration::upgrade_raw_property_columns(conn, model)?;
         for statement in model.schema().statements() {
             conn.execute_batch(statement)?;
@@ -2536,8 +2514,6 @@ impl<E: SqlEngine> CellStore<E> {
                 crate::engine_release::stamp_fresh(conn)?;
             }
             (Some(format), Some(found)) if format == STORE_FORMAT && found == model.ddl_hash() => {}
-            // Older formats lack exact encoding or durable marking coverage.
-            // Refuse atomically rather than serve partially classified facts.
             (Some(format), _) if format != STORE_FORMAT => {
                 return Err(CellError::StoreFormat {
                     found: format,
@@ -2586,8 +2562,6 @@ impl<E: SqlEngine> CellStore<E> {
         expected: Option<&norn_ir::cell_id::CellId>,
     ) -> Result<Self, CellError> {
         model.validate_identity_profile()?;
-        // Refuse a cell this engine cannot serve before taking its write lock;
-        // the transaction checks again before its first statement.
         validate_store_format(&conn)?;
         let mut store = Self::unverified(conn, model);
         let pass = RefCell::default();
@@ -2605,7 +2579,6 @@ impl<E: SqlEngine> CellStore<E> {
             crate::link_claim_frontier::verify_or_rebuild_on_open(&store.verifier(), matches!(admission, crate::engine_release::Admission::Upgrade { from } if from < 13))?;
             let fork = crate::fork::load_pin(&store.conn)?;
             refuse_pin_past(fork.as_ref(), verified.head.commits)?;
-            // An upgrading open verified from genesis, so record its checkpoint inside this tx.
             store.finish_open_scrub(upgrading, &verified)?;
             Ok::<_, CellError>((verified, fork))
         })?;
@@ -3205,8 +3178,6 @@ impl<E: SqlEngine> CellStore<E> {
                     let admission = crate::engine_release::admission(&self.conn)?;
                     let upgrading = matches!(admission, crate::engine_release::Admission::Upgrade { .. });
                     crate::engine_release::upgrade(&self.conn)?;
-                    // A file provisioned before a system table existed gains it here,
-                    // so the next run start or write finds it (idempotent DDL).
                     crate::system::init_core_tables(&self.conn)?;
                     crate::retained::init(&self.conn)?;
                     crate::compute::materialize::init(&self.conn)?;
@@ -3235,7 +3206,6 @@ impl<E: SqlEngine> CellStore<E> {
                     return Ok((T::default(), CommitOutcome::Replayed(receipt)));
                 }
             }
-            // S12: sibling handles fail closed on a durable fence.
             crate::open_checkpoint::check_fence(&self.conn)?;
             self.refuse_fork_write()?;
             let retained = match origin {
@@ -3342,7 +3312,6 @@ impl<E: SqlEngine> CellStore<E> {
                 self.scrub.borrow().refuse_unproven_miss()?;
             }
             let floor = crate::quantity::clock_floor(&self.conn)?;
-            // Reconcile host time only after the transaction-local retry lookup.
             let mut reconciled = effective_batch.clone();
             if matches!(origin, CommitOrigin::Host(_)) && prior_receipt.is_none() && crate::function_receipt::follows_floor(&self.conn, &reconciled)? {
                 reconciled.logical_time = reconciled.logical_time.max(floor);
@@ -3527,7 +3496,6 @@ impl<E: SqlEngine> CellStore<E> {
             };
 
             if !matches!(origin, CommitOrigin::Retained(_)) {
-                // Verified-prefix reconstruction retains the original admission semantics.
                 writer.admit_created_identities()?;
             }
             crate::flow_run::check_starts(&writer.reader(), effective_batch)?;
@@ -3878,8 +3846,6 @@ mod identity_history_tests {
         }
     }
 
-    // Reproduce the pre-profile writer's accepted states through the shared
-    // writer, then test the PUBLIC verified-prefix boundaries with real records.
     fn legacy_fixture(path: &Path, steps: usize) -> (CellStore, Model) {
         let current = Model::from_snapshot(&snapshot(1)).expect("current model");
         let mut template = CellStore::open_in_memory(current.clone()).expect("template");
@@ -4088,7 +4054,6 @@ mod identity_history_tests {
                 &target,
                 current.clone(),
                 "s",
-                // CELL-ID-RESTORE: restore names the source's logical identity.
                 &BTreeMap::from([
                     ("scope".into(), "s".into()),
                     ("cell_id".into(), records[0].bindings["cell_id"].clone()),
@@ -4221,7 +4186,6 @@ mod journal_proof_tests {
         assert_eq!(store.export_commit_count().expect("journal head"), 0);
         assert_eq!(store.read().ledger(0).expect("ledger"), []);
 
-        // Untouched, the same commit lands and its record exports.
         let store = self::store();
         store
             .commit_guarded_inner(

@@ -370,7 +370,6 @@ impl Connect {
         } else {
             let (store, key) = unseal(id, |store| self.store(store))?;
             let name = key.rsplit('/').next().unwrap_or_default();
-            // A person's upload is `<nonce>-<name>`; the nonce is the cell's.
             let file_name = match name.split_once('-') {
                 Some((nonce, rest))
                     if key.starts_with("uploads/")
@@ -641,7 +640,6 @@ impl Connect {
             Ok(begin) => begin,
             Err(e) => return refused(400, "upload.invalid_request", &e.to_string()),
         };
-        // The server picks the bucket by the file's kind; the client never names one.
         let store = Store::for_content_type(&begin.content_type);
         let Some(s3) = self.store(store).cloned() else {
             return refused(
@@ -674,8 +672,6 @@ impl Connect {
             }
         };
         let nonce = self.token(now_ms);
-        // Named synthetic objects keep their names (in this scope), so their
-        // URIs are known in advance; a person's upload gets the id in its key.
         let key = if begin.prefix.is_some() {
             format!("{prefix}/{name}")
         } else {
@@ -1101,8 +1097,6 @@ mod tests {
             ["connection-token"],
             "only the connection's own secret"
         );
-        // Every name a secretRef resolves to, whatever the connector writes,
-        // misses every deployment secret.
         for reference in [
             "s3_secret_access_key",
             "S3_SECRET_ACCESS_KEY",
@@ -1117,9 +1111,7 @@ mod tests {
                 "{reference}"
             );
         }
-        // The storage still gets its keys from their own names.
         assert!(S3Config::from_vars(&vars, Store::Uploads).is_some());
-        // A deployment that kept an old name is refused, never served.
         for old in [
             "NORN_SECRET_S3_SECRET_ACCESS_KEY",
             "NORN_SECRET_S3_DOCUMENTS_ACCESS_KEY_ID",
@@ -1157,10 +1149,8 @@ mod tests {
         assert_eq!(upload.uri, "s3://uploads-bucket/".to_owned() + key);
         assert!(upload.completed.is_none());
 
-        // Another scope, even one whose key starts the same, never sees it.
         assert!(restarted.resolve(&id, "org_a/pro").is_none());
         assert!(restarted.resolve(&id, "org_b/prod").is_none());
-        // A different secret, a changed seal or a changed key does not check.
         assert!(connect("secret-two").resolve(&id, "org_a/prod").is_none());
         let (head, seal) = id.split_once('.').expect("sealed");
         let flipped = if seal.starts_with('0') { '1' } else { '0' };
@@ -1177,7 +1167,6 @@ mod tests {
                 .resolve(&format!("{head}.{other_seal}"), "org_a/prod")
                 .is_none()
         );
-        // The store tag is sealed too: the same key in the documents store.
         let documents = format!("d{}", id.strip_prefix('u').expect("an uploads id"));
         assert!(restarted.resolve(&documents, "org_a/prod").is_none());
         for garbage in ["", ".", "u.", "uzz.00", "x00.00", "u0.00"] {
@@ -1223,7 +1212,6 @@ mod tests {
             assert!(put.contains("/uploads/org_a/prod/"), "{prefix:?}: {put}");
             assert!(!uri.starts_with("s3://uploads-bucket/synthetic/"), "{uri}");
         }
-        // A prefix outside `synthetic/…` (another scope's) is refused outright.
         for prefix in [
             "uploads/org_b/prod",
             "../uploads/org_b/prod",
@@ -1232,7 +1220,6 @@ mod tests {
             let response = cell.begin("org_a/prod", &body(Some(prefix)), 1_000);
             assert_eq!(response.status, 400, "{prefix}");
         }
-        // B's object, by id or by URI, is not A's to read; B reads it.
         let (b_id, b_uri, _) = begun(&mut cell, "org_b/prod", Some("synthetic/scans"));
         for request in [json!({"uploadId": b_id}), json!({"uri": b_uri})] {
             let body = request.to_string();
@@ -1240,8 +1227,6 @@ mod tests {
             assert_eq!(cell.read("org_b/prod", &body, 1_000).status, 200, "{body}");
         }
         assert!(cell.resolve(&b_id, "org_a/prod").is_none());
-        // What B wrote under its `synthetic/scans` is B's alone: a shared
-        // fixture is a different, read-only object in the operator's namespace.
         assert_eq!(
             cell.read(
                 "org_a/prod",
@@ -1257,7 +1242,6 @@ mod tests {
             !b_uri.starts_with("s3://uploads-bucket/fixtures/"),
             "{b_uri}"
         );
-        // No prefix names the operator's namespace.
         for prefix in ["fixtures/scans", "synthetic/../fixtures/scans"] {
             assert_eq!(
                 cell.begin("org_a/prod", &body(Some(prefix)), 1_000).status,
@@ -1281,7 +1265,6 @@ mod tests {
         let id = begun["uploadId"].as_str().expect("an id");
         let uri = begun["uri"].as_str().expect("a uri");
         assert!(cell.issued_upload(id, "org_a/prod", uri));
-        // After a restart the seal alone still answers.
         assert!(connect("secret-one").issued_upload(id, "org_a/prod", uri));
         assert!(!cell.issued_upload(id, "org_b/prod", uri));
         assert!(!cell.issued_upload(
@@ -1361,7 +1344,6 @@ mod tests {
             (Store::Documents, "documents-bucket"),
         ] {
             let s3 = cell.store(store).expect("store").clone();
-            // The id the old `:begin` sealed for org_b's `synthetic/scans` prefix.
             let key = "synthetic/scans/rows.csv";
             let id = upload_id(store, key, &s3);
             let uri = format!("s3://{bucket}/{key}");

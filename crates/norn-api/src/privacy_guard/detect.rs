@@ -6,7 +6,6 @@
 pub(super) fn occurrences(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
     let (h, n) = (haystack.to_lowercase(), needle.to_lowercase());
     if n.is_empty() || h.len() != haystack.len() || n.len() != needle.len() {
-        // Lower-casing changed byte lengths: match exactly instead.
         return haystack
             .match_indices(needle)
             .map(|(at, _)| (at, at.saturating_add(needle.len())))
@@ -83,7 +82,6 @@ fn digit_runs(text: &str) -> Vec<(&'static str, usize, usize)> {
             }
             end = end.saturating_add(1);
         }
-        // Do not end on a separator.
         while end > index
             && !end
                 .checked_sub(1)

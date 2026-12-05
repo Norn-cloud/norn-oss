@@ -229,7 +229,6 @@ fn finite_relation_is_backend_neutral() {
             assert_eq!(left, right);
         }
     }
-    // Check-time golden hashes from the pre-refactor 4ee0b129 renderer in CI.
     let module = quint
         .goals
         .iter()

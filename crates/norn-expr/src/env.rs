@@ -1060,10 +1060,6 @@ fn record_value(record: &RecordType, version: TypeEnvVersion) -> JsonValue {
     ])
 }
 
-// ---------------------------------------------------------------------------
-// Derivation
-// ---------------------------------------------------------------------------
-
 /// One declared link, for inverse-role derivation.
 struct DeclaredLink<'a> {
     source: &'a str,
@@ -1167,8 +1163,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
                 });
             }
         }
-        // Chains (supertype-first) of every object type, for inheritance,
-        // subtype closure, and interface implementation.
         let mut chains: BTreeMap<&'d str, Vec<&'d ObjectTypeDef>> = BTreeMap::new();
         #[expect(
             clippy::needless_collect,
@@ -1195,8 +1189,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
             records.insert(name.to_owned(), record);
         }
 
-        // Computed once for the inverse-role holder search below, and only when
-        // some link has an inverse.
         let ancestry = if declared_links
             .iter()
             .any(|declared| declared.link.inverse.is_some())
@@ -1211,8 +1203,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
                 .is_some_and(|names| names.contains(target))
         };
 
-        // Inverse roles: on the target, every subtype of it, and (for an
-        // interface target) every implementor and its subtypes.
         for declared in &declared_links {
             let Some(inverse) = &declared.link.inverse else {
                 continue;
@@ -1259,8 +1249,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
                 }
             }
         }
-        // An intersection target guarantees every member's contract, so it also carries the
-        // inverse roles its members gained above.
         self.enrich_intersections(&records);
         records.extend(self.value_records);
         let owners = crate::check::units::collect_decimal_binding_owners(
@@ -1365,7 +1353,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
             let owner = def.name.as_str();
             for property in &def.properties {
                 let field = self.property_field(owner, property);
-                // An override (same id) replaces the inherited declaration.
                 fields.insert(property.id.as_str().to_owned(), field);
             }
             for link in &def.links {
@@ -1410,7 +1397,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
             match interface_lineage(def, |name| self.interfaces.get(name.as_str()).copied()) {
                 Ok(lineage) => lineage,
                 Err(name) => {
-                    // A name that resolves came back round: the lineage is a cycle.
                     let error = if self.interfaces.contains_key(name.as_str()) {
                         EnvError::Cycle { name: name.0 }
                     } else {
@@ -1429,8 +1415,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
         for definition in lineage {
             let mut own = BTreeMap::new();
             for property in &definition.properties {
-                // The declaring interface names the site, so two parents' structured
-                // properties with one id get distinct records and are met, not replaced.
                 let site = format!("{}.{}", definition.name.as_str(), property.id.as_str());
                 let cached = self.interface_property_types.get(&site).cloned();
                 let (ty, nullable) = cached.unwrap_or_else(|| {
@@ -1477,8 +1461,6 @@ impl<'d, 'e> Derivation<'d, 'e> {
             (Type::Optional(first), Type::Optional(second)) => {
                 self.interface_type_meet(*first, *second).optional()
             }
-            // Narrowing a to-many link to an optional to-one link keeps the to-one side's
-            // optionality: a list never guarantees that a single target is present.
             (first @ Type::List(_), Type::Optional(second)) => {
                 self.interface_type_meet(first, *second).optional()
             }
@@ -1618,12 +1600,9 @@ impl<'d, 'e> Derivation<'d, 'e> {
                 fields: BTreeMap::new(),
             },
         );
-        // Meet the flattened base members, never a partial intersection: a nested meet
-        // can reach this record while it is still the empty placeholder.
         let mut fields: Option<BTreeMap<String, Field>> = None;
         for member in &members {
             let Some(record) = self.record_contract(member) else {
-                // Opaque checking admits unresolved targets; never cache the failed placeholder.
                 if !self.opaque_unresolved_refs {
                     self.errors.push(EnvError::Unresolved {
                         site: "interface intersection".to_owned(),

@@ -5,22 +5,7 @@
   "norn_ir_validators": [],
   "ring0_ui_modules": [],
   "ratchets": {
-    "ignore-without-issue": {
-      "crates/norn-cell-do/src/dev/policy.rs": 1,
-      "crates/norn-cell-do/tests/ingest_rate.rs": 1,
-      "crates/norn-cell-do/tests/provision.rs": 1,
-      "crates/norn-cell/tests/bench_import.rs": 1,
-      "crates/norn-cell/tests/bench_latency.rs": 1,
-      "crates/norn-cell/tests/bench_manifest.rs": 1,
-      "crates/norn-cell/tests/bench_mapping.rs": 1,
-      "crates/norn-cell/tests/engine_fixture_record.rs": 1,
-      "crates/norn-cell/tests/incremental_question.rs": 1,
-      "crates/norn-cell/tests/ontology_lending.rs": 1,
-      "crates/norn-cell/tests/startup_memory.rs": 2,
-      "crates/norn-cell/tests/transparency.rs": 1,
-      "crates/norn-checker/tests/incremental.rs": 1,
-      "crates/norn-formats/tests/owl_scale.rs": 1
-    },
+    "ignore-without-issue": {},
     "inner-allow": {
       "crates/norn-api/src/actions_tests.rs: clippy::expect_used": 1,
       "crates/norn-api/src/actions_tests.rs: clippy::unwrap_used": 1,
@@ -1247,12 +1232,7 @@
       "crates/norn-testkit/tests/link_target_identity.rs: clippy::expect_used": 1,
       "crates/norn-testkit/tests/link_target_identity.rs: clippy::unwrap_used": 1
     },
-    "test-sleep": {
-      "crates/norn-api/tests/pull_rest.rs": 1,
-      "crates/norn-cell-do/tests/connections.rs": 7,
-      "crates/norn-cell-do/tests/observations_load.rs": 1,
-      "crates/norn-cell-do/tests/olapd_credentials.rs": 1
-    },
+    "test-sleep": {},
     "test-without-assertion": {
       "crates/norn-cell-do/tests/ingest_rate.rs": 1,
       "crates/norn-cell/examples/constitution.rs": 1,

@@ -437,7 +437,6 @@ impl UxChecker<'_, '_, '_, '_> {
             &type_,
             path,
         );
-        // Multiple nested properties intentionally share one top-level form input.
         let _ = self
             .presented_form_inputs
             .insert((form_id.to_owned(), input_name.to_owned()));

@@ -682,7 +682,6 @@ fn validate<E: SqlEngine>(
             retained_view_columns(host, id, replaces)?.as_ref(),
             &mut findings,
         )?,
-        // A saved question: a bare QuestionIR, admitted as a tile's is.
         "question" => {
             question_findings(
                 host,
@@ -696,8 +695,6 @@ fn validate<E: SqlEngine>(
         }
         "agent" => {
             let (check, context) = kinds.agent.as_ref().ok_or_else(|| kind_unknown(kind))?;
-            // The tools an agent may name are the cell's installed, active
-            // bindings, resolved now; never the request's.
             let context = AgentAdmissionContext {
                 bindings: installed_bindings(host)?,
                 ..context.clone()
@@ -733,7 +730,6 @@ fn validate<E: SqlEngine>(
         }
         other => return Err(kind_unknown(other)),
     }
-    // A saved question's title is its QuestionIR name; a binding's its label.
     let title_member = match kind {
         "question" => "name",
         "binding" => "label",
@@ -1377,15 +1373,9 @@ fn append<E: SqlEngine>(
                 active.version,
             )?);
         }
-        // A flow is installed into the kernel set, admitted against the set
-        // active now, under the definitions write lock; anything else
-        // carries the active set, receipt and model unchanged.
         let (model, canonical_set, receipt_sha256, admission_receipt) = match flow {
             Some(flow) => {
-                // Re-resolved under the lock: a binding retired or revised
-                // since validation refuses instead of committing a stale pin.
                 crate::flow_definitions::recheck(flow, &bindings)?;
-                // Only this flow's own previous revision may be replaced.
                 let previously_owned: Vec<String> = match &current {
                     Some(_) => {
                         let (entity, rule) = crate::flow_definitions::owned_ids(&definition.id);
@@ -1478,7 +1468,6 @@ fn append<E: SqlEngine>(
                 }
             };
         if flow.is_some() {
-            // A flow added or replaced its Run type in the model.
             host.model_changed(&cell);
         }
         RetainedDefinitionRecord {
@@ -1516,8 +1505,6 @@ pub fn install_definition<E: SqlEngine>(
     authorize(host, scope, actor, Operation::WriteDefinitions)?;
     let actor = actor.ok_or_else(read_denied)?;
     check_new_id(host, &request.id)?;
-    // An agent or automation is admitted against the active definitions version;
-    // it commits only if no definition was written since.
     let pinned = if matches!(request.kind.as_str(), "agent" | "automation") {
         Some(definitions_version(host)?)
     } else {
@@ -1564,7 +1551,6 @@ pub fn install_definition<E: SqlEngine>(
         .signoff
         .as_ref()
         .map(|claimed| {
-            // The same declarations the payload's questions were admitted against.
             let metrics = questions.map_or(&[][..], |runtime| runtime.definitions());
             verify_signoff(kinds, &request.kind, &payload.canonical, metrics, claimed)
         })
@@ -1801,8 +1787,6 @@ fn verify_signoff(
     let restatement = restate(kind, canonical, metrics).map_err(unavailable)?;
     let recomputed = payload_sha256(&restatement);
     if recomputed != claimed.restatement_sha256 {
-        // The caller's own admitted payload, restated: it discloses nothing
-        // the caller did not submit, and lets them sign these exact words.
         let mut refusal = Refusal::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             codes::SIGNOFF_MISMATCH,
@@ -1851,9 +1835,6 @@ pub fn retire_definition<E: SqlEngine>(
         return Err(version_conflict());
     }
     if current.definition.kind == "flow" {
-        // A retired flow keeps its artifacts; retiring is refused while a
-        // run may be live, and without the run ledger's count none can be
-        // ruled out.
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             crate::flow_definitions::codes::RUNS_LIVE,
@@ -1972,8 +1953,6 @@ pub fn list_definitions<E: SqlEngine>(
         let cell = host.cell()?;
         let reader = cell.store().read();
         let mut after = after;
-        // With `uses`, pages are read until enough flows match: the filter is
-        // the same perform extraction the install check runs.
         loop {
             let page = reader
                 .retained_definitions(kind, include_retired, after.as_deref(), MAX_LIST_LIMIT)

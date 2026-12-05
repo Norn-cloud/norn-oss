@@ -208,7 +208,6 @@ impl TrustedDir {
         rel: &Path,
         budget: &mut InvocationBudget,
     ) -> Result<Option<String>, String> {
-        // Off Unix the walk checks pathnames and then opens by name, so it cannot be confined.
         if cfg!(not(unix)) {
             return Err(format!(
                 "{}: confined imports need no-follow opens, supported only on Unix",

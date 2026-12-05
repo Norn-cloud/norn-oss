@@ -65,8 +65,6 @@ pub(super) fn settle_rows(
         let columns = finding_columns(table);
         let held = held_values(table);
         let sep = if held.is_empty() { "" } else { ", " };
-        // S3: stage all validated findings via Appender and insert in one
-        // set-based join against the staged dataset, preserving finding order.
         db(conn.execute_batch(
             "CREATE OR REPLACE TABLE \":settle_stage\" \
              (\":ord\" UBIGINT, \":row\" UBIGINT, \":reason\" VARCHAR, \":rule\" VARCHAR, \":holds\" BOOLEAN)",
@@ -377,14 +375,12 @@ mod tests {
         let table = sample_table();
         let conn = setup_conn(&table);
         let cases = [
-            // Row past `through`.
             vec![RowFinding {
                 row: 3,
                 rule: "rule.positive".into(),
                 label: "amount must be positive".into(),
                 holds: true,
             }],
-            // Duplicate finding in same batch.
             vec![
                 RowFinding {
                     row: 1,
@@ -399,14 +395,12 @@ mod tests {
                     holds: true,
                 },
             ],
-            // Mismatched hold flag.
             vec![RowFinding {
                 row: 1,
                 rule: "rule.positive".into(),
                 label: "amount must be positive".into(),
                 holds: false,
             }],
-            // Rule not left as residue for row 2.
             vec![RowFinding {
                 row: 2,
                 rule: "rule.note".into(),

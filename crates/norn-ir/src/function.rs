@@ -148,10 +148,6 @@ fn digest_of<T: Serialize + ?Sized>(
     norn_canonical::domain_hash_hex(domain, value).map(|hex| Digest::from_hex(&hex))
 }
 
-// ---------------------------------------------------------------------------
-// The manifest
-// ---------------------------------------------------------------------------
-
 /// The identity of one schema (input, output, error, or a pipeline step's).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -528,10 +524,6 @@ impl FunctionManifest {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The relevant-state dependency token (§4)
-// ---------------------------------------------------------------------------
-
 /// One object pinned at an exact version (`0` pins absence: never written).
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -620,10 +612,6 @@ impl RelevantStateToken {
         digest_of(DEPENDENCY_TOKEN_DOMAIN, self)
     }
 }
-
-// ---------------------------------------------------------------------------
-// The invocation command
-// ---------------------------------------------------------------------------
 
 /// Whose authority the command runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -823,10 +811,6 @@ impl FunctionInvocation {
         )
     }
 }
-
-// ---------------------------------------------------------------------------
-// The result receipt
-// ---------------------------------------------------------------------------
 
 /// One output object, by content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

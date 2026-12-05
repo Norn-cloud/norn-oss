@@ -257,10 +257,6 @@ fn val_rate_token_pricing_refuses_mismatched_unpinned_and_unknown_units() {
         check_over_core(&decode_envelopes(mutated), &base)
     };
 
-    // Each mutation of the price action refuses with an error on that action:
-    // a dimensional mismatch Rate<USD, {token}> * Quantity<{GPU}.s> (reported
-    // through the action payload), an unpinned compute unit catalog, and an
-    // unknown unit code `{bogus}` even when the catalog is pinned.
     let cases: [PriceCase; 3] = [
         (
             "VAL-RATE mismatch on Quantity<{GPU}.s>",
@@ -310,7 +306,6 @@ fn val_unit_admission_pins_physical_and_multi_catalogs_and_fails_closed() {
     let token_pool_template = find_artifact(&pack, "compute.TokenPool.entity");
     let pin = |artifact_id: &str, version: &str| json!({ "artifactId": artifact_id, "kind": "entity", "required": true, "version": version });
 
-    // Pinning `units.physical` admits `kW.h` and refuses `{token}`.
     let mut physical_ok = token_pool_template.clone();
     physical_ok["dependencies"] = json!([pin("units.physical.UnitDefinition.entity", "0.1.0")]);
     physical_ok["payload"]["objectType"]["properties"][6]["type"]["unit"]["code"] = json!("kW.h");
@@ -318,7 +313,6 @@ fn val_unit_admission_pins_physical_and_multi_catalogs_and_fails_closed() {
     physical_token["payload"]["objectType"]["properties"][6]["type"]["unit"]["code"] =
         json!("{token}");
 
-    // Pinning both `core.units` and `units.compute` admits both `g` and `{token}`...
     let mut multi_pin = token_pool_template.clone();
     multi_pin["dependencies"] = json!([
         pin("core.units", "1.0.0"),
@@ -337,13 +331,10 @@ fn val_unit_admission_pins_physical_and_multi_catalogs_and_fails_closed() {
                 "additivity": { "kind": "additive" }
             }
         }));
-    // ...but a malformed catalog (nullable `code`) fails closed even when
-    // `core.units` is also pinned.
     let mut malformed_catalog = compute_catalog.clone();
     malformed_catalog["payload"]["objectType"]["properties"][0]["constraints"] =
         json!({ "nullable": true });
 
-    // An overlapping catalog id (empty namespace segment) is rejected.
     let mut overlapping_catalog = compute_catalog.clone();
     overlapping_catalog["artifactId"] = json!("units.UnitDefinition.entity");
     overlapping_catalog["payload"]["objectType"]["name"] = json!("units.UnitDefinition");
@@ -483,7 +474,6 @@ fn proof_lifecycle_study_with_withhold_remedy_is_sound_and_rejects_overlap() {
         norn_ir::RuntimeValue::Bool(false)
     );
 
-    // Overlapping temporal split (train_cutoff_at > holdout_start_at): no lawful initial state.
     let leaky_graph = approve(&source)
         .lifecycle_graph(
             &source,
@@ -601,10 +591,6 @@ fn metric_slice_laws_admit_exact_and_rounded_ratios_and_refuse_invalid() {
     let den_non_zero = law_by_id("bi.MetricSlice.denominator_non_zero.law");
     let ratio_consistent = law_by_id("bi.MetricSlice.non_additive_ratio_consistent.law");
 
-    // `None` leaves a law unevaluated on that slice. The 1/3 cases are a
-    // non-terminating ratio rounded to scale 6 (0.333333 holds, 1 ULP off
-    // fails); `s-3` is the classic BI bug: the unweighted average of 1/1 and
-    // 0/3 gives 0.50 instead of 1/4 = 0.25.
     for (id, numerator, denominator, value, non_zero, consistent) in [
         (
             "s-1",

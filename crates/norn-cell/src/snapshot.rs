@@ -117,7 +117,6 @@ impl<E: SqlEngine> Snapshot<'_, Fork, E> {
     pub fn horizon(&self) -> &LedgerAnchor {
         match &self.pin.world {
             WorldId::Fork(fork) => fork.base(),
-            // A `Fork` snapshot is only constructed over a fork world.
             WorldId::Main => &FORK_HORIZON_UNSET,
         }
     }
@@ -331,7 +330,6 @@ mod tests {
                 ..
             })
         ));
-        // Main is unchanged by the fork's commit.
         let after = main
             .snapshot::<Main, _>(|snapshot| {
                 assert!(snapshot.object(THING, "b")?.is_none());
@@ -340,7 +338,6 @@ mod tests {
             .unwrap();
         assert_eq!(after, base.commits);
         assert_eq!(main.verified_head().unwrap(), base);
-        // Reopening keeps the fork's typed world.
         assert_eq!(fork.world_id().unwrap(), world);
     }
 

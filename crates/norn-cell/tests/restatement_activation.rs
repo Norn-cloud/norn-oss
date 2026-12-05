@@ -294,7 +294,6 @@ fn clock_ahead_restatement_sequence(receipt_offset: u64, query_lead: u64) {
             &BTreeSet::from(["week".into(), "loss".into()]),
         )
         .expect("begin");
-    // This later version is below the clock ceiling but outside the pinned frontier.
     clock_test_correction(
         &mut store,
         receipt_time.checked_add(1).expect("later source clock"),
@@ -1275,14 +1274,11 @@ fn run_restatement_marking_world(
 /// labelled value refuse identically (`question.marked_history`).
 #[test]
 fn prepare_restatement_refuses_slice_over_deleted_labelled_field() {
-    // Positive control: identical unlabelled deleted-row world succeeds.
     assert_eq!(run_restatement_marking_world("gold", false, false), "ok");
-    // Deleted labelled row refuses identically across two secret values.
     assert_eq!(
         run_restatement_marking_world("secret-alpha", true, false),
         run_restatement_marking_world("secret-beta", true, false)
     );
-    // Retained marking catalog + missing historical snapshot fails closed.
     assert_eq!(
         run_restatement_marking_world("gold", false, true),
         run_restatement_marking_world("secret-alpha", true, false)
@@ -1313,8 +1309,6 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
     let prepared = store
         .prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true))
         .expect("clean cell prepares");
-    // Before staging commits, another commit introduces a labelled row on the
-    // grouped/filtered property without touching the restatement slot.
     context.now_ms = CLOCK + 500;
     store
         .commit(&CommitBatch {

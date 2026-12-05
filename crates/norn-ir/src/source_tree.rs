@@ -104,8 +104,6 @@ pub fn source_tree_digest<'a>(
     }) {
         return Err(SourceTreeError::DuplicatePath(path.to_owned()));
     }
-    // Exact encoding: a path is hashed by its own bytes. Norn1's NFC string
-    // normalization would make `é` and `e\u{301}` one path (ST-1).
     let mut bytes = SOURCE_TREE_DOMAIN.to_vec();
     bytes.extend(
         norn_canonical::canonical_json_exact_of(&entries)

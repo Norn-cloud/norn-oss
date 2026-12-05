@@ -743,7 +743,6 @@ impl Parser {
             over: None,
             at,
         };
-        // The tallest argument or window key.
         let mut tallest = 0;
         if self.eat_symbol("*") {
             call.star = true;
@@ -763,7 +762,6 @@ impl Parser {
             if call.distinct || call.star || self.keyword("over") {
                 return Err(refusal("COALESCE takes plain values", at));
             }
-            // ZEN nests the values pairwise, one level per value.
             let height = taller([tallest], call.args.len().max(1), at)?;
             return Ok((Ex::Coalesce(call.args), height));
         }
@@ -1119,7 +1117,6 @@ impl Lowering<'_> {
         let right_node = self.scan(&join.source, join.at)?;
         let alias = join.source.alias.clone();
         let prefix = format!("{alias}_");
-        // `a.x = b.y` in either order, where b is the joined source.
         let Ex::Binary("==", lhs, rhs) = &join.on else {
             return Err(refusal(
                 "ON is one equality between a source and the joined type",
@@ -1178,7 +1175,6 @@ impl Lowering<'_> {
                             join.at,
                         )
                     })?;
-                // The plan reads a key named `id` as the row's own id.
                 if key == "id" {
                     return Err(refusal(
                         format!(
@@ -1263,10 +1259,7 @@ impl Lowering<'_> {
                 return Err(refusal(format!("{name:?} is selected twice"), item.at));
             }
         }
-        // Columns computed before grouping: each needed value, its ZEN and where it is written.
         let mut prepared: Vec<(String, String, usize)> = Vec::new();
-        // Every source's id passes through: whatever the joins make the grain,
-        // it is among these columns.
         let grain_columns: Vec<String> = std::iter::once(select.from.alias.clone())
             .chain(select.joins.iter().map(|join| join.source.alias.clone()))
             .map(|alias| scope.column(Some(&alias), "id", 0))
@@ -1275,7 +1268,6 @@ impl Lowering<'_> {
             let mut group_by = Vec::new();
             let mut measures = Vec::new();
             let mut keys: Vec<(Ex, String)> = Vec::new();
-            // What each plain key column carries, for windows over the groups.
             let mut carried: Vec<(String, String)> = Vec::new();
             for (ex, at) in &select.group_by {
                 let (value, grain_unit) = if let Ex::Call(call) = ex
@@ -1372,10 +1364,6 @@ impl Lowering<'_> {
                 }
             }
             let projected = self.fresh("prepared");
-            // One value per name. Every source id passes through as itself
-            // (a projection keeps the grain), and the aggregate names a key
-            // by its column, so a key aliased to an id has no plan: it refuses
-            // rather than grouping by the id.
             let mut columns: Vec<Value> = Vec::new();
             let mut value_of: BTreeMap<String, String> = BTreeMap::new();
             let ids = grain_columns
@@ -1414,10 +1402,8 @@ impl Lowering<'_> {
             }
             return Ok(node);
         }
-        // A row-level SELECT: a projection that keeps the grain, then windows.
         let mut columns: Vec<Value> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        // What each projected column carries, for windows over the rows.
         let mut carried: Vec<(String, String)> = Vec::new();
         let mut windows = Vec::new();
         for (index, item) in select.items.iter().enumerate() {
@@ -1678,7 +1664,6 @@ mod properties {
             Ex::Column(alias, column) => {
                 RowExpr::Column(scope.column(alias.as_deref(), column, 0).ok()?)
             }
-            // SQL's `007.50` is ZEN's `7.50`: the same value, canonical text.
             Ex::Number(text) => RowExpr::Number(super::zen_number(text).parse().ok()?),
             Ex::Text(text) => RowExpr::Text(text.clone()),
             Ex::Bool(flag) => RowExpr::Bool(*flag),
@@ -2312,7 +2297,6 @@ mod properties {
             let catalog = EffectiveCatalog::from_artifacts_with_registry(&pool(), &BTreeSet::new());
             let plan = match lower_sql(&sql, &catalog) {
                 Ok(plan) => plan,
-                // The one refusal of a lowerable tree: a text no ZEN quote holds.
                 Err(found) => {
                     prop_assert!(
                         unquotable(&filter)

@@ -158,8 +158,6 @@ pub(super) fn materialize(
     batches: &[RecordBatch],
     back: &Back<'_>,
 ) -> Result<Table, CellError> {
-    // The collected batches' own schema (its nullability is what they hold);
-    // the plan's when nothing was collected.
     let schema = batches
         .first()
         .map_or_else(|| Arc::new(schema.clone()), RecordBatch::schema);

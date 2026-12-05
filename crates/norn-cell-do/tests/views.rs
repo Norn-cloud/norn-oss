@@ -502,7 +502,6 @@ fn assert_cas_overwrite(
     v1: u64,
     updated_payload: &Value,
 ) -> TestResult<u64> {
-    // Omitting expectedVersion on an existing view conflicts; confirming current version succeeds.
     let (status, conflict) = cell.post(
         "/v1/definitions:install",
         "admin",
@@ -532,7 +531,6 @@ fn saved_view_admits_space_columns_cas_overwrite_and_retire_undo() -> TestResult
     let dir = tempfile::tempdir()?;
     let mut cell = provisioned(&dir.path().join("funnel.sqlite"), &funnel_artifacts())?;
 
-    // Duplicate column and unknown member are refused at their exact pointers.
     let bad_view = json!({
         "kind": "view",
         "id": "studio.view.funnel_application.bad",
@@ -774,10 +772,8 @@ fn legacy_duplicate_column_view_retires_restores_and_edits_while_new_writes_refu
     let mut cell =
         seeded_legacy_views_cell(&[(view_id, "Legacy duplicate columns", &legacy_payload)])?;
 
-    // Retire then reinstall through the exact Undo path (expectedVersion = retired revision).
     assert_retire_and_undo(&mut cell, "view", view_id, &legacy_payload, 1)?;
 
-    // Non-column edits (title/space) on the restored legacy view admit and install cleanly.
     let mut renamed_payload = legacy_payload.clone();
     if let Some(obj) = renamed_payload.as_object_mut() {
         obj.insert(
@@ -801,7 +797,6 @@ fn legacy_duplicate_column_view_retires_restores_and_edits_while_new_writes_refu
     assert_eq!(status, 200, "{installed}");
     assert_eq!(ptr_u64(&installed, "/version")?, 4);
 
-    // Changing the column list while keeping duplicates is refused by the new rule.
     let bad_edit = json!({
         "title": "Legacy duplicate columns (changed cols)",
         "objectType": analytics::TYPE,
@@ -818,7 +813,6 @@ fn legacy_duplicate_column_view_retires_restores_and_edits_while_new_writes_refu
         "{refused}"
     );
 
-    // Cleaning up the column list installs v5; re-introducing duplicates afterward is refused.
     let clean_edit = json!({
         "title": "Legacy duplicate columns (cleaned)",
         "objectType": analytics::TYPE,
@@ -842,7 +836,6 @@ fn legacy_duplicate_column_view_retires_restores_and_edits_while_new_writes_refu
         "{re_refused}"
     );
 
-    // New creates with duplicate columns are refused.
     let (status, fresh_refused) = cell.post(
         "/v1/definitions:install",
         "admin",
@@ -870,10 +863,8 @@ fn legacy_over_column_limit_view_retires_restores_and_edits_while_new_writes_ref
     });
     let mut cell = seeded_legacy_views_cell(&[(view_id, "Legacy wide columns", &legacy_payload)])?;
 
-    // Retire then reinstall through the exact Undo path.
     assert_retire_and_undo(&mut cell, "view", view_id, &legacy_payload, 1)?;
 
-    // Non-column edit keeps the legacy view editable without trapping the user.
     let mut renamed_payload = legacy_payload.clone();
     if let Some(obj) = renamed_payload.as_object_mut() {
         obj.insert("title".to_owned(), json!("Legacy wide columns (renamed)"));
@@ -893,7 +884,6 @@ fn legacy_over_column_limit_view_retires_restores_and_edits_while_new_writes_ref
     assert_eq!(status, 200, "{installed}");
     assert_eq!(ptr_u64(&installed, "/version")?, 4);
 
-    // Column-changing edit that stays above 64 columns is refused at /columns.
     let sixty_six: Vec<&str> = vec!["metal"; 66];
     let wider_edit = json!({
         "title": "Legacy wide columns (wider)",
@@ -911,7 +901,6 @@ fn legacy_over_column_limit_view_retires_restores_and_edits_while_new_writes_ref
         "{refused}"
     );
 
-    // New creates above 64 columns are refused at /columns.
     let (status, fresh_refused) = cell.post(
         "/v1/definitions:install",
         "admin",

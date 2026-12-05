@@ -135,7 +135,6 @@ fn every_fixture_object_and_link_round_trips_through_its_tables() {
     let path = dir.path().join("cell.sqlite");
     let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).expect("opens");
 
-    // One object of every type.
     let mut expected = BTreeMap::new();
     let mut facts = Vec::new();
     for table in &model.schema().object_tables {
@@ -145,8 +144,6 @@ fn every_fixture_object_and_link_round_trips_through_its_tables() {
         facts.push(create(object_type, &key, &values));
         expected.insert(object_type.to_owned(), (key, values));
     }
-    // One link of every link table, between the sample objects (plus a
-    // second source object so N:1 and 1:1 ends stay within cardinality).
     let mut links = Vec::new();
     let mut expected_links = Vec::new();
     for table in &model.schema().link_tables {
@@ -236,7 +233,6 @@ fn a_subtype_object_reads_through_its_supertype_and_deletes_with_it() {
         .expect("exists");
     assert_eq!(through_parent.object_type, "crm.KeyAccount");
     assert_eq!(through_parent.values, values);
-    // A sibling type does not see it.
     assert_eq!(
         store
             .read()
@@ -397,7 +393,6 @@ fn encodings_and_cardinality_fail_closed() {
         Err(CellError::MissingValue { .. })
     ));
 
-    // Two objects with the same declared key in one scope and world.
     let customer = sample_values(&model, "crm.Customer", "C");
     assert!(matches!(
         store.commit(&batch(
@@ -410,7 +405,6 @@ fn encodings_and_cardinality_fail_closed() {
         Err(CellError::Sqlite(_))
     ));
 
-    // `to: one`: a sales order has one customer.
     let mut first = customer.clone();
     first.insert("customer_number".to_owned(), rv(json!("C-1")));
     let mut second = customer;
@@ -439,7 +433,6 @@ fn encodings_and_cardinality_fail_closed() {
         store.commit(&batch(vec![], vec![link("C2")])),
         Err(CellError::Sqlite(_))
     ));
-    // A link to a missing target violates its foreign key.
     let mut other_order = sample_values(&model, "commerce.SalesOrder", "SO-2");
     other_order.insert("order_number".to_owned(), rv(json!("SO-2")));
     assert!(matches!(

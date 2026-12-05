@@ -34,8 +34,6 @@ use norn_testkit::cell_host::{
 
 type LawCell = MemoryCell<LawEvent, LawCommand, LawInput>;
 
-// ------------------------------------------------------------------ laws
-
 #[test]
 fn cell_host_laws_hold_for_memory_cell() {
     let coverage = check_cell_host::<LawCell>(&Settings::new(file!()).cases(128));
@@ -184,8 +182,6 @@ fn cell_host_mutant_dropping_events_is_caught() {
     assert!(failure.reason.contains("does not refine"), "{failure}");
 }
 
-// ------------------------------------------------------------------ fixtures
-
 fn put(n: u8, expected: u64, value: u8) -> FactWrite {
     put_fact(law_key(n), FactVersion(expected), law_values(value))
 }
@@ -212,7 +208,6 @@ fn visible(cell: &LawCell) -> (Result<Vec<FactState>, Infallible>, usize, usize,
 fn cell_host_commit_is_one_transaction_for_facts_events_and_enqueue() {
     let mut cell = LawCell::sim_new();
 
-    // One commit: a fact write, two ledger events, one command, one timer.
     let receipt = cell
         .commit(CellCommit {
             writes: vec![put(0, 0, 7)],
@@ -240,7 +235,6 @@ fn cell_host_commit_is_one_transaction_for_facts_events_and_enqueue() {
     assert_eq!(cell.outbox(), &[law_command(0, 0, 42)]);
     assert_eq!(cell.timers().len(), 1);
 
-    // A stale commit carrying every kind of change applies none of them.
     let before = visible(&cell);
     let refused = cell.commit(CellCommit {
         writes: vec![put(1, 0, 1), put(0, 0, 8)],
@@ -259,8 +253,6 @@ fn cell_host_commit_is_one_transaction_for_facts_events_and_enqueue() {
     assert_eq!(refused.unwrap_err().code(), "commit.conflict");
     assert_eq!(visible(&cell), before);
 
-    // The command is performed once; its result is redelivered until a commit
-    // consumes it, in the same transaction as that turn's own writes.
     let performed = cell.perform().unwrap().unwrap();
     assert_eq!(performed.input, LawInput::Result(42));
     assert_eq!(cell.perform().unwrap(), Some(performed.clone()));
@@ -274,7 +266,6 @@ fn cell_host_commit_is_one_transaction_for_facts_events_and_enqueue() {
     let replayed = cell.commit(CellCommit::empty().consuming(performed.consumed()));
     assert!(matches!(replayed, Err(CommitError::NotPending { .. })));
 
-    // The timer is delivered only when due, and consumed exactly once.
     assert_eq!(cell.clock().unwrap(), None);
     cell.advance_to(LogicalTime::from_millis(50));
     let due = cell.clock().unwrap().unwrap();
@@ -294,7 +285,6 @@ fn cell_host_rescheduled_timer_fences_its_old_delivery() {
     })
     .unwrap();
     let delivered = cell.clock().unwrap().unwrap();
-    // Rescheduled identically: same id, due time, and payload (ABA).
     cell.commit(CellCommit {
         effects: vec![schedule(0, 0, 1)],
         ..CellCommit::empty()
@@ -340,7 +330,6 @@ impl CommitView for FixedView {
     }
 
     fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-        // Object 2 was deleted; the others are live `law.Thing`s.
         Ok((key.key != "k2").then(|| ObjectTypeName(LAW_THING.to_owned())))
     }
 
@@ -349,7 +338,6 @@ impl CommitView for FixedView {
     }
 
     fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
-        // Object 1 has the live link k1 -rel-> k1 (link 4).
         Ok(if *key == law_key(1) {
             vec![law_link_key(4)]
         } else {
@@ -537,14 +525,12 @@ fn cell_host_check_commit_link_refusal_order() {
         links,
         ..CellCommit::empty()
     };
-    // Duplicate links are a shape refusal, before compare-and-swap.
     assert_eq!(
         fixed(&commit(vec![], vec![link(0, 9, true), link(0, 9, true)])),
         Err(CommitError::DuplicateLink {
             key: Box::new(law_link_key(0)),
         })
     );
-    // Object compare-and-swap before link compare-and-swap.
     assert!(matches!(
         fixed(&commit(vec![put(0, 9, 0)], vec![link(0, 9, true)])),
         Err(CommitError::Conflict { .. })
@@ -557,8 +543,6 @@ fn cell_host_check_commit_link_refusal_order() {
             current: FactVersion(1),
         })
     );
-    // Link 2 is k2 -rel-> k0, and k2 does not exist: the add would dangle,
-    // and authored recreation refuses. A remove never dangles.
     assert_eq!(
         fixed(&commit(vec![], vec![link(2, 1, true)])),
         Err(CommitError::DanglingLink {
@@ -571,14 +555,11 @@ fn cell_host_check_commit_link_refusal_order() {
         fixed(&commit(vec![put(2, 1, 0)], vec![link(2, 1, true)])),
         Err(CommitError::IdentityReuse)
     );
-    // Deleting an endpoint in the same commit makes the add dangle.
     let delete = delete_fact(law_key(0), FactVersion(1));
     assert_eq!(
         fixed(&commit(vec![delete], vec![link(0, 1, true)])).map_err(|error| error.code()),
         Err("commit.dangling_link")
     );
-    // Deleting an object with a live link dangles it, unless the same
-    // commit removes the link.
     let delete_k1 = || delete_fact(law_key(1), FactVersion(1));
     assert_eq!(
         fixed(&commit(vec![delete_k1()], vec![])),
@@ -592,7 +573,6 @@ fn cell_host_check_commit_link_refusal_order() {
         fixed(&commit(vec![], vec![link(18, 1, true)])).map_err(|error| error.code()),
         Err("commit.link_target")
     );
-    // Links 9 and 12: k0 -owner-> k0 and k0 -owner-> k1.
     assert_eq!(
         fixed(&commit(vec![], vec![link(9, 1, true), link(12, 1, true)])),
         Err(CommitError::LinkCardinality {
@@ -600,7 +580,6 @@ fn cell_host_check_commit_link_refusal_order() {
             endpoint: law_key(0),
         })
     );
-    // `law.Thing/k2` and `law.Child/k2` are one object.
     let alias = FactExpectation {
         key: law_alias(2),
         expected: FactVersion(1),
@@ -613,7 +592,6 @@ fn cell_host_check_commit_link_refusal_order() {
         }),
         Err(CommitError::DuplicateKey { key: law_key(2) })
     );
-    // k1 is a live `law.Thing`: it is not written as a `law.Child`.
     let child = put_fact(FactKey::new(LAW_CHILD, "k1"), FactVersion(1), law_values(1));
     assert_eq!(
         fixed(&commit(vec![child], vec![])).map_err(|error| error.code()),
@@ -629,7 +607,6 @@ fn cell_host_link_overrides_bind_through_a_supertype_name() {
 #[test]
 fn cell_host_links_commit_with_the_turn_and_keep_their_version() {
     let mut cell = LawCell::sim_new();
-    // Objects and the link between them in one commit.
     let receipt = cell
         .commit(CellCommit {
             writes: vec![put(0, 0, 1), put(1, 0, 2)],
@@ -647,8 +624,6 @@ fn cell_host_links_commit_with_the_turn_and_keep_their_version() {
     );
     assert_eq!(cell.ledger()[0].linked, receipt.linked);
     assert!(cell.load_link(&law_link_key(3)).unwrap().exists());
-    // Removed, the link keeps its version; a stale re-add is refused and
-    // changes nothing.
     cell.commit(commit_links(vec![link(3, 1, false)])).unwrap();
     assert_eq!(
         cell.load_link(&law_link_key(3)).unwrap(),
@@ -688,7 +663,6 @@ fn cell_host_check_commit_refusal_order() {
     });
     let check = |commit: &CellCommit<(), (), ()>| fixed(commit).map(|versions| versions.written);
 
-    // Shape before delivery before compare-and-swap.
     assert!(matches!(
         check(&commit(
             vec![stale.clone()],
@@ -701,7 +675,6 @@ fn cell_host_check_commit_refusal_order() {
         check(&commit(vec![stale.clone()], vec![], missing)),
         Err(CommitError::NotPending { .. })
     ));
-    // Reads are checked before writes.
     assert_eq!(
         check(&commit(vec![stale], vec![put(1, 0, 0)], None)),
         Err(CommitError::Conflict {
@@ -772,17 +745,14 @@ fn cell_host_reissued_command_never_executes_twice() {
     };
     cell.commit(enqueue(1)).unwrap();
     let performed = cell.perform().unwrap().unwrap();
-    // Re-issued at the same generation while its result is pending: no-op.
     cell.commit(enqueue(1)).unwrap();
     assert_eq!(cell.perform().unwrap(), Some(performed.clone()));
     assert_eq!(cell.executions(), 1);
     cell.commit(CellCommit::empty().consuming(performed.consumed()))
         .unwrap();
-    // Re-issued at the same or an older generation after completion: no-op.
     cell.commit(enqueue(1)).unwrap();
     cell.commit(enqueue(0)).unwrap();
     assert_eq!(cell.perform().unwrap(), None);
-    // A newer generation executes again.
     cell.commit(enqueue(2)).unwrap();
     assert_eq!(cell.perform().unwrap().unwrap().generation.0, 2);
     assert_eq!(cell.executions(), 2);
@@ -879,7 +849,6 @@ fn ordinary_scalar_put_does_not_read_unrelated_adjacency() {
     }
     let types = law_object_types();
     let catalog = TypeCatalog::new(&types);
-    // k1 has a live relation in FixedView; that neighborhood is irrelevant.
     let commit = CellCommit::<(), (), ()> {
         writes: vec![put(1, 1, 7)],
         ..CellCommit::empty()
@@ -1208,20 +1177,16 @@ fn incoming_cardinality_probe_scopes_by_declaring_source_type()
     let profile1 = FactKey::new("plan.SkuProfile", "SKU-1");
     let profile2 = FactKey::new("plan.SkuProfile", "SKU-1-DUP");
 
-    // 1. Seed a stored `OrderLine.sku -> SKU-1` link (`from: many`).
     cell.commit(commit_writes_and_links(
         vec![put(&sku), put(&line1)],
         vec![add_sku(&line1, &sku)],
     ))?;
 
-    // 2. Adding BOTH another staged `OrderLine.sku -> SKU-1` AND `SkuProfile.sku -> SKU-1`
-    // (`from: one`) MUST succeed: unrelated source types sharing link id `sku` do not collide.
     cell.commit(commit_writes_and_links(
         vec![put(&line2), put(&profile1)],
         vec![add_sku(&line2, &sku), add_sku(&profile1, &sku)],
     ))?;
 
-    // 3. A second `plan.SkuProfile` linking `sku` to the SAME `supply.Sku` MUST still refuse.
     let duplicate = cell.commit(commit_writes_and_links(
         vec![put(&profile2)],
         vec![add_sku(&profile2, &sku)],

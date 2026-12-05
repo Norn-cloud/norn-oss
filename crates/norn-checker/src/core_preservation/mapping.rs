@@ -129,7 +129,6 @@ fn map_state(
                 slots.insert(member.to_owned(), Slot::Fixed(value));
             }
         } else if gap.reason != GapReason::Defaulted {
-            // An unmapped link observes no link.
             slots.insert(member.to_owned(), Slot::Fixed(Value::Null));
         }
     }
@@ -345,7 +344,6 @@ fn evaluate_map(
                         Err(EvalStop::Budget) => {
                             return MapVerdict::Unknown("its work budget ran out".to_owned());
                         }
-                        // A rule that fails on a record refuses the record.
                         Err(EvalStop::Other) => written = false,
                     }
                 }

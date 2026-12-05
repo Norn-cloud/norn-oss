@@ -72,7 +72,6 @@ fn located(finding: norn_checker::Diagnostic) -> Vec<String> {
 fn run(case: &Value) -> Vec<Vec<String>> {
     let base = artifacts(case, "base");
     let candidates = artifacts(case, "artifacts");
-    // Registry (Norn Core) value type names the case installs.
     let registry: BTreeSet<PropertyTypeName> = case
         .get("registry")
         .and_then(Value::as_array)
@@ -179,7 +178,6 @@ fn a_valid_set_resolves_in_installation_order() {
             .position(|other| *other == id)
             .unwrap_or_else(|| panic!("{id} is resolved"))
     };
-    // Dependencies come first.
     for dependent in [
         "retail.low_stock.view",
         "retail.sku.reorder_point.customization",
@@ -193,7 +191,6 @@ fn a_valid_set_resolves_in_installation_order() {
     assert!(position("retail.reorder.action") < position("retail.pack.core"));
     assert_eq!(resolved.base_dependencies.len(), 0);
 
-    // Deterministic regardless of input order.
     let mut reversed = candidates.clone();
     reversed.reverse();
     let again = resolve_artifact_set(&reversed, &[]).expect("the set resolves");
@@ -210,7 +207,6 @@ fn base_dependencies_are_reported_once_and_the_base_is_not_resolved() {
     let case = case_named("valid-tenant-layer.case.json");
     let base = artifacts(&case, "base");
     let mut candidates = artifacts(&case, "artifacts");
-    // A second reference to the same base artifact.
     let mut again = candidates[0].clone();
     again.artifact_id = "acme.retail.Sku.extension.labels.v2".to_owned();
     candidates.push(again);
@@ -239,7 +235,6 @@ fn per_kind_set_checks_run_only_on_a_resolved_set() {
         });
         run(&case)
     };
-    // Resolved: the entity whole-model check reports the unknown supertype.
     let resolved = registry_layer_with(json!("ir/retail-reorder.action.json"));
     assert!(
         resolved
@@ -248,8 +243,6 @@ fn per_kind_set_checks_run_only_on_a_resolved_set() {
                 && finding[1].starts_with("object_type.")),
         "{resolved:?}"
     );
-    // Unresolved (a dangling dependency): only resolution and per-artifact
-    // findings, no set findings.
     let unresolved = registry_layer_with(json!("ir/retail-low-stock.derived.json"));
     assert_eq!(
         unresolved,
@@ -295,7 +288,6 @@ fn a_longer_cycle_is_reported_once_and_its_dependents_are_not() {
                 "artifactId": "retail.reorder_routing.rule.next",
                 "dependencies": dep("retail.reorder.action", "action"),
             }},
-            // Behind the cycle, not on it.
             {"fixture": "ir/retail-replenishment.widget.json", "patch": {"dependencies": dep("retail.reorder.action", "action")}},
         ],
     });
@@ -334,10 +326,8 @@ fn kind_compatibility_is_layered() {
             *to != BusinessPack,
             "customization -> {to:?}"
         );
-        // Every kind may reference the data model's entities.
         assert!(may_reference(to, &Entity), "{to:?} -> entity");
     }
-    // The data model references only the data model.
     for to in &all {
         assert_eq!(
             may_reference(&Entity, to),
@@ -347,8 +337,6 @@ fn kind_compatibility_is_layered() {
     }
     assert!(!may_reference(&Relation, &Action));
     assert!(!may_reference(&Derived, &Action));
-    // Decisions emit commands that invoke actions (2026-09-25 §3/§4). A rule
-    // may also bind a connector for explicitly declared guarded source commands.
     assert!(may_reference(&Rule, &Action));
     assert!(may_reference(&Rule, &Connector));
     assert!(!may_reference(&Rule, &Policy));
@@ -382,9 +370,6 @@ fn set_check_codes_have_negative_cases() {
         .flat_map(|(_, case)| case["expect"].as_array().cloned().unwrap_or_default())
         .filter_map(|triple| triple[1].as_str().map(str::to_owned))
         .collect();
-    // The generated-id create contract has a focused dynamic negative case in
-    // `lifecycle_writes.rs`, where the entity and action schemas are built in
-    // memory rather than represented by an artifact-set fixture.
     covered.insert(action::NAMING_SERIES_TARGET_MISMATCH.to_owned());
     for code in [
         codes::INCOMPATIBLE_SCOPE,
@@ -517,7 +502,6 @@ fn a_narrower_scope_sees_a_broader_one_but_not_the_reverse() {
         scope_conflict(&tenant, &other_org),
         Some(("orgId", "org_other", Some("org_demo")))
     );
-    // An unscoped artifact sees only unscoped ones.
     assert!(scope_conflict(&ScopeRef::default(), &registry).is_some());
 }
 
@@ -879,7 +863,6 @@ fn parameter_slice_admits_valid_setting_profile_and_refuses_invalid_contracts() 
     ]);
     assert_eq!(diagnostics, [], "valid parameter slice must admit");
 
-    // Non-list `from` refuses.
     let bad_from = json!([
         {"name": "registry", "objectType": "billing.SettingRegistry", "key": {"property": {"from": "input", "property": "registry_id"}}},
         {"name": "tax", "objectType": "billing.NumericSetting", "key": {"parameter": {
@@ -899,7 +882,6 @@ fn parameter_slice_admits_valid_setting_profile_and_refuses_invalid_contracts() 
         "{bad_from_diags:?}"
     );
 
-    // Duplicate precedence scope refuses.
     let dup_precedence = json!([
         {"name": "registry", "objectType": "billing.SettingRegistry", "key": {"property": {"from": "input", "property": "registry_id"}}},
         {"name": "settings", "objectType": "billing.NumericSetting", "key": {"link": {"from": "registry", "link": "settings"}}},
@@ -921,7 +903,6 @@ fn parameter_slice_admits_valid_setting_profile_and_refuses_invalid_contracts() 
         "{dup_diags:?}"
     );
 
-    // Setting object type missing a required profile property (`business_unit_id`) refuses.
     let mut incomplete_setting = setting_entity;
     incomplete_setting["payload"]["objectType"]["properties"]
         .as_array_mut()

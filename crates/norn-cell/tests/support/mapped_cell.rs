@@ -129,7 +129,6 @@ impl Fixture {
                 )
                 .expect("UTF8"),
                 registry: vec![],
-                // A well-formed digest, so the cell's history exports.
                 receipt_sha256: norn_ir::canonical::domain_hash_hex(
                     b"norn.test.receipt\0",
                     &"synthetic-mapped-links",
@@ -156,7 +155,6 @@ impl Fixture {
         open: impl FnOnce(&Path, Model) -> CellStore,
     ) -> CellStore {
         let mut store = open(path, self.model.clone());
-        // Bound before the first commit, so every exported record carries it.
         store.bind("scope", "org_demo/dev").expect("scope");
         store
             .install_definitions(self.model.clone(), self.input.clone(), None, "org_demo/dev")

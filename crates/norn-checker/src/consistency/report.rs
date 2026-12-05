@@ -235,7 +235,6 @@ fn schema_node(schema: &Schema) -> serde_json::Value {
     }
 }
 
-// Tag exact canonical numbers rather than converting them through floating point.
 fn type_pin(value: &norn_canonical::JsonValue) -> serde_json::Value {
     use norn_canonical::JsonValue as V;
     use serde_json::json;

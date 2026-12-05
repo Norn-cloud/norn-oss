@@ -90,8 +90,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if marked_version != version {
             return Ok(None);
         }
-        // A missing subject or one without slots yields a null row from the
-        // left join. A real slot always has a non-null property.
         let has_slots = row.get::<Option<String>>(0)?.is_some();
         self.decode_marking_slots(
             object_type,

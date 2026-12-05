@@ -255,7 +255,6 @@ async fn restart_reuses_uploaded_object_and_catches_up_without_gaps_or_duplicate
     let record = store.export_record(1).expect("journal").expect("record");
     let mut exporter = Exporter::local(&export_dir).expect("exporter");
     exporter.verify().await.expect("empty checkpoint");
-    // Force failure AFTER object publication but BEFORE manifest publication.
     std::fs::create_dir(export_dir.join(MANIFEST_PATH)).expect("block manifest");
     assert!(exporter.append(&record).await.is_err());
     assert!(

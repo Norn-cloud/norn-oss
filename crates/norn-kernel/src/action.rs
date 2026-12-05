@@ -312,8 +312,6 @@ pub fn decide_versioned<O: Ord + Clone>(
     request: &VersionedActionRequest<O>,
 ) -> Result<VersionedOutcome<O>, ActionRejection> {
     check_transition_identity(&request.transition_id, &request.binding.input_sha256)?;
-    // A new commit must bind its effect: an empty effect digest is only ever
-    // tolerated in recorded legacy state, where it refuses replay.
     if request.binding.effect_sha256.trim().is_empty() {
         return Err(ActionRejection::InvalidTransitionIdentity);
     }

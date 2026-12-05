@@ -52,8 +52,6 @@ fn envelope(object_type: &Value) -> ArtifactEnvelope {
 
 #[test]
 fn effective_lifecycles_equal_the_checker_machines() {
-    // A subtype that only narrows the inherited status enum (no `rejected`)
-    // without redeclaring the lifecycle: `reject` and `revise` drop out.
     let narrowed = json!({
         "name": "commerce.NoRejectPurchaseOrder",
         "extends": "commerce.PurchaseOrder",
@@ -229,8 +227,6 @@ fn lifecycle_over_an_extension_property_is_effective() {
         .into_values()
         .collect();
     assert_eq!(shared, expected);
-    // Without the extension the machine does not resolve, but the property
-    // is still known to carry a declared lifecycle, so enforcers fail closed.
     assert_eq!(
         effective_lifecycles(&lookup, &[], "commerce.AcmeTicket").len(),
         0
@@ -363,8 +359,6 @@ fn assert_conflicting_interface_fails_closed(
     by_type: &BTreeMap<&str, &ObjectTypeDef>,
     by_iface: &BTreeMap<&str, &InterfaceDef>,
 ) {
-    // Conflicting interfaces omit the machine from effective_lifecycles_with_interfaces
-    // while keeping the property in declared_lifecycle_properties_with_interfaces (fail closed).
     let conflicting: InterfaceDef = serde_json::from_value(json!({
         "name": "commerce.Conflicting",
         "properties": [ir::property("status", ir::enum_type(&["draft", "active", "fulfilled", "cancelled"]))],
@@ -459,7 +453,6 @@ fn interface_effective_lifecycles_equal_checker_machines() {
         );
     }
 
-    // Verify diamond meet conjoined guards and immutable states from both branches.
     let diamond = effective_lifecycles_with_interfaces(
         &lookup,
         &lookup_iface,

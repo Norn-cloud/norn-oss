@@ -516,8 +516,6 @@ fn check_count(value: Option<&JsonValue>, member: &str, cap: u64, findings: &mut
             findings.push(unbounded(format!("{member} is missing"), member));
             return;
         }
-        // Norn1 number text has no exponent or trailing zeros, so an integer
-        // is plain digits; an overflow is above every cap.
         Some(JsonValue::Number(digits)) if digits.bytes().all(|b| b.is_ascii_digit()) => {
             digits.parse::<u64>().ok()
         }
@@ -605,8 +603,6 @@ pub fn check_agent(payload: &str, context: &AgentContext) -> Vec<Diagnostic> {
         Ok(agent) => agent,
         Err(findings) => return findings,
     };
-    // Blank text, the name grammar and the prompt bound are findings beside the
-    // others, not decode failures, so an editor sees every problem at once.
     let mut findings = Vec::new();
     nonblank(Some(&agent.name), "name", &mut findings);
     nonblank(Some(&agent.title), "title", &mut findings);
@@ -799,7 +795,6 @@ mod tests {
     #[test]
     fn a_clean_agent_is_admitted() {
         assert_eq!(with(|_| {}), Vec::new());
-        // `never` needs neither laws nor decider roles.
         assert_eq!(
             with(|agent| agent["decisionPolicy"] = json!({"approve": "never", "deciderRoles": []})),
             Vec::new()
@@ -878,7 +873,6 @@ mod tests {
                 .max_canonical_bytes,
         )
         .expect("bound fits");
-        // Many small numbers, each within the exponent cap, past the byte bound.
         let long = format!("[{}]", vec!["1e64"; max / 4].join(","));
         assert!(long.len() > max);
         assert!(agent_payload_syntax(&long).is_ok());
@@ -894,7 +888,6 @@ mod tests {
             .to_string()
             .replace("\"maxRuns\":100", "\"maxRuns\":1E+65");
         assert_eq!(findings_of(&runs), one(codes::INVALID_PAYLOAD, ""));
-        // Exponents inside strings and small exponents are ordinary.
         let small = agent()
             .to_string()
             .replace("\"maxRuns\":100", "\"maxRuns\":1e2")
@@ -986,7 +979,6 @@ mod tests {
                 "{cost}"
             );
         }
-        // A number token is read exactly, never through f64.
         let exact = agent()
             .to_string()
             .replace("\"12.50\"", "999.99999999999999999999999");

@@ -208,7 +208,6 @@ pub fn within_shape(
             if requirement.norm.modality != DeonticModality::Obligation {
                 return Err(E::GradeMismatch);
             }
-            // The ordinary LawIR text rule, plus the no-overflow cap.
             let value = canonical_positive_millis(millis)
                 .filter(|v| *v <= MAX_WITHIN_MILLIS)
                 .ok_or(E::InvalidDuration)?;
@@ -473,7 +472,6 @@ fn check(
             return Err(R::UnsupportedResponse);
         }
     };
-    // As in law admission: an invariant identity is unconditional.
     if !declared.is_empty() && matches!(law.response, LawResponse::Invariant { .. }) {
         return Err(R::ExceptionResponse);
     }
@@ -583,16 +581,11 @@ pub fn lower_declared_order(
             .map_err(|error| Unknown::Expression(error.to_string()))?;
         let value = norn_expr::Value::try_from(&runtime)
             .map_err(|error| Unknown::Expression(error.to_string()))?;
-        // Evaluate the response even though it names the common proposition:
-        // non-Boolean and unsupported expressions must never acquire meaning.
         normative_boolean(&response.0, &value)?;
         for (rule, norm) in rules.iter().zip(&mut norms) {
             let applicable = rule.law.condition.as_ref().map_or(Ok(true), |condition| {
                 normative_boolean(&condition.0, &value)
             })?;
-            // Evaluate every declared condition (a failure anywhere refuses),
-            // then fold the tree: siblings OR together, a matching child
-            // removes only its own parent.
             let declared = exception_home(rule).ok_or_else(invalid)?;
             let matched = declared
                 .iter()
@@ -880,7 +873,6 @@ fn valid_norm_identity(rule: &DeonticRule) -> bool {
     let law = &rule.law;
     let root = match &law.scope.root {
         LawRoot::Company(id) | LawRoot::App(id) | LawRoot::Cell(id) | LawRoot::Entity(id) => id,
-        // Pack-rooted normative scopes are unsupported here, as in binding.
         LawRoot::Pack(_) => return false,
     };
     !law.scope.object_types.is_empty()

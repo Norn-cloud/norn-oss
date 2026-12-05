@@ -361,9 +361,6 @@ impl<'a> Checker<'a, '_> {
         }
         visiting.remove(name);
         let machines = Rc::new(machines);
-        // Always memoize finished frames (even when a descendant hit a cycle,
-        // which is already rejected by cycle detection) so diamond lattices
-        // stacked above a cycle remain O(V + E) linear.
         self.interface_machines.insert(name, Rc::clone(&machines));
         self.interface_machine_conflicts
             .insert(name, inherited.conflicts.clone());

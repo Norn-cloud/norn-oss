@@ -84,7 +84,6 @@ fn model_types(value: &serde_json::Value) -> Vec<ObjectTypeDef> {
 fn lifecycle_fixtures_are_valid() {
     let (base, subtype) = (purchase_order(), rush_purchase_order());
     assert_eq!(run(&[base.clone(), subtype.clone()], &[], None), Vec::new());
-    // The subtype over the installed base, and each type checked alone.
     assert_eq!(
         run(
             std::slice::from_ref(&subtype),
@@ -137,8 +136,6 @@ fn every_lifecycle_code_has_a_negative_fixture() {
     let registered: BTreeSet<String> = norn_checker::codes::REGISTRY
         .iter()
         .map(|entry| entry.code)
-        // `lifecycle.soundness.*` (LIFE-SOUND) codes are whole-graph findings with their own
-        // planted cases (`lifecycle_soundness` tests, the bounded graph, deontic gate tests).
         .filter(|code| code.starts_with("lifecycle.validation."))
         .map(str::to_owned)
         .collect();
@@ -194,8 +191,6 @@ fn a_tenant_subtype_may_narrow_a_base_lifecycle() {
 
 #[test]
 fn a_subtype_inherits_lifecycles_it_does_not_narrow() {
-    // A subtype that neither overrides `status` nor redeclares its lifecycle
-    // is not re-checked, and a grandchild narrows the narrowed machine.
     let child: ObjectTypeDef = serde_json::from_value(
         serde_json::json!({ "name": "test.Child", "extends": "commerce.RushPurchaseOrder" }),
     )
@@ -234,8 +229,6 @@ fn a_lifecycle_on_an_inherited_property_is_not_a_local_finding() {
     }))
     .expect("decodes");
     assert_eq!(check_object_type_local(&subtype), Vec::new());
-    // Over the model: dropping `refund` strands `refunded`, which the
-    // subtype would have to remove from the enum as well.
     assert_eq!(
         run(&[subtype], &[purchase_order()], None),
         vec![(
@@ -266,14 +259,11 @@ fn lifecycle_writes_follow_declared_transitions() {
             to: "cancelled",
             at: at(2),
         },
-        // Unchanged state: not a transition.
         LifecycleWrite {
             from: Some("approved"),
             to: "approved",
             at: at(3),
         },
-        // Undeclared: creation in a non-initial state, a skipped step, and a
-        // way out of a terminal state.
         LifecycleWrite {
             from: None,
             to: "approved",
@@ -322,8 +312,6 @@ fn submit_guards(guards: &serde_json::Value) -> Vec<(String, String)> {
 
 #[test]
 fn a_subtype_lifecycle_guard_conjoins_and_is_never_dropped() {
-    // Restating the inherited guard and appending a stricter one is accepted:
-    // the transition needs both.
     assert_eq!(
         submit_guards(&serde_json::json!([
             "self.po_number != \"\"",
@@ -331,7 +319,6 @@ fn a_subtype_lifecycle_guard_conjoins_and_is_never_dropped() {
         ])),
         Vec::new()
     );
-    // Restating it alone is accepted.
     assert_eq!(
         submit_guards(&serde_json::json!(["self.po_number != \"\""])),
         Vec::new()
@@ -340,7 +327,6 @@ fn a_subtype_lifecycle_guard_conjoins_and_is_never_dropped() {
         codes::DROPS_GUARD.to_owned(),
         "/objectTypes/0/lifecycles/0/transitions/0/id".to_owned(),
     )];
-    // Omitting it, or replacing it with a weaker one, is rejected.
     assert_eq!(submit_guards(&serde_json::json!([])), drops);
     assert_eq!(submit_guards(&serde_json::json!(["true"])), drops);
 }
@@ -395,7 +381,6 @@ fn a_guard_appended_to_an_inherited_fact_is_a_guarded_fact() {
                 "lifecycle.soundness.fact_guarded".to_owned(),
                 "/objectTypes/0/lifecycles/0/transitions/0/guards".to_owned()
             ),
-            // The only route to the ending is now guarded.
             (
                 "lifecycle.soundness.completion_unknown".to_owned(),
                 "/objectTypes/0/lifecycles/0".to_owned()
@@ -468,7 +453,6 @@ fn a_subtype_keeps_an_inherited_mode_and_ending_outcome() {
         widens(run(&[relabelled], std::slice::from_ref(&base), None)),
         vec!["/objectTypes/0/lifecycles/0/endings/0/outcome".to_owned()]
     );
-    // Restating the inherited mode and outcome is accepted.
     let restated = subtype(
         serde_json::json!({ "id": "ship", "from": ["pending"], "to": "shipped", "mode": "fact" }),
         "completed",
@@ -621,7 +605,6 @@ fn every_unreachable_state_of_one_lifecycle_is_reported() {
     let mut value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("sales order is readable"))
             .expect("sales order is JSON");
-    // Without `invoice`, neither `invoiced` nor `completed` is reachable.
     value["payload"]["objectType"]["lifecycles"][0]["transitions"]
         .as_array_mut()
         .expect("transitions")
@@ -765,14 +748,12 @@ fn status_properties(values: &[&str], member: Option<(&str, &str)>) -> serde_jso
 #[test]
 fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
     let iface = commitment_interface();
-    // Valid with zero implementors, including standalone local check.
     assert_eq!(
         run_with_interfaces(std::slice::from_ref(&iface), &[], &[], &[]),
         Vec::new()
     );
     assert_eq!(check_interface_local(&iface), Vec::new());
 
-    // Unknown property, nullable property, non-enum property.
     let bad_prop: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.BadProp",
         "properties": [
@@ -804,7 +785,6 @@ fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
         "/interfaces/0/lifecycles/2/property".to_owned()
     )));
 
-    // LIFE-SOUND on interface: trap cycle and guarded fact.
     let unsound: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.Unsound",
         "properties": [ir::property("status", ir::enum_type(&["a", "b", "done"]))],
@@ -851,7 +831,6 @@ type ImplementerCase<'a> = (
 #[test]
 fn implementer_inherits_interface_lifecycle_and_refuses_invalid_property_or_default() {
     let iface = commitment_interface();
-    // Clean implementer without redeclaring lifecycle.
     let clean = commitment_implementer("sales.OrderCommitment", &serde_json::json!({}));
     assert_eq!(
         run_with_interfaces(
@@ -863,10 +842,6 @@ fn implementer_inherits_interface_lifecycle_and_refuses_invalid_property_or_defa
         Vec::new()
     );
 
-    // A non-initial default and a computed implementation refuse, and so does
-    // an enum narrowing (without a redeclared lifecycle) that drops every
-    // initial state or leaves a dead end. `exact` cases pin the finding list;
-    // an empty pointer matches any.
     let all: &[&str] = &["proposed", "active", "fulfilled", "cancelled"];
     let cases: [ImplementerCase<'_>; 4] = [
         (
@@ -921,7 +896,6 @@ fn implementer_inherits_interface_lifecycle_and_refuses_invalid_property_or_defa
 fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
     let iface = commitment_interface();
 
-    // Valid narrowing on implementer: drops `cancel` from `active`, appends guard on `activate`.
     let valid_narrow = commitment_implementer(
         "sales.StrictCommitment",
         &serde_json::json!({
@@ -947,7 +921,6 @@ fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
         Vec::new()
     );
 
-    // Widening initial, adding transition, dropping guard, flipping mode, relabelling ending all refuse.
     let bad_narrow = commitment_implementer(
         "sales.WeakCommitment",
         &serde_json::json!({
@@ -987,8 +960,6 @@ fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
             .any(|(c, at)| c == codes::WIDENS_TRANSITION && at.ends_with("/transitions/3/id"))
     );
 
-    // Child interface narrowing parent interface: local check passes (property inherited from parent)
-    // and model check rejects widening.
     let child_iface: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "sales.ChildCommitment",
         "extends": ["core.Commitment"],
@@ -1039,7 +1010,6 @@ fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
         Vec::new()
     );
 
-    // Conflicting interfaces: same transition id `fulfill` has incompatible target (`cancelled` vs `fulfilled`).
     let conflicting: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.ConflictingCommitment",
         "properties": [ir::property("status", ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]))],
@@ -1071,8 +1041,6 @@ fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
 
 #[test]
 fn interface_lifecycle_sibling_narrowing_and_dangling_compensation_refuse() {
-    // Sibling parent interface narrowing out every initial state is caught even
-    // when the child interface declares no own properties or lifecycles.
     let iface_a: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.IfaceA",
         "properties": [ir::property("status", ir::enum_type(&["draft", "done"]))],
@@ -1096,7 +1064,6 @@ fn interface_lifecycle_sibling_narrowing_and_dangling_compensation_refuse() {
             .any(|(code, at)| code == codes::EMPTY_INITIAL && at == "/interfaces/2/extends")
     );
 
-    // Diamond meet dropping a compensating transition fails closed.
     let comp_a: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "test.CompA",
         "properties": [ir::property("status", ir::enum_type(&["draft", "active", "done", "reversed"]))],
@@ -1148,8 +1115,6 @@ fn interface_lifecycle_sibling_narrowing_and_dangling_compensation_refuse() {
 
 #[test]
 fn interface_lifecycle_diamond_lattice_over_cycle_stays_linear() {
-    // A depth-25 two-wide diamond lattice stacked above a self-cyclic interface
-    // would take ~2^25 visits without memoization across cyclic subtrees.
     let mut interfaces: Vec<InterfaceDef> = Vec::new();
     interfaces.push(
         serde_json::from_value(serde_json::json!({

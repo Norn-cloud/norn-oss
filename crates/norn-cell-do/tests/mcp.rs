@@ -150,7 +150,6 @@ fn initialize_negotiates_the_revision_and_declares_the_ui_extension() {
                 .contains("norn_catalog")
         );
     }
-    // A stateless request needs no prior handshake.
     assert_ne!(tools(&cell, VIEWER).len(), 0);
 }
 
@@ -170,8 +169,6 @@ fn only_post_from_a_verified_caller_in_the_cells_own_scope_is_served() {
     let cell = cell();
     let get = send(&cell, "GET", MCP_PATH, SCOPE, VIEWER, "");
     assert_eq!(get.status, 405);
-    // Nothing is answered, not initialize and not the catalog, to an unverified
-    // caller or another scope: the same opaque denial the catalog read gives.
     for method in ["initialize", "tools/list", "tools/call", "ping"] {
         let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": {"protocolVersion": "2025-11-25", "name": "norn_catalog"}}).to_string();
         for (query, auth) in [
@@ -218,7 +215,6 @@ fn the_catalog_is_projected_from_the_cell_and_offers_no_raw_storage() {
             "{expected} missing from {names:?}"
         );
     }
-    // Names both assistants accept as function names.
     assert!(names.iter().all(|name| {
         !name.is_empty()
             && name.len() <= 64
@@ -226,7 +222,6 @@ fn the_catalog_is_projected_from_the_cell_and_offers_no_raw_storage() {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     }));
-    // Types and questions come from the cell, not from this file.
     let query = listed
         .iter()
         .find(|tool| tool["name"] == "norn_query_objects")
@@ -271,7 +266,6 @@ fn the_catalog_is_projected_from_the_cell_and_offers_no_raw_storage() {
             "{name} exposes raw storage"
         );
     }
-    // An unknown tool (say, a raw query) is refused by the protocol, not routed.
     let response = rpc(
         &cell,
         VIEWER,
@@ -331,7 +325,6 @@ fn a_tool_answers_exactly_what_its_route_answers_the_same_caller() {
         let called = call_tool(&cell, auth, "norn_answer", &json!({"question": QUESTION}));
         assert_eq!(called["isError"], false);
         assert_eq!(called["structuredContent"], answer);
-        // The text block is the same document, for hosts without structured content.
         let text: Value =
             serde_json::from_str(called["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text, answer);
@@ -361,7 +354,6 @@ fn a_tool_answers_exactly_what_its_route_answers_the_same_caller() {
             &json!({"question": QUESTION, "lineageRef": lineage, "bucket": bucket}),
         );
         assert_eq!(traced["structuredContent"], trace);
-        // The bucket's plain value, as an agent reads it off a label, is the same bucket.
         if let Ok(plain) = serde_json::from_str::<String>(&bucket) {
             let traced = call_tool(
                 &cell,
@@ -372,8 +364,6 @@ fn a_tool_answers_exactly_what_its_route_answers_the_same_caller() {
             assert_eq!(traced["structuredContent"], trace);
         }
 
-        // The catalog's summary names what the route declares; detail full
-        // is the route's own artifacts, only those named.
         let (_, catalog) = direct(&cell, "/v1/definitions", SCOPE, auth);
         let summary =
             call_tool(&cell, auth, "norn_catalog", &json!({}))["structuredContent"].clone();
@@ -425,8 +415,6 @@ fn a_tool_answers_exactly_what_its_route_answers_the_same_caller() {
 #[test]
 fn refusals_come_back_as_tool_errors_with_the_routes_own_refusal() {
     let cell = cell();
-    // An unknown question is named as such, with the admitted ones, to a
-    // caller who may read the question catalog.
     let (status, _) = direct(&cell, "/v1/questions/nope/answer", SCOPE, VIEWER);
     assert_ne!(status, 200);
     let called = call_tool(&cell, VIEWER, "norn_answer", &json!({"question": "nope"}));
@@ -449,7 +437,6 @@ fn refusals_come_back_as_tool_errors_with_the_routes_own_refusal() {
     assert_eq!(called["isError"], true);
     assert_eq!(called["structuredContent"], refusal);
 
-    // A malformed argument is refused before any route runs.
     let called = call_tool(&cell, VIEWER, "norn_query_objects", &json!({"type": [1]}));
     assert_eq!(called["isError"], true);
 }

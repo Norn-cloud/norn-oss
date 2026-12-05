@@ -80,8 +80,6 @@ fn plain() -> Vec<String> {
     plain
 }
 
-// ------------------------------------------------------------------ tokens
-
 /// A host token for `role` in `org`, signed by the pinned issuer.
 fn token(kind: &str, org: &str, role: &str) -> String {
     bearer(kind, org, role, &format!("{role}-of-{org}"), false)
@@ -90,8 +88,6 @@ fn token(kind: &str, org: &str, role: &str) -> String {
 fn user(org: &str, role: &str) -> String {
     token("user", org, role)
 }
-
-// ------------------------------------------------------------------- cells
 
 /// One scope's cell over a file, with its token resolver.
 struct Cell<E: SqlEngine> {
@@ -103,8 +99,6 @@ fn with_engine<E: SqlEngine + 'static>(
     scope: &CellScope,
     open: impl Fn() -> Result<E, String> + 'static,
 ) -> Result<Cell<E>, String> {
-    // As wasm.rs builds a deployed tenant: with the stage's lineage key, so
-    // every route sees the receipt-handle runtime a deployed cell has.
     let (tenant, tokens) = crate::hosted::open_tenant(scope, open, Some(&LINEAGE_KEY))?;
     Ok(Cell { tenant, tokens })
 }
@@ -192,8 +186,6 @@ fn file(directory: &tempfile::TempDir, name: &str) -> PathBuf {
     directory.path().join(format!("{name}.sqlite"))
 }
 
-// -------------------------------------------------------------------- base
-
 /// The compiled-in base is exactly the reserved-namespace artifacts the
 /// seeded demo cell admits with, each byte-equal to its registry copy, and
 /// it admits on its own.
@@ -235,12 +227,9 @@ fn the_compiled_in_base_is_the_seeds_reserved_artifacts() {
             .iter()
             .all(|id| norn_api::kernel_set::is_reserved(id))
     );
-    // An empty tenant set provisions: the base admits alone.
     let admitted = provision::admit_submission(&trusted, &scope("org_a", "prod"), &submission(&[]));
     assert!(admitted.is_ok(), "{:?}", admitted.err());
 }
-
-// --------------------------------------------------------------- authority
 
 /// Only an owner of the scope's organization provisions it. Every other
 /// caller gets the one opaque denial, whatever the body says, and the scope
@@ -276,7 +265,6 @@ fn only_the_owner_of_the_scopes_organization_provisions_it() {
         }
         assert!(!cell.tenant.is_provisioned(), "{who}");
     }
-    // The owner's own token, naming another scope, is denied the same way.
     let owner = user("org_a", "owner");
     for other in [
         "orgId=org_b&environmentId=prod",
@@ -294,8 +282,6 @@ fn only_the_owner_of_the_scopes_organization_provisions_it() {
         );
         assert_eq!(response, anonymous, "{other}");
     }
-    // An expired owner token is nobody: byte-identical to an anonymous caller
-    // at the same instant, with `decidedAt` reflecting the request clock.
     let late = cell.tenant.handle(
         &cell.tokens,
         &http_request(
@@ -326,8 +312,6 @@ fn only_the_owner_of_the_scopes_organization_provisions_it() {
     anon_doc.as_object_mut().unwrap().remove("decidedAt");
     assert_eq!(late_doc, anon_doc);
     drop(cell);
-    // Nothing was written: a restarted host finds the scope vacant, and the
-    // owner's provisioning creates the cell (residue would refuse).
     let mut cell = open(&path, &scope);
     assert!(!cell.tenant.is_provisioned());
     let created = provision(&mut cell, Some(&owner), &body);
@@ -339,7 +323,6 @@ fn only_the_owner_of_the_scopes_organization_provisions_it() {
     assert_ne!(receipt["cellId"].as_str().unwrap().len(), 0);
     assert_eq!(receipt["receiptSha256"].as_str().unwrap().len(), 64);
     assert!(cell.tenant.is_provisioned());
-    // The cell serves its organization's roles through the declared tables.
     for role in ["owner", "admin", "member", "viewer"] {
         assert_eq!(
             definitions(&mut cell, Some(&user("org_a", role))).status,
@@ -356,7 +339,6 @@ fn only_the_owner_of_the_scopes_organization_provisions_it() {
         "",
     );
     assert_eq!(page.status, 200, "{}", page.body);
-    // Provisioning stays the owner's on the provisioned cell too.
     for (who, authorization) in &refused {
         assert_eq!(
             provision(&mut cell, Some(authorization), &body),
@@ -365,8 +347,6 @@ fn only_the_owner_of_the_scopes_organization_provisions_it() {
         );
     }
 }
-
-// ------------------------------------------------------------- submissions
 
 #[track_caller]
 fn assert_vacant_refusal(
@@ -538,8 +518,6 @@ fn provision_refusal_matrix_preserves_a_vacant_scope() {
     assert_eq!(definitions(&mut cell, Some(&owner)).status, 200);
 }
 
-// ------------------------------------------------------------------- retry
-
 /// An identical retry replays without writing, on the live cell and after a
 /// restart (a reply lost after the commit); a different submission refuses;
 /// the store itself refuses a second provisioning of a non-fresh engine.
@@ -575,18 +553,14 @@ fn an_identical_retry_replays_and_a_different_one_refuses() {
         receipt["outcome"] = json!("provisioned");
         assert_eq!(receipt, first);
     };
-    // Later on the host clock: the recorded install time is the cell's.
     replayed(&mut cell, NOW + 60);
     assert_eq!(definitions_at(&mut cell, Some(&owner), NOW + 60), installed);
-    // The reply was lost and the host restarted: the retry meets a non-fresh
-    // engine, serves it and replays.
     drop(cell);
     let mut cell = open(&path, &scope);
     assert!(cell.tenant.is_provisioned());
     let later = NOW + 120;
     replayed(&mut cell, later);
     assert_eq!(definitions_at(&mut cell, Some(&owner), later), installed);
-    // A different submission never replaces the cell.
     let other = provision_at(&mut cell, &submission(&plain()), later);
     assert_eq!(
         (other.status, code(&other).as_str()),
@@ -596,8 +570,6 @@ fn an_identical_retry_replays_and_a_different_one_refuses() {
     assert_eq!(empty.status, 409);
     assert_eq!(definitions_at(&mut cell, Some(&owner), later), installed);
     drop(cell);
-    // The store-level contract under it: provisioning a non-fresh engine
-    // again (another install time, or other definitions) refuses.
     let trusted: TrustedBase = base::trusted_base().unwrap();
     for body in [body.clone(), submission(&plain())] {
         let admitted = provision::admit_submission(&trusted, &scope, &body).unwrap();
@@ -764,7 +736,6 @@ fn the_cell_decides_connector_checks_for_its_members() {
     assert_eq!(admin[0], ("permit".to_owned(), json!("connector_read")));
     assert_eq!(admin[1], ("permit".to_owned(), json!("connector_bind")));
     assert_eq!(admin[2..], denied_rest);
-    // A member is denied the connector write an admin is allowed.
     for role in ["member", "viewer"] {
         let decided = decide(&mut cell, role);
         assert_eq!(
@@ -787,8 +758,6 @@ fn the_cell_decides_connector_checks_for_its_members() {
     let anonymous = call(&mut cell, "POST", "/v1/access:decide", &query, None, &body);
     assert_eq!(anonymous.status, 403, "{}", anonymous.body);
 }
-
-// ------------------------------------------------------------ unprovisioned
 
 /// Requests no verified principal makes, across the host's routes.
 fn outsider_requests(scope: &CellScope) -> Vec<(&'static str, String, String, &'static str)> {
@@ -889,8 +858,6 @@ fn an_unprovisioned_scope_is_told_only_to_a_verified_member() {
     }
     assert!(compared > 500, "{compared}");
     assert!(!vacant.tenant.is_provisioned());
-
-    // A verified member is told, on every route but provisioning itself.
     let denial = json_of(&definitions(&mut vacant, None));
     for role in ["owner", "admin", "member", "viewer"] {
         let member = user("org_a", role);
@@ -913,7 +880,6 @@ fn an_unprovisioned_scope_is_told_only_to_a_verified_member() {
                 (404, provision::codes::NOT_PROVISIONED),
                 "{role} {path}"
             );
-            // The same refusal document shape as the opaque denial.
             let keys = |value: &Value| {
                 value
                     .as_object()
@@ -924,7 +890,6 @@ fn an_unprovisioned_scope_is_told_only_to_a_verified_member() {
             };
             assert_eq!(keys(&json_of(&response)), keys(&denial));
         }
-        // Naming another scope, the member learns nothing about this one.
         for other in [
             "orgId=org_a&environmentId=dev",
             "orgId=org_b&environmentId=prod",
@@ -946,12 +911,9 @@ fn an_unprovisioned_scope_is_told_only_to_a_verified_member() {
             );
         }
     }
-    // A service principal with a declared role is a member too.
     let service = token("service", "org_a", "viewer");
     assert_eq!(definitions(&mut vacant, Some(&service)).status, 404);
 }
-
-// --------------------------------------------------------------- isolation
 
 /// Two scopes side by side. Scope A's owner is nobody at scope B: it reads
 /// nothing, writes nothing and cannot provision or re-provision B; B's
@@ -968,7 +930,6 @@ fn two_scopes_are_isolated_from_each_other() {
     let own = |cell: &mut Cell<NativeEngine>, owner: &str| json_of(&definitions(cell, Some(owner)));
     let (defs_a, defs_b) = (own(&mut a, &owner_a), own(&mut b, &owner_b));
     assert_ne!(defs_a, defs_b);
-    // Each cell has its own identity.
     let replay = |cell: &mut Cell<NativeEngine>, owner: &str, artifacts: &[String]| {
         json_of(&provision(cell, Some(owner), &submission(artifacts)))
     };
@@ -978,8 +939,6 @@ fn two_scopes_are_isolated_from_each_other() {
     );
     assert!(id_a.is_string() && id_b.is_string());
     assert_ne!(id_a, id_b);
-
-    // A's owner at B, naming B's scope or its own: exactly what nobody gets.
     for (method, path, query_text, body) in outsider_requests(&scope_b)
         .into_iter()
         .chain(outsider_requests(&scope_a))
@@ -989,7 +948,6 @@ fn two_scopes_are_isolated_from_each_other() {
         assert_eq!(as_a, as_nobody, "{method} {path}?{query_text}");
         assert_ne!(as_a.status, 200);
     }
-    // Provisioning B with A's authority, with B's own set or another.
     for artifacts in [plain(), full()] {
         let response = provision(&mut b, Some(&owner_a), &submission(&artifacts));
         assert_eq!(
@@ -997,7 +955,6 @@ fn two_scopes_are_isolated_from_each_other() {
             (403, "authz.denied")
         );
     }
-    // A object read by A's admin at B is denied; at A it is served.
     let admin_a = user("org_a", "admin");
     assert_eq!(
         call(
@@ -1023,22 +980,15 @@ fn two_scopes_are_isolated_from_each_other() {
         .status,
         200
     );
-    // B is exactly as it was.
     assert_eq!(own(&mut b, &owner_b), defs_b);
     assert_eq!(own(&mut a, &owner_a), defs_a);
     drop((a, b));
-
-    // B's storage under A's scope does not open: the scope binding refuses,
-    // so a mis-routed request can never be served another tenant's cell.
     let misbound = try_open(&path_b, &scope_a)
         .err()
         .expect("another scope's store");
     assert!(misbound.contains("scope"), "{misbound}");
-    // And B still opens as B, unchanged.
     let mut b = open(&path_b, &scope_b);
     assert_eq!(own(&mut b, &owner_b), defs_b);
-
-    // The same organization's other environment is its own vacant cell.
     let scope_dev = scope("org_a", "dev");
     let mut dev = open(&file(&directory, "a-dev"), &scope_dev);
     let response = definitions(&mut dev, Some(&owner_a));
@@ -1064,24 +1014,20 @@ fn environments_of_one_organization_share_principals_and_roles() {
     let (prod, dev) = (scope("org_a", "prod"), scope("org_a", "dev"));
     let owner = user("org_a", "owner");
     let viewer = user("org_a", "viewer");
-    // The same owner token provisions both environments.
     let mut at_prod = provisioned(&file(&directory, "prod"), &prod, &full());
     let mut at_dev = open(&file(&directory, "dev"), &dev);
     let created = provision(&mut at_dev, Some(&owner), &submission(&plain()));
     assert_eq!(created.status, 200, "{}", created.body);
-    // The same viewer token reads both, with its role in each.
     let (in_prod, in_dev) = (
         definitions(&mut at_prod, Some(&viewer)),
         definitions(&mut at_dev, Some(&viewer)),
     );
     assert_eq!((in_prod.status, in_dev.status), (200, 200));
-    // They are different cells all the same: own identity, own definitions.
     assert_ne!(in_prod.body, in_dev.body);
     let id = |cell: &mut Cell<NativeEngine>, artifacts: &[String]| {
         json_of(&provision(cell, Some(&owner), &submission(artifacts)))["cellId"].clone()
     };
     assert_ne!(id(&mut at_prod, &full()), id(&mut at_dev, &plain()));
-    // A request is served only by the cell of the scope it names.
     let crossed = call(
         &mut at_prod,
         "GET",
@@ -1103,8 +1049,6 @@ fn environments_of_one_organization_share_principals_and_roles() {
     );
     assert_eq!(crossed.status, 403);
 }
-
-// ------------------------------------------------------------------ faults
 
 type Faulted = FaultEngine<DoEngine<DoStorageEmulator>>;
 
@@ -1214,7 +1158,6 @@ fn fault_sweep_of(kinds: &[EngineFaultKind], first: &[u32], later: &[u32]) -> Sw
         let response = provision(&mut cell, Some(&owner), &body);
         let hit = faults.disarm();
         drop(cell);
-        // The platform restarts the object; no fault is armed.
         let mut cell = open_faulted(&path, &scope, &faults)
             .unwrap_or_else(|error| panic!("{at}: recovery refused: {error}"));
         let outcome = if hit {
@@ -1233,8 +1176,6 @@ fn fault_sweep_of(kinds: &[EngineFaultKind], first: &[u32], later: &[u32]) -> Sw
         };
         assert_eq!(definitions(&mut cell, Some(&owner)).status, 200, "{at}");
         drop(cell);
-        // An exhaustive sweep runs tens of thousands of cases: each
-        // case's store goes once it is checked, or the disk fills.
         remove_store(&path);
         outcome
     };
@@ -1267,9 +1208,6 @@ fn fault_sweep_of(kinds: &[EngineFaultKind], first: &[u32], later: &[u32]) -> Sw
                 past = matches!(outcome, CaseOutcome::Miss);
                 continue;
             }
-            // Execute up to `workers` independent cases in parallel, then fold
-            // their outcomes in strict index order so `swept` and `past` match
-            // the serial loop identically for every statement list.
             let end = (index + workers).min(statements.len());
             let batch = &statements[index..end];
             index = end;
@@ -1342,10 +1280,8 @@ fn a_fault_anywhere_in_provisioning_leaves_nothing_half_made() {
 /// points. Minutes in a release build:
 /// `cargo test --release -p norn-cell-do --test suites provision:: -- --ignored`.
 #[test]
-#[ignore = "exhaustive host-level sweep; run on demand in release mode"]
+#[ignore = "tracked in #143: exhaustive host-level sweep; run on demand in release mode"]
 fn a_fault_at_every_statement_of_provisioning_leaves_nothing_half_made() {
-    // A run may be sharded: NORN_SWEEP_KIND (crash, io, commit; default all)
-    // and NORN_SWEEP_FROM / NORN_SWEEP_TO (statement range; default all).
     let bound = |name: &str, default: u32| {
         std::env::var(name).map_or(default, |value| value.parse().unwrap())
     };
@@ -1372,8 +1308,6 @@ fn a_fault_at_every_statement_of_provisioning_leaves_nothing_half_made() {
         started.elapsed().as_secs_f64()
     );
     assert!(swept.vacant >= 16 || from > 0 || kinds == [EngineFaultKind::Commit]);
-    // A shard that runs to the bound must reach the end of every transaction
-    // (a fault that no longer fires); a shard ending earlier stops by design.
     if to == 400_000 {
         assert_eq!(
             swept.unexhausted.len(),
@@ -1383,8 +1317,6 @@ fn a_fault_at_every_statement_of_provisioning_leaves_nothing_half_made() {
         );
     }
 }
-
-// ------------------------------------------------------------- seeded cells
 
 /// A cell this build seeds is never provisioned over: its organization's
 /// owner is refused, and everyone else as everywhere.
@@ -1515,7 +1447,6 @@ fn every_role_lists_exactly_what_it_may_decide() {
         ("admin", true),
         ("owner", true),
     ] {
-        // A fresh cell per role: deciding resolves the decision.
         let (mut cell, at) = waiting_demo_cell(Some(&[7; 32]));
         let pending = format!("{at}&state=pending");
         let page = call(
@@ -1591,7 +1522,6 @@ fn a_runtime_defined_type_survives_a_restart() {
     let path = file(&directory, "cell");
     let scope = scope("org_a", "dev");
     let owner = user(&scope.org_id, "owner");
-    // Past provisioning's logical clock, in milliseconds.
     let at = 4_000_000_000_000;
     {
         let cell = provisioned(&path, &scope, &full());
@@ -1622,7 +1552,6 @@ fn a_runtime_defined_type_survives_a_restart() {
             }
         }
     }
-    // The restarted host: the same file, opened at its active definitions.
     let mut cell = try_open(&path, &scope).expect("the cell reopens after a runtime-defined type");
     let response = definitions(&mut cell, Some(&owner));
     assert_eq!(response.status, 200, "{}", response.body);
@@ -1788,7 +1717,6 @@ fn a_completed_upload_survives_a_restart() {
         assert_eq!(completed.status, 200, "{}", completed.body);
         id
     };
-    // The restarted host: the reopened cell and a Connect that never saw it.
     let cell = open(&path, &scope);
     let host = cell.tenant.serving_host().expect("a served cell");
     let kept = norn_api::sources::kept_upload(host, &upload_id)
@@ -1953,7 +1881,6 @@ fn an_internal_failure_is_logged_with_an_incident_id_the_caller_gets() {
         .unwrap_or_else(|| panic!("no log line for {incident}: {logged:?}"));
     assert!(line.contains("host.error"), "{line}");
     assert!(line.contains("injected fault"), "{line}");
-    // A refusal that is not internal carries no incident and logs nothing.
     let before = norn_cell_do::incident::recent().len();
     let denied = call(
         &mut cell,

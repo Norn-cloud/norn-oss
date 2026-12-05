@@ -52,9 +52,7 @@ pub const ACCESS_DECIDE_PATH: &str = "/v1/access:decide";
 pub fn host_kinds(table: &'static GrantTable) -> DefinitionKinds {
     DefinitionKinds::default()
         .with_restater(definition_routes::checker_restatement)
-        // A binding runs as a role of the cell's declared grant table.
         .with_roles(table.entries.iter().map(|(role, _)| *role))
-        // A flow's performs may name a registered built-in.
         .with_builtins(norn_cell::builtin_registered)
 }
 
@@ -93,7 +91,6 @@ impl<E: SqlEngine> Serving<E> {
         caller: &Arc<CallerSlot>,
         questions: Option<DemoQuestions>,
     ) -> Result<Self, SeedError> {
-        // Data reads are decided by the kernel PDP over this cell's own model.
         let policy = ReadPolicy::compile(store.model().object_types(), scope, table)?
             .with_caller(Arc::clone(caller));
         let actions = policy.action_slot();
@@ -145,8 +142,6 @@ impl<E: SqlEngine> Serving<E> {
         if version == self.compiled && version.is_some() {
             return;
         }
-        // A changed or unreadable version reveals nothing until its own reveal
-        // policy compiles: the previous version's grants never outlive it.
         self.clear_reveal();
         let active = match self.host.active_definitions() {
             Ok(active) => active,
@@ -159,13 +154,6 @@ impl<E: SqlEngine> Serving<E> {
             let artifacts = norn_api::kernel_set::retained_artifacts(&set.canonical_set)?;
             let model = norn_api::kernel_set::kernel_model(&artifacts)
                 .map_err(|error| format!("{error:?}"))?;
-            // The model the store serves: the admitted set's, with the
-            // kernel's action types, as provisioned.
-            // The read rules follow the install itself (the host tells the
-            // read policy its model changed); the access collections follow
-            // here.
-            // Not marked compiled on failure: the next request tries again,
-            // so `/v1/access` never keeps the previous version's collections.
             let live = self
                 .host
                 .object_type_names()
@@ -176,17 +164,13 @@ impl<E: SqlEngine> Serving<E> {
             if let Ok(mut slot) = self.reveal.write() {
                 *slot = reveal.map(Arc::new);
             }
-            // The policy itself is the version's: a policy that does not
-            // compile fails the same way on every retry.
             self.policy_compiles = self.policy_compiles.saturating_add(1);
             Ok(ActionPolicy::compile(&model, &artifacts, self.host.scope())
                 .map_err(|error| error.0))
         });
         match compiled {
             Some(Ok(Ok(policy))) => self.install_actions(policy, version, None),
-            // Marked compiled: the reason stands until the definitions change.
             Some(Ok(Err(reason))) => self.install_actions(None, version, Some(reason)),
-            // Not marked compiled: the next request tries again.
             Some(Err(reason)) => self.install_actions(None, None, Some(reason)),
             None => self.install_actions(None, version, None),
         }
@@ -317,7 +301,6 @@ impl Outside<'_> {
         request: &Request<'_>,
     ) -> Result<Admitted, Response> {
         {
-            // The verified principal lives exactly as long as this decision.
             let _request = RequestScope::new(principals);
             let subject = principals.resolve(request.authorization, request.now);
             let member = subject.as_deref().and_then(|subject| {
@@ -363,12 +346,10 @@ impl Outside<'_> {
         request: &Request<'_>,
     ) -> Response {
         if self.connect && crate::connect::serves(request.path) {
-            // The source and upload routes' own answer to a caller they deny.
             server::outside::<E>(request)
         } else if request.path == "/v1/access" {
             server::access_outside::<E>(principals, request)
         } else if request.path == ACCESS_DECIDE_PATH {
-            // The shared refusal: a caller outside the cell is denied everything.
             server::respond_at(Err(norn_api::authz::read_denied()), request.now)
         } else {
             let questions = self
@@ -441,8 +422,6 @@ impl<E: SqlEngine> Tenant<E> {
     ) -> Result<Self, SeedError> {
         let caller = Arc::<CallerSlot>::default();
         let engine = open().map_err(SeedError)?;
-        // A stored cell that does not open is kept as a refusal state: every
-        // request answers at once instead of retrying the open (and queueing).
         let state = reopen(engine, &scope, table, &caller)?.unwrap_or_else(State::Unopenable);
         let derived = handle_key
             .and_then(|key| DerivedQuestions::keyed(key, scope.clone()))
@@ -759,9 +738,6 @@ impl<E: SqlEngine> Tenant<E> {
         request: &Request<'_>,
         now_ms: u64,
     ) -> Served {
-        // S2: the caller is verified once, here. An outsider is answered by
-        // the gate alone: one verification, whether or not the scope has a
-        // cell, and nothing after it runs for them.
         let admitted = self
             .outside(connect.is_some())
             .admit::<E>(principals, request);
@@ -958,7 +934,6 @@ impl<E: SqlEngine> Tenant<E> {
         principals: &dyn PrincipalResolver,
         request: &Request<'_>,
     ) -> Option<crate::policy::Caller> {
-        // The verified principal lives exactly as long as this decision.
         let _request = RequestScope::new(principals);
         principals
             .resolve(request.authorization, request.now)
@@ -992,8 +967,6 @@ impl<E: SqlEngine> Tenant<E> {
             };
             server::respond_at(Err(refusal), request.now)
         } else {
-            // Another scope named: answered as a scope with no cell answers
-            // anyone (the source and upload routes answered before this).
             self.outside(false).answer::<E>(principals, request)
         }
     }
@@ -1021,7 +994,6 @@ impl<E: SqlEngine> Tenant<E> {
         principals: &dyn PrincipalResolver,
         request: &Request<'_>,
     ) -> Result<String, Refusal> {
-        // The verified principal lives exactly as long as this request.
         let _request = RequestScope::new(principals);
         let actor = principals.resolve(request.authorization, request.now);
         let actor = actor.as_deref();
@@ -1046,7 +1018,6 @@ impl<E: SqlEngine> Tenant<E> {
                 &scope,
                 actor,
             )?,
-            // Its owner is told; provisioning never overwrites a stored cell.
             State::Unopenable(reason) => {
                 provision::authorize(
                     &Provisioners::new(self.table, Arc::clone(&self.caller)),
@@ -1058,9 +1029,6 @@ impl<E: SqlEngine> Tenant<E> {
             }
         }
         if matches!(self.state, State::Vacant) {
-            // Admitted before anything is opened: a submission this host
-            // refuses writes nothing. One authored against another base may
-            // still be a retry for a cell provisioned since this host looked.
             let admitted = match provision::admit_submission(&self.base, &self.scope, request.body)
             {
                 Err(refusal) if refusal.code != provision::codes::BASE_MISMATCH => {
@@ -1073,15 +1041,11 @@ impl<E: SqlEngine> Tenant<E> {
                 .map_err(Refusal::host)?
                 .is_some()
             {
-                // Provisioned since this host last looked (a reply it lost):
-                // serve it and answer from its first revision.
                 self.state = reopen(engine, &self.scope, self.table, &self.caller)
                     .map_err(Refusal::host)?
                     .map_err(Refusal::host)?;
             } else {
                 let admitted = admitted?;
-                // A model this host could not serve is refused before anything
-                // is written, never provisioned and then left unopenable.
                 ReadPolicy::compile(admitted.model.object_types(), &self.scope, self.table)
                     .map_err(|error| provision::unservable(error.to_string()))?;
                 let (store, receipt) = provision::provision_cell(
@@ -1102,13 +1066,9 @@ impl<E: SqlEngine> Tenant<E> {
         let State::Serving(serving) = &self.state else {
             return Err(Refusal::host("the provisioned cell did not open"));
         };
-        // An existing cell replays against the base its first revision was
-        // admitted over; the compiled base only provisions a vacant cell.
         let first_base = provision::first_revision_base(&serving.host)?;
         let admitted = provision::admit_submission(&first_base, &self.scope, request.body)?;
         let replayed = provision::replay(&serving.host, &first_base, &admitted)?;
-        // A replay of the same set also completes a cell whose pack install
-        // was interrupted, or that was provisioned before it was installed.
         install_sources_pack(&serving.host, request.now);
         server::document_json(&replayed)
     }
@@ -1169,8 +1129,6 @@ fn reopen<E: SqlEngine>(
     else {
         return Ok(Ok(State::Vacant));
     };
-    // A store bound to another scope is never served under this one; its
-    // binding is read before its layout is trusted.
     match CellStore::read_binding(&engine, "scope").map_err(|e| fail("scope", &e))? {
         Some(bound) if bound != scope.key() => {
             return Err(SeedError(format!("scope: the store is bound to {bound}")));

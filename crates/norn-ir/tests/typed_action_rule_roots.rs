@@ -462,8 +462,6 @@ fn lenient_envelope_root_keeps_malformed_typed_members_for_the_checker() {
 
 #[test]
 fn jdm_editor_metadata_is_modelled() {
-    // Shapes emitted by jdm-editor (and present in the pinned zen corpus):
-    // table input column `type`, switch `isDefault`, graph `settings`.
     let graph = serde_json::json!({
         "contentType": "application/vnd.gorules.decision",
         "settings": { "validation": { "inputSchema": null } },
@@ -650,7 +648,6 @@ fn trace_context_rejects_bidi_controls_line_separators_c1_and_nul() {
     };
     assert_eq!(valid.validate(), Ok(()));
 
-    // Object-only deserialization refuses JSON arrays.
     assert!(serde_json::from_value::<norn_ir::TraceContext>(serde_json::json!(["tr-1"])).is_err());
 
     let forbidden_samples = [

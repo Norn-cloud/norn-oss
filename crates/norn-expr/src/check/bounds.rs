@@ -334,7 +334,7 @@ pub(super) fn structure<'n>(
                 span(root),
                 &format!("the expression has more than {} nodes", limits.max_nodes),
             ));
-            break; // No more findings matter once the node bound is exceeded.
+            break;
         }
         if depth > limits.max_depth {
             report(bound(
@@ -342,7 +342,6 @@ pub(super) fn structure<'n>(
                 span(node),
                 &format!("the expression nests more than {} deep", limits.max_depth),
             ));
-            // Do not descend further below an over-deep node.
             continue;
         }
         if let Some(diagnostic) = literal_bound(node, source, limits, &span) {
@@ -381,10 +380,6 @@ fn literal_bound(
 ) -> Option<Diagnostic> {
     match node {
         Node::Number(_) => {
-            // Reuse the engine lexer's original token span, not the
-            // parser's normalized Decimal: scientific mantissas may
-            // already have rounded. Norn Number admits exact plain
-            // decimal text only, so scientific notation is refused.
             let (start, end) = span(node);
             let exact = source
                 .get(as_usize(start)..as_usize(end))

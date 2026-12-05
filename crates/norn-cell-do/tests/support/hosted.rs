@@ -293,8 +293,6 @@ pub(crate) fn dashboard(title: &str) -> serde_json::Result<Value> {
 pub(crate) fn assert_hegel(cases: u64, property: impl FnMut(norn_testkit::hegel::TestCase)) {
     use norn_testkit::hegel::{Database, HealthCheck, Hegel, Settings};
 
-    // Each case exercises the HTTP dispatch and a real store. Bound the case
-    // count explicitly because the generator's timing budget includes that I/O.
     let settings = Settings::new()
         .test_cases(cases)
         .database(Database::Disabled)

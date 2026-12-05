@@ -210,7 +210,6 @@ fn find_manifest_from_path(path: &Path) -> Result<Option<ManifestTargets>, Strin
         Ok(PinnedSourceTarget::Directory(dir)) => dir,
         Ok(PinnedSourceTarget::File { parent_dir, .. }) => parent_dir,
         Err(err) => {
-            // If the path itself is a symlink or invalid, fail closed.
             if err.contains("symlink") {
                 return Err(err);
             }
@@ -473,7 +472,6 @@ mod tests {
         let src_dir = scratch.0.join("src");
         std::fs::create_dir_all(&src_dir)?;
 
-        // Default target selection.
         let mut req = base_target();
         req.source = Some(scratch.0.clone());
         let dev = resolve_target(&req)?;
@@ -482,7 +480,6 @@ mod tests {
         assert_eq!(dev.env, "dev");
         assert_eq!(dev.token_env.as_deref(), Some("NORN_DEV_TOKEN"));
 
-        // Explicit --target selects staging, and explicit --env overrides profile env.
         req.profile = Some("staging".to_owned());
         req.env = Some("preview".to_owned());
         let staging = resolve_target(&req)?;
@@ -491,7 +488,6 @@ mod tests {
         assert_eq!(staging.env, "preview");
         assert_eq!(staging.token_env, None);
 
-        // Missing named target fails closed.
         req.profile = Some("prod".to_owned());
         let err = resolve_target(&req)
             .err()
@@ -578,7 +574,6 @@ mod tests {
             .ok_or("raw secret in norn.json target must refuse")?;
         assert!(err.contains("tokenEnv"), "{err}");
 
-        // Missing --url with no manifest fails closed.
         let lonely = Scratch::new("no-manifest")?;
         let mut bare = base_target();
         bare.source = Some(lonely.0.clone());

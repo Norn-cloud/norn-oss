@@ -163,8 +163,6 @@ impl QuarantineReason {
     /// The reason a retained mapping diagnostic records (MAP-EXPLAIN-1
     /// fields when the bundle retained them; the code and message always).
     fn of_diagnostic(diagnostic: &RuntimeValue) -> Self {
-        // Bounded, as a retained diagnostic is (a bundle captured before
-        // the bound repeats the field's whole text).
         let text = |key: &str| {
             diagnostic
                 .get(key)
@@ -1014,7 +1012,6 @@ mod tests {
                 "{reason:?}"
             );
         }
-        // A coded refusal keeps its stable code.
         assert_eq!(
             refusal_code(&CellError::SourceIdentityDisputed),
             "core.boundary.import_finding"

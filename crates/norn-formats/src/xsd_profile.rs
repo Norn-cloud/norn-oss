@@ -28,7 +28,6 @@ pub(crate) struct Facet {
     pub node: String,
     pub parent: Option<String>,
     pub kind: String,
-    // Decimal and integer values remain lexical strings, never f64.
     pub lexical_value: String,
     pub fixed: Option<bool>,
 }

@@ -77,7 +77,6 @@ pub(super) fn lock(state: &Path) -> Result<File, Failure> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        // Never create or open the lock through a symlink.
         options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options
@@ -221,8 +220,6 @@ pub(super) fn cell_path(root: &Path, cell: &str) -> Result<PathBuf, Failure> {
     }
     let path = root.join(relative);
     let parent = path.parent().ok_or_else(outside)?;
-    // Nothing is created until the deepest directory that already exists is
-    // known to be inside the project: a symlinked ancestor leads out of it.
     let existing = parent
         .ancestors()
         .find(|ancestor| ancestor.exists())

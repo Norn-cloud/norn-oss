@@ -296,7 +296,6 @@ mod tests {
                 seen.insert(format!("{got:?}"));
             }
         }
-        // Non-vacuity: every outcome occurs.
         assert_eq!(seen.len(), 4, "outcomes seen: {seen:?}");
     }
 
@@ -368,7 +367,6 @@ mod tests {
                 );
             }
         }
-        // Closed bounds: touching intervals share their common endpoint.
         let left = Interval::new(Point::P0, Point::P1).expect("proper");
         let right = Interval::new(Point::P1, Point::P2).expect("proper");
         assert_eq!(left.compare(&right), IntervalOrdering::Indeterminate);

@@ -337,8 +337,6 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        // Keep every link referent and the terminal watermark. The REST
-        // intake suite exercises the complete multi-page Party recording.
         let referenced_parties: BTreeSet<String> = pages
             .iter()
             .filter(|(dataset, _)| dataset.as_str() != "Party")
@@ -517,7 +515,6 @@ pub(crate) mod tests {
             .next()
             .expect("bucket")
             .clone();
-        // Unpinned `:trace` 5 seconds later must still succeed on an unchanged native cell.
         let rt5 = derived
             .questions_at(&host, T0.saturating_add(5_000))
             .expect("rt5");
@@ -752,8 +749,6 @@ pub(crate) mod tests {
             Some(first_cursor.as_str())
         );
 
-        // Pinned `:trace` remains valid even after a second sync advances live
-        // cursors AND even if a new connection is later added to config!
         let derived_later = derived.with_configured_connections(BTreeMap::from([
             ("erpnext.rest".into(), "erpnext.rest.mapping".into()),
             ("erpnext.added_later".into(), "erpnext.rest.mapping".into()),
@@ -933,8 +928,6 @@ pub(crate) mod tests {
                 "erpnext.rest.mapping",
                 r#"{"Sales Order Item": {"version": "2026-11-12", "id": {"nested": 1}}}"#,
             ),
-            // Connection report stamped for a different mapping cannot satisfy
-            // a rebound mapping even if the dataset name and cursor shape match.
             (
                 "other.old.mapping",
                 r#"{"Sales Order Item": {"version": "2026-11-12", "id": "SO-1"}}"#,
@@ -1256,7 +1249,6 @@ pub(crate) mod tests {
             norn_cell::MappingOutcome::Quarantined(_)
         ));
 
-        // Sibling B lands a strictly newer correction before A's answer.
         let corrected_ver = "2099-01-01 00:00:00";
         let corrected_at = T0.saturating_add(110);
         let corr = party_obs(&profile, &name, corrected_ver, &party_row, corrected_at);
@@ -1284,7 +1276,6 @@ pub(crate) mod tests {
         }
 
         if matches!(correction, SiblingCorrection::BeforePinNonterminal) {
-            // The correction reaches A without a terminal report before the answer.
             ingest_nonterminal_party_row(&host, "erpnext.a", corr.clone(), T0.saturating_add(125));
         }
         let derived = DerivedQuestions::new([7; 32], scope.clone()).with_configured_connections(
@@ -1302,7 +1293,6 @@ pub(crate) mod tests {
 
         match correction {
             SiblingCorrection::AfterPin => {
-                // A redelivers the correction B had already landed, after the pin.
                 ingest_party_row(
                     &host,
                     "erpnext.a",
@@ -1314,7 +1304,6 @@ pub(crate) mod tests {
             }
             SiblingCorrection::BeforePinNonterminal => {
                 assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
-                // Both reports advance beyond the pinned frontier.
                 for connection in ["erpnext.a", "erpnext.b"] {
                     sync_named_erpnext(
                         &host,
@@ -1431,8 +1420,6 @@ pub(crate) mod tests {
             "partial",
         );
 
-        // Land a correction clearing the committed quarantine while `source.Connection`
-        // still reports `partial`.
         let corr = party_obs(
             &profile,
             &name,
@@ -1449,7 +1436,6 @@ pub(crate) mod tests {
             T0.saturating_add(130),
         );
 
-        // Capture a NEW uncommitted quarantine on unrelated `Party` (0 new commits).
         let obs2 = party_obs(
             &profile,
             &name,
@@ -1470,8 +1456,6 @@ pub(crate) mod tests {
             norn_cell::MappingOutcome::Quarantined(_)
         ));
 
-        // Because the committed frontier has no quarantine explaining `partial`,
-        // live evaluation on `OrderLine` must fail closed (`incomplete`), matching `:trace`.
         let derived = DerivedQuestions::new([7; 32], scope).with_configured_connections(
             BTreeMap::from([("erpnext.a".into(), "erpnext.rest.mapping".into())]),
         );
@@ -1969,7 +1953,6 @@ pub(crate) mod tests {
         let reset_watermark = order_watermark_json("2026-11-12 11:00:00", "SO-0");
         let cursor_json = order_cursor_json("2026-11-12 12:00:00", "SO-1");
 
-        // Foreign failed/X -> A/X must stay incomplete.
         let (mut stale_store, stale_scope) = open_store(&["erpnext"]);
         commit_sample_order_line(&mut stale_store, &stale_scope, T0);
         commit_connection_poll_status(
@@ -2007,7 +1990,6 @@ pub(crate) mod tests {
         );
         assert_eq!(stale_ans["freshness"], "incomplete", "{stale_ans}");
 
-        // Foreign failed/X -> A/X -> A/Y -> A/X must succeed via authenticated post-boundary rewind.
         let (mut rewound_store, rewound_scope) = open_store(&["erpnext"]);
         commit_sample_order_line(&mut rewound_store, &rewound_scope, T0);
         commit_connection_poll_status(
@@ -2095,7 +2077,6 @@ pub(crate) mod tests {
                 T0.saturating_add(offset),
             );
         }
-        // Pad to 605 versions before pinning so the pin exercises >512-version spans too.
         commit_connection_polls(
             &mut store,
             &scope,
@@ -2126,7 +2107,6 @@ pub(crate) mod tests {
         assert_pinned_trace_ok(&host, &principals, &runtime, &q, &ans);
         drop(host);
 
-        // Append >4,096 post-pin polls with distinct watermarks/mappings sorting before `v4`.
         let mut reopened =
             CellStore::open(db.path(), model, StoreOptions::default()).expect("open");
         commit_connection_polls(

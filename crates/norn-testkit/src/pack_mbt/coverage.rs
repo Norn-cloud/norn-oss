@@ -642,7 +642,6 @@ where
             ReadAuthzMode::AllowActionOnlySliceReads => Ok(()),
             ReadAuthzMode::Pdp { build_read, .. } => {
                 let access_request = build_read(request)?;
-                // Never attribute slice-read denials to the action rule's hint.
                 match self.evaluate_pdp(&access_request, None, access_request.action_id(), true) {
                     PdpDecision::Allow => Ok(()),
                     PdpDecision::Deny(_) => Err(ActionDenial::Invisible),
@@ -662,7 +661,6 @@ where
                 build_read_type, ..
             } => {
                 let access_request = build_read_type(request)?;
-                // Never attribute collection-read denials to the action rule's hint.
                 match self.evaluate_pdp(&access_request, None, access_request.action_id(), true) {
                     PdpDecision::Allow => Ok(()),
                     PdpDecision::Deny(_) => Err(ActionDenial::Invisible),

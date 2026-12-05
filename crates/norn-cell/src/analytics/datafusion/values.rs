@@ -391,7 +391,6 @@ pub(super) fn period_start(t: i64, grain: super::super::Grain) -> i64 {
     let (year, month, _) = civil_from_days(day);
     match grain {
         Grain::Day => day,
-        // ISO weeks start on Monday; 1970-01-01 was a Thursday.
         Grain::Week => day.saturating_sub(day.saturating_add(3).rem_euclid(7)),
         Grain::Month => days_from_civil(year, month, 1),
         Grain::Quarter => days_from_civil(

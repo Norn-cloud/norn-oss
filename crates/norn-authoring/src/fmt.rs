@@ -405,16 +405,10 @@ where
 /// a fixed point.
 pub fn format_source(file_name: &str, text: &str) -> Result<String, AuthoringError> {
     let normalized_file = normalize_virtual_path(file_name)?;
-    // Normalize CRLF and collapse trailing blank lines before formatting:
-    // `tsrs_ls::format::span::FormatSpanWorker::execute` skips the EOF pair
-    // (preventing `NoOptionalSemicolon` from deleting a final semicolon) when
-    // trailing trivia extends past the first trailing newline.
     let normalized_input = normalize_lf_and_trailing_newline(text);
     let sorted = sort_imports_non_destructive(&normalized_file, &normalized_input)?;
     let initial = normalize_lf_and_trailing_newline(&sorted);
 
-    // Bounded fixed-point loop guarantees idempotence even when pass 1 trims
-    // whitespace-only trailing lines before pass 2 removes the final semicolon.
     converge_format_passes(initial, MAX_FORMAT_PASSES, |source| {
         format_document_pass(&normalized_file, source)
     })
@@ -459,7 +453,6 @@ mod tests {
             Err(AuthoringError::InvalidEditRange { .. })
         ));
 
-        // "é" is 2 UTF-8 bytes ([0..2)); byte offset 1 is inside the scalar.
         let mid_char = apply_byte_edits("éa", vec![(0, 1, "e".to_owned())]);
         assert!(matches!(
             mid_char,

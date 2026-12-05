@@ -20,10 +20,6 @@ use norn_ir::{Lifecycle, LifecycleOutcome};
 /// to keep Ring-0 WASM admission bounded.
 pub const MAX_SIZE_CHANGE_CLOSURE: usize = 4_096;
 
-// ---------------------------------------------------------------------------
-// Size-Change Termination (Lee-Jones-Ben-Amram, POPL 2001)
-// ---------------------------------------------------------------------------
-
 /// Well-founded order relation between a source ranking measure and a target
 /// ranking measure across one transition or call edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -151,7 +147,6 @@ pub fn check_size_change_termination(graphs: &[SizeChangeGraph]) -> TerminationV
         }
     }
 
-    // Index base graphs by source node so each expansion composes `cur ; base`.
     let mut base_by_from: BTreeMap<&str, Vec<&SizeChangeGraph>> = BTreeMap::new();
     for graph in graphs {
         base_by_from
@@ -229,10 +224,6 @@ fn has_strict_self_descent(edges: &BTreeMap<(usize, usize), SizeChange>) -> bool
         .iter()
         .any(|(&(src, dst), &rel)| src == dst && rel == SizeChange::Down)
 }
-
-// ---------------------------------------------------------------------------
-// Fair Büchi Liveness (Strong Fairness / Compassion via Iterated Tarjan SCC)
-// ---------------------------------------------------------------------------
 
 /// One directed transition edge in a [`LivenessGraph`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -376,8 +367,6 @@ pub fn check_fair_liveness(graph: &LivenessGraph) -> LivenessVerdict {
             if !is_nontrivial_scc(&scc, &edges) {
                 continue;
             }
-            // Under strong fairness, any state with a fair edge leaving `scc`
-            // cannot be visited infinitely often while remaining in `scc`.
             let escaping: BTreeSet<String> = edges
                 .iter()
                 .filter(|e| e.is_fair && scc.contains(&e.from) && !scc.contains(&e.to))
@@ -648,8 +637,6 @@ fn covering_cycle_in_scc(
     let mut cycle = Vec::new();
     let mut cur = entry.to_owned();
 
-    // Traverse every internal fair edge so the lasso witness explicitly
-    // satisfies strong fairness inside the livelock SCC.
     for edge in internal_edges.iter().filter(|e| e.is_fair) {
         if cur != edge.from {
             cycle.extend(shortest_internal_path(&cur, &edge.from, &internal_edges));
@@ -662,7 +649,6 @@ fn covering_cycle_in_scc(
         cur.clone_from(&edge.to);
     }
 
-    // If no fair internal edges exist, take one outgoing internal step from entry.
     if cycle.is_empty()
         && let Some(first) = internal_edges.iter().find(|e| e.from == cur)
     {

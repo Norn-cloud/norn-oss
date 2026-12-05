@@ -1483,8 +1483,6 @@ impl<X> CommitError<X> {
     }
 }
 
-// Like FactChange, decode exact runtime values through a plain record. Serde's
-// internally tagged enum buffering cannot deserialize their RawValue tokens.
 enum FactEventOp {
     CommandEnqueued,
     NamingSeriesAllocated,
@@ -1661,8 +1659,6 @@ struct FactEventWire {
     current: Option<u64>,
 }
 
-// Deserialize T directly: only omission is None. In particular, a Set value
-// of null is Some(JsonValue::Null), while null for a nonnullable field fails.
 fn present_event_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1689,8 +1685,6 @@ impl FactEventWire {
             timezone: required_event_field::<_, E>(self.timezone, "timezone")?,
             epoch_millis: required_event_field::<_, E>(self.epoch_millis, "epochMillis")?,
             tzdb_version: required_event_field::<_, E>(self.tzdb_version, "tzdbVersion")?,
-            // These names also occur with unrestricted runtime types in Set
-            // and CounterSeeded. Apply this variant's types losslessly here.
             scope: norn_ir::runtime::decode(&scope).map_err(E::custom)?,
             period: required_event_field::<_, E>(self.period, "period")?,
             value: norn_ir::runtime::decode(&value).map_err(E::custom)?,
@@ -1760,8 +1754,6 @@ impl FactEventWire {
     }
 }
 
-// A plain derived struct also accepts sequences. Keep FactEvent's object-only
-// contract, forwarding map values directly so exact JSON tokens are retained.
 struct FactEventVisitor;
 
 impl<'de> serde::de::Visitor<'de> for FactEventVisitor {
@@ -2294,8 +2286,6 @@ impl<X> DecisionRefusal<X> {
     pub(crate) fn from_commit(error: CommitError<X>) -> Self {
         use crate::cell_host::CommitError::{AccountingPosting, AtomicDeliveryBoundary};
 
-        // A decision prepares no link writes or set reads, so a link or
-        // read-set refusal means its commit was malformed.
         if let Some(reason) = Self::read_set_reason(&error) {
             return Self::InvalidOutput { reason };
         }
@@ -2321,7 +2311,6 @@ impl<X> DecisionRefusal<X> {
             CommitError::ImmutableObject { key } => Self::InvalidOutput {
                 reason: format!("{key} is immutable"),
             },
-            // Outside the action path, an unaccepted Function result is unconsumable.
             CommitError::NotPending { consumed } | CommitError::ReceiptNotAccepted { consumed } => {
                 Self::NotPending { consumed }
             }
@@ -2334,7 +2323,6 @@ impl<X> DecisionRefusal<X> {
                 expected,
                 current,
             },
-            // Mapped by `read_set_reason` above; the arm keeps the match exhaustive.
             read_set @ (CommitError::DuplicateLink { .. }
             | CommitError::LinkConflict { .. }
             | CommitError::LinkReadConflict { .. }
@@ -2752,10 +2740,6 @@ fn prepare_decision_with_limits_for<X>(
             fuel,
         )?);
     }
-    // Preserve the granular events above, then append one aggregate event per
-    // existing object whose final stored values differ from the values read.
-    // Iterating the BTreeMap gives stable object-key order, independent of the
-    // order in which output changes named their targets.
     for (key, entry) in &working {
         if !entry.written {
             continue;
@@ -2787,8 +2771,6 @@ fn prepare_decision_with_limits_for<X>(
             events.push(event);
         }
     }
-    // Aggregate modification events consume the same per-decision event
-    // budget as the granular events the output requested.
     let resolved_counts =
         EnvelopeCounts::new(events.len(), output.commands.len(), output.timers.len());
     check_decision_envelope(limits, resolved_counts).map_err(|exceeded| {
@@ -3110,8 +3092,6 @@ fn timer<X>(
             "timer {index}: `{TIMER_AFTER_MILLIS_MEMBER}` is required and must be a number"
         )));
     };
-    // Integral, non-negative, and within `u64`; anything else (a fraction, a
-    // negative, NaN) fails to parse.
     let after: u64 = millis.to_string().parse().map_err(|error| {
         invalid(format!(
             "timer {index}: `{TIMER_AFTER_MILLIS_MEMBER}` must be a non-negative integer, not {millis} ({error})"
@@ -3338,7 +3318,6 @@ mod field_authority_tests {
                 crate::EffectiveValuesError::Unsupported { .. }
             )
         ));
-        // A type that is not declared at all is not a refused view.
         let unknown = ObjectTypeName("test.Missing".to_owned());
         assert!(!refused.effective_view_refused(&unknown));
         assert!(!refused.has_invariants(&unknown).unwrap());

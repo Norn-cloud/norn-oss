@@ -83,7 +83,6 @@ fn constants() -> Constants {
         .into_iter()
         .map(|leaf| String::from_utf8(leaf).expect("the vector leaves are ASCII"))
         .collect::<Vec<_>>();
-    // `RootHashes` starts with `EmptyRootHash()`, which is defined below it.
     let mut roots = go_constants(&source, "EmptyRootHash");
     roots.extend(go_constants(&source, "RootHashes"));
     assert_eq!(leaves.len(), 8, "eight vector leaves");
@@ -126,7 +125,6 @@ fn wire_path(proof: Option<Vec<String>>) -> Option<Vec<u8>> {
 }
 
 fn checkpoint(root: &[u8], size: u64) -> Option<Checkpoint> {
-    // A root that is not one SHA-256 digest cannot be a Norn checkpoint.
     <[u8; 32]>::try_from(root)
         .ok()
         .map(|digest| Checkpoint::new(digest, size))
@@ -272,7 +270,6 @@ fn inclusion_vectors_verify_and_regenerate() {
                 probe.desc, probe.want_err
             )
         });
-        // An accepted vector is also what the production log proves.
         if !probe.want_err && probe.tree_size <= 8 {
             let size = usize::try_from(probe.tree_size).expect("small tree");
             let index = usize::try_from(probe.leaf_idx).expect("small index");

@@ -305,7 +305,6 @@ fn a_quantity_with_a_stored_unit_aggregates_only_with_every_source_grouped_or_fi
     for unit in ways {
         for currency in ways {
             let question = question(&space, [unit, currency]);
-            // A hand-written question admits only with every source grouped or fixed.
             let refused = norn_checker::metric::compute::admit(
                 std::slice::from_ref(&metric.definition),
                 &question,
@@ -320,7 +319,6 @@ fn a_quantity_with_a_stored_unit_aggregates_only_with_every_source_grouped_or_fi
                 .iter()
                 .all(|how| matches!(*how, "grouped" | "eq"));
             assert_eq!(refused, !partitioned, "unit {unit}, currency {currency}");
-            // A derived question groups by every source it leaves free.
             let plan = space.admit(&question, 100).expect("derived question");
             for (source, how) in ["unit", "currency"].into_iter().zip([unit, currency]) {
                 let grouped = plan
@@ -390,7 +388,6 @@ fn an_amount_aggregates_per_its_stored_currency_unless_it_has_one_code() {
                 "freshness": {"kind": "live", "maxAgeMs": 5000},
             }))
             .expect("question");
-            // The exact engine admits the sum once the currency is partitioned.
             let findings = norn_checker::metric::compute::admit(
                 std::slice::from_ref(&metric.definition),
                 &question,
@@ -454,7 +451,6 @@ fn a_unit_source_names_other_stored_code_properties_and_members_keep_it() {
         ),
         "with a static unit"
     );
-    // A member keeps a source its ref requirement declares, and may add one.
     let required =
         json!({"kind": "ref", "name": "demo.quantity", "unitSource": ["unit", "currency"]});
     assert!(

@@ -499,7 +499,6 @@ pub fn fit_weibull_survival(
     let censored_used = observations.len().saturating_sub(events_used);
     let d_f = usize_to_f64(events_used);
 
-    // Scale-normalize durations by their geometric mean for overflow-free MLE.
     let mean_ln_all: f64 = observations.iter().map(|o| o.duration.ln()).sum::<f64>()
         / usize_to_f64(observations.len());
     let time_scale = mean_ln_all.exp();
@@ -525,7 +524,6 @@ pub fn fit_weibull_survival(
         .fold(f64::NEG_INFINITY, f64::max);
 
     let shape = if (max_ln - min_ln).abs() <= 1e-12 {
-        // Degenerate identical durations: exponential-like finite fallback.
         1.0
     } else {
         solve_weibull_shape(&scaled_ln, mean_event_ln)?

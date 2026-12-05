@@ -632,10 +632,6 @@ fn check_typed_normative_rules(
         let pointer = format!("/payload/extensions/norn.normative~11.0.0/{index}");
         let mut reported_non_core_defeat = false;
 
-        // Precedence semantics (`crate::deontic::lower_declared_order`): each ID in
-        // `rule.defeated_by` is the WINNER over the enclosing `rule`.
-        // Downstream yielding to `core.*` (`downstream.defeated_by = [core.*]`) is
-        // lawful; a `core.*` rule losing to a non-`core.*` rule is constitutional defeat.
         if protected.law(rule_id) {
             for winner in &rule.defeated_by {
                 if !protected.law(winner) {

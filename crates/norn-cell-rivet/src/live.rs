@@ -173,8 +173,6 @@ pub fn accept(actor: Arc<CellActor>, ctx: Ctx<CellActor>, ws: &WebSocket) {
         }
         Ok(())
     })));
-    // Hold only a weak actor reference in the WebSocket callback to avoid an
-    // Arc<CellActor> -> Sockets -> LiveSocket -> WebSocket -> CellActor cycle.
     let closing: Weak<CellActor> = Arc::downgrade(&actor);
     ws.configure_close_event_callback(Some(Arc::new(move |_code, _reason, _clean| {
         if let Some(actor) = closing.upgrade() {
@@ -365,7 +363,6 @@ async fn evaluate(actor: &Arc<CellActor>, socket: &Arc<LiveSocket>, only: Option
             continue;
         }
         sub.digest.clone_from(&value);
-        // The GET's own bytes: exact decimals stay the number tokens it sent.
         send(
             &socket.ws,
             &LiveServerMessage::snapshot(id, reply.status, &value, reply.body),

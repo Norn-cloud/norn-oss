@@ -215,8 +215,6 @@ fn jewelry_staffing_closed_world_and_independent_repair() {
         properties: [("first".into(), people.clone()), ("second".into(), people)].into(),
         required: ["first".into(), "second".into()].into(),
     };
-    // Exactly two accountable assayers, seller person-a excluded, closed roster a/b.
-    // The finite universe admits person-c only as a proposed roster correction.
     let predicates = [
         "first != second",
         "first != 'person-a' and second != 'person-a'",

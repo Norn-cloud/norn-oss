@@ -458,8 +458,6 @@ fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() 
     .expect("object type decodes");
     let model = Model::from_definitions(&[definition], &[]).expect("model projects");
     let directory = tempfile::tempdir().expect("temp directory");
-    // Mixed: one raw column beside two generated ones. Incomplete: the raw
-    // layout with a property column missing.
     let cases: [(&str, &[&str]); 2] = [
         (
             "mixed",
@@ -540,7 +538,6 @@ fn raw_named_property_columns_are_renamed_on_open_with_data_and_indexes() {
     let head = store.ledger_ok();
     drop(store);
 
-    // Rewrite the file into the raw-id layout older binaries created.
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine opens");
     for id in ["name", "code", "note"] {
         engine
@@ -719,7 +716,6 @@ fn host_provision_atomic_at_every_storage_boundary() {
     let _store =
         CellStore::provision_definitions(engine, model(false), &provision_input(), "demo/dev")
             .expect("provision");
-    // Count only the public provisioning path, including its commit/lost-reply boundary.
     let steps = counter.get();
     for crash in [false, true] {
         for fail in 1..=steps {
@@ -1109,8 +1105,6 @@ fn seed_budget_projection(
                 &format!(r#"UPDATE "o:defs.Item" SET {column} = ?1"#),
                 &[SqlValue::from(payload)],
             )?;
-            // These extra rows model existing projections without routing large
-            // synthetic payloads through the canonical commit path.
             for index in 1..rows {
                 engine.execute(
                     &format!(
@@ -1207,8 +1201,6 @@ fn first_overflow_migration_counts_empty_objects_toward_the_byte_limit() {
     assert!(!original.schema().object_tables[0].has_overflow);
     assert!(candidate.schema().object_tables[0].has_overflow);
     let mut store = seeded(&original, "before");
-    // 2,049 bytes per row including the "{}" sentinel. Omitting it would
-    // incorrectly admit this 4,096-row scan.
     let suffix = "x".repeat(1948);
     let rows = (0..4096)
         .map(|i| put_type(ITEM, &format!("{i:04}{suffix}"), "same", None))

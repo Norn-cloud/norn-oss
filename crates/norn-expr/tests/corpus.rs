@@ -107,7 +107,6 @@ fn verdict(env: &norn_expr::ZenTypeEnv, case: &Json) -> String {
                     } else {
                         to_value(input)
                     };
-                    // Under a budget of exactly the static estimate.
                     let value = expr
                         .evaluate(&context, EvaluationBudget::new(checked.cost().units()))
                         .unwrap_or_else(|err| panic!("admitted `{source}` failed: {err}"))

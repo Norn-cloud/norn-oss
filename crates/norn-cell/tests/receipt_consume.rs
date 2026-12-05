@@ -522,7 +522,6 @@ fn status<H: CellHost<Error = CellError>>(
         .unwrap_or_default();
     (
         values.get("status").cloned(),
-        // The durable host stores an unset nullable property as null.
         values
             .get("outcome")
             .cloned()
@@ -581,10 +580,8 @@ fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_c
     } = fixture(&path, "delivered");
     let digest = retain(&mut cell, &dispatched, &receipt).expect("intake accepts the receipt");
     assert_eq!(digest, receipt.content_digest().unwrap());
-    // An exact intake retry is a no-op that names the same evidence.
     assert_eq!(retain(&mut cell, &dispatched, &receipt).unwrap(), digest);
     let base = cell.commits().unwrap().len();
-    // The disk image a crash just before the consuming commit leaves.
     common::crash_image(&path, &before);
     let call = confirm(&action, "run-1", &digest.0, "k1");
     let outcome = commit_action(&mut cell, &catalog, &call, &Allow)
@@ -605,17 +602,12 @@ fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_c
         base.saturating_add(1),
         "one consuming commit"
     );
-    // RECEIPT-CONSUME-ONCE: a lost acknowledgement's exact retry replays the
-    // original outcome and consumes nothing.
     let retried = commit_action(&mut cell, &catalog, &call, &Allow).expect("exact retry");
     assert!(matches!(retried, ActionOutcome::Replayed { .. }));
     assert_eq!(cell.commits().unwrap().len(), base.saturating_add(1));
-    // The disk image a crash just after it leaves (WAL included).
     common::crash_image(&path, &after);
     drop(cell);
 
-    // Before the commit: neither the transition nor the consumption
-    // survived, and the retained evidence still resolves the run once.
     let mut crashed = open(&before, SCOPE, &[&receipt]);
     assert_eq!(status(&crashed, "run-1"), waiting());
     assert_eq!(crashed.commits().unwrap().len(), base);
@@ -623,8 +615,6 @@ fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_c
         .expect("the pending delivery is consumed after recovery");
     assert_eq!(status(&crashed, "run-1"), confirmed());
 
-    // After the commit, crashed or cleanly closed: both effects survived,
-    // and a second consumption under a new key is refused.
     for image in [&after, &path] {
         let mut reopened = open(image, SCOPE, &[&receipt]);
         assert_eq!(
@@ -704,7 +694,6 @@ fn foreign_scope_or_world_evidence_is_never_retained_or_resolved() {
         assert_eq!(cell.commits().unwrap().len(), base);
     }
 
-    // Evidence retained by one tenant's cell is invisible to another's.
     let home_dir = tempfile::tempdir().expect("tempdir");
     let Fixture {
         mut cell,
@@ -755,8 +744,6 @@ fn wrong_manifest_invocation_or_tampered_bindings_refuse_without_effects() {
     .unwrap();
     let base = cell.commits().unwrap().len();
 
-    // Another invocation than the one enqueued, and pins that do not
-    // re-derive from the enqueued invocation.
     let mut other = dispatched.invocation.clone();
     other.inputs.insert(
         "trackingRef".to_owned(),
@@ -773,7 +760,6 @@ fn wrong_manifest_invocation_or_tampered_bindings_refuse_without_effects() {
         retain(&mut cell, &forged, &receipt),
         Err(ReceiptIntakeError::DispatchMismatch)
     ));
-    // A result other than the one the cell recorded.
     let tampered = receipt_for(&dispatched, "delivered-elsewhere");
     assert!(matches!(
         retain(&mut cell, &dispatched, &tampered),
@@ -790,7 +776,6 @@ fn wrong_manifest_invocation_or_tampered_bindings_refuse_without_effects() {
     .unwrap_err();
     assert_eq!(refused.code(), "action.receipt_unknown", "{refused}");
 
-    // Accepted evidence under another declared manifest is not visible.
     let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
     let elsewhere = confirm_action(&sha('e'));
     let refused = commit_action(
@@ -944,7 +929,6 @@ impl CellHost for Host<'_> {
     fn load(&self, key: &FactKey) -> Result<FactState, CellError> {
         self.cell.borrow().load(key)
     }
-    // The durable host's own read and commit paths, forwarded unchanged.
     fn supports_reference_reads(&self) -> bool {
         self.cell.borrow().supports_reference_reads()
     }
@@ -1034,8 +1018,6 @@ fn concurrent_consumptions_have_exactly_one_winner() {
         cell: RefCell::new(cell),
         race: RefCell::new(Some(race)),
     };
-    // Both calls resolved the same pending delivery; the loser's commit
-    // finds it consumed and applies nothing.
     let refused = commit_action(
         &mut host,
         &catalog,
@@ -1051,7 +1033,6 @@ fn concurrent_consumptions_have_exactly_one_winner() {
         base.saturating_add(1),
         "exactly one winner"
     );
-    // The winner's exact retry still replays its own outcome.
     let retried = commit_action(&mut cell, &catalog, &winner, &Allow).unwrap();
     assert!(matches!(retried, ActionOutcome::Replayed { .. }));
     assert_eq!(cell.commits().unwrap().len(), base.saturating_add(1));
@@ -1063,7 +1044,6 @@ fn governing_law_and_caller_authority_still_decide_publication() {
     let catalog = TypeCatalog::new(&types);
     let action = confirm_action(&manifest());
 
-    // An accepted, authentic receipt reporting a held delivery.
     let dir = tempfile::tempdir().expect("tempdir");
     let Fixture {
         mut cell,
@@ -1084,7 +1064,6 @@ fn governing_law_and_caller_authority_still_decide_publication() {
     assert!(effect_free_since(&cell, base), "only a refusal record");
     assert!(still_accepted(&cell, &digest), "the delivery stays pending");
 
-    // A caller without authority over the run publishes nothing either.
     let dir = tempfile::tempdir().expect("tempdir");
     let Fixture {
         mut cell,
@@ -1127,7 +1106,6 @@ fn a_host_without_receipt_storage_stays_fail_closed() {
     } = fixture(&dir.path().join("cell.sqlite"), "delivered");
     let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
     let base = cell.commits().unwrap().len();
-    // A cell with no command-authority recheck serves no receipt effect.
     cell.set_result_authorizer(None);
     let refused = commit_action(
         &mut cell,
@@ -1145,7 +1123,6 @@ fn a_host_without_receipt_storage_stays_fail_closed() {
     assert_eq!(cell.commits().unwrap().len(), base);
     cell.set_result_authorizer(Some(Box::new(Contract)));
     assert!(still_accepted(&cell, &digest));
-    // The intake itself refuses unqualified freshness pins.
     let dir = tempfile::tempdir().expect("tempdir");
     let mut destination = dispatch("run-1", SCOPE, "main").invocation;
     destination.freshness = norn_ir::function::FreshnessMode::DestinationCas;
@@ -1171,8 +1148,6 @@ fn an_intake_retry_reruns_every_check() {
     } = fixture(&dir.path().join("cell.sqlite"), "delivered");
     let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
     assert_eq!(retain(&mut cell, &dispatched, &receipt).unwrap(), digest);
-    // The same receipt again, but from a sender nobody authenticated, under
-    // revoked authority, or under pins that do not re-derive.
     let refused = retain_as(&mut cell, &dispatched, &receipt, None, &Contract).unwrap_err();
     assert!(
         matches!(
@@ -1328,8 +1303,6 @@ async fn a_restored_cell_holds_no_retained_evidence() {
     )
     .await
     .expect("restores the exported history");
-    // Export carries ledger history, never private receipt evidence: the
-    // restored cell refuses the reference until intake runs again.
     let mut restored = open(&restored_path, SCOPE, &[&receipt]);
     assert_eq!(status(&restored, "run-1"), waiting());
     let refused = commit_action(
@@ -1358,8 +1331,6 @@ fn a_sibling_command_state_change_after_resolution_refuses_consumption() {
     } = fixture(&path, "delivered");
     let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
     let base = cell.commits().unwrap().len();
-    // Another handle cancels the command after this call resolved the
-    // receipt and before its commit; the delivery itself stays pending.
     let mut sibling = open(&path, SCOPE, &[&receipt]);
     let cancelled =
         norn_ir::runtime::encode(&CommandState::dispatched(&dispatched).cancel().unwrap()).unwrap();
@@ -1397,7 +1368,6 @@ fn a_sibling_command_state_change_after_resolution_refuses_consumption() {
         base.saturating_add(1),
         "only the cancel"
     );
-    // A retry resolves against the cancelled command and is refused.
     let refused = commit_action(
         &mut cell,
         &catalog,
@@ -1429,7 +1399,6 @@ fn authority_revoked_between_resolution_and_commit_refuses() {
         cell: RefCell::new(cell),
         race: RefCell::new(Some(race)),
     };
-    // The commit itself rechecks authority under its write lock.
     let refused = commit_action(
         &mut host,
         &catalog,
@@ -1502,8 +1471,6 @@ fn a_sibling_clock_moving_between_resolution_and_commit() {
     let types = run_types();
     let catalog = TypeCatalog::new(&types);
     let action = confirm_action(&manifest());
-    // The commit follows the durable clock: still valid within the deadline,
-    // refused past it, and never a clock regression of this handle.
     for (millis, accepted) in [(WITHIN_DEADLINE, true), (PAST_DEADLINE, false)] {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("cell.sqlite");
@@ -1553,7 +1520,6 @@ fn an_embedded_acceptance_rechecks_authority_and_only_a_bare_refusal_record_skip
         receipt,
     } = fixture(&dir.path().join("cell.sqlite"), "delivered");
     let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
-    // An embedded host prepares the acceptance itself, outside any action.
     let (_, _, acceptance) = cell
         .resolve_accepted_receipt(&reference(&digest), &manifest())
         .unwrap()
@@ -1577,15 +1543,12 @@ fn an_embedded_acceptance_rechecks_authority_and_only_a_bare_refusal_record_skip
             .expect("no pinned write")
     };
     let base = cell.commits().unwrap().len();
-    // Authority revoked between preparation and commit.
     cell.set_result_authorizer(Some(Box::new(Revoked)));
     let refused = cell.commit(apply(&acceptance)).unwrap_err();
     assert!(
         matches!(refused, CommitError::ReceiptNotAccepted { .. }),
         "{refused}"
     );
-    // Even a read-only acceptance, which writes nothing, is rechecked: only
-    // the refusal entry point skips it.
     let read_only = acceptance
         .commit::<FactEvent, JsonObject, JsonObject>(Vec::new(), Vec::new(), Vec::new())
         .expect("no pinned write");
@@ -1594,7 +1557,6 @@ fn an_embedded_acceptance_rechecks_authority_and_only_a_bare_refusal_record_skip
         matches!(refused, CommitError::ReceiptNotAccepted { .. }),
         "{refused}"
     );
-    // So are event-only and effect-only commits.
     let event = FactEvent::CommandEnqueued {
         command_id: "run-1/other".to_owned(),
         generation: 1,
@@ -1617,7 +1579,6 @@ fn an_embedded_acceptance_rechecks_authority_and_only_a_bare_refusal_record_skip
             "{refused}"
         );
     }
-    // A refusal record must name a pending Function delivery.
     for other in [
         Consumed::Result {
             command: CommandId("run-1/unknown".to_owned()),
@@ -1636,8 +1597,6 @@ fn an_embedded_acceptance_rechecks_authority_and_only_a_bare_refusal_record_skip
     assert_eq!(status(&cell, "run-1"), waiting());
     assert_eq!(cell.commits().unwrap().len(), base);
     assert_eq!(cell.pending_commands().unwrap().len(), 1);
-    // Bookkeeping events the host attaches join the final batch, so the
-    // refusal entry point refuses them too.
     let attached = cell
         .attributed(
             vec![norn_ir::runtime_object! { "type" => "test.bookkeeping" }],
@@ -1649,8 +1608,6 @@ fn an_embedded_acceptance_rechecks_authority_and_only_a_bare_refusal_record_skip
         "{attached}"
     );
     assert_eq!(cell.pending_commands().unwrap().len(), 1);
-    // The refusal record consumes the delivery without the recheck and
-    // applies nothing.
     cell.commit_result_refusal(acceptance.consumed)
         .expect("the refusal record consumes the delivery");
     assert_eq!(cell.pending_commands().unwrap().len(), 0);
@@ -1671,8 +1628,6 @@ fn a_losing_consumer_behind_a_later_sibling_clock_is_not_pending() {
     } = fixture(&path, "delivered");
     let digest = retain(&mut cell, &dispatched, &receipt).unwrap();
     let base = cell.commits().unwrap().len();
-    // Another handle, its clock later than this one's, consumes the
-    // delivery after this call resolved it and before this call commits.
     let mut sibling = open(&path, SCOPE, &[&receipt]);
     sibling.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
     let winner = confirm(&action, "run-1", &digest.0, "winner");
@@ -1711,7 +1666,6 @@ fn the_floor_classifier_meets_stale_generations_and_non_text_types() {
     answer.command_id = "plain-1".to_owned();
     let mut cell = open(&path, SCOPE, &[&answer]);
     let plain = CommandId("plain-1".to_owned());
-    // An ordinary command whose `payload.type` is a number.
     cell.commit(CellCommit {
         effects: vec![Effect::Perform(Command {
             id: plain.clone(),
@@ -1728,10 +1682,7 @@ fn the_floor_classifier_meets_stale_generations_and_non_text_types() {
     })
     .unwrap();
     assert!(cell.perform().unwrap().is_some());
-    // Another handle's clock passes this one's.
     advance_sibling(&path, &answer, WITHIN_DEADLINE);
-    // A stale generation, including one no SQL integer can store, meets the
-    // delivery check, not a clock regression or a range error.
     for generation in [9, 9_007_199_254_740_993, u64::MAX] {
         let stale = cell
             .commit(CellCommit {
@@ -1747,7 +1698,6 @@ fn the_floor_classifier_meets_stale_generations_and_non_text_types() {
             "{generation}: {stale}"
         );
     }
-    // A non-text `payload.type` is an ordinary delivery, consumed normally.
     cell.advance_to(LogicalTime::from_millis(WITHIN_DEADLINE));
     cell.commit(CellCommit {
         consumes: Some(Consumed::Result {

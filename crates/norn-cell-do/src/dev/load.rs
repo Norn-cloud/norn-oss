@@ -73,9 +73,6 @@ pub(crate) fn load(
     let mut cell: SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, NativeEngine> =
         SqliteCell::new(store, scope, |_| BTreeMap::new()).map_err(|error| error.to_string())?;
     let mut mapped: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    // Per file and dataset: rows, capture time and mapping time (µs), slowest
-    // page, pages read, and page rows captured (more than pages read when a
-    // page was split before a canonical object it repeats).
     let mut timing: BTreeMap<(String, String), [u128; 6]> = BTreeMap::new();
     for snapshot in &snapshots {
         let file = snapshot.path.display().to_string();
@@ -107,8 +104,6 @@ pub(crate) fn load(
                         .unwrap_or_default(),
                 );
             }
-            // A record no page carries (refused by the mapping, or a conflict
-            // or identity finding) answers as it does one by one.
             for (member, row) in ids.records.iter().zip(rows) {
                 let outcome = match outcomes.remove(member) {
                     Some(outcome) => outcome,
@@ -226,7 +221,6 @@ fn explain(reasons: &[norn_cell::QuarantineReason]) -> String {
                 .map
                 .as_ref()
                 .map_or_else(String::new, |map| format!(" (map {map}{field})"));
-            // A trusted operator's own report: the cell's refusal text too.
             let detail = reason
                 .detail
                 .as_ref()
@@ -359,7 +353,6 @@ mod tests {
             .map(|system| repo().join(format!("registry/packs/{system}/synthetic.json")))
             .collect();
         let (store, loaded) = load(store, scope, &paths).unwrap_or_else(|error| panic!("{error}"));
-        // Every row is read: 7 snapshot rows each, plus 6, 4 and 6 changes.
         let rows: u64 = loaded
             .files
             .iter()
@@ -381,7 +374,6 @@ mod tests {
                 .unwrap();
             assert_ne!(objects, [], "{object_type} has no records");
         }
-        // The holding's later change is its current state.
         let holdings = reader
             .list(norn_cell::MAIN_WORLD, "canon.Holding", 100)
             .unwrap();
@@ -394,7 +386,6 @@ mod tests {
             quantity.contains("180") && !quantity.contains("200"),
             "{quantity}"
         );
-        // Loading again lands nothing new.
         let (_store, again) = load(store, scope, &paths).unwrap();
         let newly: u64 = again
             .files

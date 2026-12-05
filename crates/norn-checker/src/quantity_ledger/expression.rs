@@ -93,9 +93,6 @@ fn refusal_error(refusal: ScaledIntegerRefusal, path: &str) -> LedgerAmountLower
 struct AffineExpression {
     constant: ScaledInteger,
     coefficients: BTreeMap<String, ScaledInteger>,
-    // This records syntactic/transitive dependency rather than inspecting the
-    // simplified coefficient map. Therefore `(x - x) * y` is still rejected
-    // as nonlinear instead of gaining authority through cancellation.
     depends_on_parameter: bool,
 }
 

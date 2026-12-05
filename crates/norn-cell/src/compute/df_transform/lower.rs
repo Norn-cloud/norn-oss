@@ -141,7 +141,6 @@ pub(super) fn lower(plan: &TransformPlan) -> Result<Lowered, CellError> {
             .nodes
             .get(id)
             .ok_or_else(|| refused(UNSUPPORTED_ENGINE))?;
-        // Every column of every node is a scalar of a lowered kind.
         for column in &node.schema.columns {
             kind(&column.ty)?;
         }
@@ -181,7 +180,6 @@ fn tree_expr(tree: &RowExpr, schema: &NodeSchema) -> Result<Expr, CellError> {
         RowExpr::Number(value) => number(value.as_str())?,
         RowExpr::Text(text) => lit(text.clone()),
         RowExpr::Column(column_name) => {
-            // Temporal values compare as instants, not text.
             if kind(&column(schema, column_name)?.ty)? == Kind::Timestamp {
                 return unsupported();
             }
@@ -549,7 +547,6 @@ fn lower_window(
                 }
                 windowed(shift(target))?
             }
-            // The sum as a window function over its frame, not an aggregate.
             (WindowFn::RunningSum, Some(target)) => {
                 Expr::WindowFunction(Box::new(WindowFunction::new(sum_udaf(), vec![target])))
                     .partition_by(partition.clone())

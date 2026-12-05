@@ -65,8 +65,6 @@ fn call(
 /// The flow with its one perform naming `function` (version 1), scoped to
 /// this cell, and installed by signing the server's words for it.
 fn install(cell: &Cell, function: &str) {
-    // Every mention of the tool (the command record and the rule's output
-    // schema) names `function` instead.
     let artifacts: Vec<Value> = serde_json::from_str(&LOWERED.replace(TOOL, function)).unwrap();
     let artifacts: Vec<Value> = artifacts
         .into_iter()
@@ -107,7 +105,6 @@ fn a_run_starts_once_and_reads_back_with_its_timeline() {
     assert_eq!(run["generation"], json!(1));
     assert_eq!(run["state"], json!("awaiting_retry_classify_attempt_1"));
     assert_eq!(run["terminal"], json!(false));
-    // The ask waits on a person: a state, not an error.
     assert_eq!(
         run["steps"],
         json!([{ "id": "classify", "label": "Classify the message", "kind": "decide",
@@ -178,7 +175,6 @@ fn starts_are_decided_by_the_declared_starters_and_refuse_with_typed_codes() {
         &json!({ "flow": FLOW_ID, "runId": "run-1", "as": "admin" }),
     );
     assert_eq!((status, &extra["code"]), (400, &json!("request.invalid")));
-    // Nothing committed: the refused run ids are free.
     assert_eq!(
         cell.get("/v1/runs/run-1", "", ADMIN).1["code"],
         json!("run.not_found")

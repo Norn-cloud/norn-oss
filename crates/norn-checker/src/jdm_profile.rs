@@ -257,8 +257,6 @@ pub(crate) fn validate_jdm_graph(
         .and_then(JsonValue::as_array);
     let excluded = screen_nodes(raw_nodes.unwrap_or_default(), &mut sink);
 
-    // Decode the graph without the screened-out nodes, so their content is
-    // not reported again.
     let mut admissible = graph.clone();
     if let JsonValue::Object(object) = &mut admissible
         && let Some(JsonValue::Array(nodes)) = object.get_mut("nodes")
@@ -292,7 +290,6 @@ fn screen_nodes(raw_nodes: &[JsonValue], sink: &mut Sink<'_>) -> BTreeSet<usize>
             .and_then(|object| object.get("type"))
             .and_then(JsonValue::as_string)
         else {
-            // A missing or non-string type is a decode finding.
             continue;
         };
         let path = format!("{}.type", node_path(index));
@@ -447,8 +444,6 @@ fn locate_decode_failure(
     excluded: &BTreeSet<usize>,
     sink: &mut Sink<'_>,
 ) {
-    // `serde` is not a dependency of this crate, so the decode is a macro
-    // rather than a function generic over `DeserializeOwned`.
     macro_rules! decode {
         ($ty:ty, $value:expr, $path:expr, $sink:expr) => {{
             let path: String = $path;
@@ -494,7 +489,6 @@ fn check_graph(graph: &JdmGraph, dependencies: &[ArtifactDependency], sink: &mut
     let before = sink.diagnostics.len();
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, node) in graph.nodes.iter().enumerate() {
-        // The first occurrence of an id is the node its edges resolve to.
         if by_id.contains_key(node.id()) {
             sink.push(
                 codes::JDM_DUPLICATE_ID,
@@ -951,8 +945,6 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
         &format!("{content}.inputField"),
         sink,
     );
-    // Cells are keyed by column id across inputs and outputs, so the ids are
-    // unique across both.
     let mut seen = BTreeSet::new();
     let columns =
         body.inputs
@@ -987,9 +979,6 @@ fn check_table(content: &str, body: &JdmDecisionTableContent, sink: &mut Sink<'_
         |index| format!("{content}.rules[{index}]._id"),
         sink,
     );
-    // Column id → whether its cells are unary tests (an input column with a
-    // field), standard boolean expressions (an input column without one), or
-    // output expressions.
     let unary: BTreeMap<&str, bool> = body
         .inputs
         .iter()
@@ -1172,9 +1161,6 @@ pub(crate) fn validate_rule_contract(
                     unions: ClosedSchemaUnions::Nullable,
                 },
             );
-            // Both contracts exchange records: the root is a closed object,
-            // never a scalar or list (a missing or unsupported type is
-            // reported by the closed-schema check above).
             if let Some(root_type) = schema
                 .as_object()
                 .and_then(|object| object.get("type"))
@@ -1346,7 +1332,6 @@ pub fn check_sub_decision_closures(
         for reference in sub_decisions(&graph) {
             let pointer = format!("/payload/graph/nodes/{}/content/key", reference.node);
             let Some(target) = pool.target(artifact, reference.key) else {
-                // Undeclared (T2) or unresolved (the resolver) elsewhere.
                 continue;
             };
             if let Some(JdmNode::DecisionNode { content, .. }) = graph.nodes.get(reference.node)
@@ -1590,14 +1575,7 @@ pub fn rule_closure<'a>(
     };
     let pool = Pool::new(artifacts, base);
     let mut members: BTreeMap<&'a str, &'a ArtifactEnvelope> = BTreeMap::new();
-    // The deepest depth each key has been scheduled at. A key is expanded
-    // again only on a strictly deeper path, which the depth bound may
-    // refuse, so each of at most MAX_SUB_DECISION_CLOSURE + 1 graphs is
-    // decoded at most MAX_SUB_DECISION_DEPTH + 1 times, however many
-    // references share it. Depths rise strictly along any path, so a cycle
-    // is still walked back to its start (Cycle) or past the bound (Bound).
     let mut scheduled: BTreeMap<&'a str, usize> = BTreeMap::new();
-    // (rule, depth of rule, keys on the path to it)
     let mut stack: Vec<(&'a ArtifactEnvelope, usize, Vec<&'a str>)> =
         vec![(root, 0, vec![root.artifact_id.as_str()])];
     while let Some((owner, depth, path)) = stack.pop() {
@@ -1803,10 +1781,8 @@ mod tests {
 
     #[test]
     fn a_unique_table_is_admitted_only_when_proved_disjoint() {
-        // Disjoint and total: admitted.
         let disjoint = unique_payload(&["tier == 'a'", "tier == 'b' or tier == 'c'"], &finite());
         assert_eq!(unique_codes(&disjoint).len(), 0);
-        // tier a and vip overlap at {tier: a, vip: true}: refused with the witness.
         let overlapping = unique_payload(&["tier == 'a'", "vip"], &finite());
         let mut found = Vec::new();
         super::check_unique_tables(&overlapping, &mut found, Some("t.rule"));
@@ -1822,14 +1798,12 @@ mod tests {
             "{}",
             found[0].message
         );
-        // An unbounded number input cannot be decided: Unknown, refused, never a pass.
         let unbounded = unique_payload(
             &["amount > 100", "amount <= 100"],
             &json!({"type": "object", "additionalProperties": false, "required": ["amount"],
                 "properties": {"amount": {"type": "number"}}}),
         );
         assert_eq!(unique_codes(&unbounded), [codes::JDM_UNIQUE_UNPROVED]);
-        // A table whose input is not the rule input is Unknown too.
         let mut detached = disjoint;
         if let Some(norn_ir::JsonValue::Object(graph)) = detached.get_mut("graph")
             && let Some(norn_ir::JsonValue::Array(edges)) = graph.get_mut("edges")
@@ -1867,7 +1841,6 @@ mod tests {
     #[test]
     fn rule_ir_v2_switch_default_rules() {
         let statements = format!("payload.graph.nodes[{ROUTE}].content.statements");
-        // The default is not last under `first`.
         let mut rule = decide();
         rule["payload"]["graph"]["nodes"][ROUTE]["content"]["statements"] = json!([
             { "id": "stocked", "condition": "" },
@@ -1878,11 +1851,9 @@ mod tests {
             codes::JDM_SWITCH_DEFAULT,
             &format!("{statements}[0].condition"),
         );
-        // Under `collect` the default may come first: it is always taken.
         rule["payload"]["graph"]["nodes"][ROUTE]["content"]["hitPolicy"] = json!("collect");
         assert_eq!(findings(rule), []);
 
-        // Two defaults.
         let mut rule = decide();
         rule["payload"]["graph"]["nodes"][ROUTE]["content"]["statements"][0]["condition"] =
             json!("");
@@ -1895,7 +1866,6 @@ mod tests {
             "{found:?}"
         );
 
-        // `isDefault` on a conditional branch.
         let mut rule = decide();
         rule["payload"]["graph"]["nodes"][ROUTE]["content"]["statements"][0]["isDefault"] =
             json!(true);
@@ -1908,7 +1878,6 @@ mod tests {
 
     #[test]
     fn rule_ir_v2_edge_direction_and_handles() {
-        // A switch edge without a handle.
         let mut rule = decide();
         rule["payload"]["graph"]["edges"][3]
             .as_object_mut()
@@ -1923,7 +1892,6 @@ mod tests {
             "{found:?}"
         );
 
-        // An edge into the input node and one out of the output node.
         let mut rule = decide();
         rule["payload"]["graph"]["edges"]
             .as_array_mut()
@@ -1940,7 +1908,6 @@ mod tests {
             );
         }
 
-        // No input node at all.
         let mut rule = decide();
         rule["payload"]["graph"]["nodes"][0]["type"] = json!("expressionNode");
         rule["payload"]["graph"]["nodes"][0]["content"] = json!({ "expressions": [] });
@@ -1964,7 +1931,6 @@ mod tests {
             "payload.graph.nodes[1].content.expressions[0].key",
         );
 
-        // A decide input record without the event member.
         let mut rule = decide();
         let input = &mut rule["payload"]["inputSchema"];
         input["properties"]
@@ -1978,7 +1944,6 @@ mod tests {
             "payload.inputSchema.properties",
         );
 
-        // A sub_decision graph has free records; `contract` is closed.
         let mut rule = decide();
         rule["payload"]["contract"] = json!("sub_decision");
         assert_eq!(findings(rule.clone()), []);
@@ -1992,7 +1957,6 @@ mod tests {
 
     #[test]
     fn rule_ir_v2_closure_size_is_bounded() {
-        // One graph calling MAX + 1 distinct sub-decisions, each a leaf.
         let leaf: Value = serde_json::from_str(PRIORITY).expect("fixture should parse");
         let mut artifacts = Vec::new();
         let mut root = decide();
@@ -2084,11 +2048,9 @@ mod tests {
         ];
         let closure = super::rule_closure(&set, &[], "demo.pricing").expect("chain resolves");
         assert_eq!(keys(&closure), ["demo.discount@1", "demo.tier@1"]);
-        // A standalone rule has an empty closure, and its own identity.
         let leaf = super::rule_closure(&set, &[], "demo.tier").expect("leaf resolves");
         assert_eq!(leaf.sub_decisions.len(), 0);
         assert_ne!(leaf.digest, closure.digest);
-        // The digest is exactly the rule set: stable, and moved by any member.
         assert_eq!(
             super::rule_closure(&set, &[], "demo.pricing")
                 .expect("again")
@@ -2105,7 +2067,6 @@ mod tests {
                 .digest,
             closure.digest
         );
-        // Installed base rules resolve too.
         let base = super::rule_closure(&set[..1], &set[1..], "demo.pricing").expect("base");
         assert_eq!(keys(&base), keys(&closure));
     }

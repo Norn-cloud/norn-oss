@@ -24,8 +24,6 @@ use norn_testkit::{DeciderModel, DecisionShape, Prediction, Settings, StateOf, c
 
 type Owner = u8;
 
-// ------------------------------------------------------------------ model
-
 /// The pre-extraction verdict for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdict {
@@ -46,12 +44,9 @@ fn reference(model: &Model, request: &VersionedActionRequest<Owner>) -> Verdict 
     if request.transition_id.trim().is_empty() || request.binding.input_sha256.trim().is_empty() {
         return Verdict::Reject("invalid_identity");
     }
-    // The engine always supplies a non-empty effect digest (it computes it);
-    // the kernel refuses an empty one rather than commit an unreplayable id.
     if request.binding.effect_sha256.trim().is_empty() {
         return Verdict::Reject("invalid_identity");
     }
-    // (No other protocol exists in this model.)
     if let Some((input, effect)) = model.receipts.get(&request.transition_id) {
         if *input != request.binding.input_sha256
             || effect.is_empty()
@@ -128,8 +123,6 @@ fn request() -> BoxedStrategy<VersionedActionRequest<Owner>> {
     )
         .prop_map(
             |(transition_id, input, effect, guards, mutation_owners, idempotency_key, exact)| {
-                // Usually precondition every mutated owner at a small version
-                // so commits happen; `guards` add duplicates, extras, and gaps.
                 let mut preconditions: Vec<_> = if exact {
                     mutation_owners
                         .iter()
@@ -333,8 +326,6 @@ fn action_command_scope_fails_closed_before_identity_fields() {
     }
 }
 
-// ------------------------------------------------- authorization stage
-
 /// A shell that records which checks the kernel asked for, in order.
 struct RecordingShell {
     integrity: Result<(), &'static str>,
@@ -392,7 +383,6 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
         last_commit_logical_time: Some(100),
     };
 
-    // A mismatched binding is refused before any shell check.
     let mut s = shell(Err("integrity"), Err("denied"));
     assert_eq!(
         decide_authorized(&recorded, &request("b", 50), &mut s),
@@ -402,13 +392,11 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
     );
     assert_eq!(s.log.len(), 0);
 
-    // An exact retry verifies the recorded receipt first...
     let mut s = shell(Err("integrity"), Ok(1));
     assert_eq!(
         decide_authorized(&recorded, &request("a", 150), &mut s),
         Err(AuthorizedRejection::Shell("integrity"))
     );
-    // ...then time monotonicity, then re-authorizes before replaying.
     let mut s = shell(Ok(()), Ok(1));
     assert_eq!(
         decide_authorized(&recorded, &request("a", 50), &mut s),
@@ -427,7 +415,6 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
     );
     assert_eq!(s.log, ["verify", "authorize"]);
 
-    // A fresh transition id: protocol ownership, then time, then authorization.
     let mut fresh = AuthorizedActionState {
         existing: None,
         ..recorded

@@ -126,7 +126,6 @@ fn collect_applicable_type_props(
                     }
                 }
             } else {
-                // Unknown resource type in partial artifact set: fail closed for all scoped props.
                 for prop in scoped_props {
                     push_fact(facts, "type_applicable_prop", vec![s(ty_name), s(prop)]);
                 }

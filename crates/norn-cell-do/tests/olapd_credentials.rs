@@ -253,18 +253,14 @@ fn a_cells_credential_reaches_nothing_of_another_cell_and_cannot_tell_it_exists(
     );
     let as_a = |op: &str, body: &str| daemon.by(&host, &a, op, body);
     let as_b = |op: &str, body: &str| daemon.by(&host, &b, op, body);
-
-    // B exists and holds a mirror at commit 3, written with B's own credential.
     assert_eq!(status(&as_b("frontier", &frontier(&b))), "200");
     let synced = as_b("sync", &sync(&b, 0, 3));
     assert_eq!(status(&synced), "200", "{}", body(&synced));
     assert_eq!(body(&as_b("frontier", &frontier(&b))), r#"{"frontier":3}"#);
-    // A's credential is good for A.
     assert_eq!(body(&as_a("frontier", &frontier(&a))), r#"{"frontier":0}"#);
 
     let uniform = refused(&daemon);
     assert_eq!(status(&uniform), "401");
-    // Every body below parses: a refusal is the tenant check, never a 400.
     serde_json::from_str::<norn_cell::analytics::ExportRequest>(&export(&b)).unwrap();
     serde_json::from_str::<norn_cell::analytics::SyncRequest>(&sync(&b, 3, 9)).unwrap();
     assert_eq!(
@@ -289,7 +285,6 @@ fn a_cells_credential_reaches_nothing_of_another_cell_and_cannot_tell_it_exists(
             "{op}"
         );
     }
-    // Nothing was written or opened: B is still at 3, the vacant scope has no database.
     assert_eq!(body(&as_b("frontier", &frontier(&b))), r#"{"frontier":3}"#);
     assert!(daemon.database_exists(&b) && !daemon.database_exists(&vacant));
 }
@@ -330,15 +325,12 @@ fn a_rotated_out_key_is_refused_and_rotation_needs_no_restart() {
     let ask = |credential: &str| daemon.call("frontier", credential, &frontier(&a));
     assert_eq!(status(&ask(&by_old)), "200");
     assert_eq!(ask(&by_new), uniform, "not yet added");
-    // Overlap: both keys verify while the host moves to the new one.
     write_keyring(&daemon.keys, &[&old, &new]);
     assert_eq!(status(&ask(&by_old)), "200");
     assert_eq!(status(&ask(&by_new)), "200");
-    // The old key is rotated out: its credentials are refused at once.
     write_keyring(&daemon.keys, &[&new]);
     assert_eq!(ask(&by_old), uniform);
     assert_eq!(status(&ask(&by_new)), "200");
-    // A keyring the daemon cannot read refuses every call; none falls back.
     std::fs::remove_file(&daemon.keys).unwrap();
     assert_eq!(ask(&by_new), uniform);
     std::fs::write(&daemon.keys, "not a keyring\n").unwrap();
@@ -360,7 +352,6 @@ fn the_shared_token_is_retired_and_a_keyring_is_required() {
         })
     };
     assert!(with(vec![("NORN_OLAP_KEYS_FILE", keys.clone().into())]).is_ok());
-    // OLAP-05: present is present: an empty or non-UTF-8 value refuses too.
     let not_utf8 = {
         use std::os::unix::ffi::OsStringExt as _;
         OsString::from_vec(vec![b'x', 0xff, 0xfe])
@@ -404,8 +395,6 @@ fn the_exchange_mints_each_call_for_its_own_tenant() {
     assert!(exchange.call(&call).is_none(), "the host performs it");
     let pending = exchange.take_pending(NOW).unwrap();
     let credential = pending.credential.unwrap();
-    // OLAP-03: bound to the call's operation and the body the host sends,
-    // not to the call's own `digest` field.
     let sent = body_digest(pending.body.as_bytes());
     assert_eq!(keyring.verify(&credential, "frontier", &sent, NOW), Ok(a));
     assert!(keyring.verify(&credential, "sync", &sent, NOW).is_err());
@@ -435,13 +424,11 @@ fn a_credential_is_good_for_its_own_operation_and_body_only() {
     let a = tenant("org_a/prod");
     let uniform = refused(&daemon);
     let read = mint(&host, &a, "frontier", &frontier(&a));
-    // Another operation (a write), and another body for the same operation.
     assert_eq!(daemon.call("sync", &read, &sync(&a, 0, 3)), uniform);
     let staging =
         json!({ "tenant": &a, "world": "staging", "tables": [], "modelPin": "m" }).to_string();
     assert_eq!(daemon.call("frontier", &read, &staging), uniform);
     assert_eq!(daemon.call("export", &read, &export(&a)), uniform);
-    // Nothing was written; the request it was minted for still answers.
     assert_eq!(
         body(&daemon.call("frontier", &read, &frontier(&a))),
         r#"{"frontier":0}"#
@@ -467,7 +454,6 @@ fn malformed_bodies_and_unknown_routes_are_refused_before_routing() {
         ("nosuch", frontier(&a)),
         ("", frontier(&a)),
     ] {
-        // Garbage, and a real credential minted for another request: alike.
         assert_eq!(
             daemon.post(op, Some("Bearer nonsense"), &body),
             uniform,
@@ -480,8 +466,6 @@ fn malformed_bodies_and_unknown_routes_are_refused_before_routing() {
             "{op} {body}"
         );
     }
-    // Minted for exactly the request, but the scope fails: still the 401,
-    // never the 400 or 404 the parse or the router would give.
     for (op, body) in [
         ("frontier", "not json".to_owned()),
         ("frontier", json!({ "world": WORLD }).to_string()),
@@ -490,16 +474,12 @@ fn malformed_bodies_and_unknown_routes_are_refused_before_routing() {
     ] {
         assert_eq!(daemon.by(&host, &a, op, &body), uniform, "{op} {body}");
     }
-    // Any method but POST, whatever the credential without a matching scoped body.
     let get = |authorization: Option<&str>| daemon.send("GET", "frontier", authorization, "");
     assert_eq!(get(None), uniform);
     assert_eq!(
         get(Some(&format!("Bearer {}", mint(&host, &a, "frontier", "")))),
         uniform
     );
-    // Only the cell's own credential for that exact request and tenant gets
-    // past the scope to the router and the typed parse; non-POST still gets 404
-    // and opens no tenant database.
     let signed_frontier = frontier(&a);
     let signed_auth = format!("Bearer {}", mint(&host, &a, "frontier", &signed_frontier));
     assert_eq!(
@@ -687,8 +667,6 @@ fn overlapping_store(objects: Vec<(String, Vec<u8>)>) -> SocketAddr {
                 stream.write_all(&bytes[..half]).unwrap();
                 stream.flush().unwrap();
                 barrier.wait();
-                // Let the daemon write every first half before any second half.
-                std::thread::sleep(Duration::from_millis(300));
                 stream.write_all(&bytes[half..]).unwrap();
             });
         }
@@ -760,7 +738,6 @@ fn concurrent_landings_of_the_same_load_never_share_bytes() {
     let (on, minting) = (&daemon, &host);
     let answers: Vec<Vec<u8>> = std::thread::scope(|scope| {
         let ((a_of, a_body), (b_of, b_body)) = (&loads[0], &loads[1]);
-        // Both loads are in flight before either is awaited.
         let first = scope.spawn(move || on.by(minting, a_of, "land", a_body));
         let second = scope.spawn(move || on.by(minting, b_of, "land", b_body));
         vec![first.join().unwrap(), second.join().unwrap()]
@@ -966,7 +943,6 @@ fn a_store_never_removes_a_landing_made_while_it_finishes() {
     assert_eq!(status(&answer), "200", "{}", body(&answer));
     let landed_a: LandResponse = serde_json::from_str(&body(&answer)).unwrap();
     assert_ne!(landed_a.attempt.len(), 0, "the daemon names the attempt");
-    // Landing B, run inside store A's window.
     let land_b = land_request(&of, format!("http://{}/b.csv", store.addr), &bytes_b);
     let reused = LandRequest {
         attempt: landed_a.attempt.clone(),
@@ -1044,8 +1020,6 @@ fn a_store_during_a_download_leaves_the_download_intact() {
         by_at(addr, &issuer("k1", 7), &landing_of, "land", &landing_body)
     });
     started.recv().unwrap();
-    // The download is half written. A racing store can know only the
-    // attempt's directory; it names that and the landing.
     let [token] = <[String; 1]>::try_from(daemon.attempts(&of)).unwrap();
     let file = |sha: &str| norn_cell::analytics::LandedFile {
         sha256: sha.repeat(32),
@@ -1102,7 +1076,6 @@ fn a_store_during_a_download_leaves_the_download_intact() {
         &serde_json::to_string(&store_request(store.addr, &land, &landed)).unwrap(),
     );
     assert_eq!(status(&stored), "200", "{}", body(&stored));
-    // A replay of the finished store answers alike and removes nothing.
     let replayed = daemon.by(
         &host,
         &of,

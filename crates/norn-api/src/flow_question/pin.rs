@@ -630,13 +630,10 @@ fn collect_closure_artifact_refs(
     let entity_id_to_type = entity_artifact_types(artifacts)?;
     let mut graph = ClosureGraph::new(seed_types);
 
-    // Fixed-point graph traversal bounded by artifact count + 2 passes.
     let max_passes = artifacts.len().saturating_add(2);
     for _ in 0..max_passes {
         let mut changed = false;
 
-        // 1. Follow explicit `ArtifactEnvelope.dependencies` from every
-        //    already-included artifact.
         let current_indices: Vec<usize> = graph.included_indices.iter().copied().collect();
         for idx in current_indices {
             if let Some(artifact) = artifacts.get(idx) {
@@ -651,8 +648,6 @@ fn collect_closure_artifact_refs(
             }
         }
 
-        // 2. Inspect every artifact via its typed IR root to discover edges
-        //    into/out of the current closure.
         for (idx, artifact) in artifacts.iter().enumerate() {
             if visit_artifact(
                 model,
@@ -830,13 +825,9 @@ fn visit_entity(
             }
         }
         EntityRoot::V2Markings(_) => {
-            // Marking catalogs govern cell-wide disclosure on every read.
             changed |= graph.include(idx, artifact);
         }
-        EntityRoot::V2PropertyTypes(_) => {
-            // Included via explicit `ArtifactEnvelope.dependencies` edges from
-            // referencing entities.
-        }
+        EntityRoot::V2PropertyTypes(_) => {}
     }
     Ok(changed)
 }
@@ -1117,7 +1108,6 @@ mod tests {
             Some(bindings.clone())
         );
 
-        // Second connection to the same connector changes the effective pin set.
         put_connection(
             &mut cell,
             "conn-1b",
@@ -1135,8 +1125,6 @@ mod tests {
             connector_id: Some("erpnext.bound.connector".to_owned()),
         }));
 
-        // Host-configured bindings carry configured connector_id even without
-        // persisted rows, and override persisted mapping_id / connector_id.
         let configured = BTreeSet::from([
             ConnectionBindingPin {
                 connection_id: "cfg-only".to_owned(),

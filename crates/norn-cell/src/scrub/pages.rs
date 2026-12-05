@@ -25,7 +25,6 @@ impl<T> Clone for ScrubPages<T> {
 
 impl<T> Drop for ScrubPages<T> {
     fn drop(&mut self) {
-        // Release an unshared chain iteratively, including very long records.
         let mut page = self.0.take();
         while let Some(owned) = page.and_then(std::sync::Arc::into_inner) {
             let mut previous = owned.previous;

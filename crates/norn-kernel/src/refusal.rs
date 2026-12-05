@@ -463,7 +463,6 @@ fn invariant_reason(
         norn_ir::DataQualityOutcome::NotSatisfied => "not_satisfied",
         norn_ir::DataQualityOutcome::NonBoolean { .. } => "non_boolean",
         norn_ir::DataQualityOutcome::EvaluationFailed { .. } => "evaluation_failed",
-        // Non-runtime outcomes carry no unproven observed values into a refusal.
         norn_ir::DataQualityOutcome::ObservedOutOfBand { .. }
         | norn_ir::DataQualityOutcome::InvalidTemporalObservation { .. }
         | norn_ir::DataQualityOutcome::IdentityProjectionIsolation { .. }

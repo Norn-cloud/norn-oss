@@ -46,8 +46,6 @@ type Committed = ActionTransitionCommitted<Owner>;
 
 const OWNERS: u8 = 4;
 
-// ------------------------------------------------------------- generators
-
 fn version() -> BoxedStrategy<u64> {
     prop_oneof![
         6 => 0_u64..3,
@@ -241,8 +239,6 @@ fn concretize(initial: &Slice, plans: &[Plan]) -> Vec<Turn<Request>> {
         .collect()
 }
 
-// ----------------------------------------------------- action-level laws
-
 /// The action decider's types; mutants below implement it too.
 trait ActionDecider:
     Decider<
@@ -303,8 +299,6 @@ fn decision_laws<D: ActionDecider>(
     let request = &turn.input;
     let verdict = decider.decide(before, request, &turn.observations);
 
-    // Observation independence: time, entropy, and world never change an
-    // authority decision.
     for alternative in alternative_worlds(&turn.observations) {
         prop_assert_eq!(
             &decider.decide(before, request, &alternative),
@@ -321,7 +315,6 @@ fn decision_laws<D: ActionDecider>(
         prop_assert!(decision.events.len() <= 1 && decision.effects.is_empty());
     }
 
-    // CAS: a commit happens only when every precondition matches.
     if let Some(event) = committed {
         for precondition in &request.preconditions {
             prop_assert_eq!(
@@ -334,7 +327,6 @@ fn decision_laws<D: ActionDecider>(
                 event
             );
         }
-        // Overflow: no commit for an owner already at u64::MAX.
         for owner in &request.mutation_owners {
             prop_assert!(
                 before.owner_version(owner) < u64::MAX,
@@ -374,7 +366,6 @@ fn transition_laws<D: ActionDecider>(
     };
     let after = accepted.state;
 
-    // Monotonicity: exactly the committed owners move, each by exactly one.
     let owners: BTreeSet<_> = before
         .owner_versions
         .keys()
@@ -400,7 +391,6 @@ fn transition_laws<D: ActionDecider>(
     }
 
     if accepted.events.is_empty() {
-        // An accepted turn with no events is an exact replay.
         prop_assert_eq!(
             &after,
             before,
@@ -417,7 +407,6 @@ fn transition_laws<D: ActionDecider>(
         return Ok(after);
     }
 
-    // Idempotency: the same request again is a pure replay...
     let again = replay_turn(request);
     let retried = step(
         decider,
@@ -434,7 +423,6 @@ fn transition_laws<D: ActionDecider>(
         request,
         retried
     );
-    // ...a different binding on the same transition id never commits...
     let mut rebound = request.clone();
     rebound.binding.input_sha256.push_str("-changed");
     prop_assert!(
@@ -443,7 +431,6 @@ fn transition_laws<D: ActionDecider>(
             .is_err(),
         "law violated (idempotency): a changed binding on a committed transition id was not refused"
     );
-    // ...and the bound idempotency key never commits under a new id.
     let mut fresh_id = request.clone();
     fresh_id.transition_id.push_str("-fresh");
     prop_assert!(
@@ -488,8 +475,6 @@ fn caught<T: fmt::Debug>(result: Result<(), TestError<T>>) -> String {
         Ok(()) => unreachable!("the mutant was not caught"),
     }
 }
-
-// -------------------------------------------------------- the laws, green
 
 #[test]
 fn psm_versioned_action_obeys_model_free_laws_from_any_slice() {
@@ -588,8 +573,6 @@ fn psm_versioned_action_generators_reach_every_verdict() {
         );
     }
 }
-
-// ------------------------------------------------ action mutants, caught
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActionMutant {
@@ -804,8 +787,6 @@ fn authorized_laws(decide: AuthorizedFn, case: &AuthorizedCase) -> Result<(), Te
     };
     let (mut first, mut second) = (shell(), shell());
     let outcome = decide(&case.state, &case.request, &mut first);
-    // Purity: the same slice, request, and shell verdicts give the same
-    // outcome after the same shell calls.
     prop_assert_eq!(
         &outcome,
         &decide(&case.state, &case.request, &mut second),
@@ -932,7 +913,6 @@ fn psm_versioned_action_u64_max_edges() {
     assert_eq!(accepted.state.owner_version(&1), u64::MAX);
     assert_eq!(accepted.state.owner_version(&0), u64::MAX);
     assert_eq!(accepted.effects, []);
-    // Now owner 1 is at u64::MAX too: the same bump overflows.
     let mut again = request(1);
     again.transition_id = "t2".into();
     again.idempotency_key = "k2".into();

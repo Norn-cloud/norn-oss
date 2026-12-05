@@ -488,7 +488,6 @@ mod wedge {
         assert_eq!(reasons[0].code, "mapping.runtime.invalid_record");
         assert_eq!(reasons[0].field.as_deref(), Some("quantity"));
 
-        // ERPNext updates its own `cost_currency` to EUR after Shopify's gap row.
         let mut erp_eur =
             find_snapshot_row("erpnext", "Warehouse Lot Balance", "custom_norn_ref", NORTH);
         erp_eur["cost_currency"] = json!("EUR");
@@ -510,7 +509,6 @@ mod wedge {
             "Shopify declared a gap on cost_currency; ERPNext updating its own currency must not hallucinate a disagreement"
         );
 
-        // Odoo now reports GBP -> disagreement attributes ERPNext ("EUR") vs Odoo ("GBP").
         let mut odoo_gbp = find_snapshot_row("odoo", "stock.quant", "x_norn_ref", NORTH);
         odoo_gbp["cost_currency"] = json!("GBP");
         odoo_gbp["write_date"] = json!("2026-11-05T09:00:00Z");
@@ -638,15 +636,11 @@ mod wedge {
     fn wedge1b_deletion_tombstone_stops_disagreement_walkback() {
         const SOUTH: &str = "demo/holding/owner/south/gold";
         let dir = tempfile::tempdir().expect("tempdir");
-        // Default `cost_currency = "USD"` so Shopify's gap recreation lands with a
-        // non-null `"USD"` directly after the tombstone (no native write in between).
         let mut cell = open_three_systems_with(&dir.path().join("wedge1b.sqlite"), |artifacts| {
             set_holding_currency_default(artifacts, "USD");
         });
         load_snapshot(&mut cell, "erpnext");
 
-        // NORTH: delete (v1 -> tombstone v2), recreate via Shopify gap (v3 gets
-        // default `"USD"` and `quantity_basis = available`), then Odoo reports `"EUR"`.
         commit_write(
             &mut cell,
             "canon.Holding",
@@ -704,8 +698,6 @@ mod wedge {
             ("synthetic-odoo", None),
         );
 
-        // Positive control (SOUTH, no tombstone): ERPNext `"USD"` -> Shopify gap ->
-        // Odoo `"EUR"` walks back across the gap and attributes ERPNext vs Odoo.
         assert_positive_gap_walkback(&mut cell, SOUTH);
     }
 
@@ -824,15 +816,11 @@ mod wedge {
         let exact_raw = raw_envelope("erpnext", &alias, "ev-redeliver", "1", &row, 50_000);
         let (_, first_fresh, first_outcome) = ingest_envelope(&mut cell, &exact_raw, &input);
         assert!(first_fresh && first_outcome == MappingOutcome::Landed);
-        // Exact redelivery of the identical raw envelope is idempotent.
         let (_, fresh, outcome) = ingest_envelope(&mut cell, &exact_raw, &input);
         assert!(!fresh && outcome == MappingOutcome::AlreadyLanded);
-        // Advance IVM to the landed commit before injecting the inbox-only conflict
-        // so the conflict must invalidate IVM with zero ledger advancement.
         let _ = assert_ivm_matches_recompute(&cell, &plan, &mut view, &ctx, "pre-conflict sync");
         let commits_before_conflict = cell.store().export_commit_count().expect("commits");
 
-        // FEED-CONFLICT: same event_id ("ev-redeliver"), tampered quantity.
         let mut tampered = row;
         tampered["quantity"] = json!("999");
         let tampered_raw = raw_envelope("erpnext", &alias, "ev-redeliver", "1", &tampered, 51_000);
@@ -855,7 +843,6 @@ mod wedge {
             assert_ivm_matches_recompute(&cell, &plan, &mut view, &ctx, "inbox feed conflict");
         assert!(after_conflict.exclusions.contains_key(NORTH) && !after_conflict.complete);
 
-        // Replay of the exact tampered envelope adds no duplicate finding.
         let before_count = cell
             .store()
             .read()
@@ -969,7 +956,6 @@ mod wedge {
                 .map(|(_, r)| r.totals[0].canonical())
         };
         assert_eq!(bucket_total("2026-10-19").as_deref(), Some("250"));
-        // Nov 9 carries south (200 from Nov 1) + north (140 from Nov 10) = 340.
         assert_eq!(bucket_total("2026-11-09").as_deref(), Some("340"));
     }
 
@@ -1172,7 +1158,6 @@ mod wedge {
             )
             .expect("k1 answer");
 
-        // Late correction adjusts NORTH 200 -> 185 on same effective date (2026-11-01).
         let mut corrected =
             find_snapshot_row("erpnext", "Warehouse Lot Balance", "custom_norn_ref", NORTH);
         corrected["quantity"] = json!("185");
@@ -1213,7 +1198,6 @@ mod wedge {
                 |_| Ok(true),
             )
             .expect("k2 answer");
-        // 2026-10-26 week carries north (185) + south (200) = 385 (delta -15 from K1's 400).
         let k2_oct26 = k2_answer
             .result
             .rows
@@ -1694,7 +1678,6 @@ mod wedge {
             "wedge7c-v1",
         );
 
-        // Record an open ancestor finding pinned at definitions_version = 1.
         let crm_input =
             account_mapping_input("crm.feed.mapping", "Account", "2026-11-03T00:00:00Z");
         let bad_base = json!({"id": "ACCT-MIG", "name": "INVALID"});
@@ -1718,8 +1701,6 @@ mod wedge {
                 .is_none()
         );
 
-        // Upgrade to definitions v2 introducing subtype `billing.EnterpriseAccount`,
-        // delete base incarnation (v1 -> tombstone v2), and recreate as the subtype.
         upgrade_and_delete_base_account(&mut cell, &v2, "ACCT-MIG");
         let billing_input = account_mapping_input(
             "billing.feed.mapping",
@@ -1751,7 +1732,6 @@ mod wedge {
                 .is_none()
         );
 
-        // Fix the ancestor property on the subtype -> v1 ancestor finding resolves.
         let fixed = json!({"id": "ACCT-MIG", "name": "Acme Valid", "credit_limit": "500.00"});
         let raw_sub_good = raw_envelope("billing", "ACCT-MIG", "ev-sub-good", "2", &fixed, 12_000);
         assert_eq!(

@@ -66,7 +66,6 @@ fn digest(scope: &str, world: &str, body: &str) -> Result<String, CellError> {
             .saturating_add(scope.len())
             .saturating_add(world.len())
             .saturating_add(body.len())
-            // Quotes, commas and the escapes a body's own quotes take.
             .saturating_add(256),
     );
     for (index, part) in [PREFIX, scope, world, body].into_iter().enumerate() {
@@ -321,8 +320,6 @@ pub(crate) fn decode_event(
     Ok(event)
 }
 
-// Include the actual referenced byte length before budgeted readers materialize
-// an event. The physical placeholder length is conservatively charged as well.
 pub(crate) const EVENT_BYTES: &str = r#"(COALESCE(octet_length("event"),0) + COALESCE((
     SELECT octet_length(b."body") FROM "_norn_ledger_payload" AS p
     JOIN "_norn_payload" AS b ON b."hash"=p."hash"
@@ -465,8 +462,6 @@ fn pack(
     scope_checked: &mut bool,
 ) -> Result<Value, CellError> {
     if body.text.len() >= MIN_BYTES || field == "ddlSql" {
-        // `scope` and `world` are normalized (`encode_export`), so this is
-        // the address `store` would compute again.
         let hash = digest(scope, world, &body.text)?;
         let exists = engine
             .query_optional(
@@ -585,7 +580,6 @@ pub(crate) fn encode_export(
         &mut Vec::new(),
         &mut references,
         &mut stored,
-        // A stored body checks the bound scope first, once per record.
         &mut false,
     )?;
     let mut inline = String::with_capacity(canonical.len());
@@ -598,7 +592,6 @@ pub(crate) fn encode_export(
     inline.push_str(canonical.get(at..).ok_or_else(corrupt)?);
     #[cfg(debug_assertions)]
     {
-        // The former path's bodies and inline value, from the parsed text.
         let value: Value = serde_json::from_str(canonical)?;
         let body = bodies(&value)?;
         debug_assert!(
@@ -639,7 +632,6 @@ fn encode_parsed(
         "",
         &mut Vec::new(),
         &mut references,
-        // A stored body checks the bound scope first, once per record.
         &mut false,
     )?;
     let inline = canonical_json(&inline)?;
@@ -726,8 +718,6 @@ fn span_at(text: &str, bytes: &[u8], start: usize, depth: usize) -> Option<(Span
             {
                 end = next(end)?;
             }
-            // The former path reads this number through the runtime value's
-            // own parse; one it refuses is refused there.
             Value::from_json_text(text.get(start..end)?).ok()?;
             node(end, Vec::new())
         }
@@ -805,8 +795,6 @@ fn pack_spans(
 ) -> Result<(), CellError> {
     let body = packing.text.get(node.start..node.end).ok_or_else(corrupt)?;
     if body.len() >= MIN_BYTES || field == "ddlSql" {
-        // `scope` and `world` are normalized (`encode_export`), so this is
-        // the address `store` would compute again.
         let hash = digest(packing.scope, packing.world, body)?;
         let exists = engine
             .query_optional(
@@ -907,8 +895,6 @@ pub(crate) fn decode_export(
     {
         return Err(corrupt());
     }
-    // The inline JSON is a string, so the local envelope adds no nesting to
-    // legacy JSON payloads. Validate all paths before loading any large body.
     let mut value: Value = serde_json::from_str(&packed.inline)?;
     let mut seen = std::collections::BTreeSet::new();
     for at in &packed.references {
@@ -1060,7 +1046,6 @@ mod tests {
             .read()
             .verify_ledger()
             .expect("logical hashes unchanged");
-        // Old inline journal history remains readable alongside references.
         store
             .conn
             .execute(
@@ -1123,7 +1108,6 @@ mod tests {
                 .expect("budget")
                 .is_none()
         );
-        // Every occurrence is charged, including four references to one body.
         let bytes = crate::export::record_decode_bytes(&store.conn, 2)
             .expect("logical bytes")
             .expect("journal record");
@@ -1349,7 +1333,6 @@ mod body_tests {
         let direct = canonical_json(value);
         let own = match &direct {
             Ok(text) => *text == body.text,
-            // A value Norn1 refuses is refused by the composition too.
             Err(_) => true,
         };
         own && match value {

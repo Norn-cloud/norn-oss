@@ -26,8 +26,6 @@ pub(super) fn compile_with_project_scope(
         PinnedSourceTarget::Directory(dir) => dir,
         PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
     };
-    // The enclosing project is needed for its scope, or to make absolute
-    // source paths project-relative; explicit relative compiles never walk up.
     let needs_scope = args.org.is_none() && args.env.is_none();
     let app_root = if needs_scope {
         find_norn_app_root_from_dir(start_dir, boundary_root).map_err(AuthoringFailure::Io)?
@@ -41,7 +39,6 @@ pub(super) fn compile_with_project_scope(
     let root_dir = app_root
         .as_ref()
         .map_or(start_dir, |matched| matched.as_dir(start_dir));
-    // Without a project, a confining workspace (MCP) is the natural root.
     let provenance_root = match (&app_root, boundary_root) {
         (None, Some(boundary))
             if boundary.is_absolute() && start_dir.display_path().starts_with(boundary) =>

@@ -311,8 +311,6 @@ fn rejects_undeclared_or_uncaptured_decision_links() -> TestResult {
 
 #[test]
 fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
-    // Give `schedule.Agent` an outgoing link `preferred_plan -> schedule.Plan`,
-    // keep `schedule.Agent` ONLY in `action.slice` (NOT in `action.writes` or primary target).
     let mut artifacts = base_artifacts(
         &valid_predicate_slice(),
         Some(json!({
@@ -327,7 +325,6 @@ fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
                 }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
         })),
     )?;
-    // Add `preferred_plan` link to `schedule.Agent`.
     let agent_payload = serde_json::to_value(artifacts[0].payload.to_json_value())?;
     let mut agent_json = serde_json::to_value(&artifacts[0])?;
     let mut payload = agent_payload;
@@ -350,7 +347,6 @@ fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
 fn validates_link_values_properties_against_declared_non_computed_link_properties() -> TestResult {
     let valid_slice = valid_predicate_slice();
 
-    // 1. Unknown property on a link with zero declared properties must fail closed.
     let mut unknown_on_empty = valid_links_schema();
     unknown_on_empty["items"]["properties"]["values"] =
         ir::closed_schema(json!({"bogus": {"type": "string"}}), &["bogus"]);
@@ -360,7 +356,6 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "unknown link values key on empty-property link must fail closed; got {findings:?}"
     );
 
-    // Build an entity set where `for_agent` declares stored `role: text` and computed `tag: text`.
     let with_link_props = |values_schema: Value| -> TestResult<Vec<ArtifactEnvelope>> {
         let mut links = valid_links_schema();
         links["items"]["properties"]["values"] = values_schema;
@@ -379,7 +374,6 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         Ok(artifacts)
     };
 
-    // 2. Valid stored link property with matching type is admitted.
     let ok_artifacts = with_link_props(ir::closed_schema(
         json!({"role": {"type": "string"}}),
         &["role"],
@@ -391,7 +385,6 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "valid link values schema should pass: {ok_findings:?}"
     );
 
-    // 3. Forged computed link property must fail closed.
     let computed_artifacts = with_link_props(ir::closed_schema(
         json!({"tag": {"type": "string"}}),
         &["tag"],
@@ -404,7 +397,6 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         "computed link property in values must fail closed; got {computed_findings:?}"
     );
 
-    // 4. Type mismatch on stored link property must fail closed.
     let mismatch_artifacts = with_link_props(ir::closed_schema(
         json!({"role": {"type": "integer"}}),
         &["role"],
@@ -434,7 +426,6 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
     ];
 
     for (field_name, field_schema) in non_scalar_inputs {
-        // Filter case
         let filter_slice = json!({
             "name": "existing",
             "objectType": "schedule.Commitment",
@@ -457,7 +448,6 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
             "non-scalar filter input {field_name} must fail closed; got {findings:?}"
         );
 
-        // Window case
         let window_slice = json!({
             "name": "existing",
             "objectType": "schedule.Commitment",
@@ -495,7 +485,6 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
 
 #[test]
 fn rejects_unmatched_source_or_target_in_multi_source_multi_link_schema() -> TestResult {
-    // Declare two sources (`Commitment`, `Plan`) where `Plan` has no `for_agent` link.
     let mut multi_source = valid_links_schema();
     multi_source["items"]["properties"]["sourceType"]["enum"] =
         json!(["schedule.Commitment", "schedule.Plan"]);
@@ -508,8 +497,6 @@ fn rejects_unmatched_source_or_target_in_multi_source_multi_link_schema() -> Tes
         "unmatched sourceType in multi-source schema must fail closed; got {findings:?}"
     );
 
-    // Declare two links (`for_agent`, `for_plan` — after adding `for_plan` to Commitment)
-    // plus an unrelated extra target `schedule.Commitment` that neither link targets.
     let mut multi_link = valid_links_schema();
     multi_link["items"]["properties"]["link"]["enum"] = json!(["for_agent", "for_plan"]);
     multi_link["items"]["properties"]["targetType"]["enum"] =

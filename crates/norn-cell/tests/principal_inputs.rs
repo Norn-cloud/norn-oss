@@ -531,7 +531,6 @@ fn open(path: &Path, definitions: &[ObjectTypeDef]) -> TestResult<Cell> {
         Model::from_definitions(definitions, &[])?,
         StoreOptions::default(),
         "org_demo/dev",
-        // The approval enqueues no command.
         |_: &Command<JsonObject>| JsonObject::new(),
     )?;
     let expense = FactKey::new(EXPENSE, "EXP-1");
@@ -589,8 +588,6 @@ fn an_approver_holding_the_role_under_the_scope_approves_and_one_without_it_is_r
     let host = Directory::new(&[("user:alice", &["approver"]), ("user:bob", &["member"])])?;
     let mut cell = open(&directory.path().join("approval.sqlite"), &definitions)?;
 
-    // Bob holds no approver role: the decision confirms nothing and the
-    // expense's own invariant refuses the approval. Nothing is committed.
     let refused = commit_action(
         &mut cell,
         &catalog,
@@ -602,9 +599,6 @@ fn an_approver_holding_the_role_under_the_scope_approves_and_one_without_it_is_r
     assert_eq!(status(&cell)?, text("draft"));
     assert!(stored_record(&cell, "bob-1")?.is_none());
 
-    // Alice holds it in the expense's scope: the approval commits and the
-    // receipt records exactly the declared inputs, her own values, the
-    // policy version and the subject.
     let outcome = commit_action(
         &mut cell,
         &catalog,
@@ -677,7 +671,6 @@ fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> Te
     };
     assert_eq!(host.resolutions.get(), 1);
 
-    // The grant is revoked and the policy moves on.
     host.roles.borrow_mut().clear();
     *host.policy_version.borrow_mut() = "grants/2".into();
     drop(cell);
@@ -701,7 +694,6 @@ fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> Te
     );
     assert_eq!(status(&cell)?, text("approved"));
 
-    // A new call under the changed grants resolves afresh and is unavailable.
     let fresh = commit_action(
         &mut cell,
         &catalog,
@@ -724,25 +716,20 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
     let honest = Directory::new(&[("user:alice", &["approver"])])?;
     let mut cell = open(&directory.path().join("closed.sqlite"), &definitions)?;
     let tampers: [fn(&mut ActionPrincipalInputs); 5] = [
-        // A declared input is missing.
         |resolved| {
             resolved.values.remove("financeRoles");
         },
-        // An undeclared value rides along.
         |resolved| {
             resolved
                 .values
                 .insert("otherPrincipalRoles".into(), text("user:eve=owner"));
         },
-        // A value of the wrong type.
         |resolved| {
             resolved
                 .values
                 .insert("isApprover".into(), text("yes-secret-value"));
         },
-        // Resolved for another subject.
         |resolved| resolved.subject = FactKey::new(EXPENSE, "EXP-2"),
-        // No policy version.
         |resolved| resolved.policy_version.clear(),
     ];
     let mut hosts: Vec<Box<dyn ActionAuthorizer + '_>> = Vec::new();
@@ -771,7 +758,6 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
         assert_eq!(status(&cell)?, text("draft"));
         assert!(stored_record(&cell, &key)?.is_none());
     }
-    // A principal the host did not verify resolves nothing.
     let unknown = commit_action(
         &mut cell,
         &catalog,
@@ -823,8 +809,6 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         Ok(())
     };
 
-    // Unresolved: a principal the host did not verify, and a host answer
-    // that omits a declared input. Nothing resolves, nothing is created.
     let unknown = commit_action(&mut cell, &catalog, &file("user:carol", "carol-1")?, &host)
         .expect_err("an unverified principal resolves nothing");
     assert_eq!(unknown.code(), UNAVAILABLE, "{unknown}");
@@ -846,16 +830,11 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
     assert!(missing.to_string().contains("isApprover"), "{missing}");
     untouched(&cell, "alice-0")?;
 
-    // Resolved, but the verified principal does not hold the role: the
-    // writer confirms nothing and the object's invariant refuses the create.
     let refused = commit_action(&mut cell, &catalog, &file("user:bob", "bob-1")?, &host)
         .expect_err("a non-approver files nothing");
     assert!(refused.code().ends_with("invariant_violation"), "{refused}");
     untouched(&cell, "bob-1")?;
 
-    // Resolved for a holder of the role: the create commits with the
-    // writer's value, and the receipt records the inputs as a transition's
-    // does, with the created object as their subject.
     let resolutions = host.resolutions.get();
     let request = file("user:alice", "alice-1")?;
     let ActionOutcome::Committed { record, .. } =
@@ -892,8 +871,6 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         Some(record.clone())
     );
 
-    // An exact retry replays the recorded call and never resolves again,
-    // also after the grant is revoked.
     host.roles.borrow_mut().clear();
     let ActionOutcome::Replayed { record: replayed } =
         commit_action(&mut cell, &catalog, &request, &host)?

@@ -131,7 +131,6 @@ fn flow_vertical_trace_matches_the_golden() {
                 "result": state.as_ref().map(|run| run["slots"]["result"].clone()),
             });
             if expect["noop"] == json!(true) {
-                // Stale or duplicate: nothing emitted, the Run unchanged.
                 if !facts.is_empty()
                     || !commands.is_empty()
                     || !timers.is_empty()

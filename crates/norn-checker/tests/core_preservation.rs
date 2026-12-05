@@ -104,7 +104,6 @@ fn real_canon_and_compute_units_packs_pass_cleanly_over_core_laws() {
 #[test]
 #[allow(clippy::expect_used, reason = "test fixture links field is an array")]
 fn missing_widened_incompatible_and_dangling_core_links_emit_core_link_witness() {
-    // 1. Missing required core link `resource` on `compute.QuotaHold` (implements `core.Hold`).
     let mut missing = load_pack_values("compute-units");
     let hold = find_mut(&mut missing, "compute.QuotaHold.entity");
     hold["payload"]["objectType"]["links"]
@@ -122,7 +121,6 @@ fn missing_widened_incompatible_and_dangling_core_links_emit_core_link_witness()
     assert!(expected_contract.contains("required=true"));
     assert_eq!(actual_contract, "missing");
 
-    // 2. Widened cardinality (`to: many`, `required: false`) on `resource`.
     let mut widened = load_pack_values("compute-units");
     let hold = find_mut(&mut widened, "compute.QuotaHold.entity");
     for link in hold["payload"]["objectType"]["links"]
@@ -144,7 +142,6 @@ fn missing_widened_incompatible_and_dangling_core_links_emit_core_link_witness()
     assert!(expected_contract.contains("to=one"));
     assert!(actual_contract.contains("to=many"));
 
-    // 3. Incompatible target (`compute.Agent` does not implement `core.Resource`).
     let mut mismatch = load_pack_values("compute-units");
     let hold = find_mut(&mut mismatch, "compute.QuotaHold.entity");
     for link in hold["payload"]["objectType"]["links"]
@@ -164,7 +161,6 @@ fn missing_widened_incompatible_and_dangling_core_links_emit_core_link_witness()
         "resource",
     );
 
-    // 4. Dangling `core.*` link target.
     let mut dangling = load_pack_values("compute-units");
     let hold = find_mut(&mut dangling, "compute.QuotaHold.entity");
     hold["payload"]["objectType"]["links"]
@@ -205,7 +201,6 @@ fn transitive_interface_link_widening_emits_core_link_witness() {
     reason = "test fails with full findings when expected diagnostic is absent"
 )]
 fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
-    // 1. Downstream non-core artifact attempting to shadow a `core.*` law id.
     let mut shadow = read_json(
         &repo_root()
             .join("registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"),
@@ -231,7 +226,6 @@ fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
             && core_law_id == "core.Hold.measure_matches_resource"
     ));
 
-    // 2. Downstream law declaring an exception overriding a `core.*` law id.
     let mut except_core = read_json(
         &repo_root()
             .join("registry/packs/rea/artifacts/core.Hold.measure_matches_resource.law.json"),
@@ -260,7 +254,6 @@ fn constitutional_core_law_defeat_and_shadowing_are_refused_with_witness() {
         "expected constitutional_defeat for exception overriding core law: {findings:#?}"
     );
 
-    // 3. Downstream law contradicting core modality (`never` vs `always` on same predicate).
     let mut contradict = read_json(&repo_root().join(
         "registry/packs/rea/artifacts/core.ReversibleEvent.reversal_flag_requires_link.law.json",
     ));
@@ -287,7 +280,6 @@ fn normative_defeated_by_precedence_admits_yielding_to_core_and_refuses_defeatin
     let entity_id = "core.SalesOrder.entity";
     let subject = "core.SalesOrder";
 
-    // Direction 1 (LAWFUL): downstream rule yields (`defeatedBy`) to a `core.*` rule -> ADMITTED.
     let yielding_rules = json!([
         deontic_rule_json(
             "acme.sales_custom",
@@ -314,7 +306,6 @@ fn normative_defeated_by_precedence_admits_yielding_to_core_and_refuses_defeatin
         "downstream rule lawfully yielding to core.* via defeatedBy must be admitted: {lawful_findings:#?}"
     );
 
-    // Direction 2 (ATTACK): `core.*` rule lists downstream rule in `defeatedBy` -> REFUSED.
     let defeating_rules = json!([
         deontic_rule_json(
             "acme.sales_override",
@@ -358,7 +349,6 @@ fn normative_defeated_by_precedence_admits_yielding_to_core_and_refuses_defeatin
     reason = "test fixture createLinks field is an array"
 )]
 fn required_core_link_binding_rejects_generic_rule_and_mismatched_source_id_field() {
-    // 1. Missing required link in `createLinks` -> REFUSED with CoreLink witness.
     let mut missing = load_pack_values("compute-units");
     let place = find_mut(&mut missing, "compute.quota_hold.place.action");
     place["payload"]["createLinks"]
@@ -374,8 +364,6 @@ fn required_core_link_binding_rejects_generic_rule_and_mismatched_source_id_fiel
         "resource",
     );
 
-    // 2. `synchronousRule` with generic `outputSchema.properties.links` (empty array, does not
-    //    bind required `resource` link) -> REFUSED.
     let generic_rule_pack = pack_with_place_sync_rule(
         "compute.generic_links.rule",
         "compute.rule.generic_links",
@@ -390,7 +378,6 @@ fn required_core_link_binding_rejects_generic_rule_and_mismatched_source_id_fiel
         "generic synchronousRule declaring outputSchema.properties.links without binding resource must be refused: {findings:#?}"
     );
 
-    // 3. `createLinks` with explicit `source` pointing to a DIFFERENT `idField` -> REFUSED.
     let mut wrong_source_pack = load_pack_values("compute-units");
     let place = find_mut(&mut wrong_source_pack, "compute.quota_hold.place.action");
     place["payload"]["inputSchema"]["properties"]["other_hold_id"] = json!({ "type": "string" });
@@ -413,15 +400,12 @@ fn required_core_link_binding_rejects_generic_rule_and_mismatched_source_id_fiel
         "createLinks explicit source pointing to a different idField must be refused: {findings:#?}"
     );
 
-    // 4. `createLinks` binding the created object (`source` omitted) and exact `link_id` -> ADMITTED.
     let admitted_findings = check_over_core(load_pack_values("compute-units"));
     assert!(
         errors_of(&admitted_findings).is_empty(),
         "createLinks binding created object and exact required link_ids must be admitted: {admitted_findings:#?}"
     );
 
-    // 5. `synchronousRule` unconditionally emitting `{ op: 'add', sourceType: 'compute.QuotaHold',
-    //    sourceKey: event.input.id, link: 'resource', ... }` satisfies `resource` link binding.
     let guaranteed_rule_pack = pack_with_place_sync_rule(
         "compute.bind_resource.rule",
         "compute.rule.bind_resource",
@@ -444,7 +428,6 @@ fn required_core_link_binding_rejects_generic_rule_and_mismatched_source_id_fiel
     reason = "test asserts attached witness fields and fails with full diagnostics"
 )]
 fn action_derive_and_fire_transition_violations_emit_counterexample_witnesses() {
-    // 1. `upsert_input_object` + `derive` violating inherited core invariant.
     let mut pack = load_pack_values("compute-units");
     let create = find_mut(&mut pack, "compute.capacity_commitment.create.action");
     create["payload"]["derive"] = json!([
@@ -483,7 +466,6 @@ fn action_derive_and_fire_transition_violations_emit_counterexample_witnesses() 
         Some("0")
     );
 
-    // 2. `fire_transition` + `setFields` violating core invariant.
     let mut pack = load_pack_values("compute-units");
     let release = find_mut(&mut pack, "compute.quota_hold.release.action");
     release["payload"]["inputSchema"]["properties"]["bad_quantity"] = json!({ "type": "number" });
@@ -562,7 +544,6 @@ fn synchronous_rule_literal_write_violating_core_invariant_emits_counterexample(
     reason = "test fails with full findings when expected diagnostic is absent"
 )]
 fn lifecycle_core_law_blocked_exit_and_unevaluated_exit_emit_honest_verdicts() {
-    // 1. Concrete blocked exit emits PRESERVATION_VIOLATED with shortest-run witness.
     let mut blocked_pack = load_pack_values("compute-units");
     blocked_pack.push(core_predicate_law(
         "core.Hold.stay_open.law",
@@ -601,8 +582,6 @@ fn lifecycle_core_law_blocked_exit_and_unevaluated_exit_emit_honest_verdicts() {
             && trace.iter().any(|step| step.starts_with("blocked:"))
     ));
 
-    // 2. Unevaluated destination (`EvalStop::Other` via invalid timestamp on non-open states)
-    //    must NEVER silently pass and must emit PRESERVATION_UNKNOWN (not false VIOLATED).
     let mut unknown_pack = load_pack_values("compute-units");
     unknown_pack.push(core_predicate_law(
         "core.Hold.unevaluated_exit.law",
@@ -630,7 +609,6 @@ fn lifecycle_core_law_blocked_exit_and_unevaluated_exit_emit_honest_verdicts() {
 
 #[test]
 fn unevaluated_writer_law_and_unchecked_external_precondition_emit_preservation_unknown() {
-    // 1. Writer encountering `EvalStop::Other` emits PRESERVATION_UNKNOWN (never silent pass).
     let mut eval_unknown_pack = load_pack_values("compute-units");
     let create = find_mut(
         &mut eval_unknown_pack,
@@ -659,8 +637,6 @@ fn unevaluated_writer_law_and_unchecked_external_precondition_emit_preservation_
         "unevaluated core law predicate on writer must emit preservation_unknown: {findings:#?}"
     );
 
-    // 2. Unchecked external (`slice.*`) precondition with a violating post-state emits
-    //    PRESERVATION_UNKNOWN instead of a false concrete PRESERVATION_VIOLATED witness.
     let mut pre_unknown_pack = load_pack_values("compute-units");
     let create = find_mut(
         &mut pre_unknown_pack,
@@ -690,7 +666,6 @@ fn unevaluated_writer_law_and_unchecked_external_precondition_emit_preservation_
         "unchecked external precondition must NOT emit false concrete preservation_violated: {findings:#?}"
     );
 
-    // 3. Statically-evaluable refusing precondition skips the rejected input cleanly.
     let mut pre_refused_pack = load_pack_values("compute-units");
     let create = find_mut(
         &mut pre_refused_pack,

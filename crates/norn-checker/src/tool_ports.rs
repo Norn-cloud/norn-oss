@@ -231,7 +231,6 @@ impl Lowering<'_> {
             )?));
         }
         if let Some(Value::Array(values)) = object.get("enum") {
-            // A `null` member counts only where `type` admits null; otherwise the type constraint rejects it.
             let null_allowed = match object.get("type") {
                 None => true,
                 Some(Value::String(name)) => name == "null",
@@ -364,7 +363,6 @@ impl Lowering<'_> {
         let additional = object.get("additionalProperties");
         let properties = object.get("properties").and_then(Value::as_object);
         let Some(properties) = properties.filter(|p| !p.is_empty()) else {
-            // No named fields: a typed map, or nothing a port can check.
             return match additional {
                 Some(value @ Value::Object(_)) => Ok(PortType::Map(Box::new(self.lower(
                     value,

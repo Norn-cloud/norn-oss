@@ -9,7 +9,6 @@ use crate::{Diagnostic, SourceSpan, envelope::invalid_diagnostic};
 
 pub(crate) const COST_EXCEEDS_BUDGET: &str = "expr.cost.exceeds_budget";
 
-// Expression byte ranges indexed by insertion position in the legacy findings.
 pub(crate) type ExpressionLocations = BTreeMap<usize, SourceSpan>;
 
 pub(crate) struct ExpressionDiagnostics<'a> {

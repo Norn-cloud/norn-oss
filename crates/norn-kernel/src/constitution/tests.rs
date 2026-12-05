@@ -43,13 +43,8 @@ fn attribution() -> CommitAttribution {
 
 const ATTRIBUTION_JSON: &str = r#"{"principal":"agent:planner","actorKind":"agent","actingSession":"session-7","accountableDelegator":"alice","delegation":{"kind":"direct"}}"#;
 
-// ---------------------------------------------------------------------------
-// C2
-// ---------------------------------------------------------------------------
-
 #[test]
 fn an_improper_phenomenon_interval_is_refused() {
-    // Seeded mutant: deleting the `start > end` check constructs this value.
     assert_eq!(
         PhenomenonInterval::new(at(5), at(4)),
         Err(ConstitutionError::ImproperInterval {
@@ -57,14 +52,12 @@ fn an_improper_phenomenon_interval_is_refused() {
             end: at(4)
         })
     );
-    // Seeded mutant: deriving `Deserialize` instead of `try_from` decodes it.
     assert!(serde_json::from_str::<PhenomenonInterval>(r#"{"start":5,"end":4}"#).is_err());
     assert!(serde_json::from_str::<PhenomenonTime>(r#"{"interval":{"start":5,"end":4}}"#).is_err());
 }
 
 #[test]
 fn a_zero_length_or_proper_phenomenon_interval_is_admitted() {
-    // Seeded mutant: `start >= end` refuses the zero-length interval.
     let point = PhenomenonInterval::new(at(7), at(7)).unwrap();
     assert_eq!((point.start(), point.end()), (at(7), at(7)));
     let span = PhenomenonInterval::new(at(1), at(9)).unwrap();
@@ -91,7 +84,6 @@ fn time_roles_round_trip_and_a_forecast_may_lie_after_the_frontier() {
         serde_json::from_str::<ObservationTimeRoles>(&text).unwrap(),
         roles
     );
-    // C2: no order between the roles; a forecast target is in the future.
     let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
     let text = serde_json::to_string(&forecast).unwrap();
     assert_eq!(
@@ -112,8 +104,6 @@ const PROVENANCE_JSON: &str = r#"{"source":{"system":"ERPNext","record":"Sales O
 
 #[test]
 fn observation_events_without_time_roles_keep_their_bytes() {
-    // Golden: today's encodings. Seeded mutant: dropping
-    // `skip_serializing_if` on `time_roles` appends `"timeRoles":null`.
     let recreated = format!(
         r#"{{"op":"observed_recreated","key":{{"objectType":"t.Order","key":"o-1"}},"provenance":{PROVENANCE_JSON}}}"#
     );
@@ -152,22 +142,15 @@ fn observation_time_roles_round_trip_and_null_is_refused() {
         serde_json::from_str::<ObservationEvent>(&text).unwrap(),
         event
     );
-    // Seeded mutant: decoding `timeRoles` without `present_field` reads
-    // `null` as absent.
     let null = format!(
         r#"{{"op":"observed_recreated","key":{{"objectType":"t.Order","key":"o-1"}},"provenance":{PROVENANCE_JSON},"timeRoles":null}}"#
     );
     assert!(serde_json::from_str::<ObservationEvent>(&null).is_err());
-    // An improper interval inside the event is refused on decode too.
     let improper = format!(
         r#"{{"op":"observed_recreated","key":{{"objectType":"t.Order","key":"o-1"}},"provenance":{PROVENANCE_JSON},"timeRoles":{{"phenomenon":{{"interval":{{"start":9,"end":8}}}},"result":1,"knowledgeFrontier":2}}}}"#
     );
     assert!(serde_json::from_str::<ObservationEvent>(&improper).is_err());
 }
-
-// ---------------------------------------------------------------------------
-// C3
-// ---------------------------------------------------------------------------
 
 #[test]
 fn attribution_keeps_principal_session_and_accountable_delegator_distinct() {
@@ -187,8 +170,6 @@ fn attribution_keeps_principal_session_and_accountable_delegator_distinct() {
 
 #[test]
 fn only_a_verified_delegation_chain_is_recordable() {
-    // Seeded mutant: mapping `Delegation::Biscuit` to `Direct` records an
-    // unverified chain.
     assert_eq!(
         VerifiedDelegation::try_from(&Delegation::Biscuit("token".into())),
         Err(ConstitutionError::UnverifiedDelegation)
@@ -250,8 +231,6 @@ fn receipt(attribution: Option<CommitAttribution>) -> CommitReceipt {
 
 #[test]
 fn a_receipt_without_attribution_keeps_its_bytes() {
-    // Golden: today's encoding. Seeded mutant: dropping
-    // `skip_serializing_if` on `attribution` appends `"attribution":null`.
     assert_eq!(serde_json::to_string(&receipt(None)).unwrap(), RECEIPT_JSON);
     let decoded: CommitReceipt = serde_json::from_str(RECEIPT_JSON).unwrap();
     assert_eq!(decoded, receipt(None));
@@ -272,14 +251,9 @@ fn a_receipt_with_attribution_round_trips_and_null_is_refused() {
         serde_json::from_str::<CommitReceipt>(&text).unwrap(),
         attributed
     );
-    // Seeded mutant: a plain `default` decode reads `null` as absent.
     let null = r#"{"seq":3,"written":[{"key":{"objectType":"t.Order","key":"o-1"},"version":2}],"attribution":null}"#;
     assert!(serde_json::from_str::<CommitReceipt>(null).is_err());
 }
-
-// ---------------------------------------------------------------------------
-// C4
-// ---------------------------------------------------------------------------
 
 #[test]
 fn evidence_is_bound_to_issuer_version_digest_and_acceptance() {
@@ -305,7 +279,6 @@ fn evidence_is_bound_to_issuer_version_digest_and_acceptance() {
 
 #[test]
 fn evidence_refuses_an_unbound_issuer_version_or_digest() {
-    // Seeded mutant: deleting any one check constructs the refused value.
     assert_eq!(
         EvidenceRef::new("", "v1", digest(), at(1)),
         Err(ConstitutionError::EmptyIssuer)
@@ -318,7 +291,6 @@ fn evidence_refuses_an_unbound_issuer_version_or_digest() {
         EvidenceRef::new("bank", "v1", Digest("sha256:AB".into()), at(1)),
         Err(ConstitutionError::MalformedDigest("sha256:AB".into()))
     );
-    // Seeded mutant: deriving `Deserialize` instead of `try_from` decodes it.
     let malformed = r#"{"issuer":"bank","sourceVersion":"v1","digest":"latest","acceptedAt":1}"#;
     assert!(serde_json::from_str::<EvidenceRef>(malformed).is_err());
     let unknown = format!(

@@ -52,7 +52,6 @@ impl<E: SqlEngine> CellStore<E> {
         scope: &str,
         access: impl FnMut(&ObjectRecord) -> Result<RowAccess, CellError>,
     ) -> Result<TransformResult, CellError> {
-        // Lower first: an unsupported plan refuses before any read.
         let lowered = lower(plan)?;
         self.evaluate_transform_with(
             plan,
@@ -192,7 +191,6 @@ fn sql(tree: &RowExpr, schema: &NodeSchema) -> Result<String, CellError> {
         RowExpr::Text(text) => literal(text),
         RowExpr::Column(name) => {
             let found = column(schema, name)?;
-            // Temporal values compare as instants, not strings.
             if kind(&found.ty)? == Kind::Timestamp {
                 return unsupported();
             }
@@ -259,7 +257,6 @@ fn order_items(
         .iter()
         .map(|(name, direction, _)| {
             let ascending = (*direction == SortDirection::Asc) != reverse;
-            // Nulls sort last in the declared order, so first in its reverse.
             let nulls = if reverse { "FIRST" } else { "LAST" };
             Ok(format!(
                 "{} {} NULLS {nulls}",
@@ -802,8 +799,6 @@ fn execute(
         "SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; SET enable_external_access=false; SET threads=1; SET memory_limit='256MB';",
     ))?;
     load(&conn, plan, input)?;
-    // Every node's volume first: a node past the bound refuses the whole
-    // result, as the exact engine's does.
     let bound = u64::try_from(norn_checker::transform::MAX_ROWS).unwrap_or(u64::MAX);
     let mut node_rows = BTreeMap::new();
     let mut counts = db(conn.prepare(&lowered.counts))?;

@@ -546,7 +546,6 @@ fn millis_to_utc_timestamp(millis: u64) -> Result<UtcTimestamp, CellError> {
         .ok_or_else(stale)?;
     let second = day_secs.checked_rem(60).ok_or_else(stale)?;
 
-    // Howard Hinnant's proleptic Gregorian civil-from-days algorithm (days since 1970-01-01).
     let z = i64::try_from(days)
         .ok()
         .and_then(|d| d.checked_add(719_468))

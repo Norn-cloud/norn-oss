@@ -322,7 +322,6 @@ fn validate(
             return Err(malformed());
         }
     }
-    // Each named object type resolves to one root.
     let mut roots = BTreeMap::new();
     for cell in coordinates.iter().filter_map(|c| c.cell.as_ref()) {
         let key = match &cell.key {
@@ -379,8 +378,6 @@ fn proved_unequal(guards: Option<&[ZenExpression]>) -> BTreeSet<(String, String)
                     pair(a, b, out);
                 }
             }
-            // A disjunction, a negation of anything else, or any other
-            // conjunct proves no inequality.
             RowExpr::Null
             | RowExpr::Bool(_)
             | RowExpr::Number(_)
@@ -483,7 +480,6 @@ fn group_partitions(
     unequal: &BTreeSet<(String, String)>,
 ) -> Result<Vec<Vec<Vec<usize>>>, AliasLimit> {
     let cell = |i: usize| coordinates.get(i).and_then(|c| c.cell.as_ref());
-    // Coordinates that are always one row form one atom.
     let mut atoms: Vec<Vec<usize>> = Vec::new();
     for &index in group {
         let key = cell(index).map(|c| &c.key);
@@ -513,7 +509,6 @@ fn group_partitions(
             format!("more than {MAX_ALIAS_CASES} key-equality cases"),
         )
     })?;
-    // Each partition as its merged cells: blocks naming two or more coordinates.
     Ok(partitions
         .iter()
         .map(|partition| {
@@ -551,7 +546,6 @@ fn alias_cases(
     unequal: &BTreeSet<(String, String)>,
 ) -> Result<Vec<AliasCase>, AliasLimit> {
     let bound = |why: String| (ALIAS_BOUND_CODE, why);
-    // Every stored coordinate grouped by canonical storage: root and member.
     let mut storage: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
     for (index, coordinate) in coordinates.iter().enumerate() {
         if let Some(cell) = &coordinate.cell {
@@ -561,8 +555,6 @@ fn alias_cases(
                 .push(index);
         }
     }
-    // Each assigned row is counted the same way by every coordinate that may
-    // name it, whether or not the writer assigns that coordinate.
     for group in storage.values() {
         for &i in group.iter().filter(|i| footprint.contains(i)) {
             for &j in group.iter().filter(|&&j| j != i) {
@@ -586,7 +578,6 @@ fn alias_cases(
             }
         }
     }
-    // Merged-cell sets per combination of the assigned coordinates' partitions.
     let mut merges: Vec<Vec<Vec<usize>>> = vec![Vec::new()];
     let assigned = storage
         .into_values()
@@ -620,7 +611,6 @@ fn alias_cases(
         }
         merges = next;
     }
-    // Each merged cell's writes either accumulate or one of them survives.
     let mut cases = Vec::new();
     for merge in merges.into_iter().filter(|m| !m.is_empty()) {
         let mut choice = vec![0_usize; merge.len()];
@@ -637,7 +627,6 @@ fn alias_cases(
                     "more than {MAX_ALIAS_CASES} key-aliasing cases"
                 )));
             }
-            // Odometer over choices 0 (accumulate) ..= cell.len() (survivor).
             let mut wrapped = true;
             for (slot, cell) in choice.iter_mut().zip(&merge) {
                 if *slot < cell.len() {
@@ -698,8 +687,6 @@ pub fn check(
     installed: &InstalledActions,
 ) -> Result<(), Failure> {
     validate(coordinates, writers, certificate)?;
-    // A coordinate without storage beside stored ones may be any of their
-    // rows; that collision cannot be checked.
     let stored = coordinates.iter().filter(|c| c.cell.is_some()).count();
     if stored != 0 && stored != coordinates.len() {
         return Err(Failure::Unknown(format!(
@@ -708,8 +695,6 @@ pub fn check(
             coordinates.len()
         )));
     }
-    // Label each coordinate with the first coordinate of its scope/unit class.
-    // The ordered map also fixes which unbalanced class is reported first.
     let mut classes = BTreeMap::new();
     let partition: Vec<usize> = coordinates
         .iter()
@@ -732,7 +717,6 @@ pub fn check(
         {
             return Err(Failure::Malformed);
         }
-        // The footprint must cover every changed coordinate.
         let footprint: BTreeSet<usize> = coordinates
             .iter()
             .enumerate()
@@ -763,9 +747,6 @@ pub fn check(
                 }
             }
         };
-        // Assigned cells the preconditions do not prove distinct may be one
-        // row at run time; the writer must balance in every such case too.
-        // A case set that cannot be built faithfully is unknown first.
         let unequal = proved_unequal(installed.guards(&writer.source));
         let cases = alias_cases(coordinates, &footprint, &unequal)
             .map_err(|(code, why)| Failure::Unknown(format!("{code}: {}: {why}", writer.id)))?;
@@ -1064,7 +1045,6 @@ mod tests {
                 "{guard}"
             );
         }
-        // The guard may be any one of the preconditions.
         assert_eq!(
             check(
                 &c,
@@ -1080,8 +1060,6 @@ mod tests {
 
     #[test]
     fn cons_inequality_comes_only_from_lowered_preconditions() {
-        // A caller cannot claim `from != to`: only a precondition the checker
-        // lowers to `input.from != input.to` excludes the case.
         let c = keyed(&["from", "to"]);
         for guard in [
             "input.amount > 0",
@@ -1100,7 +1078,6 @@ mod tests {
                 "{guard}"
             );
         }
-        // Computed keys stay possibly equal whatever the guard says.
         let computed: Vec<_> = ["from", "to"]
             .iter()
             .map(|k| {
@@ -1120,8 +1097,6 @@ mod tests {
             ),
             Err(Failure::Aliased { .. })
         ));
-        // A repeated input field is one key: Bal[from] under two labels is
-        // one row, so the debit and credit of `from` collide.
         let mut repeated = keyed(&["from", "to"]);
         repeated[1].cell.as_mut().unwrap().key = CellKey::Input("from".into());
         assert!(matches!(
@@ -1136,31 +1111,24 @@ mod tests {
 
     #[test]
     fn cons_guards_come_only_from_the_bound_action() {
-        // The executable transfer has no guard. Nothing a caller says about
-        // it can exclude from == to: the writer carries no precondition of
-        // its own, only the action it was lowered from.
         let c = keyed(&["from", "to"]);
         let unguarded = transfer(&c, &[]);
         assert!(matches!(
             check(&c, std::slice::from_ref(&unguarded), &[q(1); 2]),
             Err(Failure::Aliased { .. })
         ));
-        // Binding another action that does carry the guard is malformed:
-        // the bound action must be the writer's own.
         let mut borrowed = unguarded.clone();
         borrowed.source = WriterSource::Action(BoundAction::of(&action(
             "guarded_transfer",
             &["input.from != input.to"],
         )));
         assert_eq!(check(&c, &[borrowed], &[q(1); 2]), Err(Failure::Malformed));
-        // An unbound writer keeps every equality case.
         let mut unbound = unguarded;
         unbound.source = WriterSource::Unbound;
         assert!(matches!(
             check(&c, &[unbound], &[q(1); 2]),
             Err(Failure::Aliased { .. })
         ));
-        // The genuinely guarded action is admitted.
         let guarded = transfer(&c, &["input.from != input.to"]);
         assert_eq!(
             BoundAction::of(&action("transfer", &[])).action_id(),
@@ -1184,7 +1152,6 @@ mod tests {
             super::check(&c, std::slice::from_ref(&probe), &[q(1); 2], &installed),
             Err(Failure::Aliased { .. })
         ));
-        // Without any installed pin the guard counts no more.
         assert!(matches!(
             super::check(
                 &c,
@@ -1194,7 +1161,6 @@ mod tests {
             ),
             Err(Failure::Aliased { .. })
         ));
-        // The genuinely installed guarded transfer is admitted.
         let guarded = action("transfer", &["input.from != input.to"]);
         let installed = InstalledActions::pin(std::slice::from_ref(&guarded)).unwrap();
         assert_eq!(
@@ -1206,8 +1172,6 @@ mod tests {
             ),
             Ok(())
         );
-        // The pin is read from an installed canonical set, decoded the way
-        // the runtime loads the actions it executes.
         let set = include_str!("../../../norn-kernel/tests/fixtures/action-writer.json");
         let installed = InstalledActions::from_canonical_set(set).unwrap();
         let sources: Vec<serde_json::Value> = serde_json::from_str(set).unwrap();
@@ -1226,7 +1190,6 @@ mod tests {
             None
         );
         assert_eq!(installed.guards(&WriterSource::Unbound), None);
-        // An ambiguous or undecodable installed set pins nothing.
         assert_eq!(
             InstalledActions::pin(&[action("t", &[]), action("t", &[])]),
             Err(Failure::Malformed)
@@ -1240,8 +1203,6 @@ mod tests {
     #[test]
     fn cons_bound_action_digest_is_exact_not_nfc() {
         let (composed, decomposed) = ("\u{e9}", "e\u{301}");
-        // A member name: the checker keys the coordinate by the decomposed
-        // spelling, which only the edited guard names.
         let c = keyed(&[decomposed, "to"]);
         let original = action("transfer", &[&format!("input['{composed}'] != input.to")]);
         let edited = action("transfer", &[&format!("input['{decomposed}'] != input.to")]);
@@ -1259,13 +1220,11 @@ mod tests {
             super::check(&c, &[bind(&edited)], &[q(1); 2], &installed),
             Err(Failure::Aliased { .. })
         ));
-        // Control: installed as itself, the edited guard does exclude.
         let installed = InstalledActions::pin(std::slice::from_ref(&edited)).unwrap();
         assert_eq!(
             super::check(&c, &[bind(&edited)], &[q(1); 2], &installed),
             Ok(())
         );
-        // A string literal: `'é' == 'é'` in its two encodings.
         let c = keyed(&["from", "to"]);
         let guard = |right: &str| {
             action(
@@ -1318,26 +1277,19 @@ mod tests {
             )
         };
         assert!(unlowerable(&c));
-        // A computed key that may reach the row escapes no better, from
-        // either side.
         let mut reach = c.clone();
         reach[1].cell.as_mut().unwrap().key = CellKey::Computed("route(input.to)".into());
         assert!(unlowerable(&reach));
         let mut reach = c.clone();
         reach[0].cell.as_mut().unwrap().key = CellKey::Computed("route(input.to)".into());
         assert!(unlowerable(&reach));
-        // An input key may equal the constant row as well.
         let mut input = c.clone();
         input[1].cell.as_mut().unwrap().key = CellKey::Input("to".into());
         assert!(unlowerable(&input));
-        // A label that can never be the row may carry any weight.
         let mut apart = c;
         apart[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
         apart[1].weight = q(5);
         assert_eq!(check(&apart, &[raise(&apart)], &[q(0), q(5)]), Ok(()));
-        // With equal weights the write is counted once and must balance:
-        // raising one row is a refusal, a move between rows is admitted
-        // even beside an unassigned label that may name either.
         let even = one_row();
         assert!(matches!(
             check(&even, &[raise(&even)], &[q(1); 2]),
@@ -1361,8 +1313,6 @@ mod tests {
             check(&moved, std::slice::from_ref(&shift), &[q(1); 3]),
             Ok(())
         );
-        // ... but not when the label that may name a written row is weighted
-        // differently.
         moved[2].weight = q(2);
         assert!(matches!(
             check(&moved, &[shift], &[q(1), q(1), q(2)]),
@@ -1372,9 +1322,6 @@ mod tests {
 
     #[test]
     fn cons_zero_delta_write_can_overwrite() {
-        // Bal[from] -= amount; Bal[to] += amount; Bal[k] := pre.Bal[k].
-        // The last write has zero delta, but with k == to it overwrites the
-        // credit computed from the same pre-state.
         let c = keyed(&["from", "to", "k"]);
         let rows = vec![vec![q(-1), q(0)], vec![q(1), q(0)], vec![q(0), q(0)]];
         let refusal = check(
@@ -1397,7 +1344,6 @@ mod tests {
                 .any(|cell| cell.survivor.as_deref() == Some("Bal[k]")),
             "{cells:?}"
         );
-        // Guarded distinct from both, k cannot alias.
         let guard = "input.from != input.to and input.k != input.from and input.k != input.to";
         assert_eq!(
             check(
@@ -1407,11 +1353,9 @@ mod tests {
             ),
             Ok(())
         );
-        // Read but not assigned, Bal[k] cannot overwrite anything.
         let mut read_only = writer("touch", rows.clone(), &c, &["input.from != input.to"]);
         read_only.assigns.retain(|id| id != "Bal[k]");
         assert_eq!(check(&c, &[read_only], &[q(1); 3]), Ok(()));
-        // A changed coordinate missing from the footprint is malformed.
         let mut unlisted = writer("touch", rows, &c, &["input.from != input.to"]);
         unlisted.assigns.retain(|id| id != "Bal[to]");
         assert_eq!(check(&c, &[unlisted], &[q(1); 3]), Err(Failure::Malformed));
@@ -1419,8 +1363,6 @@ mod tests {
 
     #[test]
     fn cons_aliasing_follows_canonical_storage() {
-        // Wallet is a child of Account: Wallet.balance[to] and
-        // Account.balance[from] are one row when from == to.
         let c = vec![
             stored(
                 "Account[from]",
@@ -1443,7 +1385,6 @@ mod tests {
             check(&c, &[transfer(&c, &["input.from != input.to"])], &[q(1); 2]),
             Ok(())
         );
-        // Another root, or another member, is another row.
         let mut other = c.clone();
         other[1].cell.as_mut().unwrap().object_type = "Escrow".into();
         other[1].cell.as_mut().unwrap().root = "Escrow".into();
@@ -1451,7 +1392,6 @@ mod tests {
         other[1].cell.as_mut().unwrap().root = "Account".into();
         other[1].cell.as_mut().unwrap().member = "held".into();
         assert_eq!(check(&other, &[transfer(&other, &[])], &[q(1); 2]), Ok(()));
-        // One object type cannot resolve to two roots.
         let mut split = c.clone();
         split[1].cell.as_mut().unwrap().object_type = "Account".into();
         split[1].cell.as_mut().unwrap().root = "Party".into();
@@ -1459,15 +1399,12 @@ mod tests {
             check(&split, &[transfer(&split, &[])], &[q(1); 2]),
             Err(Failure::Malformed)
         );
-        // Book labels do not separate storage: a possible collision across
-        // books cannot be checked faithfully.
         let mut books = c.clone();
         books[1].scope.insert("book".into(), "other".into());
         assert!(matches!(
             check(&books, &[transfer(&books, &[])], &[q(1); 2]),
             Err(Failure::Unknown(why)) if why.starts_with(ALIAS_UNLOWERABLE_CODE)
         ));
-        // Proved distinct, the books are separate rows again.
         assert!(matches!(
             check(
                 &books,
@@ -1476,7 +1413,6 @@ mod tests {
             ),
             Err(Failure::Unbalanced { .. })
         ));
-        // Stored and unstored coordinates together are unknown.
         let mut mixed = c;
         mixed[1].cell = None;
         assert!(matches!(
@@ -1487,9 +1423,6 @@ mod tests {
 
     #[test]
     fn cons_two_labels_on_one_cell_are_one_cell() {
-        // Account.balance["cash"] and Wallet.balance["cash"] are one row.
-        // Moving `amount` between the labels is no transfer at all: the
-        // writes collide and the surviving one changes the total.
         let c = vec![
             stored("cash", "Account", "Account", CellKey::Fixed("cash".into())),
             stored(
@@ -1504,24 +1437,19 @@ mod tests {
             panic!("expected an aliasing refusal, got {refusal:?}");
         };
         assert_eq!(cells[0].coordinates, ["cash", "wallet_cash"]);
-        // No guard separates them.
         assert!(matches!(
             check(&c, &[transfer(&c, &["input.from != input.to"])], &[q(1); 2]),
             Err(Failure::Aliased { .. })
         ));
-        // Different constants are different rows without any guard.
         let mut apart = c.clone();
         apart[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
         assert_eq!(check(&apart, &[transfer(&apart, &[])], &[q(1); 2]), Ok(()));
-        // A computed key may reach a fixed row.
         let mut reach = c;
         reach[1].cell.as_mut().unwrap().key = CellKey::Computed("route(input.to)".into());
         assert!(matches!(
             check(&reach, &[transfer(&reach, &[])], &[q(1); 2]),
             Err(Failure::Aliased { .. })
         ));
-        // An input key may equal a fixed row; inequality to a constant is
-        // not lowered, so it stays possible.
         reach[1].cell.as_mut().unwrap().key = CellKey::Input("to".into());
         assert!(matches!(
             check(
@@ -1545,7 +1473,6 @@ mod tests {
             vec![vec![0], vec![1], vec![2]],
         ];
         assert_eq!(all, expected);
-        // a != b and b != c: only {a,c} can still merge.
         let ab_bc = |x: usize, y: usize| matches!((x.min(y), x.max(y)), (0, 1) | (1, 2));
         assert_eq!(
             key_partitions(&[0, 1, 2], &ab_bc, MAX_ALIAS_CASES).unwrap(),
@@ -1555,7 +1482,6 @@ mod tests {
 
     #[test]
     fn cons_three_key_writer_checks_every_case() {
-        // Bal[a] -= x; Bal[b] += y; Bal[c] += x - y: balanced when distinct.
         let c = keyed(&["a", "b", "c"]);
         let split = |guard: &[&str]| {
             writer(
@@ -1571,7 +1497,6 @@ mod tests {
         };
         let all = "input.a != input.b and input.b != input.c and input.a != input.c";
         assert_eq!(check(&c, &[split(&[all])], &[q(1); 3]), Ok(()));
-        // a != b and b != c leave a == c open, and only that case.
         let refusal = check(
             &c,
             &[split(&["input.a != input.b and input.b != input.c"])],
@@ -1593,7 +1518,6 @@ mod tests {
             panic!("expected an aliasing refusal, got {refusal:?}");
         };
         assert_eq!(cells[0].coordinates, ["Bal[b]", "Bal[c]"]);
-        // Unguarded the first case checked is {a,b,c} as one cell.
         let refusal = check(&c, &[split(&[])], &[q(1); 3]).unwrap_err();
         let Failure::Aliased { cells, .. } = refusal else {
             panic!("expected an aliasing refusal, got {refusal:?}");
@@ -1613,7 +1537,6 @@ mod tests {
             matches!(&refusal, Err(Failure::Unknown(why)) if why.starts_with(ALIAS_BOUND_CODE)),
             "{refusal:?}"
         );
-        // Six keys fit the per-member limit, but not the case bound.
         let c6 = keyed(&bindings[..6]);
         let mut rows = vec![vec![q(1), q(0)]; 6];
         rows[0] = vec![q(-5), q(0)];
@@ -1621,14 +1544,12 @@ mod tests {
             check(&c6, &[writer("fan_out", rows, &c6, &[])], &[q(1); 6]),
             Err(Failure::Unknown(why)) if why.starts_with(ALIAS_BOUND_CODE)
         ));
-        // Unequal weights on cells that may be one row cannot be checked.
         let mut uneven = keyed(&["from", "to"]);
         uneven[1].weight = q(2);
         assert!(matches!(
             check(&uneven, &[transfer(&uneven, &[])], &[q(1), q(2)]),
             Err(Failure::Unknown(why)) if why.starts_with(ALIAS_UNLOWERABLE_CODE)
         ));
-        // Unknown or repeated footprint ids are malformed.
         let mut ghost = transfer(&uneven, &[]);
         ghost.assigns.push("Bal[nowhere]".into());
         assert_eq!(

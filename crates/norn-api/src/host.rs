@@ -80,7 +80,6 @@ pub(crate) struct CellGuard<'a, E: SqlEngine>(MutexGuard<'a, Option<ActionCell<E
 impl<E: SqlEngine> Deref for CellGuard<'_, E> {
     type Target = ActionCell<E>;
     fn deref(&self) -> &ActionCell<E> {
-        // `cell()` admits only a present cell, and nothing takes it while the guard lives.
         self.0
             .as_ref()
             .unwrap_or_else(|| unreachable!("a cell guard always holds the cell"))
@@ -363,8 +362,6 @@ impl<E: SqlEngine> DevHost<E> {
         {
             return Ok(Some((identity, Arc::clone(actions))));
         }
-        // A miss drops what it misses: nothing verified at another identity
-        // or revision is served again.
         *cached = None;
         let installed = reader
             .installed_definitions(Some(identity.0))
@@ -564,7 +561,6 @@ impl<E: SqlEngine> DevHost<E> {
                 pages: captured,
                 records,
             } = captured;
-            // Each run member's own page position ([`member_position`]).
             let mut cursor = 0_usize;
             let mut locate = |id: &str| member_position(&records, &mut cursor, id);
             let mut settled = 0_usize;
@@ -593,7 +589,6 @@ impl<E: SqlEngine> DevHost<E> {
                     continue;
                 }
                 let positions: Vec<Option<usize>> = members.iter().map(|id| locate(id)).collect();
-                // The per-record path, one commit each, as one by one.
                 let mut finishes = true;
                 for (member, at) in members.iter().zip(&positions) {
                     if spent(report.work_ms, commit_ms) {
@@ -608,9 +603,6 @@ impl<E: SqlEngine> DevHost<E> {
                     }
                     outcomes.insert(member.clone(), outcome);
                 }
-                // The page's own consumption commits only once no member is
-                // pending; when it cannot fit, the continuation resumes this
-                // pending page from its first member.
                 if finishes && spent(report.work_ms, commit_ms) {
                     stop = Some(positions.first().copied().flatten().unwrap_or(settled));
                     break;
@@ -781,7 +773,6 @@ impl<E: SqlEngine> DevHost<E> {
     #[must_use]
     pub fn reading(&self) -> Reading<'_> {
         let pinned = if READING.with(std::cell::Cell::get) > 0 {
-            // Already pinned by this thread's own read.
             None
         } else {
             self.reads.read().ok()
@@ -843,7 +834,6 @@ impl<E: SqlEngine> DevHost<E> {
                     admission_receipt: Some(admitted.receipt),
                     readmission: None,
                     diff: serde_json::json!({}),
-                    // The logical install time never runs backwards.
                     installed_at: installed_at.max(active.installed_at),
                     layout: None,
                 },
@@ -1294,14 +1284,12 @@ mod page_tests {
         }
         let framed = pages(&batch, true);
         assert_eq!(framed.len(), 2);
-        // Inputs not proven independent keep the batch's own order.
         assert_eq!(page_count(&batch), 60);
         let (first, second) = (&framed[0], &framed[1]);
         assert_eq!(first.0.dataset, "case");
         assert_eq!(second.0.dataset, "event");
         assert_eq!(first.1.len(), 30);
         assert_eq!(second.1.len(), 90);
-        // Batch order inside each input, and every row once.
         assert!(first.1.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(second.1.windows(2).all(|pair| pair[0].0 < pair[1].0));
         let mut indices: Vec<usize> = framed
@@ -1310,7 +1298,6 @@ mod page_tests {
             .collect();
         indices.sort_unstable();
         assert_eq!(indices, (0..batch.len()).collect::<Vec<_>>());
-        // A record's later version still follows its earlier one.
         batch.push((row("c0"), cases));
         let framed = pages(&batch, true);
         assert_eq!(framed.len(), 3, "the repeat of c0 is the next page");

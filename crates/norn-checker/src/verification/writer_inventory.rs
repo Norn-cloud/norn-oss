@@ -29,17 +29,14 @@ pub(super) fn writer_inventory(
         .collect();
     let catalog = EffectiveCatalog::from_artifacts_with_registry(pool, registry);
     for artifact in pool {
-        // An unresolved entity fails closed: dropping it would omit its transitions.
         let object_type = match catalog.object_type(&artifact.artifact_id) {
             None => {
-                if let ArtifactPayload::Entity(payload) = &artifact.payload {
-                    // Catalog-only entity artifacts define no object. Malformed or
-                    // unavailable object definitions must not disappear here.
-                    if !matches!(crate::entity_object_type(payload), Ok(None)) {
-                        return Err(norn_datalog::graph::Error::UnknownNode(
-                            artifact.artifact_id.clone(),
-                        ));
-                    }
+                if let ArtifactPayload::Entity(payload) = &artifact.payload
+                    && !matches!(crate::entity_object_type(payload), Ok(None))
+                {
+                    return Err(norn_datalog::graph::Error::UnknownNode(
+                        artifact.artifact_id.clone(),
+                    ));
                 }
                 continue;
             }

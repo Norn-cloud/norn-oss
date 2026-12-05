@@ -408,9 +408,6 @@ pub struct McpMessage {
     pub params: Option<RuntimeValue>,
 }
 
-// `schema_with` replaces a field's schema, doc comment included, so each
-// helper restates it. Parameters and results are JSON-RPC objects whose
-// members depend on the method, so they say so (`additionalProperties`).
 fn request_id_schema() -> Object {
     ObjectBuilder::new()
         .schema_type(SchemaType::Array(vec![Type::String, Type::Number]))

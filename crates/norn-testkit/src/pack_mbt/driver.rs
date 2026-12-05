@@ -108,8 +108,6 @@ where
     let law_examples_checked =
         run_law_example_parity_phase(pack, &catalog, &mut make_host, &driver_cov)?;
 
-    // Prefer the host's unified cell-level observer (ObservedSqliteCell +
-    // record_decision_refusal) when attached, combining with Cedar PDP hits.
     let probe_host = make_host("coverage-probe")?;
     let unified = build_unified_coverage(&driver_cov, probe_host.read_observed_coverage());
     let report = unified.report(pack.name.clone(), &plan);
@@ -167,8 +165,6 @@ fn build_unified_coverage(
     let Some(mut observed) = host_observed else {
         return driver_snap;
     };
-    // Cedar allow/deny decisions are recorded at the ActionAuthorizer boundary
-    // (ObservedPdpAuthorizer); merge them into the single host observer report.
     for (rule, count) in driver_snap.cedar_allows {
         let entry = observed.cedar_allows.entry(rule).or_insert(0);
         *entry = entry.saturating_add(count);
