@@ -5855,7 +5855,7 @@
         "tags": [
           "crate::compose_routes"
         ],
-        "summary": "Execute governed read-only multi-view SQL post-processing with semantic\n`LogicalPlan` checking and canonical [`NornComposeReceipt`] provenance.",
+        "summary": "Execute governed read-only multi-view SQL post-processing with semantic\n`LogicalPlan` checking and canonical `NornComposeReceipt` provenance.",
         "operationId": "compose_questions",
         "parameters": [
           {

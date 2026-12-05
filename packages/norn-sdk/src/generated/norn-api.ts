@@ -987,7 +987,7 @@ export interface paths {
         put?: never;
         /**
          * Execute governed read-only multi-view SQL post-processing with semantic
-         *     `LogicalPlan` checking and canonical [`NornComposeReceipt`] provenance.
+         *     `LogicalPlan` checking and canonical `NornComposeReceipt` provenance.
          */
         post: operations["compose_questions"];
         delete?: never;
