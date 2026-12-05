@@ -203,16 +203,20 @@ fn action_projects_to_an_mcp_2026_07_28_tool() {
     );
 }
 
+fn ann(action: &ActionRoot) -> norn_ir::McpToolAnnotations {
+    action_tool(action)
+        .expect("projects")
+        .annotations
+        .expect("ann")
+}
+
 #[test]
 fn commands_drive_open_world_and_conservative_mutation_hints() {
     let mut create_only = fixture_action();
     create_only.ledgered = false;
     create_only.writes.clear();
     create_only.commands = vec![command("create")];
-    let a = action_tool(&create_only)
-        .expect("projects")
-        .annotations
-        .expect("ann");
+    let a = ann(&create_only);
     assert_eq!(
         (
             a.read_only_hint,
@@ -222,13 +226,9 @@ fn commands_drive_open_world_and_conservative_mutation_hints() {
         ),
         (Some(false), Some(false), Some(true), Some(true))
     );
-
     let mut update = fixture_action();
     update.commands = vec![command("update")];
-    let b = action_tool(&update)
-        .expect("projects")
-        .annotations
-        .expect("ann");
+    let b = ann(&update);
     assert_eq!(
         (b.read_only_hint, b.destructive_hint, b.open_world_hint),
         (Some(false), Some(true), Some(true))
@@ -354,10 +354,7 @@ fn declared_irreversible_ui_effect_projects_as_destructive() {
         error_codes: Vec::new(),
         result_codes: Vec::new(),
     });
-    let a = action_tool(&action)
-        .expect("projects")
-        .annotations
-        .expect("ann");
+    let a = ann(&action);
     assert_eq!(
         (
             a.read_only_hint,
@@ -408,19 +405,21 @@ fn a_transition_action_names_its_transition_in_meta() {
     assert_eq!(action_tool(&fixture_action()).expect("projects").meta, None);
 }
 
+fn tool_json(action: &ActionRoot) -> Value {
+    serde_json::to_value(action_tool(action).expect("projects")).expect("encodes")
+}
+
 #[test]
 fn input_derivation_metadata_preserves_transition_metadata() {
     let mut action = action_from_fixture(include_str!(
         "../../../fixtures/ir/commerce-sales-order-submit-invoice.action.json"
     ));
-    let original = serde_json::to_value(action_tool(&action).expect("fixture projects"))
-        .expect("tool encodes");
-    action.derive = serde_json::from_value(json!([
-        {"field": "so_number", "expression": "trim(input.so_number)"}
-    ]))
-    .expect("derivation decodes");
-    let tool =
-        serde_json::to_value(action_tool(&action).expect("action projects")).expect("tool encodes");
+    let original = tool_json(&action);
+    action.derive = serde_json::from_value(
+        json!([{"field": "so_number", "expression": "trim(input.so_number)"}]),
+    )
+    .expect("decode");
+    let tool = tool_json(&action);
     assert_eq!(
         tool["_meta"]["norn/transition"],
         original["_meta"]["norn/transition"]
@@ -439,28 +438,17 @@ fn input_derivation_metadata_preserves_transition_metadata() {
 #[test]
 fn server_filled_fields_leave_the_caller_schema() {
     let mut action = fixture_action();
-    action.input_schema = serde_json::from_value(json!({
-        "type": "object", "additionalProperties": false,
-        "properties": {"id": {"type": "string"}, "corrected_by": {"type": "string"}, "brand": {"type": "string"}},
-        "required": ["id", "corrected_by", "brand"]
-    }))
-    .expect("schema decodes");
+    action.input_schema = string_schema(&["id", "corrected_by", "brand"]);
     action.derive = serde_json::from_value(json!([
         {"field": "corrected_by", "expression": "actor.subjectId", "inputRequired": false},
         {"field": "brand", "expression": "input.brand ?? 'NORN'", "inputRequired": false}
     ]))
-    .expect("derivations decode");
-    let tool = serde_json::to_value(action_tool(&action).expect("projects")).expect("encodes");
+    .expect("decode");
+    let tool = tool_json(&action);
     let schema = &tool["inputSchema"];
-    assert!(
-        schema["properties"].get("corrected_by").is_none(),
-        "the actor is the server's to fill"
-    );
+    assert!(schema["properties"].get("corrected_by").is_none());
     assert_eq!(schema["required"], json!(["id"]));
-    assert!(
-        schema["properties"]["brand"]["anyOf"].is_array(),
-        "a default over input stays the caller's"
-    );
+    assert!(schema["properties"]["brand"]["anyOf"].is_array());
     assert_eq!(
         tool["_meta"]["norn/inputDerivations"][0]["field"],
         "corrected_by"
@@ -471,43 +459,37 @@ fn server_filled_fields_leave_the_caller_schema() {
 fn decimal_wire_schema_rewrites_nested_arrays_and_server_filled_ignores_string_and_member_input() {
     let mut action = fixture_action();
     action.input_schema = serde_json::from_value(json!({
-        "type": "object",
-        "additionalProperties": false,
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "amount": {
-                "anyOf": [
-                    {"type": "number", "nornType": {"kind": "decimal"}},
-                    {"type": "null"}
-                ]
-            },
-            "note": {"type": "string"},
-            "actor_input": {"type": "string"},
+            "amount": {"anyOf": [{"type": "number", "nornType": {"kind": "decimal"}}, {"type": "null"}]},
+            "note": {"type": "string"}, "actor_input": {"type": "string"},
             "already_nullable": {"anyOf": [{"type": "string"}, {"type": "null"}]}
         },
         "required": ["amount", "note", "actor_input", "already_nullable"]
-    }))
-    .expect("schema decodes");
+    })).expect("decode");
     action.derive = serde_json::from_value(json!([
         {"field": "note", "expression": "'user input'", "inputRequired": false},
         {"field": "actor_input", "expression": "actor.input", "inputRequired": false},
         {"field": "already_nullable", "expression": "input.already_nullable ?? 'x'", "inputRequired": false}
-    ]))
-    .expect("derivations decode");
-    let tool = serde_json::to_value(action_tool(&action).expect("projects")).expect("encodes");
+    ])).expect("decode");
+    let tool = tool_json(&action);
     let props = &tool["inputSchema"]["properties"];
     assert_eq!(props["amount"]["anyOf"][0]["type"], "string");
-    assert!(props.get("note").is_none());
-    assert!(props.get("actor_input").is_none());
-    assert_eq!(props["already_nullable"]["anyOf"][0]["type"], "string");
-    assert_eq!(props["already_nullable"]["anyOf"][1]["type"], "null");
+    assert!(props.get("note").is_none() && props.get("actor_input").is_none());
+    assert_eq!(
+        (
+            &props["already_nullable"]["anyOf"][0]["type"],
+            &props["already_nullable"]["anyOf"][1]["type"]
+        ),
+        (&json!("string"), &json!("null"))
+    );
 }
 
 #[test]
 fn nullable_decimal_type_arrays_rewrite_number_to_string() {
     let mut action = fixture_action();
     action.input_schema = serde_json::from_value(json!({
-        "type": "object",
-        "additionalProperties": false,
+        "type": "object", "additionalProperties": false,
         "properties": {
             "price": {"type": ["number", "null"], "nornType": {"kind": "decimal", "scale": 2}},
             "discount": {"type": ["null", "number"], "nornType": {"kind": "decimal", "scale": 4}},
@@ -515,20 +497,20 @@ fn nullable_decimal_type_arrays_rewrite_number_to_string() {
         },
         "required": ["price"]
     }))
-    .expect("schema decodes");
-    let tool = serde_json::to_value(action_tool(&action).expect("projects")).expect("encodes");
+    .expect("decode");
+    let tool = tool_json(&action);
     let props = &tool["inputSchema"]["properties"];
     assert_eq!(props["price"]["type"], json!(["string", "null"]));
     assert!(
         props["price"]["description"]
             .as_str()
-            .is_some_and(|desc| desc.contains("Exact decimal text"))
+            .is_some_and(|d| d.contains("Exact decimal text"))
     );
     assert_eq!(props["discount"]["type"], json!(["null", "string"]));
     assert!(
         props["discount"]["description"]
             .as_str()
-            .is_some_and(|desc| desc.contains("Exact decimal text"))
+            .is_some_and(|d| d.contains("Exact decimal text"))
     );
     assert_eq!(props["plain_num"]["type"], json!(["number", "null"]));
 }
@@ -538,10 +520,7 @@ fn string_schema(fields: &[&str]) -> norn_ir::JsonObject {
         .iter()
         .map(|f| ((*f).to_owned(), json!({"type": "string"})))
         .collect();
-    serde_json::from_value(json!({
-        "type": "object", "additionalProperties": false, "properties": props, "required": fields
-    }))
-    .expect("schema decodes")
+    serde_json::from_value(json!({"type": "object", "additionalProperties": false, "properties": props, "required": fields})).expect("decode")
 }
 
 fn mixed_derivation_fixture_action() -> ActionRoot {
@@ -576,27 +555,27 @@ fn mixed_derivation_fixture_action() -> ActionRoot {
         {"field": "actor_greeting", "expression": "`Hello ${actor.subjectId}`", "inputRequired": false},
         {"field": "escaped_template_actor", "expression": "`Hello \\${actor.subjectId}`", "inputRequired": false},
         {"field": "escaped_quote_actor", "expression": "'x\\' + actor.subjectId", "inputRequired": false}
-    ]))
-    .expect("derivations decode");
+    ])).expect("decode");
     action
 }
 
 #[test]
 fn mixed_required_and_optional_derivations_keep_field_required_and_actor_derived_omitted() {
-    let action = mixed_derivation_fixture_action();
     let extra = BTreeSet::from(["extra_secret".to_owned()]);
-    let tool =
-        serde_json::to_value(action_tool_with_server_filled(&action, &extra).expect("projects"))
-            .expect("encodes");
+    let tool = serde_json::to_value(
+        action_tool_with_server_filled(&mixed_derivation_fixture_action(), &extra)
+            .expect("projects"),
+    )
+    .expect("encodes");
     let schema = &tool["inputSchema"];
     assert_eq!(
         schema["required"],
         json!(["code", "dollar_non_root", "member_map"])
     );
-    for field in ["code", "dollar_non_root", "member_map"] {
-        assert_eq!(schema["properties"][field], json!({"type": "string"}));
+    for f in ["code", "dollar_non_root", "member_map"] {
+        assert_eq!(schema["properties"][f], json!({"type": "string"}));
     }
-    for omitted in [
+    for o in [
         "closure_field",
         "owner",
         "root_actor",
@@ -606,7 +585,7 @@ fn mixed_required_and_optional_derivations_keep_field_required_and_actor_derived
         "escaped_quote_actor",
         "extra_secret",
     ] {
-        assert!(schema["properties"].get(omitted).is_none(), "{omitted}");
+        assert!(schema["properties"].get(o).is_none(), "{o}");
     }
     assert!(schema["properties"]["greeting"]["anyOf"].is_array());
 }
@@ -632,22 +611,16 @@ fn assignment_fails_closed_while_comparison_operators_stay_caller_required() {
         {"field": "le_field", "expression": "trim(input.le_field)", "inputRequired": true},
         {"field": "ge_field", "expression": "len(input.ge_field ?? '') >= 3 ? 'l' : 's'", "inputRequired": false},
         {"field": "ge_field", "expression": "trim(input.ge_field)", "inputRequired": true}
-    ]))
-    .expect("derivations decode");
-
-    let tool = serde_json::to_value(action_tool(&action).expect("projects")).expect("encodes");
+    ])).expect("decode");
+    let tool = tool_json(&action);
     let schema = &tool["inputSchema"];
     assert!(schema["properties"].get("assigned_field").is_none());
     assert_eq!(
         schema["required"],
         json!(["eq_field", "ne_field", "le_field", "ge_field"])
     );
-    for field in ["eq_field", "ne_field", "le_field", "ge_field"] {
-        assert_eq!(
-            schema["properties"][field],
-            json!({"type": "string"}),
-            "comparison operator in `{field}`"
-        );
+    for f in ["eq_field", "ne_field", "le_field", "ge_field"] {
+        assert_eq!(schema["properties"][f], json!({"type": "string"}));
     }
 }
 
@@ -656,44 +629,45 @@ fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effec
     let mut parent_delete = fixture_action();
     parent_delete.writes.clear();
     parent_delete.effect_program = Some(norn_ir::ActionEffectProgram::MutateParentWithRows {
-        object_id_field: "orderId".to_owned(),
-        object_kind: "commerce.SalesOrder".to_owned(),
-        entity_artifact_id: "commerce.SalesOrder.entity".to_owned(),
-        entity_artifact_version: "0.1.0".to_owned(),
-        parent_values_field: "parent".to_owned(),
-        row_ops_field: "rows".to_owned(),
-        parent_version_field: "version".to_owned(),
-        parent_delete_field: Some("deleteParent".to_owned()),
+        object_id_field: "orderId".into(),
+        object_kind: "commerce.SalesOrder".into(),
+        entity_artifact_id: "commerce.SalesOrder.entity".into(),
+        entity_artifact_version: "0.1.0".into(),
+        parent_values_field: "parent".into(),
+        row_ops_field: "rows".into(),
+        parent_version_field: "version".into(),
+        parent_delete_field: Some("deleteParent".into()),
         collections: Vec::new(),
     });
-    let annotations = action_tool(&parent_delete)
-        .expect("projects")
-        .annotations
-        .expect("annotations");
-    assert_eq!(annotations.destructive_hint, Some(true));
-
+    assert_eq!(
+        action_tool(&parent_delete)
+            .expect("p")
+            .annotations
+            .expect("a")
+            .destructive_hint,
+        Some(true)
+    );
     for change in [
         norn_ir::WriteChange::Modified,
         norn_ir::WriteChange::Deleted,
     ] {
-        let mut create_effect_with_destructive_write = fixture_action();
-        create_effect_with_destructive_write.writes[0].change = change;
-        create_effect_with_destructive_write.effect_program =
-            Some(norn_ir::ActionEffectProgram::UpsertInputObject {
-                object_id_field: "requestId".to_owned(),
-                object_kind: "retail.PurchaseRequest".to_owned(),
-                entity_artifact_id: "retail.PurchaseRequest.entity".to_owned(),
-                entity_artifact_version: "0.1.0".to_owned(),
-                write_mode: norn_ir::UpsertWriteMode::CreateOnly,
-            });
-        let annotations = action_tool(&create_effect_with_destructive_write)
-            .expect("projects")
-            .annotations
-            .expect("annotations");
+        let mut act = fixture_action();
+        act.writes[0].change = change;
+        act.effect_program = Some(norn_ir::ActionEffectProgram::UpsertInputObject {
+            object_id_field: "requestId".into(),
+            object_kind: "retail.PurchaseRequest".into(),
+            entity_artifact_id: "retail.PurchaseRequest.entity".into(),
+            entity_artifact_version: "0.1.0".into(),
+            write_mode: norn_ir::UpsertWriteMode::CreateOnly,
+        });
         assert_eq!(
-            annotations.destructive_hint,
+            action_tool(&act)
+                .expect("p")
+                .annotations
+                .expect("a")
+                .destructive_hint,
             Some(true),
-            "CreateOnly effect program must not mask {change:?} in action.writes"
+            "{change:?}"
         );
     }
 }

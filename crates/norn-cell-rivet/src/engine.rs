@@ -244,10 +244,10 @@ struct Active<'a>(&'a RivetEngine);
 impl Drop for Active<'_> {
     fn drop(&mut self) {
         let open = self.0.active.borrow_mut().take();
-        if let Some(tx) = open {
-            if let Err(error) = self.0.runtime.block_on(tx.rollback()) {
-                tracing::warn!(error = %error, "rollback failed; the transaction expires");
-            }
+        if let Some(tx) = open
+            && let Err(error) = self.0.runtime.block_on(tx.rollback())
+        {
+            tracing::warn!(error = %error, "rollback failed; the transaction expires");
         }
     }
 }
