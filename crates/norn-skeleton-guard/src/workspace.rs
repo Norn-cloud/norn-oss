@@ -283,114 +283,126 @@ impl Workspace<'_> {
         Ok((out, skipped))
     }
 
+    fn check_source_guard(
+        &self,
+        name: &'static str,
+        guard: &Path,
+        baseline: &dyn Fn() -> Result<String, String>,
+        metrics: &WorkspaceMetrics,
+    ) -> Result<Option<Vec<Violation>>, String> {
+        let out = match name {
+            "non-doc-comments" if !self.config.limits.allow_non_doc_comments => {
+                metrics.rust_comments.clone()
+            }
+            "raw-json" => metrics
+                .raw_json_calls
+                .iter()
+                .map(|call| violation("raw-json-bytes", call.clone()))
+                .collect(),
+            "ratchets" => {
+                check_ratchets(&metrics.ratchets, &baseline()?).map_err(|err| err.to_string())?
+            }
+            "loc-cap" => check_loc_cap_with_limit(
+                &metrics.non_test,
+                &read(&guard.join("loc-baseline.json"))?,
+                self.config.limits.max_file_loc,
+            )
+            .map_err(|err| err.to_string())?,
+            "test-loc" => self.test_loc(metrics)?,
+            "lint-pin" => {
+                let pin = LintPinCheck::prepare(self.root, &read(&guard.join("lint-pin.json"))?)
+                    .map_err(|err| err.to_string())?;
+                metrics.finish_lint_pin(pin).map_err(|err| err.to_string())?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(out))
+    }
+
     fn check(&self, name: &'static str, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
         let root = self.root;
         let guard = root.join(GUARD_DIR);
         let baseline = || read(&guard.join("baseline.json"));
         let selected = |path: &Path| self.selected(path);
-        let metrics = || inputs.metrics.ok_or("source scan was not scheduled");
         let metadata = inputs.metadata;
         let global = |path: &str| selected(Path::new(path));
         let mut skipped = None;
-        let findings = match name {
-            "skeleton-dependencies" => {
-                if let Some(meta) = metadata {
-                    crate::check_dependencies(meta)
-                } else {
-                    skipped = Some("dependency resolution");
-                    Vec::new()
+        let findings = if let Some(metrics) = inputs.metrics
+            && let Some(out) = self.check_source_guard(name, &guard, &baseline, metrics)?
+        {
+            out
+        } else {
+            match name {
+                "skeleton-dependencies" => {
+                    if let Some(meta) = metadata {
+                        crate::check_dependencies(meta)
+                    } else {
+                        skipped = Some("dependency resolution");
+                        Vec::new()
+                    }
                 }
-            }
-            "boundary-files" => policy::check_member_layout(root, inputs.members, selected),
-            "markdown-budget" => check_markdown_docs(
-                root,
-                &read(&root.join(MARKDOWN_BASELINE))?,
-                self.options.base.is_some(),
-            )
-            .map_err(|err| err.to_string())?,
-            "non-doc-comments" if !self.config.limits.allow_non_doc_comments => {
-                metrics()?.rust_comments.clone()
-            }
-            "ir-validators" if self.overlaps(Path::new(IR_SRC)) => {
-                let found =
-                    crate::pub_validate_fns(&root.join(IR_SRC)).map_err(|err| err.to_string())?;
-                crate::check_norn_ir_validators(&found)
-            }
-            "raw-json" => metrics()?
-                .raw_json_calls
-                .iter()
-                .map(|call| violation("raw-json-bytes", call.clone()))
-                .collect(),
-            "ring0-wasm-targets" if global("crates/norn-checker-wasm/moon.yml") => {
-                policy::wasm_targets(root)?
-            }
-            "default-members" => policy::default_members(inputs.members, inputs.defaults),
-            "jiff-clock-bans" if global("clippy.toml") => policy::jiff_bans(root)?,
-            "tzdb-pin"
-                if ["vendor", "crates"]
-                    .iter()
-                    .any(|dir| self.overlaps(Path::new(dir))) =>
-            {
-                crate::tzdb_pin::check_tzdb_bundles(root)
-            }
-            "zen-pin" => {
-                if metadata.is_none() {
-                    skipped = Some("resolved zen dependency");
+                "boundary-files" => policy::check_member_layout(root, inputs.members, selected),
+                "markdown-budget" => check_markdown_docs(
+                    root,
+                    &read(&root.join(MARKDOWN_BASELINE))?,
+                    self.options.base.is_some(),
+                )
+                .map_err(|err| err.to_string())?,
+                "ir-validators" if self.overlaps(Path::new(IR_SRC)) => {
+                    let found = crate::pub_validate_fns(&root.join(IR_SRC))
+                        .map_err(|err| err.to_string())?;
+                    crate::check_norn_ir_validators(&found)
                 }
-                policy::zen_vendor(root, metadata)?
-            }
-            "zen-provenance" => {
-                if metadata.is_none() {
-                    skipped = Some("resolved zen consumers");
+                "ring0-wasm-targets" if global("crates/norn-checker-wasm/moon.yml") => {
+                    policy::wasm_targets(root)?
                 }
-                policy::zen_provenance(root, inputs.members, metadata)?
-            }
-            "frozen-allowlists" => policy::allowlists(&baseline()?)?,
-            "guard-ci-profile"
-                if global(".config/nextest.toml")
-                    || global("crates/norn-skeleton-guard/.config/nextest.toml") =>
-            {
-                policy::ci_profile(root, &guard)?
-            }
-            "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
-            "ring0-io" => {
-                if let Some(meta) = metadata {
-                    policy::ring0_io(meta)?
-                } else {
-                    skipped = Some("resolved dependency graph");
-                    Vec::new()
+                "default-members" => policy::default_members(inputs.members, inputs.defaults),
+                "jiff-clock-bans" if global("clippy.toml") => policy::jiff_bans(root)?,
+                "tzdb-pin"
+                    if ["vendor", "crates"]
+                        .iter()
+                        .any(|dir| self.overlaps(Path::new(dir))) =>
+                {
+                    crate::tzdb_pin::check_tzdb_bundles(root)
                 }
+                "zen-pin" => {
+                    if metadata.is_none() {
+                        skipped = Some("resolved zen dependency");
+                    }
+                    policy::zen_vendor(root, metadata)?
+                }
+                "zen-provenance" => {
+                    if metadata.is_none() {
+                        skipped = Some("resolved zen consumers");
+                    }
+                    policy::zen_provenance(root, inputs.members, metadata)?
+                }
+                "frozen-allowlists" => policy::allowlists(&baseline()?)?,
+                "guard-ci-profile"
+                    if global(".config/nextest.toml")
+                        || global("crates/norn-skeleton-guard/.config/nextest.toml") =>
+                {
+                    policy::ci_profile(root, &guard)?
+                }
+                "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
+                "ring0-io" => {
+                    if let Some(meta) = metadata {
+                        policy::ring0_io(meta)?
+                    } else {
+                        skipped = Some("resolved dependency graph");
+                        Vec::new()
+                    }
+                }
+                "machine-boundaries" => policy::machine_boundaries(root, selected)?,
+                "ring0-boundary" => {
+                    let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
+                    skipped = skip;
+                    out
+                }
+                "non-doc-comments" | "ir-validators" | "ring0-wasm-targets" | "jiff-clock-bans"
+                | "tzdb-pin" | "guard-ci-profile" => Vec::new(),
+                _ => return Err(format!("unknown guard {name}")),
             }
-            "machine-boundaries" => policy::machine_boundaries(root, selected)?,
-            "ring0-boundary" => {
-                let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
-                skipped = skip;
-                out
-            }
-            "ratchets" => {
-                check_ratchets(&metrics()?.ratchets, &baseline()?).map_err(|err| err.to_string())?
-            }
-            "loc-cap" => check_loc_cap_with_limit(
-                &metrics()?.non_test,
-                &read(&guard.join("loc-baseline.json"))?,
-                self.config.limits.max_file_loc,
-            )
-            .map_err(|err| err.to_string())?,
-            "test-loc" => self.test_loc(metrics()?)?,
-            "lint-pin" => {
-                let pin = LintPinCheck::prepare(root, &read(&guard.join("lint-pin.json"))?)
-                    .map_err(|err| err.to_string())?;
-                metrics()?
-                    .finish_lint_pin(pin)
-                    .map_err(|err| err.to_string())?
-            }
-            "non-doc-comments"
-            | "ir-validators"
-            | "ring0-wasm-targets"
-            | "jiff-clock-bans"
-            | "tzdb-pin"
-            | "guard-ci-profile" => Vec::new(),
-            _ => return Err(format!("unknown guard {name}")),
         };
         let mut violations = self.filter(findings);
         violations.sort();
