@@ -251,7 +251,11 @@ fn committed(outcome: Outcome) {
     assert!(matches!(outcome.unwrap(), ActionOutcome::Committed { .. }));
 }
 
-fn assert_refuse(cell: &mut Cell, code: &str, operation: impl FnOnce(&mut Cell) -> Outcome) -> String {
+fn assert_refuse(
+    cell: &mut Cell,
+    code: &str,
+    operation: impl FnOnce(&mut Cell) -> Outcome,
+) -> String {
     let before = cell.store().read().dump().unwrap();
     let err = operation(cell).unwrap_err();
     assert_eq!(err.code(), code, "{err}");
