@@ -22,6 +22,13 @@ mod action_aggregates;
 mod action_commit;
 #[path = "action_parameters.rs"]
 mod action_parameters;
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
+)]
 #[path = "action_preconditions.rs"]
 mod action_preconditions;
 #[path = "action_preparation.rs"]
@@ -48,12 +55,26 @@ mod flow_primitives;
 mod invariant_commit;
 #[path = "limits.rs"]
 mod limits;
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
+)]
 #[path = "location_hierarchy.rs"]
 mod location_hierarchy;
 #[path = "outbox_ledger.rs"]
 mod outbox_ledger;
 #[path = "pr_a_runtime.rs"]
 mod pr_a_runtime;
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
+)]
 #[path = "predicate_slice_and_links.rs"]
 mod predicate_slice_and_links;
 #[path = "psm_action_laws.rs"]
@@ -72,6 +93,13 @@ mod receipt_effect;
 mod refusal_taxonomy;
 #[path = "registry_ref_invariants.rs"]
 mod registry_ref_invariants;
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration test fixtures and assertions"
+)]
 #[path = "result_reconciliation.rs"]
 mod result_reconciliation;
 #[path = "snapshot_observe.rs"]
