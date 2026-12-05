@@ -59,6 +59,7 @@ impl WireBound {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireVariable {
     name: String,
     #[serde(default)]
@@ -70,6 +71,7 @@ struct WireVariable {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireConstraint {
     name: String,
     sense: String,
@@ -79,6 +81,7 @@ struct WireConstraint {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireObjective {
     sense: String,
     #[serde(default)]
@@ -88,6 +91,7 @@ struct WireObjective {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireStage {
     tier: String,
     label: String,
@@ -104,6 +108,7 @@ struct WireStage {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireScenarioDraw {
     #[serde(alias = "scenarioId")]
     scenario_id: String,
@@ -114,6 +119,7 @@ struct WireScenarioDraw {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireCvarConstraint {
     name: String,
     #[serde(alias = "alphaBps")]
@@ -124,6 +130,7 @@ struct WireCvarConstraint {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireSafetyFloor {
     tier: String,
     #[serde(alias = "enforcedValue")]
@@ -132,28 +139,38 @@ struct WireSafetyFloor {
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct WireDecisionEconomics {
     #[serde(default, alias = "decisionId")]
     decision_id: String,
+    #[serde(default)]
+    kind: Option<String>,
     #[serde(default, alias = "falsePositiveCost")]
     false_positive_cost: Option<f64>,
     #[serde(default, alias = "falseNegativeCost")]
     false_negative_cost: Option<f64>,
+    #[serde(default)]
+    threshold: Option<f64>,
     #[serde(default, alias = "underageCost")]
     underage_cost: Option<f64>,
     #[serde(default, alias = "overageCost")]
     overage_cost: Option<f64>,
+    #[serde(default, alias = "criticalFractile")]
+    critical_fractile: Option<f64>,
     #[serde(default, alias = "safetyFloor")]
     safety_floor: Option<WireSafetyFloor>,
     #[serde(default)]
     tier: Option<String>,
     #[serde(default, alias = "enforcedValue")]
     enforced_value: Option<f64>,
+    #[serde(default, alias = "overridesExpectedCostValue")]
+    overrides_expected_cost_value: Option<f64>,
     #[serde(default)]
     rationale: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct WireSolverConfig {
     #[serde(default, alias = "maxSimplexIterations")]
     max_simplex_iterations: Option<usize>,
@@ -168,6 +185,7 @@ struct WireSolverConfig {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WireProblem {
     #[serde(default)]
     kind: Option<String>,
@@ -185,8 +203,53 @@ struct WireProblem {
     decision_economics: Option<WireDecisionEconomics>,
     #[serde(default)]
     config: Option<WireSolverConfig>,
-    #[serde(flatten)]
-    top_level_economics: WireDecisionEconomics,
+    #[serde(default, alias = "decisionId")]
+    decision_id: String,
+    #[serde(default, alias = "falsePositiveCost")]
+    false_positive_cost: Option<f64>,
+    #[serde(default, alias = "falseNegativeCost")]
+    false_negative_cost: Option<f64>,
+    #[serde(default)]
+    threshold: Option<f64>,
+    #[serde(default, alias = "underageCost")]
+    underage_cost: Option<f64>,
+    #[serde(default, alias = "overageCost")]
+    overage_cost: Option<f64>,
+    #[serde(default, alias = "criticalFractile")]
+    critical_fractile: Option<f64>,
+    #[serde(default, alias = "safetyFloor")]
+    safety_floor: Option<WireSafetyFloor>,
+    #[serde(default)]
+    tier: Option<String>,
+    #[serde(default, alias = "enforcedValue")]
+    enforced_value: Option<f64>,
+    #[serde(default, alias = "overridesExpectedCostValue")]
+    overrides_expected_cost_value: Option<f64>,
+    #[serde(default)]
+    rationale: Option<String>,
+}
+
+impl WireProblem {
+    fn into_economics(self) -> WireDecisionEconomics {
+        if let Some(econ) = self.decision_economics {
+            return econ;
+        }
+        WireDecisionEconomics {
+            decision_id: self.decision_id,
+            kind: self.kind,
+            false_positive_cost: self.false_positive_cost,
+            false_negative_cost: self.false_negative_cost,
+            threshold: self.threshold,
+            underage_cost: self.underage_cost,
+            overage_cost: self.overage_cost,
+            critical_fractile: self.critical_fractile,
+            safety_floor: self.safety_floor,
+            tier: self.tier,
+            enforced_value: self.enforced_value,
+            overrides_expected_cost_value: self.overrides_expected_cost_value,
+            rationale: self.rationale,
+        }
+    }
 }
 
 /// Execute `norn optimize` confined to the current working directory.
@@ -240,9 +303,7 @@ fn solve_problem_wire(
 ) -> CommandOutput {
     let kind = infer_problem_kind(&wire).to_owned();
     if kind == "economics" {
-        let econ = external_econ
-            .or(wire.decision_economics)
-            .unwrap_or(wire.top_level_economics);
+        let econ = external_econ.unwrap_or_else(|| wire.into_economics());
         return run_standalone_economics(&econ, as_json);
     }
 
@@ -312,10 +373,15 @@ fn read_confined_file(path: &Path, boundary_root: &Path) -> Result<String, Strin
 
 fn infer_problem_kind(wire: &WireProblem) -> &str {
     if let Some(kind) = &wire.kind {
-        return kind.as_str();
+        return match kind.as_str() {
+            "bayes_optimal_threshold" | "newsvendor_quantile" | "lexicographic_safety_floor" => {
+                "economics"
+            }
+            other => other,
+        };
     }
     if wire.variables.is_empty()
-        && (!wire.top_level_economics.decision_id.is_empty() || wire.decision_economics.is_some())
+        && (!wire.decision_id.is_empty() || wire.decision_economics.is_some())
     {
         return "economics";
     }
@@ -477,6 +543,12 @@ fn lower_wire_cvars(cvars: &[WireCvarConstraint]) -> Vec<CvarConstraint> {
 fn derive_economics(
     wire: &WireDecisionEconomics,
 ) -> Result<DecisionEconomicsPolicy, EconomicsRefusal> {
+    let _ = (
+        &wire.kind,
+        wire.threshold,
+        wire.critical_fractile,
+        wire.overrides_expected_cost_value,
+    );
     let safety_floor = if let Some(floor) = &wire.safety_floor {
         let tier = parse_priority_tier(&floor.tier).map_err(|_err| {
             EconomicsRefusal::InvalidSafetyFloorTier {
@@ -760,5 +832,55 @@ mod tests {
             (1, Some("optimize.economics.undeclared_asymmetric_risk"))
         );
         assert_eq!(run(PathBuf::from("../out.json")).exit_code, 2);
+    }
+
+    #[test]
+    fn rejects_unknown_wire_fields() {
+        let Ok(d) = tempfile::tempdir() else { return };
+        let run = |name: &str, body: &str| {
+            let p = d.path().join(name);
+            assert!(std::fs::write(&p, body).is_ok());
+            execute_with_boundary(
+                &OptimizeArgs {
+                    problem: Some(p),
+                    economics: None,
+                    json: true,
+                },
+                d.path(),
+            )
+        };
+        for (name, body) in [
+            (
+                "bad_constraint.json",
+                r#"{"kind":"lp","variables":[{"name":"x"}],"constraints":[{"name":"c","sense":"le","rhs":1.0,"coefficients":{"x":1.0}}],"objective":{"sense":"max","terms":{"x":1.0}}}"#,
+            ),
+            ("bad_top.json", r#"{"kind":"lp","unknownTopLevel":true}"#),
+        ] {
+            let out = run(name, body);
+            assert_eq!(out.exit_code, 2);
+            assert!(
+                out.stderr.contains("invalid optimization problem JSON")
+                    && out.stderr.contains("unknown field"),
+                "unexpected stderr: {}",
+                out.stderr
+            );
+        }
+        for (name, body) in [
+            (
+                "ts_nv.json",
+                r#"{"kind":"lp","variables":[{"name":"x","kind":"continuous","lower":0,"upper":1}],"constraints":[],"stages":[{"tier":"operational_target","label":"o","sense":"maximize","constant":0,"epsilonTolerance":0,"terms":{"x":1}}],"decisionEconomics":{"decisionId":"stock","kind":"newsvendor_quantile","underageCost":80,"overageCost":20,"criticalFractile":0.8}}"#,
+            ),
+            (
+                "ts_bayes.json",
+                r#"{"decisionId":"fraud","kind":"bayes_optimal_threshold","falsePositiveCost":10,"falseNegativeCost":90,"threshold":0.1}"#,
+            ),
+            (
+                "ts_floor.json",
+                r#"{"decisionId":"sepsis","kind":"lexicographic_safety_floor","tier":"safety_harm_floor","enforcedValue":0.02,"overridesExpectedCostValue":0.1,"rationale":"clinical"}"#,
+            ),
+        ] {
+            let out = run(name, body);
+            assert_eq!(out.exit_code, 0, "stderr: {}", out.stderr);
+        }
     }
 }

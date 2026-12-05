@@ -35,6 +35,7 @@ const OBJECT_TYPE_ALLOWED: &[&str] = &[
     "properties",
     "extends",
     "implements",
+    "distinctFrom",
     "links",
     "ownedCollections",
     "identity",
@@ -272,6 +273,15 @@ impl DefinitionCompiler<'_> {
         }
         if !impls.is_empty() {
             obj_type.insert("implements".to_owned(), Value::Array(impls));
+        }
+        if let Some(waivers_node) = members.get("distinctFrom") {
+            let mut waivers = Vec::new();
+            for item in self.list(checker, waivers_node)? {
+                waivers.push(self.compile_distinct_from_waiver(checker, item)?);
+            }
+            if !waivers.is_empty() {
+                obj_type.insert("distinctFrom".to_owned(), Value::Array(waivers));
+            }
         }
         if !props_json.is_empty() {
             obj_type.insert("properties".to_owned(), Value::Array(props_json));
@@ -804,6 +814,28 @@ impl DefinitionCompiler<'_> {
             Value::Bool(self.boolean(checker, Self::member(&m, "cascadeOnParentDelete", input)?)?),
         );
         obj.insert("maxRows".to_owned(), Value::Number(max_rows.into()));
+        Ok(Value::Object(obj))
+    }
+
+    fn compile_distinct_from_waiver(
+        &self,
+        checker: &mut Checker,
+        input: P<Node>,
+    ) -> Result<Value, CompileError> {
+        let m = self.closed_record(checker, input, &["target", "reason"], &["target", "reason"])?;
+        let mut obj = Map::new();
+        obj.insert(
+            "target".to_owned(),
+            Value::String(self.type_name(
+                checker,
+                Self::member(&m, "target", input)?,
+                OBJECT_TYPES,
+            )?),
+        );
+        obj.insert(
+            "reason".to_owned(),
+            Value::String(self.string(checker, Self::member(&m, "reason", input)?)?),
+        );
         Ok(Value::Object(obj))
     }
 

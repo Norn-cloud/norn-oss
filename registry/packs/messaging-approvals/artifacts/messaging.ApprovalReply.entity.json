@@ -10,6 +10,16 @@
     "entityVersion": "2.0",
     "objectType": {
       "description": "Signed approval decision received over a messaging channel, anchored to L1 core.Evidence with separation of duties.",
+      "distinctFrom": [
+        {
+          "reason": "Records a signed external messaging-channel approval receipt with inbound channel provenance and requester/approver separation rather than an internal governance attestation.",
+          "target": "gov.Attestation"
+        },
+        {
+          "reason": "Records a signed external messaging-channel approval receipt with inbound channel provenance rather than a time-bounded internal governance policy exception.",
+          "target": "gov.PolicyException"
+        }
+      ],
       "identity": [
         {
           "name": "primary",
