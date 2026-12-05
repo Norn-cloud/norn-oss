@@ -15,6 +15,7 @@
 //!    `Overlapping`, `Unknown`) with honest [`StructuralEvidenceLevel`] labels.
 
 pub mod adapters;
+mod duplicates;
 mod entity;
 pub mod index;
 mod matching;
@@ -29,6 +30,10 @@ use norn_ir::ArtifactEnvelope;
 use serde_json::{Map, Value as JsonValue, json};
 
 pub use adapters::{RelationFinding, ThresholdCliffFinding};
+pub use duplicates::{
+    NON_TRIVIAL_MIN_MEMBERS, NON_TRIVIAL_NEAR_DUPLICATE_BPS, NonTrivialDuplicate,
+    NonTrivialDuplicateKind,
+};
 pub use index::{
     DEFAULT_WL_ROUNDS, StructuralCluster, StructuralEdge, StructuralGraph, StructuralIndex,
     StructuralNode, UnitKey, WlFingerprint, wl_fingerprint,
@@ -151,6 +156,8 @@ pub struct StructuralReport {
     pub near_duplicates: Vec<NearDuplicateMatch>,
     /// Directional matches against the supplied base layer.
     pub base_matches: Vec<BaseMatch>,
+    /// Non-trivial `STRUCT-FP-1` duplicate Object findings with `distinctFrom` waiver resolution.
+    pub non_trivial_duplicates: Vec<NonTrivialDuplicate>,
     /// Work counts for advisory peer retrieval.
     pub near_duplicate_stats: MatchStats,
     /// Work counts for directional base retrieval.
@@ -216,6 +223,15 @@ impl StructuralReport {
         map.insert(
             "baseMatches".to_owned(),
             JsonValue::Array(self.base_matches.iter().map(BaseMatch::to_json).collect()),
+        );
+        map.insert(
+            "nonTrivialDuplicates".to_owned(),
+            JsonValue::Array(
+                self.non_trivial_duplicates
+                    .iter()
+                    .map(NonTrivialDuplicate::to_json)
+                    .collect(),
+            ),
         );
         map.insert(
             "comparisonStats".to_owned(),
@@ -326,6 +342,13 @@ fn analyze(
     );
     let (base_matches, base_match_stats) =
         matching::base_matches(&index, &base_index, DEFAULT_BASE_COVERAGE_BPS);
+    let non_trivial_duplicates = duplicates::classify_non_trivial_duplicates(
+        &index,
+        &base_index,
+        &exact_clusters,
+        &near_duplicates,
+        &base_matches,
+    );
     let relations = adapters::prove_bucket_relations(&predicates);
     let threshold_cliffs = adapters::find_threshold_cliffs(&predicates);
     StructuralReport {
@@ -333,6 +356,7 @@ fn analyze(
         exact_clusters,
         near_duplicates,
         base_matches,
+        non_trivial_duplicates,
         near_duplicate_stats,
         base_match_stats,
         exact_cluster_stats,
