@@ -60,6 +60,7 @@ describe("compile registry and fixture packs", () => {
     const core = join(REPO, "registry/core/artifacts")
     // Domain-neutral L1 core only; REA and Place are now compiled as L2 packs in `compiledPacks`.
     const base = [
+      "core.TaxonomyTerm.entity.json",
       "core.TimeInterval.interface.json",
       "identity.BusinessUnit.entity.json",
       "identity.Directory.interface.json",

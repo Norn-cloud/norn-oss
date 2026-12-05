@@ -265,19 +265,19 @@ export function property(id: string, type: PropertyType, options: Omit<PropertyD
   return { id, type, ...options }
 }
 
-export function objectType(
-  meta: TypeMetaBase & {
-    readonly immutable?: boolean
-    readonly pathEquations?: ReadonlyArray<PathEquation>
-    readonly norms?: ReadonlyArray<DeonticRule>
-    readonly extends?: string | ObjectTypeDef
-    readonly implements?: ReadonlyArray<string | InterfaceDef>
-    readonly links?: ReadonlyArray<LinkDecl>
-    readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionDecl>
-    readonly identity?: ReadonlyArray<KeyDecl>
-    readonly lifecycles?: ReadonlyArray<LifecycleDecl>
-  } & At,
-): ObjectTypeDef {
+export type ObjectTypeMeta = TypeMetaBase & {
+  readonly immutable?: boolean
+  readonly pathEquations?: ReadonlyArray<PathEquation>
+  readonly norms?: ReadonlyArray<DeonticRule>
+  readonly extends?: string | ObjectTypeDef
+  readonly implements?: ReadonlyArray<string | InterfaceDef>
+  readonly links?: ReadonlyArray<LinkDecl>
+  readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionDecl>
+  readonly identity?: ReadonlyArray<KeyDecl>
+  readonly lifecycles?: ReadonlyArray<LifecycleDecl>
+} & At
+
+export function objectType(meta: ObjectTypeMeta): ObjectTypeDef {
   const { at, extends: supertype, implements: implemented = [], links = [], ownedCollections = [], identity = [], lifecycles = [], ...rest } = meta
   return located(
     {
@@ -293,6 +293,18 @@ export function objectType(
     at,
   )
 }
+
+function objectTypeWithInterface(iface: string, meta: ObjectTypeMeta): ObjectTypeDef {
+  const names = (meta.implements ?? []).map((i) => (typeof i === "string" ? i : i.name))
+  return objectType({ ...meta, implements: [iface, ...names.filter((n) => n !== iface)] })
+}
+
+export const observation = (meta: ObjectTypeMeta): ObjectTypeDef => objectTypeWithInterface("core.Observation", meta)
+export const economicEvent = (meta: ObjectTypeMeta): ObjectTypeDef => objectTypeWithInterface("core.EconomicEvent", meta)
+export const commitment = (meta: ObjectTypeMeta): ObjectTypeDef => objectTypeWithInterface("core.Commitment", meta)
+export const resource = (meta: ObjectTypeMeta): ObjectTypeDef => objectTypeWithInterface("core.Resource", meta)
+export const agent = (meta: ObjectTypeMeta): ObjectTypeDef => objectTypeWithInterface("core.Agent", meta)
+export const approval = (meta: ObjectTypeMeta): ObjectTypeDef => objectTypeWithInterface("gov.Approval", meta)
 
 export function interfaceType(
   meta: TypeMetaBase & {
@@ -463,4 +475,60 @@ export function markings(meta: Omit<MarkingsDef, "_tag">): MarkingsDef {
 }
 export function lowerMarkings(def: MarkingsDef, options: EnvelopeOptions): EntityBuildResult {
   return { ok: true, artifact: envelope({ kind: "entity", artifactId: def.id, namespace: def.id.split(".")[0]!, name: def.title, version: def.version }, { entityVersion: "2.0", markings: def.markings }, options) }
+}
+
+/** Dotted lower-case shared property type name (`commerce.tax_category`). */
+export const PROPERTY_TYPE_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
+
+/** Blank-value check matching Rust `c.is_whitespace() || c == '\u{FEFF}'` (Unicode White_Space + BOM). */
+const BLANK_VOCABULARY_VALUE = /^[\s\u0085]*$/
+
+/** Static/pack-versioned enum vocabulary lowered to `PropertyTypeCatalogRootV2`. */
+export interface VocabularyDef {
+  readonly _tag: "Vocabulary"
+  readonly name: string
+  readonly title: string
+  readonly version: string
+  readonly values: ReadonlyArray<string>
+  readonly description?: string
+  readonly at?: SourceLocation
+}
+
+export function vocabulary(meta: Omit<VocabularyDef, "_tag">): VocabularyDef {
+  return located({ _tag: "Vocabulary" as const, ...meta, values: [...meta.values] }, meta.at)
+}
+
+export function lowerVocabulary(def: VocabularyDef, options: EnvelopeOptions): EntityBuildResult {
+  const diagnostics = new Diagnostics()
+  if (!PROPERTY_TYPE_NAME.test(def.name)) {
+    diagnostics.report("NORN-FLOW-LITERAL", `vocabulary name ${JSON.stringify(def.name)} must be dotted lower-case segments (commerce.tax_category)`, def.at)
+  }
+  if (def.values.length === 0) {
+    diagnostics.report("NORN-FLOW-LITERAL", `vocabulary ${JSON.stringify(def.name)} must declare at least one value`, def.at)
+  }
+  const seen = new Set<string>()
+  for (const value of def.values) {
+    if (BLANK_VOCABULARY_VALUE.test(value)) {
+      diagnostics.report("NORN-FLOW-LITERAL", `vocabulary ${JSON.stringify(def.name)} cannot contain a blank value`, def.at)
+    } else if (seen.has(value)) {
+      diagnostics.report("NORN-FLOW-LITERAL", `vocabulary ${JSON.stringify(def.name)} declares duplicate value ${JSON.stringify(value)}`, def.at)
+    } else {
+      seen.add(value)
+    }
+  }
+  if (!diagnostics.empty) return { ok: false, diagnostics: diagnostics.items }
+  const namespace = def.name.slice(0, def.name.lastIndexOf("."))
+  const propertyType = {
+    name: def.name,
+    description: def.description,
+    type: { kind: "enum", values: def.values.map((value) => ({ value })) },
+  }
+  return {
+    ok: true,
+    artifact: envelope(
+      { kind: "entity", artifactId: `${def.name}.entity`, namespace, name: def.title, version: def.version },
+      { entityVersion: "2.0", propertyTypes: [propertyType] },
+      options,
+    ),
+  }
 }

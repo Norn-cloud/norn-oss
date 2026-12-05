@@ -517,6 +517,16 @@ pub(crate) fn is_object_type_name(value: &str) -> bool {
     is_pascal_ident(type_name)
 }
 
+/// Returns `true` if `value` matches `PROPERTY_TYPE_NAME`: dotted lower-case
+/// namespace segments followed by a lower-case `snake_case` name (`commerce.tax_category`).
+#[must_use]
+pub(crate) fn is_property_type_name(value: &str) -> bool {
+    let Some((namespace, prop_name)) = value.rsplit_once('.') else {
+        return false;
+    };
+    namespace.split('.').all(is_snake_ident) && is_snake_ident(prop_name)
+}
+
 /// Returns `true` if `value` matches `[A-Z][A-Za-z0-9]*`.
 #[must_use]
 pub(crate) fn is_pascal_ident(value: &str) -> bool {

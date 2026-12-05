@@ -236,6 +236,11 @@
             "version": "0.2.0"
           },
           {
+            "artifactId": "core.TaxonomyTerm.entity",
+            "sha256": "07bbba4875e396484d03925a321fd26f4c49ddd0ee23abbc35fd061e2004bb22",
+            "version": "0.1.0"
+          },
+          {
             "artifactId": "core.TimeInterval.interface",
             "sha256": "362d2292fe82ba28096266763817f94b0827d4edb61642065ef6bc047f5a53af",
             "version": "0.1.0"
@@ -292,7 +297,7 @@
           },
           {
             "artifactId": "core.profile",
-            "sha256": "68fb2b948c45c7e17d085e2ea8f71bf47651a5f18246bdd74533597808c412fc",
+            "sha256": "76efca85c5abc9272e04bb548077d51d34f60df811c2279ca6df719a3802865d",
             "version": "0.1.0"
           },
           {
@@ -316,7 +321,7 @@
             "version": "0.2.0"
           }
         ],
-        "sha256": "42493d0bd61b2abc64a4a4737a682aa2257ac087468da004b4634aa1ea382f7b"
+        "sha256": "28769e595185460c35840c638376b723f79c2e7577ac634260327a3f92af56d0"
       },
       "checker": {
         "name": "norn-checker",
@@ -337,11 +342,11 @@
       },
       "typeEnv": {
         "id": "norn.expr.env",
-        "sha256": "3853ea48c9a92cfe2df6df6ff1af38594cc3f904f947487aa3a042581f6d70b2",
+        "sha256": "cf53b4feab28efe3e836424a19d892e6c1e4d7b830603e0fc60080d82f9a4883",
         "version": 3
       }
     },
-    "receiptSha256": "f9cca1eaabdedf6d1b00d9cbe897b39f274ad2f78d306a402b9a49e56eb66800",
+    "receiptSha256": "a2b272c236127367ca0261b455f8474bbd725352e1b2df167a491554e9424aa8",
     "diagnostics": null,
     "registry": [],
     "baseArtifactIds": [
@@ -363,6 +368,7 @@
       "core.ReversibleEvent.interface",
       "core.ReversibleEvent.no_reversal_of_reversal.law",
       "core.ReversibleEvent.reversal_flag_requires_link.law",
+      "core.TaxonomyTerm.entity",
       "core.TimeInterval.interface",
       "core.ValuedEvent.effects_balance.law",
       "core.ValuedEvent.interface",
@@ -1806,6 +1812,98 @@
         "version": "0.2.0"
       },
       {
+        "artifactId": "core.TaxonomyTerm.entity",
+        "dependencies": [],
+        "irVersion": "0.1",
+        "kind": "entity",
+        "lifecycle": "active",
+        "name": "Taxonomy term",
+        "namespace": "core",
+        "payload": {
+          "entityVersion": "2.0",
+          "objectType": {
+            "description": "Domain-neutral runtime-editable classification term keyed by (scheme, code) with an optional acyclic parent link.",
+            "identity": [
+              {
+                "name": "primary",
+                "properties": [
+                  "id"
+                ]
+              },
+              {
+                "name": "scheme_code",
+                "properties": [
+                  "scheme",
+                  "code"
+                ]
+              }
+            ],
+            "links": [
+              {
+                "acyclic": true,
+                "cardinality": {
+                  "from": "many",
+                  "to": "one"
+                },
+                "description": "Optional enclosing parent term within the taxonomy hierarchy (strictly acyclic).",
+                "id": "parent",
+                "target": "core.TaxonomyTerm"
+              }
+            ],
+            "name": "core.TaxonomyTerm",
+            "properties": [
+              {
+                "id": "id",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "scheme",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "code",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "id": "label",
+                "type": {
+                  "kind": "text"
+                }
+              },
+              {
+                "default": true,
+                "id": "active",
+                "type": {
+                  "kind": "boolean"
+                }
+              },
+              {
+                "constraints": {
+                  "nullable": true
+                },
+                "id": "sort_order",
+                "type": {
+                  "kind": "integer"
+                }
+              }
+            ],
+            "role": "thing"
+          }
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "registry/core/artifacts/core.TaxonomyTerm.entity.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      {
         "artifactId": "core.TimeInterval.interface",
         "dependencies": [],
         "irVersion": "0.1",
@@ -2603,6 +2701,12 @@
             "version": "0.1.0"
           },
           {
+            "artifactId": "core.TaxonomyTerm.entity",
+            "kind": "entity",
+            "required": false,
+            "version": "0.1.0"
+          },
+          {
             "artifactId": "core.TimeInterval.interface",
             "kind": "entity",
             "required": false,
@@ -2720,7 +2824,7 @@
           ],
           "extensions": {
             "norn.profile/1.0.0": {
-              "digest": "ba22deb9eace186d7b475f5ba4174a81aab532418deba051d4fb6dd380e81e0e",
+              "digest": "d13c8a925a8d7860123d58808193d9b8c12dd5f866ff624ce97ed1f792e6597c",
               "laws": [
                 "core.analytics.restatement_policy"
               ],
@@ -2758,6 +2862,11 @@
                 {
                   "artifactId": "core.Principal.interface",
                   "digest": "aa672fe03ee7d38439b5233bc441b1273b73552a4bd90ec4a5c53333d81b3f29",
+                  "version": "0.1.0"
+                },
+                {
+                  "artifactId": "core.TaxonomyTerm.entity",
+                  "digest": "06c6cb9a97fdf62a3dc106c09ae638e7b9a7b07bc3c2af97416dfc9507af6f0f",
                   "version": "0.1.0"
                 },
                 {
@@ -10791,6 +10900,10 @@
       }
     ],
     "objectCounts": {
+      "core.TaxonomyTerm": {
+        "count": 0,
+        "approximate": false
+      },
       "core.analytics.Restatement": {
         "count": 0,
         "approximate": false
