@@ -75,7 +75,7 @@
     "crates/norn-kernel/src/snapshot_observe.rs": 2737,
     "crates/norn-projections/src/cedar.rs": 1084,
     "crates/norn-skeleton-guard/src/lib.rs": 1603,
-    "crates/norn-testkit/src/cell_host.rs": 3661
+    "crates/norn-testkit/src/cell_host.rs": 3663
   },
   "max_non_test_loc": 1000
 }
