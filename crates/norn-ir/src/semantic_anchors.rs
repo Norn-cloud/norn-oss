@@ -119,3 +119,74 @@ pub enum UiSemanticAnchor {
         exposes_lineage_affordance: bool,
     },
 }
+
+/// UI composition tier for a widget contract or screen page.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+pub enum WidgetTier {
+    /// Standard Tier-1 catalog / trait-generic UI composition (default when omitted).
+    #[serde(rename = "catalog_t1")]
+    CatalogT1,
+    /// Escape-hatch Tier-2 bespoke UI surface requiring a structured waiver.
+    #[serde(rename = "escape_hatch_t2")]
+    EscapeHatchT2,
+}
+
+/// Structured waiver required whenever a widget or page declares `tier: "escape_hatch_t2"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WidgetTier2Waiver {
+    /// Short categorical reason why a Tier-1 catalog or trait-generic template cannot serve this surface.
+    pub reason: String,
+    /// Substantive architectural justification reviewed at admission.
+    pub justification: String,
+}
+
+/// The application shell for a set of pages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WidgetApp {
+    /// Stable app id.
+    pub app_id: String,
+    /// The page opened when the app has no more specific route.
+    pub entry_page_id: String,
+    /// Pages this app may route to.
+    pub page_refs: Vec<WidgetPageRef>,
+    /// Typed path-to-page routes.
+    pub routes: Vec<WidgetRoute>,
+    /// Navigation items in display order.
+    pub navigation_item_ids: Vec<String>,
+}
+
+/// A reference to a page in this UX contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WidgetPageRef {
+    /// Page id declared in `WidgetUx.pages`.
+    pub page_id: String,
+}
+
+/// One route to a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WidgetRoute {
+    /// Stable route id.
+    pub route_id: String,
+    /// Route pattern interpreted by the host router.
+    pub path: String,
+    /// Page selected by this route.
+    pub page_id: String,
+    /// Route parameters mapped to declared page context parameters.
+    pub parameters: Vec<WidgetRouteParameter>,
+}
+
+/// A route parameter mapped to one typed page context parameter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WidgetRouteParameter {
+    /// Name captured from the route pattern.
+    pub route_parameter: String,
+    /// Declared parameter on the destination page.
+    pub context_parameter_id: String,
+}

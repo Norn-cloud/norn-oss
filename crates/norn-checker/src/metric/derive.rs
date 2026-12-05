@@ -855,6 +855,8 @@ mod ontology_derived_measures {
             default: None,
             markings: Vec::new(),
             computed: None,
+            currency_field: None,
+            semantic_unit: None,
         }
     }
 

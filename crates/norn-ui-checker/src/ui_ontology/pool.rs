@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use norn_checker::consumption::ConsumptionIndex;
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, ArtifactPayload, EntityRoot,
-    PropertyType, PropertyTypeDef, ScopeRef, WidgetUx,
+    Property, PropertyType, PropertyTypeDef, ScopeRef, WidgetUx,
 };
 
-const MEASURE_ANCESTORS: &[&str] = &["core.Measure"];
+const MEASURE_ANCESTORS: &[&str] = &["core.Measure", "core.Money"];
 const INTERVAL_ANCESTORS: &[&str] = &[
     "core.TimeInterval",
     "time.WorkingWindow",
@@ -141,6 +141,16 @@ impl OntologyPool {
         self.actions.get(action_id)
     }
 
+    pub(super) fn resolve_action_by_ref(
+        &self,
+        action_id: &str,
+        version: &str,
+    ) -> Option<&ActionRoot> {
+        self.actions_by_version
+            .get(&(action_id.to_owned(), version.to_owned()))
+            .or_else(|| self.actions.get(action_id))
+    }
+
     pub(super) fn action_root_target_object(&self, root: &ActionRoot) -> Option<String> {
         let program = root.effect_program.as_ref()?;
         let kind = match program {
@@ -258,6 +268,111 @@ impl OntologyPool {
         None
     }
 
+    pub(super) fn property_of(
+        &self,
+        object_type: &str,
+        property_id: &str,
+        consumer_scope: &ScopeRef,
+    ) -> Option<&Property> {
+        let resolved = self.resolve_object_name(object_type);
+        let mut obj_seen = BTreeSet::new();
+        let mut cursor = Some(resolved);
+        while let Some(current) = cursor.take() {
+            if !obj_seen.insert(current.clone()) {
+                break;
+            }
+            if let Some(def) = self.consumption.object(&current) {
+                if let Some(prop) = def.properties.iter().find(|p| p.id.as_str() == property_id) {
+                    return Some(prop);
+                }
+                if let Some(prop) = self
+                    .consumption
+                    .extensions_for_scope(consumer_scope)
+                    .into_iter()
+                    .filter(|ext| ext.target.as_str() == current)
+                    .find_map(|ext| ext.properties.iter().find(|p| p.id.as_str() == property_id))
+                {
+                    return Some(prop);
+                }
+                cursor = def.extends.as_ref().map(|p| p.as_str().to_owned());
+            }
+        }
+        None
+    }
+
+    pub(super) fn object_measure_properties(
+        &self,
+        object_type: &str,
+        consumer_scope: &ScopeRef,
+    ) -> BTreeSet<String> {
+        let resolved = self.resolve_object_name(object_type);
+        let mut props = BTreeSet::new();
+        let mut obj_seen = BTreeSet::new();
+        let mut iface_queue = VecDeque::new();
+        let mut cursor = Some(resolved);
+        while let Some(current) = cursor.take() {
+            if !obj_seen.insert(current.clone()) {
+                break;
+            }
+            if let Some(def) = self.consumption.object(&current) {
+                for prop in &def.properties {
+                    if prop.currency_field.is_some()
+                        || prop.semantic_unit.is_some()
+                        || self.type_has_unit_or_currency(&prop.property_type, &mut BTreeSet::new())
+                    {
+                        props.insert(prop.id.as_str().to_owned());
+                    }
+                }
+                for ext in self
+                    .consumption
+                    .extensions_for_scope(consumer_scope)
+                    .into_iter()
+                    .filter(|ext| ext.target.as_str() == current)
+                {
+                    for prop in &ext.properties {
+                        if prop.currency_field.is_some()
+                            || prop.semantic_unit.is_some()
+                            || self.type_has_unit_or_currency(
+                                &prop.property_type,
+                                &mut BTreeSet::new(),
+                            )
+                        {
+                            props.insert(prop.id.as_str().to_owned());
+                        }
+                    }
+                }
+                for iface in &def.implements {
+                    iface_queue.push_back(iface.as_str().to_owned());
+                }
+                cursor = def.extends.as_ref().map(|p| p.as_str().to_owned());
+            }
+        }
+        let mut iface_seen = BTreeSet::new();
+        while let Some(iface_name) = iface_queue.pop_front() {
+            if !iface_seen.insert(iface_name.clone()) {
+                continue;
+            }
+            if let Some(iface_def) = self.consumption.interface(&iface_name) {
+                for prop in &iface_def.properties {
+                    if self.type_has_unit_or_currency(&prop.property_type, &mut BTreeSet::new()) {
+                        props.insert(prop.id.as_str().to_owned());
+                    }
+                }
+                for parent in &iface_def.extends {
+                    iface_queue.push_back(parent.as_str().to_owned());
+                }
+            }
+        }
+        props
+    }
+
+    pub(super) fn is_measure_object(&self, object_type: &str, consumer_scope: &ScopeRef) -> bool {
+        self.implements_or_extends(object_type, MEASURE_ANCESTORS)
+            || !self
+                .object_measure_properties(object_type, consumer_scope)
+                .is_empty()
+    }
+
     pub(super) fn measure_property_status(
         &self,
         object_type: &str,
@@ -265,6 +380,11 @@ impl OntologyPool {
         consumer_scope: &ScopeRef,
     ) -> MeasurePropertyStatus {
         if self.implements_or_extends(object_type, MEASURE_ANCESTORS) {
+            return MeasurePropertyStatus::RequiresUnitOrCurrency;
+        }
+        if let Some(prop) = self.property_of(object_type, property_id, consumer_scope)
+            && (prop.currency_field.is_some() || prop.semantic_unit.is_some())
+        {
             return MeasurePropertyStatus::RequiresUnitOrCurrency;
         }
         match self.property_type_of(object_type, property_id, consumer_scope) {

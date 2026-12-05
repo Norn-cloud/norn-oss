@@ -90,8 +90,24 @@
       "message": "تعيين {$mapping} وخريطة {$map} يستهدفان نوع كائن {$target} بدون أصل من core.Observation أو core.Evidence",
       "review": "needs_review"
     },
+    "anchoring.domain.bare_process_escape": {
+      "message": "نوع كائن النطاق {$object_type} يرتكز فقط على core.Process المجرد دون تمديد L2 أو دلالات REA أو الوكيل أو الفترة أو الحوكمة أو الاتفاق",
+      "review": "needs_review"
+    },
+    "anchoring.domain.materialized_projection_object": {
+      "message": "نوع كائن النطاق {$object_type} يجسّد إسقاطًا أو لقطة للقراءة فقط دون ارتكاز مدعوم بالكتابة من REA أو الالتزام أو الدليل",
+      "review": "needs_review"
+    },
     "anchoring.domain.unanchored_object": {
       "message": "نوع كائن النطاق {$object_type} لا ينفّذ ولا يمدّد متعديًا أي واجهة أو نوع أساسي من L1/L2",
+      "review": "needs_review"
+    },
+    "anchoring.domain.unprovenanced_observation": {
+      "message": "نوع كائن النطاق {$object_type} يرتكز على core.Observation دون تعيين MappingIR أو حقول أصل المصدر أو أصل ملاحظة/دليل من L2",
+      "review": "needs_review"
+    },
+    "anchoring.domain.workflow_wrapper_bloat": {
+      "message": "نوع كائن النطاق {$object_type} يكرّر دورة حياة موافقة أو مراجعة دون تركيب gov.Approval أو gov.Inspection أو core.Commitment أو agree.Agreement",
       "review": "needs_review"
     },
     "artifact_set.action.compensation_cycle": {
@@ -2974,6 +2990,10 @@
       "message": "خانة مصدر أداة رسومية {$slot} على {$object_type} تغفل إتاحة فحص النسب والأصل",
       "review": "needs_review"
     },
+    "widget.ontology.raw_value_escape": {
+      "message": "الأداة الرسومية تجري وصولًا خامًا غير مختوم للحمولة أو تجميعًا جانبيًا للمجموعات عند {$detail}",
+      "review": "needs_review"
+    },
     "widget.ontology.substructural_double_fire": {
       "message": "خانة إجراء أداة رسومية {$slot} التي تستهدف نوع كائن {$object_type} باستهلاك {$consumption} تغفل ضوابط منع التكرار",
       "review": "needs_review"
@@ -2984,6 +3004,14 @@
     },
     "widget.ontology.unanchored_measure": {
       "message": "خانة أداة رسومية {$slot} تعرض خاصية قياس {$property} على {$object_type} دون ربط وحدة أو عملة",
+      "review": "needs_review"
+    },
+    "widget.ontology.unbound_trait": {
+      "message": "الأداة الرسومية تشير إلى نوع الأنطولوجيا {$object_type} الحامل للسمة {$trait_name} دون مرساة UiSemanticAnchor مقابلة",
+      "review": "needs_review"
+    },
+    "widget.tier2.unwaived": {
+      "message": "مخرج الطوارئ من المستوى الثاني للأداة الرسومية يفتقر لإعفاء صالح أو يكرّر قالب سمة قياسي من المستوى الأول: {$detail}",
       "review": "needs_review"
     },
     "widget.validation.invalid_payload": {

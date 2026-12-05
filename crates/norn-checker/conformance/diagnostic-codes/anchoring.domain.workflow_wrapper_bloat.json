@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.domain.workflow_wrapper_bloat",
+  "message": "domain object type {object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

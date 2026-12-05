@@ -16,6 +16,9 @@ use crate::runtime::{
     guard_definition_numbers_text, guard_definition_numbers_value, is_serde_json_text_deserializer,
     is_serde_json_value_deserializer,
 };
+pub use crate::semantic_anchors::{
+    WidgetApp, WidgetPageRef, WidgetRoute, WidgetRouteParameter, WidgetTier, WidgetTier2Waiver,
+};
 use crate::{JsonValue, UiSemanticAnchor, ZenExpression};
 
 /// Exact version of the first closed Widget UX contract.
@@ -70,6 +73,22 @@ pub struct WidgetUx {
     /// Optional UI-to-backend ontology semantic anchors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub semantic_anchors: Vec<UiSemanticAnchor>,
+    /// Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`).
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier")]
+    pub tier: Option<WidgetTier>,
+    /// Structured waiver required when `tier` is `escape_hatch_t2`.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier2Waiver")]
+    pub tier2_waiver: Option<WidgetTier2Waiver>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +113,10 @@ struct WidgetUxWire {
     context_reads: Vec<WidgetContextRead>,
     #[serde(default)]
     semantic_anchors: Vec<UiSemanticAnchor>,
+    #[serde(default, deserialize_with = "present_non_null")]
+    tier: Option<WidgetTier>,
+    #[serde(default, deserialize_with = "present_non_null")]
+    tier2_waiver: Option<WidgetTier2Waiver>,
 }
 
 impl From<WidgetUxWire> for WidgetUx {
@@ -113,6 +136,8 @@ impl From<WidgetUxWire> for WidgetUx {
             catalog: wire.catalog,
             context_reads: wire.context_reads,
             semantic_anchors: wire.semantic_anchors,
+            tier: wire.tier,
+            tier2_waiver: wire.tier2_waiver,
         }
     }
 }
@@ -159,54 +184,6 @@ pub struct PropertyRef {
     pub property_id: String,
 }
 
-/// The application shell for a set of pages.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetApp {
-    /// Stable app id.
-    pub app_id: String,
-    /// The page opened when the app has no more specific route.
-    pub entry_page_id: String,
-    /// Pages this app may route to.
-    pub page_refs: Vec<WidgetPageRef>,
-    /// Typed path-to-page routes.
-    pub routes: Vec<WidgetRoute>,
-    /// Navigation items in display order.
-    pub navigation_item_ids: Vec<String>,
-}
-
-/// A reference to a page in this UX contract.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetPageRef {
-    /// Page id declared in `WidgetUx.pages`.
-    pub page_id: String,
-}
-
-/// One route to a page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetRoute {
-    /// Stable route id.
-    pub route_id: String,
-    /// Route pattern interpreted by the host router.
-    pub path: String,
-    /// Page selected by this route.
-    pub page_id: String,
-    /// Route parameters mapped to declared page context parameters.
-    pub parameters: Vec<WidgetRouteParameter>,
-}
-
-/// A route parameter mapped to one typed page context parameter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WidgetRouteParameter {
-    /// Name captured from the route pattern.
-    pub route_parameter: String,
-    /// Declared parameter on the destination page.
-    pub context_parameter_id: String,
-}
-
 /// One named page with typed context and a stable-id component tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -239,6 +216,22 @@ pub struct WidgetPage {
     )]
     #[schemars(with = "WidgetMachine")]
     pub machine: Option<WidgetMachine>,
+    /// Optional screen-level composition tier overriding the widget's tier.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier")]
+    pub tier: Option<WidgetTier>,
+    /// Optional screen-level waiver when this page declares `escape_hatch_t2`.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier2Waiver")]
+    pub tier2_waiver: Option<WidgetTier2Waiver>,
 }
 
 /// A page's place in the UI ontology.

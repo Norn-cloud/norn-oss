@@ -11,9 +11,19 @@
 //! 5. `widget.ontology.linear_orphan`
 //! 6. `widget.ontology.lifecycle_incomplete`
 //! 7. `widget.ontology.provenance_missing`
+//! 8. `widget.ontology.unbound_trait`
+//! 9. `widget.ontology.raw_value_escape`
+//! 10. `widget.tier2.unwaived`
 
 mod linear;
 mod pool;
+mod reverse;
+pub mod telemetry;
+mod tier;
+
+pub use telemetry::{
+    UI_COMPOSITION_FORMAT, UiCheckReport, UiCompositionTelemetry, analyze_ui_composition,
+};
 
 use std::collections::BTreeSet;
 
@@ -39,6 +49,12 @@ pub mod codes {
     pub const LIFECYCLE_INCOMPLETE: &str = "widget.ontology.lifecycle_incomplete";
     /// A `ProvenanceTrigger` bound to `core.Observation` or `core.Evidence` omits `exposesLineageAffordance`.
     pub const PROVENANCE_MISSING: &str = "widget.ontology.provenance_missing";
+    /// A widget references an ontology type/action carrying a governed trait without a matching `UiSemanticAnchor`.
+    pub const UNBOUND_TRAIT: &str = "widget.ontology.unbound_trait";
+    /// A widget performs unsealed raw payload/property access or client-side collection aggregation.
+    pub const RAW_VALUE_ESCAPE: &str = "widget.ontology.raw_value_escape";
+    /// A Tier-2 escape hatch omits a valid structured waiver or duplicates a standard Tier-1 trait template.
+    pub const TIER2_UNWAIVED: &str = "widget.tier2.unwaived";
 }
 
 const APPROVAL_ANCESTORS: &[&str] = &["gov.Approval"];
@@ -415,5 +431,8 @@ pub fn check(
         ctx.check_anchor(index, anchor);
     }
     ctx.check_linear_orphans();
+    let _ = ctx.check_reverse_trait_coverage();
+    ctx.check_raw_value_escapes();
+    let _ = ctx.check_tier_gating();
     ctx.findings
 }

@@ -49,6 +49,8 @@ pub(super) fn fixture() -> Vec<Value> {
             },
             markings: vec![],
             computed: None,
+            currency_field: None,
+            semantic_unit: None,
         })
         .collect();
     entities[0]["payload"] = serde_json::to_value(object).expect("typed object");

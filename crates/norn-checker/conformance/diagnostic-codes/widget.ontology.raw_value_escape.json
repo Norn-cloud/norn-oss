@@ -1,0 +1,7 @@
+{
+  "code": "widget.ontology.raw_value_escape",
+  "message": "widget performs unsealed raw payload access or client-side collection aggregation at {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

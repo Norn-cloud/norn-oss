@@ -834,6 +834,10 @@
           "description": "Constraints on this property's values, in addition to those of a\n`ref`'d shared type. Omitted when empty.",
           "$ref": "#/$defs/PropertyConstraints"
         },
+        "currencyField": {
+          "description": "Optional sibling property name carrying the ISO 4217 currency code for\nthis monetary amount property.",
+          "type": "string"
+        },
         "default": {
           "description": "The value a new object takes when its creator supplies none.",
           "$ref": "#/$defs/DefaultValue"
@@ -863,6 +867,10 @@
         "protected": {
           "description": "FA-PROTECT-1: only sealed rule outputs may write this inherited field.",
           "type": "boolean"
+        },
+        "semanticUnit": {
+          "description": "Optional semantic unit identifier (e.g. UCUM unit code) for measure\ndisplay and ontology-anchored UI enforcement.",
+          "type": "string"
         },
         "type": {
           "description": "The value kind: inline, or a shared property type through `ref`.",

@@ -639,7 +639,7 @@ pub(crate) fn check_label_set<'a>(
     if catalogs.is_empty() && !required {
         return Vec::new();
     }
-    let declared = declared_targets(artifacts.iter().chain(base));
+    let declared = declared_targets(artifacts.iter());
     let mut findings = missing_labels(&declared, &installed, &catalogs);
     lint_lexicon(&installed, &catalogs, &mut findings);
     let mut owners: BTreeMap<(&LabelTarget, String), &str> = BTreeMap::new();
@@ -815,10 +815,11 @@ fn lexicon_warning(code: &str, message: String) -> Diagnostic {
 }
 
 /// LABEL-COVERAGE-1: for every locale an installed or candidate catalog
-/// requires, list the declared definitions that have no label in it after
-/// layering (installed catalogs first, then candidates). One warning per
-/// locale, on the candidate catalog that requires it (or the first candidate
-/// catalog, or no artifact when the set has none), naming every target.
+/// requires, list the candidate pack definitions that have no label in it after
+/// layering (installed catalogs first, then candidates). Installed base
+/// definitions are not re-linted. One warning per locale, on the candidate
+/// catalog that requires it (or the first candidate catalog, or no artifact
+/// when the set has none), naming every unlabelled candidate target.
 fn missing_labels(
     declared: &BTreeSet<LabelTarget>,
     installed: &[(&ArtifactEnvelope, LabelCatalogRoot)],

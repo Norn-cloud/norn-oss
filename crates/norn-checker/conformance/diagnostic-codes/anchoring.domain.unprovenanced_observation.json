@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.domain.unprovenanced_observation",
+  "message": "domain object type {object_type} anchors to core.Observation without a MappingIR ingest, source provenance fields, or L2 observation or evidence ancestry",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

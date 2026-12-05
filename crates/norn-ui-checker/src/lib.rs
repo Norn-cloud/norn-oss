@@ -29,6 +29,9 @@ use norn_checker::{
 use norn_ir::explain::{ExplainKind, ExplainReport};
 use norn_ir::{ArtifactEnvelope, ArtifactPayload, FlowSourceMap, ResourceLimitProfile};
 
+pub use ui_ontology::{
+    UI_COMPOSITION_FORMAT, UiCheckReport, UiCompositionTelemetry, analyze_ui_composition,
+};
 pub use widget_ux::{
     GeneratedTransitionEnabledWhenError, check_widget_ux_set, generated_transition_enabled_when,
 };
@@ -255,6 +258,22 @@ pub fn check_artifact_set(
             .chain(ux_findings)
             .chain(phases.post_ux_set),
     )
+}
+
+/// Run [`check_artifact_set`] and attach deterministic UI composition ratio
+/// telemetry (`tier1CatalogRatio`, `traitGenericScreenRatio`,
+/// `boundTraitCoverage`, `waivedEscapeHatches`).
+#[must_use]
+pub fn check_artifact_set_report(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+) -> UiCheckReport {
+    let diagnostics = check_artifact_set(artifacts, context);
+    let telemetry = analyze_ui_composition(artifacts, context.base);
+    UiCheckReport {
+        diagnostics,
+        telemetry,
+    }
 }
 
 fn check_artifact_set_with_receipt_inner(

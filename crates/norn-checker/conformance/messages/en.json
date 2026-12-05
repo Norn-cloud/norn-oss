@@ -68,8 +68,20 @@
     "anchoring.capability.mapping_requires_observation": {
       "message": "mapping {$mapping} map {$map} targets object type {$target} without core.Observation or core.Evidence ancestry"
     },
+    "anchoring.domain.bare_process_escape": {
+      "message": "domain object type {$object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics"
+    },
+    "anchoring.domain.materialized_projection_object": {
+      "message": "domain object type {$object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor"
+    },
     "anchoring.domain.unanchored_object": {
       "message": "domain object type {$object_type} does not transitively implement or extend any L1/L2 foundation interface or type"
+    },
+    "anchoring.domain.unprovenanced_observation": {
+      "message": "domain object type {$object_type} anchors to core.Observation without a MappingIR ingest, source provenance fields, or L2 observation or evidence ancestry"
+    },
+    "anchoring.domain.workflow_wrapper_bloat": {
+      "message": "domain object type {$object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement"
     },
     "artifact_set.action.compensation_cycle": {
       "message": "action compensation forms a cycle: {$cycle}"
@@ -2231,6 +2243,9 @@
     "widget.ontology.provenance_missing": {
       "message": "widget provenance slot {$slot} on {$object_type} omits an inspectable lineage affordance"
     },
+    "widget.ontology.raw_value_escape": {
+      "message": "widget performs unsealed raw payload access or client-side collection aggregation at {$detail}"
+    },
     "widget.ontology.substructural_double_fire": {
       "message": "widget action slot {$slot} targeting {$consumption} object type {$object_type} omits double-fire safeguards"
     },
@@ -2239,6 +2254,12 @@
     },
     "widget.ontology.unanchored_measure": {
       "message": "widget slot {$slot} renders measure property {$property} on {$object_type} without binding unit or currency"
+    },
+    "widget.ontology.unbound_trait": {
+      "message": "widget references ontology type {$object_type} carrying trait {$trait_name} without a corresponding UiSemanticAnchor"
+    },
+    "widget.tier2.unwaived": {
+      "message": "widget Tier-2 escape hatch is unwaived or duplicates a standard Tier-1 trait template: {$detail}"
     },
     "widget.validation.invalid_payload": {
       "message": "WidgetIR payload is invalid at {$path}: {$detail}"

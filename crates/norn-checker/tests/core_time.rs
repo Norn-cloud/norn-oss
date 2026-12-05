@@ -48,6 +48,8 @@ pub(crate) fn catalog_ref_property(
             protected: false,
             origin: None,
             immutable_after_create: false,
+            currency_field: None,
+            semantic_unit: None,
         },
         catalog,
     )

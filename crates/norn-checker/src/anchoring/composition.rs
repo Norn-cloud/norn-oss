@@ -1,0 +1,283 @@
+//! Ring-0 L2-composition enforcement and L1 escape-hatch guards for strict anchoring.
+//!
+//! Refuses bare `core.Process` escape hatches, unprovenanced bare
+//! `core.Observation` objects, bespoke workflow wrapper objects duplicating
+//! approval/review lifecycles, and materialized read-only projection objects.
+
+use std::collections::BTreeSet;
+
+use norn_ir::{ObjectTypeDef, PropertyType};
+
+use super::{AnchoringFinding, TypeIndex, codes, is_foundation_namespace};
+
+const L2_OBSERVATION_EVIDENCE_ANCESTORS: &[&str] = &[
+    "core.Evidence",
+    "norn.SourceEvidence",
+    "norn.SourceDocument",
+    "data.Observation",
+    "source.Synced",
+];
+
+const OBSERVATION_PROVENANCE_FIELDS: &[&str] = &[
+    "source_ref",
+    "source_system",
+    "source_record",
+    "observed_at",
+    "phenomenon_time",
+    "result_time",
+    "provenance",
+    "provenance_digest",
+    "source_uri",
+    "source_digest",
+    "evidence_digest",
+    "knowledge_frontier",
+    "ingested_at",
+    "captured_at",
+];
+
+const WORKFLOW_WRAPPER_SUFFIXES: &[&str] = &["Request", "Review", "Proposal", "Approval"];
+
+const WORKFLOW_ANCHORS: &[&str] = &[
+    "gov.Approval",
+    "gov.Inspection",
+    "core.Commitment",
+    "agree.Agreement",
+];
+
+const WORKFLOW_STATUS_PROPERTIES: &[&str] = &[
+    "status",
+    "state",
+    "approval_status",
+    "review_status",
+    "decision",
+];
+
+const APPROVAL_REVIEW_TOKENS: &[&str] = &[
+    "pending",
+    "pending_approval",
+    "submitted",
+    "review",
+    "in_review",
+    "under_review",
+    "approved",
+    "approve",
+    "rejected",
+    "reject",
+    "declined",
+    "decline",
+    "returned",
+    "denied",
+    "deny",
+];
+
+const PROJECTION_SUFFIXES: &[&str] = &[
+    "Snapshot",
+    "Replay",
+    "Comparison",
+    "Preview",
+    "Summary",
+    "Scorecard",
+    "Report",
+];
+
+const PROJECTION_EXEMPT_ANCHORS: &[&str] = &[
+    "core.EconomicEvent",
+    "core.ValuedEvent",
+    "core.LedgerEffect",
+    "core.Resource",
+    "core.Commitment",
+    "core.Measure",
+    "core.Evidence",
+    "norn.SourceEvidence",
+    "norn.SourceDocument",
+    "data.DatasetSnapshot",
+    "gov.AuditFinding",
+    "gov.Attestation",
+];
+
+const FIX_BARE_PROCESS: &str = "Extend an L2 foundation type or implement a concrete REA/domain interface (such as core.EconomicEvent, core.Resource, core.Commitment, core.TimeInterval, core.Agent, core.Observation, gov.Approval, or agree.Agreement) instead of anchoring solely to bare core.Process.";
+const FIX_UNPROVENANCED_OBSERVATION: &str = "Target this core.Observation object from a MappingIR external ingest, declare explicit source provenance properties (such as source_ref, source_system, observed_at, or provenance), or extend an L2 observation/evidence type instead of using core.Observation for unbacked snapshots.";
+const FIX_WORKFLOW_WRAPPER: &str = "Compose L2 gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement via extends/implements instead of duplicating an approval or review status lifecycle in a bespoke wrapper object.";
+const FIX_MATERIALIZED_PROJECTION: &str = "Replace this materialized read-only projection object with a declarative View, Transform, Question, or Fork, or anchor it to a write-backed REA, Commitment, or Evidence type.";
+
+pub(super) fn check_l2_composition_guards(
+    artifact_id: &str,
+    def: &ObjectTypeDef,
+    ancestors: &BTreeSet<String>,
+    index: &TypeIndex,
+    out: &mut Vec<AnchoringFinding>,
+) {
+    let name = def.name.as_str();
+    check_bare_process_escape(artifact_id, name, ancestors, out);
+    check_unprovenanced_observation(artifact_id, def, ancestors, index, out);
+    check_workflow_wrapper_bloat(artifact_id, def, index, out);
+    check_materialized_projection(artifact_id, name, index, out);
+}
+
+fn check_bare_process_escape(
+    artifact_id: &str,
+    name: &str,
+    ancestors: &BTreeSet<String>,
+    out: &mut Vec<AnchoringFinding>,
+) {
+    let foundation: BTreeSet<&str> = ancestors
+        .iter()
+        .map(String::as_str)
+        .filter(|anc| is_foundation_namespace(anc))
+        .collect();
+    if foundation.len() == 1 && foundation.contains("core.Process") {
+        out.push(AnchoringFinding::new(
+            codes::BARE_PROCESS_ESCAPE,
+            "domain_anchoring",
+            artifact_id,
+            name,
+            "/payload/objectType/implements",
+            format!(
+                "domain object type `{name}` anchors only to bare `core.Process` without L2 extension or REA/agent/interval/governance/agreement semantics"
+            ),
+            FIX_BARE_PROCESS,
+        ));
+    }
+}
+
+fn check_unprovenanced_observation(
+    artifact_id: &str,
+    def: &ObjectTypeDef,
+    ancestors: &BTreeSet<String>,
+    index: &TypeIndex,
+    out: &mut Vec<AnchoringFinding>,
+) {
+    if !ancestors.contains("core.Observation") {
+        return;
+    }
+    let name = def.name.as_str();
+    if index.is_mapping_target(name)
+        || index.extends_foundation_object(def)
+        || ancestors
+            .iter()
+            .any(|anc| L2_OBSERVATION_EVIDENCE_ANCESTORS.contains(&anc.as_str()))
+    {
+        return;
+    }
+    let prop_ids = index.effective_property_ids(name);
+    if prop_ids
+        .iter()
+        .any(|id| OBSERVATION_PROVENANCE_FIELDS.contains(&id.as_str()))
+    {
+        return;
+    }
+    out.push(AnchoringFinding::new(
+        codes::UNPROVENANCED_OBSERVATION,
+        "domain_anchoring",
+        artifact_id,
+        name,
+        "/payload/objectType/implements",
+        format!(
+            "domain object type `{name}` anchors to `core.Observation` without a MappingIR ingest, source provenance fields, or L2 observation/evidence ancestry"
+        ),
+        FIX_UNPROVENANCED_OBSERVATION,
+    ));
+}
+
+fn check_workflow_wrapper_bloat(
+    artifact_id: &str,
+    def: &ObjectTypeDef,
+    index: &TypeIndex,
+    out: &mut Vec<AnchoringFinding>,
+) {
+    let name = def.name.as_str();
+    let short = short_type_name(name);
+    if !WORKFLOW_WRAPPER_SUFFIXES
+        .iter()
+        .any(|suffix| short.ends_with(suffix))
+    {
+        return;
+    }
+    if index.object_satisfies_any(name, WORKFLOW_ANCHORS) {
+        return;
+    }
+    if !has_approval_or_review_lifecycle(def) {
+        return;
+    }
+    out.push(AnchoringFinding::new(
+        codes::WORKFLOW_WRAPPER_BLOAT,
+        "domain_anchoring",
+        artifact_id,
+        name,
+        "/payload/objectType/name",
+        format!(
+            "domain object type `{name}` duplicates an approval or review lifecycle without composing `gov.Approval`, `gov.Inspection`, `core.Commitment`, or `agree.Agreement`"
+        ),
+        FIX_WORKFLOW_WRAPPER,
+    ));
+}
+
+fn check_materialized_projection(
+    artifact_id: &str,
+    name: &str,
+    index: &TypeIndex,
+    out: &mut Vec<AnchoringFinding>,
+) {
+    let short = short_type_name(name);
+    if !PROJECTION_SUFFIXES
+        .iter()
+        .any(|suffix| short.ends_with(suffix))
+    {
+        return;
+    }
+    if index.is_mapping_target(name) || index.object_satisfies_any(name, PROJECTION_EXEMPT_ANCHORS)
+    {
+        return;
+    }
+    out.push(AnchoringFinding::new(
+        codes::MATERIALIZED_PROJECTION_OBJECT,
+        "domain_anchoring",
+        artifact_id,
+        name,
+        "/payload/objectType/name",
+        format!(
+            "domain object type `{name}` materializes a read-only projection/snapshot without a write-backed REA, Commitment, or Evidence anchor"
+        ),
+        FIX_MATERIALIZED_PROJECTION,
+    ));
+}
+
+fn short_type_name(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(_, suffix)| suffix)
+}
+
+fn is_approval_review_token(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    APPROVAL_REVIEW_TOKENS.contains(&lower.as_str())
+}
+
+fn has_approval_or_review_lifecycle(def: &ObjectTypeDef) -> bool {
+    for lifecycle in &def.lifecycles {
+        if lifecycle
+            .initial
+            .iter()
+            .chain(&lifecycle.terminal)
+            .any(|state| is_approval_review_token(state))
+        {
+            return true;
+        }
+        if lifecycle.transitions.iter().any(|tr| {
+            is_approval_review_token(tr.id.as_str())
+                || is_approval_review_token(&tr.to)
+                || tr.from.iter().any(|state| is_approval_review_token(state))
+        }) {
+            return true;
+        }
+    }
+    for prop in &def.properties {
+        if WORKFLOW_STATUS_PROPERTIES.contains(&prop.id.as_str())
+            && let PropertyType::Enum { values } = &prop.property_type
+            && values
+                .iter()
+                .any(|entry| is_approval_review_token(&entry.value))
+        {
+            return true;
+        }
+    }
+    false
+}
