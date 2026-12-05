@@ -56,6 +56,9 @@ mod dataset_laws_datafusion;
 mod definition_scope;
 #[path = "dirty_data_wedge.rs"]
 mod dirty_data_wedge;
+#[cfg(feature = "native")]
+#[path = "dpor_dst.rs"]
+mod dpor_dst;
 #[path = "fork_evidence.rs"]
 mod fork_evidence;
 #[path = "fork_merge.rs"]

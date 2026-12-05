@@ -45,6 +45,7 @@
 pub mod cell_host;
 pub mod compose;
 mod coverage;
+pub mod dpor;
 pub mod laws;
 mod machine;
 mod model;
