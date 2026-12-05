@@ -22,7 +22,6 @@ norn-ir = { path = "../norn-ir" }
 norn-expr = { path = "../norn-expr" }
 zen-engine = { workspace = true }
 # Decoding validated fact items into the canonical `norn_ir::FactChange`.
-serde = "1.0.228"
 thiserror = "2.0.20"
 
 [lints]

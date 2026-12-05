@@ -13,7 +13,7 @@ The code is MIT-licensed (`LICENSE`, Copyright 2023 GoRules.io); keep that notic
 | --- | --- | --- |
 | `zen-engine` | `core/engine` | `norn-decisions` |
 | `zen-expression` | `core/expression` | `norn-expr` (and `zen-engine`, `zen-tmpl`) |
-| `zen-tmpl` | `core/template` | `zen-engine` |
+| `zen-tmpl` | `core/template` | — |
 | `zen-types` | `core/types` | `zen-engine`, `zen-expression` |
 | `zen-macros` | `core/macros` | `zen-expression` |
 
