@@ -17,6 +17,13 @@ fn scope() -> CellScope {
         environment_id: "dev".into(),
     }
 }
+fn req(scope: &CellScope) -> RefusalDetailRequest<'_> {
+    RefusalDetailRequest {
+        scope,
+        actor: "principal:operator",
+        action_id: "inventory.cycle.receive",
+    }
+}
 fn key() -> ScopeKey {
     ScopeKey {
         org: "org_demo".into(),
@@ -53,6 +60,9 @@ fn pdp(capabilities: &[&str], declared: bool) -> Pdp {
         }],
     )
     .unwrap()
+}
+fn allow_pdp() -> Pdp {
+    pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true)
 }
 /// The trusted mapper's claims, before they are sealed into a request; the
 /// mutants below edit one claim each.
@@ -139,16 +149,8 @@ fn refused() -> norn_kernel::Refusal {
 #[test]
 fn explicit_grant_preserves_the_complete_shared_reason() {
     let scope = scope();
-    let request = RefusalDetailRequest {
-        scope: &scope,
-        actor: "principal:operator",
-        action_id: "inventory.cycle.receive",
-    };
-    let authorizer = PdpRefusalAuthorizer::new(
-        DenyAll,
-        pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true),
-        claims,
-    );
+    let request = req(&scope);
+    let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
     assert!(authorizer.disclose_refusal_detail(&request));
     let source = refused();
     let expected = source.reason.clone();
@@ -165,18 +167,17 @@ fn explicit_grant_preserves_the_complete_shared_reason() {
     ] {
         let mut source = refused();
         source.category = category;
-        let actual = project_refusal(&authorizer, &request, source);
-        assert!(actual.reason.is_none());
+        assert!(
+            project_refusal(&authorizer, &request, source)
+                .reason
+                .is_none()
+        );
     }
 }
 #[test]
 fn absent_capability_policy_role_principal_or_scope_stays_redacted() {
     let scope = scope();
-    let request = RefusalDetailRequest {
-        scope: &scope,
-        actor: "principal:operator",
-        action_id: "inventory.cycle.receive",
-    };
+    let request = req(&scope);
     assert!(!DenyAll.disclose_refusal_detail(&request));
     for (capabilities, declared) in [
         (&["norn.read"][..], true),
@@ -187,11 +188,7 @@ fn absent_capability_policy_role_principal_or_scope_stays_redacted() {
         assert!(actual.reason.is_none());
         assert_eq!(actual.explanation, Refusal::UNPROVEN_DETAIL);
     }
-    let authorizer = PdpRefusalAuthorizer::new(
-        DenyAll,
-        pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true),
-        claims,
-    );
+    let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
     let mut wrong = scope.clone();
     wrong.environment_id = "prod".into();
     for (scope, actor, action_id) in [
@@ -199,36 +196,27 @@ fn absent_capability_policy_role_principal_or_scope_stays_redacted() {
         (&scope, "unknown", request.action_id),
         (&scope, request.actor, "inventory.cycle.sell"),
     ] {
-        assert!(!authorizer.disclose_refusal_detail(&RefusalDetailRequest {
+        let bad = RefusalDetailRequest {
             scope,
             actor,
-            action_id
-        }));
+            action_id,
+        };
+        assert!(!authorizer.disclose_refusal_detail(&bad));
     }
-    let viewer = PdpRefusalAuthorizer::new(
-        DenyAll,
-        pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true),
-        |r: &RefusalDetailRequest<'_>| {
-            let mut access = claim(r)?;
-            access.principal.roles = vec!["Viewer".into()];
-            Some(access.build())
-        },
-    );
+    let viewer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), |r: &RefusalDetailRequest<'_>| {
+        let mut access = claim(r)?;
+        access.principal.roles = vec!["Viewer".into()];
+        Some(access.build())
+    });
     assert!(!viewer.disclose_refusal_detail(&request));
 }
 #[test]
 fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope() {
     let scope = scope();
-    let request = RefusalDetailRequest {
-        scope: &scope,
-        actor: "principal:operator",
-        action_id: "inventory.cycle.receive",
-    };
+    let request = req(&scope);
     for field in 0..7 {
-        let authorizer = PdpRefusalAuthorizer::new(
-            DenyAll,
-            pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true),
-            move |r: &RefusalDetailRequest<'_>| {
+        let authorizer =
+            PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), move |r: &RefusalDetailRequest<'_>| {
                 let mut access = claim(r)?;
                 match field {
                     0 => access.principal.subject_id = "other".into(),
@@ -240,8 +228,7 @@ fn trusted_mapper_cannot_change_the_bound_identity_action_resource_or_scope() {
                     _ => access.delegation = Delegation::Biscuit("unverified".into()),
                 }
                 Some(access.build())
-            },
-        );
+            });
         assert!(!authorizer.disclose_refusal_detail(&request));
     }
 }
@@ -252,9 +239,8 @@ proptest::proptest! {
     fn generated_foreign_scopes_never_inherit_demo_detail(foreign in "[a-z_]{1,12}") {
         proptest::prop_assume!(foreign != "org_demo");
         let scope = CellScope { org_id: foreign, environment_id: "dev".into() };
-        let request = RefusalDetailRequest { scope: &scope, actor: "principal:operator", action_id: "inventory.cycle.receive" };
-        let authorizer = PdpRefusalAuthorizer::new(DenyAll, pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true), claims);
-        proptest::prop_assert!(!authorizer.disclose_refusal_detail(&request));
+        let authorizer = PdpRefusalAuthorizer::new(DenyAll, allow_pdp(), claims);
+        proptest::prop_assert!(!authorizer.disclose_refusal_detail(&req(&scope)));
     }
 }
 
@@ -277,17 +263,8 @@ fn wrapped_read_decisions_are_the_inner_policy_decisions() {
         }
     }
     let scope = scope();
-    let detail = RefusalDetailRequest {
-        scope: &scope,
-        actor: "principal:operator",
-        action_id: "inventory.cycle.receive",
-    };
-    let access = claims(&detail).unwrap();
-    let wrapped = PdpRefusalAuthorizer::new(
-        ValuesOnly,
-        pdp(&[DISCLOSE_REFUSAL_DETAIL_ACTION], true),
-        claims,
-    );
+    let access = claims(&req(&scope)).unwrap();
+    let wrapped = PdpRefusalAuthorizer::new(ValuesOnly, allow_pdp(), claims);
     for capability in [
         ReadCapability::Population,
         ReadCapability::Values,
@@ -303,12 +280,9 @@ fn wrapped_read_decisions_are_the_inner_policy_decisions() {
             "{capability:?}"
         );
     }
-    assert!(
-        wrapped
-            .read(&ReadRequest {
-                capability: ReadCapability::Values,
-                access: &access,
-            })
-            .is_ok()
-    );
+    let val_req = ReadRequest {
+        capability: ReadCapability::Values,
+        access: &access,
+    };
+    assert!(wrapped.read(&val_req).is_ok());
 }

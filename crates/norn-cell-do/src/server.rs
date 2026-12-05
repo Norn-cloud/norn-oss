@@ -155,6 +155,12 @@ routes! {
     DefinitionsCatalog => ("GET", "/v1/definitions"),
     DefinitionsAdmit => ("POST", "/v1/definitions:admit"),
     DefinitionsInstall => ("POST", "/v1/definitions:install"),
+    DefinitionsStageBegin => ("POST", "/v1/definitions:stage"),
+    DefinitionsStagePart => ("PUT", "/v1/definitions:stage/{stageId}/parts/{index}"),
+    DefinitionsStageGet => ("GET", "/v1/definitions:stage/{stageId}"),
+    DefinitionsStageAbort => ("DELETE", "/v1/definitions:stage/{stageId}:abort"),
+    DefinitionsStageAdmit => ("POST", "/v1/definitions:stage/{stageId}:admit"),
+    DefinitionsStageInstall => ("POST", "/v1/definitions:stage/{stageId}:install"),
     DefinitionsList => ("GET", "/v1/definitions:list"),
     Definition => ("GET", "/v1/definitions/{id}"),
     DefinitionRetire => ("POST", "/v1/definitions/{id}:retire"),
@@ -286,6 +292,18 @@ impl Route {
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
         {
             return Some(Self::Run);
+        }
+        if let Some(stage) = norn_api::definition_staging::parse_stage_route(path) {
+            return Some(match stage {
+                norn_api::definition_staging::StageRoute::Begin => Self::DefinitionsStageBegin,
+                norn_api::definition_staging::StageRoute::Part(_, _) => Self::DefinitionsStagePart,
+                norn_api::definition_staging::StageRoute::Get(_) => Self::DefinitionsStageGet,
+                norn_api::definition_staging::StageRoute::Abort(_) => Self::DefinitionsStageAbort,
+                norn_api::definition_staging::StageRoute::Admit(_) => Self::DefinitionsStageAdmit,
+                norn_api::definition_staging::StageRoute::Install(_) => {
+                    Self::DefinitionsStageInstall
+                }
+            });
         }
         if let Some(route) = definitions_route(path) {
             return Some(match route {
@@ -701,6 +719,15 @@ fn route<E: SqlEngine>(
         route_of.filter(|route| matches!(route, Route::DefinitionsPlan | Route::DefinitionsApply))
     {
         cell_definitions(host, kinds, actor, route, request)
+    } else if let Some(stage) = norn_api::definition_staging::parse_stage_route(path) {
+        norn_api::definition_staging::dispatch(
+            host,
+            questions,
+            kinds,
+            actor,
+            stage,
+            (method, &scope_of(query)?, body, now.saturating_mul(1000)),
+        )
     } else if let Some(route) = definitions_route(path) {
         definitions(host, questions, kinds, actor, route, request)
     } else if path == "/v1/actions" {
