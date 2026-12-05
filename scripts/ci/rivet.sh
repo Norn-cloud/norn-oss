@@ -12,6 +12,7 @@ ensure_tool cargo-deny 0.22.2 cargo-deny
 (
   cd crates/norn-cell-rivet
   export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/rivet"
+  trap 'rm -rf "$CARGO_TARGET_DIR"' EXIT
   # This workspace has its own lockfile, so the root `cargo deny` never reads it: the
   # crate and feature bans (GEO-1: `h3o/std`) are checked against this graph too.
   cargo deny --locked --config ../../deny.toml check bans
