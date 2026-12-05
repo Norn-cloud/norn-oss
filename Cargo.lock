@@ -3490,6 +3490,7 @@ dependencies = [
  "norn-checker",
  "norn-ir",
  "norn-kernel",
+ "norn-testkit",
  "norn-ui-checker",
  "proptest",
  "schemars 1.2.3",
