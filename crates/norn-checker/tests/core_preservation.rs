@@ -15,7 +15,7 @@
 
 use crate::core_preservation_fixtures as fixtures;
 
-use std::collections::BTreeSet;
+use crate::checker_fixture::check_set;
 
 use fixtures::{
     boolean_entity_envelope, check_over_core, core_predicate_law, custom_widened_hold_interface,
@@ -25,10 +25,7 @@ use fixtures::{
 use norn_checker::core_preservation::codes as core_codes;
 use norn_checker::interfaces::codes as interface_codes;
 use norn_checker::object_types::codes as object_codes;
-use norn_checker::{
-    CounterexampleWitness, Diagnostic, EntityArtifactSetContext, WitnessSide, check_artifact_set,
-};
-use norn_ir::PropertyTypeName;
+use norn_checker::{CounterexampleWitness, Diagnostic, WitnessSide};
 use serde_json::{Value, json};
 
 #[allow(
@@ -67,7 +64,6 @@ fn assert_core_link_witness(
 }
 
 fn check_single_boolean_entity(entity_id: &str, subject: &str, rules: &Value) -> Vec<Diagnostic> {
-    let registry = BTreeSet::<PropertyTypeName>::new();
     let entity = boolean_entity_envelope(entity_id, subject, rules);
     let pin = profile_pin(
         "acme.core",
@@ -75,14 +71,7 @@ fn check_single_boolean_entity(entity_id: &str, subject: &str, rules: &Value) ->
         &["core.sales_guard"],
     );
     let entity = decode_envelopes(vec![entity, pin]);
-    check_artifact_set(
-        &entity,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    )
+    check_set(&entity, &[])
 }
 
 #[test]
@@ -711,16 +700,8 @@ fn an_unpinned_base_keeps_core_law_protection() {
     create["payload"]["derive"] = json!([
         { "field": "quantity", "expression": "0", "inputRequired": false }
     ]);
-    let registry = BTreeSet::<PropertyTypeName>::new();
     let base = decode_envelopes(original_unpinned_base());
-    let findings = check_artifact_set(
-        &decode_envelopes(pack),
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &base,
-            tenant: None,
-        },
-    );
+    let findings = check_set(&decode_envelopes(pack), &base);
     assert!(
         findings
             .iter()

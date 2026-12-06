@@ -429,29 +429,34 @@ fn run_with_interfaces(
     code_pointers(check_entity_model(&model, &context))
 }
 
+fn commitment_lifecycle(guards: &[&str], cancel_from: &[&str]) -> serde_json::Value {
+    ir::lifecycle(
+        "status",
+        &["proposed"],
+        &["fulfilled", "cancelled"],
+        json!([
+            { "id": "activate", "from": ["proposed"], "to": "active", "guards": guards },
+            { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
+            ir::transition("cancel", cancel_from, "cancelled")
+        ]),
+    )
+}
+
 fn commitment_interface() -> InterfaceDef {
-    serde_json::from_value(serde_json::json!({
+    let mut lifecycle = commitment_lifecycle(&["self.code != \"\""], &["proposed", "active"]);
+    lifecycle["immutable"] = json!(["fulfilled"]);
+    lifecycle["endings"] = json!([
+        { "state": "fulfilled", "outcome": "completed" },
+        { "state": "cancelled", "outcome": "cancelled" }
+    ]);
+    lifecycle["pathProperties"] = json!([{ "target": "fulfilled", "via": "active" }]);
+    serde_json::from_value(json!({
         "name": "core.Commitment",
         "properties": [
             ir::primitive_property("code", "text"),
             ir::property("status", ir::enum_type(&["proposed", "active", "fulfilled", "cancelled"]))
         ],
-        "lifecycles": [{
-            "property": "status",
-            "initial": ["proposed"],
-            "terminal": ["fulfilled", "cancelled"],
-            "immutable": ["fulfilled"],
-            "endings": [
-                { "state": "fulfilled", "outcome": "completed" },
-                { "state": "cancelled", "outcome": "cancelled" }
-            ],
-            "pathProperties": [{ "target": "fulfilled", "via": "active" }],
-            "transitions": [
-                { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\""] },
-                { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                ir::transition("cancel", &["proposed", "active"], "cancelled")
-            ]
-        }]
+        "lifecycles": [lifecycle]
     }))
     .expect("commitment interface decodes")
 }
@@ -481,12 +486,7 @@ fn commitment_implementer(name: &str, extra: &serde_json::Value) -> ObjectTypeDe
 /// `commitment_implementer` overrides: `code`, and a `status` enum of
 /// `values` with an optional extra member.
 fn status_properties(values: &[&str], member: Option<(&str, &str)>) -> serde_json::Value {
-    let values: Vec<serde_json::Value> = values
-        .iter()
-        .map(|value| serde_json::json!({ "value": value }))
-        .collect();
-    let mut status =
-        serde_json::json!({ "id": "status", "type": { "kind": "enum", "values": values } });
+    let mut status = ir::property("status", ir::enum_type(values));
     if let Some((key, value)) = member {
         status[key] = serde_json::json!(value);
     }
@@ -549,21 +549,16 @@ fn interface_lifecycle_validates_standalone_and_enforces_life_sound() {
     }))
     .expect("decodes");
     let found = run_with_interfaces(&[unsound], &[], &[], &[]);
-    assert!(
-        found
-            .iter()
-            .any(|(code, _)| code == "lifecycle.soundness.fact_guarded")
-    );
-    assert!(
-        found
-            .iter()
-            .any(|(code, _)| code == "lifecycle.soundness.trap")
-    );
-    assert!(
-        found
-            .iter()
-            .any(|(code, _)| code == codes::UNREACHABLE_STATE)
-    );
+    for expected in [
+        "lifecycle.soundness.fact_guarded",
+        "lifecycle.soundness.trap",
+        codes::UNREACHABLE_STATE,
+    ] {
+        assert!(
+            found.iter().any(|(code, _)| code == expected),
+            "{expected}: {found:?}"
+        );
+    }
 }
 
 /// `(type, status values, status member override, code, pointer, exact)`.
@@ -644,78 +639,52 @@ fn implementer_inherits_interface_lifecycle_and_refuses_invalid_property_or_defa
 fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
     let iface = commitment_interface();
 
-    let valid_narrow = commitment_implementer(
-        "sales.StrictCommitment",
-        &serde_json::json!({
-            "lifecycles": [{
-                "property": "status",
-                "initial": ["proposed"],
-                "terminal": ["fulfilled", "cancelled"],
-                "immutable": ["active", "fulfilled"],
-                "endings": [
-                    { "state": "fulfilled", "outcome": "completed" },
-                    { "state": "cancelled", "outcome": "cancelled" }
-                ],
-                "transitions": [
-                    { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) > 2"] },
-                    { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                    ir::transition("cancel", &["proposed"], "cancelled")
-                ]
-            }]
-        }),
-    );
+    let mut narrow =
+        commitment_lifecycle(&["self.code != \"\"", "len(self.code) > 2"], &["proposed"]);
+    narrow["immutable"] = json!(["active", "fulfilled"]);
+    narrow["endings"] = json!([
+        { "state": "fulfilled", "outcome": "completed" },
+        { "state": "cancelled", "outcome": "cancelled" }
+    ]);
+    let valid =
+        commitment_implementer("sales.StrictCommitment", &json!({ "lifecycles": [narrow] }));
     assert_eq!(
-        run_with_interfaces(std::slice::from_ref(&iface), &[valid_narrow], &[], &[]),
-        Vec::new()
+        run_with_interfaces(std::slice::from_ref(&iface), &[valid], &[], &[]),
+        []
     );
 
-    let bad_narrow = commitment_implementer(
-        "sales.WeakCommitment",
-        &serde_json::json!({
-            "lifecycles": [{
-                "property": "status",
-                "initial": ["proposed", "active"],
-                "terminal": ["fulfilled", "cancelled"],
-                "endings": [
-                    { "state": "fulfilled", "outcome": "compensated" },
-                    { "state": "cancelled", "outcome": "cancelled" }
-                ],
-                "transitions": [
-                    { "id": "activate", "from": ["proposed"], "to": "active", "guards": [] },
-                    { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "request" },
-                    ir::transition("cancel", &["proposed", "active"], "cancelled"),
-                    ir::transition("reopen", &["active"], "proposed")
-                ]
-            }]
-        }),
-    );
-    let found = run_with_interfaces(std::slice::from_ref(&iface), &[bad_narrow], &[], &[]);
-    assert!(found.iter().any(|(c, _)| c == codes::WIDENS_INITIAL));
-    assert!(found.iter().any(|(c, _)| c == codes::DROPS_GUARD));
-    assert!(
-        found
-            .iter()
-            .any(|(c, at)| c == codes::WIDENS_TRANSITION && at.ends_with("/endings/0/outcome"))
-    );
-    assert!(
-        found
-            .iter()
-            .any(|(c, at)| c == codes::WIDENS_TRANSITION && at.ends_with("/transitions/1/mode"))
-    );
-    assert!(
-        found
-            .iter()
-            .any(|(c, at)| c == codes::WIDENS_TRANSITION && at.ends_with("/transitions/3/id"))
-    );
+    let mut weak = commitment_lifecycle(&[], &["proposed", "active"]);
+    weak["initial"] = json!(["proposed", "active"]);
+    weak["endings"] = json!([
+        { "state": "fulfilled", "outcome": "compensated" },
+        { "state": "cancelled", "outcome": "cancelled" }
+    ]);
+    weak["transitions"][1]["mode"] = json!("request");
+    weak["transitions"]
+        .as_array_mut()
+        .expect("transitions")
+        .push(ir::transition("reopen", &["active"], "proposed"));
+    let invalid = commitment_implementer("sales.WeakCommitment", &json!({ "lifecycles": [weak] }));
+    let found = run_with_interfaces(std::slice::from_ref(&iface), &[invalid], &[], &[]);
+    for (code, suffix) in [
+        (codes::WIDENS_INITIAL, ""),
+        (codes::DROPS_GUARD, ""),
+        (codes::WIDENS_TRANSITION, "/endings/0/outcome"),
+        (codes::WIDENS_TRANSITION, "/transitions/1/mode"),
+        (codes::WIDENS_TRANSITION, "/transitions/3/id"),
+    ] {
+        assert!(
+            found
+                .iter()
+                .any(|(c, at)| c == code && at.ends_with(suffix)),
+            "{code} {suffix}: {found:?}"
+        );
+    }
 
     let child_iface: InterfaceDef = serde_json::from_value(serde_json::json!({
         "name": "sales.ChildCommitment",
         "extends": ["core.Commitment"],
-        "lifecycles": [ir::lifecycle("status", &["proposed"], &["fulfilled", "cancelled"], json!([
-                { "id": "activate", "from": ["proposed"], "to": "active", "guards": [] },
-                { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                ir::transition("cancel", &["proposed"], "cancelled")
-            ]))]
+        "lifecycles": [commitment_lifecycle(&[], &["proposed"])]
     }))
     .expect("child interface decodes");
     assert_eq!(check_interface_local(&child_iface), Vec::new());
@@ -729,26 +698,16 @@ fn implementer_and_child_interface_narrowing_rules_match_object_inheritance() {
 #[test]
 fn interface_lifecycle_diamond_meets_cleanly_and_conflicts_fail_closed() {
     let base = commitment_interface();
-    let left: InterfaceDef = serde_json::from_value(serde_json::json!({
-        "name": "test.LeftCommitment",
-        "extends": ["core.Commitment"],
-        "lifecycles": [ir::lifecycle("status", &["proposed"], &["fulfilled", "cancelled"], json!([
-                { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) > 1"] },
-                { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                ir::transition("cancel", &["proposed", "active"], "cancelled")
-            ]))]
-    }))
-    .expect("left decodes");
-    let right: InterfaceDef = serde_json::from_value(serde_json::json!({
-        "name": "test.RightCommitment",
-        "extends": ["core.Commitment"],
-        "lifecycles": [ir::lifecycle("status", &["proposed"], &["fulfilled", "cancelled"], json!([
-                { "id": "activate", "from": ["proposed"], "to": "active", "guards": ["self.code != \"\"", "len(self.code) < 50"] },
-                { "id": "fulfill", "from": ["active"], "to": "fulfilled", "mode": "fact" },
-                ir::transition("cancel", &["proposed"], "cancelled")
-            ]))]
-    }))
-    .expect("right decodes");
+    let [left, right]: [InterfaceDef; 2] = [
+        ("test.LeftCommitment", "len(self.code) > 1"),
+        ("test.RightCommitment", "len(self.code) < 50"),
+    ].map(|(name, guard)| {
+        serde_json::from_value(json!({
+            "name": name,
+            "extends": ["core.Commitment"],
+            "lifecycles": [commitment_lifecycle(&["self.code != \"\"", guard], &["proposed", "active"])]
+        })).expect("diamond parent decodes")
+    });
     let join_obj = commitment_implementer(
         "test.DiamondCommitment",
         &serde_json::json!({ "implements": ["test.LeftCommitment", "test.RightCommitment"] }),

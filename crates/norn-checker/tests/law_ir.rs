@@ -397,17 +397,6 @@ fn law_contained_pending_path_bytes_refuse_before_multiplying_large_identities()
 }
 
 #[test]
-fn law_contained_generated_declaration_order_preserves_membership() {
-    let (law, base) = membership_case();
-    let expected = membership(&law, &base).expect("membership");
-    Hegel::new(|tc| {
-        let reordered = tc.draw(generators::permutations(base.as_slice()));
-        assert_eq!(membership(&law, &reordered).expect("membership"), expected);
-    })
-    .run();
-}
-
-#[test]
 fn law_contained_tightening_cannot_replace_retained_membership_or_law() {
     let (law, mut base) = membership_case();
     let mut owner = find(&mut base, "toy.instances").clone();
@@ -485,6 +474,13 @@ fn law_contained_empty_scoped_implementation_is_vacuous() {
 fn law_contained_every_ordering_preserves_effective_instances() {
     let (law, base) = membership_case();
     let expected = projected(&law, &base);
+    let members = membership(&law, &base).expect("membership");
+    Hegel::new(|tc| {
+        let reordered = tc.draw(generators::permutations(base.as_slice()));
+        assert_eq!(membership(&law, &reordered).expect("membership"), members);
+        assert_eq!(projected(&law, &reordered), expected);
+    })
+    .run();
     for reverse in [false, true] {
         for rotation in 0usize..12 {
             let mut ordered = base.clone();
@@ -562,11 +558,9 @@ fn interface_declaration_bounds_the_law_even_with_no_implementers() {
                 (missing.as_str(), false),
             ] {
                 let (law, base) = interface_case(implemented, expression);
-                let wire = json!(law);
-                let findings = diagnostics(vec![wire.clone()], &base);
+                let findings = diagnostics(vec![json!(law)], &base);
                 if admitted {
                     assert_eq!(findings, []);
-                    assert_eq!(json!(law), wire);
                 } else {
                     assert_code(&findings, codes::PREDICATE_TYPE);
                 }

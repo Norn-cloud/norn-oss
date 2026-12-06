@@ -418,13 +418,7 @@ fn check_parameter_docs(docs: Vec<Value>) -> Vec<norn_checker::Diagnostic> {
         .into_iter()
         .map(|doc| serde_json::from_value(doc).expect("envelope"))
         .collect();
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
-    check_artifact_set(&envelopes, &context)
+    crate::checker_fixture::check_set(&envelopes, &[])
 }
 
 #[test]
