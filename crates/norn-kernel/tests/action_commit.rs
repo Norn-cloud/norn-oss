@@ -381,7 +381,7 @@ struct OStep {
     acc: Acc,
 }
 
-fn check_order_trace(steps: &[OStep], with_cmd: bool) {
+fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     use OAct::{Approve, Cancel, Invoice, Upsert};
     let defs = imm_types();
     let cat = TypeCatalog::new(&defs);
@@ -586,7 +586,7 @@ fn action_history_preflight_limits_and_boundary_refusals() {
                 acc,
             });
         }
-        check_order_trace(&steps, tc.draw(gs::booleans()));
+        assert_order_trace(&steps, tc.draw(gs::booleans()));
     })
     .run();
 }

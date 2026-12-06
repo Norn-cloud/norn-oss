@@ -45,7 +45,7 @@ id = "trustworthy-reopen"
 statement = "A reopened cell serves only projections that match its verified immutable history."
 production_symbol = "norn_cell::CellStore::open"
 enforced_by = [
-  { path = "crates/norn-cell/tests/reopen_after_definitions.rs", symbol = "a_row_edited_outside_the_cell_is_an_unproven_correction" },
+  { path = "crates/norn-cell/tests/recovery.rs", symbol = "out_of_band_ledger_and_receipt_edits_are_refused_on_reopen" },
   { path = "crates/norn-cell/tests/quantity_reservations.rs", symbol = "projection_damage_refuses_without_repairing_the_file" },
 ]
 max_escapes = 0
@@ -57,7 +57,7 @@ production_symbol = "norn_cell_do::runs::run_due_with_runtime"
 enforced_by = [
   { path = "crates/norn-cell-do/tests/timers.rs", symbol = "a_flow_timer_runs_under_its_runs_pinned_rule" },
   { path = "crates/norn-cell-do/tests/timers.rs", symbol = "a_deadline_missed_while_down_runs_once_after_a_restart" },
-  { path = "crates/norn-cell-do/tests/timers.rs", symbol = "a_decision_deadline_fires_from_the_clock" },
+  { path = "crates/norn-cell-do/tests/timers.rs", symbol = "a_failed_expiry_commit_is_resumed_after_a_reopen" },
 ]
 max_escapes = 0
 
@@ -77,8 +77,8 @@ statement = "The checker and runtime interpreter agree on the result of a lowere
 production_symbol = "norn_checker_wasm::evaluate::evaluate_expression_json"
 enforced_by = [
   { path = "crates/norn-checker/tests/transform_sql.rs", symbol = "a_declared_link_join_grouped_by_week_lowers_admits_and_evaluates" },
-  { path = "crates/norn-checker-wasm/tests/parity.rs", symbol = "evaluation_matches_norn_expr_and_preserves_decimal_tokens" },
-  { path = "crates/norn-checker-wasm/tests/parity.rs", symbol = "evaluation_returns_typed_refusals_and_stops_at_its_fuel_limit" },
+  { path = "crates/norn-checker-wasm/tests/parity.rs", symbol = "writes_native_outputs_for_the_wasm_parity_run" },
+  { path = "crates/norn-expr/tests/check.rs", symbol = "exact_arithmetic_rates_temporal_ternary_and_guards" },
 ]
 max_escapes = 0
 
@@ -87,7 +87,7 @@ id = "incremental-equals-full"
 statement = "Incremental queries, projections, and restatements give the same results as a full recomputation from the same history."
 production_symbol = "norn_cell::CellStore::prepare_restatement"
 enforced_by = [
-  { path = "crates/norn-cell/tests/restatement_activation.rs", symbol = "governed_activation_switches_all_slices_and_preserves_old_answers" },
+  { path = "crates/norn-cell/tests/restatement_activation.rs", symbol = "clock_ahead_cutoff_survives_lower_receipts_and_failed_preparation_restart" },
   { path = "crates/norn-cell/tests/incremental_question.rs", symbol = "same_frontier_untrusted_source_evidence_refuses_atomically_like_recompute" },
 ]
 max_escapes = 0
@@ -98,7 +98,7 @@ statement = "Identical Ring-0 inputs produce bit-identical canonical bytes and h
 production_symbol = "norn_canonical::HashProfile::canonicalize_json"
 enforced_by = [
   { path = "crates/norn-checker-wasm/tests/parity.rs", symbol = "writes_native_outputs_for_the_wasm_parity_run" },
-  { path = "crates/norn-checker-wasm/tests/parity.rs", symbol = "runtime_values_match_the_pinned_golden" },
+  { path = "crates/norn-canonical/tests/map_order.rs", symbol = "canonical_json_of_sorts_keys_regardless_of_insertion_order" },
   { path = "crates/norn-canonical/tests/map_order.rs", symbol = "domain_hash_is_pinned" },
 ]
 max_escapes = 0
