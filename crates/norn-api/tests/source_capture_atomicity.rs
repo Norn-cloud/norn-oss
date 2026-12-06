@@ -36,18 +36,6 @@ mod tests {
     const T0: u64 = 1_794_484_800_000;
     const SANDBOX_HOSTS: &str = "erpnext.example,odoo.example,cursor-mock";
 
-    fn profile_of(system: &str) -> PullProfile {
-        rest::profile(system).unwrap()
-    }
-
-    fn recorded_pages(system: &str) -> rest::RecordedPages {
-        rest::recorded(system).unwrap()
-    }
-
-    fn empty_page(profile: &PullProfile, dataset: &str) -> Value {
-        rest::empty_page(profile, dataset).unwrap()
-    }
-
     fn rest_artifacts(extra: &[ArtifactEnvelope]) -> Vec<ArtifactEnvelope> {
         let mut set = artifacts().unwrap();
         set.extend_from_slice(extra);
@@ -79,12 +67,8 @@ mod tests {
     }
 
     fn connection<E: SqlEngine>(host: &DevHost<E>, id: &str, field: &str) -> RuntimeValue {
-        host.host_object("source.Connection", id)
-            .unwrap()
-            .unwrap()
-            .get(field)
-            .unwrap()
-            .clone()
+        let connection = record(host, "source.Connection", id);
+        connection.get(field).unwrap().clone()
     }
 
     fn cursors<E: SqlEngine>(host: &DevHost<E>, id: &str) -> BTreeMap<String, SourceCursorRecord> {
@@ -145,7 +129,7 @@ mod tests {
         Sources::with_allowed_hosts(&cell_scope(), config, &secrets(), SANDBOX_HOSTS).unwrap()
     }
 
-    use super::super::pull_rest::CFG as ERPNEXT_CONFIG;
+    use super::super::pull_rest::{CFG as ERPNEXT_CONFIG, empty_page, profile_of, record, recorded_pages};
 
     fn sealed_page_for(system: &str, dataset: &str, now: u64) -> (Vec<SealedRow>, Watermark) {
         seal(system, dataset, now, |_| {})

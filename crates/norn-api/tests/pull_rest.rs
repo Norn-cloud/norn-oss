@@ -49,13 +49,13 @@ const LAW_ENT: &str = r#"{"artifactId":"upload.items.qty_nonnegative.law","kind"
 fn arts() -> Vec<ArtifactEnvelope> {
     rest::artifacts().expect("artifacts")
 }
-fn prof(s: &str) -> PullProfile {
+pub(super) fn profile_of(s: &str) -> PullProfile {
     rest::profile(s).expect("profile")
 }
-fn rec(s: &str) -> rest::RecordedPages {
+pub(super) fn recorded_pages(s: &str) -> rest::RecordedPages {
     rest::recorded(s).expect("recording")
 }
-fn empty(p: &PullProfile, ds: &str) -> Value {
+pub(super) fn empty_page(p: &PullProfile, ds: &str) -> Value {
     rest::empty_page(p, ds).expect("empty page")
 }
 fn sq() -> ScopeQuery {
@@ -105,8 +105,8 @@ fn sync<E: SqlEngine>(
     now: u64,
 ) -> (RunSummary, Vec<HttpRequest>) {
     let system = id.split_once('.').unwrap().0;
-    let profile = prof(system);
-    let mut pages = if replay { rec(system) } else { BTreeMap::new() };
+    let profile = profile_of(system);
+    let mut pages = if replay { recorded_pages(system) } else { BTreeMap::new() };
     let mut sent = Vec::new();
     let mut step = sources.step(host, id, None, now);
     loop {
@@ -117,7 +117,7 @@ fn sync<E: SqlEngine>(
                 let dataset = feed_for(&profile, &request);
                 let (status, page) = pages
                     .remove(dataset)
-                    .unwrap_or_else(|| (200, empty(&profile, dataset)));
+                    .unwrap_or_else(|| (200, empty_page(&profile, dataset)));
                 sent.push(request);
                 Some((status, page.to_string()))
             }
@@ -144,7 +144,7 @@ fn request(step: Step) -> HttpRequest {
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn record<E: SqlEngine>(host: &DevHost<E>, kind: &str, id: &str) -> RuntimeObject {
+pub(super) fn record<E: SqlEngine>(host: &DevHost<E>, kind: &str, id: &str) -> RuntimeObject {
     host.host_object(kind, id).unwrap().unwrap()
 }
 
@@ -163,7 +163,7 @@ fn assert_sync_failure(summary: &RunSummary, code: &str) {
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn connector_packs_preserve_record_identity_and_cursor_progress() {
-    use norn_api::pull::{Limits, Pull, observation};
+    use norn_api::pull::{Limits, Pull, PullError, observation};
     let profile = |path: &str| {
         let bytes = std::fs::read(root().join(path)).unwrap();
         let artifact: Value = serde_json::from_slice(&bytes).unwrap();
@@ -176,18 +176,23 @@ fn connector_packs_preserve_record_identity_and_cursor_progress() {
         pull.next_request().unwrap();
         pull.accept(200, body.to_string().as_bytes()).unwrap().rows
     };
-    let messaging = profile("registry/packs/messaging-approvals/artifacts/messaging.connector.json");
+    let messaging =
+        profile("registry/packs/messaging-approvals/artifacts/messaging.connector.json");
     let page = br#"{"messages":[],"response_metadata":{"next_cursor":"expired"}}"#;
     let dataset = messaging.feeds[0].dataset.clone();
     let mut watermark = messaging.feeds[0].initial.clone();
     watermark.version = "123".into();
     for max_pages in [1, 3] {
-        let limits = Limits { max_pages, ..Limits::default() };
-        let mut pull = Pull::new(messaging.clone(), [(dataset.clone(), watermark.clone())].into(), limits);
+        let limits = Limits {
+            max_pages,
+            ..Limits::default()
+        };
+        let known = [(dataset.clone(), watermark.clone())].into();
+        let mut pull = Pull::new(messaging.clone(), known, limits);
         let start = pull.next_request().unwrap().path;
         let result = pull.accept(200, page);
         if max_pages == 1 {
-            assert!(matches!(result, Err(norn_api::pull::PullError::Bound { .. })));
+            assert!(matches!(result, Err(PullError::Bound { .. })));
         } else {
             pull.confirm(&result.unwrap().advance);
             assert!(pull.next_request().unwrap().path.contains("cursor=expired"));
@@ -310,7 +315,7 @@ fn sync_pacing_and_claims_fence_live_leases() {
     claim(&mut paced, ODOO, "user:a", T0).unwrap();
     paced.pace(ODOO, 3);
     let req = request(paced.step(&host, ODOO, None, T0));
-    let (status, page) = rec("odoo").remove(feed_for(&prof("odoo"), &req)).unwrap();
+    let (status, page) = recorded_pages("odoo").remove(feed_for(&profile_of("odoo"), &req)).unwrap();
     assert!(page["records"].as_array().unwrap().len() > 3);
     assert_eq!(paced.mapped(ODOO), 0);
     let body = page.to_string();
@@ -349,7 +354,12 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
     let theirs = |o: &CellScope, refs: &[&str]| -> String {
         let mut c: Vec<Value> = serde_json::from_str(CFG).unwrap();
         let mut entry = c[0].clone();
-        for (key, value) in [("id", "erpnext.other"), ("label", "Theirs"), ("orgId", &o.org_id), ("environmentId", &o.environment_id)] {
+        for (key, value) in [
+            ("id", "erpnext.other"),
+            ("label", "Theirs"),
+            ("orgId", &o.org_id),
+            ("environmentId", &o.environment_id),
+        ] {
             entry[key] = json!(value);
         }
         entry["secretRefs"] = json!(refs);
@@ -369,7 +379,9 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             (false, "schedule", "connection:erpnext.other"),
         ] {
             let mut sel = srcs_in(&other, &cfg);
-            let [only] = sel.connections() else { panic!("expected one scoped connection") };
+            let [only] = sel.connections() else {
+                panic!("expected one scoped connection")
+            };
             assert_eq!(only.id, "erpnext.other");
             if man {
                 assert_eq!(
@@ -929,7 +941,11 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
     );
     let run = record(&ah, "source.SyncRun", &format!("upload.items/{T0}"));
     assert_fields(&run, &[("run_by", "loader"), ("outcome", "partial")]);
-    for (field, count) in [("rows_read", 4), ("rows_landed", 3), ("rows_quarantined", 1)] {
+    for (field, count) in [
+        ("rows_read", 4),
+        ("rows_landed", 3),
+        ("rows_quarantined", 1),
+    ] {
         assert_eq!(run.get(field).and_then(RuntimeValue::as_i64), Some(count));
     }
 
@@ -1045,12 +1061,12 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
         sources.claim(ID, Trigger::Manual, "user:a", now).unwrap();
         sources
     };
-    let profile = prof("odoo");
+    let profile = profile_of("odoo");
     let mut sources = claim(T0);
     sources.pace(ID, 1);
     let first = request(sources.step(&good, ID, None, T0));
     let dataset = feed_for(&profile, &first);
-    let (status, page) = rec("odoo").remove(dataset).unwrap();
+    let (status, page) = recorded_pages("odoo").remove(dataset).unwrap();
     let body = page.to_string();
     assert!(matches!(
         sources.step(&good, ID, Some((status, body.as_bytes())), T0),
