@@ -190,21 +190,26 @@ fn inherited_interface_link_intersections_keep_every_guaranteed_target_field() {
     assert_eq!(fields["beta"].ty, Type::Integer);
 }
 
-#[test]
-fn an_intersection_of_inherited_link_targets_keeps_their_inverse_roles() {
-    let model: Model = serde_json::from_value(serde_json::json!({
-        "propertyTypes":[],"extensions":[],
+fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
+    serde_json::from_value(serde_json::json!({
+        "propertyTypes":[],"extensions":[],"objectTypes":object_types,
         "interfaces":[
             {"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},
             {"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},
             {"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},
             {"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},
             {"name":"test.Both","extends":["test.Left","test.Right"]}
-        ],
-        "objectTypes":[{"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA",
-            "cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]
+        ]
     }))
-    .unwrap();
+    .expect("inherited owner model")
+}
+
+#[test]
+fn an_intersection_of_inherited_link_targets_keeps_their_inverse_roles() {
+    let model = inherited_owner_model(&serde_json::json!([
+        {"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA",
+            "cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}
+    ]));
     let env = model.env();
     assert!(
         env.record("test.TargetA")
@@ -225,22 +230,11 @@ fn an_intersection_of_inherited_link_targets_keeps_their_inverse_roles() {
 
 #[test]
 fn intersections_created_while_merging_inverses_get_their_own_inverse_roles() {
-    let model: Model = serde_json::from_value(serde_json::json!({
-        "propertyTypes":[],"extensions":[],
-        "interfaces":[
-            {"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},
-            {"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},
-            {"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},
-            {"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},
-            {"name":"test.Both","extends":["test.Left","test.Right"]}
-        ],
-        "objectTypes":[
+    let model = inherited_owner_model(&serde_json::json!([
             {"name":"test.SourceA","links":[{"id":"to_a","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},
             {"name":"test.SourceB","links":[{"id":"to_b","target":"test.TargetB","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},
             {"name":"test.Note","links":[{"id":"about","target":"test.SourceA","cardinality":{"to":"one","from":"many"},"inverse":"notes"}]}
-        ]
-    }))
-    .unwrap();
+    ]));
     let env = model.env();
     let Type::Record(owner) = &env.record("test.Both").unwrap().fields["owner"].ty else {
         panic!("required reference")

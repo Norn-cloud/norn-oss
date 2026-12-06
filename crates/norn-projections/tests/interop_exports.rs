@@ -18,6 +18,7 @@
 
 use std::collections::BTreeSet;
 
+use super::lineage::input;
 use norn_ir::{LineageInput, ObjectTypeName};
 use norn_projections::{
     CausalChain, ExportScope, explain_latest,
@@ -26,17 +27,12 @@ use norn_projections::{
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-const ORDER_ON_HOLD: &str =
-    include_str!("../../../fixtures/lineage/order-1001-on-hold.lineage.json");
 const NORN_FACETS: &str = include_str!("../schemas/openlineage-norn-facets.json");
 const TECHNICAL: &str =
     include_str!("../../../fixtures/ir/entity-v2/technical-view/technical-view.object-types.json");
 const BUSINESS: &str =
     include_str!("../../../fixtures/ir/entity-v2/technical-view/business.object-types.json");
 
-fn input() -> LineageInput {
-    serde_json::from_str(ORDER_ON_HOLD).expect("lineage fixture decodes")
-}
 fn chain(input: &LineageInput) -> CausalChain {
     explain_latest(input, &ObjectTypeName("commerce.SalesOrder".into()), "1001")
         .expect("order 1001")
@@ -212,21 +208,25 @@ fn interop_exports_all_four_formats_are_unique_per_cell() {
     );
     assert_ne!(e1[0]["job"]["namespace"], e2[0]["job"]["namespace"]);
     assert_ne!(datasets(&e1[1], "inputs"), datasets(&e2[1], "inputs"));
-    let prov = |s: &ExportScope| json_of(&export_prov_document(s, &ch).expect("prov"));
-    let (p1, p2) = (prov(&a), prov(&b));
-    assert_eq!(p1, prov(&a));
-    assert_ne!(p1["@graph"][0]["@id"], p2["@graph"][0]["@id"]);
-    let dcat =
-        |s: &ExportScope| json_of(&norn_projections::dcat_catalog(s, &inp.objects).expect("dcat"));
-    let (d1, d2) = (dcat(&a), dcat(&b));
-    assert_eq!(d1, dcat(&a));
-    assert_ne!(d1["@id"], d2["@id"]);
-    assert_ne!(d1["dcat:dataset"][0]["@id"], d2["dcat:dataset"][0]["@id"]);
-    let skos =
-        |s: &ExportScope| json_of(&norn_projections::skos_concept_scheme(s, &defs).expect("skos"));
-    let (s1, s2) = (skos(&a), skos(&b));
-    assert_eq!(s1, skos(&a));
-    assert_ne!(s1["@graph"][0]["@id"], s2["@graph"][0]["@id"]);
+    let export = |scope: &ExportScope| {
+        [
+            json_of(&export_prov_document(scope, &ch).expect("prov")),
+            json_of(&norn_projections::dcat_catalog(scope, &inp.objects).expect("dcat")),
+            json_of(&norn_projections::skos_concept_scheme(scope, &defs).expect("skos")),
+        ]
+    };
+    let first = export(&a);
+    assert_eq!(first, export(&a));
+    for ((a, b), pointers) in first.iter().zip(export(&b)).zip([
+        &["/@graph/0/@id"][..],
+        &["/@id", "/dcat:dataset/0/@id"],
+        &["/@graph/0/@id"],
+    ]) {
+        for pointer in pointers {
+            let id = a.pointer(pointer).expect(pointer);
+            assert_ne!(id, b.pointer(pointer).expect(pointer), "{pointer}");
+        }
+    }
 }
 
 fn interop_input(name: &str) -> String {

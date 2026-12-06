@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::{JsonAt, TestMust};
+use crate::{JsonAt, TestMust, artifact};
+use norn_checker::Diagnostic;
 use norn_checker::entity_scopes::ScopedView;
-use norn_checker::{Diagnostic, EntityArtifactSetContext};
 use norn_ir::{ActionRoot, ArtifactEnvelope};
 use norn_ui_checker::{check_artifact_set, generated_transition_enabled_when};
 use serde_json::{Value, json};
@@ -24,13 +24,11 @@ fn ptr<'a>(v: &'a mut Value, p: &str) -> &'a mut Value {
     v.pointer_mut(p).req(p)
 }
 
-fn artifact(kind: &str, id: &str, payload: &Value) -> Value {
-    json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"test","name":id,"version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})
-}
-
 fn action() -> Value {
     artifact(
         "action",
+        ACTION_ID,
+        "test",
         ACTION_ID,
         &j(
             r#"{"actionId":"test.invoke","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"ledgerCategory":"test","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false}}"#,
@@ -67,6 +65,8 @@ fn widget() -> Value {
     let mut v = artifact(
         "widget",
         WIDGET_ID,
+        "test",
+        WIDGET_ID,
         &j(
             r#"{"widgetVersion":"0.1","widgetId":"test.widget","dataDependencies":[],"viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],"ux":{"uxVersion":"0.1","pages":[{"pageId":"main","name":"Main","contextParams":[],"root":{"nodeId":"root","semanticId":"root","component":{"kind":"section","section":{"sectionId":"main","kind":"section","label":{"en":"Main"},"fields":[],"order":1}},"children":[{"nodeId":"invoke","semanticId":"invoke","component":{"kind":"action","placementId":"invoke"},"children":[]}]}}],"dataBindings":[],"fields":[],"forms":[],"navigationItems":[],"overrides":[],"actionBindings":[{"bindingId":"invoke","action":{"id":"test.action","version":"0.1.0"},"inputMapping":{},"inputs":{},"requiredCapability":"test.invoke"}],"actionPlacements":[{"placementId":"invoke","bindingId":"invoke","label":{"en":"Invoke"},"location":"toolbar","order":1,"selectionInputMapping":{},"confirmation":{"severity":"safe","strength":"none"}}]}}"#,
         ),
@@ -90,12 +90,7 @@ fn findings_with(w: Value, mut support: Vec<Value>, base: &[Value]) -> Vec<Diagn
     support.push(w);
     let artifacts: Vec<_> = support.into_iter().map(decode).collect();
     let base: Vec<_> = base.iter().cloned().map(decode).collect();
-    let ctx = EntityArtifactSetContext {
-        registry: &BTreeSet::new(),
-        base: &base,
-        tenant: None,
-    };
-    check_artifact_set(&artifacts, &ctx)
+    check_artifact_set(&artifacts, &crate::context(&base, &BTreeSet::new()))
 }
 
 fn tf(w: Value) -> Vec<Diagnostic> {
@@ -174,6 +169,8 @@ fn baseline() -> Value {
 fn transition_entity() -> Value {
     artifact(
         "entity",
+        "test.Record.entity",
+        "test",
         "test.Record.entity",
         &j(
             r#"{"entityVersion":"2.0","objectType":{"name":"test.Record","properties":[{"id":"id","type":{"kind":"text"}},{"id":"business_key","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"review"},{"value":"done"}]},"default":"draft"}],"identity":[{"name":"primary","properties":["id"]},{"name":"business","properties":["business_key"]}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":[{"id":"review_enter","from":["draft"],"to":"review"},{"id":"finish","from":["draft","review"],"to":"done"}]}]}}"#,
@@ -353,6 +350,8 @@ fn generated_lifecycle_conditions_use_effective_inherited_narrowing() {
     let base = transition_entity();
     let child = artifact(
         "entity",
+        "test.NarrowRecord.entity",
+        "test",
         "test.NarrowRecord.entity",
         &j(
             r#"{"entityVersion":"2.0","objectType":{"name":"test.NarrowRecord","extends":"test.Record","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"done"}]},"default":"draft"}]}}"#,

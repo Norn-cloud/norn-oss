@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use norn_checker::EntityArtifactSetContext;
+use crate::JsonAt;
 use norn_ir::ArtifactEnvelope;
 use norn_ui_checker::ui_ontology::codes;
 use norn_ui_checker::{UI_COMPOSITION_FORMAT, check_artifact_set, check_artifact_set_report};
@@ -13,11 +13,10 @@ type EnvResult = Result<ArtifactEnvelope, Box<dyn std::error::Error>>;
 const NONE: &[&str] = &[];
 
 fn env_ver(kind: &str, id: &str, ver: &str, deps: &Value, payload: &Value) -> EnvResult {
-    Ok(serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": "shop", "name": id,
-        "version": ver, "lifecycle": "draft", "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": deps, "provenance": { "source": "authoring_sdk" }, "payload": payload
-    }))?)
+    let mut wire = crate::artifact(kind, id, "shop", id, payload);
+    wire.set("version", json!(ver));
+    wire.set("dependencies", deps.clone());
+    Ok(serde_json::from_value(wire)?)
 }
 
 fn env(kind: &str, id: &str, deps: &Value, payload: &Value) -> EnvResult {
@@ -152,11 +151,7 @@ fn hold_badge() -> Value {
 
 fn codes_of(base: &[ArtifactEnvelope], widget: ArtifactEnvelope) -> Vec<String> {
     let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base,
-        registry: &registry,
-        tenant: None,
-    };
+    let ctx = crate::context(base, &registry);
     check_artifact_set(&[widget], &ctx)
         .into_iter()
         .map(|d| d.code.as_str().to_owned())
@@ -225,20 +220,20 @@ fn version_pinned_action_and_per_binding_linear_discharge() -> TestResult {
     };
     let (e, badge, meas) = (json!([]), hold_badge(), hold_measure());
     let (va, h) = ("shop.ver_act.action", Some("shop.Hold"));
-    let w1 = w_ux(
-        &deps_for(va, "0.1.0"),
-        &e,
-        &json!([hold_ab("v1", va, "0.1.0", None)]),
-        &json!([meas, badge, trig("t", "v1", h)]),
-    )?;
-    assert!(has(&codes_of(&base, w1), codes::LINEAR_ORPHAN));
-    let w2 = w_ux(
-        &deps_for(va, "0.2.0"),
-        &e,
-        &json!([hold_ab("v2", va, "0.2.0", None)]),
-        &json!([meas, badge, trig("t", "v2", h)]),
-    )?;
-    assert_eq!(codes_of(&base, w2), NONE);
+    for (binding, version, admitted) in [("v1", "0.1.0", false), ("v2", "0.2.0", true)] {
+        let widget = w_ux(
+            &deps_for(va, version),
+            &e,
+            &json!([hold_ab(binding, va, version, None)]),
+            &json!([meas, badge, trig("t", binding, h)]),
+        )?;
+        let found = codes_of(&base, widget);
+        if admitted {
+            assert_eq!(found, NONE, "{version}");
+        } else {
+            assert!(has(&found, codes::LINEAR_ORPHAN), "{found:?}");
+        }
+    }
 
     let sa = "shop.settle_hold.action";
     let dh = deps_for(sa, "0.1.0");
@@ -251,37 +246,22 @@ fn version_pinned_action_and_per_binding_linear_discharge() -> TestResult {
         hold_ab("ss", sa, "0.1.0", Some("secondary_hold")),
     );
     let (tp, ts) = (trig("p", "sp", h), trig("s", "ss", h));
-    assert_eq!(
-        codes_of(
-            &base,
-            w_ux(&dh, &two, &json!([ab_p]), &json!([meas, badge, tp]))?
+    for (bindings, anchors, expected) in [
+        (
+            json!([ab_p]),
+            json!([meas, badge, tp]),
+            &[codes::LINEAR_ORPHAN][..],
         ),
-        vec![codes::LINEAR_ORPHAN]
-    );
-    assert_eq!(
-        codes_of(
-            &base,
-            w_ux(
-                &dh,
-                &two,
-                &json!([ab_p, ab_s]),
-                &json!([meas, badge, tp, ts])
-            )?
-        ),
-        NONE
-    );
-    assert_eq!(
-        codes_of(
-            &base,
-            w_ux(
-                &dh,
-                &json!([db("only", "shop.Hold.entity")]),
-                &e,
-                &json!([meas, badge, trig("p", sa, h)])
-            )?
-        ),
-        NONE
-    );
+        (json!([ab_p, ab_s]), json!([meas, badge, tp, ts]), NONE),
+    ] {
+        assert_eq!(
+            codes_of(&base, w_ux(&dh, &two, &bindings, &anchors)?),
+            expected
+        );
+    }
+    let only = json!([db("only", "shop.Hold.entity")]);
+    let anchors = json!([meas, badge, trig("p", sa, h)]);
+    assert_eq!(codes_of(&base, w_ux(&dh, &only, &e, &anchors)?), NONE);
 
     let det = widget_named(
         "shop.hold_detail.widget",
@@ -369,11 +349,7 @@ fn reverse_traits_and_raw_escapes() -> TestResult {
         2
     );
     let reg = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &base,
-        registry: &reg,
-        tenant: None,
-    };
+    let ctx = crate::context(&base, &reg);
     assert!(
         (check_artifact_set_report(&[unanchored], &ctx)
             .telemetry
@@ -422,11 +398,7 @@ fn tier2_gating_and_composition_telemetry() -> TestResult {
     assert_eq!(codes_of(&base, waived.clone()), NONE);
     let t1 = widget_ux_patch("shop.t1_ok.widget", &empty, &json!({}))?;
     let reg = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        base: &base,
-        registry: &reg,
-        tenant: None,
-    };
+    let ctx = crate::context(&base, &reg);
     let rep = check_artifact_set_report(&[t1, waived], &ctx);
     assert_eq!(rep.telemetry.waived_escape_hatches, 1);
     assert!((rep.telemetry.tier1_catalog_ratio - 0.5).abs() < 1e-9);

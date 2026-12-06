@@ -1,48 +1,14 @@
 //! `norn test --schema`, did-you-mean scenario errors, and confined (MCP) scenario runs.
 
+use crate::test_support::TempWorkspace;
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
 use super::scenario::{TestArgs, execute_test, execute_test_confined};
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "norn-cli-scenario-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
-        }
-        std::fs::create_dir_all(&root)?;
-        Ok(Self(std::fs::canonicalize(&root)?))
-    }
-
-    fn write(&self, rel: &str, text: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let path = self.0.join(rel);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, text)?;
-        Ok(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
-    }
-}
 
 fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
     TestArgs {
@@ -57,7 +23,7 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
     }
 }
 
-fn run_one(scratch: &Scratch, scenario: &Value) -> Result<String, Box<dyn Error>> {
+fn run_one(scratch: &TempWorkspace, scenario: &Value) -> Result<String, Box<dyn Error>> {
     let path = scratch.write("scenario.json", &scenario.to_string())?;
     let output = execute_test(&args_for(vec![path]));
     assert_eq!(output.exit_code, 2, "expected a usage error: {output:?}");
@@ -70,7 +36,7 @@ export const Ticket = Norn.type({ name: "ops.Ticket", title: "Ticket", version: 
 
 #[test]
 fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult {
-    let scratch = Scratch::new("upload-ingest")?;
+    let scratch = TempWorkspace::new("upload-ingest")?;
     scratch.write("capture.ts", OBSERVATION_TS)?;
     let csv = "id,quantity\nvalid,7\ninvalid,-1\n";
     let sha = norn_api::uploads::sha256_hex(csv.as_bytes());
@@ -110,8 +76,8 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
 
 #[test]
 fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult {
-    let parent = Scratch::new("confined")?;
-    let workspace = parent.0.join("ws");
+    let parent = TempWorkspace::new("confined")?;
+    let workspace = parent.path().join("ws");
     parent.write("ws/src/model.ts", TICKET_TS)?;
     parent.write("outside.ts", TICKET_TS)?;
     parent.write("ws/scenarios/ok.json", &json!({"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}).to_string())?;
@@ -200,7 +166,7 @@ fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
 
 #[test]
 fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> TestResult {
-    let scratch = Scratch::new("observation")?;
+    let scratch = TempWorkspace::new("observation")?;
     scratch.write("capture.ts", OBSERVATION_TS)?;
     let actor = json!({"userId":"reader", "roles":["member"]});
     let reviewer = reviewer();
@@ -236,7 +202,7 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
         quarantine_step("invalid", Some(&reviewer), false, 0)
     ]);
     scratch.write("scenario.json", &wrong.to_string())?;
-    let output = execute_test_confined(&args_for(vec![file]), &scratch.0);
+    let output = execute_test_confined(&args_for(vec![file]), scratch.path());
     assert_eq!(output.exit_code, 1, "{output:?}");
     let steps = step_results(&output.stdout)?;
     assert_eq!(steps.len(), 2, "{output:?}");
@@ -255,25 +221,31 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
     Ok(())
 }
 
-const LEAVE_PACK_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
+const LEAVE_PACK_WITHOUT_LAW_TS: &str = r#"import { Schema } from "effect"; import { Norn } from "@norn/authoring"
 export const Request = Norn.type({ name: "leave.Request", title: "Leave request", version: "1.0.0", properties: Schema.Struct({ id: Schema.String, days: Schema.Int }), identity: [{ name: "primary", properties: ["id"] }] })
-export const MaxDays = Norn.law("max_days", { on: Request, must: request => request.days <= 30, because: "A leave request covers at most 30 days" })
 const Input = Schema.Struct({ id: Schema.String, days: Schema.Int })
 export const Submit = Norn.action({ id: "leave.submit", title: "Submit a leave request", version: "1.0.0", scopeRequired: ["orgId", "environmentId"], input: Input, output: Schema.Struct({ id: Schema.String }), idempotent: true, ledgered: true, effect: { kind: "upsert_input_object", type: Request, objectIdField: "id", writeMode: { kind: "create_only" } }, writes: [{ type: Request, change: "created" }] })
-export const LeavePack = Norn.pack({ id: "leave.pack", title: "Leave", version: "1.0.0", artifacts: [Request, Submit, MaxDays] })
+export const LeavePack = Norn.pack({ id: "leave.pack", title: "Leave", version: "1.0.0", artifacts: [Request, Submit] })
 "#;
+
+fn exploration_result(replies: &[Value], index: usize) -> Result<&Value, Box<dyn Error>> {
+    let reply = replies.get(index).ok_or("missing MCP reply")?;
+    assert!(reply.get("error").is_none(), "{reply}");
+    assert_ne!(
+        reply.pointer("/result/isError"),
+        Some(&json!(true)),
+        "{reply}"
+    );
+    reply
+        .pointer("/result/structuredContent")
+        .or_else(|| reply.get("result"))
+        .ok_or_else(|| "missing tool result".into())
+}
 
 #[test]
 fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestResult {
-    let scratch = Scratch::new("exploration")?;
-    let (prefix, tail) = LEAVE_PACK_TS
-        .split_once("export const MaxDays")
-        .ok_or("law fixture")?;
-    let (_, action) = tail.split_once("const Input").ok_or("action fixture")?;
-    scratch.write(
-        "leave.ts",
-        &format!("{prefix}const Input{}", action.replace(", MaxDays", "")),
-    )?;
+    let scratch = TempWorkspace::new("exploration")?;
+    scratch.write("leave.ts", LEAVE_PACK_WITHOUT_LAW_TS)?;
     let member = json!({"userId":"employee","roles":["member"]});
     let action = |days| {
         json!({"op":"action","actionId":"leave.submit","idempotencyKey":"same-key",
@@ -322,45 +294,34 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let output = crate::mcp::explore_stream(&scratch.0, input.as_bytes())?;
+    let output = crate::mcp::explore_stream(scratch.path(), input.as_bytes())?;
     let replies = String::from_utf8(output)?
         .lines()
         .skip(1)
         .map(serde_json::from_str::<Value>)
         .collect::<Result<Vec<_>, _>>()?;
-    let response = |index: usize| -> Result<&Value, Box<dyn Error>> {
-        let reply = replies.get(index).ok_or("missing MCP reply")?;
-        assert!(reply.get("error").is_none(), "{reply}");
-        assert_ne!(
-            reply.pointer("/result/isError"),
-            Some(&json!(true)),
-            "{reply}"
+    let response = |index| exploration_result(&replies, index);
+    let tools = response(0)?
+        .get("tools")
+        .and_then(Value::as_array)
+        .ok_or("missing tools")?;
+    assert_eq!(tools.len(), 10);
+    for (index, pointer, expected) in [
+        (4, "/parentWorldId", json!(0)),
+        (3, "/stateDiff/created/0/values/days", json!(45)),
+        (
+            5,
+            "/decision/lawsAbsentForWrittenTypes",
+            json!(["leave.Request"]),
+        ),
+        (6, "/writtenTypesWithoutLaws", json!(["leave.Request"])),
+    ] {
+        assert_eq!(
+            response(index)?.pointer(pointer),
+            Some(&expected),
+            "reply {index}: {pointer}"
         );
-        Ok(reply
-            .pointer("/result/structuredContent")
-            .or_else(|| reply.get("result"))
-            .ok_or("missing tool result")?)
-    };
-    assert_eq!(
-        response(0)?
-            .get("tools")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(10)
-    );
-    assert_eq!(response(4)?.get("parentWorldId"), Some(&json!(0)));
-    assert_eq!(
-        response(3)?.pointer("/stateDiff/created/0/values/days"),
-        Some(&json!(45))
-    );
-    assert_eq!(
-        response(5)?.pointer("/decision/lawsAbsentForWrittenTypes"),
-        Some(&json!(["leave.Request"]))
-    );
-    assert_eq!(
-        response(6)?.get("writtenTypesWithoutLaws"),
-        Some(&json!(["leave.Request"]))
-    );
+    }
     assert!(response(7)?.pointer("/witnesses/0/worldId").is_some());
     let minimized = response(8)?;
     assert_eq!(minimized.pointer("/steps/0/op"), Some(&json!("action")));

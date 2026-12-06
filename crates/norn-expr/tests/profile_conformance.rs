@@ -24,36 +24,28 @@
 //! zen adoption review's mandatory counterexamples, and the pin that ties
 //! `PROFILE.md`'s content to the profile id.
 
-use super::support::{Model, fields, roomy_limits};
+use super::support::{Model, eval, fields, refused, roomy_limits, verdict};
 use norn_expr::check::{CHECKER_PROFILE, codes};
 use norn_expr::{
-    EnvOptions, EvaluationBudget, ExprError, Expression, Type, UnaryTest, Value, ZenTypeEnv,
-    check_expression_with, check_unary_with, validate_evaluation_source,
+    Type, UnaryTest, Value, ZenTypeEnv, check_unary_with, validate_evaluation_source,
     validate_unary_evaluation_source,
 };
-use norn_ir::{ObjectTypeDef, ResourceLimitProfile, TimezonePolicy};
+use norn_ir::{ResourceLimitProfile, TimezonePolicy};
 
 fn probe_env() -> ZenTypeEnv {
-    let model = Model::retail();
-    let mut object_types: Vec<ObjectTypeDef> = model.object_types.clone();
+    let mut model = Model::retail();
     let mut properties: Vec<serde_json::Value> = (0..40)
         .map(
             |index| serde_json::json!({ "id": format!("p{index:02}"), "type": { "kind": "text" } }),
         )
         .collect();
     properties.push(serde_json::json!({ "id": "x", "type": { "kind": "text" } }));
-    object_types.push(
+    model.object_types.push(
         serde_json::from_value(serde_json::json!({ "name": "probe.O", "properties": properties }))
             .expect("probe type"),
     );
-    let defs = norn_expr::EntityDefinitions {
-        property_types: &model.property_types,
-        interfaces: &model.interfaces,
-        object_types: &object_types,
-        extensions: &model.extensions,
-    };
-    ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default())
-        .expect("env")
+    model
+        .env()
         .bind_input(fields([
             ("a", Type::Number),
             ("b", Type::Number),
@@ -81,43 +73,11 @@ fn probe_env() -> ZenTypeEnv {
         .expect("input")
 }
 
-/// The checker's verdict: `Ok` or the rejection codes (a source the engine
-/// cannot even compile is rejected as `expr.syntax.invalid`).
-fn verdict(source: &str, expected: &Type) -> Result<(), Vec<&'static str>> {
-    let expr = match Expression::compile(source) {
-        Ok(expr) => expr,
-        Err(_) => return Err(vec![codes::SYNTAX]),
-    };
-    check_expression_with(&expr, &probe_env(), expected, &roomy_limits())
-        .map(|_| ())
-        .map_err(|diagnostics| diagnostics.iter().map(|d| d.code).collect())
-}
-
 #[track_caller]
 fn admitted(source: &str, expected: &Type) {
-    if let Err(codes) = verdict(source, expected) {
+    if let Err(codes) = verdict(&probe_env(), source, expected) {
         panic!("`{source}` is in {CHECKER_PROFILE} but was rejected: {codes:?}");
     }
-}
-
-#[track_caller]
-fn refused(source: &str, expected: &Type, allowed: &[&str]) {
-    match verdict(source, expected) {
-        Ok(()) => panic!("`{source}` is outside {CHECKER_PROFILE} but was admitted"),
-        Err(found) => assert!(
-            found.iter().any(|code| allowed.contains(code)),
-            "`{source}`: expected one of {allowed:?}, got {found:?}"
-        ),
-    }
-}
-
-fn eval(source: &str, input: Value) -> Result<Value, ExprError> {
-    Expression::compile(source)?
-        .evaluate(
-            &Value::object([("input", input)]),
-            EvaluationBudget::default(),
-        )
-        .map(|evaluation| evaluation.value().clone())
 }
 
 const OUTSIDE: &[&str] = &[codes::UNSUPPORTED_CONSTRUCT, codes::SYNTAX];
@@ -214,7 +174,7 @@ fn scientific_literals_are_refused_before_evaluation() {
         "input.a + 0.00000000000000000000000000001e0",
         "{amount: 0.00000000000000000000000000001e0}",
     ] {
-        refused(source, &Type::Json, OUTSIDE);
+        refused(&probe_env(), source, &Type::Json, OUTSIDE);
     }
     let unary = UnaryTest::compile(">= 0.00000000000000000000000000001e0").unwrap();
     let findings = check_unary_with(&unary, &probe_env(), &Type::Number, &roomy_limits())

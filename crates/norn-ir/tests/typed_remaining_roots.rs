@@ -18,121 +18,8 @@ use serde_json::{Value, json};
 
 const WIDGET_FIXTURE: &str = include_str!("../../../fixtures/ir/retail-replenishment.widget.json");
 const WIDGET_UX_FIXTURE: &str = include_str!("../../../fixtures/ir/ux-orders-customer.widget.json");
-fn decodes<T: serde::de::DeserializeOwned>(payload: Value) -> bool {
-    serde_json::from_value::<T>(payload).is_ok()
-}
-
 fn widget_ux_payload() -> Value {
-    json!({
-        "widgetVersion": "0.1",
-        "widgetId": "commerce.widget.orders",
-        "dataDependencies": [],
-        "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-        "actionBindings": [],
-        "permissions": [],
-        "ux": {
-            "uxVersion": "0.1",
-            "pages": [{
-                "pageId": "orders",
-                "name": "Orders",
-                "contextParams": [],
-                "root": {
-                    "nodeId": "orders-list",
-                    "component": {
-                        "kind": "list",
-                        "dataBindingId": "orders",
-                        "fields": [],
-                        "selection": "single"
-                    },
-                    "children": [{
-                        "nodeId": "order-number-field",
-                        "component": { "kind": "field", "fieldId": "order-number" },
-                        "children": []
-                    }]
-                }
-            }],
-            "dataBindings": [{
-                "bindingId": "orders",
-                "object": { "id": "commerce.Order", "version": "2.0" },
-                "query": {
-                    "kind": "object_list",
-                    "filters": [],
-                    "sort": [],
-                    "page": { "size": 20, "maxSize": 100 }
-                }
-            }, {
-                "bindingId": "order-customers",
-                "object": { "id": "crm.Customer", "version": "2.0" },
-                "query": {
-                    "kind": "link_traversal",
-                    "sourceBindingId": "orders",
-                    "linkId": "customer",
-                    "maxDepth": 1,
-                    "maxRows": 50,
-                    "page": { "size": 10, "maxSize": 50 }
-                }
-            }],
-            "actionBindings": [{
-                "bindingId": "approve",
-                "action": { "id": "commerce.order.approve", "version": "0.1.0" },
-                "inputMapping": {},
-                "inputs": {},
-                "requiredCapability": "commerce.order.approve"
-            }],
-            "fields": [{
-                "fieldId": "order-number",
-                "target": {
-                    "kind": "property",
-                    "property": { "bindingId": "orders", "propertyId": "order_number" }
-                },
-                "label": { "en": "Order number" },
-                "control": "text"
-            }, {
-                "fieldId": "approve-reason",
-                "target": {
-                    "kind": "form_input",
-                    "formId": "approve-form",
-                    "inputName": "reason"
-                },
-                "label": { "en": "Reason" },
-                "control": "text"
-            }],
-            "forms": [{
-                "formId": "approve-form",
-                "mode": "action_input",
-                "inputNames": ["reason"],
-                "submitBindingId": "approve",
-                "submit": {
-                    "label": { "en": "Approve" },
-                    "confirmation": { "severity": "confirm", "strength": "click" }
-                }
-            }],
-            "actionPlacements": [{
-                "placementId": "approve-toolbar",
-                "bindingId": "approve",
-                "label": { "en": "Approve" },
-                "formId": "approve-form",
-                "location": "toolbar",
-                "order": 1,
-                "selectionInputMapping": {},
-                "confirmation": { "severity": "safe", "strength": "none" }
-            }],
-            "navigationItems": [],
-            "overrides": []
-        }
-    })
-}
-
-fn widget_ux_with_raw_filter_number(number: &str) -> String {
-    let mut payload = widget_ux_payload();
-    payload["ux"]["dataBindings"][0]["query"]["filters"] = json!([{
-        "property": { "bindingId": "orders", "propertyId": "id" },
-        "operator": "eq",
-        "value": { "kind": "literal", "value": "__RAW_NUMBER__" }
-    }]);
-    serde_json::to_string(&payload)
-        .expect("UX payload should encode")
-        .replace("\"__RAW_NUMBER__\"", number)
+    super::support::payload_json(WIDGET_UX_FIXTURE)
 }
 
 fn widget_envelope_with_raw_filter_number(number: &str) -> String {
@@ -143,33 +30,37 @@ fn widget_envelope_with_raw_filter_number(number: &str) -> String {
 
 #[test]
 fn widget_ux_raw_json_rejects_only_numbers_that_change_through_jsonvalue() {
-    for literal in ["9007199254740993", "0.3000000000000000000000000001"] {
-        let raw = widget_ux_with_raw_filter_number(literal);
-        assert!(
-            serde_json::from_str::<WidgetRoot>(&raw).is_err(),
-            "direct WidgetRoot ingress must reject lossy UX literal {literal}"
-        );
-
-        let raw_filter = format!("{{\"kind\":\"literal\",\"value\":{literal}}}");
-        assert!(
-            serde_json::from_str::<norn_ir::widget_ux::WidgetFilterValue>(&raw_filter).is_err(),
-            "direct WidgetFilterValue ingress must reject lossy literal {literal}"
-        );
-
-        let envelope = widget_envelope_with_raw_filter_number(literal);
-        assert!(
-            serde_json::from_str::<ArtifactEnvelope>(&envelope).is_err(),
-            "full flattened envelope ingress must reject lossy UX literal {literal}"
-        );
+    #[derive(serde::Deserialize)]
+    struct RawWidget<'a> {
+        #[serde(borrow)]
+        payload: &'a serde_json::value::RawValue,
     }
 
-    for literal in ["9007199254740992", "0.1"] {
-        let raw = widget_ux_with_raw_filter_number(literal);
-        assert!(serde_json::from_str::<WidgetRoot>(&raw).is_ok());
-        let raw_filter = format!("{{\"kind\":\"literal\",\"value\":{literal}}}");
-        assert!(serde_json::from_str::<norn_ir::widget_ux::WidgetFilterValue>(&raw_filter).is_ok());
+    for (literal, accepted) in [
+        ("9007199254740993", false),
+        ("0.3000000000000000000000000001", false),
+        ("9007199254740992", true),
+        ("0.1", true),
+    ] {
         let envelope = widget_envelope_with_raw_filter_number(literal);
-        assert!(serde_json::from_str::<ArtifactEnvelope>(&envelope).is_ok());
+        let raw: RawWidget<'_> = serde_json::from_str(&envelope).expect("raw widget envelope");
+        let filter = format!(r#"{{"kind":"literal","value":{literal}}}"#);
+        for (ingress, observed) in [
+            (
+                "widget root",
+                serde_json::from_str::<WidgetRoot>(raw.payload.get()).is_ok(),
+            ),
+            (
+                "filter value",
+                serde_json::from_str::<norn_ir::widget_ux::WidgetFilterValue>(&filter).is_ok(),
+            ),
+            (
+                "envelope",
+                serde_json::from_str::<ArtifactEnvelope>(&envelope).is_ok(),
+            ),
+        ] {
+            assert_eq!(observed, accepted, "{ingress}: {literal}");
+        }
     }
 }
 
@@ -192,11 +83,8 @@ fn widget_ux_value_ingress_guards_precision_without_changing_legacy_paths() {
     );
 
     let mut widget_value = widget_ux_payload();
-    widget_value["ux"]["dataBindings"][0]["query"]["filters"] = json!([{
-        "property": { "bindingId": "orders", "propertyId": "id" },
-        "operator": "eq",
-        "value": { "kind": "literal", "value": 9_007_199_254_740_993_u64 }
-    }]);
+    widget_value["ux"]["dataBindings"][0]["query"]["filters"][0]["value"]["value"] =
+        json!(9_007_199_254_740_993_u64);
     assert!(serde_json::from_value::<WidgetRoot>(widget_value).is_err());
 
     let mut envelope_value: Value =
