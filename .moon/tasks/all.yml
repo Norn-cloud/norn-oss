@@ -115,9 +115,7 @@ fileGroups:
   typescript:
     - "**/*"
     - "/tools/norn-ts/src/**/*"
-    - "/packages/norn-react/src/**/*"
     - "/packages/norn-sdk/src/**/*"
-    - "/packages/norn-react/test/**/*"
     - "/registry/**/*"
     - "!/registry/catalog.json"
     - "!/registry/packs/projection.toml"

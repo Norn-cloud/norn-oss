@@ -353,11 +353,21 @@ test("CODEGEN-TS-4: generated maps type the client: unknown actions, wrong field
   }
 })
 
-test("CODEGEN-TS-ISLANDS: a widget's islands are typed, tiered and digested; a set without them is unchanged", async () => {
-  const { matrixArtifact } = await import("../../../packages/norn-react/test/fixtures/matrix-page.ts")
+test("CODEGEN-TS-ISLANDS: a widget's islands are typed, tiered and digested; a set without them is unchanged", () => {
+  const matrixArtifact = () => ({
+    kind: "widget",
+    irVersion: "1",
+    artifactId: "fixture.matrix.widget",
+    payload: {
+      ux: {
+        catalog: [
+          { entryId: "fixture-meter", trust: "opaque_island", props: [{ fieldId: "caption", type: "text", required: true }], events: [{ eventId: "pick" }] },
+          { entryId: "fixture-status", trust: "contract_checked" },
+        ],
+      },
+    },
+  })
   const generated = generateTypes([matrixArtifact()])
-  // The fixture's checked-in registry is exactly codegen's (packages/norn-react/test/islands.types.ts compiles against it).
-  expect(readFileSync(join(REPO, "packages/norn-react/test/fixtures/matrix-islands.d.ts"), "utf8")).toBe(generated)
   expect(generated).toContain('readonly "fixture-meter": { readonly tier: "presentational"; readonly props: { readonly "caption": string }; readonly events: { readonly "pick": Readonly<Record<string, never>> } }')
   expect(generated).toContain('readonly "fixture-status": { readonly tier: "stateful"')
   expect(generated).toContain("export type RequiredCatalogRegistry<W extends keyof WidgetIslands, States> = {")

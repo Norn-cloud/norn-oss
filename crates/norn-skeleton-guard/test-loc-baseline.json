@@ -27,7 +27,6 @@
   },
   "ts": {
     "@norn/authoring": 12315,
-    "@norn/react": 3187,
     "@norn/sdk": 6756
   }
 }
