@@ -208,6 +208,12 @@ declare module "@norn/authoring" {
     /** Syntax only: authored modules and callbacks never execute. */
     function question(meta: QuestionMeta): QuestionDefinition
 
+    function metricId<T>(spec: {
+      readonly kind: "sum" | "as_of" | "ratio"
+      readonly of: TypeDefinition<T>
+      readonly property: keyof NoInfer<T> & string | ((self: NoInfer<T>) => number)
+      readonly time: string | (QuestionPathLinks & { readonly property: string }) | ((self: NoInfer<T>) => string)
+    }): string
     function metricId(spec: {
       readonly kind: "sum" | "as_of" | "ratio"
       readonly of: string | TypeDefinition<unknown>
@@ -367,6 +373,19 @@ declare module "@norn/authoring" {
       readonly cardinality: { readonly to: "one" | "many"; readonly from: "one" | "many"; readonly required?: boolean }
       readonly inverse?: string
     }
+
+    type LinkTarget = LinkSpec["target"]
+    type LinkOptions<Id extends string, Required extends boolean> =
+      Omit<LinkSpec, "id" | "target" | "cardinality"> & { readonly id?: Id; readonly required?: Required }
+    type AuthoredLink<T extends LinkTarget, Id extends string, To extends "one" | "many", From extends "one" | "many", Required extends boolean> =
+      LinkSpec & { readonly target: T; readonly id: Id; readonly cardinality: { readonly to: To; readonly from: From; readonly required: Required } }
+
+    /** A required many-to-one reference. Use id when the target's name differs from the link name. */
+    function belongsTo<const T extends LinkTarget, const Id extends string = string, const Required extends boolean = true>(target: T, options?: LinkOptions<Id, Required>): AuthoredLink<T, Id, "one", "many", Required>
+    /** An optional one-to-many collection. */
+    function hasMany<const T extends LinkTarget, const Id extends string = string, const Required extends boolean = false>(target: T, options?: LinkOptions<Id, Required>): AuthoredLink<T, Id, "many", "one", Required>
+    /** An optional one-to-one reference. */
+    function hasOne<const T extends LinkTarget, const Id extends string = string, const Required extends boolean = false>(target: T, options?: LinkOptions<Id, Required>): AuthoredLink<T, Id, "one", "one", Required>
 
     /** A parent-owned ordered child collection (`OwnedChildCollection`). */
     interface OwnedChildCollectionSpec {
@@ -723,12 +742,8 @@ declare module "@norn/authoring" {
       /** Atomic cell-local quantity-ledger reservation or posting (`ActionQuantityEffect`). */
       readonly quantityEffect?: ActionQuantityEffectSpec<I["Type"]>
       readonly compensation?: ActionDefinition<unknown>
-      /**
-       * The access policy that authorizes calls (ActionIR `access`). A policy whose
-       * rules name this action cannot be referenced here (the definitions would be
-       * circular): give its artifact id, `<policy id>.policy`.
-       */
-      readonly access?: AccessDefinition | { readonly artifactId: string; readonly version?: string }
+      /** The access policy authorizing calls. Use () => Policy for a forward reference. */
+      readonly access?: ActionAccess
       readonly fromCaller?: ReadonlyArray<keyof I["Type"] & string>
       readonly independentOf?: ReadonlyArray<string>
       readonly interval?: {
@@ -744,6 +759,84 @@ declare module "@norn/authoring" {
       const S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
       const A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
     >(meta: ActionMeta<I, O, S, A>): ActionDefinition<I["Type"]>
+
+    type ActionAccess = AccessDefinition | (() => AccessDefinition) | { readonly artifactId: string; readonly version?: string }
+    type DefaultVersion<Meta> = Omit<Meta, "version"> & { readonly version?: string }
+    type ActionShape<T> = Schema.Top & { readonly Type: T }
+    type ActionInput<T, I extends Schema.Top | undefined, P extends keyof T, X extends keyof T, Fallback> =
+      I extends Schema.Top ? I["Type"] : [P] extends [never] ? [X] extends [never] ? Fallback : Omit<T, X> : Pick<T, P>
+    type ActionIdentity<T> = { readonly [K in keyof T]-?: T[K] extends string ? K : never }[keyof T] & string
+    type BuilderOptions<T, I extends Schema.Top | undefined, O extends Schema.Top, P extends keyof T, X extends keyof T,
+      Fallback, S extends ReadonlyArray<ActionSliceSpec<any>>, A extends ReadonlyArray<ActionAggregateSpec>, Excluded extends string = never> =
+      Omit<ActionMeta<ActionShape<NoInfer<ActionInput<T, I, P, X, Fallback>>>, O, S, A>, "input" | "output" | "effect" | Excluded> & {
+        readonly output?: O
+        readonly objectIdField?: ActionIdentity<NoInfer<T>> | (I extends Schema.Top ? keyof I["Type"] & string : never)
+      } & (
+        | { readonly input?: I; readonly pick?: never; readonly omit?: never }
+        | { readonly input?: never; readonly pick: ReadonlyArray<P>; readonly omit?: never }
+        | { readonly input?: never; readonly pick?: never; readonly omit: ReadonlyArray<X> }
+      )
+
+    interface UpsertBuilder<Scoped extends boolean> {
+      <T, I extends Schema.Top | undefined = undefined, O extends Schema.Top = Schema.Top,
+        const P extends keyof T = never, const X extends keyof T = never,
+        const S extends ReadonlyArray<ActionSliceSpec<any>> = readonly [], const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(
+        target: TypeDefinition<T>,
+        options: (Scoped extends true ? DefaultVersion<BuilderOptions<T, I, O, P, X, T, S, A>> : BuilderOptions<T, I, O, P, X, T, S, A>) & {
+          readonly writeMode?: Extract<ActionEffectSpec<T>, { readonly kind: "upsert_input_object" }>["writeMode"]
+        },
+      ): ActionDefinition<ActionInput<T, I, P, X, T>>
+    }
+
+    interface TransitionBuilder<Scoped extends boolean> {
+      <T, I extends Schema.Top | undefined = undefined, O extends Schema.Top = Schema.Top,
+        const P extends keyof T = never, const X extends keyof T = never,
+        const S extends ReadonlyArray<ActionSliceSpec<any>> = readonly [], const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(
+        target: TypeDefinition<T>,
+        options: (Scoped extends true ? DefaultVersion<BuilderOptions<T, I, O, P, X, Partial<Pick<T, ActionIdentity<T>>>, S, A, "preconditions">> : BuilderOptions<T, I, O, P, X, Partial<Pick<T, ActionIdentity<T>>>, S, A, "preconditions">) & {
+          readonly lifecycle?: keyof T & string
+          readonly read?: boolean
+          readonly acceptReceipt?: Extract<ActionEffectSpec<T>, { readonly kind: "fire_transition" }>["acceptReceipt"]
+          readonly setFields?: Extract<ActionEffectSpec<T>, { readonly kind: "fire_transition" }>["setFields"]
+          readonly preconditions?: ReadonlyArray<Expression<boolean> | ((ctx: ActionExprContext<NoInfer<ActionInput<T, I, P, X, Partial<Pick<T, ActionIdentity<T>>>>>, NoInfer<S>, NoInfer<A>> & { readonly slice: { readonly target: NoInfer<T> } }) => boolean)>
+        } & ({ readonly from: string; readonly to: string; readonly transition?: string } | { readonly transition: string; readonly from?: never; readonly to?: never }),
+      ): ActionDefinition<ActionInput<T, I, P, X, Partial<Pick<T, ActionIdentity<T>>>>>
+    }
+
+    /** Reuse the target properties as input, the primary key as output, and infer writes from writeMode. */
+    const upsertAction: UpsertBuilder<false>
+    /** Select a declared lifecycle transition and read the target by its primary key. */
+    const transitionAction: TransitionBuilder<false>
+
+    interface DomainOptions {
+      readonly version: string
+      readonly scope?: ReadonlyArray<string>
+      readonly access?: ActionAccess
+    }
+    interface Domain {
+      type<S extends Schema.Top, const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+        const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+        const L extends ReadonlyArray<LinkSpec> = readonly []>(meta: DefaultVersion<TypeMeta<S, E, I, L>>): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L>
+      interfaceType<S extends Schema.Top, const Parents extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+        const Links extends ReadonlyArray<InterfaceLinkSpec> = readonly []>(meta: DefaultVersion<InterfaceMeta<S> & InterfaceInvariantMeta & {
+          readonly extends?: Parents; readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown, any> | string>; readonly links?: Links
+          readonly lifecycles?: ReadonlyArray<LifecycleSpec<S["Type"]>>
+        }>): InterfaceDefinition<EffectiveProperties<undefined, Parents, S["Type"]>, Links>
+      action<I extends Schema.Top, O extends Schema.Top, const S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
+        const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(meta: DefaultVersion<ActionMeta<I, O, S, A>>): ActionDefinition<I["Type"]>
+      readonly upsertAction: UpsertBuilder<true>
+      readonly transitionAction: TransitionBuilder<true>
+      access(meta: DefaultVersion<Parameters<typeof access>[0]>): AccessDefinition
+      ontologyPack(meta: DefaultVersion<OntologyPackSpec>): ReturnType<typeof ontologyPack>
+      sourceSchema(meta: DefaultVersion<SourceSchemaSpec> | DefaultVersion<CompactSourceSchemaSpec>): SourceSchemaDefinition
+      connector(meta: DefaultVersion<Parameters<typeof connector>[0]>): ReturnType<typeof connector>
+      mapping(meta: DefaultVersion<Parameters<typeof mapping>[0]>): ReturnType<typeof mapping>
+    }
+
+    /** Module-local defaults. A scoped type with a declared id field can omit its primary identity. */
+    function domain(defaults: DomainOptions): Domain
+    /** Create a scoped domain, with explicit version, scopeRequired, and access taking precedence. */
+    const defaults: typeof domain
 
     type ScopeDimension = "org" | "tenant" | "workspace" | "environment" | "businessUnit"
 
@@ -1154,8 +1247,18 @@ declare module "@norn/authoring" {
         readonly collection?: string; readonly origin: "declared" | "inferred"
       }>
     }
+    type SourceFieldType = SourceSchemaSpec["fields"][number]["typeCandidate"]["type"]
+    interface CompactSourceSchemaSpec extends Omit<SourceSchemaSpec, "datasets" | "fields"> {
+      readonly datasets: Readonly<Record<string, {
+        readonly nativeName?: string
+        readonly namespace?: string
+        readonly kind?: SourceSchemaSpec["datasets"][number]["kind"]
+        readonly fields: Readonly<Record<string, SourceFieldType | `${SourceFieldType}?`>>
+      }>>
+      readonly fields?: never
+    }
     interface SourceSchemaDefinition { readonly _tag: "NornSourceSchema" }
-    function sourceSchema(meta: SourceSchemaSpec): SourceSchemaDefinition
+    function sourceSchema(meta: SourceSchemaSpec | CompactSourceSchemaSpec): SourceSchemaDefinition
 
     /** One source-manifest entry (norn#56): pinned release, licence, redistribution, import mode, importer and checksums. */
     interface OntologySourceSpec {
@@ -1179,7 +1282,7 @@ declare module "@norn/authoring" {
       readonly terms: ReadonlyArray<{
         readonly termId: string; readonly label: string; readonly definition: string
         readonly termKind: "class" | "property" | "value_object" | "concept_scheme_root" | "action" | "predicate"
-        readonly status: "active" | "deprecated" | "superseded"; readonly semanticAuthority: "semantic_only"
+        readonly status: "active" | "deprecated" | "superseded"; readonly semanticAuthority?: "semantic_only"
         readonly parentTermId?: string; readonly supersededBy?: string
         /** The class a property or action belongs to. */
         readonly domainTermId?: string
@@ -1408,6 +1511,9 @@ declare module "@norn/authoring" {
    * Typed authoring builders for L1 `goals` and lexicographic multi-objective
    * optimization programs (`#48`, `#115`).
    */
+  export import W = WidgetBuilders
+  import WidgetBuilders = require("../src/builder/widget.ts")
+
   export namespace G {
     type PriorityTier =
       | "constitutional_hard"

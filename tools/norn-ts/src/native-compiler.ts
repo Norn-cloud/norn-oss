@@ -3,9 +3,9 @@
  *
  * Delegates all TypeScript profile checking, IR lowering, flow lowering,
  * question/dashboard compilation, and formatting to the native Rust `norn`
- * binary (`crates/norn-cli` / `crates/norn-authoring`), with zero `tsc` or
- * TypeScript Compiler API dependency.
+ * binary. The TypeScript frontend only expands authoring shorthand.
  */
+import { prepareAuthoringInput } from "./authoring-input.ts"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative, resolve, sep } from "node:path"
@@ -227,7 +227,21 @@ export interface NativeCompilePackArgs {
 }
 
 /** Invoke `norn compile --pack-json` natively and return the parsed pack payload. */
-export function runNativeCompilePackJson(options: NativeCompilePackArgs): NativePackOutput {
+export function runNativeCompilePackJson(input: NativeCompilePackArgs): NativePackOutput {
+  const prepared = prepareAuthoringInput(input)
+  if (!prepared.ok) {
+    const failure = { file: prepared.file, diagnostics: [prepared.diagnostic] }
+    return { ok: false, profile: loadProfile().profile, failures: [failure], modules: [{ ...failure, ok: false }] }
+  }
+  const options = prepared.input
+  const diagnostics = (file: string, values: ReadonlyArray<Diagnostic>) => {
+    const map = prepared.positions.get(file)
+    return map ? values.map((value) => ({ ...value, start: map.originalPosition(value.start), end: map.originalPosition(value.end) })) : values
+  }
+  const sourceMap = (values: ReadonlyArray<DefinitionSource>) => values.map((value) => {
+    const map = prepared.positions.get(value.at.file)
+    return map ? { ...value, at: { ...value.at, ...map.originalPosition({ line: value.at.line, column: value.at.column ?? 1 }) } } : value
+  })
   let manifestDir: string | undefined
   try {
     const args: string[] = ["compile", options.target, "--pack-json", "--tool-root", TOOL_ROOT]
@@ -251,9 +265,17 @@ export function runNativeCompilePackJson(options: NativeCompilePackArgs): Native
     if (run.exitCode !== 0 && run.exitCode !== 1) {
       throw new Error(`norn compile failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
     }
-    return parseArtifactJson(run.stdout) as NativePackOutput
+    const output = parseArtifactJson(run.stdout) as NativePackOutput
+    if (!prepared.positions.size) return output
+    const modules = output.modules.map((module) => module.ok
+      ? { ...module, sourceMap: sourceMap(module.sourceMap), warnings: diagnostics(module.file, module.warnings) }
+      : { ...module, diagnostics: diagnostics(module.file, module.diagnostics) })
+    return output.ok
+      ? { ...output, modules, sourceMap: sourceMap(output.sourceMap), warnings: output.warnings.map((warning) => ({ ...diagnostics(warning.file, [warning])[0]!, file: warning.file })) }
+      : { ...output, modules, failures: output.failures.map((failure) => ({ ...failure, diagnostics: diagnostics(failure.file, failure.diagnostics) })) }
   } finally {
     if (manifestDir) rmSync(manifestDir, { recursive: true, force: true })
+    prepared.close()
   }
 }
 
