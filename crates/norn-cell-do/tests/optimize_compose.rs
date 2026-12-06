@@ -66,7 +66,10 @@ fn http_and_mcp_optimize_route_solves_and_enforces_contracts()
         Some("optimize.economics.undeclared_asymmetric_risk")
     );
     assert_eq!(solve(SCOPE, None, &milp)?.0, 403);
-    assert_eq!(solve("orgId=org_other&environmentId=dev", ADMIN, &milp)?.0, 403);
+    assert_eq!(
+        solve("orgId=org_other&environmentId=dev", ADMIN, &milp)?.0,
+        403
+    );
 
     let mcp = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "norn_optimize", "arguments": milp}});
     let (mst, mdoc) = post(&h, &p, MCP_PATH, SCOPE, ADMIN, &mcp)?;
@@ -87,7 +90,8 @@ fn http_compose_route_enforces_authz_validation_and_semantics()
     assert_eq!(post(&h, &p, path, SCOPE, None, &payload)?.0, 403);
     let bad = json!({"sql": "SELECT 1", "inputs": [], "extra": true});
     assert_eq!(post(&h, &p, path, SCOPE, ADMIN, &bad)?.0, 400);
-    let upper_digest = serde_json::from_str(&payload.to_string().replace(&h_a, &h_a.to_uppercase()))?;
+    let upper_digest =
+        serde_json::from_str(&payload.to_string().replace(&h_a, &h_a.to_uppercase()))?;
     assert_eq!(post(&h, &p, path, SCOPE, ADMIN, &upper_digest)?.0, 400);
 
     let (st, doc) = post(&h, &p, path, SCOPE, ADMIN, &payload)?;

@@ -635,7 +635,7 @@ impl Pull {
         let items = match response.pointer(&feed.items_path) {
             Some(RuntimeValue::Array(items)) => items.as_slice(),
             None if matches!(feed.paging, Paging::Snapshot { .. }) => &[],
-            _ => return Err(shape(format!("no item array at {}", feed.items_path))),
+            Some(_) | None => return Err(shape(format!("no item array at {}", feed.items_path))),
         };
         if items.len() > self.limits.max_items {
             return Err(PullError::Bound {
@@ -651,14 +651,11 @@ impl Pull {
             .saturating_add(1)
             .max(captured_at);
         let (rows, ids) = project_page(feed, items, snapshot_version)?;
-        update_greatest_version(
-            &mut self.greatest,
-            feed.effective_version_kind(),
-            &rows,
-            &shape,
-        )?;
-        self.page = self.page.saturating_add(1);
+        let mut greatest = self.greatest.clone();
+        update_greatest_version(&mut greatest, feed.effective_version_kind(), &rows, &shape)?;
         let done = self.advance_paging(&response, items, &rows, &ids)?;
+        self.greatest = greatest;
+        self.page = self.page.saturating_add(1);
         let state = self.next_cursor(done)?;
         Ok(AcceptedPage {
             dataset: dataset_name.clone(),
@@ -725,7 +722,7 @@ impl Pull {
             return Err(PullError::NotWaiting);
         };
         let state = match (&feed.paging, done) {
-            (Paging::Keyset { .. }, _) => SourceCursor::Committed(self.position.clone()),
+            (Paging::Keyset { .. }, true | false) => SourceCursor::Committed(self.position.clone()),
             (
                 Paging::Cursor { .. }
                 | Paging::LastItem { .. }

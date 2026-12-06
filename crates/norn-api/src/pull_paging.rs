@@ -140,9 +140,11 @@ impl Paging {
             dataset: dataset.to_owned(),
             reason,
         };
-        let has_next = |path: &str| match response.pointer(path) {
-            Some(RuntimeValue::Bool(flag)) => Ok(*flag),
-            _ => Err(shape(format!("expected a boolean at {path}"))),
+        let has_next = |path: &str| {
+            let Some(RuntimeValue::Bool(flag)) = response.pointer(path) else {
+                return Err(shape(format!("expected a boolean at {path}")));
+            };
+            Ok(*flag)
         };
         let required = |value: Option<&'a RuntimeValue>, path: &str| {
             value
