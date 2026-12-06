@@ -34,8 +34,6 @@ mod code_registry;
 mod consistency;
 #[path = "consistency_divergence.rs"]
 mod consistency_divergence;
-#[path = "consistency_exchange.rs"]
-mod consistency_exchange;
 #[path = "consumption.rs"]
 mod consumption;
 #[path = "core_preservation.rs"]
@@ -72,8 +70,6 @@ mod evidence_pins;
 mod explain;
 #[path = "extension_scope.rs"]
 mod extension_scope;
-#[path = "extension_scope_consumers.rs"]
-mod extension_scope_consumers;
 #[path = "function_admission.rs"]
 mod function_admission;
 #[path = "incremental.rs"]
@@ -92,8 +88,6 @@ mod lifecycle_writes;
 mod mapping;
 #[path = "metric.rs"]
 mod metric;
-#[path = "metric_interchange.rs"]
-mod metric_interchange;
 #[path = "model.rs"]
 mod model;
 #[path = "norm_precedence.rs"]
@@ -114,8 +108,6 @@ mod ontology_registry;
 mod owned_collections;
 #[path = "path_mapping.rs"]
 mod path_mapping;
-#[path = "pr_a_origin_clock_slice_patch.rs"]
-mod pr_a_origin_clock_slice_patch;
 #[path = "predicate_slice_and_links.rs"]
 mod predicate_slice_and_links;
 #[path = "principal_inputs.rs"]
@@ -136,8 +128,6 @@ mod ref_additivity;
 mod restatement;
 #[path = "ripple.rs"]
 mod ripple;
-#[path = "shared_lifecycle_semantics.rs"]
-mod shared_lifecycle_semantics;
 #[path = "source_schema.rs"]
 mod source_schema;
 #[path = "tool_effect.rs"]

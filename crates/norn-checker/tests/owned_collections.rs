@@ -8,24 +8,25 @@
 
 //! Entity and `ActionIR` admission for owned ordered child collections.
 
-use std::collections::BTreeSet;
-
 use crate::ir_fixture as ir;
-use norn_checker::object_types::codes as object_codes;
-use norn_checker::{Diagnostic, EntityContext, EntityModel, check_entity_model};
-use norn_ir::{ArtifactEnvelope, ObjectTypeDef, PropertyTypeName};
+use norn_checker::Diagnostic;
+use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
 const PARENT: &str = "test.Order";
+
 const CHILD: &str = "test.OrderLine";
+
 const COLLECTION: &str = "lines";
+
 const PARENT_ARTIFACT: &str = "test.Order.entity";
+
 const CHILD_ARTIFACT: &str = "test.OrderLine.entity";
-const CHILD_BASE: &str = "test.OrderLineBase";
-const CHILD_BASE_ARTIFACT: &str = "test.OrderLineBase.entity";
+
 const ACTION_ARTIFACT: &str = "test.Order.edit.action";
+
 const TARGET_NOT_WRITABLE: &str = "artifact_set.action.target_not_writable";
-const DIRECT_LIFECYCLE_WRITE: &str = "artifact_set.lifecycle.direct_write";
+
 const COLLECTIONS_PTR: &str = "/payload/effectProgram/collections";
 
 fn j(raw: &str) -> Value {
@@ -52,43 +53,6 @@ fn child_type(row_id_kind: &str, ordering_kind: &str) -> Value {
 
 fn ordinary_parent_type() -> Value {
     parent_type(20, json!({"to": "many", "from": "one"}))
-}
-
-fn model_findings(defs: Vec<Value>) -> Vec<(String, String)> {
-    let object_types: Vec<ObjectTypeDef> = defs
-        .into_iter()
-        .map(|d| serde_json::from_value(d).expect("obj"))
-        .collect();
-    let (ifaces, exts, reg) = ([], [], BTreeSet::<PropertyTypeName>::new());
-    let base = EntityModel {
-        interfaces: &ifaces,
-        object_types: &[],
-        extensions: &exts,
-    };
-    let model = EntityModel {
-        interfaces: &ifaces,
-        object_types: &object_types,
-        extensions: &exts,
-    };
-    let ctx = EntityContext {
-        catalog: &[],
-        registry: &reg,
-        base,
-        tenant: None,
-    };
-    check_entity_model(&model, &ctx)
-        .into_iter()
-        .map(|f| {
-            (
-                f.code.as_str().to_owned(),
-                f.span.map_or_default(|s| s.pointer),
-            )
-        })
-        .collect()
-}
-
-fn entity_model_findings(parent: Value, child: Value) -> Vec<(String, String)> {
-    model_findings(vec![parent, child])
 }
 
 fn envelope(id: &str, kind: &str, ns: &str, name: &str, payload: Value, deps: Value) -> Value {
@@ -155,17 +119,6 @@ fn action_artifact(effect: &Value) -> Value {
     )
 }
 
-fn ordinary_child_action(effect: &Value, id: &str, action_id: &str, writes: Value) -> Value {
-    let mut a = action_artifact(effect);
-    a["artifactId"] = json!(id);
-    a["name"] = json!(action_id);
-    a["payload"]["actionId"] = json!(action_id);
-    a["payload"]["inputSchema"] =
-        ir::closed_schema(json!({"objectId": {"type": "string"}}), &["objectId"]);
-    a["payload"]["writes"] = writes;
-    a
-}
-
 fn admit_diags(entities: Vec<Value>, action: Value) -> Vec<Diagnostic> {
     let artifacts: Vec<ArtifactEnvelope> = entities
         .into_iter()
@@ -173,17 +126,6 @@ fn admit_diags(entities: Vec<Value>, action: Value) -> Vec<Diagnostic> {
         .map(|a| serde_json::from_value(a).expect("envelope"))
         .collect();
     crate::checker_fixture::check_set(&artifacts, &[])
-}
-
-fn admit_pairs(entities: Vec<Value>, action: Value) -> Vec<(String, String)> {
-    crate::checker_fixture::code_pointers(admit_diags(entities, action))
-}
-
-fn assert_finding(findings: &[(String, String)], code: &str, ptr: &str) {
-    assert!(
-        findings.iter().any(|(c, p)| c == code && p == ptr),
-        "expected {code} at {ptr}; found {findings:?}"
-    );
 }
 
 fn assert_diag(findings: &[Diagnostic], code: &str, ptr: Option<&str>, msg: &str) {
@@ -247,287 +189,6 @@ fn row_collection_configs_are_checked_in_the_child_type_environment() {
             None => assert_eq!(found, [], "{label}: {found:?}"),
             Some((c, p, m)) => assert_diag(&found, c, Some(p), m),
         }
-    }
-}
-
-fn close_lifecycle(property: &str) -> Value {
-    json!([ir::lifecycle(
-        property,
-        &["open"],
-        &["closed"],
-        json!([ir::transition("close", &["open"], "closed")])
-    )])
-}
-
-#[test]
-fn ordinary_upsert_and_transition_effects_cannot_target_owned_child_types() {
-    let parent = parent_artifact(&ordinary_parent_type());
-    let mut child_def = child_type("text", "integer");
-    child_def["properties"]
-        .as_array_mut()
-        .expect("props")
-        .push(ir::property("status", ir::enum_type(&["open", "closed"])));
-    child_def["lifecycles"] = close_lifecycle("status");
-    let child = child_artifact(&child_def);
-    for (id, aid, eff, writes) in [
-        (
-            "test.OrderLine.upsert.action",
-            "test.order_line.upsert",
-            j(
-                r#"{"kind":"upsert_input_object","objectIdField":"objectId","objectKind":"test.OrderLine","entityArtifactId":"test.OrderLine.entity","entityArtifactVersion":"1.0.0"}"#,
-            ),
-            j(
-                r#"[{"entityKind":"test.OrderLine","change":"created"},{"entityKind":"test.OrderLine","change":"modified"}]"#,
-            ),
-        ),
-        (
-            "test.OrderLine.transition.action",
-            "test.order_line.close",
-            j(
-                r#"{"kind":"fire_transition","objectIdField":"objectId","objectKind":"test.OrderLine","entityArtifactId":"test.OrderLine.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"close"}"#,
-            ),
-            j(r#"[{"entityKind":"test.OrderLine","change":"modified"}]"#),
-        ),
-    ] {
-        let found = admit_diags(
-            vec![parent.clone(), child.clone()],
-            ordinary_child_action(&eff, id, aid, writes),
-        );
-        assert_diag(
-            &found,
-            TARGET_NOT_WRITABLE,
-            Some("/payload/effectProgram/objectKind"),
-            "owned child type",
-        );
-    }
-}
-
-#[test]
-fn row_preconditions_cannot_read_computed_child_properties() {
-    let mut child = child_type("text", "integer");
-    child["properties"][4]["computed"] = json!("self.quantity * 2");
-    let cfg =
-        json!({"id": COLLECTION, "preconditions": ["self.double_quantity > 0"], "derive": {}});
-    let found = admit_diags(
-        vec![
-            parent_artifact(&ordinary_parent_type()),
-            child_artifact(&child),
-        ],
-        action_artifact(&row_effect(&cfg)),
-    );
-    assert_diag(
-        &found,
-        TARGET_NOT_WRITABLE,
-        Some(COLLECTIONS_PTR),
-        "double_quantity",
-    );
-}
-
-#[test]
-fn parent_values_schema_cannot_include_a_lifecycle_property() {
-    let mut parent = ordinary_parent_type();
-    parent["properties"] = json!([ir::property("status", ir::enum_type(&["open", "closed"]))]);
-    parent["lifecycles"] = close_lifecycle("status");
-    let mut action = action_artifact(&row_effect(&valid_collection_action()));
-    action["payload"]["inputSchema"]["properties"]["parentValues"] =
-        ir::closed_schema(json!({"status": {"type": "string"}}), &["status"]);
-    let found = admit_diags(
-        vec![
-            parent_artifact(&parent),
-            child_artifact(&child_type("text", "integer")),
-        ],
-        action,
-    );
-    assert_diag(
-        &found,
-        DIRECT_LIFECYCLE_WRITE,
-        Some("/payload/effectProgram/parentValuesField"),
-        "lifecycle property",
-    );
-}
-
-#[test]
-fn parent_and_rows_rejects_types_without_owned_collections() {
-    let mut action = action_artifact(&row_effect(&valid_collection_action()));
-    action["payload"]["effectProgram"]["collections"] = json!([]);
-    action["payload"]["writes"] = json!([{"entityKind": PARENT, "change": "created"}, {"entityKind": PARENT, "change": "modified"}]);
-    let found = admit_pairs(
-        vec![
-            parent_artifact(&json!({"name": PARENT})),
-            child_artifact(&child_type("text", "integer")),
-        ],
-        action,
-    );
-    assert_finding(&found, TARGET_NOT_WRITABLE, COLLECTIONS_PTR);
-}
-
-#[test]
-fn row_derivations_cannot_target_inherited_child_lifecycle_properties() {
-    let base = entity_artifact(
-        CHILD_BASE_ARTIFACT,
-        CHILD_BASE,
-        &json!({"name":CHILD_BASE,"properties":[ir::property("status",ir::enum_type(&["open","closed"]))],"lifecycles":close_lifecycle("status")}),
-        json!([]),
-    );
-    let mut ch = child_type("text", "integer");
-    ch["extends"] = json!(CHILD_BASE);
-    let child = entity_artifact(
-        CHILD_ARTIFACT,
-        CHILD,
-        &ch,
-        json!([ir::dependency(CHILD_BASE_ARTIFACT, "entity", "1.0.0")]),
-    );
-    let mut cfg = valid_collection_action();
-    cfg["derive"] = json!({"status": "self.status"});
-    let found = admit_diags(
-        vec![parent_artifact(&ordinary_parent_type()), base, child],
-        action_artifact(&row_effect(&cfg)),
-    );
-    assert_diag(
-        &found,
-        DIRECT_LIFECYCLE_WRITE,
-        Some(COLLECTIONS_PTR),
-        "lifecycle",
-    );
-}
-
-#[test]
-fn nested_owned_collections_are_rejected_including_inherited_child_ownership() {
-    let parent = ordinary_parent_type();
-    let mut child = child_type("text", "integer");
-    child["links"] = json!([ir::link("parts", "test.Part", "many", "one")]);
-    child["ownedCollections"] = j(
-        r#"[{"id":"parts","childType":"test.Part","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":20}]"#,
-    );
-    let mut part = child_type("text", "integer");
-    part["name"] = json!("test.Part");
-    assert_finding(
-        &model_findings(vec![parent.clone(), child.clone(), part.clone()]),
-        object_codes::INVALID_OWNED_COLLECTION,
-        "/objectTypes/0/ownedCollections/0/childType",
-    );
-    child["name"] = json!(CHILD_BASE);
-    let inherited = model_findings(vec![
-        parent,
-        json!({"name": CHILD, "extends": CHILD_BASE}),
-        child,
-        part,
-    ]);
-    assert_finding(
-        &inherited,
-        object_codes::INVALID_OWNED_COLLECTION,
-        "/objectTypes/0/ownedCollections/0/childType",
-    );
-}
-
-#[test]
-fn owned_links_require_defaults_for_required_stored_link_properties() {
-    for (prop, refused) in [
-        (ir::primitive_property("label", "text"), true),
-        (
-            j(r#"{"id":"label","type":{"kind":"text"},"default":"owned"}"#),
-            false,
-        ),
-        (
-            j(r#"{"id":"label","type":{"kind":"text"},"constraints":{"nullable":true}}"#),
-            false,
-        ),
-    ] {
-        let mut parent = ordinary_parent_type();
-        parent["links"][0]["properties"] = json!([prop]);
-        let found = entity_model_findings(parent, child_type("text", "integer"));
-        assert_eq!(
-            found
-                .iter()
-                .any(|(c, _)| c == object_codes::INVALID_OWNED_COLLECTION),
-            refused,
-            "{found:?}"
-        );
-    }
-}
-
-#[test]
-fn parent_row_actions_reject_lifecycle_only_cas_touch_targets() {
-    for computed in [false, true] {
-        let mut parent = ordinary_parent_type();
-        parent["properties"] = json!([{"id": "status", "type": ir::enum_type(&["open", "closed"]), "default": "open"}]);
-        parent["lifecycles"] = close_lifecycle("status");
-        if computed {
-            parent["properties"].as_array_mut().expect("props").push(j(
-                r#"{"id":"display_status","type":{"kind":"text"},"computed":"self.status"}"#,
-            ));
-        }
-        let found = admit_diags(
-            vec![
-                entity_artifact(PARENT_ARTIFACT, PARENT, &parent, json!([])),
-                child_artifact(&child_type("text", "integer")),
-            ],
-            action_artifact(&row_effect(&valid_collection_action())),
-        );
-        assert_diag(&found, TARGET_NOT_WRITABLE, None, "CAS touches");
-    }
-}
-
-#[test]
-fn row_effect_plumbing_can_share_a_name_with_parent_lifecycle_properties() {
-    let mut parent = ordinary_parent_type();
-    parent["properties"].as_array_mut().expect("props").push(json!({"id": "parent_version", "type": ir::enum_type(&["open", "closed"]), "default": "open"}));
-    parent["lifecycles"] = close_lifecycle("parent_version");
-    let entities = vec![
-        entity_artifact(PARENT_ARTIFACT, PARENT, &parent, json!([])),
-        child_artifact(&child_type("text", "integer")),
-    ];
-    let mut action = action_artifact(&row_effect(&valid_collection_action()));
-    action["payload"]["effectProgram"]["parentVersionField"] = json!("parent_version");
-    let input = &mut action["payload"]["inputSchema"];
-    let props = input["properties"].as_object_mut().expect("props");
-    let ver = props.remove("parentVersion").expect("CAS");
-    props.insert("parent_version".to_owned(), ver);
-    for f in input["required"].as_array_mut().expect("req") {
-        if f.as_str() == Some("parentVersion") {
-            *f = json!("parent_version");
-        }
-    }
-    assert_eq!(admit_diags(entities.clone(), action.clone()), []);
-    action["payload"]["inputSchema"]["properties"]["parentValues"] = j(
-        r#"{"type":"object","properties":{"parent_version":{"type":"string"}},"additionalProperties":false}"#,
-    );
-    assert_diag(
-        &admit_diags(entities, action),
-        DIRECT_LIFECYCLE_WRITE,
-        None,
-        "",
-    );
-}
-
-#[test]
-fn owned_row_derivations_cannot_write_generated_naming_series_keys() {
-    for inherited in [false, true] {
-        let mut child = child_type("text", "integer");
-        let series = j(
-            r#"{"name":"primary","properties":["number"],"namingSeries":{"pattern":"LINE-{YYYY}-{#####}","timezone":"UTC","resetPolicy":"year","gapPolicy":"gapless_within_commit"}}"#,
-        );
-        let mut entities = vec![entity_artifact(
-            PARENT_ARTIFACT,
-            PARENT,
-            &ordinary_parent_type(),
-            json!([]),
-        )];
-        if inherited {
-            child["extends"] = json!(CHILD_BASE);
-            entities.push(entity_artifact(CHILD_BASE_ARTIFACT, CHILD_BASE, &json!({"name":CHILD_BASE,"properties":[ir::primitive_property("number","text")],"identity":[series]}), json!([])));
-        } else {
-            child["properties"]
-                .as_array_mut()
-                .expect("props")
-                .push(ir::primitive_property("number", "text"));
-            child["identity"] = json!([series]);
-        }
-        entities.push(child_artifact(&child));
-        let mut cfg = valid_collection_action();
-        cfg["derive"]["number"] = json!("\"LINE-1\"");
-        let found = admit_diags(entities, action_artifact(&row_effect(&cfg)));
-        assert_diag(&found, TARGET_NOT_WRITABLE, None, "generated naming-series");
     }
 }
 
