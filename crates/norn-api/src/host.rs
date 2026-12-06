@@ -1028,7 +1028,7 @@ impl<E: SqlEngine> DevHost<E> {
         )
     }
 
-    fn install_definitions_with(
+    pub(crate) fn install_definitions_with(
         &self,
         candidate_model: Option<Model>,
         input: InstalledDefinitionInput,
