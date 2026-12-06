@@ -446,6 +446,7 @@ pub struct Pull {
     page: u32,
     prior_pages: u64,
     restarted: bool,
+    truncated: bool,
     position: Watermark,
     cursor: Value,
     /// The greatest version a cursor feed has seen.
@@ -493,6 +494,7 @@ impl Pull {
             page: 0,
             prior_pages: 0,
             restarted: false,
+            truncated: false,
             position: Watermark {
                 version: String::new(),
                 id: RuntimeValue::Null,
@@ -609,12 +611,11 @@ impl Pull {
     /// bound reached. The pull stops; its confirmed watermarks stay at the
     /// last confirmed page's position.
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
-        let feed = self.feed;
         let page = self.accept_at(status, body, 0)?;
-        if matches!(page.advance.state, SourceCursor::Continuing(_)) && self.feed != feed {
+        if self.truncated {
             return Err(PullError::Bound {
                 dataset: page.dataset,
-                reason: "page limit reached during provider cursor traversal".into(),
+                reason: "page limit reached before the traversal completed".into(),
             });
         }
         Ok(page)
@@ -630,6 +631,7 @@ impl Pull {
             return Err(PullError::NotWaiting);
         }
         self.waiting = false;
+        self.truncated = false;
         let Some(feed) = self.profile.feeds.get(self.feed) else {
             return Err(PullError::NotWaiting);
         };
@@ -662,6 +664,7 @@ impl Pull {
             self.prior_pages = 0;
             self.page = self.page.saturating_add(1);
             if self.page >= self.limits.max_pages {
+                self.truncated = true;
                 self.feed = self.feed.saturating_add(1);
                 self.enter_feed();
             }
@@ -794,7 +797,8 @@ impl Pull {
             }
             (Paging::Snapshot { .. }, false) => return Err(PullError::NotWaiting),
         };
-        if done || self.page >= self.limits.max_pages {
+        self.truncated = !done && self.page >= self.limits.max_pages;
+        if done || self.truncated {
             self.feed = self.feed.saturating_add(1);
             self.enter_feed();
         }

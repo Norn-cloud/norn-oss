@@ -336,7 +336,7 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         && host
             .legacy_cursors_match_mapping_binding(connection_id, &config.mapping, expected_binding)
             .unwrap_or(false);
-    let source_matches = cursors.values().all(|record| {
+    let source_matches = !cursors.is_empty() && cursors.values().all(|record| {
         serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json)
             .is_ok_and(|stored| stored.binding == source_binding)
     });
@@ -378,19 +378,12 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
     if bound_mapping.is_some() {
         return Ok((BTreeMap::new(), BTreeMap::new(), false));
     }
-    let legacy = if legacy_revision_matches {
-        legacy_connection_watermarks(host, connection_id)
-            .or(known)
-            .unwrap_or_default()
-    } else {
-        known.unwrap_or_default()
-    };
+    let legacy = known.unwrap_or_default();
     let mut encoded = BTreeMap::new();
     for (dataset, watermark) in &legacy {
-        let cursor_json = watermark
-            .cursor_json()
+        let cursor = watermark.cursor_json().and_then(|raw| BoundCursor::encode(source_binding.to_owned(), &raw))
             .map_err(|e| fail("source.ingest", e.to_string()))?;
-        encoded.insert(dataset.clone(), cursor_json);
+        encoded.insert(dataset.clone(), cursor);
     }
     bind_mapping(host, connection_id, mapping, lease, now_ms, &encoded)?;
     let cursors = legacy
@@ -481,22 +474,6 @@ fn reported_mapping_id<E: SqlEngine>(
     config.mapping.clone()
 }
 
-fn legacy_connection_watermarks<E: SqlEngine>(
-    host: &DevHost<E>,
-    connection_id: &str,
-) -> Option<BTreeMap<String, Watermark>> {
-    host.host_object(CONNECTION_TYPE, connection_id)
-        .ok()
-        .flatten()
-        .and_then(|object| {
-            object
-                .get("watermark")
-                .and_then(RuntimeValue::as_str)
-                .map(str::to_owned)
-        })
-        .and_then(|text| serde_json::from_str::<BTreeMap<String, Watermark>>(&text).ok())
-}
-
 /// Build the atomic [`CursorAdvanceSpec`] for one complete accepted page,
 /// preserving exact stored `expected_previous_cursor` bytes when present.
 pub(super) fn cursor_advance_spec(
@@ -520,12 +497,7 @@ pub(super) fn cursor_advance_spec(
         now_ms,
         expected_previous_cursor,
         next_cursor: Some(
-            serde_json::to_string(&BoundCursor {
-                binding: source_binding,
-                cursor: serde_json::from_str(&next_cursor)
-                    .map_err(|e| fail("source.ingest", e.to_string()))?,
-            })
-            .map_err(|e| fail("source.ingest", e.to_string()))?,
+            BoundCursor::encode(source_binding, &next_cursor).map_err(|e| fail("source.ingest", e.to_string()))?,
         ),
         renew_ttl_ms: Some(RUN_LEASE_MS),
     })
