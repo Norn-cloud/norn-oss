@@ -275,7 +275,7 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
             match p.to_json_value().decode::<EntityRoot>() {
                 Ok(EntityRoot::V2(r)) => {
                     let object = &r.object_type;
-                    checks.integer_fields.extend(object.properties.iter().filter(|p|matches!(p.property_type,norn_ir::PropertyType::Integer{..}) && !p.nullable).map(|p|format!("self.{}",p.id.as_str())));
+                    checks.integer_fields.extend(object.properties.iter().filter(|p|matches!(p.property_type,norn_ir::PropertyType::Integer{..}) && !p.constraints.nullable).map(|p|format!("self.{}",p.id.as_str())));
                     checks.declarations(
                         "/payload/objectType",
                         &object.invariants,
@@ -302,7 +302,8 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         ArtifactPayload::Action(_) => {
             if let Some(action) = crate::core_preservation::decode_action(artifact) {
                 if let Some(props) = action.input_schema.get("properties").and_then(norn_ir::JsonValue::as_object) {
-                    checks.integer_fields.extend(props.iter().filter(|(_,schema)|schema.as_object().and_then(|o|o.get("type")).and_then(norn_ir::JsonValue::as_string)==Some("integer")).map(|(name,_)|format!("input.{name}")));
+                    let required:BTreeSet<_>=action.input_schema.get("required").and_then(norn_ir::JsonValue::as_array).into_iter().flatten().filter_map(norn_ir::JsonValue::as_string).collect();
+                    checks.integer_fields.extend(props.iter().filter(|(name,schema)|required.contains(name.as_str()) && schema.as_object().and_then(|o|o.get("type")).and_then(norn_ir::JsonValue::as_string)==Some("integer")).map(|(name,_)|format!("input.{name}")));
                 }
                 checks.dead(
                     &conjunction(action.preconditions.iter().map(ZenExpression::as_str)),
