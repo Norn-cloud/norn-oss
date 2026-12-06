@@ -35,7 +35,7 @@ use norn_api::scope::CellScope;
 use norn_cell::CellError;
 use norn_cell::engine_release;
 use rivetkit::action::Raw;
-use rivetkit::{Action, Actor, Ctx, Handler, Request, Response, WebSocket};
+use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, StreamingResponse, WebSocket};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
@@ -338,7 +338,7 @@ impl Actor for CellActor {
         Ok(())
     }
 
-    async fn on_fetch(self: Arc<Self>, ctx: Ctx<Self>, req: Request) -> Result<Response> {
+    async fn on_fetch_response(self: Arc<Self>, ctx: Ctx<Self>, req: Request) -> Result<ActorHttpResponse> {
         Ok(self.serve_http(&ctx, &req).await)
     }
 
@@ -405,7 +405,7 @@ impl CellActor {
             .await
     }
 
-    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, req: &Request) -> Response {
+    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, req: &Request) -> ActorHttpResponse {
         let header = req
             .headers()
             .get(CELL_HEADER)
@@ -420,7 +420,7 @@ impl CellActor {
                     "no cell scope",
                     &format!("{error:#}"),
                     false,
-                );
+                ).into();
             }
         };
         if scope_refused(ctx, &scope, self.config.conformance) {
@@ -431,7 +431,7 @@ impl CellActor {
                 "this cell serves another scope",
                 "the scope and the actor key differ",
                 false,
-            );
+            ).into();
         }
         if req.has_body_stream() {
             tracing::error!(
@@ -444,7 +444,7 @@ impl CellActor {
                 "the request body is too large",
                 "submissions are sent whole",
                 false,
-            );
+            ).into();
         }
         let path = req.uri().path().to_owned();
         let limit = if LARGE_BODY_PATHS.contains(&path.as_str()) {
@@ -460,9 +460,9 @@ impl CellActor {
                 "the request body is too large",
                 &format!("submissions are at most {limit} bytes"),
                 false,
-            );
+            ).into();
         }
-        let body = if req.method() == http::Method::POST {
+        let body = if matches!(*req.method(), http::Method::POST | http::Method::PUT | http::Method::PATCH) {
             match std::str::from_utf8(req.body()) {
                 Ok(text) => Some(text.to_owned()),
                 Err(_invalid) => {
@@ -473,7 +473,7 @@ impl CellActor {
                         "the request body is not valid UTF-8",
                         "send UTF-8 JSON",
                         false,
-                    );
+                    ).into();
                 }
             }
         } else {
@@ -504,7 +504,7 @@ impl CellActor {
         ctx: &Ctx<Self>,
         scope: CellScope,
         call: Call,
-    ) -> Response {
+    ) -> ActorHttpResponse {
         if call.path == "/v1/subscribe" {
             return refusal(
                 426,
@@ -516,11 +516,11 @@ impl CellActor {
                     crate::live::PROTOCOL
                 ),
                 false,
-            );
+            ).into();
         }
         if let Err(error) = self.ready(ctx, &scope).await {
             tracing::error!(error = %error, "cell open refused");
-            return unavailable_response("host.unavailable");
+            return unavailable_response("host.unavailable").into();
         }
         if call.method == "GET" {
             return self.respond(ctx, call).await;
@@ -529,7 +529,7 @@ impl CellActor {
             Ok(guard) => guard,
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "write guard failed");
-                return unavailable_response("host.unavailable");
+                return unavailable_response("host.unavailable").into();
             }
         };
         let response = self.respond(ctx, call).await;
@@ -906,17 +906,17 @@ impl CellActor {
     }
 
     /// Serve one request on the opened cell (`Cell.respond`).
-    pub async fn respond(self: &Arc<Self>, ctx: &Ctx<Self>, call: Call) -> Response {
+    pub async fn respond(self: &Arc<Self>, ctx: &Ctx<Self>, call: Call) -> ActorHttpResponse {
         match self.respond_inner(ctx, &call).await {
             Ok(response) => response,
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "request failed");
-                unavailable_response("host.unavailable")
+                unavailable_response("host.unavailable").into()
             }
         }
     }
 
-    async fn respond_inner(self: &Arc<Self>, ctx: &Ctx<Self>, call: &Call) -> Result<Response> {
+    async fn respond_inner(self: &Arc<Self>, ctx: &Ctx<Self>, call: &Call) -> Result<ActorHttpResponse> {
         let mut reply = self.cell_fetch(call.clone()).await?;
         if reply.refresh_jwks && self.refresh_jwks().await {
             reply = self.cell_fetch(call.clone()).await?;
@@ -924,7 +924,7 @@ impl CellActor {
         let mut then_steps = 0_usize;
         while let Some((token, planned)) = reply.then.take() {
             if then_steps >= MAX_THEN_STEPS {
-                return Ok(unavailable_response("host.unavailable"));
+                return Ok(unavailable_response("host.unavailable").into());
             }
             then_steps = then_steps.saturating_add(1);
             let (status, bytes) = perform(&self.http.any, &planned).await;
@@ -964,12 +964,12 @@ impl CellActor {
         let settled = self.settle(call, reply).await?;
         let reply = match settled {
             Settled::Reply(reply) => reply,
-            Settled::Stream(response) => return Ok(response),
+            Settled::Stream(response) => return Ok(response.into()),
         };
         if call.method != "GET" && reply.status < 400 {
             self.publish(ctx);
         }
-        Ok(json_response(reply.status, reply.body))
+        Ok(json_response(reply.status, reply.body).into())
     }
 
     /// Run the cell's engine calls until it answers (`Cell.settle`).
@@ -1139,7 +1139,7 @@ impl CellActor {
 
 enum Settled {
     Reply(Reply),
-    Stream(Response),
+    Stream(StreamingResponse),
 }
 
 /// ENGINE-UPGRADE-1 on this host: what it does with a cell whose metadata

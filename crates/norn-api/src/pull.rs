@@ -46,6 +46,11 @@ use norn_ir::{FeedMode, RuntimeValue, SourceVersion, VersionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[path = "pull_cursor.rs"]
+mod cursor;
+pub(crate) use cursor::SourceCursor;
+use cursor::CursorContinuation;
+
 use crate::pull_feed::{
     Tokens, check_keyset_order, extract_version, form_urlencoded_pairs, project_patch, scalar_text,
     update_greatest_version,
@@ -260,15 +265,18 @@ impl Watermark {
 pub struct CursorAdvance {
     /// Dataset whose cursor is being advanced.
     pub dataset: String,
-    /// Previously confirmed watermark for `dataset` (`None` if never committed).
-    pub expected_previous: Option<Watermark>,
-    /// Next durable watermark to commit atomically with this page (`None` for
-    /// non-terminal cursor-paged pages where the durable watermark only
-    /// advances once the feed completes).
-    pub next: Option<Watermark>,
-    /// Whether this page completed the dataset's feed (including empty terminal
-    /// pages).
-    pub terminal: bool,
+    pub(crate) state: SourceCursor,
+}
+
+impl CursorAdvance {
+    /// The new watermark if the page advanced the source position.
+    #[must_use]
+    pub const fn watermark(&self) -> Option<&Watermark> {
+        match &self.state {
+            SourceCursor::Committed(watermark) => Some(watermark),
+            SourceCursor::Continuing(_) => None,
+        }
+    }
 }
 
 /// One accepted HTTP page: its projected rows and ephemeral cursor advance.
@@ -537,12 +545,15 @@ pub struct Pull {
     limits: Limits,
     feed: usize,
     page: u32,
+    prior_pages: u64,
     position: Watermark,
     cursor: Value,
     /// The greatest version a cursor feed has seen.
     greatest: Option<String>,
     waiting: bool,
     watermarks: BTreeMap<String, Watermark>,
+    checkpoints: BTreeMap<String, SourceCursor>,
+    profile_id: String,
 }
 
 impl Pull {
@@ -554,11 +565,24 @@ impl Pull {
         watermarks: BTreeMap<String, Watermark>,
         limits: Limits,
     ) -> Self {
+        Self::resume(profile, watermarks.into_iter().map(|(dataset, watermark)| {
+            (dataset, SourceCursor::Committed(watermark))
+        }).collect(), String::new(), limits)
+    }
+
+    pub(crate) fn resume(
+        profile: PullProfile,
+        checkpoints: BTreeMap<String, SourceCursor>,
+        profile_id: String,
+        limits: Limits,
+    ) -> Self {
+        let watermarks = checkpoints.iter().map(|(name, cursor)| (name.clone(), cursor.watermark().clone())).collect();
         let mut pull = Self {
             profile,
             limits,
             feed: 0,
             page: 0,
+            prior_pages: 0,
             position: Watermark {
                 version: String::new(),
                 id: RuntimeValue::Null,
@@ -567,6 +591,8 @@ impl Pull {
             greatest: None,
             waiting: false,
             watermarks,
+            checkpoints,
+            profile_id,
         };
         pull.enter_feed();
         pull
@@ -580,9 +606,18 @@ impl Pull {
                 .cloned()
                 .unwrap_or_else(|| feed.initial.clone());
             self.page = 0;
+            self.prior_pages = 0;
             self.cursor = Value::Null;
             self.greatest =
                 (!self.position.version.is_empty()).then(|| self.position.version.clone());
+            if let Some(SourceCursor::Continuing(checkpoint)) = self.checkpoints.remove(&feed.dataset)
+                && checkpoint.profile_id == self.profile_id
+                && matches!(feed.paging, Paging::Cursor { .. })
+            {
+                self.prior_pages = checkpoint.committed_page;
+                self.cursor = Value::String(checkpoint.provider_cursor);
+                self.greatest = (!checkpoint.greatest_version.is_empty()).then_some(checkpoint.greatest_version);
+            }
         }
     }
 
@@ -605,7 +640,7 @@ impl Pull {
     /// Confirm that a previously accepted page and its [`CursorAdvance`] were
     /// durably captured by the cell, updating [`Self::watermarks`].
     pub fn confirm(&mut self, advance: &CursorAdvance) {
-        if let Some(next) = &advance.next {
+        if let Some(next) = advance.watermark() {
             self.watermarks
                 .insert(advance.dataset.clone(), next.clone());
         }
@@ -694,16 +729,13 @@ impl Pull {
         )?;
         self.page = self.page.saturating_add(1);
         let done = self.advance_paging(&response, &rows, &ids, items.len())?;
-        let expected_previous = self.watermarks.get(&dataset_name).cloned();
-        let next = self.next_watermark(done, &dataset_name)?;
+        let state = self.next_cursor(done)?;
         Ok(AcceptedPage {
             dataset: dataset_name.clone(),
             rows,
             advance: CursorAdvance {
                 dataset: dataset_name,
-                expected_previous,
-                next,
-                terminal: done,
+                state,
             },
         })
     }
@@ -744,10 +776,13 @@ impl Pull {
                 has_next_path,
                 ..
             } => {
-                let more = matches!(
-                    response.pointer(has_next_path),
-                    Some(RuntimeValue::Bool(true))
-                );
+                let Some(RuntimeValue::Bool(more)) = response.pointer(has_next_path) else {
+                    return Err(PullError::Shape {
+                        dataset: dataset_name,
+                        reason: format!("expected a boolean at {has_next_path}"),
+                    });
+                };
+                let more = *more;
                 if more {
                     let next = response
                         .pointer(next_cursor_path)
@@ -769,38 +804,32 @@ impl Pull {
         }
     }
 
-    fn next_watermark(
-        &mut self,
-        done: bool,
-        dataset_name: &str,
-    ) -> Result<Option<Watermark>, PullError> {
+    fn next_cursor(&mut self, done: bool) -> Result<SourceCursor, PullError> {
         let Some(feed) = self.profile.feeds.get(self.feed) else {
             return Err(PullError::NotWaiting);
         };
-        if done {
-            let finished = match &feed.paging {
-                Paging::Keyset { .. } => self.position.clone(),
-                Paging::Cursor { .. } => Watermark {
-                    version: self
-                        .greatest
-                        .clone()
-                        .unwrap_or_else(|| self.position.version.clone()),
-                    id: self.position.id.clone(),
-                },
-            };
+        let state = match (&feed.paging, done) {
+            (Paging::Keyset { .. }, _) => SourceCursor::Committed(self.position.clone()),
+            (Paging::Cursor { .. }, true) => SourceCursor::Committed(Watermark {
+                version: self.greatest.clone().unwrap_or_else(|| self.position.version.clone()),
+                id: self.position.id.clone(),
+            }),
+            (Paging::Cursor { .. }, false) => {
+                let provider_cursor = self.cursor.as_str().ok_or(PullError::NotWaiting)?;
+                SourceCursor::Continuing(CursorContinuation {
+                    profile_id: self.profile_id.clone(),
+                    committed_page: self.prior_pages.saturating_add(u64::from(self.page)),
+                    provider_cursor: provider_cursor.to_owned(),
+                    starting: self.position.clone(),
+                    greatest_version: self.greatest.clone().unwrap_or_default(),
+                })
+            }
+        };
+        if done || self.page >= self.limits.max_pages {
             self.feed = self.feed.saturating_add(1);
             self.enter_feed();
-            Ok(Some(finished))
-        } else if self.page >= self.limits.max_pages {
-            Err(PullError::Bound {
-                dataset: dataset_name.to_owned(),
-                reason: format!("more than {} pages", self.limits.max_pages),
-            })
-        } else if matches!(feed.paging, Paging::Keyset { .. }) {
-            Ok(Some(self.position.clone()))
-        } else {
-            Ok(None)
         }
+        Ok(state)
     }
 }
 

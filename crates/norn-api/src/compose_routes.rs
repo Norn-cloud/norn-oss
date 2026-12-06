@@ -84,7 +84,9 @@ pub struct ComposeInputViewSpec {
     /// Exact cell snapshot sequence this view was read at.
     #[serde(alias = "snapshot_seq")]
     pub snapshot_seq: u64,
-    /// Lowercase hex SHA-256 digest of the underlying governed read receipt.
+    /// Caller-supplied digest from the governed read receipt, carried as provenance.
+    /// The cell checks the 64 lowercase hexadecimal characters.
+    #[schema(pattern = "^[0-9a-f]{64}$")]
     #[serde(alias = "read_receipt_sha256")]
     pub read_receipt_sha256: String,
     /// Semantic column declarations for every column exposed by this view.
@@ -226,6 +228,17 @@ fn execute_compose_request(request: &ComposeHttpRequest) -> Result<NornComposeRe
     }
 
     let limits = resolve_limits(request.limits)?;
+    for view in &request.inputs {
+        let digest = &view.read_receipt_sha256;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(Refusal::new(
+                StatusCode::BAD_REQUEST,
+                norn_cell::compose::COMPOSE_INVALID_INPUT,
+                "readReceiptSha256 must contain 64 lowercase hexadecimal characters",
+                format!("input view `{}` has an invalid read receipt digest", view.view_name),
+            ).with_category(RefusalCategory::Invalid));
+        }
+    }
     let views: Vec<ComposeInputView> = request.inputs.iter().map(lower_input_view).collect();
     run_compose_engine(&views, &request.sql, limits)
 }
@@ -321,10 +334,11 @@ fn run_compose_engine(
 
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 fn map_refusal(refusal: norn_cell::compose::ComposeRefusal) -> Refusal {
-    use norn_cell::compose::{COMPOSE_INVALID_INPUT, COMPOSE_SQL_NOT_READ_ONLY};
+    use norn_cell::compose::{COMPOSE_INTERNAL, COMPOSE_INVALID_INPUT, COMPOSE_SQL_NOT_READ_ONLY};
     let (status, category) = match refusal.code.as_str() {
         COMPOSE_LIMITS_EXCEEDED => (StatusCode::PAYLOAD_TOO_LARGE, RefusalCategory::Limit),
         COMPOSE_INVALID_INPUT => (StatusCode::BAD_REQUEST, RefusalCategory::Invalid),
+        COMPOSE_INTERNAL => (StatusCode::INTERNAL_SERVER_ERROR, RefusalCategory::Internal),
         COMPOSE_SQL_NOT_READ_ONLY => (StatusCode::UNPROCESSABLE_ENTITY, RefusalCategory::Invalid),
         _ => (
             StatusCode::UNPROCESSABLE_ENTITY,

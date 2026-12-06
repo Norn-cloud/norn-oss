@@ -184,7 +184,7 @@ mod tests {
                 )
             })
             .collect();
-        (rows, accepted.advance.next.unwrap())
+        (rows, accepted.advance.watermark().unwrap().clone())
     }
 
     fn input(mapping: &str, dataset: &str, instance: &str) -> MappingInput {

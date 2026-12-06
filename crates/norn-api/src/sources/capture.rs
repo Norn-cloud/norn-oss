@@ -16,7 +16,7 @@ use super::{
     connect_profile, fail, rfc3339,
 };
 use crate::host::{DevHost, DisputeFallbackState, SourceCapturePlan};
-use crate::pull::{AcceptedPage, CursorAdvance, PullProfile, Watermark, observation};
+use crate::pull::{AcceptedPage, CursorAdvance, PullProfile, SourceCursor, Watermark, observation};
 use norn_cell::mapping_bundle::MappingInput;
 
 /// Generate a distinct worker lease identity per claim so concurrent `Sources`
@@ -165,20 +165,20 @@ pub(super) fn drain_fence(
 /// Parsed watermarks paired with their exact stored `_norn_source_cursor` JSON
 /// strings, plus whether the run must drain prior-mapping pending captures
 /// before resetting cursors for a rebound mapping.
-pub(super) type LoadedWatermarks = (BTreeMap<String, Watermark>, BTreeMap<String, String>, bool);
+pub(super) type LoadedWatermarks = (BTreeMap<String, SourceCursor>, BTreeMap<String, String>, bool);
 
 fn decode_cursors(
     cursors: BTreeMap<String, SourceCursorRecord>,
-) -> (BTreeMap<String, Watermark>, BTreeMap<String, String>) {
+) -> Result<(BTreeMap<String, SourceCursor>, BTreeMap<String, String>), Failure> {
     let mut parsed = BTreeMap::new();
     let mut raw_cursors = BTreeMap::new();
     for (dataset, record) in cursors {
-        if let Ok(watermark) = serde_json::from_str::<Watermark>(&record.cursor_json) {
-            parsed.insert(dataset.clone(), watermark);
-            raw_cursors.insert(dataset, record.cursor_json);
-        }
+        let cursor = SourceCursor::from_cursor_json(&record.cursor_json)
+            .map_err(|error| fail("source.ingest", format!("invalid stored cursor for {dataset}: {error}")))?;
+        parsed.insert(dataset.clone(), cursor);
+        raw_cursors.insert(dataset, record.cursor_json);
     }
-    (parsed, raw_cursors)
+    Ok((parsed, raw_cursors))
 }
 
 fn stored_connection_mapping<E: SqlEngine>(
@@ -260,7 +260,7 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         !cursors.is_empty() || bound_mapping.is_some() || stored_mapping.is_some() || has_pending;
     if has_prior_state && !proven_match {
         if has_pending {
-            let (parsed, raw_cursors) = decode_cursors(cursors);
+            let (parsed, raw_cursors) = decode_cursors(cursors)?;
             return Ok((parsed, raw_cursors, true));
         }
         host.reset_source_cursors(connection_id, mapping, lease, now_ms)
@@ -282,7 +282,7 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
                 &BTreeMap::new(),
             )?;
         }
-        let (parsed, raw_cursors) = decode_cursors(cursors);
+        let (parsed, raw_cursors) = decode_cursors(cursors)?;
         return Ok((parsed, raw_cursors, false));
     }
 
@@ -304,7 +304,8 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         encoded.insert(dataset.clone(), cursor_json);
     }
     bind_mapping(host, connection_id, mapping, lease, now_ms, &encoded)?;
-    Ok((legacy, encoded, false))
+    let cursors = legacy.into_iter().map(|(dataset, watermark)| (dataset, SourceCursor::Committed(watermark))).collect();
+    Ok((cursors, encoded, false))
 }
 
 /// Build the `source.Connection` and `source.SyncRun` observation rows for
@@ -413,20 +414,8 @@ pub(super) fn cursor_advance_spec(
     committed_cursor_json: &BTreeMap<String, String>,
     now_ms: u64,
 ) -> Result<CursorAdvanceSpec, Failure> {
-    let expected_previous_cursor = match &pending.expected_previous {
-        Some(wm) => Some(match committed_cursor_json.get(&pending.dataset) {
-            Some(raw) => raw.clone(),
-            None => wm
-                .cursor_json()
-                .map_err(|e| fail("source.ingest", e.to_string()))?,
-        }),
-        None => None,
-    };
-    let next_cursor = pending
-        .next
-        .as_ref()
-        .map(Watermark::cursor_json)
-        .transpose()
+    let expected_previous_cursor = committed_cursor_json.get(&pending.dataset).cloned();
+    let next_cursor = pending.state.cursor_json()
         .map_err(|e| fail("source.ingest", e.to_string()))?;
     Ok(CursorAdvanceSpec {
         connection_id: config.id.clone(),
@@ -435,7 +424,7 @@ pub(super) fn cursor_advance_spec(
         generation: lease.generation,
         now_ms,
         expected_previous_cursor,
-        next_cursor,
+        next_cursor: Some(next_cursor),
         renew_ttl_ms: Some(RUN_LEASE_MS),
     })
 }

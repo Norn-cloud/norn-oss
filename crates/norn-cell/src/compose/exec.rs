@@ -20,11 +20,12 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion::sql::parser::{DFParser, Statement as DfStatement};
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 use futures::StreamExt as _;
+use serde::Serialize as _;
 use serde_json::{Number, Value};
 
 use super::plan_check::check_compose_plan;
 use super::{
-    COMPOSE_INVALID_INPUT, COMPOSE_LIMITS_EXCEEDED, COMPOSE_SNAPSHOT_SKEW,
+    COMPOSE_INTERNAL, COMPOSE_INVALID_INPUT, COMPOSE_LIMITS_EXCEEDED, COMPOSE_SNAPSHOT_SKEW,
     COMPOSE_SQL_NOT_READ_ONLY, ComposeColumnMeta, ComposeInputView, ComposeLimits, ComposeReceipt,
     ComposeRefusal,
 };
@@ -48,9 +49,9 @@ pub fn compose_views(
                     .join()
                     .map_err(|_panicked| {
                         ComposeRefusal::new(
-                            COMPOSE_INVALID_INPUT,
+                            COMPOSE_INTERNAL,
                             "compose worker thread terminated unexpectedly",
-                            "Simplify the SQL query and retry.",
+                            "Retry the compose request.",
                         )
                     })?
             });
@@ -73,7 +74,7 @@ fn compose_views_blocking(
         .build()
         .map_err(|err| {
             ComposeRefusal::new(
-                COMPOSE_INVALID_INPUT,
+                COMPOSE_INTERNAL,
                 format!("failed to initialize compose runtime: {err}"),
                 "Retry the compose request or call `compose_views_async` inside an existing runtime.",
             )
@@ -192,6 +193,7 @@ fn validate_inputs(
     let mut digests = BTreeMap::new();
     let mut catalog = BTreeMap::new();
     let mut total_rows: usize = 0;
+    let mut remaining_bytes = limits.max_memory_bytes;
 
     for view in inputs {
         if view.snapshot_seq != pinned_seq {
@@ -246,6 +248,7 @@ fn validate_inputs(
                 limits.max_input_rows
             )));
         }
+        account_arrow_input(view, &mut remaining_bytes)?;
         digests.insert(trimmed.to_owned(), view.read_receipt_sha256.clone());
         catalog.insert(key, view.columns.clone());
     }
@@ -255,6 +258,43 @@ fn validate_inputs(
         digests,
         catalog,
     })
+}
+
+fn account_arrow_input(view: &ComposeInputView, remaining: &mut usize) -> Result<(), ComposeRefusal> {
+    let exceeded = || limits_exceeded("input Arrow tables exceed max_memory_bytes");
+    let overhead = view.columns.len()
+        .checked_mul(view.rows.len().checked_mul(64).ok_or_else(exceeded)?.checked_add(256).ok_or_else(exceeded)?)
+        .ok_or_else(exceeded)?;
+    *remaining = remaining.checked_sub(overhead).ok_or_else(exceeded)?;
+    for column in &view.columns {
+        for value in view.rows.iter().filter_map(|row| row.get(&column.name)) {
+            match value {
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
+                Value::String(value) => {
+                    *remaining = remaining.checked_sub(value.len().saturating_mul(2)).ok_or_else(exceeded)?;
+                }
+                Value::Array(_) | Value::Object(_) => {
+                    value.serialize(&mut serde_json::Serializer::new(ArrowInputBudget(remaining))).map_err(|_| exceeded())?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Count the serialized text and its Arrow copy without allocating either.
+struct ArrowInputBudget<'a>(&'a mut usize);
+
+impl std::io::Write for ArrowInputBudget<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        *self.0 = self.0.checked_sub(bytes.len().saturating_mul(2))
+            .ok_or_else(|| std::io::Error::other("compose input byte budget exceeded"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn is_safe_view_name(name: &str) -> bool {

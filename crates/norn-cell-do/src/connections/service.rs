@@ -45,8 +45,9 @@
 //! owning cell (the cell's host is its single writer): concurrent callers
 //! wait for the one in flight and read its result, so one token-endpoint
 //! call is made. Rotated refresh tokens are saved in the same write. A
-//! refused refresh (an OAuth error answer) marks the connection
-//! `reconnect_needed`.
+//! refresh refused with invalid_grant marks the connection `reconnect_needed`.
+//! Other failures enter bounded backoff and refresh again on the next use
+//! after the retry time.
 //! OAUTH-DIRECT-1: token exchange, refresh and revocation follow no redirect
 //! and go only to https ([`Egress::send_direct`]).
 //! GRANT-REVOKE-1: a disconnect deletes locally and calls no provider. A
@@ -91,24 +92,9 @@ pub const STATE_TTL_MS: u64 = 10 * 60 * 1000;
 /// An access token this close to expiry is refreshed before use.
 pub const REFRESH_SKEW_MS: u64 = 60 * 1000;
 
-/// A connection's state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    /// Credentials are stored and usable.
-    Connected,
-    /// The provider refused a refresh; a person must connect again.
-    ReconnectNeeded,
-}
-
-impl State {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Connected => "connected",
-            Self::ReconnectNeeded => "reconnect_needed",
-        }
-    }
-}
+#[path = "refresh_state.rs"]
+mod refresh_state;
+pub use refresh_state::State;
 
 /// What `GET /v1/connections/{id}/credentials` answers: status, never a
 /// credential.
@@ -657,11 +643,8 @@ impl<E: SqlEngine> Connections<E> {
         let Some(row) = rows.first() else {
             return Ok(None);
         };
-        let state = match get_text(row, 1).as_deref() {
-            Some("connected") => State::Connected,
-            Some("reconnect_needed") => State::ReconnectNeeded,
-            _ => return Err(ConnError::Vault(VaultError::Integrity)),
-        };
+        let state = get_text(row, 1).as_deref().and_then(State::from_storage)
+            .ok_or(ConnError::Vault(VaultError::Integrity))?;
         Ok(Some(Record {
             provider: get_text(row, 0).unwrap_or_default(),
             state,
@@ -693,7 +676,7 @@ impl<E: SqlEngine> Connections<E> {
                 &[
                     text(id),
                     text(&record.provider),
-                    text(record.state.as_str()),
+                    text(&record.state.storage()),
                     opt_text(record.last4.as_deref()),
                     SqlValue::Text(serde_json::to_string(&record.scopes).unwrap_or_else(|_| "[]".to_owned())),
                     opt_ms(record.expires_at_ms),
@@ -1381,40 +1364,40 @@ impl<E: SqlEngine> Connections<E> {
         if (record.generation, record.revision) != seen {
             return Ok(());
         }
+        match record.state {
+            State::RetryAt { at_ms, .. } if now_ms < at_ms => {
+                return Err(ConnError::Provider("refresh_backoff"));
+            }
+            State::Connected | State::RetryAt { .. } => {}
+            State::ReconnectNeeded => return Err(ConnError::ReconnectNeeded),
+        }
         let Some(refresh) = tokens.refresh_token.clone() else {
             return self
-                .mark_reconnect(actor, id, &record, "no_refresh_token", now_ms)
+                .mark_refresh_failure(actor, id, &record, State::ReconnectNeeded, "no_refresh_token", now_ms)
                 .and(Err(ConnError::ReconnectNeeded));
         };
         let provider = self.provider(&tokens.provider)?;
         let client = self.client(provider, &tokens.params, true)?;
+        let status = std::cell::Cell::new(None);
         let refreshed = client
             .exchange_refresh_token(&RefreshToken::new(refresh))
-            .request(&|request| self.egress.send_direct(request))
+            .request(&|request| {
+                let response = self.egress.send_direct(request)?;
+                status.set(Some(response.status()));
+                Ok(response)
+            })
             .map_err(oauth_error);
         let response = match refreshed {
             Ok(response) => response,
-            Err(ConnError::Provider(
-                code @ ("invalid_grant"
-                | "invalid_client"
-                | "invalid_request"
-                | "invalid_scope"
-                | "unauthorized_client"
-                | "unsupported_grant_type"
-                | "provider_error"),
-            )) => {
+            Err(ConnError::Provider("invalid_grant"))
+                if status.get() == Some(http::StatusCode::BAD_REQUEST) => {
                 return self
-                    .mark_reconnect(actor, id, &record, code, now_ms)
+                    .mark_refresh_failure(actor, id, &record, State::ReconnectNeeded, "invalid_grant", now_ms)
                     .and(Err(ConnError::ReconnectNeeded));
             }
             Err(error) => {
                 let code = failure_code(&error);
-                self.transaction(|vault| {
-                    let sql = r#"UPDATE "_norn_connection" SET "last_error" = ?1 WHERE "id" = ?2 AND "generation" = ?3 AND "revision" = ?4"#;
-                    let params = [text(code), text(id), SqlValue::Integer(seen.0), SqlValue::Integer(seen.1)];
-                    vault.engine().execute(sql, &params).map_err(storage)?;
-                    Self::audit(vault, now_ms, id, "credential.failure", actor, Some(code))
-                })?;
+                self.mark_refresh_failure(actor, id, &record, record.state.after_failure(now_ms), code, now_ms)?;
                 return Err(error);
             }
         };
@@ -1422,9 +1405,12 @@ impl<E: SqlEngine> Connections<E> {
         let next_refresh = response.refresh_token().map(|token| token.secret().clone());
         if !valid_token_len(&access) || next_refresh.as_deref().is_some_and(|r| !valid_token_len(r))
         {
-            return Err(ConnError::Provider("unreadable_token_response"));
+            let code = "unreadable_token_response";
+            return self.mark_refresh_failure(actor, id, &record, record.state.after_failure(now_ms), code, now_ms)
+                .and(Err(ConnError::Provider(code)));
         }
         let next = Record {
+            state: State::Connected,
             last4: last4(&access),
             expires_at_ms: expires_at(now_ms, response.expires_in()),
             last_error: None,
@@ -1453,20 +1439,21 @@ impl<E: SqlEngine> Connections<E> {
         .into_result()
     }
 
-    /// Mark the credential this refresh read `reconnect_needed`, only if it
-    /// is still current (CONN-GENERATION-1).
-    fn mark_reconnect(
+    /// Record a retry or reconnect decision for the credential refreshed,
+    /// only while it is still current (CONN-GENERATION-1).
+    fn mark_refresh_failure(
         &self,
         actor: &str,
         id: &str,
         record: &Record,
+        state: State,
         code: &'static str,
         now_ms: u64,
     ) -> Result<(), ConnError> {
         self.transaction(|vault| {
             if Self::epoch(vault, id)? == (record.generation, record.revision) {
                 let mut marked = record.clone();
-                marked.state = State::ReconnectNeeded;
+                marked.state = state;
                 marked.last_error = Some(code.to_owned());
                 Self::write_record(vault, id, &marked, now_ms)?;
             }

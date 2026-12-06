@@ -37,6 +37,8 @@ pub const COMPOSE_SEMANTIC_FAN_OUT_JOIN: &str = "compose.semantic.fan_out_join";
 pub const COMPOSE_LIMITS_EXCEEDED: &str = "compose.limits.exceeded";
 /// Refusal code when input view metadata or SQL syntax is invalid.
 pub const COMPOSE_INVALID_INPUT: &str = "compose.input.invalid";
+/// Refusal code when the compose worker cannot complete.
+pub const COMPOSE_INTERNAL: &str = "compose.internal";
 
 /// Default maximum total input rows accepted across all governed views.
 pub const DEFAULT_MAX_INPUT_ROWS: usize = 100_000;

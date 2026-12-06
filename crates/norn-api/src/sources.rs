@@ -803,7 +803,7 @@ fn begin<E: SqlEngine>(
         run.auth = auth_headers(&payload, secrets, config)?;
     }
     let pending = capture::load_pending_captures(host, &config.id)?;
-    let (watermarks, raw_cursors, drain_only) = capture::load_and_seed_watermarks(
+    let (cursors, raw_cursors, drain_only) = capture::load_and_seed_watermarks(
         host,
         config,
         &lease,
@@ -816,18 +816,21 @@ fn begin<E: SqlEngine>(
     if drain_only {
         run.mapping_binding = None;
     }
+    let watermarks = cursors.iter().map(|(dataset, cursor)| (dataset.clone(), cursor.watermark().clone())).collect();
     run.watermark_from = watermark_text(&watermarks);
-    run.committed_watermarks = watermarks.clone();
+    run.committed_watermarks = watermarks;
     run.committed_cursor_json = raw_cursors;
     run.pending_captures.extend(pending);
-    let first = (!drain_only)
-        .then(|| {
-            let mut pull = Pull::new(profile, watermarks, Limits::default());
-            let first = pull.next_request();
-            run.pull = Some(pull);
-            first
-        })
-        .flatten();
+    let first = if drain_only {
+        None
+    } else {
+        let identity = norn_ir::canonical::canonical_json_of(&(&config.base_url, &config.instance, &profile))
+            .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
+        let mut pull = Pull::resume(profile, cursors, crate::uploads::sha256_hex(&identity), Limits::default());
+        let request = pull.next_request();
+        run.pull = Some(pull);
+        request
+    };
     if let Some(fenced) = report(
         host,
         config,
@@ -1000,12 +1003,8 @@ fn drain<E: SqlEngine>(host: &DevHost<E>, run: &mut Run, now_ms: u64) -> Result<
             capture::ActiveCapture::DisputeFallback { advance, .. } => Some(advance),
         };
         if let (Some(pull), Some(advance)) = (run.pull.as_mut(), advance) {
-            if let Some(next_wm) = &advance.next
-                && let Ok(raw) = next_wm.cursor_json()
-            {
-                run.committed_cursor_json
-                    .insert(advance.dataset.clone(), raw);
-            }
+            let raw = advance.state.cursor_json().map_err(|error| fail("source.ingest", error.to_string()))?;
+            run.committed_cursor_json.insert(advance.dataset.clone(), raw);
             pull.confirm(&advance);
             run.committed_watermarks = pull.watermarks().clone();
         }

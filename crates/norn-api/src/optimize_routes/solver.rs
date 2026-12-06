@@ -33,12 +33,12 @@ pub(super) fn solve_request(
     let kind = infer_problem_kind(request);
     if kind == "economics" {
         let econ = extract_standalone_economics(request);
-        let policy = derive_economics(&econ).map_err(|refusal| economics_refusal(&refusal))?;
+        let policy = derive_economics(&econ)?;
         return standalone_economics_response(&policy);
     }
 
     let derived_policy = match request.decision_economics.as_ref() {
-        Some(econ) => Some(derive_economics(econ).map_err(|refusal| economics_refusal(&refusal))?),
+        Some(econ) => Some(derive_economics(econ)?),
         None => None,
     };
 
@@ -142,6 +142,11 @@ fn build_bounded_solver_config(
         cfg.feasibility_tolerance = validate_tolerance("feasibilityTolerance", tol)?;
     }
     if let Some(tol) = w.integrality_tolerance {
+        if tol > cfg.integrality_tolerance {
+            return Err(invalid_problem(format!(
+                "integralityTolerance must be at most {}", cfg.integrality_tolerance
+            )));
+        }
         cfg.integrality_tolerance = validate_tolerance("integralityTolerance", tol)?;
     }
     if let Some(tol) = w.optimality_tolerance {
@@ -300,10 +305,11 @@ fn lower_single_objective(
             constant: obj.constant.unwrap_or(0.0),
         });
     }
-    stages.first().map_or_else(
-        || Err("problem must declare an `objective` or at least one entry in `stages`".to_owned()),
-        lower_stage_objective,
-    )
+    match stages {
+        [] => Err("problem must declare an `objective` or one entry in `stages`".to_owned()),
+        [stage] => lower_stage_objective(stage),
+        [_, _, ..] => Err("a single-objective solve accepts at most one stage".to_owned()),
+    }
 }
 
 fn lower_stage_objective(stage: &OptimizeStage) -> Result<LinearObjective, String> {
@@ -347,13 +353,17 @@ fn lower_cvars(cvars: &[OptimizeCvarConstraint]) -> Vec<CvarConstraint> {
 
 fn derive_economics(
     wire: &OptimizeDecisionEconomics,
-) -> Result<DecisionEconomicsPolicy, EconomicsRefusal> {
+) -> Result<DecisionEconomicsPolicy, Refusal> {
+    let flat_fields = [
+        wire.tier.is_some(),
+        wire.enforced_value.is_some(),
+        wire.rationale.is_some(),
+    ];
+    if flat_fields.contains(&true) && flat_fields.contains(&false) {
+        return Err(invalid_problem("tier, enforcedValue, and rationale must be supplied together"));
+    }
     let safety_floor = if let Some(floor) = &wire.safety_floor {
-        let tier = parse_priority_tier(&floor.tier).map_err(|_err| {
-            EconomicsRefusal::InvalidSafetyFloorTier {
-                tier: PriorityTier::OperationalTarget,
-            }
-        })?;
+        let tier = parse_priority_tier(&floor.tier).map_err(invalid_problem)?;
         Some(SafetyFloorOverride {
             tier,
             enforced_value: floor.enforced_value,
@@ -362,11 +372,7 @@ fn derive_economics(
     } else if let (Some(tier_raw), Some(val), Some(rationale)) =
         (&wire.tier, wire.enforced_value, &wire.rationale)
     {
-        let tier = parse_priority_tier(tier_raw).map_err(|_err| {
-            EconomicsRefusal::InvalidSafetyFloorTier {
-                tier: PriorityTier::OperationalTarget,
-            }
-        })?;
+        let tier = parse_priority_tier(tier_raw).map_err(invalid_problem)?;
         Some(SafetyFloorOverride {
             tier,
             enforced_value: val,
@@ -383,7 +389,7 @@ fn derive_economics(
         underage_cost: wire.underage_cost,
         overage_cost: wire.overage_cost,
         safety_floor,
-    })
+    }).map_err(|refusal| economics_refusal(&refusal))
 }
 
 fn economics_refusal(refusal: &EconomicsRefusal) -> Refusal {
@@ -469,11 +475,16 @@ fn solve_lexicographic_request(
         .stages
         .iter()
         .map(|stage| {
+            let tier = parse_priority_tier(&stage.tier)?;
+            let epsilon_tolerance = stage.epsilon_tolerance.unwrap_or(0.0);
+            if tier.is_hard_non_compensatory() && epsilon_tolerance != 0.0 {
+                return Err(format!("epsilonTolerance must be zero on the {} tier", tier.as_str()));
+            }
             Ok(LexicographicStage {
-                tier: parse_priority_tier(&stage.tier)?,
+                tier,
                 label: stage.label.clone(),
                 objective: lower_stage_objective(stage)?,
-                epsilon_tolerance: stage.epsilon_tolerance.unwrap_or(0.0),
+                epsilon_tolerance,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -503,8 +514,12 @@ fn certify_cvars(
     cvars
         .iter()
         .map(|cvar| {
-            evaluate_cvar_certificate(cvar, solution, config.feasibility_tolerance)
-                .map_err(|err| err.to_string())
+            let certificate = evaluate_cvar_certificate(cvar, solution, config.feasibility_tolerance)
+                .map_err(|err| err.to_string())?;
+            if !certificate.satisfied {
+                return Err(format!("solution does not satisfy CVaR constraint `{}`", cvar.name));
+            }
+            Ok(certificate)
         })
         .collect()
 }

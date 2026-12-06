@@ -313,7 +313,7 @@ impl Router {
             MAX_BODY
         };
         let (parts, body) = request.into_parts();
-        let body = if parts.method == Method::POST {
+        let body = if matches!(parts.method, Method::POST | Method::PUT | Method::PATCH) {
             match axum::body::to_bytes(body, limit).await {
                 Ok(bytes) => Some(bytes),
                 Err(_too_large) => {
@@ -375,11 +375,7 @@ impl Router {
                 out.insert(name.clone(), value.clone());
             }
         }
-        let bytes = match answered.bytes().await {
-            Ok(bytes) => bytes,
-            Err(error) => return unavailable(&anyhow::Error::new(error)),
-        };
-        let mut response = Response::new(Body::from(bytes));
+        let mut response = Response::new(Body::from_stream(answered.bytes_stream()));
         *response.status_mut() = status;
         *response.headers_mut() = out;
         response

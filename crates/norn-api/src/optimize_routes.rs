@@ -546,7 +546,7 @@ impl NornOptimizationResponse {
         if let Some(cached) = &self.canonical_json {
             return Ok(cached.clone());
         }
-        serde_json::to_string(self).map_err(Refusal::host)
+        Err(Refusal::host("the canonical optimization receipt is unavailable"))
     }
 }
 
@@ -574,7 +574,7 @@ pub fn authorize_optimize<'h, E: SqlEngine>(
     params(ScopeQuery),
     request_body = OptimizeRequest,
     responses(
-        (status = 200, description = "Canonical signed optimization receipt or derived decision-economics policy.", body = NornOptimizationResponse),
+        (status = 200, description = "Canonical optimization receipt with a SHA-256 digest, or derived decision-economics policy.", body = NornOptimizationResponse),
         (status = 400, description = "The request was refused as invalid (`request.invalid` or `optimize.problem.invalid`).", body = Refusal),
         (status = 403, description = "The request was refused: scope or authority denied.", body = Refusal),
         (status = 413, description = "The request exceeded HTTP solver problem bounds (`optimize.limits.exceeded`).", body = Refusal),

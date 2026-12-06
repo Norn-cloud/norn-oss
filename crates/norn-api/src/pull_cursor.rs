@@ -1,0 +1,47 @@
+//! Durable pull checkpoints carried by the atomic page-capture transaction.
+
+use serde::{Deserialize, Serialize};
+
+use super::Watermark;
+
+/// Durable position of a feed. The committed variant retains the original
+/// watermark encoding, so an existing cell can resume without a migration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SourceCursor {
+    Committed(Watermark),
+    Continuing(CursorContinuation),
+}
+
+/// Checkpoint for an incomplete provider cursor traversal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CursorContinuation {
+    pub(super) profile_id: String,
+    pub(super) committed_page: u64,
+    pub(super) provider_cursor: String,
+    pub(super) starting: Watermark,
+    pub(super) greatest_version: String,
+}
+
+impl SourceCursor {
+    pub(crate) fn from_cursor_json(raw: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str::<CursorContinuation>(raw).map(Self::Continuing).or_else(|_| {
+            serde_json::from_str::<Watermark>(raw).map(Self::Committed)
+        })
+    }
+
+    pub(crate) const fn watermark(&self) -> &Watermark {
+        match self {
+            Self::Committed(watermark) => watermark,
+            Self::Continuing(continuation) => &continuation.starting,
+        }
+    }
+
+    pub(crate) fn cursor_json(&self) -> Result<String, serde_json::Error> {
+        match self {
+            Self::Committed(watermark) => watermark.cursor_json(),
+            Self::Continuing(continuation) => serde_json::to_string(continuation),
+        }
+    }
+}
+

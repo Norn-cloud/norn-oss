@@ -2025,6 +2025,9 @@ pub struct AccessDocument {
     pub grant_table: &'static str,
     /// One decision per read capability.
     pub capabilities: BTreeMap<&'static str, AccessDecision>,
+    /// With no `objectType`: decisions for the collections whose population is visible.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub collections: BTreeMap<String, BTreeMap<&'static str, AccessDecision>>,
     /// With `objectType`: the collection asked about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object_type: Option<String>,
@@ -2163,25 +2166,25 @@ const CAPABILITIES: [(ReadCapability, &str); 3] = [
 fn caller_decisions(
     table: &'static crate::policy::GrantTable,
     roles: &[String],
-    decisions: &[(ReadCapability, Result<(), Refusal>)],
+    decisions: [bool; 3],
 ) -> BTreeMap<&'static str, AccessDecision> {
     decisions
-        .iter()
+        .into_iter()
         .zip(CAPABILITIES)
-        .map(|((capability, decided), (_, name))| {
+        .map(|(permitted, (capability, name))| {
             let rule = table
                 .entries
                 .iter()
                 .find(|(role, granted)| {
-                    roles.iter().any(|held| held == role) && granted.contains(capability)
+                    roles.iter().any(|held| held == role) && granted.contains(&capability)
                 })
                 .map(|(role, _)| format!("{}:{role}", table.version));
-            let decision = if decided.is_ok() { "permit" } else { "deny" };
+            let decision = if permitted { "permit" } else { "deny" };
             (
                 name,
                 AccessDecision {
                     decision,
-                    rule: decided.is_ok().then_some(rule).flatten(),
+                    rule: permitted.then_some(rule).flatten(),
                 },
             )
         })
@@ -2266,47 +2269,38 @@ fn access_document<E: SqlEngine>(
     };
     let _request = RequestScope::new(principals);
     let subject = principals.resolve(request.authorization, request.now);
-    let decide = |capability| {
-        let subject = subject.as_deref().unwrap_or_default();
-        let mut first_denial = None;
-        for object_type in object_types {
-            let access = collection_access(host.scope(), subject, capability, object_type);
-            if let Err(denied) = host.read_access(
-                &scope,
-                &ReadRequest {
-                    capability,
-                    access: &access,
-                },
-            ) {
-                first_denial.get_or_insert(denied);
-            }
-        }
-        first_denial.map_or(Ok(()), Err)
-    };
-    let decisions: Vec<(ReadCapability, Result<(), Refusal>)> = CAPABILITIES
-        .iter()
-        .map(|(capability, _)| (*capability, decide(*capability)))
-        .collect();
     let caller = caller
         .current()
-        .filter(|caller| Some(&caller.subject_id) == subject.as_ref());
-    let (Some(caller), true) = (caller, decisions.iter().any(|(_, decided)| decided.is_ok()))
-    else {
-        return Err(decisions
-            .into_iter()
-            .find_map(|(_, decided)| decided.err())
-            .unwrap_or_else(|| Refusal::invalid("the cell publishes no collection")));
-    };
+        .filter(|caller| Some(&caller.subject_id) == subject.as_ref())
+        .ok_or_else(norn_api::authz::read_denied)?;
+    if scope.org_id.as_ref() != Some(&host.scope().org_id)
+        || scope.environment_id.as_ref() != Some(&host.scope().environment_id)
+    {
+        return Err(norn_api::authz::read_denied());
+    }
     let table = explainer.map_or(&DEMO_GRANTS, |explainer| explainer.reads.grant_table());
-    let capabilities = caller_decisions(table, &caller.roles, &decisions);
+    let mut aggregate = [true; CAPABILITIES.len()];
+    let mut collections = BTreeMap::new();
+    for object_type in object_types {
+        let decisions = CAPABILITIES.map(|(capability, _)| {
+            let access = collection_access(host.scope(), &caller.subject_id, capability, object_type);
+            host.read_access(&scope, &ReadRequest { capability, access: &access }).is_ok()
+        });
+        for (entire_cell, collection) in aggregate.iter_mut().zip(decisions) {
+            *entire_cell &= collection;
+        }
+        if decisions[0] {
+            collections.insert(object_type.clone(), caller_decisions(table, &caller.roles, decisions));
+        }
+    }
+    if collections.is_empty() && !object_types.is_empty() {
+        return Err(norn_api::authz::read_denied());
+    }
+    let capabilities = caller_decisions(table, &caller.roles, aggregate);
     let roles = match asked.as_deref() {
         None => None,
         Some(object_type) => {
-            let Some(explainer) = explainer.filter(|_| {
-                decisions.iter().all(|(capability, decided)| {
-                    *capability != ReadCapability::Population || decided.is_ok()
-                })
-            }) else {
+            let Some(explainer) = explainer else {
                 return Err(norn_api::authz::read_denied());
             };
             Some(role_access(explainer, object_type))
@@ -2322,6 +2316,7 @@ fn access_document<E: SqlEngine>(
         policy: READ_POLICY_ID,
         grant_table: table.version,
         capabilities,
+        collections: if asked.is_none() { collections } else { BTreeMap::new() },
         object_type: asked,
         roles,
     })

@@ -1,5 +1,6 @@
 mod aggregate;
 mod attempts;
+mod cancellation;
 mod catalog;
 mod columnar;
 mod compact;
@@ -43,6 +44,7 @@ use catalog::Catalog;
 use scan::Tenant;
 
 pub use attempts::{ATTEMPT_BUSY, ATTEMPT_UNKNOWN};
+pub use cancellation::Cancellation;
 
 /// An engine outcome: a typed refusal the cell maps to its own answer.
 pub type Outcome<T> = Result<T, EngineRefusal>;
@@ -197,8 +199,10 @@ impl Engine {
 
     /// Run `f` with `tenant` held: one operation at a time per tenant.
     fn with<T>(&self, tenant: &TenantId, f: impl FnOnce(&mut Tenant) -> Outcome<T>) -> Outcome<T> {
+        cancellation::check()?;
         let open = self.tenant(tenant)?;
         let mut held = open.lock().unwrap_or_else(PoisonError::into_inner);
+        cancellation::check()?;
         f(&mut held)
     }
 

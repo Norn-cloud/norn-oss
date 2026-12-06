@@ -191,7 +191,7 @@ pub(super) fn stream(
     let ctx = context(tenant, threads);
     let plan = resolve(tenant, plan)?;
     let started = Instant::now();
-    block_on(async move {
+    block_on(super::cancellation::interruptible(async move {
         let Some(frame) = frame(&ctx, plan).await? else {
             return Ok(());
         };
@@ -213,7 +213,7 @@ pub(super) fn stream(
             each(&batch)?;
         }
         Ok(())
-    })?
+    }))?
 }
 
 /// Drive `future` on a current-thread runtime of its own, on a thread of its

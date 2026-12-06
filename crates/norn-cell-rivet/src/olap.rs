@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rivetkit::Response;
+use futures::{Stream, StreamExt as _};
+use rivetkit::{ResponseChunk, StreamingResponse};
 use serde_json::{Value, json};
 
 use crate::config::HostConfig;
@@ -26,7 +27,7 @@ pub(crate) enum EngineAnswer {
     /// A JSON status and body to hand back to `CellCore::resume_engine`.
     Answer(u16, String),
     /// A streamed export response returned directly to the HTTP caller.
-    Stream(Response),
+    Stream(StreamingResponse),
 }
 
 fn unavailable() -> EngineAnswer {
@@ -37,31 +38,45 @@ fn unavailable() -> EngineAnswer {
     )
 }
 
-fn stream_or_answer(
+fn stream_answer<E: std::fmt::Display>(
     call: &Value,
-    status: u16,
     content_type: String,
-    bytes: Vec<u8>,
+    chunks: impl Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
 ) -> EngineAnswer {
-    match call.get("stream").and_then(Value::as_object) {
-        Some(stream) if status == 200 => {
-            let mut headers: HashMap<String, String> = stream
-                .iter()
-                .filter_map(|(name, value)| {
-                    value.as_str().map(|value| (name.clone(), value.to_owned()))
-                })
-                .collect();
-            headers.insert("content-type".to_owned(), content_type);
-            headers.insert("cache-control".to_owned(), "no-store".to_owned());
-            EngineAnswer::Stream(
-                Response::from_parts(200, headers, bytes)
-                    .unwrap_or_else(|_error| Response::new(Vec::new())),
-            )
+    let Some(stream) = call.get("stream").and_then(Value::as_object) else {
+        return unavailable();
+    };
+    let mut headers: HashMap<String, String> = stream
+        .iter()
+        .filter_map(|(name, value)| value.as_str().map(|value| (name.clone(), value.to_owned())))
+        .collect();
+    headers.insert("content-type".to_owned(), content_type);
+    headers.insert("cache-control".to_owned(), "no-store".to_owned());
+    let (sender, receiver) = tokio::sync::mpsc::channel(2);
+    let Ok(response) = StreamingResponse::from_parts(200, headers, receiver) else {
+        return unavailable();
+    };
+    drop(tokio::spawn(async move {
+        futures::pin_mut!(chunks);
+        loop {
+            let chunk = tokio::select! {
+                () = sender.closed() => break,
+                chunk = chunks.next() => chunk,
+            };
+            let (chunk, finished) = match chunk {
+                Some(Ok(bytes)) => (ResponseChunk::Data { data: bytes.to_vec(), finish: false }, false),
+                Some(Err(error)) => {
+                    tracing::warn!(%error, "analytics export stream failed");
+                    (ResponseChunk::Error("analytics export stream failed".to_owned()), true)
+                }
+                None => (ResponseChunk::Data { data: Vec::new(), finish: true }, true),
+            };
+            if sender.send(chunk).await.is_err() || finished {
+                break;
+            }
         }
-        Some(_) | None => {
-            EngineAnswer::Answer(status, String::from_utf8_lossy(&bytes).into_owned())
-        }
-    }
+    }));
+    EngineAnswer::Stream(response)
 }
 
 /// Dispatch one engine call to either the external `norn-olapd` sidecar (when
@@ -118,27 +133,31 @@ async fn execute_http(url: &str, http: &reqwest::Client, call: &Value) -> Engine
         .and_then(|value| value.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_owned();
+    if status == 200 && call.get("stream").is_some_and(Value::is_object) {
+        return stream_answer(call, content_type, response.bytes_stream());
+    }
     let Some(bytes) = read_bounded(response, MAX_ENGINE_BODY).await else {
         return unavailable();
     };
     if status != 200 {
         tracing::error!(op, status, "analytics engine answered");
     }
-    stream_or_answer(call, status, content_type, bytes)
+    EngineAnswer::Answer(status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(feature = "datafusion")]
 mod embedded {
+    use std::collections::BTreeMap;
     use std::fmt::Write as _;
     use std::io::{Read as _, Write as _};
     use std::path::Path;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError, Weak};
     use std::time::Duration;
 
     use anyhow::{Context as _, Result, anyhow};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use norn_api::olap_credential::{Issuer, Keyring};
-    use norn_cell::analytics::datafusion::{Engine, Settings};
+    use norn_cell::analytics::datafusion::{Cancellation, Engine, Settings};
     use norn_cell::analytics::{
         AnalyticalEngine, EngineOutcome, EngineRefusal, EvaluateRequest, ExportFormat,
         ExportRequest, FrontierRequest, LandRequest, LandedFile, LineageRequest, MembersRequest,
@@ -150,8 +169,9 @@ mod embedded {
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
     use tokio::sync::Semaphore;
+    use tokio::io::AsyncReadExt as _;
 
-    use super::{ENGINE_TIMEOUT, EngineAnswer, MAX_ENGINE_BODY, stream_or_answer};
+    use super::{ENGINE_TIMEOUT, EngineAnswer, stream_answer};
     use crate::config::{HostConfig, Olap};
 
     /// Maximum concurrent analytical calls running on blocking worker threads.
@@ -165,6 +185,14 @@ mod embedded {
 
     static SHARED: Mutex<Option<Arc<EmbeddedOlap>>> = Mutex::new(None);
 
+    struct CancelOnDrop(Cancellation);
+
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+
     /// Shared in-process `DataFusion` engine with ephemeral per-process
     /// credential verification and bounded analytical concurrency.
     pub struct EmbeddedOlap {
@@ -172,6 +200,7 @@ mod embedded {
         signing_key: String,
         keyring: Keyring,
         permits: Arc<Semaphore>,
+        tenants: Mutex<BTreeMap<TenantId, Weak<Semaphore>>>,
     }
 
     impl std::fmt::Debug for EmbeddedOlap {
@@ -194,7 +223,19 @@ mod embedded {
                 signing_key,
                 keyring,
                 permits: Arc::new(Semaphore::new(MAX_EMBEDDED_WORKERS)),
+                tenants: Mutex::new(BTreeMap::new()),
             })
+        }
+
+        fn tenant_queue(&self, tenant: &TenantId) -> Arc<Semaphore> {
+            let mut tenants = self.tenants.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(queue) = tenants.get(tenant).and_then(Weak::upgrade) {
+                return queue;
+            }
+            tenants.retain(|_, queue| queue.strong_count() > 0);
+            let queue = Arc::new(Semaphore::new(1));
+            tenants.insert(tenant.clone(), Arc::downgrade(&queue));
+            queue
         }
 
         /// The analytics settings handed to [`crate::core::CellCore::enable_analytics`].
@@ -242,8 +283,14 @@ mod embedded {
             } else {
                 ENGINE_TIMEOUT
             };
-            let Ok(Ok(_permit)) =
-                tokio::time::timeout(timeout, Arc::clone(&self.permits).acquire_owned()).await
+            let deadline = tokio::time::Instant::now() + timeout;
+            let Ok(Ok(tenant_permit)) =
+                tokio::time::timeout_at(deadline, self.tenant_queue(&verified).acquire_owned()).await
+            else {
+                return busy();
+            };
+            let Ok(Ok(global_permit)) =
+                tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned()).await
             else {
                 return busy();
             };
@@ -252,13 +299,15 @@ mod embedded {
             let handle = tokio::runtime::Handle::current();
             let op_owned = op.to_owned();
             let body_owned = body.to_owned();
-            let joined = tokio::time::timeout(
-                timeout,
-                tokio::task::spawn_blocking(move || {
-                    dispatch(&engine, &http, &handle, &verified, &op_owned, &body_owned)
-                }),
-            )
-            .await;
+            let cancellation = Cancellation::default();
+            let _cancel_on_drop = CancelOnDrop(cancellation.clone());
+            let mut worker = tokio::task::spawn_blocking(move || {
+                let _permits = (tenant_permit, global_permit);
+                cancellation.run(|| {
+                    dispatch(&engine, &http, &handle, &verified, &op_owned, &body_owned, &cancellation)
+                })
+            });
+            let joined = tokio::time::timeout_at(deadline, &mut worker).await;
             match joined {
                 Ok(Ok(DispatchOutcome::Json(status, text))) => {
                     if status != 200 {
@@ -266,14 +315,21 @@ mod embedded {
                     }
                     EngineAnswer::Answer(status, text)
                 }
-                Ok(Ok(DispatchOutcome::Binary(content_type, bytes))) => {
-                    stream_or_answer(call, 200, content_type, bytes)
+                Ok(Ok(DispatchOutcome::Export(content_type, file))) => {
+                    let chunks = futures::stream::try_unfold(tokio::fs::File::from_std(file), |mut file| async move {
+                        let mut bytes = vec![0_u8; UPLOAD_CHUNK_BYTES];
+                        let read = file.read(&mut bytes).await?;
+                        bytes.truncate(read);
+                        Ok::<_, std::io::Error>((read != 0).then(|| (bytes::Bytes::from(bytes), file)))
+                    });
+                    stream_answer(call, content_type.to_owned(), chunks)
                 }
                 Ok(Err(error)) => {
                     tracing::error!(op, error = %error, "embedded analytics worker panicked");
                     refusal_answer(500, "analytics.engine", "embedded analytics worker failed")
                 }
                 Err(_elapsed) => {
+                    worker.abort();
                     tracing::error!(op, "embedded analytics call timed out");
                     busy()
                 }
@@ -318,7 +374,7 @@ mod embedded {
 
     enum DispatchOutcome {
         Json(u16, String),
-        Binary(String, Vec<u8>),
+        Export(&'static str, std::fs::File),
     }
 
     trait Scoped {
@@ -433,6 +489,7 @@ mod embedded {
         tenant: &TenantId,
         op: &str,
         body: &str,
+        cancellation: &Cancellation,
     ) -> DispatchOutcome {
         let backend: &dyn AnalyticalEngine = engine;
         match op {
@@ -453,7 +510,7 @@ mod embedded {
             "lineage" => answer_json(body, tenant, |r: LineageRequest| backend.query_lineage(&r)),
             "land" => answer_json(body, tenant, |r: LandRequest| {
                 backend.land_dataset(&r, &mut |file| {
-                    handle.block_on(download_to_file(http, &r.load.file.url, file))
+                    handle.block_on(transfer(cancellation, download_to_file(http, &r.load.file.url, file)))
                 })
             }),
             "settle" => answer_json(body, tenant, |r: SettleRequest| backend.settle_dataset(&r)),
@@ -467,12 +524,24 @@ mod embedded {
                 );
                 let (data_url, held_url) = (request.data.url.clone(), request.held.url.clone());
                 backend.store_dataset(&r, &mut |data, held| {
-                    handle.block_on(upload_from_file(http, &data_url, data, &data_sha256))?;
-                    handle.block_on(upload_from_file(http, &held_url, held, &held_sha256))
+                    handle.block_on(transfer(cancellation, async {
+                        upload_from_file(http, &data_url, data, &data_sha256).await?;
+                        upload_from_file(http, &held_url, held, &held_sha256).await
+                    }))
                 })
             }),
             "export" => export_file(backend, tenant, body),
             _ => DispatchOutcome::Json(404, refusal_json("analytics.unknown", "no such operation")),
+        }
+    }
+
+    async fn transfer(
+        cancellation: &Cancellation,
+        work: impl Future<Output = EngineOutcome<()>>,
+    ) -> EngineOutcome<()> {
+        tokio::select! {
+            () = cancellation.cancelled() => Err(refusal("analytics.busy", "the transfer was cancelled")),
+            result = work => result,
         }
     }
 
@@ -498,25 +567,12 @@ mod embedded {
                 );
             }
         };
-        let read_result = read_export_bounded(&path, MAX_ENGINE_BODY);
+        let opened = std::fs::File::open(&path);
         let _removed = std::fs::remove_file(&path);
-        match read_result {
-            Ok(bytes) => DispatchOutcome::Binary(content_type.to_owned(), bytes),
-            Err(error) => DispatchOutcome::Json(503, refusal_json("analytics.unavailable", &error)),
+        match opened {
+            Ok(file) => DispatchOutcome::Export(content_type, file),
+            Err(error) => DispatchOutcome::Json(503, refusal_json("analytics.unavailable", &error.to_string())),
         }
-    }
-
-    fn read_export_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-        let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-        let mut bytes = Vec::new();
-        file.take(cap)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        if bytes.len() > limit {
-            return Err("the exported file exceeds the response bound".to_owned());
-        }
-        Ok(bytes)
     }
 
     async fn download_to_file(
