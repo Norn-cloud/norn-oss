@@ -149,10 +149,13 @@ pub const CRATES: &[CrateRule] = &[
         &["norn-ir"],
         &[
             "anofox-forecast",
+            "jiff",
             "microlp",
             "nalgebra",
             "ndarray",
+            "petgraph",
             "rapidfuzz",
+            "serde",
             "statrs",
             "survival",
             "vpsearch",

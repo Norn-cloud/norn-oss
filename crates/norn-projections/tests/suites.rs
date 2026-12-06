@@ -20,6 +20,9 @@ mod cedar;
 mod data_science;
 #[path = "entity_resolution.rs"]
 mod entity_resolution;
+#[cfg(feature = "data-science")]
+#[path = "intelligence.rs"]
+mod intelligence;
 #[path = "interop_exports.rs"]
 mod interop_exports;
 #[path = "lifecycle_diagram.rs"]

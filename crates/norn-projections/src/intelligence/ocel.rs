@@ -1,0 +1,366 @@
+//! OCEL 2.0 JSON export and process metrics from Action and Lifecycle evidence.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::Timestamp;
+use serde::Serialize;
+
+use super::{
+    IntelligenceError, ObjectRef, Receipt, Snapshot, count, identifier, invalid, receipt, sha256,
+    unique,
+};
+
+/// One governed Lifecycle transition and all additional event-to-Object links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Transition {
+    pub event_id: String,
+    pub timestamp_ms: i64,
+    pub activity: String,
+    pub actor: String,
+    pub object: ObjectRef,
+    pub linked_objects: BTreeSet<ObjectRef>,
+    pub from_state: String,
+    pub to_state: String,
+    pub receipt_sha256: String,
+}
+
+/// Exchangeable OCEL JSON log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcelLog {
+    event_types: Vec<OcelType>,
+    object_types: Vec<OcelType>,
+    objects: Vec<OcelObject>,
+    events: Vec<OcelEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct OcelType {
+    name: String,
+    attributes: Vec<OcelAttributeType>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct OcelAttributeType {
+    name: &'static str,
+    #[serde(rename = "type")]
+    value_type: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct OcelObject {
+    id: String,
+    #[serde(rename = "type")]
+    object_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct OcelEvent {
+    id: String,
+    #[serde(rename = "type")]
+    activity: String,
+    time: String,
+    attributes: Vec<OcelAttribute>,
+    relationships: Vec<OcelRelationship>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct OcelAttribute {
+    name: &'static str,
+    value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OcelRelationship {
+    object_id: String,
+    qualifier: &'static str,
+}
+
+/// Object-type-specific direct-follows edge. Each participating Object counts once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectFollow {
+    pub object_type: String,
+    pub from_activity: String,
+    pub to_activity: String,
+    pub count: usize,
+}
+
+/// Completed visits provide the empirical percentiles and Little's Law estimate.
+/// Open visits are counted separately and excluded from those estimates.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StateMetrics {
+    pub object_type: String,
+    pub state: String,
+    pub completed_visits: usize,
+    pub open_visits: usize,
+    pub p50_ms: Option<u64>,
+    pub p95_ms: Option<u64>,
+    pub mean_sojourn_ms: Option<f64>,
+    pub throughput_per_ms: f64,
+    pub wip: f64,
+    pub reentries: usize,
+}
+
+/// Standard log and computed process metrics.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProcessMining {
+    pub log: OcelLog,
+    pub direct_follows: Vec<DirectFollow>,
+    pub states: Vec<StateMetrics>,
+}
+
+#[derive(Default)]
+struct Visits {
+    completed: Vec<u64>,
+    open: usize,
+    reentries: usize,
+}
+
+const ATTRIBUTE_NAMES: [&str; 4] = ["actor", "fromState", "toState", "receiptSha256"];
+
+impl OcelLog {
+    /// Canonical OCEL 2.0 JSON, independently exchangeable from the analytics receipt.
+    pub fn to_canonical_json_bytes(&self) -> Result<Vec<u8>, IntelligenceError> {
+        norn_ir::canonical::canonical_json_of(self)
+            .map_err(|error| IntelligenceError::Canonical(error.to_string()))
+    }
+}
+
+/// Project transitions in the half-open observation window `[start_ms, end_ms)`.
+/// The state before an Object's first event is left-censored and contributes no dwell time.
+pub fn project(
+    snapshot: &Snapshot,
+    transitions: &[Transition],
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<Receipt<ProcessMining>, IntelligenceError> {
+    if start_ms >= end_ms {
+        return Err(invalid("empty process observation window"));
+    }
+    let mut ordered: Vec<_> = transitions.iter().collect();
+    ordered.sort_by_key(|event| (event.timestamp_ms, &event.event_id));
+    unique(ordered.iter().map(|event| event.event_id.as_str()))?;
+
+    let mut log = OcelLog {
+        event_types: Vec::new(),
+        object_types: Vec::new(),
+        objects: Vec::new(),
+        events: Vec::new(),
+    };
+    let mut traces = BTreeMap::<_, Vec<&Transition>>::new();
+    let mut lifecycle = BTreeMap::<_, Vec<&Transition>>::new();
+    let mut activities = BTreeSet::new();
+    for &event in &ordered {
+        if !(start_ms..end_ms).contains(&event.timestamp_ms) {
+            return Err(invalid("event outside process observation window"));
+        }
+        for id in [
+            &event.activity,
+            &event.actor,
+            &event.from_state,
+            &event.to_state,
+        ] {
+            identifier(id)?;
+        }
+        sha256(&event.receipt_sha256)?;
+        event.object.validate()?;
+        let mut relations = vec![relationship(&event.object, "primary")];
+        traces.entry(&event.object).or_default().push(event);
+        for object in &event.linked_objects {
+            object.validate()?;
+            if object != &event.object {
+                relations.push(relationship(object, "linked"));
+                traces.entry(object).or_default().push(event);
+            }
+        }
+        lifecycle.entry(&event.object).or_default().push(event);
+        activities.insert(&event.activity);
+        log.events.push(export_event(event, relations)?);
+    }
+
+    log.event_types = activities
+        .into_iter()
+        .map(|activity| OcelType {
+            name: activity.clone(),
+            attributes: ATTRIBUTE_NAMES
+                .into_iter()
+                .map(|name| OcelAttributeType {
+                    name,
+                    value_type: "string",
+                })
+                .collect(),
+        })
+        .collect();
+    let mut object_types = BTreeSet::new();
+    let mut follows = BTreeMap::<_, usize>::new();
+    for (object, trace) in traces {
+        object_types.insert(&object.object_type);
+        log.objects.push(OcelObject {
+            id: object_key(object),
+            object_type: object.object_type.clone(),
+        });
+        for (from, to) in trace.iter().zip(trace.iter().skip(1)) {
+            let count = follows
+                .entry((&object.object_type, &from.activity, &to.activity))
+                .or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+    log.object_types = object_types
+        .into_iter()
+        .map(|name| OcelType {
+            name: name.clone(),
+            attributes: Vec::new(),
+        })
+        .collect();
+    let direct_follows = follows
+        .into_iter()
+        .map(|((object_type, from, to), count)| DirectFollow {
+            object_type: object_type.clone(),
+            from_activity: from.clone(),
+            to_activity: to.clone(),
+            count,
+        })
+        .collect();
+    let states = state_metrics(lifecycle, end_ms.abs_diff(start_ms))?;
+    receipt(
+        b"norn.intelligence.ocel.v1\0",
+        snapshot,
+        &(start_ms, end_ms, ordered),
+        ProcessMining {
+            log,
+            direct_follows,
+            states,
+        },
+    )
+}
+
+fn object_key(object: &ObjectRef) -> String {
+    format!(
+        "{}:{}{}",
+        object.object_type.len(),
+        object.object_type,
+        object.object_id
+    )
+}
+
+fn relationship(object: &ObjectRef, qualifier: &'static str) -> OcelRelationship {
+    OcelRelationship {
+        object_id: object_key(object),
+        qualifier,
+    }
+}
+
+fn export_event(
+    event: &Transition,
+    relationships: Vec<OcelRelationship>,
+) -> Result<OcelEvent, IntelligenceError> {
+    let timestamp = Timestamp::from_millisecond(event.timestamp_ms)
+        .map_err(|error| invalid(error.to_string()))?;
+    let time = timestamp.to_string();
+    if time.starts_with('-') {
+        return Err(invalid("event timestamp outside four-digit year range"));
+    }
+    let values = [
+        &event.actor,
+        &event.from_state,
+        &event.to_state,
+        &event.receipt_sha256,
+    ];
+    let attributes = ATTRIBUTE_NAMES
+        .into_iter()
+        .zip(values)
+        .map(|(name, value)| OcelAttribute {
+            name,
+            value: value.clone(),
+        })
+        .collect();
+    Ok(OcelEvent {
+        id: event.event_id.clone(),
+        activity: event.activity.clone(),
+        time,
+        attributes,
+        relationships,
+    })
+}
+
+fn state_metrics(
+    lifecycle: BTreeMap<&ObjectRef, Vec<&Transition>>,
+    window_ms: u64,
+) -> Result<Vec<StateMetrics>, IntelligenceError> {
+    let mut visits = BTreeMap::<_, Visits>::new();
+    for (object, trace) in lifecycle {
+        let Some(first) = trace.first() else { continue };
+        let mut seen = BTreeSet::from([&first.from_state]);
+        let mut entered = None;
+        let mut state = &first.from_state;
+        for event in trace {
+            if state != &event.from_state {
+                return Err(invalid(format!(
+                    "discontinuous lifecycle at {}",
+                    event.event_id
+                )));
+            }
+            if event.from_state == event.to_state {
+                continue;
+            }
+            if let Some(time) = entered {
+                visits
+                    .entry((&object.object_type, state))
+                    .or_default()
+                    .completed
+                    .push(event.timestamp_ms.abs_diff(time));
+            }
+            state = &event.to_state;
+            entered = Some(event.timestamp_ms);
+            let next = visits.entry((&object.object_type, state)).or_default();
+            if !seen.insert(state) {
+                next.reentries = next.reentries.saturating_add(1);
+            }
+        }
+        if entered.is_some() {
+            let last = visits.entry((&object.object_type, state)).or_default();
+            last.open = last.open.saturating_add(1);
+        }
+    }
+    visits
+        .into_iter()
+        .map(|((object_type, state), visits)| summarize(object_type, state, visits, window_ms))
+        .collect()
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "only empirical mean and rate use floating point; dwell percentiles preserve exact milliseconds"
+)]
+fn summarize(
+    object_type: &str,
+    state: &str,
+    mut visits: Visits,
+    window_ms: u64,
+) -> Result<StateMetrics, IntelligenceError> {
+    visits.completed.sort_unstable();
+    let sample_size = count(visits.completed.len())?;
+    let mean = (sample_size > 0.0)
+        .then(|| visits.completed.iter().map(|&ms| ms as f64).sum::<f64>() / sample_size);
+    let throughput = sample_size / window_ms as f64;
+    let percentile = |per_hundred: u64| {
+        let n = u64::try_from(visits.completed.len()).ok()?;
+        let rank = n.checked_mul(per_hundred)?.div_ceil(100).checked_sub(1)?;
+        visits.completed.get(usize::try_from(rank).ok()?).copied()
+    };
+    Ok(StateMetrics {
+        object_type: object_type.to_owned(),
+        state: state.to_owned(),
+        completed_visits: visits.completed.len(),
+        open_visits: visits.open,
+        p50_ms: percentile(50),
+        p95_ms: percentile(95),
+        mean_sojourn_ms: mean,
+        throughput_per_ms: throughput,
+        wip: throughput * mean.unwrap_or(0.0),
+        reentries: visits.reentries,
+    })
+}

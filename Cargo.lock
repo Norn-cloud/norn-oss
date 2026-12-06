@@ -3967,12 +3967,15 @@ name = "norn-projections"
 version = "0.1.0"
 dependencies = [
  "anofox-forecast",
+ "jiff",
  "jsonschema",
  "microlp",
  "nalgebra",
  "ndarray",
  "norn-ir",
+ "petgraph 0.8.3",
  "rapidfuzz",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "statrs",

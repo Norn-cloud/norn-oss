@@ -7,10 +7,13 @@
   "dev_only_norn": [],
   "third_party": [
     "anofox-forecast",
+    "jiff",
     "microlp",
     "nalgebra",
     "ndarray",
+    "petgraph",
     "rapidfuzz",
+    "serde",
     "statrs",
     "survival",
     "vpsearch"
