@@ -34,6 +34,7 @@ pub struct ScopedView<'a> {
     layer: OnceCell<Layer>,
     env: OnceCell<Option<ZenTypeEnv>>,
     model: OnceCell<Model<'a>>,
+    mapping_model: OnceCell<Result<crate::mapping::MappingModel, Vec<crate::Diagnostic>>>,
 }
 
 impl<'a> ScopedView<'a> {
@@ -98,6 +99,7 @@ impl<'a> ScopedView<'a> {
             layer: OnceCell::new(),
             env: OnceCell::new(),
             model: OnceCell::new(),
+            mapping_model: OnceCell::new(),
         }
     }
 
@@ -195,6 +197,13 @@ impl<'a> ScopedView<'a> {
     #[must_use]
     pub fn model(&self) -> &Model<'a> {
         self.model.get_or_init(|| Model::scoped(self))
+    }
+
+    pub(crate) fn mapping_model(
+        &self,
+    ) -> &Result<crate::mapping::MappingModel, Vec<crate::Diagnostic>> {
+        self.mapping_model
+            .get_or_init(|| crate::mapping::MappingModel::of(self))
     }
 
     /// The `EntityIR` v2 layer of [`Self::pool`], indexed into it.

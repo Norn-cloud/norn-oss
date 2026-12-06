@@ -243,6 +243,9 @@ pub fn lower_path_equations(
         .iter()
         .filter_map(path_equation_declaration)
         .collect();
+    if declarations.is_empty() {
+        return Ok(Theory::default());
+    }
     let mut rule_ids: BTreeSet<String> = declarations
         .iter()
         .flat_map(|(artifact, _, value)| declared_equation_rule_ids(&artifact.artifact_id, value))
@@ -368,7 +371,14 @@ fn lower_path_equation_instance(
     })
 }
 
-fn path_equation_declaration(
+pub(crate) fn declares_path_equations(artifact: &norn_ir::ArtifactEnvelope) -> bool {
+    matches!(&artifact.payload, norn_ir::ArtifactPayload::Entity(payload)
+    if payload.extensions.as_ref().is_some_and(|extensions| {
+        extensions.contains_key(norn_ir::entity::PATH_EQUATIONS_SLOT)
+    }))
+}
+
+pub(crate) fn path_equation_declaration(
     artifact: &norn_ir::ArtifactEnvelope,
 ) -> Option<(
     &norn_ir::ArtifactEnvelope,
@@ -376,6 +386,9 @@ fn path_equation_declaration(
     norn_ir::JsonValue,
 )> {
     use crate::entity_artifacts::{Decoded, decode_v2};
+    if !declares_path_equations(artifact) {
+        return None;
+    }
     let Decoded::Root(root) = decode_v2(artifact) else {
         return None;
     };

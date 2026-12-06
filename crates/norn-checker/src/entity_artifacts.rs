@@ -133,6 +133,17 @@ pub fn check_artifact_set_entity_model(
             }
         }
     }
+    let mut scopes = artifacts
+        .iter()
+        .chain(context.base)
+        .filter(|artifact| is_v2(artifact));
+    let mixed = scopes
+        .next()
+        .is_some_and(|first| scopes.any(|a| a.scope != first.scope));
+    if decoded_local.is_empty() && !mixed {
+        out.extend(findings);
+        return out;
+    }
     let decoded_base: Vec<(usize, EntityRoot)> = context
         .base
         .iter()
@@ -143,24 +154,17 @@ pub fn check_artifact_set_entity_model(
         })
         .collect();
 
-    let local_roots = decoded_local
-        .iter()
-        .filter_map(|(index, root)| Some((artifacts.get(*index)?, root)));
-    let base_roots = decoded_base
-        .iter()
-        .filter_map(|(index, root)| Some((context.base.get(*index)?, root)));
-    let scope_errors = check_decoded_entity_reference_scopes(local_roots, base_roots);
-    let scope_sites: BTreeSet<(String, String)> = scope_errors
-        .iter()
-        .filter_map(|diagnostic| {
-            Some((
-                diagnostic.artifact_id.clone()?,
-                diagnostic.span.as_ref()?.pointer.clone(),
-            ))
-        })
-        .collect();
-    out.extend(scope_errors);
-    out.extend(check_cross_scope_duplicates(artifacts, context.base));
+    let scope_sites = if mixed {
+        append_scope_findings(
+            artifacts,
+            context.base,
+            &decoded_local,
+            &decoded_base,
+            &mut out,
+        )
+    } else {
+        BTreeSet::new()
+    };
 
     for (consumer_scope, owned_ids) in scope_groups.into_values() {
         let mut local = Layer::default();
@@ -212,6 +216,34 @@ pub fn check_artifact_set_entity_model(
     out
 }
 
+fn append_scope_findings(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    local_roots: &[(usize, EntityRoot)],
+    base_roots: &[(usize, EntityRoot)],
+    findings: &mut Vec<Diagnostic>,
+) -> BTreeSet<(String, String)> {
+    let artifacts_with_roots = local_roots
+        .iter()
+        .filter_map(|(index, root)| Some((artifacts.get(*index)?, root)));
+    let base_with_roots = base_roots
+        .iter()
+        .filter_map(|(index, root)| Some((base.get(*index)?, root)));
+    let errors = check_decoded_entity_reference_scopes(artifacts_with_roots, base_with_roots);
+    let scope_sites = errors
+        .iter()
+        .filter_map(|diagnostic| {
+            Some((
+                diagnostic.artifact_id.clone()?,
+                diagnostic.span.as_ref()?.pointer.clone(),
+            ))
+        })
+        .collect();
+    findings.extend(errors);
+    findings.extend(check_cross_scope_duplicates(artifacts, base));
+    scope_sites
+}
+
 /// Check one layer of artifacts completely: the per-artifact check
 /// ([`crate::check_artifact`]) of every artifact in `artifacts`, then
 /// [`check_artifact_set_entity_model`] over the layer. Findings identical in
@@ -231,11 +263,23 @@ pub(crate) fn check_entity_layer_set_findings(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
+    check_entity_layer_with_markings(
+        artifacts,
+        context,
+        crate::markings::check_references(artifacts, context.base),
+    )
+}
+
+pub(crate) fn check_entity_layer_with_markings(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    markings: Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
     let path_findings = scoped_path_equation_findings(artifacts, context.base, context.registry);
     let slice_access_findings = crate::slice_access::check_slice_read_admission(artifacts, context);
     check_artifact_set_entity_model(artifacts, context)
         .into_iter()
-        .chain(crate::markings::check_references(artifacts, context.base))
+        .chain(markings)
         .chain(slice_access_findings)
         .chain(path_findings)
         .collect()

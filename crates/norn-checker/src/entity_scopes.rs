@@ -252,6 +252,13 @@ pub(crate) fn scoped_path_equation_findings(
     base: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Vec<Diagnostic> {
+    if !artifacts
+        .iter()
+        .chain(base)
+        .any(crate::consistency::declares_path_equations)
+    {
+        return Vec::new();
+    }
     let mut groups: BTreeMap<ScopeKey, (&ScopeRef, BTreeSet<&str>)> = BTreeMap::new();
     for artifact in artifacts {
         if matches!(decode_v2(artifact), Decoded::Root(_)) {

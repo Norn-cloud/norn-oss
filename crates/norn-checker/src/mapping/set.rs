@@ -68,8 +68,91 @@ pub(crate) fn check_mapping_artifacts_in<'a>(
     views: &mut ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, base, &BTreeSet::new()));
-    let mut out = Vec::new();
+    let mut out = check_source_documents(artifacts, base);
     let work = crate::consistency::chase::AdmissionWork::new(100_000);
+    let mappings: Vec<(&ArtifactEnvelope, MappingIr)> = artifacts
+        .iter()
+        .filter_map(|artifact| mapping_payload(artifact).map(|mapping| (artifact, mapping)))
+        .collect();
+    if mappings.is_empty() {
+        return out;
+    }
+    let mut path_refused = false;
+    let batch_size = crate::artifact_set::parallel::workers(mappings.len().clamp(1, 4));
+    for batch in mappings.chunks(batch_size) {
+        let jobs: Vec<_> = batch
+            .iter()
+            .map(|(artifact, mapping)| {
+                let view = views.of(artifact);
+                let model = view.mapping_model();
+                let mut prefix = Vec::new();
+                if let Ok(model) = model {
+                    prefix.extend(missing_path_bindings(artifact, mapping, model, view));
+                }
+                if !path_refused {
+                    let findings = path_findings(artifact, mapping, view, registry, &work);
+                    path_refused = findings
+                        .iter()
+                        .any(|d| d.code == crate::consistency::codes::CHASE_REFUSED);
+                    prefix.extend(findings);
+                }
+                prefix.extend(key_findings(artifact));
+                prefix.extend(dependency_findings(artifact, mapping));
+
+                let program = match (model, resolve_source(mapping, artifacts, base)) {
+                    (Ok(model), Ok(source)) => {
+                        compile_program(artifact, mapping, &source, model, view)
+                            .map(|compiled| (compiled, generated_action_base(view)))
+                    }
+                    (Err(model_findings), _) => {
+                        let mut findings = check_mapping_local(mapping);
+                        findings.extend(model_findings.iter().cloned());
+                        Err(findings)
+                    }
+                    (Ok(_), Err(finding)) => {
+                        let mut findings = check_mapping_local(mapping);
+                        findings.push(*finding);
+                        Err(findings)
+                    }
+                };
+                (prefix, program)
+            })
+            .collect();
+
+        let checked = crate::artifact_set::parallel::ordered_map(&jobs, |(_, program)| {
+            program
+                .as_ref()
+                .map(|(compiled, entities)| generated_action_findings(compiled, entities))
+                .ok()
+        });
+        for (((artifact, _), (prefix, program)), checked) in batch.iter().zip(jobs).zip(checked) {
+            out.extend(prefix);
+            let findings = match program {
+                Ok((compiled, _)) => {
+                    let errors = checked.unwrap_or_default();
+                    if errors.is_empty() {
+                        coverage_findings(artifact, &compiled, views.of(artifact))
+                    } else {
+                        errors
+                    }
+                }
+                Err(findings) => findings,
+            };
+            out.extend(
+                findings
+                    .into_iter()
+                    .map(|finding| in_payload(finding, artifact)),
+            );
+        }
+    }
+    out
+}
+
+fn check_source_documents(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
     for artifact in artifacts {
         if artifact.kind() == ArtifactKind::Mapping
             && let Ok(MappingDocument::LawInterpretation(document)) =
@@ -103,53 +186,6 @@ pub(crate) fn check_mapping_artifacts_in<'a>(
             );
         }
     }
-    let mappings: Vec<(&ArtifactEnvelope, MappingIr)> = artifacts
-        .iter()
-        .filter_map(|artifact| mapping_payload(artifact).map(|mapping| (artifact, mapping)))
-        .collect();
-    if mappings.is_empty() {
-        return out;
-    }
-    let mut path_refused = false;
-    for (artifact, mapping) in &mappings {
-        let view = views.of(artifact);
-        let model = MappingModel::of(view);
-        if let Ok(model) = &model {
-            out.extend(missing_path_bindings(artifact, mapping, model, view));
-        }
-        if !path_refused {
-            let findings = path_findings(artifact, mapping, view, registry, &work);
-            path_refused = findings
-                .iter()
-                .any(|d| d.code == crate::consistency::codes::CHASE_REFUSED);
-            out.extend(findings);
-        }
-        out.extend(key_findings(artifact));
-        out.extend(dependency_findings(artifact, mapping));
-        let findings = match (&model, resolve_source(mapping, artifacts, base)) {
-            (Ok(model), Ok(source)) => {
-                match compile_checked(artifact, mapping, &source, model, view) {
-                    Ok(compiled) => coverage_findings(artifact, &compiled, view),
-                    Err(findings) => findings,
-                }
-            }
-            (Err(model_findings), _) => {
-                let mut findings = check_mapping_local(mapping);
-                findings.extend(model_findings.iter().cloned());
-                findings
-            }
-            (Ok(_), Err(finding)) => {
-                let mut findings = check_mapping_local(mapping);
-                findings.push(*finding);
-                findings
-            }
-        };
-        out.extend(
-            findings
-                .into_iter()
-                .map(|finding| in_payload(finding, artifact)),
-        );
-    }
     out
 }
 
@@ -161,7 +197,20 @@ fn missing_path_bindings(
     model: &MappingModel,
     view: &ScopedView<'_>,
 ) -> Vec<Diagnostic> {
-    use crate::entity_artifacts::{Decoded, decode_v2};
+    let declarations: Vec<_> = view
+        .pool()
+        .iter()
+        .filter_map(crate::consistency::path_equation_declaration)
+        .filter_map(|(declaration, owner, value)| {
+            let equations: Vec<norn_ir::entity::PathEquation> =
+                serde_json::from_value(serde_json::to_value(value).ok()?).ok()?;
+            (!equations.is_empty()).then_some((declaration, owner, equations))
+        })
+        .collect();
+    if declarations.is_empty() {
+        return Vec::new();
+    }
+
     let mut out = Vec::new();
     for (index, map) in mapping.maps.iter().enumerate() {
         let Some(name) = model.object_types.get(&map.target.entity) else {
@@ -172,31 +221,10 @@ fn missing_path_bindings(
         };
         let mut equations = Vec::new();
         let mut owners = BTreeSet::new();
-        for declaration in view.pool() {
-            let Decoded::Root(root) = decode_v2(declaration) else {
-                continue;
-            };
-            let norn_ir::EntityRoot::V2(root) = *root else {
-                continue;
-            };
-            if !target.lineage.contains(&root.object_type.name) {
-                continue;
-            }
-            let Some(value) = root
-                .extensions
-                .as_ref()
-                .and_then(|e| e.get(norn_ir::entity::PATH_EQUATIONS_SLOT))
-            else {
-                continue;
-            };
-            let Ok(declared) = serde_json::to_value(value)
-                .and_then(serde_json::from_value::<Vec<norn_ir::entity::PathEquation>>)
-            else {
-                continue;
-            };
-            if !declared.is_empty() {
+        for (declaration, owner, declared) in &declarations {
+            if target.lineage.contains(owner) {
                 owners.insert(declaration.artifact_id.as_str());
-                equations.extend(declared.into_iter().map(|e| e.id));
+                equations.extend(declared.iter().map(|e| e.id.as_str()));
             }
         }
         let covered = mapping.path_mappings.iter().any(|binding| {
@@ -738,12 +766,16 @@ pub fn compile_mapping_artifact(
     let model = MappingModel::of(&view).map_err(locate)?;
     let source =
         resolve_source(&document, artifacts, base).map_err(|finding| locate(vec![*finding]))?;
-    compile_checked(mapping, &document, &source, &model, &view).map_err(locate)
+    let compiled = compile_program(mapping, &document, &source, &model, &view).map_err(locate)?;
+    let errors = generated_action_findings(&compiled, &generated_action_base(&view));
+    if errors.is_empty() {
+        Ok(compiled)
+    } else {
+        Err(locate(errors))
+    }
 }
 
-/// Reuse T2/T3 admission for the generated actions. Only entity artifacts
-/// become their installed base, avoiding recursive mapping compilation.
-fn compile_checked(
+fn compile_program(
     artifact: &ArtifactEnvelope,
     mapping: &MappingIr,
     source: &SourceSchemaIr,
@@ -769,40 +801,43 @@ fn compile_checked(
             )]);
         }
     }
-    let compiled = compile_mapping(artifact, mapping, source, model)?;
-    let entities: Vec<_> = view
-        .pool()
+    compile_mapping(artifact, mapping, source, model)
+}
+
+/// Only entities enter generated action admission, which cannot recurse into mapping compilation.
+fn generated_action_base(view: &ScopedView<'_>) -> Vec<ArtifactEnvelope> {
+    view.pool()
         .iter()
         .filter(|artifact| matches!(artifact.payload, ArtifactPayload::Entity(_)))
         .cloned()
-        .collect();
-    let findings = crate::check_artifact_set(
+        .collect()
+}
+
+fn generated_action_findings(
+    compiled: &CompiledMapping,
+    entities: &[ArtifactEnvelope],
+) -> Vec<Diagnostic> {
+    crate::check_artifact_set(
         compiled.action_artifacts(),
         &crate::EntityArtifactSetContext {
             registry: &BTreeSet::new(),
-            base: &entities,
+            base: entities,
             tenant: None,
         },
-    );
-    let errors: Vec<_> = findings
-        .into_iter()
-        .filter(Diagnostic::is_error)
-        .map(|finding| {
-            error(
-                codes::UNENCODABLE_MEMBER,
-                format!(
-                    "compiled action fails {}: {}",
-                    finding.code, finding.message
-                ),
-                Span::pointer(""),
-            )
-        })
-        .collect();
-    if errors.is_empty() {
-        Ok(compiled)
-    } else {
-        Err(errors)
-    }
+    )
+    .into_iter()
+    .filter(Diagnostic::is_error)
+    .map(|finding| {
+        error(
+            codes::UNENCODABLE_MEMBER,
+            format!(
+                "compiled action fails {}: {}",
+                finding.code, finding.message
+            ),
+            Span::pointer(""),
+        )
+    })
+    .collect()
 }
 
 /// Compile every ordinary candidate `mapping` artifact (without rerunning
