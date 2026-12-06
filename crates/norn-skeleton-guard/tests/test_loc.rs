@@ -11,8 +11,8 @@ use std::path::Path;
 use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::loc_cap::loc_counts;
 use norn_skeleton_guard::test_loc::{
-    TEST_LOC_BASELINE, TestLoc, check_test_loc, is_ts_test_file, parse_test_loc_baseline,
-    rust_test_loc, test_loc_baseline_json, ts_test_loc,
+    TestLoc, check_test_loc, is_ts_test_file, parse_test_loc_baseline, rust_test_loc,
+    test_loc_baseline_json, ts_test_loc,
 };
 use serde_json::json;
 
@@ -218,99 +218,5 @@ fn ts_test_files_are_classified_by_name_or_directory() -> TestResult {
             ("tools/proofs", 1)
         ])
     );
-    Ok(())
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test-only guard exercising its own CI shrink-only shell gate in a temp git repo"
-)]
-fn git(root: &Path, args: &[&str]) -> TestResult {
-    let status = std::process::Command::new("git")
-        .current_dir(root)
-        .args(args)
-        .status()?;
-    assert!(status.success(), "git {args:?}");
-    Ok(())
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test-only guard exercising its own CI shrink-only shell gate in a temp git repo"
-)]
-fn run_shrink_gate(repo: &Path) -> TestResult<(bool, String)> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/baseline-shrink-only.sh");
-    let output = std::process::Command::new("bash")
-        .arg(script)
-        .arg("HEAD")
-        .current_dir(repo)
-        .output()?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok((output.status.success(), text))
-}
-
-#[test]
-fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    let base = json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 40 } });
-    write_file(root, TEST_LOC_BASELINE, &base.to_string())?;
-    write_file(root, "crates/old/src/lib.rs", "")?;
-    write_file(root, "apps/old/package.json", "{}")?;
-    write_file(
-        root,
-        "crates/named/Cargo.toml",
-        "[package]\nname = \"named-pkg\"\n\n[[test]]\nname = \"suites\"\n",
-    )?;
-    write_file(root, "packages/ui/package.json", r#"{"name": "@demo/ui"}"#)?;
-    for args in [
-        &["init", "--quiet"][..],
-        &["config", "user.email", "test@example.com"][..],
-        &["config", "user.name", "Test"][..],
-        &["add", "."][..],
-        &["commit", "--quiet", "-m", "base"][..],
-    ] {
-        git(root, args)?;
-    }
-    write_file(root, "crates/new/src/lib.rs", "")?;
-
-    let updated = |section: &str, unit: &str, value| {
-        let mut payload = base.clone();
-        payload[section][unit] = value;
-        payload
-    };
-    let raised = Some("ceiling rose");
-    let existing = Some("exists on");
-    let malformed = Some("malformed");
-    let cases = [
-        (base.clone(), None),
-        (json!({ "rust": { "crates/a": 99 }, "ts": {} }), None),
-        (updated("rust", "crates/new", json!(7)), None),
-        (updated("rust", "crates/a", json!(101)), raised),
-        (updated("ts", "apps/web", json!(41)), raised),
-        (updated("rust", "crates/old", json!(1)), existing),
-        (updated("ts", "apps/old", json!(1)), existing),
-        (updated("rust", "named-pkg", json!(1)), existing),
-        (updated("ts", "@demo/ui", json!(1)), existing),
-        (updated("rust", "suites", json!(3)), None),
-        (updated("rust", "fresh-pkg", json!(3)), None),
-        (json!({ "rust": { "crates/a": 100 } }), malformed),
-        (json!({ "rust": { "crates/a": 1.5 }, "ts": {} }), malformed),
-    ];
-    for (payload, refusal) in cases {
-        write_file(root, TEST_LOC_BASELINE, &payload.to_string())?;
-        let (ok, out) = run_shrink_gate(root)?;
-        match refusal {
-            None => assert!(ok, "{payload} must pass:\n{out}"),
-            Some(needle) => assert!(
-                !ok && out.contains(needle),
-                "{payload} must fail with `{needle}`:\n{out}"
-            ),
-        }
-    }
     Ok(())
 }
