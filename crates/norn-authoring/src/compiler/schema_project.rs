@@ -34,6 +34,15 @@ impl SchemaProjection<'_> {
         id: Option<String>,
     ) -> Result<Rc<SchemaNode>, CompileError> {
         match id.as_deref() {
+            Some("@norn/authoring#Norn.string") if args.is_empty() => {
+                Ok(self.mk_node(SchemaNodeKind::String, call))
+            }
+            Some("@norn/authoring#Norn.integer") if args.is_empty() => {
+                Ok(self.mk_node(SchemaNodeKind::Int, call))
+            }
+            Some("@norn/authoring#Norn.boolean") if args.is_empty() => {
+                Ok(self.mk_node(SchemaNodeKind::Boolean, call))
+            }
             Some("@norn/authoring#Norn.rate") => self.read_rate(call, args),
             Some("@norn/authoring#Norn.decimal") => self.read_decimal(call, args),
             Some("@norn/authoring#Norn.boundDecimal") => {
@@ -451,7 +460,7 @@ impl SchemaProjection<'_> {
         Ok(cost)
     }
 
-    fn bounded(
+    pub(crate) fn bounded(
         &mut self,
         schema: &SchemaNode,
         expansion: &mut ExpansionBudget,
@@ -659,7 +668,7 @@ impl SchemaProjection<'_> {
             }
             SchemaNodeKind::Union(_) => self.closed_union(schema, nullable, temporal_wire),
             SchemaNodeKind::ValueType(declared) => {
-                Self::closed_value_type(schema, declared, temporal_wire)
+                Self::closed_value_type(schema.node, declared, temporal_wire)
             }
         }
     }
@@ -728,8 +737,8 @@ impl SchemaProjection<'_> {
         ))
     }
 
-    fn closed_value_type(
-        schema: &SchemaNode,
+    pub(super) fn closed_value_type(
+        node: P<Node>,
         declared: &PropertyType,
         temporal_wire: bool,
     ) -> Result<ValueSchema, CompileError> {
@@ -753,7 +762,7 @@ impl SchemaProjection<'_> {
                 if dec.scale > 18 {
                     return Err(projection_err(
                         "closed exact sites require a scale from 0 to 18",
-                        schema.node,
+                        node,
                     ));
                 }
                 Ok(ValueSchema::exact_decimal(*dec))
@@ -774,16 +783,17 @@ impl SchemaProjection<'_> {
             | PropertyType::JsonExt
             | PropertyType::Enum { .. }
             | PropertyType::Ref { .. }) => {
-                let source_kind = match declared {
-                    PropertyType::JsonExt => "json",
-                    _ => declared.kind_name(),
+                let source_kind = if matches!(declared, PropertyType::JsonExt) {
+                    "json"
+                } else {
+                    declared.kind_name()
                 };
                 Err(projection_err(
                     format!(
                         "Norn.{source_kind} projects to EntityIR properties only; closed schemas have no {} type yet",
                         other.kind_name()
                     ),
-                    schema.node,
+                    node,
                 ))
             }
         }

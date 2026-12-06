@@ -535,18 +535,42 @@ impl Refusal {
         Self::host(format!("{error:?}"))
     }
 
-    /// If an [`norn_kernel::ActionRefusal<norn_cell::CellError>`] wraps a
-    /// `cell.verifying` or `cell.fenced` host error, return its typed refusal
-    /// directly so kernel commit paths never downgrade it to `500 commit.host`.
+    /// Classify storage availability and quantity preconditions on an authorized action.
+    /// Balance values and account identities stay private.
     #[must_use]
     pub fn from_action_host_error(
         error: &norn_kernel::ActionRefusal<norn_cell::CellError>,
     ) -> Option<Self> {
+        use norn_kernel::quantity::QuantityError;
         let norn_kernel::ActionRefusal::Decision(norn_kernel::DecisionRefusal::Host(host_error)) =
             error
         else {
             return None;
         };
+        if let norn_cell::CellError::Quantity(reason) = host_error {
+            if matches!(reason, QuantityError::StaleVersion { .. }) {
+                return Some(
+                    Self::new(
+                        StatusCode::CONFLICT,
+                        "action.quantity.stale_balance_version",
+                        "a balance changed before the posting committed",
+                        "read the balance versions again before submitting the posting",
+                    )
+                    .with_category(RefusalCategory::Conflict),
+                );
+            }
+            if matches!(reason, QuantityError::InsufficientAvailable { .. }) {
+                return Some(
+                    Self::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "action.quantity.insufficient_available",
+                        "the posting exceeds available quantity",
+                        "the account funding policy requires sufficient available quantity",
+                    )
+                    .with_category(RefusalCategory::Precondition),
+                );
+            }
+        }
         Self::cell_availability_refusal(host_error)
     }
 

@@ -112,6 +112,7 @@ pub(super) fn check_l2_composition_guards(
     check_unprovenanced_observation(artifact_id, def, ancestors, index, out);
     check_workflow_wrapper_bloat(artifact_id, def, index, out);
     check_materialized_projection(artifact_id, name, index, out);
+    check_manual_ledger(artifact_id, def, index, out);
 }
 
 fn check_bare_process_escape(
@@ -240,6 +241,120 @@ fn check_materialized_projection(
         ),
         FIX_MATERIALIZED_PROJECTION,
     ));
+}
+
+impl TypeIndex {
+    pub(super) fn index_ledger_evidence(&mut self, artifact: &norn_ir::ArtifactEnvelope) {
+        use norn_ir::{ActionRoot, ArtifactPayload, LawIR, LawModality, LawResponse};
+        if matches!(artifact.payload, ArtifactPayload::Action(_))
+            && let Some(action) = super::payload_json(artifact)
+                .and_then(|v| serde_json::from_value::<ActionRoot>(v).ok())
+            && action.quantity_effect.is_none()
+            && let Some(program) = &action.effect_program
+            && program.changes().contains(&norn_ir::WriteChange::Modified)
+        {
+            let fields = self
+                .manual_writers
+                .entry(program.target().object_kind.to_owned())
+                .or_default();
+            match program {
+                norn_ir::ActionEffectProgram::UpsertInputObject { .. } => {
+                    if let Some(properties) = action
+                        .input_schema
+                        .get("properties")
+                        .and_then(norn_ir::JsonValue::as_object)
+                    {
+                        fields.extend(properties.keys().cloned());
+                    }
+                    fields.extend(action.derive.iter().map(|derived| derived.field.clone()));
+                }
+                norn_ir::ActionEffectProgram::FireTransition { set_fields, .. } => {
+                    fields.extend(set_fields.keys().map(|id| id.0.clone()));
+                }
+                norn_ir::ActionEffectProgram::MutateParentWithRows {
+                    parent_values_field,
+                    ..
+                } => {
+                    if let Some(properties) = action
+                        .input_schema
+                        .get("properties")
+                        .and_then(norn_ir::JsonValue::as_object)
+                        .and_then(|props| props.get(parent_values_field))
+                        .and_then(norn_ir::JsonValue::as_object)
+                        .and_then(|schema| schema.get("properties"))
+                        .and_then(norn_ir::JsonValue::as_object)
+                    {
+                        fields.extend(properties.keys().cloned());
+                    }
+                }
+            }
+        }
+        if matches!(artifact.payload, ArtifactPayload::Law(_))
+            && let Some(law) =
+                super::payload_json(artifact).and_then(|v| serde_json::from_value::<LawIR>(v).ok())
+            && law.condition.is_none()
+            && law.exceptions.is_empty()
+            && matches!(law.modality, LawModality::Always {})
+            && let LawResponse::Predicate { expression } = law.response
+            && let Some((input, outputs)) =
+                crate::metric::derive::conservation_terms(expression.as_str())
+        {
+            self.conserved_fields.extend(
+                std::iter::once(input)
+                    .chain(outputs)
+                    .map(|id| (law.subject.clone(), id.0)),
+            );
+        }
+    }
+}
+
+fn check_manual_ledger(
+    artifact_id: &str,
+    def: &ObjectTypeDef,
+    index: &TypeIndex,
+    out: &mut Vec<AnchoringFinding>,
+) {
+    let name = def.name.as_str();
+    let Some(written) = index.manual_writers.get(name) else {
+        return;
+    };
+    if index.is_mapping_target(name) || index.object_satisfies_any(name, PROJECTION_EXEMPT_ANCHORS)
+    {
+        return;
+    }
+    let adjacent_posting = def.links.iter().any(|link| {
+        index
+            .objects
+            .get(link.target.as_str())
+            .is_some_and(|target| target.accounting_leg.is_some())
+    }) || index.posting_neighbors.contains(name);
+    for (i, prop) in def.properties.iter().enumerate() {
+        if !BTreeSet::contains(written, prop.id.as_str())
+            || prop.immutable_after_create.is_create_only()
+            || prop.protected
+            || prop.computed.is_some()
+            || !matches!(
+                prop.property_type.additivity(),
+                norn_ir::PropertyAdditivity::SemiAdditive {}
+            )
+            || !(prop.semantic_unit.is_some()
+                || prop
+                    .id
+                    .as_str()
+                    .split('_')
+                    .any(|word| matches!(word, "balance" | "quantity")))
+            || !(adjacent_posting
+                || BTreeSet::contains(
+                    &index.conserved_fields,
+                    &(name.to_owned(), prop.id.0.clone()),
+                ))
+        {
+            continue;
+        }
+        out.push(AnchoringFinding::new(codes::MANUAL_CONSERVED_LEDGER, "domain_anchoring", artifact_id, name, format!("/payload/objectType/properties/{i}"),
+            format!("actions maintain the semi-additive field {name}.{} alongside conservation or posting declarations", prop.id.as_str()),
+            "Declare the accounts and conserving templates with Norn.ledger. Set the writer's quantityEffect to Ledger.post(\"transfer\", { ledgerId: \"stock.book\", postingIdField: \"posting\", balanceVersionsField: \"versions\", parameters: { amount: { field: \"amount\", scale: 0 } } })."));
+    }
 }
 
 fn short_type_name(name: &str) -> &str {

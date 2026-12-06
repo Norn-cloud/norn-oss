@@ -130,6 +130,11 @@ impl FileWalk<'_> {
         let file = target_sf.file_name();
         let pinned_ok = if name == self.owner.profile.intrinsics_module {
             file == INTRINSICS_VIRTUAL_PATH && self.vfs.is_pinned_file(file)
+        } else if let Some(&(_, path, _)) = crate::vfs::AUTHORING_MODULES
+            .iter()
+            .find(|(module, _, _)| *module == name)
+        {
+            file == path && self.vfs.is_pinned_file(path)
         } else {
             self.vfs.is_pinned_file(file)
                 && self

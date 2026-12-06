@@ -97,6 +97,14 @@ impl<'de> Deserialize<'de> for WholeNumber {
     }
 }
 
+/// Decode an exact scale or precision from an envelope's numeric representation.
+pub(crate) fn deserialize_u8<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    u8::try_from(WholeNumber::deserialize(deserializer)?.0).map_err(serde::de::Error::custom)
+}
+
 /// Decode an exact IR whole number in the unsigned 32-bit range.
 pub(crate) fn deserialize_u32<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where

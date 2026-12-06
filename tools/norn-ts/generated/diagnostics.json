@@ -185,6 +185,14 @@
       "no_fix": null
     },
     {
+      "code": "anchoring.domain.manual_conserved_ledger",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "actions maintain a mutable semi-additive field on {object_type} alongside conservation or posting declarations",
+      "fix": "Declare accounts and conserving templates with Norn.ledger and bind the writer to the template with Ledger.post.",
+      "no_fix": null
+    },
+    {
       "code": "anchoring.domain.materialized_projection_object",
       "tier": "T3",
       "severity": "error",
@@ -214,6 +222,14 @@
       "severity": "error",
       "message": "domain object type {object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement",
       "fix": "Compose L2 gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement via extends/implements instead of duplicating an approval or review status lifecycle in a bespoke wrapper object.",
+      "no_fix": null
+    },
+    {
+      "code": "artifact_set.access.subtype_read_intersection",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "Read access granted on `{subtype}` also requires a grant on each governing type. Missing roles: {conflicts}",
+      "fix": "Review the listed roles on the governing types. Grant the intended direct or slice read there, or narrow the subtype grant to match.",
       "no_fix": null
     },
     {

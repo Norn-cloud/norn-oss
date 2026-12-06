@@ -11,8 +11,8 @@ use super::def_helpers::{
     ACCESS, ACTION, AGENT, APPROVAL, COMMITMENT, CONNECTOR, CompiledExample, DASHBOARD, DECISION,
     DefinitionCompiler, DefinitionSource, ECONOMIC_EVENT, FLOW, INTERFACE, LABELS, LAW, LoweredDef,
     MAPPING, MARKINGS, MODEL, NORM_MEMBERS, OBJECT_TYPES, OBSERVATION, ONTOLOGY_PACK, PACK,
-    PACK_LINK, QUESTION, RESOURCE, RetainedDefinitionDoc, SETTING, SOURCE_SCHEMA, TRANSFORM, TYPE,
-    VOCABULARY, is_definition_call, is_norm_call, object_type_auto_interface,
+    PACK_LINK, PROJECTION, QUESTION, RESOURCE, RetainedDefinitionDoc, SETTING, SOURCE_SCHEMA,
+    TRANSFORM, TYPE, VOCABULARY, is_definition_call, is_norm_call, object_type_auto_interface,
 };
 use super::types::{CompileError, EnvelopeOptions, diagnostic_for_node};
 use super::value_schema::ExpansionBudget;
@@ -30,6 +30,7 @@ struct ModuleAcc {
     artifacts: Vec<Value>,
     retained: Vec<RetainedDefinitionDoc>,
     def_count: usize,
+    has_compile_time_members: bool,
     flows: usize,
     answers: usize,
 }
@@ -47,6 +48,14 @@ impl DefinitionCompiler<'_> {
         let mut acc = ModuleAcc::default();
         for &stmt in source.as_node().statements() {
             let sk = stmt.kind();
+            if sk == Kind::ImportDeclaration
+                && matches!(
+                    stmt.as_import_declaration().module_specifier.text(),
+                    "@norn/units" | "@norn/traits"
+                )
+            {
+                acc.has_compile_time_members = true;
+            }
             if sk == Kind::ExportAssignment {
                 self.check_default_export_stmt(checker, stmt, &mut acc.flows)?;
                 continue;
@@ -74,7 +83,12 @@ impl DefinitionCompiler<'_> {
                 self.compile_module_var_decl(checker, expansion, source, d, options, &mut acc)?;
             }
         }
-        if acc.def_count == 0 && acc.retained.is_empty() && acc.answers == 0 && !allow_empty {
+        if acc.def_count == 0
+            && acc.retained.is_empty()
+            && acc.answers == 0
+            && !acc.has_compile_time_members
+            && !allow_empty
+        {
             return Err(CompileError::new(
                 "NORN-FLOW-RESULT",
                 "the module declares no Norn.type, Norn.interfaceType, Norn.action, Norn.access, Norn.decision, Norn.mapping, Norn.connector or Norn.approval definition",
@@ -146,6 +160,11 @@ impl DefinitionCompiler<'_> {
         let Some(id) = self.call_id(checker, init) else {
             return Ok(());
         };
+        if id == super::def_object::TRAIT {
+            self.validate_trait(checker, expansion, init)?;
+            acc.has_compile_time_members = true;
+            return Ok(());
+        }
         if id == QUESTION || id == DASHBOARD {
             let msg = if id == QUESTION {
                 "a Norn.question is compiled by the question compiler (`norn question`), not installed as an artifact"
@@ -177,24 +196,60 @@ impl DefinitionCompiler<'_> {
         if !is_definition_call(&id) && id != APPROVAL {
             return Ok(());
         }
-        let lowered = self.dispatch_definition(checker, expansion, &id, init, options)?;
-        acc.def_count = acc.def_count.saturating_add(1);
-        let aid = lowered
-            .artifact
-            .get("artifactId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        acc.artifacts.push(lowered.artifact);
-        if let Some(labels) = lowered.labels {
-            acc.artifacts.push(labels);
+        let artifacts = self.expand_definition(checker, expansion, &id, init, options)?;
+        if id == PROJECTION {
+            let Some(&meta) = init.as_call_expression().arguments().nodes().first() else {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "expected projection metadata",
+                    init,
+                ));
+            };
+            let meta = self.record(checker, meta)?;
+            if let Some(questions) = meta.get("questions") {
+                let mut names = acc.retained.iter().map(|doc| doc.id.clone()).collect();
+                for handle in self.list(checker, questions)? {
+                    let call = self.deref(checker, handle)?;
+                    if call.kind() != Kind::CallExpression
+                        || self.call_id(checker, call).as_deref() != Some(QUESTION)
+                    {
+                        return Err(CompileError::new(
+                            "NORN-FLOW-LITERAL",
+                            "expected a Norn.question handle",
+                            handle,
+                        ));
+                    }
+                    let payload =
+                        self.compile_one_question(checker, expansion, call, &mut names)?;
+                    let name = payload
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            CompileError::new("NORN-FLOW-LITERAL", "question needs a name", handle)
+                        })?
+                        .to_owned();
+                    acc.retained.push(RetainedDefinitionDoc {
+                        kind: "question".into(),
+                        id: name,
+                        payload,
+                    });
+                }
+            }
         }
-        if let Some(at) = lowered.at {
-            self.source_map.push(DefinitionSource {
-                artifact_id: aid,
-                pointer: String::new(),
-                at,
-            });
+        acc.def_count = acc.def_count.saturating_add(1);
+        for (artifact, at) in artifacts {
+            if let Some(at) = at {
+                self.source_map.push(DefinitionSource {
+                    artifact_id: artifact
+                        .get("artifactId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    pointer: String::new(),
+                    at,
+                });
+            }
+            acc.artifacts.push(artifact);
         }
         Ok(())
     }
@@ -223,6 +278,29 @@ impl DefinitionCompiler<'_> {
         Ok(())
     }
 
+    pub(super) fn expand_definition(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        id: &str,
+        call: P<Node>,
+        options: &EnvelopeOptions,
+    ) -> Result<Vec<(Value, Option<super::flow_source_map::SourceLocation>)>, CompileError> {
+        let definitions = if id == super::def_helpers::OBJECT {
+            self.compile_object(checker, expansion, call, options)?
+        } else {
+            vec![self.dispatch_definition(checker, expansion, id, call, options)?]
+        };
+        let mut artifacts = Vec::new();
+        for definition in definitions {
+            artifacts.push((definition.artifact, definition.at.clone()));
+            if let Some(labels) = definition.labels {
+                artifacts.push((labels, definition.at));
+            }
+        }
+        Ok(artifacts)
+    }
+
     pub(crate) fn dispatch_definition(
         &mut self,
         checker: &mut Checker,
@@ -233,6 +311,7 @@ impl DefinitionCompiler<'_> {
     ) -> Result<LoweredDef, CompileError> {
         match id {
             SOURCE_SCHEMA => self.compile_source_schema(checker, expansion, call, options),
+            super::def_helpers::LEDGER => self.compile_ledger(checker, expansion, call, options),
             ONTOLOGY_PACK => self.compile_ontology_pack(checker, expansion, call, options),
             PACK_LINK => self.compile_pack_link(checker, expansion, call, options),
             PACK => self.compile_pack(checker, expansion, call, options),
@@ -252,7 +331,7 @@ impl DefinitionCompiler<'_> {
             CONNECTOR => self.compile_connector(checker, expansion, call, options),
             MAPPING => self.compile_mapping(checker, expansion, call, options),
             LAW => self.compile_law(checker, expansion, call, options),
-            TRANSFORM => self.compile_transform(checker, expansion, call, options),
+            TRANSFORM | PROJECTION => self.compile_transform(checker, expansion, call, options),
             SETTING => self.compile_setting(checker, expansion, call, options),
             LABELS => self.compile_labels(checker, expansion, call, options),
             MODEL => self.compile_model(checker, expansion, call, options),

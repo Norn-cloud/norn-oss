@@ -28,6 +28,7 @@ const MAX_CANONICAL_JSON_DEPTH: usize = 256;
 /// import closures, manifest batches, and retained outputs.
 #[derive(Clone, Debug)]
 pub(crate) struct InvocationBudget {
+    pub(super) questions: Option<Vec<norn_authoring::RetainedDefinitionDoc>>,
     max_scanned_entries: usize,
     scanned_entries: usize,
     max_accepted_files: usize,
@@ -52,6 +53,7 @@ impl InvocationBudget {
             bytes_read: 0,
             max_output_bytes: MAX_OUTPUT_BYTES,
             retained_output_bytes: 0,
+            questions: None,
         }
     }
 
@@ -74,6 +76,7 @@ impl InvocationBudget {
             bytes_read: 0,
             max_output_bytes,
             retained_output_bytes: 0,
+            questions: None,
         }
     }
 

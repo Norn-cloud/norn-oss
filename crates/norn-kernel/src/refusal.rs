@@ -38,6 +38,7 @@ use crate::cell_host::{CommitError, FactKey};
 use crate::decider::StepError;
 use crate::decision_commit::DecisionRefusal;
 use crate::limits::IngressLimitExceeded;
+use crate::receipt_binding::ReceiptRefusal;
 
 /// The category of a refusal: what the caller can do about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -170,6 +171,7 @@ impl<X> CommitError<X> {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::ClassifiedLinkMutation => "commit.classified_link_mutation",
             Self::IdentityReuse => norn_checker::IDENTITY_REUSE,
             Self::IdentityCollision { .. } => norn_checker::IDENTITY_COLLISION,
             Self::ImmutableObject { .. } => "commit.immutable_object",
@@ -178,9 +180,7 @@ impl<X> CommitError<X> {
             }
             Self::DuplicateKey { .. } => "commit.duplicate_key",
             Self::NotPending { .. } => "commit.not_pending",
-            Self::ReceiptNotAccepted { .. } => {
-                crate::receipt_binding::ReceiptRefusal::NotAccepted.code()
-            }
+            Self::ReceiptNotAccepted { .. } => ReceiptRefusal::NotAccepted.code(),
             Self::Conflict { .. } => "commit.conflict",
             Self::DuplicateLink { .. } => "commit.duplicate_link",
             Self::IdentifierTooLong { .. } => "commit.identifier_too_long",
@@ -219,9 +219,7 @@ impl<X> CommitError<X> {
     pub const fn category(&self) -> RefusalCategory {
         match self {
             Self::Law { reason, .. } => law_category(reason),
-            Self::ReceiptNotAccepted { .. } => {
-                crate::receipt_binding::ReceiptRefusal::NotAccepted.category()
-            }
+            Self::ReceiptNotAccepted { .. } => ReceiptRefusal::NotAccepted.category(),
             Self::AtomicBoundary { .. }
             | Self::AtomicDeliveryBoundary { .. }
             | Self::DuplicateKey { .. }
@@ -242,7 +240,8 @@ impl<X> CommitError<X> {
             | Self::LinkConflict { .. }
             | Self::LinkReadConflict { .. }
             | Self::PredicateReadConflict { .. } => RefusalCategory::Conflict,
-            Self::IdentityReuse
+            Self::ClassifiedLinkMutation
+            | Self::IdentityReuse
             | Self::IdentityCollision { .. }
             | Self::ImmutableObject { .. }
             | Self::DanglingLink { .. }
@@ -358,7 +357,8 @@ impl<X> DecisionRefusal<X> {
     pub const fn category(&self) -> RefusalCategory {
         match self {
             Self::Law { reason, .. } => law_category(reason),
-            Self::IdentityReuse
+            Self::ClassifiedLinkMutation
+            | Self::IdentityReuse
             | Self::IdentityCollision { .. }
             | Self::GuardFalse { .. }
             | Self::GuardError { .. }
@@ -649,7 +649,8 @@ impl<X> DecisionRefusal<X> {
                     diagnostic.map(|_| "decision.guard_error"),
                 ),
             )),
-            Self::IdentityReuse
+            Self::ClassifiedLinkMutation
+            | Self::IdentityReuse
             | Self::IdentityCollision { .. }
             | Self::AtomicBoundary { .. }
             | Self::AtomicDeliveryBoundary { .. }

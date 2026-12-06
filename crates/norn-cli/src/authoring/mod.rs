@@ -619,14 +619,15 @@ fn compile_path_to_json(
     }
 }
 
-/// Compiles a `.ts` file, directory, or `norn.json` project into a canonical JSON artifact array.
-pub(crate) fn compile_source_artifacts(
-    path: &Path,
-    org: &str,
-    env: &str,
-) -> Result<String, AuthoringFailure> {
+/// Compile the artifacts and retained questions of one embedded-cell pack together.
+pub(crate) fn compile_local_pack(
+    args: &CompileArgs,
+    boundary_root: Option<&Path>,
+) -> Result<(String, Vec<norn_authoring::RetainedDefinitionDoc>), AuthoringFailure> {
     let mut budget = InvocationBudget::new();
-    compile_path_to_json(path, org, env, false, None, None, &mut budget)
+    budget.questions = Some(Vec::new());
+    let artifacts = compile_scope::compile_with_budget(args, boundary_root, &mut budget)?;
+    Ok((artifacts, budget.questions.take().unwrap_or_default()))
 }
 
 /// Compiles a `.ts` authoring file or directory to a canonical JSON artifact array.

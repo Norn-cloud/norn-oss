@@ -94,6 +94,20 @@ fn step_variants_schema() -> Vec<Value> {
         "properties":{"op":{"const":"assert_invariant"},"type":{"type":"string"},
             "expr":{"type":"string"},"holds":{"type":"boolean"}}
     }));
+    let question = step_schema(
+        "question",
+        &[(
+            "question",
+            json!({"oneOf":[{"type":"string"},{"type":"object"}]}),
+        )],
+        &["op", "question"],
+        &[("outputContains", json!({"type":"object"}))],
+    );
+    let action = action_step_schema();
+    variants.push(json!({"title":"fork","type":"object","additionalProperties":false,
+        "required":["op","world","steps"],"properties":{"op":{"const":"fork"},"world":{"type":"string"},
+        "atCommit":{"type":"integer","minimum":0},"steps":{"type":"array","minItems":1,"maxItems":256,"items":{"oneOf":[action,question]}}}}));
+    variants.push(question);
     variants
 }
 
@@ -170,48 +184,52 @@ fn definition_step_schemas() -> Vec<Value> {
     ]
 }
 
+fn action_step_schema() -> Value {
+    step_schema(
+        "action",
+        &[
+            ("actionId", json!({ "type": "string" })),
+            ("idempotencyKey", json!({ "type": "string" })),
+            ("version", json!({ "type": "integer", "minimum": 0 })),
+            (
+                "input",
+                json!({ "description": "Action input JSON value." }),
+            ),
+            (
+                "receiptInputs",
+                json!({
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "description": "Input field to the digest of a receipt bound by `as` in an earlier retain_function_receipt step."
+                }),
+            ),
+            (
+                "uploadInputs",
+                json!({
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string", "pattern": "^.+\\.(uploadId|sha256|size)$"
+                    },
+                    "description": "Input field to an earlier upload's metadata, e.g. fixture.uploadId."
+                }),
+            ),
+        ],
+        &["op", "actionId", "idempotencyKey", "input"],
+        &[
+            ("assertReceipt", json!({ "type": "boolean" })),
+            ("pending", json!({"type":"boolean"})),
+            ("replayed", json!({ "type": "boolean" })),
+            ("objectType", json!({ "type": "string" })),
+            ("objectId", json!({ "type": "string" })),
+            ("version", json!({ "type": "integer", "minimum": 0 })),
+            ("outputContains", json!({ "type": "object" })),
+        ],
+    )
+}
+
 fn runtime_step_schemas() -> Vec<Value> {
     vec![
-        step_schema(
-            "action",
-            &[
-                ("actionId", json!({ "type": "string" })),
-                ("idempotencyKey", json!({ "type": "string" })),
-                ("version", json!({ "type": "integer", "minimum": 0 })),
-                (
-                    "input",
-                    json!({ "description": "Action input JSON value." }),
-                ),
-                (
-                    "receiptInputs",
-                    json!({
-                        "type": "object",
-                        "additionalProperties": { "type": "string" },
-                        "description": "Input field to the digest of a receipt bound by `as` in an earlier retain_function_receipt step."
-                    }),
-                ),
-                (
-                    "uploadInputs",
-                    json!({
-                        "type": "object",
-                        "additionalProperties": {
-                            "type": "string", "pattern": "^.+\\.(uploadId|sha256|size)$"
-                        },
-                        "description": "Input field to an earlier upload's metadata, e.g. fixture.uploadId."
-                    }),
-                ),
-            ],
-            &["op", "actionId", "idempotencyKey", "input"],
-            &[
-                ("assertReceipt", json!({ "type": "boolean" })),
-                ("pending", json!({"type":"boolean"})),
-                ("replayed", json!({ "type": "boolean" })),
-                ("objectType", json!({ "type": "string" })),
-                ("objectId", json!({ "type": "string" })),
-                ("version", json!({ "type": "integer", "minimum": 0 })),
-                ("outputContains", json!({ "type": "object" })),
-            ],
-        ),
+        action_step_schema(),
         step_schema(
             "get_object",
             &[

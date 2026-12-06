@@ -92,6 +92,10 @@
     "fix": "Extend an L2 foundation type or implement a concrete REA/domain interface (such as core.EconomicEvent, core.Resource, core.Commitment, core.TimeInterval, core.Agent, core.Observation, gov.Approval, or agree.Agreement) instead of anchoring solely to bare core.Process."
   },
   {
+    "code": "anchoring.domain.manual_conserved_ledger",
+    "fix": "Declare accounts and conserving templates with Norn.ledger and bind the writer to the template with Ledger.post."
+  },
+  {
     "code": "anchoring.domain.materialized_projection_object",
     "fix": "Replace this materialized read-only projection object with a declarative View, Transform, Question, or Fork, or anchor it to a write-backed REA, Commitment, or Evidence type."
   },
@@ -106,6 +110,10 @@
   {
     "code": "anchoring.domain.workflow_wrapper_bloat",
     "fix": "Compose L2 gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement via extends/implements instead of duplicating an approval or review status lifecycle in a bespoke wrapper object."
+  },
+  {
+    "code": "artifact_set.access.subtype_read_intersection",
+    "fix": "Review the listed roles on the governing types. Grant the intended direct or slice read there, or narrow the subtype grant to match."
   },
   {
     "code": "artifact_set.action.compensation_cycle",

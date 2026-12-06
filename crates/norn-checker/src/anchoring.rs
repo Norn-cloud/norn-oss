@@ -65,6 +65,8 @@ pub mod codes {
     pub const UNPROVENANCED_OBSERVATION: &str = "anchoring.domain.unprovenanced_observation";
     /// A bespoke workflow wrapper object duplicates approval/review lifecycles without composing L2 governance/commitment types.
     pub const WORKFLOW_WRAPPER_BLOAT: &str = "anchoring.domain.workflow_wrapper_bloat";
+    /// An action maintains a semi-additive field alongside ledger-shaped evidence.
+    pub const MANUAL_CONSERVED_LEDGER: &str = "anchoring.domain.manual_conserved_ledger";
     /// A materialized read-only projection/snapshot object lacks a write-backed REA, Commitment, or Evidence anchor.
     pub const MATERIALIZED_PROJECTION_OBJECT: &str =
         "anchoring.domain.materialized_projection_object";
@@ -179,7 +181,11 @@ impl AnchoringFinding {
     pub fn to_diagnostic(&self) -> Diagnostic {
         Diagnostic {
             code: DiagnosticCode::new(self.code.clone()),
-            severity: DiagnosticSeverity::Error,
+            severity: if self.code == codes::MANUAL_CONSERVED_LEDGER {
+                DiagnosticSeverity::Warning
+            } else {
+                DiagnosticSeverity::Error
+            },
             message: self.message.clone(),
             span: Some(Span::pointer(self.pointer.clone())),
             artifact_id: Some(self.artifact_id.clone()),
@@ -199,10 +205,10 @@ pub struct AnchoringReport {
 }
 
 impl AnchoringReport {
-    /// Whether zero capability or domain-anchoring violations were detected.
+    /// Whether the report permits admission, including reports with advisory findings.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.findings.is_empty()
+        !self.diagnostics.iter().any(Diagnostic::is_error)
     }
 
     /// Canonical `norn-checker/anchoring@1` JSON value.
@@ -303,6 +309,9 @@ pub(super) struct TypeIndex {
     object_by_artifact_id: BTreeMap<String, String>,
     interface_by_artifact_id: BTreeMap<String, String>,
     mapping_targets: BTreeSet<String>,
+    manual_writers: BTreeMap<String, BTreeSet<String>>,
+    posting_neighbors: BTreeSet<String>,
+    conserved_fields: BTreeSet<(String, String)>,
 }
 
 impl TypeIndex {
@@ -313,6 +322,9 @@ impl TypeIndex {
             object_by_artifact_id: BTreeMap::new(),
             interface_by_artifact_id: BTreeMap::new(),
             mapping_targets: BTreeSet::new(),
+            manual_writers: BTreeMap::new(),
+            posting_neighbors: BTreeSet::new(),
+            conserved_fields: BTreeSet::new(),
         };
         for artifact in base.iter().chain(artifacts) {
             if let Decoded::Root(root) = decode_v2(artifact) {
@@ -322,6 +334,15 @@ impl TypeIndex {
                         index
                             .object_by_artifact_id
                             .insert(artifact.artifact_id.clone(), name.clone());
+                        if entity.object_type.accounting_leg.is_some() {
+                            index.posting_neighbors.extend(
+                                entity
+                                    .object_type
+                                    .links
+                                    .iter()
+                                    .map(|link| link.target.0.clone()),
+                            );
+                        }
                         index.objects.insert(name, entity.object_type);
                     }
                     EntityRoot::V2Interface(iface) => {
@@ -339,6 +360,7 @@ impl TypeIndex {
             }
         }
         for artifact in base.iter().chain(artifacts) {
+            index.index_ledger_evidence(artifact);
             if matches!(artifact.payload, ArtifactPayload::Mapping(_))
                 && let Some(mapping) =
                     payload_json(artifact).and_then(|v| serde_json::from_value::<MappingIr>(v).ok())
@@ -891,6 +913,46 @@ mod tests {
         assert_eq!(hits(&[bloat], &[], codes::WORKFLOW_WRAPPER_BLOAT), 1);
         assert_eq!(hits(&[snap], &[], codes::MATERIALIZED_PROJECTION_OBJECT), 1);
         assert!(analyze_anchoring(&[prov_obs, good_req, good_audit], &[]).is_clean());
+        Ok(())
+    }
+
+    #[test]
+    fn manual_ledger_requires_writer_and_conservation_evidence() -> TestResult {
+        let ledger_field = |anchor: &str| {
+            env(
+                "acme.Stock.entity",
+                "entity",
+                &format!(
+                    r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.Stock","implements":["{anchor}"],"properties":[{{"id":"balance","type":{{"kind":"decimal","scale":0,"additivity":{{"kind":"semi_additive"}}}}}}]}}}}"#
+                ),
+            )
+        };
+        let conserved = env(
+            "acme.conserved",
+            "law",
+            r#"{"lawVersion":"0.1","id":"acme.conserved","owner":"acme","severity":"error","rationale":"partition total","provenance":{"source":"authoring_sdk"},"scope":{"root":{"kind":"company","id":"acme"},"objectTypes":["acme.Stock"]},"subject":"acme.Stock","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.balance == self.available + self.reserved"}}"#,
+        )?;
+        let writer = env(
+            "acme.mutate",
+            "action",
+            r#"{"actionId":"acme.mutate","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","properties":{"balance":{"type":"string"}}},"outputSchema":{},"writes":[{"entityKind":"acme.Stock","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"acme.Stock","objectIdField":"id","entityArtifactId":"acme.Stock.entity","entityArtifactVersion":"0.1.0"}}"#,
+        )?;
+        let manual = codes::MANUAL_CONSERVED_LEDGER;
+        let stock = ledger_field("core.Agent")?;
+        assert_eq!(
+            hits(
+                std::slice::from_ref(&stock),
+                std::slice::from_ref(&writer),
+                manual
+            ),
+            0
+        );
+        let evidence = [writer, conserved];
+        assert_eq!(hits(&[stock], &evidence, manual), 1);
+        assert_eq!(
+            hits(&[ledger_field("core.Evidence")?], &evidence, manual),
+            0
+        );
         Ok(())
     }
 }

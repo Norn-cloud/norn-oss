@@ -35,32 +35,56 @@ pub(crate) struct PackArgs {
     project: PathBuf,
 }
 
+#[derive(Debug, Args)]
+pub(crate) struct AddArgs {
+    #[command(flatten)]
+    options: AddOptions,
+    #[arg(
+        long,
+        default_value = ".",
+        help = "Norn project directory holding norn.json and norn-packs.lock.json"
+    )]
+    project: PathBuf,
+}
+
+impl From<AddArgs> for PackArgs {
+    fn from(args: AddArgs) -> Self {
+        Self {
+            command: PackCommand::Add(args.options),
+            project: args.project,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct AddOptions {
+    #[arg(help = "Pack name in the upstream norn-packs.json index")]
+    pack: String,
+    #[arg(
+            long,
+            default_value = DEFAULT_REPOSITORY,
+            help = "Upstream: owner/name on GitHub, an https:// URL, a file:// URL, or a path starting with /, ./ or ../"
+        )]
+    from: String,
+    #[arg(
+        long = "ref",
+        default_value = "main",
+        help = "Upstream branch, tag or commit"
+    )]
+    reference: String,
+    #[arg(
+        long,
+        help = "Directory for the copy, relative to the project (default packs/<pack>)"
+    )]
+    to: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 enum PackCommand {
     #[command(
         about = "Copy an upstream pack into this project and lock the upstream files it came from"
     )]
-    Add {
-        #[arg(help = "Pack name in the upstream norn-packs.json index")]
-        pack: String,
-        #[arg(
-            long,
-            default_value = DEFAULT_REPOSITORY,
-            help = "Upstream: owner/name on GitHub, an https:// URL, a file:// URL, or a path starting with /, ./ or ../"
-        )]
-        from: String,
-        #[arg(
-            long = "ref",
-            default_value = "main",
-            help = "Upstream branch, tag or commit"
-        )]
-        reference: String,
-        #[arg(
-            long,
-            help = "Directory for the copy, relative to the project (default packs/<pack>)"
-        )]
-        to: Option<String>,
-    },
+    Add(AddOptions),
     #[command(about = "Show upstream changes since the lock next to the local edits; never writes")]
     Diff {
         #[arg(help = "Locked pack name")]
@@ -107,12 +131,12 @@ pub(crate) fn execute(args: &PackArgs) -> CommandOutput {
     let result = upstream::cache_root().and_then(|cache| {
         let root = store::project_root(&args.project)?;
         match &args.command {
-            PackCommand::Add {
+            PackCommand::Add(AddOptions {
                 pack,
                 from,
                 reference,
                 to,
-            } => add(&root, &cache, pack, from, reference, to.as_deref()),
+            }) => add(&root, &cache, pack, from, reference, to.as_deref()),
             PackCommand::Diff { pack, reference } => {
                 diff(&root, &cache, pack, reference.as_deref())
             }

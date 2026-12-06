@@ -163,18 +163,21 @@ impl LocalPolicy {
     /// The snapshot bound for this cell's current operation, else the cell's
     /// cached snapshot. A poisoned cache fails closed.
     fn snapshot(&self) -> Arc<PolicySnapshot> {
-        let bound = ACTIVE_AUTHORITY.with(|active| {
+        self.bound_snapshot().unwrap_or_else(|| {
+            self.policies.read().map_or_else(
+                |_poisoned| Arc::new(PolicySnapshot::fail_closed()),
+                |cached| Arc::clone(&cached),
+            )
+        })
+    }
+
+    fn bound_snapshot(&self) -> Option<Arc<PolicySnapshot>> {
+        ACTIVE_AUTHORITY.with(|active| {
             active
                 .borrow()
                 .as_ref()
                 .filter(|bound| Arc::ptr_eq(&bound.slot, &self.policies))
                 .map(|bound| Arc::clone(&bound.snapshot))
-        });
-        bound.unwrap_or_else(|| {
-            self.policies.read().map_or_else(
-                |_poisoned| Arc::new(PolicySnapshot::fail_closed()),
-                |cached| Arc::clone(&cached),
-            )
         })
     }
 
@@ -195,6 +198,11 @@ impl LocalPolicy {
 }
 
 impl Authorizer for LocalPolicy {
+    fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
+        self.bound_snapshot()
+            .is_some_and(|snapshot| snapshot.supports_reference_lineage(action))
+    }
+
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         if request.scope != &self.scope {
             #[cfg(feature = "scenario-harness")]
@@ -261,6 +269,10 @@ impl Authorizer for LocalPolicy {
             );
             return Err(read_denied());
         };
+        #[cfg(feature = "scenario-harness")]
+        if request.access.context().contains_key(DENIED_QUESTION_ROW) {
+            return Err(read_denied());
+        }
         let resource = request.access.resource();
         if request.access.scope() != Some(&resource.scope)
             || resource.scope.org != self.scope.org_id
@@ -497,6 +509,19 @@ pub(super) fn build_read_access(
     object_type: &str,
     row: Option<&ObjectRecord>,
 ) -> norn_kernel::authz::AccessRequest {
+    let (ty, id) = row.map_or((object_type, object_type), |record| {
+        (record.object_type.as_str(), record.id.as_str())
+    });
+    read_resource(scope, actor, capability, ty, id, BTreeMap::new())
+}
+fn read_resource(
+    scope: &CellScope,
+    actor: &str,
+    capability: ReadCapability,
+    ty: &str,
+    id: &str,
+    context: BTreeMap<String, norn_kernel::authz::AttrValue>,
+) -> norn_kernel::authz::AccessRequest {
     let key = ScopeKey {
         org: scope.org_id.clone(),
         environment: Some(scope.environment_id.clone()),
@@ -504,22 +529,18 @@ pub(super) fn build_read_access(
         workspace: None,
         business_unit: None,
     };
-    let (res_type, res_id) = row.map_or_else(
-        || (object_type.to_owned(), object_type.to_owned()),
-        |record| (record.object_type.clone(), record.id.clone()),
-    );
     norn_kernel::authz::AccessRequest::new(
         &VerifiedPrincipal::new(actor, ActorKind::User, None, Vec::new(), BTreeMap::new()),
         Some(key.clone()),
         read_capability_name(capability),
         "norn.read",
         ResourceInput {
-            object_type: res_type,
-            id: res_id,
+            object_type: ty.into(),
+            id: id.into(),
             scope: key,
             attributes: BTreeMap::new(),
         },
-        BTreeMap::new(),
+        context,
         Binding::Unbound(UnboundProfile::HostedRead),
     )
 }
@@ -670,5 +691,79 @@ impl QuestionRuntime<NativeEngine> for LocalDisclosure {
             object_type,
             None,
         ))
+    }
+}
+
+/// A negative verdict from the frozen row policy. The evaluator treats a denied
+/// read as an invisible row and reserves mapping errors for invalid identities.
+#[cfg(feature = "scenario-harness")]
+const DENIED_QUESTION_ROW: &str = "norn.question.row_denied";
+
+/// Frozen policy used to check every source row of a scenario question.
+#[cfg(feature = "scenario-harness")]
+pub(super) struct ScenarioReadPolicy(pub(super) Arc<PolicySnapshot>);
+
+#[cfg(feature = "scenario-harness")]
+impl crate::question_routes::revision::RevisionAccess for ScenarioReadPolicy {
+    /// Authorize a collection or row. Relation conditions require a committed witness.
+    fn request(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        resource: crate::question_routes::revision::ReadResource<'_>,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        let ty = resource.object_type;
+        let values = resource.values;
+        let active = LocalPolicy::active_matching(Some(actor)).ok_or_else(read_denied)?;
+        let stage = values.map_or(
+            EvalStage::ReadCollection {
+                scope,
+                target_type: ty,
+                defer_relations: false,
+            },
+            |record| EvalStage::Read {
+                scope,
+                target_type: ty,
+                target_values: Some(record),
+                relations: None,
+            },
+        );
+        let verdict = self.0.authorize_read(&active, ty, &stage);
+        let mut context = BTreeMap::new();
+        if values.is_some() && verdict.is_err() {
+            context.insert(
+                DENIED_QUESTION_ROW.to_owned(),
+                norn_kernel::authz::AttrValue::Bool(true),
+            );
+        } else {
+            verdict?;
+        }
+        Ok(read_resource(
+            scope,
+            actor,
+            capability,
+            ty,
+            resource.id,
+            context,
+        ))
+    }
+    fn collection(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        self.request(
+            scope,
+            actor,
+            capability,
+            crate::question_routes::revision::ReadResource {
+                object_type,
+                id: object_type,
+                values: None,
+            },
+        )
     }
 }

@@ -29,7 +29,7 @@ macro_rules! rehost {
 /// The refusal without its host error, or the host error itself.
 fn without_host<X>(error: CommitError<X>) -> Result<CommitError<Infallible>, X> {
     Ok(rehost!(error;
-        IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed }, ImmutableObject { key },
+        ClassifiedLinkMutation, IdentityReuse, AtomicBoundary { key }, AtomicDeliveryBoundary { consumed }, ImmutableObject { key },
         LifecycleInitialization { key, refusal },
         Law { key, reason }, IdentityCollision { owner, key, conflicts },
         OwnedRowsProtected { key }, DuplicateKey { key }, NotPending { consumed }, ReceiptNotAccepted { consumed },

@@ -1,13 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "BusinessPackPayload",
-  "description": "The payload of a `business_pack` artifact: a composition pack\n(`packKind: \"composition\"`, or omitted by IR `0.1` packs; `provides`,\n`artifacts`), an ontology pack (`packKind: \"ontology\"`; `sources`,\n`terms`, `mappings`, `shapes`) or a link pack (`packKind: \"link\"`;\n`fromPack`, `toPack`, `correspondences`, `residuals`).",
+  "description": "A composition, ontology, link or quantity ledger business pack.",
   "oneOf": [
     {
       "$ref": "#/$defs/OntologyPackRoot"
     },
     {
       "$ref": "#/$defs/OntologyLinkRoot"
+    },
+    {
+      "$ref": "#/$defs/QuantityLedgerRoot"
     },
     {
       "$ref": "#/$defs/CompositionPackRoot"
@@ -154,6 +157,303 @@
             "$ref": "#/$defs/JsonValue"
           }
         }
+      ]
+    },
+    "LedgerAccountIr": {
+      "description": "One pack-local posting account and the open unit identifiers it admits.\n\nAccounts do not encode monetary debit/credit assumptions. The same closed\nmachinery can conserve currency, mass, energy, inventory, carbon, or any\nother declared unit.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "allowedUnitIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "funding": {
+          "description": "Explicit funding semantics; omitted authoring values mean gross.",
+          "$ref": "#/$defs/LedgerFundingPolicy",
+          "default": "gross"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "accountId",
+        "allowedUnitIds"
+      ]
+    },
+    "LedgerFundingPolicy": {
+      "description": "Closed, checker-admitted funding semantics within one conserved partition.",
+      "oneOf": [
+        {
+          "description": "Every outgoing leg must be independently funded before this vector.",
+          "type": "string",
+          "const": "gross"
+        },
+        {
+          "description": "Only this vector's incoming legs in the same partition may fund outgoing.",
+          "type": "string",
+          "const": "net"
+        }
+      ]
+    },
+    "LedgerLayerIr": {
+      "description": "One closed pack-local balance layer, such as posted or pending.",
+      "type": "object",
+      "properties": {
+        "layerId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "layerId"
+      ]
+    },
+    "LedgerLegIr": {
+      "description": "One signed leg. Positive and negative coefficients encode the two sides of\na conservation equation; no implicit debit/credit sign is introduced.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "amount": {
+          "$ref": "#/$defs/LinearAmountIr"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "legId": {
+          "type": "string"
+        },
+        "unitId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "legId",
+        "accountId",
+        "unitId",
+        "layer",
+        "amount"
+      ]
+    },
+    "LedgerOntologyArtifactPin": {
+      "description": "Exact immutable ontology artifact identity admitted by this ledger pack.\n\nThe ledger checker does not interpret OWL, follow mappings, or infer a\nconversion. An outer promotion boundary must establish that this pin names\nan admitted ontology artifact; this checker only makes the pin mandatory\nand binds it into every downstream digest and certificate.",
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "artifactSha256": {
+          "type": "string"
+        },
+        "artifactVersion": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "artifactVersion",
+        "artifactSha256"
+      ]
+    },
+    "LedgerPackIr": {
+      "description": "Minimal declarative input required to check quantity conservation.",
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerAccountIr"
+          }
+        },
+        "irVersion": {
+          "type": "string"
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerLayerIr"
+          }
+        },
+        "ontologyArtifact": {
+          "description": "Exact promoted ontology artifact whose term identities this pack uses.",
+          "$ref": "#/$defs/LedgerOntologyArtifactPin"
+        },
+        "packId": {
+          "type": "string"
+        },
+        "templates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerTemplateIr"
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerUnitIr"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "irVersion",
+        "packId",
+        "ontologyArtifact",
+        "units",
+        "accounts",
+        "layers",
+        "templates"
+      ]
+    },
+    "LedgerParameterIr": {
+      "description": "Declared exact input range. Bounds are canonical signed decimal strings\ncontaining the unscaled integer at `scale`.",
+      "type": "object",
+      "properties": {
+        "maxUnscaled": {
+          "type": "string"
+        },
+        "minUnscaled": {
+          "type": "string"
+        },
+        "parameterId": {
+          "type": "string"
+        },
+        "scale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parameterId",
+        "scale",
+        "minUnscaled",
+        "maxUnscaled"
+      ]
+    },
+    "LedgerTemplateIr": {
+      "description": "A fixed-arity transaction template and its typed parameters.",
+      "type": "object",
+      "properties": {
+        "legs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerLegIr"
+          }
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LedgerParameterIr"
+          }
+        },
+        "templateId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "templateId",
+        "parameters",
+        "legs"
+      ]
+    },
+    "LedgerUnitIr": {
+      "description": "One pack-local conserved base unit.",
+      "type": "object",
+      "properties": {
+        "precision": {
+          "description": "Number of base-10 fractional digits in the canonical stored amount.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "quantityKindTermId": {
+          "description": "Exact ontology term identifying the conserved quantity kind/dimension.",
+          "type": "string"
+        },
+        "unitId": {
+          "type": "string"
+        },
+        "unitTermId": {
+          "description": "Exact ontology term identifying the representation unit.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "unitId",
+        "unitTermId",
+        "quantityKindTermId",
+        "precision"
+      ]
+    },
+    "LinearAmountIr": {
+      "description": "A normalized-source linear expression before scale alignment.\n\nIts real value is `constant + sum(coefficient_i * parameter_i)`. Each\ninteger field is encoded as a canonical decimal string and interpreted at\nits adjacent scale. Only exact power-of-ten upscaling is admitted in v1;\ndivision and rounding never occur.",
+      "type": "object",
+      "properties": {
+        "constantScale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "constantUnscaled": {
+          "type": "string"
+        },
+        "resultScale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "terms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LinearTermIr"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resultScale",
+        "constantUnscaled",
+        "constantScale",
+        "terms"
+      ]
+    },
+    "LinearTermIr": {
+      "description": "One exact linear coefficient applied to a declared template parameter.",
+      "type": "object",
+      "properties": {
+        "coefficientScale": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "coefficientUnscaled": {
+          "type": "string"
+        },
+        "parameterId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parameterId",
+        "coefficientUnscaled",
+        "coefficientScale"
       ]
     },
     "LinkResidual": {
@@ -622,7 +922,7 @@
       ]
     },
     "PackArtifactKind": {
-      "description": "Artifact kinds a composition pack may contain (not `derived`).",
+      "description": "Artifact kinds a composition pack may contain.",
       "oneOf": [
         {
           "type": "string",
@@ -664,6 +964,11 @@
           "description": "A typed predictive model (`ModelIR`).",
           "type": "string",
           "const": "model"
+        },
+        {
+          "description": "A derived relational view.",
+          "type": "string",
+          "const": "derived"
         }
       ]
     },
@@ -773,6 +1078,51 @@
       "required": [
         "instanceId",
         "pack"
+      ]
+    },
+    "QuantityLedgerKind": {
+      "description": "The discriminator for a quantity ledger declaration.",
+      "type": "string",
+      "enum": [
+        "quantity_ledger"
+      ]
+    },
+    "QuantityLedgerRoot": {
+      "description": "Immutable declaration activated by the definition install transaction.",
+      "type": "object",
+      "properties": {
+        "accountLimit": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "ledger": {
+          "$ref": "#/$defs/LedgerPackIr"
+        },
+        "packId": {
+          "type": "string"
+        },
+        "packKind": {
+          "$ref": "#/$defs/QuantityLedgerKind"
+        },
+        "packVersion": {
+          "type": "string"
+        },
+        "unrestrictedAccounts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "packId",
+        "packVersion",
+        "packKind",
+        "ledger",
+        "accountLimit",
+        "unrestrictedAccounts"
       ]
     },
     "ResidualReason": {

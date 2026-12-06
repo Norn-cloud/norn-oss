@@ -80,12 +80,17 @@ pub(crate) fn boot_local_cell_bounded(
         base_artifacts: &loaded.base_artifacts,
         app_artifacts: &loaded.app_artifacts,
     };
-    ScenarioCell::open_in_memory(
+    let cell = ScenarioCell::open_in_memory(
         local_scope(org, env),
         clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS),
         &packs,
     )
-    .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))
+    .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
+    for question in loaded.questions {
+        cell.install_question(&question.id, &question.payload.to_string())
+            .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
+    }
+    Ok(cell)
 }
 
 fn load_boot_packs(

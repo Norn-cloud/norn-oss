@@ -108,8 +108,8 @@ impl<S: SqlEngine> SqliteCell<FactEvent, JsonObject, JsonObject, S> {
             .with_action_rules(&rules);
 
         let cell: &Self = self;
-        let (installed, receipts) = cell.store.write_tx(|| {
-            run_install_and_backfill_tx(
+        let (installed, receipts, boundary) = cell.store.write_tx(|| {
+            let (installed, receipts) = run_install_and_backfill_tx(
                 cell,
                 &candidate_model,
                 &candidate_catalog,
@@ -119,8 +119,20 @@ impl<S: SqlEngine> SqliteCell<FactEvent, JsonObject, JsonObject, S> {
                 expected_version,
                 backfill,
                 authorizer,
-            )
+            )?;
+            let cached = cell.store.quantity_boundary_cached();
+            let boundary = if cached.is_none()
+                && receipts
+                    .first()
+                    .is_some_and(|receipt| receipt.body.quantity.is_some())
+            {
+                crate::quantity::format_boundary(&cell.store.conn)?
+            } else {
+                cached
+            };
+            Ok((installed, receipts, boundary))
         })?;
+        self.store.quantity_boundary.set(boundary);
 
         self.store.model = candidate_model;
         for receipt in &receipts {
@@ -237,7 +249,7 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         candidate_model,
         input,
         actual_version,
-        preflight.installed,
+        (preflight.installed, preflight.quantity),
         backfill_count,
     )?;
     let mut tx_host = BackfillTxHost {
@@ -433,7 +445,10 @@ fn write_definition_install_commit<S: SqlEngine>(
     candidate_model: &Model,
     input: &InstalledDefinitionInput,
     actual_version: Option<u64>,
-    mut installed: InstalledDefinitionSet,
+    (mut installed, quantity): (
+        InstalledDefinitionSet,
+        Option<crate::store::QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
+    ),
     backfill_count: u64,
 ) -> Result<(InstalledDefinitionSet, Receipt, Option<u64>), CellError> {
     let reader = StoreReader::new(&cell.store.conn, candidate_model);
@@ -462,13 +477,21 @@ fn write_definition_install_commit<S: SqlEngine>(
         &input.diff,
         input.readmission.as_ref(),
     )?;
-    let batch = CommitBatch {
+    let mut batch = CommitBatch {
         world: MAIN_WORLD.to_owned(),
         scope: cell.scope.clone(),
         logical_time: input.installed_at,
         events: vec![def_event],
         ..CommitBatch::default()
     };
+    crate::quantity::install::attach(&mut batch, quantity, version);
+    let quantity_input = crate::quantity::install::pin_retry_input(&mut batch, version)?;
+    let boundary = crate::quantity::admission_boundary(
+        &cell.store.conn,
+        cell.store.quantity_boundary_cached(),
+    )?;
+    let (batch, new_boundary) =
+        crate::quantity::admit_events(&cell.store.conn, candidate_model, &batch, boundary, None)?;
     let request_hash = hash_json(&batch)?;
     persist_definition_rows(&cell.store.conn, candidate_model, &installed)?;
     let mut writer = Writer::new(&cell.store.conn, candidate_model, &batch, commit_seq);
@@ -493,14 +516,21 @@ fn write_definition_install_commit<S: SqlEngine>(
         &batch,
         true,
     )?;
+    let quantity_result = writer.apply_quantity()?;
     let (first_event_seq, ledger_head, entries) = writer.append_events(cell.store.fork.as_ref())?;
-    let body = install_receipt_body(
+    if let Some(boundary) = new_boundary {
+        crate::quantity::establish_boundary(&cell.store.conn, boundary)?;
+    }
+    let mut body = install_receipt_body(
         (commit_seq, version, atomic_through),
         &batch,
         request_hash,
         (first_event_seq, ledger_head),
         cell.store.fork.clone(),
     );
+    body.quantity_result = crate::store::ReceiptQuantityResults::from_option(quantity_result);
+    body.event_count =
+        u64::try_from(entries.len()).map_err(|_range| CellError::OutOfRange("install events"))?;
     let receipt = writer.write_receipt(body)?;
     let install_record = DefinitionInstallRecord {
         installed: installed.clone(),
@@ -515,7 +545,7 @@ fn write_definition_install_commit<S: SqlEngine>(
         candidate_model,
         &batch,
         &receipt,
-        Some(&install_record),
+        (Some(&install_record), quantity_input.as_ref()),
         &automation,
         &entries,
     )?;
@@ -534,11 +564,11 @@ fn install_receipt_body(
         definitions_version,
         world: batch.world.clone(),
         logical_time: batch.logical_time,
-        idempotency_key: None,
+        idempotency_key: batch.idempotency_key.clone(),
         request_hash,
-        quantity: crate::store::ReceiptQuantityRequests::None,
+        quantity: crate::store::ReceiptQuantityRequests::from_option(batch.quantity.clone()),
         quantity_result: crate::store::ReceiptQuantityResults::None,
-        quantity_intent: crate::store::QuantityIntentPin::None,
+        quantity_intent: batch.quantity_intent.clone(),
         consumed: None,
         written: Vec::new(),
         linked: Vec::new(),
@@ -638,7 +668,10 @@ pub(super) fn update_clock_and_journal<S: SqlEngine>(
     model: &Model,
     batch: &CommitBatch,
     receipt: &Receipt,
-    install_record: Option<&DefinitionInstallRecord>,
+    (install_record, quantity_input): (
+        Option<&DefinitionInstallRecord>,
+        Option<&norn_ir::RuntimeValue>,
+    ),
     automation: &crate::automation_outbox::RecordedAutomation,
     entries: &[crate::read::LedgerEntry],
 ) -> Result<(), CellError> {
@@ -654,7 +687,7 @@ pub(super) fn update_clock_and_journal<S: SqlEngine>(
         conn,
         model,
         batch,
-        None,
+        quantity_input,
         receipt,
         None,
         install_record,

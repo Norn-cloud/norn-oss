@@ -29,16 +29,9 @@ pub(crate) fn prepare_quantity_action<X>(
         .ok_or_else(|| invalid(&effect.balance_versions_field))?;
     let balance_versions = norn_ir::runtime::decode(versions)
         .map_err(|_decoding_error| invalid(&effect.balance_versions_field))?;
-    let operation = match &effect.operation {
-        ActionQuantityOperation::Reserve {
-            reservation_id_field,
-            template_id,
-            parameters,
-            ttl_ms,
-        } => QuantityOperation::Reserve {
-            reservation_id: text(reservation_id_field)?,
-            template_id: template_id.clone(),
-            parameters: parameters
+    let bind =
+        |parameters: &std::collections::BTreeMap<String, norn_ir::ActionQuantityParameter>| {
+            parameters
                 .iter()
                 .map(|(id, binding)| {
                     Ok(LedgerParameterValue {
@@ -48,7 +41,18 @@ pub(crate) fn prepare_quantity_action<X>(
                         unscaled: text(&binding.field)?,
                     })
                 })
-                .collect::<Result<_, ActionRefusal<X>>>()?,
+                .collect::<Result<_, ActionRefusal<X>>>()
+        };
+    let operation = match &effect.operation {
+        ActionQuantityOperation::Reserve {
+            reservation_id_field,
+            template_id,
+            parameters,
+            ttl_ms,
+        } => QuantityOperation::Reserve {
+            reservation_id: text(reservation_id_field)?,
+            template_id: template_id.clone(),
+            parameters: bind(parameters)?,
             expires_at: call
                 .turn
                 .now
@@ -56,6 +60,15 @@ pub(crate) fn prepare_quantity_action<X>(
                 .checked_add(ttl_ms.0)
                 .filter(|_| ttl_ms.0 > 0)
                 .ok_or_else(|| invalid("quantityEffect.operation.ttlMs"))?,
+        },
+        ActionQuantityOperation::Post {
+            posting_id_field,
+            template_id,
+            parameters,
+        } => QuantityOperation::Post {
+            posting_id: text(posting_id_field)?,
+            template_id: template_id.clone(),
+            parameters: bind(parameters)?,
         },
         ActionQuantityOperation::PostReservation {
             reservation_id_field,

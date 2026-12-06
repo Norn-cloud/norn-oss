@@ -507,7 +507,7 @@ function hasDisallowedInlineImports(source: string): boolean {
     ...stripped.matchAll(/\b(?:import|export)(?:\s+type)?(?:\s[^;"']*\bfrom)?\s*["']([^"']+)["']/g),
   ].map((m) => m[1]!)
   return specifiers.some(
-    (spec) => spec !== "@norn/authoring" && !/^effect(?:\/[\w-]+)*$/.test(spec),
+    (spec) => !["@norn/authoring", "@norn/units", "@norn/traits"].includes(spec) && !/^effect(?:\/[\w-]+)*$/.test(spec),
   )
 }
 
@@ -543,7 +543,7 @@ export function compileModule(
         start: { line: 1, column: 1 },
         end: { line: 1, column: 1 },
         construct: "import",
-        message: "MCP modules import only effect and @norn/authoring; include local definitions in this module",
+        message: "MCP modules accept imports from effect, @norn/authoring, @norn/units and @norn/traits. Include local definitions in this module.",
       }],
     }
   }

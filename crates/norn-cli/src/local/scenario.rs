@@ -4,19 +4,19 @@
 //! `ManualClock` (never wall-clock time) and fail-closed authorization.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use base64::Engine as _;
+mod upload;
 use clap::Args;
 use norn_api::actions::ActionQuery;
 use norn_api::local_cell::{FixtureDispatch, LocalActor, LocalCell, ScenarioCell};
 use norn_api::object_query::ObjectQueryParams;
-use norn_api::refusal::Refusal;
 use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
-use norn_api::uploads::{MAX_OBJECT_BYTES, PinnedIngestRequest, check_upload_size};
+use norn_api::uploads::PinnedIngestRequest;
 use norn_ir::{RuntimeObject, RuntimeValue};
 use serde_json::Value;
+use upload::run_upload_step;
 
 use crate::authoring::CommandOutput;
 
@@ -27,7 +27,7 @@ use super::pack::{
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
     check_get_object_result, check_list_objects_result, check_plan_result, check_receipt_result,
-    check_upload_result, render_json_summary, render_text_summary, step_report_entry,
+    render_json_summary, render_text_summary, step_report_entry,
 };
 use super::scenario_parse::{load_scenario, parse_scenario};
 use super::scenario_schema::scenario_json_schema;
@@ -125,6 +125,20 @@ pub(super) struct RetainReceiptStep {
     pub(super) expect: StepExpect,
 }
 
+#[derive(Debug)]
+pub(super) struct QuestionStep {
+    pub(super) question: RuntimeValue,
+    pub(super) actor: Option<LocalActor>,
+    pub(super) scope: StepScope,
+    pub(super) expect: StepExpect,
+}
+
+#[derive(Debug)]
+pub(super) enum ForkStep {
+    Action(Box<ActionStep>),
+    Question(Box<QuestionStep>),
+}
+
 /// Payload for a `get_object` scenario step.
 #[derive(Debug)]
 pub(super) struct GetObjectStep {
@@ -168,6 +182,12 @@ pub(super) struct AssertQuarantineStep {
 pub(super) enum ScenarioStep {
     AdvanceClock {
         ms: u64,
+    },
+    Question(Box<QuestionStep>),
+    Fork {
+        world: String,
+        at_commit: Option<u64>,
+        steps: Vec<ForkStep>,
     },
     Defs(Box<DefsStep>),
     Plan(Box<PlanStep>),
@@ -411,6 +431,11 @@ fn check_call_work(scenarios: &[Scenario]) -> Result<(), String> {
     let (mut steps, mut pack_loads) = (0usize, 0usize);
     for scenario in scenarios {
         steps = steps.saturating_add(scenario.steps.len());
+        for step in &scenario.steps {
+            if let ScenarioStep::Fork { steps: nested, .. } = step {
+                steps = steps.saturating_add(nested.len());
+            }
+        }
         let step_packs = scenario
             .steps
             .iter()
@@ -486,6 +511,8 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
                 confine_pack_input(&mut apply_step.pack, workspace_root)?;
             }
             ScenarioStep::AdvanceClock { .. }
+            | ScenarioStep::Question(_)
+            | ScenarioStep::Fork { .. }
             | ScenarioStep::Defs(_)
             | ScenarioStep::Action(_)
             | ScenarioStep::GetObject(_)
@@ -551,6 +578,8 @@ fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
 const fn step_op_name(step: &ScenarioStep) -> &'static str {
     match step {
         ScenarioStep::AdvanceClock { .. } => "advance_clock",
+        ScenarioStep::Question(_) => "question",
+        ScenarioStep::Fork { .. } => "fork",
         ScenarioStep::Defs(_) => "defs",
         ScenarioStep::Plan(_) => "plan",
         ScenarioStep::Apply(_) => "apply",
@@ -615,6 +644,27 @@ fn execute_step(
             let _next = cell.advance_clock(*ms);
             Ok(Ok(()))
         }
+        ScenarioStep::Question(s) => Ok(run_question_step(cell, scenario, s)),
+        ScenarioStep::Fork {
+            world,
+            at_commit,
+            steps,
+        } => {
+            let fork = match cell.fork_at(world, *at_commit) {
+                Ok(fork) => fork,
+                Err(refusal) => return Ok(Err(super::format_refusal(&refusal))),
+            };
+            for (index, nested) in steps.iter().enumerate() {
+                let result = match nested {
+                    ForkStep::Action(s) => run_action_step(&fork, scenario, s, bindings)?,
+                    ForkStep::Question(s) => run_question_step(&fork, scenario, s),
+                };
+                if let Err(message) = result {
+                    return Ok(Err(format!("fork {world} step {index}: {message}")));
+                }
+            }
+            Ok(Ok(()))
+        }
         ScenarioStep::Defs(s) => Ok(run_defs_step(cell, scenario, s)),
         ScenarioStep::Plan(s) => run_plan_step(cell, scenario, s),
         ScenarioStep::Apply(s) => run_apply_step(cell, scenario, s),
@@ -636,107 +686,6 @@ fn run_retain_step(
         bindings.receipts.insert(name.clone(), digest.clone());
     }
     check_receipt_result(retained, &step.expect)
-}
-
-fn run_upload_step(
-    cell: &ScenarioCell,
-    scenario: &Scenario,
-    step: &UploadStep,
-    bindings: &mut Bindings,
-) -> Result<(), String> {
-    let scope = step_scope_query(scenario, &step.scope);
-    let result = cell
-        .retain_fixture_upload(
-            &scope,
-            step.actor.as_ref(),
-            (&step.file_name, &step.content_type, &step.sha256),
-            || read_upload_fixture(&step.fixture, &scenario.source_path),
-        )
-        .and_then(|kept| match &step.ingest {
-            None => Ok(norn_ir::runtime_object! {
-                "uploadId" => kept.upload_id,
-                "sha256" => kept.sha256,
-                "size" => kept.size,
-            }),
-            Some(request) => {
-                let receipt = cell.ingest_fixture_upload(
-                    &scope,
-                    step.actor.as_ref(),
-                    &kept.upload_id,
-                    request,
-                )?;
-                let mut wire = receipt.to_json();
-                if let Some(obj) = wire.as_object_mut() {
-                    obj.insert("size".to_owned(), Value::from(kept.size));
-                }
-                RuntimeValue::from_json_text(wire.to_string()).map_err(Refusal::host)
-            }
-        });
-    check_upload_result(result.as_ref(), &step.expect)?;
-    if let (Ok(metadata), Some(name)) = (result, &step.bind) {
-        bindings.uploads.insert(name.clone(), metadata);
-    }
-    Ok(())
-}
-
-fn read_upload_fixture(fixture: &UploadFixture, scenario_path: &Path) -> Result<Vec<u8>, Refusal> {
-    match fixture {
-        UploadFixture::Text(text) => {
-            check_upload_size(u64::try_from(text.len()).unwrap_or(u64::MAX))?;
-            Ok(text.as_bytes().to_vec())
-        }
-        UploadFixture::Base64(text) => {
-            let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
-            let max_encoded = MAX_OBJECT_BYTES.div_ceil(3).saturating_mul(4);
-            if len > max_encoded {
-                check_upload_size(len)?;
-            }
-            base64::engine::general_purpose::STANDARD
-                .decode(text)
-                .map_err(|error| Refusal::invalid(format!("invalid fixture base64: {error}")))
-        }
-        UploadFixture::File(path) => {
-            if path.file_name().is_none()
-                || path
-                    .components()
-                    .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
-            {
-                return Err(Refusal::invalid(
-                    "fixture path must stay relative to the scenario directory",
-                ));
-            }
-            let base = scenario_path.parent().unwrap_or_else(|| Path::new("."));
-            read_upload_file(&base.join(path))
-        }
-    }
-}
-
-#[cfg(unix)]
-fn read_upload_file(path: &Path) -> Result<Vec<u8>, Refusal> {
-    use crate::authoring::PinnedSourceTarget;
-    use std::io::Read as _;
-
-    match crate::authoring::open_source_target_pinned(path).map_err(Refusal::invalid)? {
-        PinnedSourceTarget::File { opened, .. } => {
-            check_upload_size(opened.metadata().map_err(Refusal::host)?.len())?;
-            let mut bytes = Vec::new();
-            opened
-                .take(MAX_OBJECT_BYTES.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .map_err(Refusal::host)?;
-            Ok(bytes)
-        }
-        PinnedSourceTarget::Directory(_) => {
-            Err(Refusal::invalid("the fixture must be a regular file"))
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn read_upload_file(_path: &Path) -> Result<Vec<u8>, Refusal> {
-    Err(Refusal::invalid(
-        "file fixtures need no-follow opens; use inline text or base64",
-    ))
 }
 
 fn with_bindings(step: &ActionStep, bindings: &Bindings) -> Result<RuntimeValue, String> {
@@ -973,4 +922,16 @@ fn run_assert_quarantine_step(
         ));
     }
     Ok(())
+}
+
+fn run_question_step(
+    cell: &LocalCell,
+    scenario: &Scenario,
+    step: &QuestionStep,
+) -> Result<(), String> {
+    let scope = step_scope_query(scenario, &step.scope);
+    super::scenario_assert::check_question_result(
+        cell.scenario_question(&scope, step.actor.as_ref(), &step.question),
+        &step.expect,
+    )
 }

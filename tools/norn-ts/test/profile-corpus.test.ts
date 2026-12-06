@@ -289,7 +289,7 @@ describe("runtime exports in the pinned effect version", () => {
     const runtime = { effect: await import("effect"), ai: await import("effect/ai") }
     for (const p of probes) {
       const [root, ...path] = p.probe.split(".")
-      if (root === "norn") continue
+      if (p.symbol.startsWith("@norn/")) continue
       let value: unknown = runtime[root as "effect" | "ai"]
       for (const key of path) value = (value as Record<string, unknown>)[key]
       expect({ probe: p.probe, defined: value !== undefined }).toEqual({ probe: p.probe, defined: true })

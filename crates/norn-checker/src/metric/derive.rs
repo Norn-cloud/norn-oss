@@ -734,7 +734,7 @@ fn candidate(
     }
 }
 
-fn conservation_terms(expression: &str) -> Option<(PropertyId, Vec<PropertyId>)> {
+pub(crate) fn conservation_terms(expression: &str) -> Option<(PropertyId, Vec<PropertyId>)> {
     if expression.len() > 16_384 {
         return None;
     }

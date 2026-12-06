@@ -166,6 +166,7 @@ fn attach_action_bindings(g: &mut StructuralGraph, root: usize, action: &ActionR
             ActionQuantityOperation::Reserve { template_id, .. } => {
                 format!("reserve:{template_id}")
             }
+            ActionQuantityOperation::Post { template_id, .. } => format!("post:{template_id}"),
             ActionQuantityOperation::PostReservation { .. } => "post".to_owned(),
         };
         attach_child(

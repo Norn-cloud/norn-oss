@@ -206,8 +206,7 @@ impl BoundedVfs {
         prefix_with_slash: &str,
         allow_effect_root: bool,
     ) -> Result<(), AuthoringError> {
-        if self.include_intrinsics && prefixes_overlap(prefix_with_slash, INTRINSICS_VIRTUAL_PREFIX)
-        {
+        if self.include_intrinsics && super::vfs::overlaps_authoring(prefix_with_slash) {
             return Err(AuthoringError::InvalidPath {
                 path: root_virtual.to_owned(),
                 reason: "reserved for pinned @norn/authoring declarations".to_owned(),

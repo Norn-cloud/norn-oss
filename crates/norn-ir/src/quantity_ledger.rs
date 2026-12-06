@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::Diagnostic;
 
+mod decimal;
+mod lower;
+pub use decimal::{canonical_parts, checked_pow10};
+pub use lower::lower_ledger_amount_expression;
 mod boundary;
 mod cell;
 pub use cell::{
@@ -87,6 +91,8 @@ pub struct LedgerUnitIr {
     /// Exact ontology term identifying the conserved quantity kind/dimension.
     pub quantity_kind_term_id: String,
     /// Number of base-10 fractional digits in the canonical stored amount.
+    #[serde(deserialize_with = "crate::members::deserialize_u8")]
+    #[schemars(with = "u8")]
     pub precision: u8,
 }
 
@@ -138,6 +144,8 @@ pub struct LedgerTemplateIr {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LedgerParameterIr {
     pub parameter_id: String,
+    #[serde(deserialize_with = "crate::members::deserialize_u8")]
+    #[schemars(with = "u8")]
     pub scale: u8,
     pub min_unscaled: String,
     pub max_unscaled: String,
@@ -164,8 +172,12 @@ pub struct LedgerLegIr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinearAmountIr {
+    #[serde(deserialize_with = "crate::members::deserialize_u8")]
+    #[schemars(with = "u8")]
     pub result_scale: u8,
     pub constant_unscaled: String,
+    #[serde(deserialize_with = "crate::members::deserialize_u8")]
+    #[schemars(with = "u8")]
     pub constant_scale: u8,
     pub terms: Vec<LinearTermIr>,
 }
@@ -176,6 +188,8 @@ pub struct LinearAmountIr {
 pub struct LinearTermIr {
     pub parameter_id: String,
     pub coefficient_unscaled: String,
+    #[serde(deserialize_with = "crate::members::deserialize_u8")]
+    #[schemars(with = "u8")]
     pub coefficient_scale: u8,
 }
 

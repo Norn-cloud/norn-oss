@@ -105,3 +105,12 @@ test.skipIf(!checker)("Rust admits the compiled goals pack with its laws and act
   expect(checked.diagnostics.diagnostics).toEqual([])
   expect(checked.admitted).toBe(true)
 }, 30_000)
+
+test.skipIf(!checker)("object, law and rule labels cover both required locales", () => {
+  const fixtures = join(TOOL_ROOT, "fixtures/object")
+  const artifacts = ["concise.ts", "catalog.ts"].flatMap(name => compile(readFileSync(join(fixtures, name), "utf8")))
+  const valueTypes = JSON.parse(readFileSync(join(TOOL_ROOT, "../../registry/core/artifacts/core.value_types.entity.json"), "utf8"))
+  const result = checker!.checkArtifactSet(artifacts, { base: [valueTypes] })
+  expect(result.diagnostics.diagnostics).toEqual([])
+  expect(result.admitted).toBe(true)
+}, 30_000)

@@ -255,7 +255,7 @@ mod harness {
         let req = ActionCall { action: &act, action_artifact_id: "hr.submit_leave.action", action_version: "1.0.0", scope: BTreeMap::from([("orgId".into(), "org_demo".into()), ("environmentId".into(), "dev".into())]), actor: "employee-1".into(), approved_intent: None, input: dec(json!({"id":id,"employee_id":emp,"days":2})), idempotency_key: id.into(), object_type: None, turn: turn(id), trace: None };
         let out = commit_action(c, cat, &req, &ReadAll(proj));
         if out.is_err() { assert_eq!(c.store().image().expect("a"), bef); }
-        match out { Ok(ActionOutcome::Committed { .. }) => "committed", Err(ActionRefusal::TargetNotFound) => "concealed", Err(ActionRefusal::Decision(DecisionRefusal::Host(CellError::MarkingDeclassificationInvalid(_)))) => "classified", o => panic!("{o:?}") }
+        match out { Ok(ActionOutcome::Committed { .. }) => "committed", Err(ActionRefusal::TargetNotFound) => "concealed", Err(ActionRefusal::Decision(DecisionRefusal::ClassifiedLinkMutation)) => "classified", o => panic!("{o:?}") }
     }
 }
 use harness::*;
@@ -694,7 +694,7 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
         let (pin, rem) = (ppin(&q, Vec::new()), id == "dynamic");
         let chg = lk(ed.clone(), u64::from(rem), !rem, json!({}));
         let mut out = CellCommit { predicate_reads: vec![pin.clone()], writes: vec![fw_put(FactKey::new("ifc.Public", id), FactVersion::ABSENT, parse(r#"{"note":"der"}"#))], ..CellCommit::empty() };
-        if lbl.is_empty() { out.links.push(chg); } else { assert!(matches!(refuse(&mut c, CellCommit { predicate_reads: vec![pin], links: vec![chg], ..CellCommit::empty() }), CommitError::Host(CellError::MarkingDeclassificationInvalid(_)))); }
+        if lbl.is_empty() { out.links.push(chg); } else { assert!(matches!(refuse(&mut c, CellCommit { predicate_reads: vec![pin], links: vec![chg], ..CellCommit::empty() }), CommitError::ClassifiedLinkMutation)); }
         c.commit(out).expect("admit");
         let ls = em(&c, "ifc.Public", id);
         assert_eq!(ls["note"].contains(&lbl.to_owned()), !lbl.is_empty());
@@ -750,11 +750,11 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
         let sl = load_slice(&dc, [FactKey::new("ifc.Secret", "secret"), FactKey::new("ifc.Public", s), FactKey::new("ifc.Public", t)]).expect("s");
         let tn = DecisionTurn { consumes: sp.then(|| Consumed::Observation { id: spf.clone() }), ..turn(id) };
         let bef = dc.store().image().expect("b");
-        assert!(matches!(commit_decision(&mut dc, &dcat, &sl, &tn, &dout(op, s, t, cr)), Err(DecisionRefusal::Host(CellError::MarkingDeclassificationInvalid(_)))) && dc.store().image().expect("a") == bef);
+        assert!(matches!(commit_decision(&mut dc, &dcat, &sl, &tn, &dout(op, s, t, cr)), Err(DecisionRefusal::ClassifiedLinkMutation)) && dc.store().image().expect("a") == bef);
     }
     let q = pred("ifc.Secret", json!({}));
     let pin = ppin(&q, mems(&dc, &q));
-    assert!(matches!(refuse(&mut dc, CellCommit { consumes: Some(Consumed::Observation { id: spf }), predicate_reads: vec![pin], links: vec![lk(edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t")), 1, false, json!({}))], ..CellCommit::empty() }), CommitError::Host(CellError::MarkingDeclassificationInvalid(_))));
+    assert!(matches!(refuse(&mut dc, CellCommit { consumes: Some(Consumed::Observation { id: spf }), predicate_reads: vec![pin], links: vec![lk(edge(("ifc.Public", "s"), "linked", ("ifc.Public", "t")), 1, false, json!({}))], ..CellCommit::empty() }), CommitError::ClassifiedLinkMutation));
 }
 
 #[test]

@@ -82,7 +82,7 @@ pub fn base_ids(receipt: Option<&str>) -> Result<BTreeSet<String>, String> {
 /// # Errors
 /// The checker's findings, or a set that cannot be encoded or projected.
 pub fn admit_kernel_set(artifacts: &[ArtifactEnvelope]) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(artifacts, |artifact| is_reserved(&artifact.artifact_id))
+    admit_with(artifacts, |_, artifact| is_reserved(&artifact.artifact_id))
 }
 
 /// Admit the full set `artifacts` with exactly `base` as the trusted base.
@@ -93,7 +93,9 @@ pub fn admit_kernel_set_with_base(
     artifacts: &[ArtifactEnvelope],
     base: &BTreeSet<String>,
 ) -> Result<AdmittedSet, KernelRefusal> {
-    admit_with(artifacts, |artifact| base.contains(&artifact.artifact_id))
+    admit_with(artifacts, |_, artifact| {
+        base.contains(&artifact.artifact_id)
+    })
 }
 
 /// Refuse any JSON number in `raw_json` that loses precision when stored in
@@ -169,15 +171,15 @@ fn encode_artifact_value(artifact: &ArtifactEnvelope) -> Result<RuntimeValue, Ke
 
 fn admit_with(
     artifacts: &[ArtifactEnvelope],
-    is_base: impl Fn(&ArtifactEnvelope) -> bool,
+    is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<AdmittedSet, KernelRefusal> {
     let mut base = Vec::new();
     let mut base_values = Vec::new();
     let mut candidate_values = Vec::new();
     let mut all_values = Vec::with_capacity(artifacts.len());
-    for artifact in artifacts {
+    for (index, artifact) in artifacts.iter().enumerate() {
         let rv = encode_artifact_value(artifact)?;
-        if is_base(artifact) {
+        if is_base(index, artifact) {
             base.push(artifact.clone());
             base_values.push(rv.clone());
         } else {
@@ -296,6 +298,7 @@ pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefus
         return Err(KernelRefusal::Refused(scope_findings));
     }
     let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
+    let mut extensions = Vec::new();
     for artifact in artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
@@ -308,7 +311,8 @@ pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefus
             EntityRoot::V2Interface(root) => interfaces.push(root.interface),
             EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
             EntityRoot::V2Markings(_) => {}
-            EntityRoot::V2Extension(_) | EntityRoot::V1(_) => {
+            EntityRoot::V2Extension(root) => extensions.push(root.object_type_extension),
+            EntityRoot::V1(_) => {
                 return Err(KernelRefusal::Invalid(format!(
                     "{} is outside the supported entity profile",
                     artifact.artifact_id
@@ -316,6 +320,7 @@ pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefus
             }
         }
     }
+    Model::apply_extensions(&mut objects, extensions).map_err(|e| invalid("extensions")(&e))?;
     Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
         .map_err(|e| invalid("model")(&e))?
         .with_governing_laws(artifacts)
@@ -399,14 +404,20 @@ pub fn admit_over(
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
     let base = base_ids(receipt).map_err(KernelRefusal::Invalid)?;
-    let replaced: BTreeSet<&str> = added.iter().map(|a| a.artifact_id.as_str()).collect();
+    let mut replaced: BTreeSet<&str> = added.iter().map(|a| a.artifact_id.as_str()).collect();
+    for id in &base {
+        replaced.remove(id.as_str());
+    }
     let mut artifacts: Vec<ArtifactEnvelope> = retained_artifacts(canonical_set)
         .map_err(KernelRefusal::Invalid)?
         .into_iter()
         .filter(|artifact| !replaced.contains(artifact.artifact_id.as_str()))
         .collect();
+    let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
-    admit_kernel_set_with_base(&artifacts, &base)
+    admit_with(&artifacts, |index, artifact| {
+        index < retained && base.contains(&artifact.artifact_id)
+    })
 }
 
 /// The artifact envelopes of an installed set's canonical text.

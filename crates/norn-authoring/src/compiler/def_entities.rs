@@ -38,6 +38,7 @@ const OBJECT_TYPE_ALLOWED: &[&str] = &[
     "distinctFrom",
     "links",
     "ownedCollections",
+    "accountingLeg",
     "identity",
     "defaults",
     "lifecycles",
@@ -99,17 +100,34 @@ impl DefinitionCompiler<'_> {
         auto_interface: Option<&str>,
     ) -> Result<LoweredDef, CompileError> {
         let members = self.meta(checker, call, OBJECT_TYPE_ALLOWED)?;
-        let base = self.type_base(checker, expansion, call, &members)?;
+        self.compile_entity_members(checker, expansion, call, options, auto_interface, &members)
+    }
+
+    pub(super) fn compile_entity_members(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        call: P<Node>,
+        options: &EnvelopeOptions,
+        auto_interface: Option<&str>,
+        members: &Members,
+    ) -> Result<LoweredDef, CompileError> {
+        let base = self.type_base(checker, expansion, call, members)?;
         let prop_ids: Vec<String> = base.projected.iter().map(|p| p.id.clone()).collect();
-        let prop_markings = self.property_markings(checker, &members, &prop_ids)?;
+        let mut prop_markings = self.property_markings(checker, members, &prop_ids)?;
         let protected_ids =
-            self.collect_declared_prop_set(checker, &members, &prop_ids, "protected")?;
-        let origins = self.collect_origins(checker, &members, &prop_ids)?;
+            self.collect_declared_prop_set(checker, members, &prop_ids, "protected")?;
+        let origins = self.collect_origins(checker, members, &prop_ids)?;
         let immutable_ids =
-            self.collect_declared_prop_set(checker, &members, &prop_ids, "immutableAfterCreate")?;
-        let defaults = self.collect_defaults(checker, &members, &prop_ids)?;
-        let localized = self.localized(checker, &members)?;
-        let member_labels = self.member_labels(checker, &members, &prop_ids)?;
+            self.collect_declared_prop_set(checker, members, &prop_ids, "immutableAfterCreate")?;
+        let mut defaults = self.collect_defaults(checker, members, &prop_ids)?;
+        if let Some(fields) = members.get("fields") {
+            let fields = self.object_fields(checker, expansion, fields)?;
+            defaults.extend(fields.defaults.clone());
+            prop_markings.extend(fields.marks.clone());
+        }
+        let localized = self.localized(checker, members)?;
+        let member_labels = self.member_labels(checker, members, &prop_ids)?;
         if let Err(err) = Self::validate_type_name(&base.name, call) {
             self.deferred_errors.push(err);
         }
@@ -124,15 +142,36 @@ impl DefinitionCompiler<'_> {
                 defaults: &defaults,
             },
         );
-        let obj_type = self.build_object_type_body(
+        let mut obj_type = self.build_object_type_body(
             checker,
             expansion,
-            &members,
+            members,
             &base,
             props_json,
             auto_interface,
         )?;
-        let extensions = self.build_object_extensions(checker, expansion, call, &members)?;
+        if let Some(fields) = members.get("fields") {
+            let fields = self.object_fields(checker, expansion, fields)?;
+            if !fields.links.is_empty() {
+                obj_type.insert("links".to_owned(), Value::Array(fields.links.clone()));
+            }
+        }
+        if let Some(states) = members.get("states") {
+            let states =
+                if self.deref(checker, states)?.kind() == tsrs_ast::Kind::ArrayLiteralExpression {
+                    self.list(checker, states)?
+                } else {
+                    vec![states]
+                };
+            let lifecycles = states
+                .into_iter()
+                .map(|state| self.compile_lifecycle(checker, expansion, state))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !lifecycles.is_empty() {
+                obj_type.insert("lifecycles".to_owned(), Value::Array(lifecycles));
+            }
+        }
+        let extensions = self.build_object_extensions(checker, expansion, call, members)?;
 
         let mut payload = Map::new();
         payload.insert("entityVersion".to_owned(), Value::String("2.0".to_owned()));
@@ -294,6 +333,14 @@ impl DefinitionCompiler<'_> {
             if !links.is_empty() {
                 obj_type.insert("links".to_owned(), Value::Array(links));
             }
+        }
+        if let Some(node) = members.get("accountingLeg") {
+            let keys = &["journalIdProperty", "legProperty"];
+            let fields = self.closed_record(checker, node, keys, keys)?;
+            obj_type.insert("accountingLeg".into(), serde_json::json!({
+                "journalIdProperty": self.string(checker, Self::member(&fields, "journalIdProperty", node)?)?,
+                "legProperty": self.string(checker, Self::member(&fields, "legProperty", node)?)?,
+            }));
         }
         if let Some(owned_node) = members.get("ownedCollections") {
             let mut cols = Vec::new();

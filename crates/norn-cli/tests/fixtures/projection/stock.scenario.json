@@ -1,0 +1,172 @@
+{
+  "name": "Scoped stock totals",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "artifacts": "tenant.json"
+  },
+  "steps": [
+    {
+      "op": "action",
+      "actor": {
+        "userId": "author",
+        "roles": [
+          "owner"
+        ]
+      },
+      "actionId": "warehouse.record",
+      "idempotencyKey": "main",
+      "input": {
+        "event_id": "main",
+        "quantity": 4,
+        "recorded_at": "2026-01-12T00:00:00Z",
+        "warehouse__aisle": "B"
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "stock.Event",
+      "id": "main",
+      "actor": {
+        "userId": "author",
+        "roles": [
+          "owner"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "warehouse__aisle": "B"
+        }
+      }
+    },
+    {
+      "op": "question",
+      "actor": {
+        "userId": "author",
+        "roles": [
+          "owner"
+        ]
+      },
+      "question": "stock.quantity",
+      "expect": {
+        "outputContains": {
+          "rows": {
+            "null": {
+              "value": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "op": "question",
+      "actor": {
+        "userId": "reader",
+        "roles": [
+          "viewer"
+        ]
+      },
+      "question": "stock.quantity",
+      "expect": {
+        "outputContains": {
+          "rows": {
+            "null": {
+              "value": null,
+              "suppressed": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "op": "fork",
+      "world": "forecast",
+      "steps": [
+        {
+          "op": "action",
+          "actor": {
+            "userId": "author",
+            "roles": [
+              "owner"
+            ]
+          },
+          "actionId": "warehouse.record",
+          "idempotencyKey": "extra",
+          "input": {
+            "event_id": "extra",
+            "quantity": 3,
+            "recorded_at": "2026-01-12T00:00:00Z",
+            "warehouse__aisle": "B"
+          },
+          "expect": {
+            "assertReceipt": true
+          }
+        },
+        {
+          "op": "question",
+          "actor": {
+            "userId": "author",
+            "roles": [
+              "owner"
+            ]
+          },
+          "question": "stock.quantity",
+          "expect": {
+            "outputContains": {
+              "simulated": true,
+              "result": {
+                "rows": {
+                  "null": {
+                    "value": 7
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "op": "action",
+          "actor": {
+            "userId": "author",
+            "roles": [
+              "owner"
+            ]
+          },
+          "actionId": "stock.publish",
+          "idempotencyKey": "publish-extra",
+          "input": {
+            "event_id": "extra",
+            "quantity": 3,
+            "recorded_at": "2026-01-12T00:00:00Z"
+          },
+          "expect": {
+            "refusalCode": "decision.perform_outside_main"
+          }
+        }
+      ],
+      "atCommit": 4
+    },
+    {
+      "op": "question",
+      "actor": {
+        "userId": "author",
+        "roles": [
+          "owner"
+        ]
+      },
+      "question": "stock.quantity",
+      "expect": {
+        "outputContains": {
+          "rows": {
+            "null": {
+              "value": 4
+            }
+          }
+        }
+      }
+    }
+  ]
+}

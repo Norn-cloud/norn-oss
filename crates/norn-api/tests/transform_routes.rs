@@ -115,7 +115,7 @@ fn definitions() -> Vec<Value> {
             "derived",
             json!([pin("shop.Order"), pin("shop.Customer")]),
             json!({
-                "viewVersion": "0.1", "viewId": TRANSFORM,
+                "viewVersion": "0.1", "viewId": TRANSFORM, "extensions":{"norn.drill/1":"customer"},
                 "inputs": [input("shop.Order", "order"), input("shop.Customer", "customer")],
                 "calc": {"kind": "relational", "output": "by_region", "nodes": {
                     "order": {"op": "scan", "input": "order"},
@@ -302,6 +302,14 @@ fn params(limit: Option<&str>, after: Option<&str>) -> TransformRowsParams {
     }
 }
 
+fn full_lineage(
+    host: &DevHost<NativeEngine>,
+    row: &str,
+) -> norn_api::privacy::DisclosedTransformLineage {
+    get_transform_row_lineage(host, &scope(), Some("full"), TRANSFORM, row, &Mapping, NOW)
+        .expect("lineage")
+}
+
 #[test]
 fn rows_page_with_lineage_under_the_installed_plan() {
     let (host, _directory) = host();
@@ -346,16 +354,7 @@ fn rows_page_with_lineage_under_the_installed_plan() {
     let forged = rows(None, Some("0:nope")).expect_err("a cursor from another snapshot");
     assert_eq!(forged.code, "transform.snapshot_moved");
 
-    let lineage = get_transform_row_lineage(
-        &host,
-        &scope(),
-        Some("full"),
-        TRANSFORM,
-        &page.rows[0].row_id,
-        &Mapping,
-        NOW,
-    )
-    .expect("lineage");
+    let lineage = full_lineage(&host, &page.rows[0].row_id);
     let members: Vec<(&str, &str)> = lineage
         .members
         .iter()
@@ -365,6 +364,14 @@ fn rows_page_with_lineage_under_the_installed_plan() {
         members,
         [("customer", "c-north"), ("order", "o1"), ("order", "o2")]
     );
+
+    let destinations: Vec<_> = lineage
+        .members
+        .iter()
+        .filter_map(|m| m.drill_to.as_ref())
+        .map(|d| (&*d.object_type, &*d.id))
+        .collect();
+    assert_eq!(destinations, [("shop.Customer", "c-north")]);
 
     let plan =
         get_transform_plan(&host, &scope(), Some("full"), TRANSFORM, &Mapping).expect("plan");
@@ -605,16 +612,7 @@ fn dynamic_row_markings_are_projected_in_transform_rows_and_refuse_filters() {
             .iter()
             .any(|c| c.name == "region" && c.markings.contains(&"pii.region".to_owned()))
     );
-    let lineage = get_transform_row_lineage(
-        &host,
-        &scope(),
-        Some("full"),
-        TRANSFORM,
-        &page.rows[0].row_id,
-        &Mapping,
-        NOW,
-    )
-    .expect("lineage");
+    let lineage = full_lineage(&host, &page.rows[0].row_id);
     assert_eq!(
         lineage.values["region"],
         V::from(norn_api::privacy::REDACTED_TEXT)

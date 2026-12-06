@@ -342,6 +342,35 @@ impl DefinitionCompiler<'_> {
         expansion: &mut ExpansionBudget,
         input: P<Node>,
     ) -> Result<Value, CompileError> {
+        let node = self.deref(checker, input)?;
+        if node.kind() == tsrs_ast::Kind::CallExpression
+            && self.call_id(checker, node).as_deref() == Some("@norn/authoring#Ledger.post")
+        {
+            let [template, options] = node.as_call_expression().arguments().nodes() else {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "Ledger.post takes a template id and its bindings",
+                    node,
+                ));
+            };
+            let keys = &[
+                "ledgerId",
+                "balanceVersionsField",
+                "postingIdField",
+                "parameters",
+            ];
+            let m = self.closed_record(checker, *options, keys, keys)?;
+            return Ok(serde_json::json!({
+                "ledgerId": self.string(checker, Self::member(&m, "ledgerId", node)?)?,
+                "balanceVersionsField": self.string(checker, Self::member(&m, "balanceVersionsField", node)?)?,
+                "operation": {
+                    "kind": "post",
+                    "postingIdField": self.string(checker, Self::member(&m, "postingIdField", node)?)?,
+                    "templateId": self.string(checker, *template)?,
+                    "parameters": self.quantity_parameters(checker, expansion, Self::member(&m, "parameters", node)?)?,
+                }
+            }));
+        }
         let m = self.closed_record(
             checker,
             input,
@@ -375,6 +404,40 @@ impl DefinitionCompiler<'_> {
         Ok(Value::Object(out))
     }
 
+    fn quantity_parameters(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        input: P<Node>,
+    ) -> Result<Map<String, Value>, CompileError> {
+        let mut params = Map::new();
+        for (param_name, param_node) in self.record(checker, input)?.iter() {
+            let pm = self.closed_record(
+                checker,
+                param_node,
+                &["field", "scale"],
+                &["field", "scale"],
+            )?;
+            let scale_node = Self::member(&pm, "scale", param_node)?;
+            let scale = self.json(checker, expansion, scale_node, 0)?;
+            if !scale.as_i64().is_some_and(|v| (0..=28).contains(&v)) {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "quantityEffect parameter scale must be an integer from 0 to 28",
+                    scale_node,
+                ));
+            }
+            let mut po = Map::new();
+            po.insert(
+                "field".to_owned(),
+                Value::String(self.string(checker, Self::member(&pm, "field", param_node)?)?),
+            );
+            po.insert("scale".to_owned(), scale);
+            params.insert(param_name.to_owned(), Value::Object(po));
+        }
+        Ok(params)
+    }
+
     fn compile_quantity_reserve(
         &mut self,
         checker: &mut Checker,
@@ -399,34 +462,11 @@ impl DefinitionCompiler<'_> {
                 "ttlMs",
             ],
         )?;
-        let mut params = Map::new();
-        for (param_name, param_node) in self
-            .record(checker, Self::member(&rm, "parameters", op_node)?)?
-            .iter()
-        {
-            let pm = self.closed_record(
-                checker,
-                param_node,
-                &["field", "scale"],
-                &["field", "scale"],
-            )?;
-            let scale_node = Self::member(&pm, "scale", param_node)?;
-            let scale = self.json(checker, expansion, scale_node, 0)?;
-            if !scale.as_i64().is_some_and(|v| (0..=28).contains(&v)) {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "quantityEffect parameter scale must be an integer from 0 to 28",
-                    scale_node,
-                ));
-            }
-            let mut po = Map::new();
-            po.insert(
-                "field".to_owned(),
-                Value::String(self.string(checker, Self::member(&pm, "field", param_node)?)?),
-            );
-            po.insert("scale".to_owned(), scale);
-            params.insert(param_name.to_owned(), Value::Object(po));
-        }
+        let params = self.quantity_parameters(
+            checker,
+            expansion,
+            Self::member(&rm, "parameters", op_node)?,
+        )?;
         let ttl_node = Self::member(&rm, "ttlMs", op_node)?;
         let ttl = self.json(checker, expansion, ttl_node, 0)?;
         if ttl.as_i64().is_none_or(|v| v <= 0) {

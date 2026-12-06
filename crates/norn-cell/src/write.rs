@@ -279,7 +279,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             .extend(self.read_lineage_markings_at(&self.batch.marking_historical_reads, false)?);
         for read in &self.batch.marking_reference_reads {
             if read.expected.0 != 0 {
-                inherited.extend(self.reference_lineage_markings(read)?);
+                inherited.extend(self.property_lineage_markings(read, &[])?);
             }
         }
         for (read, properties) in &self.batch.marking_property_reads {
@@ -1740,37 +1740,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         self.read_lineage_markings_at(reads, true)
     }
 
-    fn reference_lineage_markings(
-        &self,
-        read: &norn_kernel::FactExpectation,
-    ) -> Result<BTreeSet<String>, CellError> {
-        let object_type = read.key.object_type.as_str();
-        let version = Some(read.expected.0);
-        let reader = self.reader();
-        let mut labels = reader
-            .fact_occurrence_markings(self.world, object_type, &read.key.key, version)?
-            .unwrap_or_else(unknown_lineage);
-        let Some(snapshot) =
-            reader.effective_markings(self.world, object_type, &read.key.key, version)?
-        else {
-            labels.extend(unknown_lineage());
-            return Ok(labels);
-        };
-        let mut properties = self.model.identity_properties(object_type)?;
-        if properties.is_empty() {
-            properties.extend(snapshot.keys().cloned());
-        }
-        for property in properties {
-            labels.extend(
-                snapshot
-                    .get(&property)
-                    .cloned()
-                    .map_or_else(unknown_lineage, |marks| marks.into_iter().collect()),
-            );
-        }
-        Ok(labels)
-    }
-
+    /// Bind identity, occurrence and the inspected operands to an exact source
+    /// version. A live pin also honors current classifications. Legacy rows
+    /// without a declared identity retain whole-record reference lineage.
     fn property_lineage_markings(
         &self,
         read: &norn_kernel::FactExpectation,
@@ -1779,28 +1751,33 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         if read.expected.0 == 0 {
             return Ok(unknown_lineage());
         }
-        let mut labels = self.reference_lineage_markings(read)?;
-        let reader = self.reader();
         let object_type = read.key.object_type.as_str();
-        let version = if reader.version(self.world, object_type, &read.key.key)? == read.expected.0
-        {
-            None
-        } else {
-            Some(read.expected.0)
-        };
-        let Some(snapshot) =
-            reader.effective_markings(self.world, object_type, &read.key.key, version)?
-        else {
-            labels.extend(unknown_lineage());
-            return Ok(labels);
-        };
-        for property in properties {
+        let reader = self.reader();
+        let id = &read.key.key;
+        let mut labels = BTreeSet::new();
+        let identity = self.model.identity_properties(object_type)?;
+        let live = reader.version(self.world, object_type, id)? == read.expected.0;
+        for version in std::iter::once(Some(read.expected.0)).chain(live.then_some(None)) {
             labels.extend(
-                snapshot
-                    .get(property)
-                    .cloned()
-                    .unwrap_or_else(|| vec!["norn.unknown-lineage".to_owned()]),
+                reader
+                    .fact_occurrence_markings(self.world, object_type, id, version)?
+                    .unwrap_or_else(unknown_lineage),
             );
+            let Some(snapshot) = reader.effective_markings(self.world, object_type, id, version)?
+            else {
+                labels.extend(unknown_lineage());
+                continue;
+            };
+            if identity.is_empty() {
+                labels.extend(snapshot.values().flatten().cloned());
+            }
+            let operands = properties.iter().filter(|_| !live || version.is_none());
+            for property in identity.iter().chain(operands) {
+                match snapshot.get(property) {
+                    Some(markings) => labels.extend(markings.iter().cloned()),
+                    None => labels.extend(unknown_lineage()),
+                }
+            }
         }
         Ok(labels)
     }

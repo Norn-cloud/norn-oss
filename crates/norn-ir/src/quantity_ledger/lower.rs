@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use norn_ir::quantity_ledger::{
+use super::{
     LEDGER_AMOUNT_EXPRESSION_VERSION, LedgerAmountExpressionIr, LedgerAmountExpressionNode,
     LedgerAmountLoweringError, LedgerAmountLoweringErrorCode, LedgerParameterIr, LinearAmountIr,
     LinearTermIr, MAX_LEDGER_SCALE,

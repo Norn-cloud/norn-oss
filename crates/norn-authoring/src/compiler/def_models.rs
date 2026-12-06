@@ -282,11 +282,23 @@ impl DefinitionCompiler<'_> {
         call: P<Node>,
         options: &EnvelopeOptions,
     ) -> Result<LoweredDef, CompileError> {
-        let m = self.meta(
-            checker,
-            call,
-            &["id", "title", "version", "inputs", "nodes", "output"],
-        )?;
+        let projection =
+            self.call_id(checker, call).as_deref() == Some(super::def_helpers::PROJECTION);
+        let keys: &[&str] = if projection {
+            &[
+                "id",
+                "title",
+                "version",
+                "inputs",
+                "nodes",
+                "output",
+                "questions",
+                "drillTo",
+            ]
+        } else {
+            &["id", "title", "version", "inputs", "nodes", "output"]
+        };
+        let m = self.meta(checker, call, keys)?;
         let id_node = Self::member(&m, "id", call)?;
         let id = self.string(checker, id_node)?;
         if !is_dotted_lower_id(&id) {
@@ -315,6 +327,23 @@ impl DefinitionCompiler<'_> {
         let mut payload = Map::new();
         payload.insert("viewVersion".to_owned(), Value::String("0.1".to_owned()));
         payload.insert("viewId".to_owned(), Value::String(id.clone()));
+        if let Some(node) = m.get("drillTo") {
+            let alias = self.string(checker, node)?;
+            if !inputs
+                .iter()
+                .any(|input| input.get("alias").and_then(Value::as_str) == Some(alias.as_str()))
+            {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "drillTo must name a pinned input",
+                    node,
+                ));
+            }
+            payload.insert(
+                "extensions".into(),
+                serde_json::json!({"norn.drill/1":alias}),
+            );
+        }
         payload.insert("inputs".to_owned(), Value::Array(inputs));
         payload.insert("calc".to_owned(), Value::Object(calc_spec));
         payload.insert("outputSchema".to_owned(), Value::Object(Map::new()));

@@ -1288,16 +1288,15 @@ define_payload_root!(
 );
 
 define_payload_root!(
-    /// The payload of a `business_pack` artifact: a composition pack
-    /// (`packKind: "composition"`, or omitted by IR `0.1` packs; `provides`,
-    /// `artifacts`), an ontology pack (`packKind: "ontology"`; `sources`,
-    /// `terms`, `mappings`, `shapes`) or a link pack (`packKind: "link"`;
-    /// `fromPack`, `toPack`, `correspondences`, `residuals`).
+    /// A composition, ontology, link or quantity ledger business pack.
     #[schemars(with = "BusinessPackRoot")]
     BusinessPackPayload {
     required { pack_id => "packId" as String, pack_version => "packVersion" as String }
     optional {
         pack_kind => "packKind" as BusinessPackKind,
+        ledger => "ledger" as quantity_ledger::LedgerPackIr,
+        account_limit => "accountLimit" as u32,
+        unrestricted_accounts => "unrestrictedAccounts" as Vec<String>,
         provides => "provides" as Vec<String>,
         artifacts => "artifacts" as Vec<PackArtifactRef>,
         instances => "instances" as Vec<PackInstance>,

@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.domain.manual_conserved_ledger",
+  "message": "actions maintain a mutable semi-additive field on {object_type} alongside conservation or posting declarations",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

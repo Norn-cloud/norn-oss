@@ -4423,7 +4423,9 @@ dependencies = [
 name = "norn-authoring"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "norn-canonical",
+ "norn-ir",
  "rustix",
  "serde",
  "serde_json",

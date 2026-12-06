@@ -760,7 +760,7 @@ pub fn admit_stage_with_limits<E: SqlEngine>(
     }
 }
 
-/// `POST /v1/definitions:stage/{stageId}:install`: verify digest and activate atomically.
+/// `POST /v1/definitions:stage/{stageId}:install`: verify the digest and activate definitions and their quantity ledgers atomically.
 #[utoipa::path(post, path = "/v1/definitions:stage/{stageId}:install", operation_id = "install_definition_stage", params(("stageId" = String, Path, description = "The stage identifier."), ScopeQuery), request_body = StageInstallRequest, responses((status = 200, description = "The atomically activated definitions.", body = StageInstallResponse), (status = 400, description = "The request was refused as invalid.", body = Refusal), (status = 403, description = "The request was refused: scope, authority, or stage ownership denied.", body = Refusal), (status = 404, description = "The request was refused: stage not found.", body = Refusal), (status = 409, description = "The request was refused: stage incomplete/closed, stale version, or live data conflict.", body = Refusal), (status = 410, description = "The request was refused: stage expired.", body = Refusal), (status = 413, description = "The request was refused: payload or aggregate cap exceeded.", body = Refusal), (status = 422, description = "The request was refused: digest mismatch or inadmissible definitions.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal)))]
 pub fn install_stage<E: SqlEngine>(
     host: &DevHost<E>,

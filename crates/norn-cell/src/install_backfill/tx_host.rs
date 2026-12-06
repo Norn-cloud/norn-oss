@@ -211,7 +211,7 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
             self.model,
             batch,
             &receipt,
-            None,
+            (None, None),
             &automation,
             &entries,
         )

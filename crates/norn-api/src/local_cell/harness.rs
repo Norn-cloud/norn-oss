@@ -71,7 +71,128 @@ impl Deref for ScenarioCell {
     }
 }
 
+impl LocalCell {
+    fn with_question_runtime<T>(
+        &self,
+        snapshot: std::sync::Arc<super::PolicySnapshot>,
+        run: impl FnOnce(
+            &dyn crate::question_routes::AdHocQuestions<norn_cell::engine::NativeEngine>,
+        ) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let authority = crate::question_routes::revision::DerivedQuestions::with_access(
+            self.disclosure.handle_key,
+            self.scope().clone(),
+            super::policy::ScenarioReadPolicy(snapshot),
+        );
+        run(&authority.questions_at(&self.host, self.clock_ms())?)
+    }
+
+    /// Evaluate a retained name or an inline question under this world's policy.
+    pub fn scenario_question(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        question: &norn_ir::RuntimeValue,
+    ) -> Result<norn_ir::RuntimeValue, Refusal> {
+        use crate::privacy::serialize_disclosed;
+        use crate::question_routes::{
+            EvaluateRequest, evaluate_fork_question, evaluate_question, get_world_answer,
+            get_world_fork_answer,
+        };
+        self.admit_read(scope, actor)?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (_, snapshot) = self.prepare_read()?;
+        let id = actor.map(|a| a.user_id.as_str());
+        let doc = with_authority(actor, &self.policies, &snapshot, || {
+            self.with_question_runtime(std::sync::Arc::clone(&snapshot), |runtime| {
+                if let Some(name) = question.as_str() {
+                    if self.host.is_scenario() {
+                        serialize_disclosed(&get_world_fork_answer(
+                            &self.host, scope, id, name, runtime,
+                        )?)
+                    } else {
+                        serialize_disclosed(&get_world_answer(
+                            &self.host, scope, id, name, runtime,
+                        )?)
+                    }
+                } else {
+                    let request = EvaluateRequest {
+                        question: norn_ir::runtime::decode(question).map_err(Refusal::invalid)?,
+                    };
+                    if self.host.is_scenario() {
+                        serialize_disclosed(&evaluate_fork_question(
+                            &self.host, scope, id, &request, runtime,
+                        )?)
+                    } else {
+                        serialize_disclosed(&evaluate_question(
+                            &self.host, scope, id, &request, runtime,
+                        )?)
+                    }
+                }
+            })
+        })?;
+        norn_ir::RuntimeValue::from_json_text(&doc).map_err(Refusal::host)
+    }
+}
+
 impl ScenarioCell {
+    /// Install a question from the compiled pack through the same admission route as hosted cells.
+    pub fn install_question(&self, id: &str, payload: &str) -> Result<(), Refusal> {
+        let (_, snapshot) = self.prepare_read()?;
+        let owner = LocalActor::owner(super::LOCAL_OWNER_ACTOR);
+        let scope = ScopeQuery {
+            org_id: Some(self.scope().org_id.clone()),
+            environment_id: Some(self.scope().environment_id.clone()),
+        };
+        let request = crate::definition_routes::InstallDefinitionRequest {
+            kind: "question".into(),
+            id: id.into(),
+            payload: serde_json::value::RawValue::from_string(payload.to_owned())
+                .map_err(Refusal::host)?,
+            expected_version: None,
+            signoff: None,
+        };
+        with_authority(Some(&owner), &self.policies, &snapshot, || {
+            self.with_question_runtime(std::sync::Arc::clone(&snapshot), |runtime| {
+                crate::definition_routes::install_definition(
+                    &self.host,
+                    &scope,
+                    Some(&owner.user_id),
+                    &self.kinds,
+                    Some(runtime),
+                    &request,
+                    self.clock_ms(),
+                )
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Copy the verified current revision into a fixture-only cell for a bounded set of steps.
+    pub fn fork_at(&self, world: &str, at_commit: Option<u64>) -> Result<LocalCell, Refusal> {
+        let parent = self.host.cell()?;
+        let store = parent.store();
+        let base = store.verified_head().map_err(Refusal::from_compute)?;
+        if at_commit.is_some_and(|pin| pin != base.commits) {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "scenario.stale_base",
+                "fork base has moved",
+                "the requested commit must be the current head",
+            ));
+        }
+        let bytes = store
+            .fork_bytes()
+            .map_err(Refusal::from_compute)?
+            .saturating_add(crate::scenarios::FORK_GROWTH_BYTES);
+        if bytes > crate::scenarios::MAX_FORK_BYTES {
+            return Err(Refusal::invalid("scenario fork exceeds its storage budget"));
+        }
+        let child = store.fork(world, &base).map_err(Refusal::from_compute)?;
+        child.cap_fork_bytes(bytes).map_err(Refusal::from_compute)?;
+        LocalCell::from_host(self.host.scenario_host(child)?, self.clock_ms())
+    }
+
     /// Boot an isolated in-memory scenario cell; see [`LocalCell::open_in_memory`].
     ///
     /// # Errors

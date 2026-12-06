@@ -565,6 +565,23 @@ fn collect_module_artifacts(
             failures.push(json!({ "file": source_path, "diagnostics": diagnostics }));
         }
         DefinitionsCompileOutcome::Ok(out) => {
+            let has_retained = !out.retained.is_empty();
+            if sink.budget.questions.is_some() {
+                for doc in out
+                    .retained
+                    .into_iter()
+                    .filter(|doc| doc.kind == "question")
+                {
+                    let bytes = norn_ir::canonical::canonical_json_of(&doc)
+                        .map_err(|e| AuthoringFailure::Io(e.to_string()))?;
+                    sink.budget
+                        .charge_output_bytes(source_path, bytes.len())
+                        .map_err(AuthoringFailure::Io)?;
+                    if let Some(list) = &mut sink.budget.questions {
+                        list.push(doc);
+                    }
+                }
+            }
             let before_count = sink.out.len();
             for artifact in out.artifacts {
                 append_unique_artifact(&artifact, source_path, sink)?;
@@ -600,7 +617,7 @@ fn collect_module_artifacts(
                     }
                 }
             } else if sink.out.len() == before_count
-                && out.retained.is_empty()
+                && !has_retained
                 && cfg.module_selection == ModuleSelection::Single
             {
                 failures.push(json!({

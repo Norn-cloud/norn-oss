@@ -807,8 +807,18 @@ impl<E: SqlEngine> CellStore<E> {
                 seq: version.commit_seq,
                 reason: "installed definitions have no typed export record".to_owned(),
             })?;
-        let entries = reader.ledger_page(receipt.body.first_event_seq.saturating_sub(1), 1)?;
-        Self::verify_definition_install(versions, version_index, receipt, &record, &entries)
+        Self::verify_definition_install(versions, version_index, receipt, &record)?;
+        let entries = reader.ledger_page(
+            receipt.body.first_event_seq.saturating_sub(1),
+            record.entries.len(),
+        )?;
+        if entries != record.entries {
+            return Err(CellError::LedgerCorrupt {
+                seq: version.commit_seq,
+                reason: "definition install events disagree with their receipt".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// S10: snapshot only the scalar live database head and

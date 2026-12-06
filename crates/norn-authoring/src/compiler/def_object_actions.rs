@@ -1,0 +1,226 @@
+//! Action shorthand and bounded property selection.
+use serde_json::json;
+use tsrs_ast::{Kind, Node};
+use tsrs_checker::Checker;
+use tsrs_core::P;
+
+use super::def_actions::ActionParts;
+use super::def_fields::field_error;
+use super::def_helpers::{DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
+use super::schema::{ProjectedProperty, SchemaProjection};
+use super::types::{CompileError, EnvelopeOptions};
+use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
+use super::value_types::PropertyType;
+
+impl DefinitionCompiler<'_> {
+    pub(super) fn action_shorthand(
+        &self,
+        checker: &mut Checker,
+        node: P<Node>,
+    ) -> Result<(String, Members), CompileError> {
+        let call = self.deref(checker, node)?;
+        if call.kind() != Kind::CallExpression {
+            return Err(field_error(
+                "an owned action uses create, update or transition",
+                node,
+            ));
+        }
+        let id = self.call_id(checker, call);
+        let mode = match id.as_deref() {
+            Some("@norn/authoring#Norn.create") => "create_only",
+            Some("@norn/authoring#Norn.update") => "update_only",
+            Some("@norn/authoring#Norn.transition") => "fire_transition",
+            _ => {
+                return Err(field_error(
+                    "an owned action uses create, update or transition",
+                    node,
+                ));
+            }
+        };
+        let members = self.meta(
+            checker,
+            call,
+            &[
+                "id",
+                "title",
+                "input",
+                "output",
+                "objectIdField",
+                "lifecycle",
+                "transition",
+                "label",
+                "localizedDescription",
+                "needsReview",
+            ],
+        )?;
+        if mode != "fire_transition" && (members.has("lifecycle") || members.has("transition")) {
+            return Err(field_error(
+                "lifecycle and transition belong to a transition action",
+                node,
+            ));
+        }
+        Ok((mode.to_owned(), members))
+    }
+
+    pub(super) fn compile_object_action(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        options: &EnvelopeOptions,
+        owner: P<Node>,
+        name: &str,
+        node: P<Node>,
+    ) -> Result<LoweredDef, CompileError> {
+        let object = self.object_members(checker, owner)?;
+        let object_name = self.string(checker, Self::member(&object, "name", owner)?)?;
+        let (mode, members) = self.action_shorthand(checker, node)?;
+        let id = self.owned_id(checker, &members, &object_name, name, node)?;
+        let title = members
+            .get("title")
+            .map(|n| self.string(checker, n))
+            .transpose()?
+            .unwrap_or_else(|| name.to_owned());
+        let version = self.object_version(checker, &object, owner)?;
+        let key = members
+            .get("objectIdField")
+            .map(|n| self.string(checker, n))
+            .transpose()?
+            .unwrap_or_else(|| "id".to_owned());
+        let props = self.project_members(checker, expansion, &object, owner)?;
+        let key_schema = select_fields(&props, std::slice::from_ref(&key), node, false)?;
+        let transition = mode == "fire_transition";
+        let input = if members.has("input") {
+            self.read_action_schema(checker, expansion, &members, node, "input", true)?
+        } else if transition {
+            key_schema.clone()
+        } else {
+            let names = props.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+            select_fields(&props, &names, node, true)?
+        };
+        if !input.required.contains(&key) {
+            return Err(field_error(
+                "action input must require the object ID field",
+                node,
+            ));
+        }
+        let output = if members.has("output") {
+            self.read_action_schema(checker, expansion, &members, node, "output", false)?
+        } else {
+            key_schema
+        };
+        let effect = if transition {
+            let lifecycle = self.string(checker, Self::member(&members, "lifecycle", node)?)?;
+            let movement = self.string(checker, Self::member(&members, "transition", node)?)?;
+            json!({"kind":"fire_transition","objectKind":object_name,"objectIdField":key,"entityArtifactId":format!("{object_name}.entity"),"entityArtifactVersion":version,"lifecycle":lifecycle,"transition":movement})
+        } else {
+            json!({"kind":"upsert_input_object","objectKind":object_name,"objectIdField":key,"entityArtifactId":format!("{object_name}.entity"),"entityArtifactVersion":version,"writeMode":{"kind":mode}})
+        };
+        let access = if let Some(sec) = object.get("security") {
+            let spec = self.record(checker, sec)?;
+            let policy = self.owned_id(checker, &spec, &object_name, "access", sec)?;
+            Some(json!({"artifactId":format!("{policy}.policy"),"version":version}))
+        } else {
+            None
+        };
+        self.finish_action(
+            checker,
+            expansion,
+            node,
+            options,
+            &members,
+            ActionParts {
+                id,
+                title,
+                version,
+                input_schema: input,
+                output_schema: output,
+                effect_json: Some(effect),
+                owned_child_deps: Vec::new(),
+                env_deps: Vec::new(),
+                sync_rule: None,
+                access,
+            },
+        )
+    }
+
+    pub(super) fn pick_action_schema(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        call: P<Node>,
+        temporal_wire: bool,
+    ) -> Result<ObjectSchema, CompileError> {
+        let [handle, keys] = call.as_call_expression().arguments().nodes() else {
+            return Err(field_error(
+                "pick takes an object handle and literal keys",
+                call,
+            ));
+        };
+        let (object, members) =
+            self.referenced(checker, *handle, OBJECT_TYPES, "an object handle")?;
+        let props = self.project_members(checker, expansion, &members, object)?;
+        let list = Self::unwrap(*keys);
+        if list.kind() != Kind::ArrayLiteralExpression
+            || !list
+                .as_array_literal_expression()
+                .elements
+                .nodes()
+                .iter()
+                .all(|n| n.kind() == Kind::StringLiteral)
+        {
+            return Err(field_error(
+                "pick keys must be a literal array of property names",
+                list,
+            ));
+        }
+        let keys = self.strings(checker, list)?;
+        select_fields(&props, &keys, list, temporal_wire)
+    }
+}
+
+fn select_fields(
+    props: &[ProjectedProperty],
+    keys: &[String],
+    at: P<Node>,
+    temporal_wire: bool,
+) -> Result<ObjectSchema, CompileError> {
+    let by_name: std::collections::BTreeMap<_, _> =
+        props.iter().map(|p| (p.id.as_str(), p)).collect();
+    let mut result = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for key in keys {
+        if !seen.insert(key) {
+            return Err(field_error("pick keys must be distinct", at));
+        }
+        let field = by_name
+            .get(key.as_str())
+            .ok_or_else(|| field_error("unknown selected field", at))?;
+        let ty = &field.projection.prop_type;
+        let schema = match ty {
+            PropertyType::Text { .. } => ValueSchema::text(),
+            PropertyType::Enum { values } => {
+                ValueSchema::text_enum(values.iter().map(|v| v.value.clone()).collect())
+            }
+            PropertyType::Integer { .. }
+            | PropertyType::Decimal(_)
+            | PropertyType::DecimalBinding { .. }
+            | PropertyType::Boolean
+            | PropertyType::Timestamp { .. }
+            | PropertyType::Date
+            | PropertyType::Duration
+            | PropertyType::JsonExt
+            | PropertyType::Ref { .. } => {
+                SchemaProjection::closed_value_type(at, ty, temporal_wire)?
+            }
+        };
+        result.push((
+            key.clone(),
+            if field.projection.nullable {
+                ValueSchema::nullable(schema)
+            } else {
+                schema
+            },
+        ));
+    }
+    Ok(ObjectSchema::record_ordered(result, &[]))
+}

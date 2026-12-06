@@ -489,13 +489,19 @@ pub fn lower_quantity_action(
     validate_pack_unit_precisions(pack)?;
 
     match &effect.operation {
-        ActionQuantityOperation::Reserve {
-            reservation_id_field,
+        ActionQuantityOperation::Reserve { ttl_ms, .. } if ttl_ms.0 == 0 => Err(Failure::Malformed),
+        ActionQuantityOperation::Post {
+            posting_id_field: id_field,
             template_id,
             parameters,
-            ttl_ms,
+        }
+        | ActionQuantityOperation::Reserve {
+            reservation_id_field: id_field,
+            template_id,
+            parameters,
+            ..
         } => {
-            if !nonempty(reservation_id_field) || !nonempty(template_id) || ttl_ms.0 == 0 {
+            if !nonempty(id_field) || !nonempty(template_id) {
                 return Err(Failure::Malformed);
             }
             let template = pack.templates.get(template_id).ok_or_else(|| {

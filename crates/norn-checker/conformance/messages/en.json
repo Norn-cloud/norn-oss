@@ -71,6 +71,9 @@
     "anchoring.domain.bare_process_escape": {
       "message": "domain object type {$object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics"
     },
+    "anchoring.domain.manual_conserved_ledger": {
+      "message": "actions maintain a mutable semi-additive field on {$object_type} alongside conservation or posting declarations"
+    },
     "anchoring.domain.materialized_projection_object": {
       "message": "domain object type {$object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor"
     },

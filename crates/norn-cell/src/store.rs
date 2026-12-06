@@ -14,6 +14,7 @@
 //! The store makes no durability claim; its host engine owns those guarantees.
 
 mod optional_fields;
+mod verify_install;
 pub(crate) use optional_fields::is_zero;
 pub use optional_fields::{
     AtomicBackfillSpan, OccurrenceReadOverrides, QuantityIntentPin, ReceiptQuantityRequests,
@@ -1804,7 +1805,7 @@ pub struct CellStore<E: SqlEngine = DefaultEngine> {
     verified_receipts: RefCell<crate::history::VerifiedReceipts>,
     /// Immutable quantity boundary found at open or established by a committed
     /// upgrade. Mutable metadata is checked against it, never used as authority.
-    quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
+    pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     /// FORK-PIN-1: the durable pin of a forked store, loaded at open.
     pub(crate) fork: Option<crate::fork::ForkPin>,
     /// FORK-LIFE-1: cached lifecycle state of a forked store (`None` on `main`).
@@ -1833,6 +1834,7 @@ pub(crate) struct DefinitionInstallContext<'a> {
 }
 
 pub(crate) struct DefinitionPreflight {
+    pub(crate) quantity: Option<QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
     pub(crate) installed: InstalledDefinitionSet,
     pub(crate) migration: crate::migration::MigrationPlan,
 }
@@ -1981,6 +1983,17 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
     let prev_set = previous
         .as_ref()
         .map(|installed| installed.canonical_set.as_str());
+    let quantity = crate::quantity::install::additions(prev_set, &install.input.canonical_set)?;
+    if let Some(requests) = &quantity {
+        let batch = CommitBatch {
+            world: MAIN_WORLD.to_owned(),
+            logical_time: install.input.installed_at,
+            ..CommitBatch::default()
+        };
+        for request in requests.iter() {
+            crate::quantity::plan(engine, &batch, request)?;
+        }
+    }
     let migration = crate::migration::preflight_model_migration(
         engine,
         previous_model,
@@ -1999,6 +2012,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .ok_or(CellError::OutOfRange("definitions version"))?;
     let commit_seq = StoreReader::new(engine, previous_model).next_commit_seq()?;
     Ok(DefinitionPreflight {
+        quantity,
         installed: InstalledDefinitionSet {
             version,
             receipt_sha256: install.input.receipt_sha256.clone(),
@@ -2604,98 +2618,6 @@ impl<E: SqlEngine> CellStore<E> {
         self.quantity_boundary.get()
     }
 
-    /// The typed install proof of retained definition version
-    /// `versions[index]`, installed by `receipt`: its export record, admission
-    /// receipt, readmission against the version before it, ledger event,
-    /// retained model and governing laws all agree with the retained row.
-    /// Run for every install after an open checkpoint and, on every open,
-    /// for the version active at the checkpoint: live
-    /// catalog reads consume its retained set.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "startup validates every retained install before serving the cell"
-    )]
-    pub(crate) fn verify_definition_install(
-        versions: &[InstalledDefinitionSet],
-        version_index: usize,
-        receipt: &Receipt,
-        record: &crate::export::ExportRecord,
-        entries: &[crate::read::LedgerEntry],
-    ) -> Result<(), CellError> {
-        let version = versions
-            .get(version_index)
-            .ok_or(CellError::OutOfRange("definition history index"))?;
-        let installation =
-            record
-                .definition_install
-                .as_ref()
-                .ok_or_else(|| CellError::LedgerCorrupt {
-                    seq: version.commit_seq,
-                    reason: "installed definitions have no typed export record".to_owned(),
-                })?;
-        if let Some(receipt_text) = &version.admission_receipt {
-            verify_admission_receipt(receipt_text, &version.receipt_sha256)?;
-        }
-        if let Some(readmission) = &installation.readmission {
-            let previous = version_index
-                .checked_sub(1)
-                .and_then(|index| versions.get(index))
-                .ok_or_else(|| CellError::LedgerCorrupt {
-                    seq: version.commit_seq,
-                    reason: "definition readmission has no prior version".to_owned(),
-                })?;
-            if readmission.previous_receipt_sha256 != previous.receipt_sha256
-                || !readmission_canonical_set_matches(
-                    &previous.canonical_set,
-                    &version.canonical_set,
-                    previous.layout.as_deref(),
-                    version.layout.as_deref(),
-                    previous.layout_revision,
-                    readmission.layout_migration,
-                )?
-                || previous.registry != version.registry
-                || previous.model_hash != version.model_hash
-                || previous.ddl_hash != version.ddl_hash
-                || version.admission_receipt.is_none()
-            {
-                return Err(CellError::LedgerCorrupt {
-                    seq: version.commit_seq,
-                    reason:
-                        "definition readmission changed its definitions or lost receipt evidence"
-                            .to_owned(),
-                });
-            }
-            validate_readmission_transition(previous, version, readmission)?;
-        }
-        let event = definition_event(
-            version.version,
-            (version.version > 1).then_some(version.version.saturating_sub(1)),
-            &version.receipt_sha256,
-            &version.registry,
-            &installation.diff,
-            installation.readmission.as_ref(),
-        )?;
-        let installed_model = Model::from_retained_snapshot(&installation.model)?;
-        installed_model.check_governing_laws(&version.canonical_set)?;
-        if installation.installed != *version
-            || record.receipt != *receipt
-            || installed_model.model_hash() != version.model_hash
-            || installed_model.ddl_hash() != version.ddl_hash
-            || record.model_hash != version.model_hash
-            || record.ddl_hash != version.ddl_hash
-            || receipt.body.event_count != 1
-            || record.batch.events.len() != 1
-            || record.batch.events.first() != Some(&event)
-            || record.entries != entries
-        {
-            return Err(CellError::LedgerCorrupt {
-                seq: version.commit_seq,
-                reason: "definition history disagrees with its typed export record".to_owned(),
-            });
-        }
-        Ok(())
-    }
-
     /// Bind the file to `value` under the identity key `key` (for example
     /// the tenant scope it serves): recorded on first use, and checked on
     /// every later open, so a file is never served under another identity.
@@ -3036,15 +2958,11 @@ impl<E: SqlEngine> CellStore<E> {
         ),
         origin: CommitOrigin<'_>,
     ) -> Result<InstalledDefinitionSet, CellError> {
-        let batch = if let CommitOrigin::Retained(record) = origin {
-            record.batch.clone()
-        } else {
-            CommitBatch {
-                world: MAIN_WORLD.to_owned(),
-                scope: scope.to_owned(),
-                logical_time: input.installed_at,
-                ..CommitBatch::default()
-            }
+        let batch = CommitBatch {
+            world: MAIN_WORLD.to_owned(),
+            scope: scope.to_owned(),
+            logical_time: input.installed_at,
+            ..CommitBatch::default()
         };
         let committed = RefCell::new(None);
         let install = DefinitionInstallContext {
@@ -3275,16 +3193,15 @@ impl<E: SqlEngine> CellStore<E> {
                     )?;
                     let version = preflight.installed.version;
                     let mut event_batch = batch.clone();
-                    if !matches!(origin, CommitOrigin::Retained(_)) {
-                        event_batch.events = vec![definition_event(
+                    crate::quantity::install::attach(&mut event_batch, preflight.quantity, version);
+                    event_batch.events = vec![definition_event(
                             version,
                             actual_version,
                             &install.input.receipt_sha256,
                             &install.input.registry,
                             &install.input.diff,
                             install.input.readmission.as_ref(),
-                        )?];
-                    }
+                    )?];
                     let record = DefinitionInstallRecord {
                         installed: preflight.installed,
                         model: install.candidate_model.definitions_snapshot(),
@@ -3301,6 +3218,9 @@ impl<E: SqlEngine> CellStore<E> {
             let prior_receipt = effective_batch.idempotency_key.as_ref()
                 .map(|key| receipt_by_key(&self.conn, &effective_batch.world, key))
                 .transpose()?.flatten();
+            if install_record.is_some() && prior_receipt.is_some() {
+                return Err(CellError::IdempotencyConflict(effective_batch.idempotency_key.clone().unwrap_or_default()).into());
+            }
             if prior_receipt.is_none() && effective_batch.idempotency_key.is_some() {
                 self.scrub.borrow().refuse_unproven_miss()?;
             }

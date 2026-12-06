@@ -130,6 +130,10 @@ pub trait Authorizer: Send + Sync {
     fn read_unconditional(&self, _request: &ReadRequest<'_>) -> bool {
         false
     }
+    /// Whether this action’s authorization checks are independent of stored row values.
+    fn supports_action_reference_lineage(&self, _action: &norn_ir::ActionRoot) -> bool {
+        false
+    }
     /// Current and proposed state authorization, delegated by the kernel.
     ///
     /// # Errors
@@ -299,6 +303,9 @@ pub struct KernelAuthorizer<'a>(
 );
 
 impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
+    fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
+        self.0.supports_action_reference_lineage(action)
+    }
     fn authorize(
         &self,
         request: &norn_kernel::ActionAuthzRequest<'_>,

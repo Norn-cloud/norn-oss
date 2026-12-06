@@ -9,7 +9,7 @@ use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::canonical::is_dotted_lower_id;
-use super::def_helpers::{DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
+use super::def_helpers::{ACTIONS, DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
 use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
 use super::value_schema::ExpansionBudget;
 
@@ -63,17 +63,38 @@ impl DefinitionCompiler<'_> {
         }
         let title = self.string(checker, Self::member(&members, "title", call)?)?;
         let version = self.string(checker, Self::member(&members, "version", call)?)?;
+        self.lower_access(
+            checker,
+            expansion,
+            call,
+            options,
+            &members,
+            (id, title, version, None),
+        )
+    }
+
+    pub(super) fn lower_access(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        call: P<Node>,
+        options: &EnvelopeOptions,
+        members: &Members,
+        identity: (String, String, String, Option<&str>),
+    ) -> Result<LoweredDef, CompileError> {
+        let (id, title, version, owner) = identity;
         let scoped_roles_node = members.get("scopedRoles");
         let scoped_roles = self.read_scoped_roles(checker, scoped_roles_node)?;
         let mut used_scoped_roles: HashSet<String> = HashSet::new();
         let mut rules_json = Vec::new();
-        for r in self.list(checker, Self::member(&members, "rules", call)?)? {
+        for r in self.list(checker, Self::member(members, "rules", call)?)? {
             rules_json.push(self.compile_access_rule(
                 checker,
                 expansion,
                 r,
                 &scoped_roles,
                 &mut used_scoped_roles,
+                owner,
             )?);
         }
         if let Some(sr_node) = scoped_roles_node {
@@ -156,12 +177,13 @@ impl DefinitionCompiler<'_> {
         r: P<Node>,
         scoped_roles: &[(String, String, String)],
         used_scoped_roles: &mut HashSet<String>,
+        owner: Option<&str>,
     ) -> Result<Value, CompileError> {
         let m = self.closed_record(
             checker,
             r,
             &["ruleId", "actions", "resourceType", "scope", "allOf"],
-            &["ruleId", "actions", "resourceType", "scope"],
+            &["ruleId", "actions", "scope"],
         )?;
         let scope_node = Self::member(&m, "scope", r)?;
         let scope = self.closed_record(checker, scope_node, &["dimensions"], &["dimensions"])?;
@@ -196,11 +218,18 @@ impl DefinitionCompiler<'_> {
         rule_obj.insert("actions".to_owned(), Value::Array(actions));
         rule_obj.insert(
             "resourceType".to_owned(),
-            Value::String(self.type_name(
-                checker,
-                Self::member(&m, "resourceType", r)?,
-                OBJECT_TYPES,
-            )?),
+            Value::String(if let Some(owner) = owner {
+                if m.has("resourceType") {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        "an object-owned allow rule takes its resource from the object",
+                        r,
+                    ));
+                }
+                owner.to_owned()
+            } else {
+                self.type_name(checker, Self::member(&m, "resourceType", r)?, OBJECT_TYPES)?
+            }),
         );
         rule_obj.insert("scope".to_owned(), Value::Object(scope_obj));
         if !all_of.is_empty() {
@@ -226,6 +255,7 @@ impl DefinitionCompiler<'_> {
                 "auth",
                 "resources",
                 "mappings",
+                "commands",
                 "cursor",
                 "deadLetterPolicy",
                 "poll",
@@ -247,7 +277,7 @@ impl DefinitionCompiler<'_> {
         self.validate_connector_resources(checker, resources)?;
         self.validate_connector_mappings_and_extras(checker, mappings, &members)?;
 
-        let payload =
+        let (payload, dependencies) =
             self.build_connector_payload(checker, expansion, auth, resources, mappings, &members)?;
         let title = self.string(checker, Self::member(&members, "title", call)?)?;
         let version = self.string(checker, Self::member(&members, "version", call)?)?;
@@ -259,7 +289,7 @@ impl DefinitionCompiler<'_> {
                 namespace,
                 name: title,
                 version,
-                dependencies: Vec::new(),
+                dependencies,
             },
             Value::Object(payload),
             options,
@@ -281,7 +311,8 @@ impl DefinitionCompiler<'_> {
         resources: P<Node>,
         mappings: P<Node>,
         members: &Members,
-    ) -> Result<Map<String, Value>, CompileError> {
+    ) -> Result<(Map<String, Value>, Vec<Value>), CompileError> {
+        let mut dependencies = BTreeMap::new();
         let mut payload = Map::new();
         payload.insert(
             "connectorVersion".to_owned(),
@@ -292,10 +323,59 @@ impl DefinitionCompiler<'_> {
             "resources".to_owned(),
             self.json(checker, expansion, resources, 0)?,
         );
-        payload.insert(
-            "mappings".to_owned(),
-            self.json(checker, expansion, mappings, 0)?,
-        );
+        let mut mapped = Vec::new();
+        for node in self.list(checker, mappings)? {
+            let fields = self.record(checker, node)?;
+            let mut mapping = Map::new();
+            for (key, member) in fields.iter() {
+                if key == "into" {
+                    let (name, version) =
+                        self.type_ref(checker, member, OBJECT_TYPES, "a Norn.type handle")?;
+                    let id = format!("{name}.entity");
+                    dependencies.insert((id, version), "entity");
+                    mapping.insert("targetObjectKind".into(), Value::String(name));
+                } else {
+                    mapping.insert(key.into(), self.json(checker, expansion, member, 0)?);
+                }
+            }
+            mapped.push(Value::Object(mapping));
+        }
+        payload.insert("mappings".into(), Value::Array(mapped));
+        if let Some(commands) = members.get("commands") {
+            let mut lowered = Vec::new();
+            for node in self.list(checker, commands)? {
+                let fields = self.closed_record(
+                    checker,
+                    node,
+                    &[
+                        "action",
+                        "operation",
+                        "doctypes",
+                        "endpoint",
+                        "method",
+                        "bodyFields",
+                        "fixedBody",
+                        "idempotency",
+                        "lifecycle",
+                        "conflicts",
+                        "mergeProfiles",
+                    ],
+                    &["action", "operation", "endpoint", "method"],
+                )?;
+                let action = Self::member(&fields, "action", node)?;
+                let (call, meta) =
+                    self.referenced(checker, action, ACTIONS, "a Norn.action handle")?;
+                let id = self.string(checker, Self::member(&meta, "id", call)?)?;
+                let version = self.string(checker, Self::member(&meta, "version", call)?)?;
+                dependencies.insert((format!("{id}.action"), version), "action");
+                let mut command = Map::from_iter([("actionId".into(), Value::String(id))]);
+                for (key, member) in fields.iter().filter(|(key, _)| *key != "action") {
+                    command.insert(key.into(), self.json(checker, expansion, member, 0)?);
+                }
+                lowered.push(Value::Object(command));
+            }
+            payload.insert("commands".into(), Value::Array(lowered));
+        }
         if let Some(c) = members.get("cursor") {
             payload.insert("cursor".to_owned(), self.json(checker, expansion, c, 0)?);
         }
@@ -321,7 +401,15 @@ impl DefinitionCompiler<'_> {
         if !exts.is_empty() {
             payload.insert("extensions".to_owned(), Value::Object(exts));
         }
-        Ok(payload)
+        let pins = dependencies
+            .into_iter()
+            .map(|((id, version), kind)| {
+                serde_json::json!({
+                    "artifactId": id, "kind": kind, "version": version, "required": true
+                })
+            })
+            .collect();
+        Ok((payload, pins))
     }
 
     fn validate_connector_mappings_and_extras(
@@ -353,10 +441,18 @@ impl DefinitionCompiler<'_> {
                     "resourceId",
                     "sourcePath",
                     "targetObjectKind",
+                    "into",
                     last_key,
                 ],
-                &["kind", "resourceId", "sourcePath", "targetObjectKind"],
+                &["kind", "resourceId", "sourcePath", last_key],
             )?;
+            if m.has("into") == m.has("targetObjectKind") {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "a mapping requires exactly one target: into or targetObjectKind",
+                    mapping,
+                ));
+            }
         }
         if let Some(pull) = members.get("pull") {
             self.validate_connector_pull(checker, pull)?;

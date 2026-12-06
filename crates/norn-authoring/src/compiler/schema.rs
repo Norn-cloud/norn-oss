@@ -332,6 +332,14 @@ impl<'a> SchemaProjection<'a> {
         );
         if let Some(id) = resolved.id.as_deref() {
             let kind = match id {
+                "@norn/units#Money" => {
+                    SchemaNodeKind::ValueType(PropertyType::money(2, "currency".to_owned()))
+                }
+                "@norn/units#Quantity" => SchemaNodeKind::ValueType(PropertyType::Ref {
+                    name: "core.quantity".to_owned(),
+                    additivity: None,
+                    unit_source: Vec::new(),
+                }),
                 "effect/Schema#String" => SchemaNodeKind::String,
                 "effect/Schema#Int" => SchemaNodeKind::Int,
                 "effect/Schema#Finite" => SchemaNodeKind::Finite,

@@ -53,6 +53,17 @@ impl DefinitionCompiler<'_> {
         }
         Self::charge_literal(expansion, 1, 0, input)?;
         let e = self.deref(checker, input)?;
+        if crate::checker::resolve::is_owned_action_access(
+            checker,
+            self.intrinsics_module,
+            self.effect_dist_prefix,
+            self.vfs,
+            e,
+        ) {
+            let id = self.action_id(checker, e)?;
+            Self::charge_literal(expansion, 1, escaped_json_string_len(&id), e)?;
+            return Ok(Value::String(id));
+        }
         if e.kind() == Kind::CallExpression
             && self.call_id(checker, e).as_deref() == Some("@norn/authoring#Norn.unsafeZen")
         {
@@ -590,13 +601,11 @@ impl DefinitionCompiler<'_> {
                 dependencies.push(self.decision_dependency(checker, pin)?);
             }
         }
-        let props_node = Self::member(members, "properties", call)?;
-        let schema = self.schemas.read(checker, props_node)?;
-        let projected = self.schemas.properties(&schema, expansion)?;
+        let projected = self.project_members(checker, expansion, members, call)?;
         Ok(TypeBase {
             name: self.string(checker, Self::member(members, "name", call)?)?,
             title: self.string(checker, Self::member(members, "title", call)?)?,
-            version: self.string(checker, Self::member(members, "version", call)?)?,
+            version: self.object_version(checker, members, call)?,
             role,
             description,
             markings,

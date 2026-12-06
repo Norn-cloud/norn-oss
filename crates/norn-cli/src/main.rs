@@ -159,6 +159,8 @@ pub(crate) enum Command {
         about = "Copy upstream packs into this project and merge later upstream changes into the copy"
     )]
     Pack(pack_lock::PackArgs),
+    /// Copy an upstream pack into this project and lock its source.
+    Add(pack_lock::AddArgs),
     /// Run declarative scenario suites against an isolated in-memory local cell.
     Test(local::TestArgs),
     /// Run a loopback-only local HTTP/1.1 development cell.
@@ -435,6 +437,7 @@ fn command_wants_json(command: &Command) -> bool {
         | Command::Profile(_)
         | Command::Question(_)
         | Command::Dashboard(_)
+        | Command::Add(_)
         | Command::Pack(_)
         | Command::Dev(_)
         | Command::Capabilities { .. }
@@ -459,6 +462,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Profile(args) => authoring::execute_profile(&args),
         Command::Question(args) => authoring::execute_question(&args),
         Command::Dashboard(args) => authoring::execute_dashboard(&args),
+        Command::Add(args) => pack_lock::execute(&args.into()),
         Command::Pack(args) => pack_lock::execute(&args),
         Command::Test(args) => local::execute_test(&args),
         Command::Dev(args) => local::execute_dev(&args),

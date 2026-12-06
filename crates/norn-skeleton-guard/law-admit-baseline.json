@@ -56,7 +56,6 @@
   "crates/norn-cell-do/src/dev.rs": 1,
   "crates/norn-cell-do/src/mcp.rs": 1,
   "crates/norn-cell-do/src/olapd.rs": 2,
-  "crates/norn-cell-do/src/questions.rs": 3,
   "crates/norn-cell-do/src/runs.rs": 2,
   "crates/norn-cell-do/src/tenant/receipt_handles.rs": 1,
   "crates/norn-cell-do/src/tenant.rs": 1,

@@ -188,6 +188,8 @@ impl ExploreRunner for Runner {
             | ScenarioStep::AdvanceClock { .. }
             | ScenarioStep::GetObject(_)
             | ScenarioStep::ListObjects(_)
+            | ScenarioStep::Fork { .. }
+            | ScenarioStep::Question(_)
             | ScenarioStep::Defs(_)
             | ScenarioStep::RetainFunctionReceipt(_)
             | ScenarioStep::Upload(_)
@@ -309,7 +311,9 @@ fn run_step(
             )?)
             .map_err(Refusal::host)
         }
-        ScenarioStep::Defs(_)
+        ScenarioStep::Fork { .. }
+        | ScenarioStep::Question(_)
+        | ScenarioStep::Defs(_)
         | ScenarioStep::RetainFunctionReceipt(_)
         | ScenarioStep::Upload(_)
         | ScenarioStep::Observation { .. }

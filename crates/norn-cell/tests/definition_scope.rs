@@ -3,7 +3,9 @@
 
 use super::builders::install_input;
 use norn_cell::engine::{NativeEngine, SqlEngine};
-use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, StoreOptions};
+use norn_cell::{
+    AdmittedDefinitions, CellError, CellStore, InstalledDefinitionInput, Model, StoreOptions,
+};
 use norn_ir::{ArtifactEnvelope, ObjectTypeDef};
 use serde_json::{Value, json};
 
@@ -410,36 +412,29 @@ fn only_the_exact_principal_inputs_recording_form_rides_beside_a_definition_set(
 }
 
 #[test]
-fn a_definition_set_with_an_extension_is_refused_at_the_cell() -> TestResult {
+fn a_definition_set_with_an_extension_projects_into_the_cell() -> TestResult {
     let extension: ArtifactEnvelope = serde_json::from_value(json!({
-        "irVersion": "0.1",
-        "artifactId": "acme.ItemExt.entity",
-        "kind": "entity",
-        "namespace": "acme",
-        "name": "ItemExt",
-        "version": "1.0.0",
-        "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [],
+        "irVersion": "0.1", "artifactId": "acme.ItemExt.entity", "kind": "entity",
+        "namespace": "acme", "name": "ItemExt", "version": "1.0.0", "lifecycle": "draft",
+        "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
         "provenance": { "source": "authoring_sdk" },
         "payload": { "entityVersion": "2.0", "objectTypeExtension": {
-            "namespace": "acme",
-            "target": "defs.Item",
+            "namespace": "acme", "target": "defs.Item",
             "properties": [{ "id": "acme__note", "type": { "kind": "text" }, "constraints": { "nullable": true } }]
         } }
     }))?;
+    let envelopes = [org_item()?, extension];
     let model = item_model()?;
     let mut store = CellStore::open_in_memory(model.clone())?;
-    let refused = store.install_definitions(
-        model,
-        input_for(&[org_item()?, extension])?,
-        Some(0),
-        "org_demo/dev",
-    );
+    let refused = store.install_definitions(model, input_for(&envelopes)?, Some(0), "org_demo/dev");
     assert!(
-        matches!(&refused, Err(CellError::DefinitionMigrationRefused(_))),
+        matches!(&refused, Err(CellError::DefinitionReceiptInvalid(_))),
         "{refused:?}"
     );
+    let projected = AdmittedDefinitions::from_envelopes(&envelopes)?
+        .model()
+        .clone();
+    store.install_definitions(projected, input_for(&envelopes)?, Some(0), "org_demo/dev")?;
     Ok(())
 }
 

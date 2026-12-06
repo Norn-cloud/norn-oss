@@ -1,6 +1,72 @@
 {
   "args": {},
   "subcommands": {
+    "add": {
+      "args": {
+        "from": {
+          "long": "from",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "Norn-cloud/norn-packs"
+          ],
+          "values": []
+        },
+        "pack": {
+          "long": null,
+          "short": null,
+          "aliases": [],
+          "positional": true,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "project": {
+          "long": "project",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "."
+          ],
+          "values": []
+        },
+        "reference": {
+          "long": "ref",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [
+            "main"
+          ],
+          "values": []
+        },
+        "to": {
+          "long": "to",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        }
+      },
+      "subcommands": {}
+    },
     "analyze": {
       "args": {
         "compiler": {

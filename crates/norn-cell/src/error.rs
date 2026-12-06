@@ -23,6 +23,9 @@ pub enum CellError {
     /// ID-STABLE-1: canonical authored creation cannot reuse a retained identity.
     #[error("{code}: {message}", code = norn_checker::IDENTITY_REUSE, message = norn_checker::IDENTITY_REUSE_MESSAGE)]
     IdentityReuse,
+    /// A visible link mutation would disclose classified decision inputs.
+    #[error("link mutation requires unclassified decision inputs")]
+    ClassifiedLinkMutation,
 
     /// An effective property uses semantics the kernel cannot evaluate.
     #[error(transparent)]
@@ -689,6 +692,7 @@ impl CellError {
     /// `SqliteCell` commits and in-transaction backfill commits.
     pub(crate) fn into_commit_error(self) -> norn_kernel::CommitError<Self> {
         match self {
+            Self::ClassifiedLinkMutation => norn_kernel::CommitError::ClassifiedLinkMutation,
             Self::IdentityReuse => norn_kernel::CommitError::IdentityReuse,
             Self::IdentityCollision {
                 owner,

@@ -155,6 +155,23 @@ impl FileWalk<'_> {
             );
             return;
         };
+        if entry.use_kind == SymbolUseKind::Method && id.starts_with("@norn/authoring#Norn.Field.")
+        {
+            if callee.kind() != Kind::PropertyAccessExpression
+                || !self.context_ok(callee, &entry, ctx)
+            {
+                self.report(
+                    callee,
+                    "NORN-FLOW-SYMBOL",
+                    "field modifiers require their field receiver",
+                );
+                return;
+            }
+            self.record_use(name, &entry);
+            self.expr(callee.as_property_access_expression().expression(), ctx);
+            self.args(call, ctx);
+            return;
+        }
         if entry.use_kind == SymbolUseKind::Method {
             if self.effect_as_data(call, ctx) {
                 return;

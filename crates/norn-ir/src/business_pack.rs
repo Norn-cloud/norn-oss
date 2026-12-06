@@ -48,6 +48,7 @@ use crate::rule::JsonObject;
 pub enum BusinessPackRoot {
     Ontology(OntologyPackRoot),
     Link(OntologyLinkRoot),
+    QuantityLedger(QuantityLedgerRoot),
     Composition(CompositionPackRoot),
 }
 
@@ -58,6 +59,7 @@ pub enum BusinessPackKind {
     Composition,
     Ontology,
     Link,
+    QuantityLedger,
 }
 
 /// Versioned extension slot carrying 5-axis pack taxonomy metadata on a
@@ -107,6 +109,27 @@ impl PackCategory {
             _ => None,
         }
     }
+}
+
+/// Immutable declaration activated by the definition install transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuantityLedgerRoot {
+    pub pack_id: String,
+    pub pack_version: String,
+    pub pack_kind: QuantityLedgerKind,
+    pub ledger: crate::quantity_ledger::LedgerPackIr,
+    #[serde(deserialize_with = "crate::members::deserialize_u32")]
+    #[schemars(with = "u32")]
+    pub account_limit: u32,
+    pub unrestricted_accounts: Vec<String>,
+}
+
+/// The discriminator for a quantity ledger declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantityLedgerKind {
+    QuantityLedger,
 }
 
 /// The only `packKind` literal of a composition pack.
@@ -255,7 +278,7 @@ pub struct PackArtifactRef {
     pub additional: JsonObject,
 }
 
-/// Artifact kinds a composition pack may contain (not `derived`).
+/// Artifact kinds a composition pack may contain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PackArtifactKind {
@@ -280,6 +303,8 @@ pub enum PackArtifactKind {
     Labels,
     /// A typed predictive model (`ModelIR`).
     Model,
+    /// A derived relational view.
+    Derived,
 }
 
 /// An ontology pack: a closed-world, semantic-only ontology profile.

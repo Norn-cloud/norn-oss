@@ -129,7 +129,7 @@ impl DefinitionCompiler<'_> {
         Ok(())
     }
 
-    fn compile_one_question(
+    pub(crate) fn compile_one_question(
         &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,

@@ -450,6 +450,15 @@ impl FileWalk<'_> {
             return self.is_json_data_ref(decl, seen);
         }
         if kind == Kind::PropertyAccessExpression {
+            if super::resolve::is_owned_action_access(
+                self.checker,
+                &self.owner.profile.intrinsics_module,
+                self.effect_dist_prefix,
+                self.vfs,
+                expr,
+            ) {
+                return true;
+            }
             let pa = expr.as_property_access_expression();
             let decl = self.resolve(pa.name()).declaration;
             if let Some(decl_node) = decl
@@ -474,6 +483,15 @@ impl FileWalk<'_> {
                 "NORN-FLOW-EXPRESSION",
                 "optional chaining is not admitted; null policy must be explicit",
             );
+            return;
+        }
+        if super::resolve::is_owned_action_access(
+            self.checker,
+            &self.owner.profile.intrinsics_module,
+            self.effect_dist_prefix,
+            self.vfs,
+            expr,
+        ) {
             return;
         }
         let resolved = self.resolve(pa.name());
@@ -790,7 +808,9 @@ pub(super) fn is_top_level_const(decl: P<Node>) -> bool {
 fn is_action_context_property(id: &str) -> bool {
     matches!(
         id,
-        "@norn/authoring#Norn.ActionExprContext.input"
+        "@norn/authoring#Norn.ObjectDefinition.actions"
+            | "@norn/traits#TraitDefinition.laws"
+            | "@norn/authoring#Norn.ActionExprContext.input"
             | "@norn/authoring#Norn.ActionExprContext.slice"
             | "@norn/authoring#Norn.ActionExprContext.aggregates"
             | "@norn/authoring#Norn.ActionExprContext.actor"

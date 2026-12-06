@@ -1,5 +1,11 @@
 //! HOST-READ-1 / QUERY-ENGINE-1: admitted questions through the shared read authority.
+mod catalog;
+pub use catalog::{
+    CatalogLink, CatalogObjectType, CatalogProperty, NornMetricList, NornMetricSummary,
+    QuestionCatalog, metric_summary,
+};
 mod fork;
+pub mod revision;
 use fork::{CheckedSnapshot, FrontierCheck, refuse_labeled_paths_on, verify_checked_snapshot};
 mod trace_query;
 pub use fork::{evaluate_fork_question, get_fork_answer, get_world_answer, get_world_fork_answer};
@@ -31,7 +37,7 @@ use norn_checker::EffectiveCatalog;
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::{MetricDefinition, QuestionIR};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLockReadGuard;
 
 /// S2: a question that reads history (a knowledge cutoff, a
@@ -46,6 +52,10 @@ pub struct QuestionSnapshot {
     /// Server-authenticated receipt coordinate; never decoded from a request.
     pub cutoff: Option<KnowledgeCutoff>,
 }
+
+/// Per-row visibility callback shared by live, historical and simulated evaluation.
+pub type QuestionVisibility<'a> =
+    &'a mut (dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError> + 'a);
 
 /// Server-owned admission/identity mapping. No client context, roles or SQL enters here.
 pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
@@ -135,7 +145,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
         store: &CellStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
-        visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
+        visible: QuestionVisibility<'_>,
     ) -> Result<QueryResult, CellError> {
         exact_or_refuse(store, plan, |store| {
             store.evaluate_question_with_role(plan, context, visible)
@@ -152,7 +162,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
         plan: &QuestionPlan,
         context: QueryContext,
         cutoff: norn_cell::KnowledgeCutoff,
-        visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
+        visible: QuestionVisibility<'_>,
     ) -> Result<norn_cell::compute::HistoricalQuestionResult, CellError> {
         exact_or_refuse(store, plan, |store| {
             store.evaluate_question_known_at_with_role(plan, context, cutoff, visible)
@@ -167,7 +177,7 @@ pub trait QuestionRuntime<E: SqlEngine>: Send + Sync {
         store: &CellStore<E>,
         plan: &QuestionPlan,
         context: QueryContext,
-        visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
+        visible: QuestionVisibility<'_>,
     ) -> Result<ForkQuestionResult, CellError> {
         exact_or_refuse(store, plan, |store| {
             store.evaluate_question_in_fork_with_role(plan, context, visible)
@@ -686,19 +696,27 @@ pub trait AdHocQuestions<E: SqlEngine>: QuestionRuntime<E> {
     /// Output buckets per answer. Above it the answer refuses
     /// `question.bucket_bound_exceeded` (413); never a truncated answer.
     fn max_buckets(&self) -> usize;
+    /// The derived metric space, when admission enforces its unit partitions.
+    fn metric_space(&self) -> Option<&norn_checker::metric::derive::MetricSpace> {
+        None
+    }
     /// Admit `question`, already authorized, against this runtime's metrics
     /// with at most `max_rows` rows read. A runtime whose metrics come from a
     /// derived metric space admits through that space, so its rules (such as
     /// grouping by a unit source the question leaves free) apply to every
-    /// question; one over declared metrics only uses [`admit_declared`]. It
-    /// has no default, so a wrapper (such as the engine's) forwards it.
+    /// question; one over declared metrics only uses [`admit_declared`]. Wrappers forward admission to their underlying runtime.
     /// # Errors
     /// The checker's findings, with pointers into the question.
     fn admit(
         &self,
         question: &QuestionIR,
         max_rows: u32,
-    ) -> Result<QuestionPlan, Vec<norn_checker::Diagnostic>>;
+    ) -> Result<QuestionPlan, Vec<norn_checker::Diagnostic>> {
+        match self.metric_space() {
+            Some(space) => space.admit(question, max_rows),
+            None => admit_declared(self, question, max_rows),
+        }
+    }
     /// The property paths a question over `metric` must group by or fix
     /// with an `eq` filter (its unit sources, such as `unit` and `currency`),
     /// dotted from the measured object. No default, for the same reason.
@@ -710,7 +728,7 @@ pub trait AdHocQuestions<E: SqlEngine>: QuestionRuntime<E> {
 /// # Errors
 /// The checker's findings, with pointers into the question.
 pub fn admit_declared<E: SqlEngine>(
-    runtime: &dyn AdHocQuestions<E>,
+    runtime: &(impl AdHocQuestions<E> + ?Sized),
     question: &QuestionIR,
     max_rows: u32,
 ) -> Result<QuestionPlan, Vec<norn_checker::Diagnostic>> {
@@ -973,93 +991,16 @@ pub fn trace_ad_hoc<E: SqlEngine>(
     )
 }
 
-/// One metric an ad-hoc question may name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct NornMetricSummary {
-    /// The metric's name, as a question's `aggregate` names it.
-    pub name: String,
-    /// Its label.
-    pub label: String,
-    /// Plain-word display name for business views, when declared or derived.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(required = false, nullable = false)]
-    pub display: Option<String>,
-    /// `simple`, `ratio`, `cumulative`, `derived` or `conversion`.
-    pub kind: String,
-    /// The concept it aggregates, for a simple metric.
-    #[schema(required = true, nullable = true)]
-    pub object_type: Option<String>,
-    /// The aggregated expression (a property), for a simple metric.
-    #[schema(required = true, nullable = true)]
-    pub expression: Option<String>,
-    /// The time property its buckets use, for a simple metric.
-    #[schema(required = true, nullable = true)]
-    pub time_property: Option<String>,
-    /// To-one links to the object holding [`Self::time_property`]; empty when local.
-    pub time_links: Vec<String>,
-    /// The numerator metric, for a ratio.
-    #[schema(required = true, nullable = true)]
-    pub numerator: Option<String>,
-    /// The denominator metric, for a ratio.
-    #[schema(required = true, nullable = true)]
-    pub denominator: Option<String>,
-    /// Unit-source properties a question over this metric must partition or fix (`eq`).
-    pub unit_partition: Vec<String>,
-    /// Declared additivity (`additive`, `semi_additive` with `over`/`aggregate`, or `non_additive`).
-    #[schema(schema_with = metric_additivity_schema)]
-    pub additivity: norn_ir::metric::MetricAdditivity,
-}
-
-/// One listed metric, named from its definition: the time is the definition's
-/// own path (a property and the links to it), never the semantic model's
-/// encoded field name.
-#[must_use]
-pub fn metric_summary(
-    definition: &MetricDefinition,
-    unit_partition: Vec<String>,
-) -> NornMetricSummary {
-    let aggregation = definition.type_params.metric_aggregation_params.as_ref();
-    let time = definition.norn.time_dimension.as_ref();
-    NornMetricSummary {
-        name: definition.name.clone(),
-        label: definition.label.clone(),
-        display: definition.display.clone(),
-        kind: serde_json::to_value(definition.metric_type)
-            .ok()
-            .and_then(|kind| kind.as_str().map(str::to_owned))
-            .unwrap_or_default(),
-        object_type: aggregation.map(|params| params.semantic_model.0.clone()),
-        expression: definition.type_params.expr.clone(),
-        time_property: aggregation.map(|params| {
-            time.map_or_else(
-                || params.agg_time_dimension.clone(),
-                |path| path.property.0.clone(),
-            )
-        }),
-        time_links: time.map_or_default(|path| {
-            path.links
-                .iter()
-                .map(|link| link.as_str().to_owned())
-                .collect()
-        }),
-        numerator: definition.type_params.numerator.clone(),
-        denominator: definition.type_params.denominator.clone(),
-        unit_partition,
-        additivity: definition.norn.additivity.clone(),
-    }
-}
-
-fn metric_additivity_schema() -> utoipa::openapi::Ref {
-    utoipa::openapi::Ref::from_schema_name("NornIrMetricAdditivity")
-}
-
-/// The metrics ad-hoc questions may name, among those the caller may read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct NornMetricList {
-    /// In name order.
-    pub metrics: Vec<NornMetricSummary>,
+fn catalog_actor<'a, E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&'a str>,
+) -> Result<&'a str, Refusal> {
+    let actor = actor.ok_or_else(read_denied)?;
+    host.scope()
+        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+        .map_err(|_scope| read_denied())?;
+    Ok(actor)
 }
 
 /// List the metrics an ad-hoc question may name. A metric is listed
@@ -1074,10 +1015,7 @@ pub fn list_metrics<E: SqlEngine>(
     actor: Option<&str>,
     runtime: &dyn AdHocQuestions<E>,
 ) -> Result<NornMetricList, Refusal> {
-    let actor = actor.ok_or_else(read_denied)?;
-    host.scope()
-        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
-        .map_err(|_refusal| read_denied())?;
+    let actor = catalog_actor(host, scope, actor)?;
     let named: &dyn QuestionRuntime<E> = runtime;
     let readable = |object_type: &str| {
         mapped(host, named, actor, object_type, Population, None).is_ok_and(|access| {
@@ -1117,86 +1055,6 @@ pub fn list_metrics<E: SqlEngine>(
     Ok(NornMetricList { metrics })
 }
 
-/// One object type an ad-hoc question may range over, with every effective
-/// property and its resolved type (`null` for a registry or unresolved type).
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogObjectType {
-    /// The object type's name: a question's `objectSet`.
-    pub name: String,
-    /// Its effective properties, in declaration order.
-    pub properties: Vec<CatalogProperty>,
-    /// Its one-hop links to object types the caller may read, so a client can
-    /// say what a question cannot group by yet (a question groups across a link
-    /// only by the linked time). A link to a type the caller may not read is
-    /// left out.
-    pub links: Vec<CatalogLink>,
-}
-
-/// One link of a listed object type, to a readable target.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogLink {
-    /// The link role, as a path's `links` names it.
-    pub id: String,
-    /// The object type it reaches.
-    pub target: String,
-}
-
-/// One effective property: its id and its resolved type, as declared.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogProperty {
-    /// The property id: what a group-by or filter path names.
-    pub id: String,
-    /// The resolved type (kind, unit, scale, additivity), or `null`.
-    #[serde(rename = "type")]
-    #[schema(schema_with = property_type_schema)]
-    pub property_type: Option<norn_ir::PropertyType>,
-}
-
-/// `GET /v1/questions:catalog`: what this caller may build an ad-hoc question
-/// from, and what this cell's engine admits. Every metric and object type
-/// listed is one the caller may read the population of: a ratio only
-/// when both its operands are, a type only when it is a readable metric's
-/// population. Nothing listed is a promise: `:evaluate` still admits.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct QuestionCatalog {
-    /// The object types the listed metrics range over.
-    pub object_types: Vec<CatalogObjectType>,
-    /// The listed metrics, as declared, in name order.
-    #[schema(schema_with = metrics_schema)]
-    pub metrics: Vec<MetricDefinition>,
-    /// Calendar grains a group-by may bucket a time property by; a group-by
-    /// without a grain groups by the property's values.
-    #[schema(value_type = Vec<String>)]
-    pub grains: Vec<norn_ir::metric::TimeGrain>,
-    /// Filter operators the engine admits.
-    #[schema(value_type = Vec<String>)]
-    pub operators: Vec<norn_ir::metric::FilterOperator>,
-    /// Most group-bys one question may have.
-    pub max_group_by: usize,
-    /// Most buckets one answer may have (above it, 413).
-    pub max_buckets: usize,
-}
-
-fn property_type_schema() -> utoipa::openapi::schema::Object {
-    crate::objects::free_form(
-        "The resolved type (kind, unit, scale, additivity), or null for a registry or unresolved type.",
-        true,
-    )
-}
-
-fn metrics_schema() -> utoipa::openapi::schema::Array {
-    let mut array = utoipa::openapi::schema::Array::new(crate::objects::free_form(
-        "A declared metric definition: MetricFlow fields with Norn policy under `x-norn`.",
-        false,
-    ));
-    array.description = Some("The listed metrics, as declared, in name order.".to_owned());
-    array
-}
-
 /// `GET /v1/questions:catalog`: the metrics, object types and engine bounds
 /// an ad-hoc question is built from, for this caller (only what the
 /// caller may read the population of).
@@ -1210,10 +1068,7 @@ pub fn question_catalog<E: SqlEngine>(
     actor: Option<&str>,
     runtime: &dyn AdHocQuestions<E>,
 ) -> Result<QuestionCatalog, Refusal> {
-    let actor = actor.ok_or_else(read_denied)?;
-    host.scope()
-        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
-        .map_err(|_scope| read_denied())?;
+    let actor = catalog_actor(host, scope, actor)?;
     let named: &dyn QuestionRuntime<E> = runtime;
     let readable = |resource: &str, over: &dyn Fn(&str) -> bool| {
         mapped(host, named, actor, resource, Population, None).is_ok_and(|access| {
@@ -1326,4 +1181,83 @@ fn collection_epoch<'h, E: SqlEngine>(
             access: &access,
         },
     )
+}
+impl<E: SqlEngine, A: revision::RevisionAccess> QuestionRuntime<E>
+    for revision::DerivedRuntime<'_, A>
+{
+    fn plan(&self, _question: &str) -> Result<QuestionPlan, Refusal> {
+        Err(Refusal::new(
+            http::StatusCode::NOT_FOUND,
+            "question.not_found",
+            "no such admitted question",
+            "the cell declares no named questions; ask through /v1/questions:evaluate",
+        ))
+    }
+    fn snapshot(
+        &self,
+        store: &CellStore<E>,
+        plan: &QuestionPlan,
+        actor: &str,
+    ) -> Result<QuestionSnapshot, Refusal> {
+        self.live_frontier(store, plan, actor)
+    }
+    fn snapshot_at(
+        &self,
+        store: &CellStore<E>,
+        plan: &QuestionPlan,
+        actor: &str,
+        answered: Option<(u64, u64)>,
+    ) -> Result<QuestionSnapshot, Refusal> {
+        self.pinned_frontier(store, plan, actor, answered)
+    }
+    fn access(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        question: &str,
+        capability: ReadCapability,
+        row: Option<&ObjectRecord>,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        self.metrics.access.request(
+            scope,
+            actor,
+            capability,
+            revision::ReadResource {
+                object_type: row.map_or_else(
+                    || revision::governed(&self.derived.definitions, question),
+                    |r| r.object_type.as_str(),
+                ),
+                id: row.map_or(question, |r| r.id.as_str()),
+                values: row.map(|r| &r.values),
+            },
+        )
+    }
+    fn collection_access(
+        &self,
+        scope: &CellScope,
+        actor: &str,
+        capability: ReadCapability,
+        object_type: &str,
+    ) -> Result<norn_kernel::authz::AccessRequest, Refusal> {
+        self.metrics
+            .access
+            .collection(scope, actor, capability, object_type)
+    }
+    fn min_disclosed_bucket(&self) -> usize {
+        crate::question_routes::DEFAULT_MIN_DISCLOSED_BUCKET
+    }
+    fn handle_key(&self) -> &[u8] {
+        &self.metrics.handle_key
+    }
+    fn as_ad_hoc(&self) -> Option<&dyn AdHocQuestions<E>> {
+        Some(self)
+    }
+    fn configured_connections(&self) -> BTreeMap<String, String> {
+        self.effective_configured()
+    }
+    fn configured_connection_bindings(
+        &self,
+    ) -> BTreeSet<norn_cell::flow_run::ConnectionBindingPin> {
+        self.effective_configured_bindings()
+    }
 }

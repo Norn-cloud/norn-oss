@@ -97,6 +97,24 @@ impl DefInstallCursor {
                     .entries
                     .get(*event_index)
                     .ok_or(CellError::OutOfRange("definition entry index"))?;
+                if budget.remaining() < LEDGER_ENTRY_MAX_ROWS {
+                    return Ok(false);
+                }
+                let body = &self.receipt.receipt().body;
+                let seq = body
+                    .first_event_seq
+                    .checked_add(
+                        u64::try_from(*event_index)
+                            .map_err(|_range| CellError::OutOfRange("install event offset"))?,
+                    )
+                    .ok_or(CellError::OutOfRange("install event sequence"))?;
+                let entries = reader.scrub_ledger_page(seq, 1, body.fork_pin.as_ref(), budget)?;
+                if entries.first() != Some(entry) {
+                    return Err(CellError::LedgerCorrupt {
+                        seq,
+                        reason: "definition install events disagree with their receipt".to_owned(),
+                    });
+                }
                 if crate::history::durable_event_is_proven(&entry.event) {
                     *durable = DurableEventCursor::new(
                         &entry.world,
@@ -114,21 +132,11 @@ impl DefInstallCursor {
             }
             *event_index = event_index.saturating_add(1);
         }
-        if budget.remaining() < LEDGER_ENTRY_MAX_ROWS {
-            return Ok(false);
-        }
-        let entries = reader.scrub_ledger_page(
-            self.receipt.receipt().body.first_event_seq,
-            1,
-            self.receipt.receipt().body.fork_pin.as_ref(),
-            budget,
-        )?;
         CellStore::<E>::verify_definition_install(
             versions,
             self.version_index,
             self.receipt.receipt(),
             record,
-            entries.as_slice(),
         )?;
         Ok(true)
     }
