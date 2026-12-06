@@ -13,8 +13,9 @@ fn reversed() -> Value {
 #[test]
 fn shared_norn1_bytes() {
     let suite = include_str!("../../../fixtures/canonical/norn1-vectors.json");
-    for (input, expected) in serde_json::from_str::<Vec<(&str, &str)>>(suite).expect("vectors") {
-        let bytes = norn_canonical::canonicalize_json(input).expect(input);
+    let vectors: Vec<(String, String)> = serde_json::from_str(suite).expect("vectors");
+    for (input, expected) in vectors {
+        let bytes = norn_canonical::canonicalize_json(&input).expect("canonical");
         assert_eq!(bytes, expected.as_bytes(), "{input}");
     }
 }
