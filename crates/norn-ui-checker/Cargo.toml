@@ -15,6 +15,7 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
+norn-datalog = { path = "../norn-datalog" }
 norn-checker = { path = "../norn-checker" }
 norn-expr = { path = "../norn-expr" }
 norn-ir = { path = "../norn-ir" }

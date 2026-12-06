@@ -1,10 +1,8 @@
 //! Interaction rules over a server-driven UI document ("Verified UI").
 //!
 //! A widget's typed UX contract is lowered into base facts (relations over node, page,
-//! item and binding ids). Stratified rules then derive violations. The rules are plain
-//! relational joins with negation over finite sets, written in the Datalog notation of
-//! each `// rule:` comment so they can move to `norn-datalog` unchanged; Rust owns only
-//! fact extraction (`Facts::extract`) and diagnostics. Server and permission checks stay
+//! item and binding ids). Stratified rules then derive violations. The Datalog executor computes containment and navigation closure.
+//! The remaining rules join these relations to the presentation facts. Server and permission checks stay
 //! server-side: these rules read the document only and add no client-side authority.
 //!
 //! Strata (a relation may only be negated or aggregated from a strictly lower stratum; negating a
@@ -623,46 +621,12 @@ impl Facts {
     }
 }
 
-/// Every ancestor of every node, nearest first. The parent relation is a forest over unique
-/// node ids; the length bound only guards a malformed document from looping.
-fn ancestors(parent: &BTreeMap<String, String>) -> BTreeMap<String, Vec<String>> {
-    let mut out = BTreeMap::new();
-    for node in parent.keys() {
-        let mut chain = Vec::new();
-        let mut current = node;
-        while let Some(next) = parent.get(current) {
-            if chain.len() > parent.len() {
-                break;
-            }
-            chain.push(next.clone());
-            current = next;
-        }
-        out.insert(node.clone(), chain);
+fn evaluation_refusal(error: &norn_datalog::Diagnostic) -> Finding {
+    Finding {
+        code: "widget.interaction.evaluation_refused",
+        pointer: "/payload/ux".into(),
+        message: format!("interaction closure could not be evaluated: {:?}", error.code),
     }
-    out
-}
-
-/// Least set containing `seed` and closed under `edge(P, Q)`.
-fn reachable(seed: &BTreeSet<String>, edges: &BTreeSet<Pair>) -> BTreeSet<String> {
-    let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (from, to) in edges {
-        adjacency
-            .entry(from.as_str())
-            .or_default()
-            .push(to.as_str());
-    }
-    let mut reached = seed.clone();
-    let mut worklist: Vec<&str> = seed.iter().map(String::as_str).collect();
-    while let Some(node) = worklist.pop() {
-        if let Some(nexts) = adjacency.get(node) {
-            for &next in nexts {
-                if reached.insert(next.to_owned()) {
-                    worklist.push(next);
-                }
-            }
-        }
-    }
-    reached
 }
 
 fn pointer_of(map: &BTreeMap<String, String>, id: &str) -> String {
@@ -673,7 +637,13 @@ fn pointer_of(map: &BTreeMap<String, String>, id: &str) -> String {
 
 /// Stratum 0: ancestors and reachability. Stratum 1 and 2: rules with negation. Findings last.
 fn derive(facts: &Facts) -> Vec<Finding> {
-    let ancestor = ancestors(&facts.parent);
+    let parent = facts.parent.iter().map(|(child, parent)| (child.as_str(), parent.as_str()));
+    let ancestor = match norn_datalog::dataflow::propagate(
+        parent.clone(), parent.map(|(child, parent)| (parent, child)), norn_datalog::ExecBudget::default(),
+    ) {
+        Ok(labels) => labels,
+        Err(error) => return vec![evaluation_refusal(&error)],
+    };
     let mut edges = BTreeSet::new();
     for (node, item) in &facts.nav_node {
         if facts.hidden_item.contains(item) {
@@ -697,7 +667,13 @@ fn derive(facts: &Facts) -> Vec<Finding> {
             }
         }
     }
-    let reach = reachable(&seed, &edges);
+    let reach = match norn_datalog::dataflow::propagate(
+        seed.iter().map(|node| (node.as_str(), "reachable")),
+        edges.iter().map(|(from, to)| (from.as_str(), to.as_str())), norn_datalog::ExecBudget::default(),
+    ) {
+        Ok(labels) => labels.into_keys().collect(),
+        Err(error) => return vec![evaluation_refusal(&error)],
+    };
 
     let mut has_dismissal: BTreeSet<&String> = BTreeSet::new();
     let mut keyboard_close: BTreeSet<&String> = BTreeSet::new();
@@ -741,7 +717,7 @@ fn unnamed_controls(facts: &Facts, findings: &mut Vec<Finding>) {
 
 fn dialog_rules(
     facts: &Facts,
-    ancestor: &BTreeMap<String, Vec<String>>,
+    ancestor: &BTreeMap<String, BTreeSet<String>>,
     (has_dismissal, keyboard_close): (&BTreeSet<&String>, &BTreeSet<&String>),
     findings: &mut Vec<Finding>,
 ) {
@@ -765,10 +741,8 @@ fn dialog_rules(
                 ),
             });
         }
-        let above: &[String] = match ancestor.get(dialog) {
-            Some(chain) => chain.as_slice(),
-            None => &[],
-        };
+        let empty = BTreeSet::new();
+        let above = ancestor.get(dialog).unwrap_or(&empty);
         let named_container = above
             .iter()
             .any(|container| facts.named_container.contains(container));
@@ -905,7 +879,7 @@ fn offers_page_outside_app(facts: &Facts, item: &str) -> bool {
 
 fn keyboard_rules(
     facts: &Facts,
-    ancestor: &BTreeMap<String, Vec<String>>,
+    ancestor: &BTreeMap<String, BTreeSet<String>>,
     reach: &BTreeSet<String>,
     (dismissable, keyboard_close): (&BTreeSet<&String>, &BTreeSet<&String>),
     findings: &mut Vec<Finding>,

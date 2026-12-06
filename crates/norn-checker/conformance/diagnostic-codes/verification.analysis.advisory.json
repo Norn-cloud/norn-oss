@@ -1,0 +1,7 @@
+{
+  "code": "verification.analysis.advisory",
+  "message": "Static verification finding: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

@@ -1,0 +1,7 @@
+{
+  "code": "widget.interaction.evaluation_refused",
+  "message": "Interaction relations exceeded the evaluation profile: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

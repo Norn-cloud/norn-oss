@@ -1,0 +1,7 @@
+{
+  "code": "verification.analysis.refused",
+  "message": "A required verification pass could not complete: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}
