@@ -55,6 +55,9 @@ use serde_json::value::RawValue;
 
 use crate::JsonValue;
 
+/// Canonical lowercase hexadecimal encoding for byte strings on the wire.
+pub use norn_canonical::hex;
+
 /// An exact decimal: the engine's 96-bit decimal, scale at most 28.
 #[derive(Clone, Copy)]
 pub struct Decimal(rust_decimal::Decimal);

@@ -61,7 +61,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
@@ -398,13 +397,7 @@ fn state_slot(hash: &str) -> String {
 /// The stored digest of an OAuth `state`.
 #[must_use]
 pub fn state_hash(state: &str) -> String {
-    let digest = sha2::Sha256::digest(state.as_bytes());
-    digest
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            let _infallible = write!(hex, "{byte:02x}");
-            hex
-        })
+    norn_ir::runtime::hex::encode(&sha2::Sha256::digest(state.as_bytes()))
 }
 
 /// A connection id: 1-64 of `[A-Za-z0-9._-]`.

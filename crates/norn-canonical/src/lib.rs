@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 mod byte_len;
+pub mod hex;
 pub mod number;
 
 use byte_len::CanonicalSink;
@@ -285,7 +286,7 @@ impl HashProfile {
     #[must_use]
     pub fn hash_canonical_bytes(self, bytes: &[u8]) -> String {
         let digest = self.digest_canonical_bytes(bytes);
-        lower_hex(digest)
+        hex::encode(&digest)
     }
 
     /// Return the digest for bytes that have already been canonicalized for
@@ -354,7 +355,7 @@ impl LegacyStableHasher {
     #[must_use]
     pub fn finish(self) -> String {
         counters::bump(counters::Counter::Hashes);
-        lower_hex(self.hasher.finalize().into())
+        hex::encode(&self.hasher.finalize())
     }
 
     fn part(&mut self, label: &[u8], value: &[u8]) {
@@ -742,7 +743,7 @@ pub fn domain_hash_hex<T: Serialize + ?Sized>(
     let mut hasher = Sha256::new();
     hasher.update(domain);
     hasher.update(bytes.as_slice());
-    Ok(lower_hex(hasher.finalize().into()))
+    Ok(hex::encode(&hasher.finalize()))
 }
 
 /// Hash one JSON document using an explicit profile.
@@ -1525,18 +1526,6 @@ fn append_zeros(output: &mut String, count: usize) {
     for _ in 0..count {
         output.push('0');
     }
-}
-
-fn lower_hex(digest: [u8; 32]) -> String {
-    let mut output = String::with_capacity(64);
-    for byte in digest {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "fmt::Write for String is infallible; its trait signature still returns Result"
-        )]
-        let _ = std::fmt::Write::write_fmt(&mut output, format_args!("{byte:02x}"));
-    }
-    output
 }
 
 fn write_value<S: CanonicalSink>(

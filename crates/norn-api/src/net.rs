@@ -6,12 +6,42 @@
 //! (`norn_cell_do::connections::egress`, `norn_cell_rivet::egress`,
 //! EGRESS-PIN-1).
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use ipnet::{Ipv4Net, Ipv6Net};
+
+const SPECIAL_IPV4: [Ipv4Net; 5] = [
+    Ipv4Net::new_assert(Ipv4Addr::UNSPECIFIED, 8),
+    Ipv4Net::new_assert(Ipv4Addr::new(100, 64, 0, 0), 10),
+    Ipv4Net::new_assert(Ipv4Addr::new(192, 0, 0, 0), 24),
+    Ipv4Net::new_assert(Ipv4Addr::new(198, 18, 0, 0), 15),
+    Ipv4Net::new_assert(Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
+const SPECIAL_IPV6: [Ipv6Net; 15] = [
+    Ipv6Net::new_assert(Ipv6Addr::UNSPECIFIED, 96),
+    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
+    Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 2, 0, 0, 0, 0, 0, 0), 48),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x10, 0, 0, 0, 0, 0, 0), 28),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
+    Ipv6Net::new_assert(Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+    Ipv6Net::new_assert(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
+];
+
 /// Whether `ip` is internal by [`internal_ipv4`] or [`internal_ipv6`].
 #[must_use]
-pub fn internal_ip(ip: std::net::IpAddr) -> bool {
+pub fn internal_ip(ip: IpAddr) -> bool {
     match ip {
-        std::net::IpAddr::V4(ip) => internal_ipv4(ip),
-        std::net::IpAddr::V6(ip) => internal_ipv6(ip),
+        IpAddr::V4(ip) => internal_ipv4(ip),
+        IpAddr::V6(ip) => internal_ipv6(ip),
     }
 }
 
@@ -39,45 +69,20 @@ pub fn internal_host(host: &url::Host<&str>) -> bool {
 /// private, link-local (cloud metadata), broadcast, multicast, this-network,
 /// shared (CGNAT), protocol-assignment, benchmarking or reserved.
 #[must_use]
-pub fn internal_ipv4(ip: std::net::Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    ip.is_unspecified()
-        || ip.is_loopback()
+pub fn internal_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
-        || ip.is_broadcast()
         || ip.is_multicast()
-        || a == 0
-        || (a == 100 && (b & 0xc0) == 64)
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 198 && (b & 0xfe) == 18)
-        || a >= 240
+        || SPECIAL_IPV4.iter().any(|net| net.contains(&ip))
 }
 
 /// An IPv6 address no outbound call may reach: unspecified, loopback,
 /// multicast, unique-local, link-local, site-local, or one that carries or
 /// reaches an IPv4 destination (mapped, compatible, NAT64, 6to4, Teredo).
 #[must_use]
-pub fn internal_ipv6(ip: std::net::Ipv6Addr) -> bool {
-    let segments = ip.segments();
-    let [first, second, third, ..] = segments;
-    let carries_ipv4 = matches!(segments, [0, 0, 0, 0, 0, 0xffff | 0, _, _])
-        || matches!(segments, [0, 0, 0, 0, 0xffff, 0, _, _])
-        || matches!(segments, [0x64, 0xff9b, 0, 0, 0, 0, _, _])
-        || (first == 0x64 && second == 0xff9b && third == 1)
-        || first == 0x2002
-        || (first == 0x2001 && second == 0);
-    let special_reserved = matches!(segments, [0x0100, 0, 0, 0, ..])
-        || (first == 0x2001 && second == 0x0002 && third == 0)
-        || (first == 0x2001 && matches!(second & 0xfff0, 0x0010 | 0x0020))
-        || (first == 0x2001 && second == 0x0db8)
-        || (first == 0x3fff && (second & 0xf000) == 0);
-    ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_multicast()
-        || carries_ipv4
-        || special_reserved
-        || (first & 0xfe00) == 0xfc00
-        || (first & 0xffc0) == 0xfe80
-        || (first & 0xffc0) == 0xfec0
+pub fn internal_ipv6(ip: Ipv6Addr) -> bool {
+    ip.is_multicast()
+        || ip.is_unicast_link_local()
+        || SPECIAL_IPV6.iter().any(|net| net.contains(&ip))
 }

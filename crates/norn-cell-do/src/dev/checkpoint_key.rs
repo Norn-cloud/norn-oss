@@ -2,7 +2,6 @@
 //! kept beside the cell in `.norn/checkpoint.key` (owner-only, outside the
 //! cell file). Without a readable key the cell opens from genesis.
 
-use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
@@ -88,9 +87,7 @@ fn dev_checkpoint_key(path: &Path) -> Option<CheckpointKey> {
     let mut key = Zeroizing::new([0_u8; 32]);
     getrandom::fill(&mut *key).ok()?;
     let mut text = Zeroizing::new(String::with_capacity(65));
-    for byte in key.iter() {
-        let _written = write!(&mut *text, "{byte:02x}");
-    }
+    norn_ir::runtime::hex::append(&mut text, &*key);
     text.push('\n');
     super::write_private(path, &text).ok()?;
     Some(CheckpointKey::from_bytes(*key))

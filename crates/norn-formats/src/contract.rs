@@ -174,17 +174,7 @@ impl InputPin {
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "fmt::Write for String is infallible"
-        )]
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    norn_ir::runtime::hex::encode(&Sha256::digest(bytes))
 }
 
 /// One inventoried source element.
