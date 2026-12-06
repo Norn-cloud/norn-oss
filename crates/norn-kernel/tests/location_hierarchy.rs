@@ -190,8 +190,7 @@ fn hierarchy_admits_exactly_the_acyclic_final_parent_graphs() {
 #[test]
 fn hierarchy_scope_traversal_and_fan_in() {
     let ty = HIERARCHIES[0];
-    let mut remote = hierarchy();
-    remote
+    hierarchy()
         .commit(commit_writes(vec![create(ty, "remote")]))
         .unwrap();
     let mut cell = hierarchy();
@@ -310,49 +309,63 @@ fn commit_sealed(
     cell.commit_observed(commit, authority)
 }
 
-#[test]
-fn source_ownership_seals_edges_pending_resolution_and_adoption() {
-    let types = jv::<Vec<ObjectTypeDef>>(json!([
+fn brand_types() -> Vec<ObjectTypeDef> {
+    jv(json!([
         {"name":"party.Brand","properties":[{"id":"name","type":{"kind":"text"}}],
          "links":[{"id":"legal_entity","target":"party.Organization","cardinality":{"to":"one","from":"many","required":true}}]},
         {"name":"party.Organization"},
         {"name":SOURCE_OWNERSHIP_TYPE,"properties":[{"id":"owner","type":{"kind":"json-ext"}}]},
         {"name":"norn.PendingLinks","properties":[{"id":"links","type":{"kind":"json-ext"}}]}
-    ]));
+    ]))
+}
+
+fn brand_provenance() -> InstanceProvenance {
+    j(r#"{"source":{"system":"erpnext","record":"Brand/brand"},
+        "mappingVersion":"erpnext.brand@1","recordedAt":"2026-10-14T00:00:00Z"}"#)
+}
+
+fn prepare_brand(
+    cell: &Cell,
+    catalog: &TypeCatalog<'_>,
+    name: &str,
+    provenance: &InstanceProvenance,
+) -> Sealed {
+    let source = fk("party.Brand", "brand");
+    let slice = load_slice(cell, [source.clone(), tombstone_key(&source)]).unwrap();
+    prepare_observed_snapshot(
+        catalog,
+        &slice,
+        &main_turn("observe/brand", 1000),
+        observed_snapshot(&source, &rec(json!({"name":name})), &[], provenance),
+    )
+    .unwrap()
+    .into_parts()
+}
+
+fn seal_brand(catalog: &TypeCatalog<'_>, (commit, mut authority): Sealed, target: &str) -> Sealed {
+    authority
+        .seal_link_intent(
+            catalog,
+            &fk("party.Brand", "brand"),
+            "legal_entity",
+            Some(&fk("party.Organization", target)),
+            &commit.links,
+        )
+        .unwrap();
+    (commit, authority)
+}
+
+#[test]
+fn source_ownership_seals_edges() {
+    let types = brand_types();
     let catalog = TypeCatalog::new(&types);
     let source = fk("party.Brand", "brand");
     let marker = fk(SOURCE_OWNERSHIP_TYPE, "party.Brand/brand");
-    let pending = fk("norn.PendingLinks", "party.Organization/missing");
     let org = |id| fk("party.Organization", id);
     let edge = |id| LinkKey::new(source.clone(), "legal_entity", org(id));
-    let values = |name| rec(json!({"name":name}));
-    let provenance: InstanceProvenance =
-        j(r#"{"source":{"system":"erpnext","record":"Brand/brand"},
-        "mappingVersion":"erpnext.brand@1","recordedAt":"2026-10-14T00:00:00Z"}"#);
-    let turn = main_turn("observe/brand", 1000);
-    let prepare = |cell: &Cell, name, provenance| {
-        let slice = load_slice(cell, [source.clone(), tombstone_key(&source)]).unwrap();
-        prepare_observed_snapshot(
-            &catalog,
-            &slice,
-            &turn,
-            observed_snapshot(&source, &values(name), &[], provenance),
-        )
-        .unwrap()
-        .into_parts()
-    };
-    let seal = |(commit, mut authority): Sealed, id| {
-        authority
-            .seal_link_intent(
-                &catalog,
-                &source,
-                "legal_entity",
-                Some(&org(id)),
-                &commit.links,
-            )
-            .unwrap();
-        (commit, authority)
-    };
+    let provenance = brand_provenance();
+    let prepare = |cell: &Cell, name, provenance| prepare_brand(cell, &catalog, name, provenance);
+    let seal = |pair, id| seal_brand(&catalog, pair, id);
     let owner =
         norn_ir::runtime::encode(&ObservedSourceOwner::from_provenance(&provenance)).unwrap();
     let witness = put_fact(
@@ -363,7 +376,7 @@ fn source_ownership_seals_edges_pending_resolution_and_adoption() {
     let orgs = ["one", "two"].map(|id| create("party.Organization", id));
     let mut cell = new_cell(types.clone());
     let (mut commit, authority) = prepare(&cell, "Original", &provenance);
-    commit.writes.extend(orgs.clone());
+    commit.writes.extend(orgs);
     commit.links.push(add(edge("one")));
     commit.writes.push(witness.clone());
     let (commit, authority) = seal((commit, authority), "one");
@@ -407,6 +420,24 @@ fn source_ownership_seals_edges_pending_resolution_and_adoption() {
     unauthorized(cell.commit_observed(altered, authority.clone()));
     cell.commit_observed(commit, authority).unwrap();
 
+    assert!(linked(&cell, &edge("two")));
+    check_pending_resolution(&mut cell, &catalog, &provenance, &foreign_source);
+    check_adoption_is_refused(&types, &marker, witness);
+}
+
+fn check_pending_resolution(
+    cell: &mut Cell,
+    catalog: &TypeCatalog<'_>,
+    provenance: &InstanceProvenance,
+    foreign_source: &InstanceProvenance,
+) {
+    let pending = fk("norn.PendingLinks", "party.Organization/missing");
+    let source = fk("party.Brand", "brand");
+    let edge = |id| LinkKey::new(source.clone(), "legal_entity", fk("party.Organization", id));
+    let prepare = |cell: &Cell, provenance| prepare_brand(cell, catalog, "Original", provenance);
+    let seal = |pair, id| seal_brand(catalog, pair, id);
+    let delete =
+        |cell: &Cell, key: &FactKey| delete_fact(key.clone(), cell.load(key).unwrap().version);
     let pending_write = |provenance| {
         let entry = norn_ir::runtime_object! {
             "status" => "PENDING", "required" => true, "sourceType" => "party.Brand", "sourceKey" => "brand",
@@ -426,38 +457,50 @@ fn source_ownership_seals_edges_pending_resolution_and_adoption() {
             .unwrap();
         (commit, authority)
     };
-    unauthorized(cell.commit(commit_writes(vec![pending_write(&provenance)])));
-    for (prov, sealed) in [(&provenance, false), (&foreign_source, true)] {
-        let (mut commit, authority) = prepare(&cell, "Original", prov);
+    unauthorized(cell.commit(commit_writes(vec![pending_write(provenance)])));
+    for (prov, sealed) in [(provenance, false), (foreign_source, true)] {
+        let (mut commit, authority) = prepare(cell, prov);
         commit.writes.push(pending_write(prov));
         let pair = if sealed {
-            seal_pending(&cell, (commit, authority))
+            seal_pending(cell, (commit, authority))
         } else {
             (commit, authority)
         };
-        unauthorized(commit_sealed(&mut cell, pair));
+        unauthorized(commit_sealed(cell, pair));
     }
     for resolving in [false, true] {
-        let (mut commit, authority) = prepare(&cell, "Original", &provenance);
+        let (mut commit, authority) = prepare(cell, provenance);
         if resolving {
             commit.writes.extend([
                 create("party.Organization", "missing"),
-                delete(&cell, &pending),
+                delete(cell, &pending),
             ]);
             commit.links.push(add(edge("missing")));
         } else {
-            commit.writes.push(pending_write(&provenance));
-            commit.links.push(remove(&cell, &edge("two")));
+            commit.writes.push(pending_write(provenance));
+            commit.links.push(remove(cell, &edge("two")));
         }
-        let sealed = seal_pending(&cell, seal((commit, authority), "missing"));
-        commit_sealed(&mut cell, sealed).unwrap();
+        let sealed = seal_pending(cell, seal((commit, authority), "missing"));
+        commit_sealed(cell, sealed).unwrap();
     }
     assert!(!cell.load(&pending).unwrap().exists());
-    assert!(linked(&cell, &edge("missing")));
+    assert!(linked(cell, &edge("missing")));
+}
 
-    let mut authored = new_cell(types.clone());
+fn check_adoption_is_refused(types: &[ObjectTypeDef], marker: &FactKey, witness: FactWrite) {
+    let catalog = TypeCatalog::new(types);
+    let source = fk("party.Brand", "brand");
+    let edge = |id| LinkKey::new(source.clone(), "legal_entity", fk("party.Organization", id));
+    let provenance = brand_provenance();
+    let prepare = |cell: &Cell, name, prov| prepare_brand(cell, &catalog, name, prov);
+    let orgs = ["one", "two"].map(|id| create("party.Organization", id));
+    let mut authored = new_cell(types.to_vec());
     let mut writes = orgs.to_vec();
-    writes.push(put_fact(source.clone(), ABSENT, values("Original")));
+    writes.push(put_fact(
+        source.clone(),
+        ABSENT,
+        rec(json!({"name":"Original"})),
+    ));
     authored
         .commit(commit_writes_and_links(writes, vec![add(edge("one"))]))
         .unwrap();
@@ -466,16 +509,20 @@ fn source_ownership_seals_edges_pending_resolution_and_adoption() {
         commit.writes.push(witness.clone());
         unauthorized(authored.commit_observed(commit, authority));
         assert_eq!(authored.ledger().len(), 1);
-        assert!(!authored.load(&marker).unwrap().exists());
+        assert!(!authored.load(marker).unwrap().exists());
     }
     unauthorized(authored.commit(commit_writes(vec![witness.clone()])));
-    let mut absent = new_cell(types.clone());
+    let mut absent = new_cell(types.to_vec());
     let (mut commit, authority) = prepare(&absent, "Original", &provenance);
     commit.writes.retain(|write| write.key != source);
     commit.reads.push(read(&absent, source.clone()));
     commit.writes.push(witness);
     unauthorized(absent.commit_observed(commit, authority));
-    let sealed = replace(&authored, &provenance);
+    let (mut commit, authority) = prepare(&authored, "Original", &provenance);
+    commit
+        .links
+        .extend([remove(&authored, &edge("one")), add(edge("two"))]);
+    let sealed = seal_brand(&catalog, (commit, authority), "two");
     unauthorized(commit_sealed(&mut authored, sealed));
     authored
         .commit(commit_links(vec![
@@ -614,6 +661,21 @@ fn successor(old: &ObservedLinkClaim, id: &str, target: Option<&str>) -> Observe
     claim
 }
 
+fn add_evidence(
+    catalog: &TypeCatalog<'_>,
+    cell: &Cell,
+    sealed: &mut Sealed,
+    snapshots: &[&ObservedLinkClaim],
+    standing: &[&ObservedLinkClaim],
+) {
+    for claim in snapshots {
+        evidence(catalog, cell, claim, sealed, false);
+    }
+    for claim in standing {
+        seal_claim(catalog, cell, claim, sealed);
+    }
+}
+
 fn replace_claim(
     catalog: &TypeCatalog<'_>,
     cell: &Cell,
@@ -623,12 +685,7 @@ fn replace_claim(
 ) -> Sealed {
     let mut sealed = claim_commit(catalog, cell, next, JsonObject::new());
     sealed.0.links.push(remove(cell, &claim_edge(target)));
-    for claim in previous {
-        evidence(catalog, cell, claim, &mut sealed, false);
-    }
-    for claim in previous {
-        seal_claim(catalog, cell, claim, &mut sealed);
-    }
+    add_evidence(catalog, cell, &mut sealed, previous, previous);
     sealed
 }
 
@@ -742,12 +799,13 @@ fn claim_withdrawal_checks_standing_and_scope() {
     let withdrawn = successor(&corroboration, "bundle:withdrawn", Some("other"));
     let mut sealed = claim_commit(&catalog, &cell, &withdrawn, JsonObject::new());
     sealed.0.links.push(remove(&cell, &claim_edge("two")));
-    for claim in [&first, &moved, &corroboration] {
-        evidence(&catalog, &cell, claim, &mut sealed, false);
-    }
-    for claim in [&first, &corroboration] {
-        seal_claim(&catalog, &cell, claim, &mut sealed);
-    }
+    add_evidence(
+        &catalog,
+        &cell,
+        &mut sealed,
+        &[&first, &moved, &corroboration],
+        &[&first, &corroboration],
+    );
     commit_sealed(&mut cell, sealed).unwrap();
     assert!(!linked(&cell, &claim_edge("two")) && linked(&cell, &claim_edge("other")));
 }

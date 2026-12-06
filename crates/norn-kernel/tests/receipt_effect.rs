@@ -16,12 +16,10 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use crate::support::{
-    AllowAction as Allow, commit_writes, demo_scope as scope, main_turn, put_fact,
+    AllowAction as Allow, commit_writes, demo_scope as scope, fact_values, j, main_turn, put_fact,
+    rec,
 };
-use norn_ir::function::{
-    CacheOrigin, Digest, ExecutionProvenance, FunctionOutcome, FunctionReceipt, ResourceUse,
-    RunRef, SuccessOutcome,
-};
+use norn_ir::function::{Digest, FunctionOutcome, FunctionReceipt, RunRef, SuccessOutcome};
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::receipt_binding::{
@@ -168,10 +166,7 @@ fn decide<'a>(action: &'a ActionRoot, run: &str, receipt: &str, key: &str) -> Ac
         scope: scope(),
         actor: "user:ada".to_owned(),
         approved_intent: None,
-        input: JsonObject::from([
-            ("run_id".to_owned(), JsonValue::String(run.to_owned())),
-            ("receipt".to_owned(), JsonValue::String(receipt.to_owned())),
-        ]),
+        input: rec(json!({"run_id":run,"receipt":receipt})),
         idempotency_key: key.to_owned(),
         object_type: None,
         turn: main_turn(format!("turn-{key}"), 1_000),
@@ -187,13 +182,7 @@ fn waiting_run(cell: &mut ReceiptCell, run: &str, generation: u64) {
             writes: vec![put_fact(
                 FactKey::new(RUN, run),
                 FactVersion::ABSENT,
-                JsonObject::from([
-                    ("run_id".to_owned(), JsonValue::String(run.to_owned())),
-                    (
-                        "status".to_owned(),
-                        JsonValue::String("awaiting_perform_ask".to_owned()),
-                    ),
-                ]),
+                rec(json!({"run_id":run,"status":"awaiting_perform_ask"})),
             )],
             effects: vec![Effect::Perform(Command {
                 id: CommandId(format!("{run}/ask")),
@@ -219,51 +208,34 @@ fn issue_summary(
     cell: &mut ReceiptCell,
     run: &str,
     generation: u64,
-    summary: norn_ir::RuntimeObject,
+    summary: JsonObject,
 ) -> String {
-    let receipt = FunctionReceipt {
-        command_id: format!("{run}/ask"),
-        run: RunRef {
-            id: run.to_owned(),
-            generation,
-        },
-        attempt: 1,
-        dispatch: Digest(format!("sha256:{}", "1".repeat(64))),
-        manifest: manifest(),
-        execution_profile: Digest(format!("sha256:{}", "2".repeat(64))),
-        input_identity: Digest(format!("sha256:{}", "3".repeat(64))),
-        dependency_token: Digest(format!("sha256:{}", "4".repeat(64))),
-        outcome: FunctionOutcome::Success(SuccessOutcome {
-            output_manifest: norn_ir::function::output_manifest_digest(&[], &summary).unwrap(),
-            outputs: Vec::new(),
-            summary,
-        }),
-        provenance: ExecutionProvenance {
-            executor: "cell".to_owned(),
-            placement: "cell".to_owned(),
-            runtime: Digest(format!("sha256:{}", "5".repeat(64))),
-        },
-        resources: ResourceUse {
-            cpu_millis: 0,
-            wall_millis: 0,
-            peak_memory_bytes: 0,
-            output_bytes: 0,
-            fuel: None,
-        },
-        cache: CacheOrigin::Miss {},
+    let mut receipt: FunctionReceipt =
+        j(include_str!("../../../fixtures/function/receipt.wasm.json"));
+    let command = CommandId(format!("{run}/ask"));
+    receipt.command_id.clone_from(&command.0);
+    receipt.run = RunRef {
+        id: run.into(),
+        generation,
     };
+    receipt.manifest = manifest();
+    receipt.outcome = FunctionOutcome::Success(SuccessOutcome {
+        output_manifest: norn_ir::function::output_manifest_digest(&[], &summary).unwrap(),
+        outputs: Vec::new(),
+        summary,
+    });
     let digest = receipt.content_digest().unwrap();
     let result_identity = receipt.result_identity().unwrap();
     let acceptance = Acceptance {
         consumed: Consumed::Result {
-            command: CommandId(format!("{run}/ask")),
+            command: command.clone(),
             generation: Generation(generation),
         },
         reads: Vec::new(),
         destination: None,
         requires_cell_lane: false,
         record: ResultRecord {
-            command: CommandId(format!("{run}/ask")),
+            command: command.clone(),
             generation: Generation(generation),
             attempt: 1,
             receipt: digest.clone(),
@@ -299,10 +271,7 @@ fn set_status(cell: &mut ReceiptCell, run: &str, status: &str) {
         .commit(commit_writes(vec![put_fact(
             FactKey::new(RUN, run),
             version,
-            JsonObject::from([
-                ("run_id".to_owned(), JsonValue::String(run.to_owned())),
-                ("status".to_owned(), JsonValue::String(status.to_owned())),
-            ]),
+            rec(json!({"run_id":run,"status":status})),
         )]))
         .unwrap();
 }
@@ -314,261 +283,126 @@ fn fresh() -> ReceiptCell {
     }
 }
 
-fn value(cell: &ReceiptCell, run: &str, property: &str) -> Option<JsonValue> {
-    cell.load(&FactKey::new(RUN, run))
-        .unwrap()
-        .values
-        .and_then(|values| values.get(property).cloned())
-}
-
-fn is_pending(cell: &mut ReceiptCell, run: &str) -> bool {
-    cell.cell
-        .perform()
-        .unwrap()
-        .is_some_and(|performed| performed.command.0 == format!("{run}/ask"))
+fn assert_stationary(cell: &mut ReceiptCell, ledger: usize, status: &str, pending: bool) {
+    let values = fact_values(cell, &FactKey::new(RUN, "run-1"));
+    assert_eq!(values["status"].as_str(), Some(status));
+    assert!(!values.contains_key("choice"));
+    assert_eq!(cell.cell.ledger().len(), ledger);
+    assert_eq!(cell.cell.perform().unwrap().is_some(), pending);
 }
 
 #[test]
-fn accepted_receipt_and_transition_commit_together_once() {
+fn transition_consumes_its_receipt_once_and_fences_prior_delivery() {
     let types = run_types();
     let catalog = TypeCatalog::new(&types);
     let action = decide_action();
     let mut cell = fresh();
     waiting_run(&mut cell, "run-1", 1);
     let receipt = issue(&mut cell, "run-1", 1, "approve");
+    let call = decide(&action, "run-1", &receipt, "initial");
     let ledger = cell.cell.ledger().len();
-
-    let outcome = commit_action(
-        &mut cell,
-        &catalog,
-        &decide(&action, "run-1", &receipt, "k1"),
-        &Allow,
-    )
-    .unwrap();
-    assert!(matches!(outcome, ActionOutcome::Committed { .. }));
+    assert!(matches!(
+        commit_action(&mut cell, &catalog, &call, &Allow).unwrap(),
+        ActionOutcome::Committed { .. }
+    ));
+    let values = fact_values(&cell, &FactKey::new(RUN, "run-1"));
     assert_eq!(
-        value(&cell, "run-1", "status"),
-        Some(JsonValue::String("decided".to_owned()))
+        (
+            values["status"].as_str(),
+            values["choice"].as_str(),
+            values["receipt"].as_str()
+        ),
+        (Some("decided"), Some("approve"), Some(receipt.as_str()))
     );
-    assert_eq!(
-        value(&cell, "run-1", "choice"),
-        Some(JsonValue::String("approve".to_owned()))
-    );
-    assert_eq!(
-        value(&cell, "run-1", "receipt"),
-        Some(JsonValue::String(receipt.clone()))
-    );
-    assert!(
-        !is_pending(&mut cell, "run-1"),
-        "the delivery was consumed by the transition's commit"
-    );
-    assert_eq!(cell.cell.ledger().len(), ledger + 1, "one commit");
-
-    let retry = commit_action(
-        &mut cell,
-        &catalog,
-        &decide(&action, "run-1", &receipt, "k1"),
-        &Allow,
-    )
-    .unwrap();
-    assert!(matches!(retry, ActionOutcome::Replayed { .. }));
+    assert!(cell.cell.perform().unwrap().is_none());
+    assert!(matches!(
+        commit_action(&mut cell, &catalog, &call, &Allow).unwrap(),
+        ActionOutcome::Replayed { .. }
+    ));
     assert_eq!(cell.cell.ledger().len(), ledger + 1);
-}
 
-#[test]
-fn replay_against_a_reissued_waiting_run_is_refused_by_the_delivery_fence() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = decide_action();
-    let mut cell = fresh();
-    waiting_run(&mut cell, "run-1", 1);
-    let receipt = issue(&mut cell, "run-1", 1, "approve");
-    commit_action(
-        &mut cell,
-        &catalog,
-        &decide(&action, "run-1", &receipt, "k1"),
-        &Allow,
-    )
-    .unwrap();
     set_status(&mut cell, "run-1", "awaiting_perform_ask");
     let ledger = cell.cell.ledger().len();
-    let refused = commit_action(
+    let error = commit_action(
         &mut cell,
         &catalog,
-        &decide(&action, "run-1", &receipt, "k2"),
+        &decide(&action, "run-1", &receipt, "retry"),
         &Allow,
     )
     .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_not_pending", "{refused}");
-    assert_eq!(cell.cell.ledger().len(), ledger);
-    assert_eq!(
-        value(&cell, "run-1", "status"),
-        Some(JsonValue::String("awaiting_perform_ask".to_owned()))
-    );
-    assert_eq!(value(&cell, "run-1", "choice"), None);
+    assert_eq!(error.code(), "action.receipt_not_pending");
+    assert_stationary(&mut cell, ledger, "awaiting_perform_ask", false);
 }
 
 #[test]
-fn a_receipt_of_another_run_or_generation_is_refused() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = decide_action();
-    let mut cell = fresh();
-    waiting_run(&mut cell, "run-1", 1);
-    let other_run = issue(&mut cell, "run-2", 1, "approve");
-    let stale = issue(&mut cell, "run-1", 7, "approve");
-    let ledger = cell.cell.ledger().len();
-    for (receipt, code) in [
-        (&other_run, "action.receipt_run_mismatch"),
-        (&stale, "action.receipt_not_pending"),
-    ] {
-        let refused = commit_action(
-            &mut cell,
-            &catalog,
-            &decide(&action, "run-1", receipt, receipt),
-            &Allow,
-        )
-        .unwrap_err();
-        assert_eq!(refused.code(), code, "{refused}");
-        assert_eq!(cell.cell.ledger().len(), ledger);
-        assert!(
-            is_pending(&mut cell, "run-1"),
-            "the run's delivery stays pending"
-        );
-        assert_eq!(value(&cell, "run-1", "choice"), None);
-    }
-    let digest = issue(&mut cell, "run-1", 1, "approve");
-    cell.issued
-        .get_mut(&digest)
-        .unwrap()
-        .acceptance
-        .state
-        .generation = Generation(2);
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &decide(&action, "run-1", &digest, "k-gen"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_binding_mismatch");
-    assert_eq!(cell.cell.ledger().len(), ledger);
-}
-
-#[test]
-fn no_transition_without_consumption_and_no_consumption_without_transition() {
-    let types = run_types();
-    let catalog = TypeCatalog::new(&types);
-    let action = decide_action();
-
-    let mut cell = fresh();
-    waiting_run(&mut cell, "run-1", 1);
-    let receipt = issue(&mut cell, "run-1", 1, "approve");
-    set_status(&mut cell, "run-1", "started");
-    let ledger = cell.cell.ledger().len();
-    assert!(
-        commit_action(
-            &mut cell,
-            &catalog,
-            &decide(&action, "run-1", &receipt, "k1"),
-            &Allow
-        )
-        .is_err()
-    );
-    assert_eq!(cell.cell.ledger().len(), ledger);
-    assert!(
-        is_pending(&mut cell, "run-1"),
-        "no consumption without the transition"
-    );
-
-    let mut cell = fresh();
-    waiting_run(&mut cell, "run-1", 1);
-    let ledger = cell.cell.ledger().len();
-    let unknown = format!("sha256:{}", "e".repeat(64));
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &decide(&action, "run-1", &unknown, "k-unknown"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_unknown");
-    let mut body = decide(&action, "run-1", "", "k-body");
-    body.input.insert(
-        "receipt".to_owned(),
-        JsonValue::Object(JsonObject::from([(
-            "choice".to_owned(),
-            JsonValue::String("approve".to_owned()),
-        )])),
-    );
-    assert!(commit_action(&mut cell, &catalog, &body, &Allow).is_err());
-    let digest = Digest(issue_summary(&mut cell, "run-1", 1, BTreeMap::new()));
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &decide(&action, "run-1", &digest.0, "k-type"),
-        &Allow,
-    )
-    .unwrap_err();
-    assert_eq!(refused.code(), "action.receipt_result_type");
-    assert_eq!(cell.cell.ledger().len(), ledger);
-    assert!(is_pending(&mut cell, "run-1"));
-    assert_eq!(
-        value(&cell, "run-1", "status"),
-        Some(JsonValue::String("awaiting_perform_ask".to_owned()))
-    );
-}
-
-#[test]
-fn evidence_never_consumes_a_delivery_other_than_its_own_command_and_generation() {
+fn refused_evidence_or_transition_leaves_the_delivery_pending() {
     let types = run_types();
     let catalog = TypeCatalog::new(&types);
     let action = decide_action();
     let mut cell = fresh();
     waiting_run(&mut cell, "run-1", 2);
     let ledger = cell.cell.ledger().len();
-    let retargets = [
-        Consumed::Result {
-            command: CommandId("run-1/ask".to_owned()),
-            generation: Generation(2),
-        },
-        Consumed::Result {
-            command: CommandId("run-1/other".to_owned()),
-            generation: Generation(1),
-        },
-    ];
-    for (index, consumed) in retargets.into_iter().enumerate() {
-        let digest = issue(&mut cell, "run-1", 1, "approve");
-        cell.issued.get_mut(&digest).unwrap().acceptance.consumed = consumed;
-        let refused = commit_action(
+    let waiting = "awaiting_perform_ask";
+    let stale = issue(&mut cell, "run-1", 1, "approve");
+    let foreign = issue(&mut cell, "run-2", 2, "approve");
+    let own = issue(&mut cell, "run-1", 2, "approve");
+    let untyped = issue_summary(&mut cell, "run-1", 2, BTreeMap::new());
+    let unknown = format!("sha256:{}", "e".repeat(64));
+    for (receipt, code) in [
+        (&foreign, "action.receipt_run_mismatch"),
+        (&stale, "action.receipt_not_pending"),
+        (&unknown, "action.receipt_unknown"),
+        (&untyped, "action.receipt_result_type"),
+    ] {
+        let refusal = commit_action(
             &mut cell,
             &catalog,
-            &decide(&action, "run-1", &digest, &format!("k-retarget-{index}")),
+            &decide(&action, "run-1", receipt, receipt),
             &Allow,
         )
         .unwrap_err();
-        assert_eq!(
-            refused.code(),
-            "action.receipt_binding_mismatch",
-            "{refused}"
-        );
-        assert_eq!(cell.cell.ledger().len(), ledger, "nothing committed");
-        assert_eq!(value(&cell, "run-1", "choice"), None);
-        assert!(
-            is_pending(&mut cell, "run-1"),
-            "the generation-2 delivery stays pending"
-        );
+        assert_eq!(refusal.code(), code);
+        assert_stationary(&mut cell, ledger, waiting, true);
     }
-    let own = issue(&mut cell, "run-1", 2, "approve");
-    commit_action(
-        &mut cell,
-        &catalog,
-        &decide(&action, "run-1", &own, "k-own"),
-        &Allow,
-    )
-    .unwrap();
-    assert_eq!(
-        value(&cell, "run-1", "status"),
-        Some(JsonValue::String("decided".to_owned()))
+    let mut body = decide(&action, "run-1", "", "body");
+    body.input.insert(
+        "receipt".into(),
+        JsonValue::Object(rec(json!({"choice":"approve"}))),
     );
+    assert!(commit_action(&mut cell, &catalog, &body, &Allow).is_err());
+    assert_stationary(&mut cell, ledger, waiting, true);
+
+    for (command, generation, state_generation) in [
+        ("run-1/ask", 2, 1),
+        ("run-1/other", 1, 1),
+        ("run-1/ask", 1, 2),
+    ] {
+        let forged = &mut cell.issued.get_mut(&stale).unwrap().acceptance;
+        forged.consumed = Consumed::Result {
+            command: CommandId(command.into()),
+            generation: Generation(generation),
+        };
+        forged.state.generation = Generation(state_generation);
+        let refused = commit_action(
+            &mut cell,
+            &catalog,
+            &decide(&action, "run-1", &stale, "forged"),
+            &Allow,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), "action.receipt_binding_mismatch");
+        assert_stationary(&mut cell, ledger, waiting, true);
+    }
+
+    let call = decide(&action, "run-1", &own, "valid");
+    set_status(&mut cell, "run-1", "started");
+    let ledger = cell.cell.ledger().len();
+    assert!(commit_action(&mut cell, &catalog, &call, &Allow).is_err());
+    assert_stationary(&mut cell, ledger, "started", true);
+    set_status(&mut cell, "run-1", waiting);
+    assert!(matches!(
+        commit_action(&mut cell, &catalog, &call, &Allow).unwrap(),
+        ActionOutcome::Committed { .. }
+    ));
+    assert!(cell.cell.perform().unwrap().is_none());
 }

@@ -57,21 +57,31 @@ struct View {
 
 impl View {
     fn pinned(dispatch: &DispatchedCommand) -> Self {
-        let token = &dispatch.invocation.dependency;
-        let mut view = Self::default();
-        for pin in &token.facts {
-            view.set(&pin.object_type, &pin.key, pin.version);
-        }
-        for pin in &token.predicates {
-            view.predicates.insert(
-                (pin.object_type.clone(), pin.predicate.clone()),
-                pin.members.clone(),
-            );
-        }
-        for pin in &token.collections {
-            view.epochs.insert(pin.object_type.clone(), pin.epoch);
-        }
-        if let Some(owner) = &dispatch.invocation.destination {
+        let invocation = &dispatch.invocation;
+        let token = &invocation.dependency;
+        let mut view = Self {
+            facts: token
+                .facts
+                .iter()
+                .map(|pin| (fk(&pin.object_type, &pin.key), pin.version))
+                .collect(),
+            predicates: token
+                .predicates
+                .iter()
+                .map(|pin| {
+                    (
+                        (pin.object_type.clone(), pin.predicate.clone()),
+                        pin.members.clone(),
+                    )
+                })
+                .collect(),
+            epochs: token
+                .collections
+                .iter()
+                .map(|pin| (pin.object_type.clone(), pin.epoch))
+                .collect(),
+        };
+        if let Some(owner) = &invocation.destination {
             view.set(&owner.object_type, &owner.key, owner.expected_owner_version);
         }
         view
@@ -84,6 +94,7 @@ impl View {
 
 impl StateView for View {
     type Error = Infallible;
+
     fn fact_version(&self, key: &FactKey) -> Result<FactVersion, Infallible> {
         Ok(FactVersion(
             self.facts.get(key).copied().unwrap_or_default(),
@@ -389,10 +400,13 @@ fn completion_history(steps: &[Step], budget: u32) {
 #[test]
 fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
     use Step::{Divergent, Fresh, Prior, Retry, Stale};
-    for order in permutations(&[0, 1, 2, 3]) {
-        let deliveries = [Fresh, Retry, Divergent, Fresh];
-        let steps: Vec<_> = order.into_iter().map(|i| deliveries[i]).collect();
-        completion_history(&steps, 1);
+    for retry in 0..4 {
+        for divergent in (0..4).filter(|index| *index != retry) {
+            let mut steps = [Fresh; 4];
+            steps[retry] = Retry;
+            steps[divergent] = Divergent;
+            completion_history(&steps, 1);
+        }
     }
     completion_history(&[Stale, Prior, Stale, Fresh, Divergent], 1);
     hegel::Hegel::new(|tc| {
@@ -464,78 +478,78 @@ fn completion_fences_revocation_cancellation_generation_and_deadline() {
 
 #[test]
 fn completion_requires_a_bound_authenticated_in_scope_receipt() {
+    type Edit = fn(&mut FunctionReceipt);
+    let invalid = |reason: &str| RefusalReason::InvalidReceipt {
+        reason: reason.into(),
+    };
+    let edits: [(Edit, RefusalReason); 5] = [
+        (
+            |receipt| receipt.dispatch = Digest(format!("sha256:{}", "a".repeat(64))),
+            RefusalReason::BindingMismatch {
+                member: "dispatch".into(),
+            },
+        ),
+        (
+            |receipt| receipt.input_identity = Digest(format!("sha256:{}", "a".repeat(64))),
+            RefusalReason::InputsDiffer,
+        ),
+        (
+            |receipt| receipt.attempt = 0,
+            invalid("function.receipt.attempt_out_of_range"),
+        ),
+        (
+            |receipt| receipt.provenance.runtime = Digest(format!("sha256:{}", "a".repeat(64))),
+            invalid("function.receipt.dispatch_mismatch"),
+        ),
+        (
+            |receipt| {
+                let FunctionOutcome::Success(success) = &mut receipt.outcome else {
+                    panic!("successful fixture")
+                };
+                success
+                    .summary
+                    .insert("intent".into(), RuntimeValue::from("refund"));
+            },
+            invalid("function.receipt.output_manifest_mismatch"),
+        ),
+    ];
     for profile in ["wasm", "container"] {
         let case = Case::new(profile);
-        let digest = || Digest(format!("sha256:{}", "a".repeat(64)));
-        let invalid = |reason: &str| RefusalReason::InvalidReceipt {
-            reason: reason.into(),
-        };
-        for edit in [
-            "dispatch",
-            "identity",
-            "attempt",
-            "runtime",
-            "summary",
-            "missing_executor",
-            "other_executor",
-            "tenant",
-            "world",
-        ] {
+        let scope = context();
+        for (edit, reason) in &edits {
             let mut receipt = case.receipt.clone();
-            let mut scope = context();
-            let mut executor = Some(case.receipt.provenance.executor.as_str());
-            let expected = match edit {
-                "dispatch" => {
-                    receipt.dispatch = digest();
-                    Some(RefusalReason::BindingMismatch {
-                        member: "dispatch".into(),
-                    })
-                }
-                "identity" => {
-                    receipt.input_identity = digest();
-                    Some(RefusalReason::InputsDiffer)
-                }
-                "attempt" => {
-                    receipt.attempt = 0;
-                    Some(invalid("function.receipt.attempt_out_of_range"))
-                }
-                "runtime" => {
-                    receipt.provenance.runtime = digest();
-                    Some(invalid("function.receipt.dispatch_mismatch"))
-                }
-                "summary" => {
-                    let FunctionOutcome::Success(success) = &mut receipt.outcome else {
-                        panic!("successful fixture")
-                    };
-                    success
-                        .summary
-                        .insert("intent".into(), RuntimeValue::from("refund"));
-                    Some(invalid("function.receipt.output_manifest_mismatch"))
-                }
-                "tenant" => {
-                    scope.tenant = "tenant_globex";
-                    None
-                }
-                "world" => {
-                    scope.world = "fork-what-if-1";
-                    None
-                }
-                _ => {
-                    executor = (edit == "other_executor").then_some("pool.rogue");
-                    Some(RefusalReason::Unauthenticated)
-                }
-            };
-            let result = case.check(&receipt, &scope, false, executor);
-            if let Some(reason) = expected {
-                stationary(result, &case, Classification::Rejected, reason);
-            } else {
-                let refusal = refused(result);
-                assert!(matches!(refusal.reason, RefusalReason::OutOfScope { .. }));
-                assert_eq!(
-                    (refusal.state, refusal.reschedule),
-                    (case.state.clone(), None)
-                );
-            }
+            edit(&mut receipt);
+            stationary(
+                case.deliver(&receipt, &scope, false),
+                &case,
+                Classification::Rejected,
+                reason.clone(),
+            );
+        }
+        for executor in [None, Some("pool.rogue")] {
+            stationary(
+                case.check(&case.receipt, &scope, false, executor),
+                &case,
+                Classification::Rejected,
+                RefusalReason::Unauthenticated,
+            );
+        }
+        for (tenant, world) in [("tenant_globex", "main"), (TENANT, "fork-what-if-1")] {
+            let result = case.deliver(
+                &case.receipt,
+                &ReconcileContext {
+                    tenant,
+                    world,
+                    ..scope
+                },
+                false,
+            );
+            let denial = refused(result);
+            assert!(matches!(denial.reason, RefusalReason::OutOfScope { .. }));
+            assert_eq!(
+                (denial.state, denial.reschedule),
+                (case.state.clone(), None)
+            );
         }
     }
 }
@@ -665,22 +679,6 @@ fn reconciliation_cas_consumes_the_delivery_only_on_commit() {
     }
 }
 
-fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
-    if items.len() <= 1 {
-        return vec![items.to_vec()];
-    }
-    let mut out = Vec::new();
-    for (index, first) in items.iter().enumerate() {
-        let mut rest = items.to_vec();
-        rest.remove(index);
-        for mut tail in permutations(&rest) {
-            tail.insert(0, *first);
-            out.push(tail);
-        }
-    }
-    out
-}
-
 struct ReceiptStore<'a>(ReceiptResolution<'a>, &'a Digest);
 impl AcceptedReceiptStore for ReceiptStore<'_> {
     type Error = Infallible;
@@ -736,25 +734,29 @@ fn receipt_binding_requires_a_reference_and_authentic_unconsumed_typed_acceptanc
         bind_receipt::<u64, _>(&store, &reference),
         Err(ReceiptBindingError::ResultType)
     ));
-    store.0 = ReceiptResolution::Replayed;
-    assert!(matches!(
-        bind_receipt::<ClassificationSummary, _>(&store, &reference),
-        Err(ReceiptBindingError::Replayed)
-    ));
-    store.0 = ReceiptResolution::Unknown;
-    assert!(matches!(
-        bind_receipt::<ClassificationSummary, _>(&store, &reference),
-        Err(ReceiptBindingError::Unknown)
-    ));
-    let body = norn_ir::runtime::encode(&case.receipt).unwrap();
-    assert_eq!(
-        ReceiptReference::parse(&body),
-        Err(ReferenceError::BodyForbidden)
-    );
-    assert_eq!(
-        ReceiptReference::parse(&RuntimeValue::from("mutable-receipt")),
-        Err(ReferenceError::InvalidDigest)
-    );
+    for (resolution, replayed) in [
+        (ReceiptResolution::Replayed, true),
+        (ReceiptResolution::Unknown, false),
+    ] {
+        store.0 = resolution;
+        let refused = bind_receipt::<ClassificationSummary, _>(&store, &reference);
+        assert!(matches!(
+            (refused, replayed),
+            (Err(ReceiptBindingError::Replayed), true) | (Err(ReceiptBindingError::Unknown), false)
+        ));
+    }
+    for (value, error) in [
+        (
+            norn_ir::runtime::encode(&case.receipt).unwrap(),
+            ReferenceError::BodyForbidden,
+        ),
+        (
+            RuntimeValue::from("mutable-receipt"),
+            ReferenceError::InvalidDigest,
+        ),
+    ] {
+        assert_eq!(ReceiptReference::parse(&value), Err(error));
+    }
     hegel::Hegel::new(move |tc| {
         let mut receipt = case.receipt.clone();
         receipt.resources.cpu_millis ^= tc.draw(

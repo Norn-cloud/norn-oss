@@ -301,47 +301,42 @@ fn owned_create<'a>(action: &'a ActionRoot, key: &str, rows: Value) -> ActionCal
 fn oadd(id: &str) -> Value {
     json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"name":format!("LINE-{id}"),"label":"line"}})
 }
-fn ref_own(c: &mut Cell, cat: &TypeCatalog<'_>, req: &ActionCall<'_>) -> AR<Infallible> {
-    let lb = c.ledger().to_vec();
-    let p = fk(NAMED, "ORDER-1");
-    let mut ks: BTreeSet<_> = lb
-        .iter()
-        .flat_map(|e| e.written.iter().map(|w| w.key.clone()))
-        .collect();
-    let ak = fk(
+fn ref_own(cell: &mut Cell, catalog: &TypeCatalog<'_>, request: &ActionCall<'_>) -> AR<Infallible> {
+    let ledger = cell.ledger().to_vec();
+    let parent = fk(NAMED, "ORDER-1");
+    let row = fk(CHILD, "row-c");
+    let record = fk(
         ACTION_CALL_TYPE,
-        &format!("{}/{}", req.action.action_id, req.idempotency_key),
+        &format!("{}/{}", request.action.action_id, request.idempotency_key),
     );
-    ks.extend([
-        p.clone(),
-        fk(CHILD, "row-c"),
-        ak,
-        owned_rows_manifest_key(&p, "lines").unwrap(),
-    ]);
-    let fs: BTreeMap<_, _> = ks
-        .into_iter()
-        .map(|k| {
-            let s = c.load(&k).unwrap();
-            (k, s)
-        })
-        .collect();
-    let mut lks: BTreeSet<_> = lb
+    let manifest = owned_rows_manifest_key(&parent, "lines").unwrap();
+    let keys = ledger
         .iter()
-        .flat_map(|e| e.linked.iter().map(|w| w.key.clone()))
-        .collect();
-    lks.insert(LinkKey::new(p, "lines", fk(CHILD, "row-c")));
-    let ls: BTreeMap<_, _> = lks
-        .into_iter()
-        .map(|k| {
-            let s = c.load_link(&k).unwrap();
-            (k, s)
-        })
-        .collect();
-    let err = commit_action(c, cat, req, &AllowWithNamingSeries).unwrap_err();
-    assert!(c.ledger() == lb.as_slice() && c.outbox().is_empty());
-    assert!(fs.into_iter().all(|(k, s)| c.load(&k).unwrap() == s));
-    assert!(ls.into_iter().all(|(k, s)| c.load_link(&k).unwrap() == s));
-    err
+        .flat_map(|entry| entry.written.iter().map(|write| &write.key))
+        .chain([&parent, &row, &record, &manifest])
+        .collect::<BTreeSet<_>>();
+    let new_edge = LinkKey::new(parent.clone(), "lines", row.clone());
+    let edges = ledger
+        .iter()
+        .flat_map(|entry| entry.linked.iter().map(|write| &write.key))
+        .chain([&new_edge])
+        .collect::<BTreeSet<_>>();
+    let snapshot = |cell: &Cell| {
+        let facts = keys
+            .iter()
+            .map(|key| cell.load(key).unwrap())
+            .collect::<Vec<_>>();
+        let links = edges
+            .iter()
+            .map(|key| cell.load_link(key).unwrap())
+            .collect::<Vec<_>>();
+        (facts, links)
+    };
+    let before = snapshot(cell);
+    let refused = commit_action(cell, catalog, request, &AllowWithNamingSeries).unwrap_err();
+    assert_eq!(snapshot(cell), before);
+    assert!(cell.ledger() == ledger.as_slice() && cell.outbox().is_empty());
+    refused
 }
 fn many_owned(n: usize) -> (Vec<ObjectTypeDef>, ActionRoot) {
     let mut ds = owned_types(false, false);
@@ -1205,18 +1200,20 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     o3.approved_intent = reg;
     assert!(matches!(ca(&mut ic, &cat, &o3), AO::Committed { .. }));
 
-    let (mut uc, _) = draft_order("SO-1");
-    let ga = approve_guarded("input.modified", "input.owner", "input.rows");
-    let sp = |o: &str| {
-        let mut x = gcall(&ga, "ao");
-        x.input.insert("owner".into(), o.into());
-        x
-    };
-    let (comp, mut decomp) = (sp("caf\u{e9}"), sp("cafe\u{301}"));
-    let gd = idig(&uc, &cat, &comp);
-    assert!(gd.is_some() && gd != idig(&uc, &cat, &decomp));
-    decomp.approved_intent = gd;
-    assert_refused(&mut uc, &cat, &decomp, "action.approved_intent_changed");
+    let (mut unicode_cell, _) = draft_order("SO-1");
+    let guarded = approve_guarded("input.modified", "input.owner", "input.rows");
+    let mut composed = gcall(&guarded, "ao");
+    composed.input.insert("owner".into(), "caf\u{e9}".into());
+    let approved = idig(&unicode_cell, &cat, &composed);
+    composed.input.insert("owner".into(), "cafe\u{301}".into());
+    assert!(approved.is_some() && approved != idig(&unicode_cell, &cat, &composed));
+    composed.approved_intent = approved;
+    assert_refused(
+        &mut unicode_cell,
+        &cat,
+        &composed,
+        "action.approved_intent_changed",
+    );
 
     let (nts, mut nc, na) = (
         ns_types("gapless_within_commit", "year"),
@@ -1260,10 +1257,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
             fk(ACTION_CALL_TYPE, "commerce.sales_order.create/kt"),
         ],
     );
-    assert!(matches!(
-        commit_action(&mut tc, &cat, &treq, &AllowWithNamingSeries),
-        Err(AR::TargetNotFound)
-    ));
+    assert_refused(&mut tc, &cat, &treq, "action.target_not_found");
     let (odefs, oa) = (owned_types(false, false), owned_act());
     let (ocat, mut oc) = (
         TypeCatalog::new(&odefs),
@@ -1274,10 +1268,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         .unwrap();
     del_all(&mut oc, &[ork]);
     let oreq = owned_create(&oa, "kot", json!([oadd("R1")]));
-    assert!(matches!(
-        commit_action(&mut oc, &ocat, &oreq, &AllowWithNamingSeries),
-        Err(AR::TargetNotFound)
-    ));
+    assert_refused(&mut oc, &ocat, &oreq, "action.target_not_found");
 }
 
 fn load_sync_rule(

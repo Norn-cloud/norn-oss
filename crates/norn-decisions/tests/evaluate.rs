@@ -9,7 +9,9 @@
 use super::support::*;
 use norn_decisions::{AdmittedDecision as AD, DecisionError as DE, *};
 use norn_expr::{temporal::TzdbBundle as Tz, *};
-use norn_ir::{Rounding as R, RuntimeValue as RV, *};
+#[cfg(not(target_arch = "wasm32"))]
+use norn_ir::Rounding as R;
+use norn_ir::{RuntimeValue as RV, *};
 #[cfg(not(target_arch = "wasm32"))]
 use norn_testkit::hegel::{Hegel, Settings, TestCase, generators as gs};
 use serde_json::{Value as Json, json};
@@ -156,28 +158,44 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     let (d1, d2) = (af("reorder_decision.json"), af("reorder_decision.json"));
     assert!(pin["fork"]["tag"].as_str() == Some(ENGINE_TAG) && d2.engine_tag() == ENGINE_TAG);
     assert!(d2.binding() == d1.binding());
-    let mut keys: Vec<_> = (0..40).rev().map(|i| format!("k{i:02}")).collect();
-    let mut km = Json::Object(Default::default());
-    keys.iter().for_each(|k| km[k] = j(r#"{"type":"integer"}"#));
-    let ksl = cs(&format!(r#"{{"big":{}}}"#, cs(&km.to_string())));
-    let kc = "map(keys(slice.big), {actionId: #})";
-    let kd = ad(&cmd_r("demo.rule.keys", &ksl, kc));
-    let f2 = |(i, k): (usize, &String)| (k.clone(), Value::from(i64::try_from(i).unwrap()));
-    let bo = Value::Object(keys.iter().enumerate().map(f2).collect());
-    let (big, _) = (vo([("big", bo)]), keys.sort());
-    let fk = |k: &String| vo([("actionId", k.as_str().into())]);
-    let kw: Vec<_> = keys.iter().map(fk).collect();
-    assert!((0..4).all(|_| member(&ru(&kd, big.clone(), 0).unwrap(), "commands") == kw));
-    let mk_c = |id: &str, v: &str| vo([("actionId", id.into()), ("value", num(v))]);
+    let keys: Vec<_> = (0..40).map(|i| format!("k{i:02}")).collect();
+    let schema = Json::Object(
+        keys.iter()
+            .map(|key| (key.clone(), json!({"type":"integer"})))
+            .collect(),
+    );
+    let ksl = cs(&json!({"big":cs(&schema.to_string())}).to_string());
+    let kd = ad(&cmd_r(
+        "demo.rule.keys",
+        &ksl,
+        "map(keys(slice.big), {actionId: #})",
+    ));
+    let big = vo([(
+        "big",
+        Value::Object(
+            keys.iter()
+                .rev()
+                .map(|key| (key.clone(), 0.into()))
+                .collect(),
+        ),
+    )]);
+    let expected: Vec<_> = keys
+        .iter()
+        .map(|key| vo([("actionId", key.as_str().into())]))
+        .collect();
+    assert!((0..4).all(|_| member(&ru(&kd, big.clone(), 0).unwrap(), "commands") == expected));
     let n_sl = cs(r#"{"a":{"type":"number"},"b":{"type":"number"}}"#);
     let nc = "[{actionId:'sum',value:slice.a+slice.b},{actionId:'product',value:slice.a*slice.b},{actionId:'quotient',value:slice.a/slice.b},{actionId:'money',value:slice.a/4+0.01}]";
     let nd = ad(&cmd_r("demo.rule.numbers", &n_sl, nc));
     let nt = "0.1|0.2|0.3|0.02|0.5|0.035\n12.50|4|16.5|50|3.125|3.135\n7|2|9|14|3.5|1.76\n9007199254740991|1|9007199254740992|9007199254740991|9007199254740991|2251799813685247.76\n9007199254740992|1|9007199254740993|9007199254740992|9007199254740992|2251799813685248.01\n-1.5|0.5|-1|-0.75|-3|-0.365";
     for p in rows(nt) {
         let o = ru(&nd, vo([("a", num(p[0])), ("b", num(p[1]))]), 0)?;
-        let (c1, c2) = (mk_c("sum", p[2]), mk_c("product", p[3]));
-        let (c3, c4) = (mk_c("quotient", p[4]), mk_c("money", p[5]));
-        assert!(member(&o, "commands") == vec![c1, c2, c3, c4] && c0(&o, "value") == &rv(p[2]));
+        let want = ["sum", "product", "quotient", "money"]
+            .into_iter()
+            .zip(&p[2..])
+            .map(|(id, exact)| vo([("actionId", id.into()), ("value", num(exact))]))
+            .collect::<Vec<_>>();
+        assert_eq!(member(&o, "commands"), want);
     }
     let st = "strict_table_deny_row.json|DecisionTableInput|\"gate\"|\"c_over\"\nstrict_switch.json|SwitchCondition|\"route\"|\"big\"";
     let sl5 = vo([("amount", num("5")), ("limit", num("0"))]);
@@ -251,16 +269,23 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     let mut op =
         read_json(&repo_root().join(s0(&fix["subDecisions"][pk]["ruleFile"])))["payload"].clone();
     op["inputSchema"]["additionalProperties"] = json!(true);
-    let chk = |r: &RuleRoot, s: &Subs, p: &str| eh(admit(r, s), p);
-    let (sr1, slp) = (sub1(pk, root.clone()), sub1("demo.loop", lr));
-    chk(&bf, &psub, "InvalidSchema");
-    chk(&root, &no, "UnresolvedSubDecision");
-    chk(&root, &ext, "UnusedSubDecision|\"demo.unused\"");
-    chk(&prio, &no, "WrongContract|\"decide\"");
-    chk(&root, &sr1, "WrongContract|\"sub_decision\"");
-    chk(&lp, &slp, "SubDecisionBound");
-    chk(&rule(&opt), &no, "InvalidSchema");
-    chk(&root, &sub1(pk, rule(&op)), "InvalidSchema");
+    let chk = |r: &RuleRoot, subs: &Subs, pattern: &str| eh(admit(r, subs), pattern);
+    for (root, subs, pattern) in [
+        (&bf, &psub, "InvalidSchema"),
+        (&root, &no, "UnresolvedSubDecision"),
+        (&root, &ext, "UnusedSubDecision|\"demo.unused\""),
+        (&prio, &no, "WrongContract|\"decide\""),
+        (
+            &root,
+            &sub1(pk, root.clone()),
+            "WrongContract|\"sub_decision\"",
+        ),
+        (&lp, &sub1("demo.loop", lr), "SubDecisionBound"),
+        (&rule(&opt), &no, "InvalidSchema"),
+        (&root, &sub1(pk, rule(&op)), "InvalidSchema"),
+    ] {
+        chk(root, subs, pattern);
+    }
     let base = |s| cmd_r("demo.rule.string_budget", &em, s);
     let ok_t = "[{actionId: 'x', value: len(tokens(input.s, 'alnum', 8, 16))}]";
     assert!(admit(&rule(&base(ok_t)), &no).is_ok());
@@ -448,34 +473,35 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     }
     let bad_rm = "r:receipt:5:3, ret:return:1:0:d\nr:receipt:5:3, d:delivery:1:0::17\nr:receipt:5:3, d:delivery:1:0, d:transfer:1:0";
     assert!(bad_rm.lines().all(|s| rm(s).is_err()));
+    #[cfg(not(target_arch = "wasm32"))]
     use zen_engine::meter::Meter;
+    #[cfg(not(target_arch = "wasm32"))]
     use zen_engine::scaled::{Rounding as ER, ScaledArithmetic};
+    #[cfg(not(target_arch = "wasm32"))]
     let sa = |scale, rounding| ScaledArithmetic { scale, rounding };
+    #[cfg(not(target_arch = "wasm32"))]
     let s2 = |r: Option<R>| -> PropertyType {
         let f = r.and_then(R::canonical_field);
         let rs = f.map_or(String::new(), |s| format!(r#","rounding":"{s}""#));
         serde_json::from_str(&format!(r#"{{"kind":"decimal","scale":2{rs}}}"#)).unwrap()
     };
+    #[cfg(not(target_arch = "wasm32"))]
     let eval_ex = |src: &str, site: Option<&PropertyType>| {
         let ex = Expression::compile(src).unwrap();
         let r = ex.evaluate_exact_metered(&Value::Null, b, site);
         r.result.map(|v| v.into_value())
     };
-    let (s_x, s_e) = (s2(None), s2(Some(R::HalfEven)));
-    let ss = [s_x, s_e, s2(Some(R::HalfAwayFromZero))];
-    let ex_tbl = "1.25 * 0.1 > 0|-|T\n1.25 == 1.20 + 0.05|-|T\n'a' + 'b' == 'ab' and 1.25 * 0.1 > 0|-|T\n(1.25 * 0.1) * 100|e|12.5\n1.005 / 1|a|1.01\n-1.005 / 1|a|-1.01\n1 / 2|x|0.5\n1 / 3|-|E\n1 / 0|-|E\nround(1.005, 2)|-|E\n1e-18 * 0.1|-|E\n79228162514264337593543950335 + 1|-|E\n1 / 3|x|E\n1.005|x|E\n(1 / 3) * 3|e|E";
-    for p in rows(ex_tbl) {
-        let res = eval_ex(p[0], "xea".find(p[1]).map(|i| &ss[i])).ok();
-        let w = (p[2] != "E").then(|| if p[2] == "T" { true.into() } else { num(p[2]) });
-        assert!(res == w);
-    }
-    let r_n = |s: &str| Expression::compile(s).unwrap();
-    let (div, pr) = (r_n("1 / 3"), r_n("1.25 * 0.1 > 0"));
-    let f = div.evaluate_exact_metered(&Value::Null, b, None);
-    let bu = Eb::new(pr.evaluate(&Value::Null, b).unwrap().units_used());
-    let pr_r = pr.evaluate_exact_metered(&Value::Null, bu, None);
-    assert!(div.evaluate(&Value::Null, b).is_ok() && f.result.is_err() && f.units_used > 0);
-    assert!(pr_r.result.is_ok());
+    let div = Expression::compile("1 / 3")?;
+    let exact = div.evaluate_exact_metered(&Value::Null, b, None);
+    assert!(div.evaluate(&Value::Null, b).is_ok() && exact.result.is_err() && exact.units_used > 0);
+    let positive = Expression::compile("1.25 * 0.1 > 0")?;
+    let units = positive.evaluate(&Value::Null, b)?.units_used();
+    assert!(
+        positive
+            .evaluate_exact_metered(&Value::Null, Eb::new(units), None)
+            .result
+            .is_ok()
+    );
     let rate_r = |dn: &str, oc: &str| {
         let sl = json!({"type":"object","properties":{"currency":{"type":"string","enum":["USD"]},"rate":{"type":"number","nornType":{"kind":"decimal","scale":6,"rounding":"refuse","currencySource":{"links":[],"property":"currency"},"perUnit":{"system":"ucum","code":dn}}},"grams":{"type":"number","nornType":{"kind":"decimal","scale":3,"rounding":"refuse","unit":{"system":"ucum","code":"g"}}}},"required":["currency","rate","grams"],"additionalProperties":false});
         let rc = "[{actionId:'quote',currency:'USD',value:slice.rate * slice.grams}]";

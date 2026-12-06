@@ -57,7 +57,11 @@ workspace_status=0
 
 if [[ $scope == affected ]]; then
   merge_base=$(git merge-base "$base_sha" "$head_sha")
-  guard_changes=$(git diff --name-only --no-renames "$merge_base" "$head_sha" -- crates/norn-skeleton-guard/)
+  guard_changes=$(git diff --name-only --no-renames "$merge_base" "$head_sha" -- \
+    crates/norn-skeleton-guard/src/ \
+    crates/norn-skeleton-guard/tests/ \
+    crates/norn-skeleton-guard/Cargo.toml \
+    crates/norn-skeleton-guard/Cargo.lock)
   if [[ -z $guard_changes ]]; then
     exit "$workspace_status"
   fi

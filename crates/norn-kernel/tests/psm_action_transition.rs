@@ -362,3 +362,52 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
     );
     assert_eq!(s.log, ["authorize"]);
 }
+
+#[test]
+fn version_overflow_refuses_mutations_but_accepts_guard_only_reads() {
+    let decider = VersionedAction::<Owner>::new();
+    let mut state = decider.initial_state();
+    state.owner_versions = BTreeMap::from([(0, u64::MAX), (1, u64::MAX.saturating_sub(1))]);
+    let observations = Observations::main(LogicalTime::EPOCH, Entropy::from_bytes([0; 32]));
+    let request = |owner| VersionedActionRequest {
+        transition_id: "edge".into(),
+        binding: TransitionBinding {
+            input_sha256: "in".into(),
+            effect_sha256: "fx".into(),
+        },
+        preconditions: state
+            .owner_versions
+            .iter()
+            .map(|(&owner, &expected_version)| OwnerExpectation {
+                owner,
+                expected_version,
+            })
+            .collect(),
+        mutation_owners: BTreeSet::from([owner]),
+        idempotency_key: "edge".into(),
+    };
+    assert_eq!(
+        decider.decide(&state, &request(0), &observations),
+        Err(ActionRejection::OwnerVersionOverflow)
+    );
+    let admitted = decider.decide(&state, &request(1), &observations).unwrap();
+    let after = admitted
+        .events
+        .iter()
+        .fold(state.clone(), |state, event| decider.evolve(&state, event));
+    assert_eq!(
+        after.owner_versions,
+        BTreeMap::from([(0, u64::MAX), (1, u64::MAX)])
+    );
+    let mut overflow = request(1);
+    overflow.transition_id = "next".into();
+    overflow.idempotency_key = "next".into();
+    overflow
+        .preconditions
+        .iter_mut()
+        .for_each(|pin| pin.expected_version = u64::MAX);
+    assert_eq!(
+        decider.decide(&after, &overflow, &observations),
+        Err(ActionRejection::OwnerVersionOverflow)
+    );
+}
