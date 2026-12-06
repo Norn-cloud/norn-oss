@@ -90,6 +90,37 @@ fn program() -> Program {
     }
 }
 
+fn dialog_parents(f: &Facts) -> BTreeMap<String, String> {
+    let mut parents = BTreeMap::new();
+    if !f.dialog.is_empty() {
+        for node in f
+            .dialog
+            .iter()
+            .chain(&f.action_node)
+            .chain(&f.interactive)
+            .chain(&f.named_scope)
+            .chain(&f.named_container)
+        {
+            let mut visited = BTreeSet::from([node]);
+            let mut ancestor = f.parent.get(node);
+            while let Some(parent) = ancestor {
+                if !visited.insert(parent) {
+                    break;
+                }
+                if f.dialog.contains(parent)
+                    || f.named_scope.contains(parent)
+                    || f.named_container.contains(parent)
+                {
+                    parents.insert(node.clone(), parent.clone());
+                    break;
+                }
+                ancestor = f.parent.get(parent);
+            }
+        }
+    }
+    parents
+}
+
 fn inputs(f: &Facts) -> datalog::Facts {
     let mut facts = datalog::Facts::new();
     for (name, ids) in [
@@ -137,33 +168,7 @@ fn inputs(f: &Facts) -> datalog::Facts {
                 .push(vec![Value::Text(n.clone())]);
         }
     }
-    let mut parents = BTreeMap::new();
-    if !f.dialog.is_empty() {
-        for node in f
-            .dialog
-            .iter()
-            .chain(&f.action_node)
-            .chain(&f.interactive)
-            .chain(&f.named_scope)
-            .chain(&f.named_container)
-        {
-            let mut visited = BTreeSet::from([node]);
-            let mut ancestor = f.parent.get(node);
-            while let Some(parent) = ancestor {
-                if !visited.insert(parent) {
-                    break;
-                }
-                if f.dialog.contains(parent)
-                    || f.named_scope.contains(parent)
-                    || f.named_container.contains(parent)
-                {
-                    parents.insert(node.clone(), parent.clone());
-                    break;
-                }
-                ancestor = f.parent.get(parent);
-            }
-        }
-    }
+    let parents = dialog_parents(f);
     let in_page = f
         .dialog
         .iter()
