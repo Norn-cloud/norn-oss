@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -97,11 +97,14 @@ test("norn dev finds typed questions by resolved symbol, however the call is spe
     "weight.ts": question("MonthlyWeight", "Norn.qu\\u0065stion"),
     "notes.ts": `import { Schema } from "effect"\nimport { Norn } from "@norn/authoring"\nexport const Note = Norn.type({ name: "lab.Note", title: "Open question", version: "0.1.0", properties: Schema.Struct({ id: Schema.String }), identity: ["id"] })\n`,
   }, (root) => {
-    const event = dev(root)
-    expect(event.diagnostics).toBeUndefined()
-    expect(event.ok).toBe(true)
-    expect(ids(event.artifacts ?? [])).toContain("core.units")
-    expect((event.definitions ?? []).map((definition) => `${definition.kind}:${definition.id}`)).toEqual(["question:lab.monthly_weight"])
+    const spawn = spyOn(Bun, "spawnSync")
+    try {
+      const event = dev(root)
+      expect(spawn.mock.calls.map(([args]) => Array.isArray(args) ? args[1] : undefined)).toEqual(["compile"])
+      expect(event.ok).toBe(true)
+      expect(ids(event.artifacts ?? [])).toContain("core.units")
+      expect((event.definitions ?? []).map((definition) => `${definition.kind}:${definition.id}`)).toEqual(["question:lab.monthly_weight"])
+    } finally { spawn.mockRestore() }
   })
 }, 120_000)
 

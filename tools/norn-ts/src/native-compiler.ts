@@ -108,6 +108,11 @@ export interface NativePackFlow {
   readonly builderSourceMap?: Json
 }
 
+export interface CompiledQuestion {
+  readonly file: string
+  readonly payload: Json
+}
+
 export interface NativePackModuleOk {
   readonly file: string
   readonly ok: true
@@ -139,6 +144,7 @@ export interface NativePackOutputOk {
   readonly warnings: ReadonlyArray<Diagnostic & { readonly file: string }>
   readonly examples: ReadonlyArray<CompiledExample>
   readonly retained: ReadonlyArray<RetainedDefinitionDoc>
+  readonly questions?: ReadonlyArray<CompiledQuestion>
   readonly flows: ReadonlyArray<NativePackFlow>
   readonly flowSourceMap?: FlowSourceMapDraft
   readonly modules: ReadonlyArray<NativePackModule>
@@ -216,6 +222,7 @@ export interface NativeCompilePackArgs {
     readonly scope?: Readonly<Record<string, string>>
     readonly sourcePath?: string
     readonly registryPackagePath?: string
+    readonly includeQuestions?: boolean
   }>
 }
 

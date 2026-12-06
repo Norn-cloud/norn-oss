@@ -11,7 +11,8 @@ use norn_authoring::{
     AuthoringProgram, CompiledExample, CompilerLimits, DefinitionSource, DefinitionsCompileOptions,
     DefinitionsCompileOutcome, EnvelopeOptions, FLOW_SOURCE_MAP_DRAFT_FORMAT, FlowCompileOptions,
     FlowCompileOutcome, FlowSourceMapFlow, ProfileChecker, ProfileDiagnostic,
-    RetainedDefinitionDoc, compile_definitions_program, compile_flow_program,
+    QuestionsCompileOutcome, RetainedDefinitionDoc, compile_definitions_program,
+    compile_flow_program, compile_questions_program,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +40,7 @@ struct ModuleEnvelope {
     scope: BTreeMap<String, String>,
     source_path: String,
     registry_package_path: Option<String>,
+    include_questions: bool,
 }
 
 struct PackCollector {
@@ -49,6 +51,7 @@ struct PackCollector {
     examples: Vec<CompiledExample>,
     retained: Vec<RetainedDefinitionDoc>,
     retained_from: BTreeMap<String, String>,
+    questions: Vec<Value>,
     flows: Vec<Value>,
     flow_sm_flows: Vec<FlowSourceMapFlow>,
     failures: Vec<Value>,
@@ -65,6 +68,7 @@ impl PackCollector {
             examples: Vec::new(),
             retained: Vec::new(),
             retained_from: BTreeMap::new(),
+            questions: Vec::new(),
             flows: Vec::new(),
             flow_sm_flows: Vec::new(),
             failures: Vec::new(),
@@ -228,6 +232,7 @@ fn mount_explicit_modules(
                 scope,
                 source_path,
                 registry_package_path,
+                include_questions: spec.include_questions,
             },
         );
     }
@@ -292,6 +297,7 @@ fn mount_directory_target(
                 scope: base_scope.clone(),
                 source_path: file,
                 registry_package_path: args.registry.clone(),
+                include_questions: false,
             },
         );
     }
@@ -360,6 +366,7 @@ fn mount_target_context(
                     scope: base_scope.clone(),
                     source_path,
                     registry_package_path: args.registry.clone(),
+                    include_questions: false,
                 },
             )]);
             let envelopes = bind_envelopes_by_vpath(&mounted, envelopes_by_rel)?;
@@ -622,6 +629,11 @@ fn render_pack_collector(profile_name: &str, collector: &PackCollector) -> (Stri
         "flows": collector.flows,
         "modules": collector.modules,
     });
+    if !collector.questions.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("questions".to_owned(), json!(collector.questions));
+    }
     if !collector.flow_sm_flows.is_empty()
         && let Some(obj) = payload.as_object_mut()
     {
@@ -634,6 +646,43 @@ fn render_pack_collector(profile_name: &str, collector: &PackCollector) -> (Stri
         );
     }
     (format!("{payload}\n"), true)
+}
+
+fn collect_questions(
+    ctx: &FlowPassContext<'_>,
+    roots: &[String],
+    envelopes: &BTreeMap<String, ModuleEnvelope>,
+    collector: &mut PackCollector,
+    budget: &mut InvocationBudget,
+) -> Result<(), AuthoringFailure> {
+    for vpath in roots {
+        let env = envelopes
+            .get(vpath)
+            .ok_or_else(|| AuthoringFailure::Io(format!("{vpath}: missing module envelope")))?;
+        if !env.include_questions {
+            continue;
+        }
+        let outcome = compile_questions_program(ctx.checker, ctx.program, vpath, ctx.limits, true)
+            .map_err(|error| AuthoringFailure::Io(error.to_string()))?;
+        match outcome {
+            QuestionsCompileOutcome::Ok { questions } => {
+                for payload in questions {
+                    let question = json!({"file": env.source_path, "payload": payload});
+                    budget
+                        .charge_output_bytes("pack questions", question.to_string().len())
+                        .map_err(AuthoringFailure::Io)?;
+                    collector.questions.push(question);
+                }
+            }
+            QuestionsCompileOutcome::Err { diagnostics } => {
+                collector
+                    .failures
+                    .push(json!({"file": env.source_path, "diagnostics": diagnostics}));
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn compile_pack_json_inner(
@@ -712,6 +761,15 @@ fn compile_pack_json_inner(
             .get(vpath)
             .ok_or_else(|| AuthoringFailure::Io(format!("{vpath}: missing module envelope")))?;
         process_module_outcome(&ctx, vpath, env, outcome, args.allow_empty, &mut collector)?;
+    }
+    if collector.failures.is_empty() && envelopes.values().any(|env| env.include_questions) {
+        collect_questions(
+            &ctx,
+            &mounted.root_vpaths,
+            &envelopes,
+            &mut collector,
+            &mut budget,
+        )?;
     }
 
     Ok(render_pack_collector(&profile_name, &collector))

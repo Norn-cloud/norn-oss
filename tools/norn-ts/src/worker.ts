@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
 import { canonicalJson, parseArtifactJson, type Json } from "./canonical.ts"
-import { compileQuestions, type RetainedDefinitionDoc } from "./native-compiler.ts"
+import type { RetainedDefinitionDoc } from "./native-compiler.ts"
 import { artifactId, compilePack, isArtifact, packModules, readArtifacts, type PackResult } from "./pack.ts"
 import { TOOL_ROOT } from "./profile.ts"
 import { ProjectError, readProject, type Project } from "./project.ts"
@@ -315,6 +315,7 @@ function projectPack(root: string, manifest: Project, options: { readonly forbid
     moduleSourcePaths,
     scope: { orgId: manifest.scope.orgId, environmentId: manifest.scope.environmentId },
     root: realRoot,
+    includeQuestions: options.dev ?? false,
     ...(options.forbidUnsafeZen !== undefined ? { forbidUnsafeZen: options.forbidUnsafeZen } : {}),
   })
   if (!pack.ok) return { pack, reads: [] }
@@ -331,15 +332,13 @@ function projectPack(root: string, manifest: Project, options: { readonly forbid
     throw error
   }
   if (options.dev) {
-    for (const { real, logicalRel } of modules) {
-      const compiled = compileQuestions(real, { allowEmpty: true })
-      if (!compiled.ok) return { pack: { ok: false, profile: pack.profile, failures: [{ file: logicalRel, diagnostics: [...compiled.diagnostics] }] }, reads: [] }
-      for (const payload of compiled.questions) {
-        const id = (payload as { readonly name?: unknown }).name
-        if (typeof id !== "string" || id === "") return refused(logicalRel, `${logicalRel}: a lowered question has no name`)
-        if (definitions.some((definition) => definition.id === id)) return refused(id, `question ${id} is declared by more than one source`)
-        definitions.push({ kind: "question", id, payload })
-      }
+    const ids = new Set(definitions.map((definition) => definition.id))
+    for (const { file, payload } of pack.questions) {
+      const id = (payload as { readonly name?: unknown }).name
+      if (typeof id !== "string" || id === "") return refused(file, `${file}: a lowered question has no name`)
+      if (ids.has(id)) return refused(id, `question ${id} is declared by more than one source`)
+      ids.add(id)
+      definitions.push({ kind: "question", id, payload })
     }
     const conflict = untrustedBase([...files, ...pack.artifacts])
     if (conflict !== undefined) return refused("trusted base", conflict)
