@@ -117,8 +117,16 @@ pub(super) fn check(
                 "a feed needs a relative request path, a read method and field pointers",
             ));
         }
-        if feed.get("mode").filter(|mode|!mode.is_null()).is_some_and(|mode|mode.as_str().and_then(norn_ir::feed::FeedMode::parse_wire).is_none()) {
-            diagnostics.push(invalid(&format!("{at}.mode"),"unknown feed delivery mode"));
+        if feed
+            .get("mode")
+            .filter(|mode| !mode.is_null())
+            .is_some_and(|mode| {
+                mode.as_str()
+                    .and_then(norn_ir::feed::FeedMode::parse_wire)
+                    .is_none()
+            })
+        {
+            diagnostics.push(invalid(&format!("{at}.mode"), "unknown feed delivery mode"));
         }
         if !valid_watermark(feed) {
             diagnostics.push(invalid(&format!("{at}.initial"), "an initial watermark requires an orderable version and exactly one id or exact idDecimal"));
@@ -128,29 +136,37 @@ pub(super) fn check(
 
 fn valid_watermark(feed: &serde_json::Value) -> bool {
     let initial = feed.get("initial");
-        let kind = match feed.get("versionKind").filter(|v|!v.is_null()) {
-            None => Some(VersionKind::Lexicographical),
-            Some(v) => v.as_str().and_then(VersionKind::parse_wire),
-        };
-        let version = initial
-            .and_then(|v| v.get("version"))
-            .and_then(serde_json::Value::as_str);
-        let valid_version = kind.zip(version).is_some_and(|(k, s)| {
-            k.is_orderable()
-                && (k == VersionKind::Lexicographical || SourceVersion::parse(k, s).is_ok())
-        });
-        let decimal = initial.and_then(|v| v.get("idDecimal"));
-        let valid_id = match (initial.and_then(|v| v.get("id")), decimal) {
-            (Some(id), None) => norn_ir::RuntimeValue::from_json_text(&id.to_string()).is_ok_and(|value| {
-                if let norn_ir::RuntimeValue::Number(decimal)=value {
-                    serde_json::from_str::<norn_ir::JsonValue>(&decimal.canonical()).ok().and_then(|ir| serde_json::to_string(&ir).ok()).and_then(|wire|norn_ir::RuntimeValue::from_json_text(&wire).ok()) == Some(norn_ir::RuntimeValue::Number(decimal))
-                } else { true }
-            }),
-            (None, Some(v)) => v
-                .as_str()
-                .is_some_and(|s| s.parse::<norn_ir::Decimal>().is_ok()),
-            _ => false,
-        };
+    let kind = match feed.get("versionKind").filter(|v| !v.is_null()) {
+        None => Some(VersionKind::Lexicographical),
+        Some(v) => v.as_str().and_then(VersionKind::parse_wire),
+    };
+    let version = initial
+        .and_then(|v| v.get("version"))
+        .and_then(serde_json::Value::as_str);
+    let valid_version = kind.zip(version).is_some_and(|(k, s)| {
+        k.is_orderable()
+            && (k == VersionKind::Lexicographical || SourceVersion::parse(k, s).is_ok())
+    });
+    let decimal = initial.and_then(|v| v.get("idDecimal"));
+    let valid_id = match (initial.and_then(|v| v.get("id")), decimal) {
+        (Some(id), None) => {
+            norn_ir::RuntimeValue::from_json_text(&id.to_string()).is_ok_and(|value| {
+                if let norn_ir::RuntimeValue::Number(decimal) = value {
+                    serde_json::from_str::<norn_ir::JsonValue>(&decimal.canonical())
+                        .ok()
+                        .and_then(|ir| serde_json::to_string(&ir).ok())
+                        .and_then(|wire| norn_ir::RuntimeValue::from_json_text(&wire).ok())
+                        == Some(norn_ir::RuntimeValue::Number(decimal))
+                } else {
+                    true
+                }
+            })
+        }
+        (None, Some(v)) => v
+            .as_str()
+            .is_some_and(|s| s.parse::<norn_ir::Decimal>().is_ok()),
+        _ => false,
+    };
     valid_id && valid_version
 }
 

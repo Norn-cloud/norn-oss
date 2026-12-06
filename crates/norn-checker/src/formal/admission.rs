@@ -1,7 +1,7 @@
 //! Declaration-level verification. Only co-enabled transitions compete. Named
 //! action transitions and ordered decision rows can legitimately be disjoint or overlap.
 
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
@@ -30,14 +30,22 @@ struct Checks<'a> {
     id: &'a str,
     integer_fields: BTreeSet<String>,
     boolean_fields: BTreeSet<String>,
-    overlaps: BTreeMap<(String,String),bool>,
+    overlaps: BTreeMap<(String, String), bool>,
     out: Vec<Diagnostic>,
 }
 
 impl Checks<'_> {
     fn emit(&mut self, code: &str, at: &str, message: String) {
         if self.out.len() >= 256 {
-            if self.out.len() == 256 {self.out.push(finding("verification.analysis.refused", DiagnosticSeverity::Error,self.id,at,"verification finding budget exceeded".into()));}
+            if self.out.len() == 256 {
+                self.out.push(finding(
+                    "verification.analysis.refused",
+                    DiagnosticSeverity::Error,
+                    self.id,
+                    at,
+                    "verification finding budget exceeded".into(),
+                ));
+            }
             return;
         }
         let severity = if code == ADVISORY || code == OVERLAP {
@@ -48,18 +56,26 @@ impl Checks<'_> {
         self.out.push(finding(code, severity, self.id, at, message));
     }
 
-    fn overlap(&mut self, left:&str,right:&str,at:&str)->bool {
-        let pair=(left.to_owned(),right.to_owned());
-        if let Some(result)=self.overlaps.get(&pair) {return *result;}
+    fn overlap(&mut self, left: &str, right: &str, at: &str) -> bool {
+        let pair = (left.to_owned(), right.to_owned());
+        if let Some(result) = self.overlaps.get(&pair) {
+            return *result;
+        }
         if self.overlaps.len() >= 512 {
             if self.overlaps.len() == 512 {
-                self.emit("verification.analysis.refused",at,"guard-pair analysis exceeds 512 distinct queries".into());
-                self.overlaps.insert(pair,false);
+                self.emit(
+                    "verification.analysis.refused",
+                    at,
+                    "guard-pair analysis exceeds 512 distinct queries".into(),
+                );
+                self.overlaps.insert(pair, false);
             }
             return false;
         }
-        let overlapping = !left.contains('/') && !right.contains('/') && scaled::check_guards_overlap(left,right) == Ok(true);
-        self.overlaps.insert(pair,overlapping);
+        let overlapping = !left.contains('/')
+            && !right.contains('/')
+            && scaled::check_guards_overlap(left, right) == Ok(true);
+        self.overlaps.insert(pair, overlapping);
         overlapping
     }
 
@@ -70,14 +86,22 @@ impl Checks<'_> {
         if guard.is_empty() || guard.len() > 4096 {
             return;
         }
-        let decimal = (!guard.contains('/')).then(|| super::law_lock::declared_guard_satisfiable(guard,&self.integer_fields));
+        let decimal = (!guard.contains('/'))
+            .then(|| super::law_lock::declared_guard_satisfiable(guard, &self.integer_fields));
         let contradiction = if let Some(Ok(sat)) = decimal {
             !sat
         } else {
-            let expr=CanonicalNormalizer::normalize(guard);
-            if !expr.var_map.keys().all(|v|self.boolean_fields.contains(v)) {return;}
-            let proof = RelationProver::prove_aligned(&expr,&CanonicalNormalizer::normalize("false"));
-            proof.relation == SemanticRelation::Equivalent && matches!(proof.evidence,StructuralEvidenceLevel::ExhaustiveFinite|StructuralEvidenceLevel::Structural)
+            let expr = CanonicalNormalizer::normalize(guard);
+            if !expr.var_map.keys().all(|v| self.boolean_fields.contains(v)) {
+                return;
+            }
+            let proof =
+                RelationProver::prove_aligned(&expr, &CanonicalNormalizer::normalize("false"));
+            proof.relation == SemanticRelation::Equivalent
+                && matches!(
+                    proof.evidence,
+                    StructuralEvidenceLevel::ExhaustiveFinite | StructuralEvidenceLevel::Structural
+                )
         };
         if contradiction {
             self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
@@ -265,9 +289,9 @@ fn condition(c: &RuleConditionV1) -> Option<String> {
 pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
     let mut checks = Checks {
         id: &artifact.artifact_id,
-        integer_fields:BTreeSet::new(),
-        boolean_fields:BTreeSet::new(),
-        overlaps:BTreeMap::new(),
+        integer_fields: BTreeSet::new(),
+        boolean_fields: BTreeSet::new(),
+        overlaps: BTreeMap::new(),
         out: Vec::new(),
     };
     match &artifact.payload {
@@ -276,9 +300,12 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
                 Ok(EntityRoot::V2(r)) => {
                     let object = &r.object_type;
                     for p in object.properties.iter().filter(|p| !p.constraints.nullable) {
-                        let name=format!("self.{}",p.id.as_str());
-                        if matches!(p.property_type,norn_ir::PropertyType::Integer{..}) {checks.integer_fields.insert(name);}
-                        else if matches!(p.property_type,norn_ir::PropertyType::Boolean{..}) {checks.boolean_fields.insert(name);}
+                        let name = format!("self.{}", p.id.as_str());
+                        if matches!(p.property_type, norn_ir::PropertyType::Integer { .. }) {
+                            checks.integer_fields.insert(name);
+                        } else if matches!(p.property_type, norn_ir::PropertyType::Boolean { .. }) {
+                            checks.boolean_fields.insert(name);
+                        }
                     }
                     checks.declarations(
                         "/payload/objectType",
@@ -305,14 +332,36 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         }
         ArtifactPayload::Action(_) => {
             if let Some(action) = crate::core_preservation::decode_action(artifact) {
-                if let Some(props) = action.input_schema.get("properties").and_then(norn_ir::JsonValue::as_object) {
-                    let required:BTreeSet<_>=action.input_schema.get("required").and_then(norn_ir::JsonValue::as_array).into_iter().flatten().filter_map(norn_ir::JsonValue::as_string).collect();
-                    for (name,schema) in props.iter().filter(|(name,_)|required.contains(name.as_str())) {
-                        let field=format!("input.{name}");
-                        match schema.as_object().and_then(|o|o.get("type")).and_then(norn_ir::JsonValue::as_string) {
-                            Some("integer")=>{checks.integer_fields.insert(field);}
-                            Some("boolean")=>{checks.boolean_fields.insert(field);}
-                            _=>{}
+                if let Some(props) = action
+                    .input_schema
+                    .get("properties")
+                    .and_then(norn_ir::JsonValue::as_object)
+                {
+                    let required: BTreeSet<_> = action
+                        .input_schema
+                        .get("required")
+                        .and_then(norn_ir::JsonValue::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(norn_ir::JsonValue::as_string)
+                        .collect();
+                    for (name, schema) in props
+                        .iter()
+                        .filter(|(name, _)| required.contains(name.as_str()))
+                    {
+                        let field = format!("input.{name}");
+                        match schema
+                            .as_object()
+                            .and_then(|o| o.get("type"))
+                            .and_then(norn_ir::JsonValue::as_string)
+                        {
+                            Some("integer") => {
+                                checks.integer_fields.insert(field);
+                            }
+                            Some("boolean") => {
+                                checks.boolean_fields.insert(field);
+                            }
+                            _ => {}
                         }
                     }
                 }
