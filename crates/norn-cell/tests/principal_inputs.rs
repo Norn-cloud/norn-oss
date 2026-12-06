@@ -495,6 +495,16 @@ fn call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<Action
     )
 }
 
+fn advance_call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
+    call_with(
+        action,
+        "expense.advance.file.action",
+        actor,
+        key,
+        json!({"advance_id": "ADV-1"}),
+    )
+}
+
 fn call_with<'a>(
     action: &'a ActionRoot,
     action_artifact_id: &'a str,
@@ -577,46 +587,16 @@ fn text(value: &str) -> RuntimeValue {
     RuntimeValue::String(value.to_owned())
 }
 
-#[test]
-fn an_approver_holding_the_role_under_the_scope_approves_and_one_without_it_is_refused()
--> TestResult {
-    let directory = tempfile::tempdir()?;
-    let definitions = types()?;
-    let rules = [rule()?];
-    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
-    let action = action()?;
-    let host = Directory::new(&[("user:alice", &["approver"]), ("user:bob", &["member"])])?;
-    let mut cell = open(&directory.path().join("approval.sqlite"), &definitions)?;
-
-    let refused = commit_action(
-        &mut cell,
-        &catalog,
-        &call(&action, "user:bob", "bob-1")?,
-        &host,
-    )
-    .expect_err("a non-approver is refused");
-    assert!(refused.code().ends_with("invariant_violation"), "{refused}");
-    assert_eq!(status(&cell)?, text("draft"));
-    assert!(stored_record(&cell, "bob-1")?.is_none());
-
-    let outcome = commit_action(
-        &mut cell,
-        &catalog,
-        &call(&action, "user:alice", "alice-1")?,
-        &host,
-    )?;
-    let ActionOutcome::Committed { record, .. } = outcome else {
-        panic!("the first call commits");
-    };
-    assert_eq!(status(&cell)?, text("approved"));
-    let recorded = record
+fn assert_approver_record(record: &ActionCallRecord, subject: &FactKey) -> TestResult {
+    let inputs = record
         .principal_inputs
-        .ok_or("the record has no principal inputs")?;
-    assert_eq!(recorded.principal, "user:alice");
-    assert_eq!(recorded.policy_version, "grants/1");
-    assert_eq!(recorded.subject, FactKey::new(EXPENSE, "EXP-1"));
+        .as_ref()
+        .ok_or("missing principal inputs")?;
+    assert_eq!(inputs.principal, "user:alice");
+    assert_eq!(inputs.policy_version, "grants/1");
+    assert_eq!(&inputs.subject, subject);
     assert_eq!(
-        recorded.values,
+        inputs.values,
         JsonObject::from([
             ("actorId".to_owned(), text("user:alice")),
             (
@@ -630,26 +610,45 @@ fn an_approver_holding_the_role_under_the_scope_approves_and_one_without_it_is_r
 }
 
 #[test]
-fn a_role_held_in_another_scope_than_the_subjects_does_not_approve() -> TestResult {
+fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
     let directory = tempfile::tempdir()?;
     let definitions = types()?;
     let rules = [rule()?];
     let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
     let action = action()?;
-    let mut host = Directory::new(&[("user:alice", &["approver"])])?;
-    host.subject_scope.org = "org_other".into();
-    let mut cell = open(&directory.path().join("scope.sqlite"), &definitions)?;
+    let grants: &[(&str, &[&str])] = &[("user:alice", &["approver"]), ("user:bob", &["member"])];
+    let host = Directory::new(grants)?;
+    let mut cell = open(&directory.path().join("approval.sqlite"), &definitions)?;
+    let mut foreign_scope = Directory::new(&[("user:alice", &["approver"])])?;
+    foreign_scope.subject_scope.org = "org_other".into();
+    let mut foreign_cell = open(&directory.path().join("scope.sqlite"), &definitions)?;
 
-    let refused = commit_action(
+    for (target, authorizer, actor, key) in [
+        (&mut cell, &host, "user:bob", "bob-1"),
+        (&mut foreign_cell, &foreign_scope, "user:alice", "alice-1"),
+    ] {
+        let request = call(&action, actor, key)?;
+        let refused = commit_action(target, &catalog, &request, authorizer)
+            .expect_err("approval requires a role at the subject's scope");
+        assert!(
+            refused.code().ends_with("invariant_violation"),
+            "{key}: {refused}"
+        );
+        assert_eq!(status(target)?, text("draft"), "{key}");
+        assert!(stored_record(target, key)?.is_none(), "{key}");
+    }
+
+    let outcome = commit_action(
         &mut cell,
         &catalog,
         &call(&action, "user:alice", "alice-1")?,
         &host,
-    )
-    .expect_err("the role is not held at the subject's scope");
-    assert!(refused.code().ends_with("invariant_violation"), "{refused}");
-    assert_eq!(status(&cell)?, text("draft"));
-    Ok(())
+    )?;
+    let ActionOutcome::Committed { record, .. } = outcome else {
+        panic!("the first call commits");
+    };
+    assert_eq!(status(&cell)?, text("approved"));
+    assert_approver_record(&record, &FactKey::new(EXPENSE, "EXP-1"))
 }
 
 #[test]
@@ -788,15 +787,7 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
     let host = Directory::new(&[("user:alice", &["approver"]), ("user:bob", &["member"])])?;
     let mut cell = open(&directory.path().join("create.sqlite"), &definitions)?;
     let advance = FactKey::new(ADVANCE, "ADV-1");
-    let file = |actor: &str, key: &str| {
-        call_with(
-            &action,
-            "expense.advance.file.action",
-            actor,
-            key,
-            json!({"advance_id": "ADV-1"}),
-        )
-    };
+    let file = |actor, key| advance_call(&action, actor, key);
     let untouched = |cell: &Cell, key: &str| -> TestResult {
         assert!(
             !cell.load(&advance)?.exists(),
@@ -848,24 +839,7 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         created.get("issuer_confirmed"),
         Some(&RuntimeValue::Bool(true))
     );
-    let recorded = record
-        .principal_inputs
-        .clone()
-        .ok_or("the record has no principal inputs")?;
-    assert_eq!(recorded.principal, "user:alice");
-    assert_eq!(recorded.policy_version, "grants/1");
-    assert_eq!(recorded.subject, advance);
-    assert_eq!(
-        recorded.values,
-        JsonObject::from([
-            ("actorId".to_owned(), text("user:alice")),
-            (
-                "financeRoles".to_owned(),
-                RuntimeValue::Array(vec![text("approver")])
-            ),
-            ("isApprover".to_owned(), RuntimeValue::Bool(true)),
-        ])
-    );
+    assert_approver_record(&record, &advance)?;
     assert_eq!(
         stored_call(&cell, "expense.advance.file", "alice-1")?,
         Some(record.clone())
@@ -893,15 +867,7 @@ fn a_duplicate_create_only_refuses_before_resolving_principal_inputs() -> TestRe
     let action = file_advance()?;
     let host = Directory::new(&[("user:alice", &["approver"])])?;
     let mut cell = open(&directory.path().join("dup.sqlite"), &definitions)?;
-    let file = |key: &str| {
-        call_with(
-            &action,
-            "expense.advance.file.action",
-            "user:alice",
-            key,
-            json!({"advance_id": "ADV-1"}),
-        )
-    };
+    let file = |key| advance_call(&action, "user:alice", key);
     commit_action(&mut cell, &catalog, &file("alice-1")?, &host)?;
     let resolutions = host.resolutions.get();
     let duplicate = commit_action(&mut cell, &catalog, &file("alice-2")?, &host)

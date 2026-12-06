@@ -12,7 +12,6 @@ use norn_ir::{ArtifactEnvelope, InterfaceDef, ObjectTypeDef, PropertyTypeDef};
 use serde_json::json;
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -23,40 +22,7 @@ pub(crate) fn root() -> PathBuf {
 
 /// The core, canon, erpnext, shopify and odoo artifacts these tests install.
 pub(crate) fn fixture_artifacts() -> Vec<ArtifactEnvelope> {
-    let mut artifacts: Vec<ArtifactEnvelope> = Vec::new();
-    for dir in [
-        "core",
-        "packs/rea",
-        "packs/canon",
-        "packs/erpnext",
-        "packs/shopify",
-        "packs/odoo",
-    ] {
-        for file in
-            fs::read_dir(root().join(format!("registry/{dir}/artifacts"))).expect("artifacts")
-        {
-            let artifact: ArtifactEnvelope = serde_json::from_str(
-                &fs::read_to_string(file.expect("file").path()).expect("read"),
-            )
-            .expect("artifact");
-            if ![
-                "commerce.SalesOrder.entity",
-                "core.Order.interface",
-                "core.Entitlement.entity",
-                "identity.BusinessUnit.entity",
-                "identity.Directory.interface",
-                "location.Region.entity",
-                "location.Space.entity",
-                "party.Brand.entity",
-                "party.Organization.entity",
-            ]
-            .contains(&artifact.artifact_id.as_str())
-            {
-                artifacts.push(artifact);
-            }
-        }
-    }
-    artifacts
+    super::super::common::mapping_artifacts(&["packs/odoo"])
 }
 
 /// A store at `path` with the artifacts installed after `edit`, its scope bound.

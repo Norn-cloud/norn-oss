@@ -248,10 +248,15 @@ fn submitted(cell: &mut Cell, key: &FactKey, pages: u64) -> FactVersion {
 /// every stored row with its version.
 fn frozen<E: serde::Serialize + 'static>(
     cell: &SqliteCell<E, JsonObject, JsonObject>,
-) -> (String, String) {
-    let head = cell.store().verified_head().expect("verified head");
-    let dump = cell.store().read().dump().expect("dump");
-    (format!("{head:?}"), format!("{dump:?}"))
+) -> (
+    norn_cell::LedgerHead,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
+    let store = cell.store();
+    (
+        store.verified_head().expect("verified head"),
+        store.read().dump().expect("dump"),
+    )
 }
 
 #[allow(
@@ -869,13 +874,7 @@ async fn a_history_restore_rebuilds_lifecycle_states_and_the_rule_still_governs_
 
     let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
     let store = cell.store();
-    let journaled = exporter.verify().await.expect("verify").head_commit_seq;
-    for seq in journaled.saturating_add(1)..=store.export_commit_count().expect("count") {
-        exporter
-            .append(&store.export_record(seq).expect("journal").expect("record"))
-            .await
-            .expect("append");
-    }
+    common::export_all(store, &mut exporter).await;
     let manifest = exporter.verify().await.expect("verified export");
     CellStore::restore_from(
         &mut exporter,

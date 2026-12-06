@@ -425,14 +425,21 @@ fn committed(outcome: Outcome) {
     assert!(matches!(outcome.unwrap(), ActionOutcome::Committed { .. }));
 }
 
+fn run_values(cell: &Sqlite, run: &str) -> JsonObject {
+    cell.load(&FactKey::new(RUN, run)).unwrap().values.unwrap()
+}
+
 fn check_run(cell: &Sqlite, run: &str, confirmed: bool) {
-    let values = cell.load(&FactKey::new(RUN, run)).unwrap().values.unwrap();
+    let values = run_values(cell, run);
     let (status, outcome) = if confirmed {
         ("confirmed", Some("delivered"))
     } else {
         ("awaiting_perform_confirm", None)
     };
-    assert_eq!(values["status"].as_str(), Some(status));
+    assert_eq!(
+        values.get("status").and_then(JsonValue::as_str),
+        Some(status)
+    );
     let actual = values
         .get("outcome")
         .filter(|value| **value != JsonValue::Null);
@@ -479,13 +486,11 @@ fn retained_receipt_commits_its_transition_and_consumption_atomically_across_a_c
     common::crash_image(&f.path, &before);
     committed(confirm(&mut f.cell, &digest, "first"));
     check_run(&f.cell, "run-1", true);
-    let stored = f
-        .cell
-        .load(&FactKey::new(RUN, "run-1"))
-        .unwrap()
-        .values
-        .unwrap();
-    assert_eq!(stored["receipt"].as_str(), Some(digest.0.as_str()));
+    let stored = run_values(&f.cell, "run-1");
+    assert_eq!(
+        stored.get("receipt").and_then(JsonValue::as_str),
+        Some(digest.0.as_str())
+    );
     assert_eq!(count(&f.cell), base.saturating_add(1));
     assert!(matches!(
         confirm(&mut f.cell, &digest, "first").unwrap(),
@@ -742,7 +747,9 @@ fn governing_law_and_caller_authority_still_decide_publication() {
         .unwrap_err();
         assert!(!err.code().starts_with("action.receipt_"), "{err}");
         check_run(&f.cell, "run-1", false);
-        assert!(f.cell.commits().unwrap()[base..].iter().all(|commit| {
+        let commits = f.cell.commits().unwrap();
+        let suffix = commits.get(base..).expect("commit suffix");
+        assert!(suffix.iter().all(|commit| {
             commit.consumed.is_none() && commit.written.is_empty() && commit.linked.is_empty()
         }));
         assert!(accepted(&f.cell, &digest));
@@ -997,18 +1004,7 @@ async fn a_restored_cell_holds_no_retained_evidence() {
     let mut f = Fixture::new("delivered");
     let digest = f.retain();
     let mut exporter = Exporter::local(&f.dir.path().join("export")).unwrap();
-    let start = exporter
-        .verify()
-        .await
-        .unwrap()
-        .head_commit_seq
-        .saturating_add(1);
-    for seq in start..=f.cell.store().export_commit_count().unwrap() {
-        exporter
-            .append(&f.cell.store().export_record(seq).unwrap().unwrap())
-            .await
-            .unwrap();
-    }
+    common::export_all(f.cell.store(), &mut exporter).await;
     let bindings = exporter.verify().await.unwrap().bindings;
     let path = f.dir.path().join("restore.sqlite");
     norn_cell::CellStore::restore_from(

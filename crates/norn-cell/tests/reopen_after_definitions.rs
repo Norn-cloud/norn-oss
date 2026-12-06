@@ -438,7 +438,10 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
                 .observation_findings(MAIN_WORLD, ITEM, "a")
                 .expect("findings before tamper");
             assert_eq!(findings.len(), 1, "{label}: {findings:?}");
-            assert_eq!(findings[0].status, norn_ir::DataQualityFindingStatus::Open);
+            assert_eq!(
+                findings.first().expect("finding").status,
+                norn_ir::DataQualityFindingStatus::Open
+            );
             assert!(
                 read.observation_is_quarantined(MAIN_WORLD, &row)
                     .expect("quarantined before tamper"),
@@ -622,20 +625,62 @@ fn assert_interleaved_history(steps: Vec<Step>) {
 /// Diagnosis and restore preserve the proven prefix across corruption and truncated logs.
 #[tokio::test]
 async fn a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix() {
-    for damage in [
-        "snapshot",
-        "journal",
-        "receipt",
-        "altered-receipt",
-        "ledger-tail",
-        "altered-event",
-        "all-logs",
+    for (damage, statement, journal_commits, unproven) in [
+        (
+            "snapshot",
+            "UPDATE _norn_fact_values SET hash = printf('%064d', 0) WHERE commit_seq = 4",
+            4,
+            true,
+        ),
+        (
+            "journal",
+            "DELETE FROM _norn_export_journal WHERE commit_seq = 4",
+            3,
+            false,
+        ),
+        (
+            "receipt",
+            "DELETE FROM _norn_receipt WHERE commit_seq = 4",
+            3,
+            true,
+        ),
+        (
+            "altered-receipt",
+            r#"UPDATE _norn_receipt SET receipt = replace(receipt, '"logicalTime":22', '"logicalTime":23') WHERE commit_seq = 4"#,
+            3,
+            true,
+        ),
+        (
+            "ledger-tail",
+            "DELETE FROM _norn_ledger WHERE commit_seq = 4",
+            3,
+            false,
+        ),
+        (
+            "altered-event",
+            r#"UPDATE _norn_ledger SET event = replace(event, '"c"', '"z"') WHERE commit_seq = 4"#,
+            3,
+            true,
+        ),
+        (
+            "all-logs",
+            "DELETE FROM _norn_receipt WHERE commit_seq = 4;
+                      DELETE FROM _norn_ledger WHERE commit_seq = 4;
+                      DELETE FROM _norn_export_journal WHERE commit_seq = 4",
+            3,
+            false,
+        ),
     ] {
-        refused_cell_restores(damage).await;
+        refused_cell_restores(damage, statement, journal_commits, unproven).await;
     }
 }
 
-async fn refused_cell_restores(damage: &str) {
+async fn refused_cell_restores(
+    damage: &str,
+    statement: &str,
+    journal_commits: u64,
+    unproven: bool,
+) {
     let directory = tempfile::tempdir().expect("directory");
     let path = directory.path().join("cell.sqlite");
     let (model, set) = migrated(0);
@@ -655,39 +700,8 @@ async fn refused_cell_restores(damage: &str) {
         )
         .expect("journal row");
     assert!(residue.starts_with("norn.cell.export-residue/1:"));
-    if damage == "snapshot" {
-        raw.execute(
-            "UPDATE _norn_fact_values SET hash = ?1 WHERE commit_seq = 4",
-            [&"0".repeat(64)],
-        )
-        .expect("tamper");
-    } else if damage == "journal" {
-        raw.execute("DELETE FROM _norn_export_journal WHERE commit_seq = 4", [])
-            .expect("tamper");
-    } else if damage == "receipt" {
-        raw.execute("DELETE FROM _norn_receipt WHERE commit_seq = 4", [])
-            .expect("tamper");
-    } else if damage == "altered-receipt" {
-        raw.execute(
-            "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":22', '\"logicalTime\":23') WHERE commit_seq = 4",
-            [],
-        )
-        .expect("tamper");
-    } else if damage == "ledger-tail" {
-        raw.execute("DELETE FROM _norn_ledger WHERE commit_seq = 4", [])
-            .expect("tamper");
-    } else if damage == "altered-event" {
-        raw.execute(
-            "UPDATE _norn_ledger SET event = replace(event, '\"c\"', '\"z\"') WHERE commit_seq = 4",
-            [],
-        )
-        .expect("tamper");
-    } else {
-        for table in ["_norn_receipt", "_norn_ledger", "_norn_export_journal"] {
-            raw.execute(&format!("DELETE FROM {table} WHERE commit_seq = 4"), [])
-                .expect("tamper");
-        }
-    }
+    raw.execute_batch(statement)
+        .expect("damage retained history");
     drop(raw);
     if damage == "snapshot" {
         assert!(CellStore::open(&path, model.clone(), StoreOptions::default()).is_err());
@@ -697,30 +711,15 @@ async fn refused_cell_restores(damage: &str) {
     let diagnosis = CellStore::diagnose_history(&path).expect("diagnosis");
     assert_eq!(diagnosis.head_commit, 4, "{damage}");
     assert_eq!(diagnosis.proven_through, 3, "{damage}");
-    if matches!(damage, "receipt" | "altered-receipt" | "altered-event") {
-        assert_eq!(diagnosis.journal_commits, 3);
-        let unproven = diagnosis
+    assert_eq!(diagnosis.journal_commits, journal_commits, "{damage}");
+    assert_eq!(
+        diagnosis
             .first_unproven
             .as_ref()
-            .expect("the refused entry");
-        assert_eq!(
-            (unproven.commit_seq, unproven.op.as_deref()),
-            (4, Some("created"))
-        );
-    } else if matches!(damage, "journal" | "ledger-tail" | "all-logs") {
-        assert_eq!(diagnosis.journal_commits, 3);
-        assert_eq!(diagnosis.first_unproven, None);
-    } else {
-        assert_eq!(diagnosis.journal_commits, 4);
-        let unproven = diagnosis
-            .first_unproven
-            .as_ref()
-            .expect("the refused entry");
-        assert_eq!(
-            (unproven.commit_seq, unproven.op.as_deref()),
-            (4, Some("created"))
-        );
-    }
+            .map(|entry| (entry.commit_seq, entry.op.as_deref())),
+        unproven.then_some((4, Some("created"))),
+        "{damage}"
+    );
 
     let target = directory.path().join("restored.sqlite");
     let staging = directory.path().join("staging");
@@ -981,9 +980,9 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
         let read = cell.store().read();
         let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
         let rows: Vec<_> = listed.iter().collect();
-        assert_eq!(rows[0].id, "k0");
+        assert_eq!(rows.first().expect("k0 row").id, "k0");
         let refused = read
-            .observation_is_quarantined(MAIN_WORLD, rows[0])
+            .observation_is_quarantined(MAIN_WORLD, rows.first().expect("k0 row"))
             .expect_err("the point read refuses");
         assert!(refusal(&refused), "{damage}: {refused:?}");
         for (budgets, path) in [

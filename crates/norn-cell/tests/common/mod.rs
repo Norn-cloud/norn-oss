@@ -35,6 +35,43 @@ fn decode<T: serde::de::DeserializeOwned>(path: &Path) -> T {
         .unwrap_or_else(|error| panic!("{} decodes: {error}", path.display()))
 }
 
+/// Load the common mapping corpus plus any additional registry directories.
+pub(crate) fn mapping_artifacts(extra: &[&str]) -> Vec<norn_ir::ArtifactEnvelope> {
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry");
+    let excluded = [
+        "commerce.SalesOrder.entity",
+        "core.Order.interface",
+        "core.Entitlement.entity",
+        "identity.BusinessUnit.entity",
+        "identity.Directory.interface",
+        "location.Region.entity",
+        "location.Space.entity",
+        "party.Brand.entity",
+        "party.Organization.entity",
+    ];
+    let mut paths: Vec<_> = [
+        "core",
+        "packs/rea",
+        "packs/canon",
+        "packs/erpnext",
+        "packs/shopify",
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .flat_map(|directory| {
+        std::fs::read_dir(registry.join(directory).join("artifacts"))
+            .expect("artifact directory")
+            .map(|entry| entry.expect("artifact entry").path())
+    })
+    .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| decode::<norn_ir::ArtifactEnvelope>(path))
+        .filter(|artifact| !excluded.contains(&artifact.artifact_id.as_str()))
+        .collect()
+}
+
 /// Every object type of `fixtures/ir/entity-v2/object-types/`.
 pub fn object_types() -> Vec<ObjectTypeDef> {
     json_files(&fixtures().join("ir/entity-v2/object-types"))
@@ -144,6 +181,19 @@ pub fn crash_image(from: &Path, to: &Path) {
     }
 }
 
+/// Append every commit after the verified export frontier.
+#[cfg(feature = "native")]
+pub(crate) async fn export_all(store: &CellStore, exporter: &mut norn_cell::export::Exporter) {
+    let manifest = exporter.verify().await.expect("verify");
+    let start = manifest.head_commit_seq.saturating_add(1);
+    for seq in start..=store.export_commit_count().expect("count") {
+        exporter
+            .append(&store.export_record(seq).expect("journal").expect("record"))
+            .await
+            .expect("append");
+    }
+}
+
 /// Restore `exporter` into `target` with `scope` and the exporter's own
 /// verified cell identity bindings (`cell_id`, `cell_identity_format`).
 #[cfg(feature = "native")]
@@ -227,3 +277,60 @@ macro_rules! delegate_sql_engine {
     };
 }
 pub(crate) use delegate_sql_engine;
+
+pub(crate) struct AllowAll;
+
+impl norn_kernel::ActionAuthorizer for AllowAll {
+    fn authorize(
+        &self,
+        _: &norn_kernel::ActionAuthzRequest<'_>,
+    ) -> Result<(), norn_kernel::ActionDenial> {
+        Ok(())
+    }
+    fn authorize_read(
+        &self,
+        _: &norn_kernel::ActionReadAuthzRequest<'_>,
+    ) -> Result<(), norn_kernel::ActionDenial> {
+        Ok(())
+    }
+    fn authorize_read_type(
+        &self,
+        _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
+    ) -> Result<(), norn_kernel::ActionDenial> {
+        Ok(())
+    }
+}
+
+pub(crate) fn action_call_type() -> ObjectTypeDef {
+    use serde_json::{Value, json};
+
+    let required = ["actionId", "actor", "turn", "transition", "from", "to"];
+    let text = [
+        "actionArtifactId",
+        "actionVersion",
+        "effectKind",
+        "ruleBinding",
+    ];
+    let mut fields: Vec<Value> = required
+        .iter()
+        .map(|id| json!({"id": id, "type": {"kind":"text"}}))
+        .collect();
+    fields.extend(
+        text.iter()
+            .map(|id| json!({"id":id,"type":{"kind":"text"},"constraints":{"nullable":true}})),
+    );
+    fields.extend(
+        [
+            "object",
+            "input",
+            "effectiveInput",
+            "derivedValues",
+            "preconditionOutcomes",
+            "rowOperations",
+        ]
+        .iter()
+        .map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}})),
+    );
+    serde_json::from_value(json!({"name":"norn.ActionCall","properties":fields}))
+        .expect("action call type")
+}
