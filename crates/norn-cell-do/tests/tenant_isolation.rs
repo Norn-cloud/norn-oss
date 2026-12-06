@@ -520,7 +520,11 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         "norn_catalog norn_inbox norn_list_definitions norn_question_catalog norn_list_metrics";
     tools.extend(no_arg_tools.split(' ').map(|name| (name, json!({}))));
     let kind_tools = "norn_query_objects norn_profile_type norn_list_held";
-    tools.extend(kind_tools.split(' ').map(|name| (name, json!({"type": kind}))));
+    tools.extend(
+        kind_tools
+            .split(' ')
+            .map(|name| (name, json!({"type": kind}))),
+    );
     let target_tools = "norn_object_links norn_trace_object norn_get_findings";
     tools.extend(target_tools.split(' ').map(|name| (name, target.clone())));
     let scenario_ops = "get diff propose discard";
