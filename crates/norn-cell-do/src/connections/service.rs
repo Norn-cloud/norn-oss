@@ -45,7 +45,7 @@
 //! owning cell (the cell's host is its single writer): concurrent callers
 //! wait for the one in flight and read its result, so one token-endpoint
 //! call is made. Rotated refresh tokens are saved in the same write. A
-//! refresh refused with invalid_grant marks the connection `reconnect_needed`.
+//! refresh refused with `invalid_grant` marks the connection `reconnect_needed`.
 //! Other failures enter bounded backoff and refresh again on the next use
 //! after the retry time.
 //! OAUTH-DIRECT-1: token exchange, refresh and revocation follow no redirect
@@ -93,8 +93,8 @@ pub const REFRESH_SKEW_MS: u64 = 60 * 1000;
 
 #[path = "refresh_state.rs"]
 mod refresh_state;
-pub use refresh_state::State;
-use refresh_state::oauth_error;
+pub use refresh_state::{State, failure_code};
+use refresh_state::{egress_code, oauth_error};
 
 /// What `GET /v1/connections/{id}/credentials` answers: status, never a
 /// credential.
@@ -430,34 +430,6 @@ type Client = BasicClient<
     oauth2::EndpointNotSet,
     oauth2::EndpointSet,
 >;
-
-/// An egress failure's fixed code (CONN-ERROR-1).
-const fn egress_code(error: &EgressError) -> &'static str {
-    match error {
-        EgressError::Forbidden(_) => "egress_forbidden",
-        EgressError::Unresolved(_) => "egress_unresolved",
-        EgressError::Redirect(_) => "egress_redirect",
-        EgressError::Deadline => "egress_deadline",
-        EgressError::Transport(_) | EgressError::Config(_) => "egress_failed",
-    }
-}
-
-/// A failure's fixed code for status and audit (CONN-ERROR-1).
-#[must_use]
-pub const fn failure_code(error: &ConnError) -> &'static str {
-    match error {
-        ConnError::Provider(code) => code,
-        ConnError::Egress(error) => egress_code(error),
-        ConnError::ReconnectNeeded => "reconnect_needed",
-        ConnError::Invalid(_)
-        | ConnError::NotFound
-        | ConnError::Unsupported(_)
-        | ConnError::Conflict
-        | ConnError::BadState
-        | ConnError::Unavailable(_)
-        | ConnError::Vault(_) => "failed",
-    }
-}
 
 /// What a transaction decided, committed either way.
 enum Decided<T> {
@@ -1431,13 +1403,25 @@ impl<E: SqlEngine> Connections<E> {
             access_token: access,
             refresh_token: next_refresh.or_else(|| tokens.refresh_token.clone()),
         };
+        self.store_refresh(actor, id, seen, next, &rotated, now_ms)
+    }
+
+    fn store_refresh(
+        &self,
+        actor: &str,
+        id: &str,
+        seen: (i64, i64),
+        next: Record,
+        rotated: &Tokens,
+        now_ms: u64,
+    ) -> Result<(), ConnError> {
         self.transaction(|vault| {
             if Self::epoch(vault, id)? != seen {
                 let why = Some("superseded");
                 Self::audit(vault, now_ms, id, "credential.failure", actor, why)?;
                 return Ok(Decided::Refused(ConnError::Conflict));
             }
-            Self::store(vault, id, next, &rotated, false, now_ms)?;
+            Self::store(vault, id, next, rotated, false, now_ms)?;
             Self::audit(vault, now_ms, id, "credential.refresh", actor, None)?;
             Ok(Decided::Done(()))
         })?

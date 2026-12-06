@@ -162,10 +162,10 @@ pub fn dispatch(
         "store" => call.json(
             |r: &StoreBody| &r.request().land.load.tenant,
             |r| {
-                let request = r.request();
                 fn digest(file: Option<&norn_cell::analytics::LandedFile>) -> &str {
                     file.map_or("", |file| file.sha256.as_str())
                 }
+                let request = r.request();
                 let answer = engine.store_dataset(r, &mut |data, held| {
                     transfers.upload(
                         &request.data.url,

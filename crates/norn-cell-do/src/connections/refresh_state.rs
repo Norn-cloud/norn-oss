@@ -91,3 +91,31 @@ pub(super) fn oauth_error(
         RequestTokenError::Other(_) => ConnError::Provider("token_request_failed"),
     }
 }
+
+/// An egress failure's fixed code (CONN-ERROR-1).
+pub(super) const fn egress_code(error: &EgressError) -> &'static str {
+    match error {
+        EgressError::Forbidden(_) => "egress_forbidden",
+        EgressError::Unresolved(_) => "egress_unresolved",
+        EgressError::Redirect(_) => "egress_redirect",
+        EgressError::Deadline => "egress_deadline",
+        EgressError::Transport(_) | EgressError::Config(_) => "egress_failed",
+    }
+}
+
+/// A failure's fixed code for status and audit (CONN-ERROR-1).
+#[must_use]
+pub const fn failure_code(error: &ConnError) -> &'static str {
+    match error {
+        ConnError::Provider(code) => code,
+        ConnError::Egress(error) => egress_code(error),
+        ConnError::ReconnectNeeded => "reconnect_needed",
+        ConnError::Invalid(_)
+        | ConnError::NotFound
+        | ConnError::Unsupported(_)
+        | ConnError::Conflict
+        | ConnError::BadState
+        | ConnError::Unavailable(_)
+        | ConnError::Vault(_) => "failed",
+    }
+}

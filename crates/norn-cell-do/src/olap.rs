@@ -31,7 +31,7 @@ pub struct Exchange {
 }
 
 enum Authority {
-    Sidecar(Issuer),
+    Sidecar(Box<Issuer>),
     Embedded,
 }
 
@@ -41,7 +41,9 @@ impl Exchange {
     #[must_use]
     pub fn new(issuer: Option<Issuer>, tenant: TenantId, capabilities: EngineCapabilities) -> Self {
         Self {
-            authority: issuer.map_or(Authority::Embedded, Authority::Sidecar),
+            authority: issuer.map_or(Authority::Embedded, |issuer| {
+                Authority::Sidecar(Box::new(issuer))
+            }),
             tenant,
             capabilities,
             answer: Mutex::new(None),
