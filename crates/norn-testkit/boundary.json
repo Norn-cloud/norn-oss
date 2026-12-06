@@ -11,8 +11,8 @@
     "norn-ir"
   ],
   "third_party": [
-    "expect-test",
     "hegeltest",
+    "insta",
     "proptest",
     "proptest-state-machine"
   ]

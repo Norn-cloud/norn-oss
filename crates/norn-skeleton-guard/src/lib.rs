@@ -243,8 +243,8 @@ pub const CRATES: &[CrateRule] = &[
         allowed_norn: &["norn-kernel"],
         dev_only_norn: &["norn-cell", "norn-decisions", "norn-expr", "norn-ir"],
         third_party: &[
-            "expect-test",
             "hegeltest",
+            "insta",
             "proptest",
             "proptest-state-machine",
         ],
