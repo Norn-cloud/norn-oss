@@ -1191,15 +1191,16 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         let got = [g("id"), g("title"), g("body"), g("norm_kind")];
         assert_eq!(got, ["POL-1", "Retention", "Keep 7y", "policy"].map(Some));
     }
-    assert!(
-        s.read()
-            .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1")
-            .expect("link")
-            .is_some()
-    );
+    let link = s.read().link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
+    assert!(link.expect("link").is_some());
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
         let reader = s.read();
-        assert_eq!(reader.version_as_of(MAIN_WORLD, ty, "p-1", 2).expect("as of"), 1);
+        assert_eq!(
+            reader
+                .version_as_of(MAIN_WORLD, ty, "p-1", 2)
+                .expect("as of"),
+            1
+        );
         let v = reader.object_at_version(MAIN_WORLD, ty, "p-1", 1);
         assert_eq!(
             v.expect("read").expect("retained").object_type.as_str(),
@@ -1217,12 +1218,8 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         value: Value::from("Keep 10y"),
     });
     s.commit(&update).expect("update");
-    assert_eq!(
-        s.obj(MAIN_WORLD, "app.Policy", "p-1")
-            .expect("updated")
-            .version,
-        2
-    );
+    let updated = s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated");
+    assert_eq!(updated.version, 2);
     s.put_at(delete_row("app.Policy", "p-2"), 6);
     assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
 }
