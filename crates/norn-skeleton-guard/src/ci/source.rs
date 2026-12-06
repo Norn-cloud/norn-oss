@@ -134,8 +134,13 @@ pub(crate) fn scan_rust_comments(text: &str) -> Vec<(usize, &'static str)> {
     let mut hits = Vec::new();
     loop {
         let remaining = cursor.as_str();
-        let token = cursor.advance_token().kind;
+        let token = cursor.advance_token();
+        let comment = remaining.get(..usize::try_from(token.len).unwrap_or_default());
+        let token = token.kind;
         let kind = if matches!(token, TokenKind::LineComment { doc_style: None }) {
+            if comment.and_then(crate::source_guards::allowance).is_some() {
+                continue;
+            }
             "line"
         } else if matches!(
             token,

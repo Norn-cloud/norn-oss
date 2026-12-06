@@ -35,6 +35,8 @@
 //! under a step's call key that no such event owns (a direct call's, or one
 //! committed before the event existed) never is.
 
+mod codec;
+
 /// The `norn.decision@1` request a parked decision carries, and its bounds.
 /// Hosts reach built-ins through the cell (`norn_cell::builtin_registered`).
 pub use norn_builtins::decision::{
@@ -154,9 +156,38 @@ impl Resolution {
     }
 }
 
+/// Decider identity and request-idempotency attribution recorded when a
+/// decision is resolved by a principal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionAttribution {
+    /// The deciding principal's subject id, when decided.
+    pub decided_by: Option<String>,
+    /// The decider's idempotency key, when decided.
+    pub idempotency_key: Option<String>,
+    /// The digest of the decider's request (choice and note), when decided.
+    pub request_hash: Option<String>,
+}
+
+impl DecisionAttribution {
+    /// Build attribution if at least one component is present.
+    #[must_use]
+    pub fn from_parts(
+        decided_by: Option<String>,
+        idempotency_key: Option<String>,
+        request_hash: Option<String>,
+    ) -> Option<Self> {
+        (decided_by.is_some() || idempotency_key.is_some() || request_hash.is_some()).then_some(
+            Self {
+                decided_by,
+                idempotency_key,
+                request_hash,
+            },
+        )
+    }
+}
+
 /// What a [`DECISION_RESOLVED`] event records.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionResolved {
     /// The decision id.
     pub decision_id: String,
@@ -171,23 +202,38 @@ pub struct DecisionResolved {
     /// How it was resolved.
     pub resolution: Resolution,
     /// The chosen option id, when decided.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<String>,
     /// The decider's note, when given.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// The deciding principal's subject id, when decided.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decided_by: Option<String>,
-    /// The decider's idempotency key, when decided.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub idempotency_key: Option<String>,
-    /// The digest of the decider's request (choice and note), when decided.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_hash: Option<String>,
+    /// Decider identity and idempotency attribution, when decided.
+    pub attribution: Option<DecisionAttribution>,
 }
 
 impl DecisionResolved {
+    /// The deciding principal's subject id, when decided.
+    #[must_use]
+    pub fn decided_by(&self) -> Option<&str> {
+        self.attribution
+            .as_ref()
+            .and_then(|attr| attr.decided_by.as_deref())
+    }
+
+    /// The decider's idempotency key, when decided.
+    #[must_use]
+    pub fn idempotency_key(&self) -> Option<&str> {
+        self.attribution
+            .as_ref()
+            .and_then(|attr| attr.idempotency_key.as_deref())
+    }
+
+    /// The digest of the decider's request, when decided.
+    #[must_use]
+    pub fn request_hash(&self) -> Option<&str> {
+        self.attribution
+            .as_ref()
+            .and_then(|attr| attr.request_hash.as_deref())
+    }
+
     /// The ledger event a resolving commit carries.
     ///
     /// # Errors
@@ -264,7 +310,7 @@ fn resolutions(batch: &CommitBatch) -> Result<Vec<DecisionResolved>, CellError> 
             || resolved.decision_id.is_empty()
             || resolved.run_id.is_empty()
             || decided != resolved.choice.is_some()
-            || decided != resolved.decided_by.is_some()
+            || decided != resolved.decided_by().is_some()
         {
             return Err(refused("decision.resolution_invalid"));
         }
@@ -593,9 +639,9 @@ pub(crate) fn apply<E: SqlEngine>(
                 resolved.resolution.as_str(),
                 resolved.choice,
                 resolved.note,
-                resolved.decided_by,
-                resolved.idempotency_key,
-                resolved.request_hash,
+                resolved.decided_by(),
+                resolved.idempotency_key(),
+                resolved.request_hash(),
                 to_i64(batch.logical_time, "logical time")?,
                 to_i64(commit_seq, "commit sequence")?
             ],
@@ -706,9 +752,7 @@ fn decode(row: &SqlRow) -> Result<DecisionRow, CellError> {
             resolution: Resolution::parse(&row.get::<String>(5)?)?,
             choice: row.get(6)?,
             note: row.get(7)?,
-            decided_by: row.get(8)?,
-            idempotency_key: row.get(9)?,
-            request_hash: row.get(10)?,
+            attribution: DecisionAttribution::from_parts(row.get(8)?, row.get(9)?, row.get(10)?),
         },
         resolved_at_ms: unsigned(11, "decision resolved time")?,
         commit_seq: unsigned(12, "decision commit")?,

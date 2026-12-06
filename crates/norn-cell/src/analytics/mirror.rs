@@ -62,7 +62,15 @@ fn stored(
         (ColumnKind::Opaque, value) => {
             Value::Json(String::from_utf8(value.canonical_json().ok()?).ok()?)
         }
-        _ => return None,
+        (
+            ColumnKind::Text
+            | ColumnKind::Integer
+            | ColumnKind::Decimal { .. }
+            | ColumnKind::Boolean
+            | ColumnKind::Timestamp
+            | ColumnKind::Date,
+            _,
+        ) => return None,
     })
 }
 

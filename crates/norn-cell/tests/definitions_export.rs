@@ -453,7 +453,8 @@ async fn typed_install_tampering_version_jumps_and_untyped_schema_changes_fail_i
         "same DDL cannot conceal changed default semantics"
     );
     let mut changed = second.clone();
-    changed.initial_model = Some(v2.definitions_snapshot());
+    changed.initial_model =
+        norn_cell::export::ExportInitialModel::Snapshot(v2.definitions_snapshot());
     assert!(
         exporter.append(&changed).await.is_err(),
         "initial model is genesis-only"

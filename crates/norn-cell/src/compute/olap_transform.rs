@@ -783,7 +783,10 @@ fn members(text: &str) -> Result<BTreeSet<MemberRef>, CellError> {
                         .parse()
                         .map_err(|_error| refused(UNSUPPORTED_ENGINE))?,
                 }),
-                _ => unsupported(),
+                (None, _, _, _)
+                | (Some(_), None, _, _)
+                | (Some(_), Some(_), None, _)
+                | (Some(_), Some(_), Some(_), Some(_)) => unsupported(),
             }
         })
         .collect()

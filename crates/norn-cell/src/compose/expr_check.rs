@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use datafusion::logical_expr::{BinaryExpr, Expr, Operator};
 
-use super::plan_check::{ColumnSem, RelationSem, analyze_plan};
+use super::plan_check::{ColumnGrain, ColumnSem, RelationSem, analyze_plan};
 use super::{
     COMPOSE_SEMANTIC_FAN_OUT_JOIN, COMPOSE_SEMANTIC_NON_ADDITIVE_SUM,
     COMPOSE_SEMANTIC_UNIT_MISMATCH, ComposeAdditivity, ComposeColumnMeta, ComposeRefusal,
@@ -77,7 +77,7 @@ pub(super) fn check_expr(
             }
             Ok(ColumnSem::default())
         }
-        _ => Ok(ColumnSem::default()),
+        _other => Ok(ColumnSem::default()),
     }
 }
 
@@ -99,8 +99,7 @@ fn check_binary_expr(
                 currency: left.currency.or(right.currency),
                 unit: left.unit.or(right.unit),
                 additivity: merge_additivity(left.additivity, right.additivity),
-                is_key: false,
-                fanned_out: left.fanned_out || right.fanned_out,
+                grain: left.grain.combine_non_key(right.grain),
             })
         }
         Operator::Eq
@@ -118,8 +117,7 @@ fn check_binary_expr(
             currency: left.currency.or(right.currency),
             unit: left.unit.or(right.unit),
             additivity: merge_additivity(left.additivity, right.additivity),
-            is_key: false,
-            fanned_out: left.fanned_out || right.fanned_out,
+            grain: left.grain.combine_non_key(right.grain),
         }),
         Operator::Divide | Operator::Modulo => {
             let same_dim = (left.currency.is_some() && left.currency == right.currency)
@@ -128,11 +126,10 @@ fn check_binary_expr(
                 currency: if same_dim { None } else { left.currency },
                 unit: if same_dim { None } else { left.unit },
                 additivity: ComposeAdditivity::NonAdditive,
-                is_key: false,
-                fanned_out: left.fanned_out || right.fanned_out,
+                grain: left.grain.combine_non_key(right.grain),
             })
         }
-        _ => Ok(ColumnSem::default()),
+        _other => Ok(ColumnSem::default()),
     }
 }
 
@@ -174,8 +171,7 @@ fn merge_branch_sem(
         currency: prev.currency.or(next.currency),
         unit: prev.unit.or(next.unit),
         additivity: merge_additivity(prev.additivity, next.additivity),
-        is_key: false,
-        fanned_out: prev.fanned_out || next.fanned_out,
+        grain: prev.grain.combine_non_key(next.grain),
     })
 }
 
@@ -211,7 +207,7 @@ fn check_aggregate_expr(
                 "Do not SUM semi-additive balances or non-additive ratios. Use LAST_VALUE/FIRST_VALUE, AVG, MIN, MAX, or LAG/LEAD window functions instead.",
             ));
         }
-        if rel.fan_out_risk || first.fanned_out {
+        if rel.fan_out_risk || first.grain.is_fanned_out() {
             return Err(ComposeRefusal::new(
                 COMPOSE_SEMANTIC_FAN_OUT_JOIN,
                 format!(
@@ -227,8 +223,7 @@ fn check_aggregate_expr(
             currency: first.currency.clone(),
             unit: first.unit.clone(),
             additivity: ComposeAdditivity::Additive,
-            is_key: false,
-            fanned_out: false,
+            grain: ColumnGrain::Attribute,
         });
     }
 
@@ -254,8 +249,7 @@ fn check_aggregate_expr(
             currency: first.currency.clone(),
             unit: first.unit.clone(),
             additivity: ComposeAdditivity::NonAdditive,
-            is_key: false,
-            fanned_out: false,
+            grain: ColumnGrain::Attribute,
         });
     }
     Ok(ColumnSem::default())
@@ -304,8 +298,7 @@ fn check_window_expr(
             currency: first.currency.clone(),
             unit: first.unit.clone(),
             additivity: ComposeAdditivity::NonAdditive,
-            is_key: false,
-            fanned_out: first.fanned_out,
+            grain: first.grain.combine_non_key(ColumnGrain::Attribute),
         });
     }
     Ok(ColumnSem::default())
@@ -407,6 +400,6 @@ pub(super) fn extract_column_name(expr: &Expr) -> Option<String> {
         Expr::Alias(alias) => extract_column_name(&alias.expr),
         Expr::Cast(cast) => extract_column_name(&cast.expr),
         Expr::TryCast(cast) => extract_column_name(&cast.expr),
-        _ => None,
+        _other => None,
     }
 }

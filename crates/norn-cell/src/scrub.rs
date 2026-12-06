@@ -16,6 +16,7 @@ use crate::open_checkpoint::{self, ExportPin, OpenCheckpoint};
 use crate::quantity::FormatBoundary;
 use crate::{CellError, CellStore, LedgerHead};
 
+mod anchor;
 mod durable_event;
 mod history;
 mod pages;
@@ -143,12 +144,16 @@ impl RunPhase {
     }
 }
 
-/// One scrub run: verify from `start` (genesis with none) to `target`, then seed.
-/// S10: `data_version` tracks `SqlEngine::external_data_version`; external writes restart from genesis.
-struct Run {
+struct RunCheckpoints {
     start: Option<OpenCheckpoint>,
     /// A checkpoint whose root the rebuilt tree must match at its commits.
     anchor: Option<OpenCheckpoint>,
+}
+
+/// One scrub run: verify from `start` (genesis with none) to `target`, then seed.
+/// S10: `data_version` tracks `SqlEngine::external_data_version`; external writes restart from genesis.
+struct Run {
+    checkpoints: RunCheckpoints,
     target: LedgerHead,
     target_boundary: Option<FormatBoundary>,
     phase: RunPhase,
@@ -193,8 +198,7 @@ impl Run {
         let receipts_at = start.as_ref().map_or(0, |start| start.head.commits);
         let quantity = start.as_ref().map(|start| start.quantity_receipts.clone());
         Self {
-            start,
-            anchor,
+            checkpoints: RunCheckpoints { start, anchor },
             target,
             target_boundary,
             phase: RunPhase::Receipts { receipts_at, after },
@@ -213,7 +217,7 @@ impl Run {
         target: LedgerHead,
         target_boundary: Option<FormatBoundary>,
     ) {
-        self.start = None;
+        self.checkpoints.start = None;
         self.target = target;
         self.target_boundary = target_boundary;
         self.phase = RunPhase::Receipts {
@@ -249,7 +253,7 @@ impl Run {
 
     /// The rebuilt tree at the anchor's size rebuilds the anchor's root.
     fn check_anchor(&self) -> Result<(), CellError> {
-        if let Some(anchor) = &self.anchor
+        if let Some(anchor) = &self.checkpoints.anchor
             && self.tree.len() == anchor.head.commits
             && open_checkpoint::root_hex(self.tree.root().as_bytes()) != anchor.receipts_root
         {
@@ -524,7 +528,11 @@ impl<E: SqlEngine> CellStore<E> {
     /// loaded log into the rebuilt tree. Purely reads and stages the batch.
     fn scrub_receipts(&self, run: &Run, mut receipts_at: u64) -> Result<StepOutcome, CellError> {
         let log = self.transparency.borrow();
-        let start = run.start.as_ref().map_or(0, |start| start.head.commits);
+        let start = run
+            .checkpoints
+            .start
+            .as_ref()
+            .map_or(0, |start| start.head.commits);
         if run.tree.len() < start {
             let to = start.min(run.tree.len().saturating_add(TREE_STEP));
             let count = usize::try_from(to.saturating_sub(run.tree.len()))
@@ -617,7 +625,7 @@ impl<E: SqlEngine> CellStore<E> {
     /// On any SQL error, dropping the wake restores the in-place deltas.
     fn scrub_history_wake(&self, run: &mut Run) -> Result<(StepOutcome, Option<u64>), CellError> {
         let Run {
-            start,
+            checkpoints: RunCheckpoints { start, .. },
             target,
             target_boundary,
             phase,
@@ -766,9 +774,9 @@ fn apply_receipts_batch(
     run.phase = if batch.done {
         match after {
             PostReceipts::VerifyHistory => RunPhase::History {
-                cursor: Box::new(history::HistoryCursor::new(run.start.as_ref())),
+                cursor: Box::new(history::HistoryCursor::new(run.checkpoints.start.as_ref())),
                 quantity_scrub: Box::new(crate::quantity::QuantityScrub::new(
-                    run.start.as_ref(),
+                    run.checkpoints.start.as_ref(),
                     run.target_boundary,
                 )),
             },

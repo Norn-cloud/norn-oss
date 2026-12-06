@@ -26,7 +26,9 @@ use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::read::{StoreReader, to_i64, to_u64};
 
-use super::{AUTOMATION_OUTBOX, AutomationTriggerCandidate, AutomationTriggerKey};
+use super::{
+    AUTOMATION_OUTBOX, AutomationTriggerCandidate, AutomationTriggerKey, AutomationTriggerStatus,
+};
 
 /// The transactional continuation table for commits that exceed the inline
 /// automation-matching bound.
@@ -226,8 +228,11 @@ fn decode_candidate(values: Vec<SqlValue>) -> Result<AutomationTriggerCandidate,
         before_values: decode_snapshot(row.get::<Option<String>>(9)?.as_deref())?,
         after_values: decode_snapshot(row.get::<Option<String>>(10)?.as_deref())?,
         recorded_at_ms: to_u64(row.get(11)?, "trigger recorded_at_ms")?,
-        consumed_commit_seq: opt_seq(12, "consumed commit seq")?,
-        voided_commit_seq: opt_seq(13, "voided commit seq")?,
+        status: AutomationTriggerStatus::from_commits(
+            opt_seq(12, "consumed commit seq")?,
+            opt_seq(13, "voided commit seq")?,
+        )
+        .map_err(|reason| CellError::Encoding(reason.to_owned()))?,
     })
 }
 

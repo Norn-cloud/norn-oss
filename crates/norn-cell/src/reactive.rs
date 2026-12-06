@@ -612,7 +612,7 @@ impl Registry {
 fn same_root(model: &Model, left: &str, right: &str) -> bool {
     match (model.chain(left), model.chain(right)) {
         (Ok(left), Ok(right)) => !left.is_empty() && left.first() == right.first(),
-        _ => false,
+        (Err(_), Ok(_) | Err(_)) | (Ok(_), Err(_)) => false,
     }
 }
 

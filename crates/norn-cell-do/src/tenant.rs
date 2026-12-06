@@ -814,7 +814,20 @@ impl<E: SqlEngine> Tenant<E> {
                     return response;
                 }
                 self.with_questions(serving, clock_ms, configured, |questions| {
-                    server::handle_all(&serving.host, principals, questions, &self.kinds, request)
+                    crate::questions::with_evaluation_cutoff(
+                        request,
+                        questions,
+                        clock_ms,
+                        |request, runtime| {
+                            server::handle_all(
+                                &serving.host,
+                                principals,
+                                runtime,
+                                &self.kinds,
+                                request,
+                            )
+                        },
+                    )
                 })
             }
             State::Vacant => self.vacant(principals, request, &caller, None),

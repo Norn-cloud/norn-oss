@@ -33,7 +33,7 @@ impl RowPredicate {
             b.kind_in(table, false, next)?,
         ) {
             (K::Number(x), K::Number(y)) => Some((x, y)),
-            _ => None,
+            (K::Null | K::Bool | K::Text, _) | (K::Number(_), K::Null | K::Bool | K::Text) => None,
         };
         let kind = match self {
             Self::Null => null_allowed.then_some(K::Null)?,
@@ -96,7 +96,7 @@ impl RowPredicate {
                 ) {
                     (K::Number(left), K::Number(right)) => K::Number(left.max(right)),
                     (left, right) if left == right => left,
-                    _ => return None,
+                    (K::Null | K::Bool | K::Text | K::Number(_), _) => return None,
                 }
             }
         };

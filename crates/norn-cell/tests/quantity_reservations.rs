@@ -636,11 +636,11 @@ fn append_pre_pr_event(path: &std::path::Path, event: &serde_json::Value) -> nor
         let body = norn_cell::ReceiptBody {
             commit_seq: u64::try_from(commit_seq).expect("commit"), definitions_version: 0,
             world: "main".into(), logical_time: 0, idempotency_key: batch.idempotency_key.clone(),
-            request_hash: hash(&original_batch), quantity: None, quantity_result: None, quantity_intent: None, consumed: None, written: vec![], linked: vec![],
+            request_hash: hash(&original_batch), quantity: norn_cell::ReceiptQuantityRequests::None, quantity_result: norn_cell::ReceiptQuantityResults::None, quantity_intent: norn_cell::QuantityIntentPin::None, consumed: None, written: vec![], linked: vec![],
             first_event_seq: u64::try_from(seq).expect("sequence"), event_count: 1,
             ledger_head: head.clone(), enqueued: vec![], scheduled: vec![],
             fork_pin: None,
-            atomic_through: None,
+            atomic_through: norn_cell::AtomicBackfillSpan::None,
         };
         engine.execute(r#"INSERT INTO "_norn_ledger" ("seq","commit_seq","world","event","prev_hash","hash") VALUES (?1,?2,?3,?4,?5,?6)"#, &[seq.into(), commit_seq.into(), "main".into(), text(event).into(), prev.into(), head.into()])?;
         let receipt_hash = hash(&body);
@@ -983,7 +983,7 @@ fn caller_intent_cannot_mask_changed_wire_fields() -> Result {
     let mut store = CellStore::open_in_memory(model())?;
     store.bind("scope", SCOPE)?;
     let mut input = batch("same", define());
-    input.quantity_intent = Some("caller".into());
+    input.quantity_intent = norn_cell::QuantityIntentPin::Pinned("caller".into());
     let mut wire = serde_json::to_value(&input)?;
     wire["writes"] =
         json!([{"put":{"objectType":"fixture.Marker","key":"a","values":{"label":"before"}}}]);

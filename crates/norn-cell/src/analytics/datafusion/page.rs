@@ -121,7 +121,16 @@ fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
                 gt: time.gt.or(time.eq.and(nanos.gt)),
             }
         }
-        _ => return Err(invalid(column)),
+        (
+            ColumnKind::Text
+            | ColumnKind::Integer
+            | ColumnKind::Decimal { .. }
+            | ColumnKind::Boolean
+            | ColumnKind::Timestamp
+            | ColumnKind::Date
+            | ColumnKind::Opaque,
+            _,
+        ) => return Err(invalid(column)),
     })
 }
 
@@ -198,7 +207,19 @@ fn filter(table: &TableSchema, clause: &PageClause) -> Outcome<Expr> {
                 | PageOp::Present => return Err(invalid(column)),
             }
         }
-        _ => return Err(invalid(column)),
+        (
+            PageOp::Contains
+            | PageOp::Prefix
+            | PageOp::Between
+            | PageOp::In
+            | PageOp::Eq
+            | PageOp::Ne
+            | PageOp::Lt
+            | PageOp::Lte
+            | PageOp::Gt
+            | PageOp::Gte,
+            _,
+        ) => return Err(invalid(column)),
     };
     Ok(present.and(result))
 }

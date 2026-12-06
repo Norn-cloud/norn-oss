@@ -245,7 +245,7 @@ fn history_projection_is_subset(proposed: &Value, authenticated: &Value) -> bool
                     .zip(authenticated)
                     .all(|(value, actual)| history_projection_is_subset(value, actual))
         }
-        _ => proposed == authenticated,
+        (_proposed, _authenticated) => proposed == authenticated,
     }
 }
 
@@ -1310,7 +1310,7 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
                         })
                 }
             }
-            _ => false,
+            _other => false,
         };
         Ok(matches)
     }
@@ -2370,7 +2370,7 @@ fn decode_input(input: &norn_ir::RuntimeValue) -> Result<ConsumedInput, String> 
                 runs,
             })
         }
-        _ => Err("unknown consumed input kind".to_owned()),
+        Some(_) | None => Err("unknown consumed input kind".to_owned()),
     }
 }
 
@@ -2513,9 +2513,9 @@ mod indexed_receipt_tests {
                 logical_time: 0,
                 idempotency_key: None,
                 request_hash: String::new(),
-                quantity: None,
-                quantity_result: None,
-                quantity_intent: None,
+                quantity: crate::store::ReceiptQuantityRequests::None,
+                quantity_result: crate::store::ReceiptQuantityResults::None,
+                quantity_intent: crate::store::QuantityIntentPin::None,
                 consumed: None,
                 written,
                 linked: Vec::new(),
@@ -2525,7 +2525,7 @@ mod indexed_receipt_tests {
                 enqueued: Vec::new(),
                 scheduled: Vec::new(),
                 fork_pin: None,
-                atomic_through: None,
+                atomic_through: crate::store::AtomicBackfillSpan::None,
             },
         }));
         let mut snapshot = FactSnapshot {

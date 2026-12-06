@@ -26,6 +26,8 @@ pub struct Config {
     pub script_hygiene: ScriptHygiene,
     /// Shelfware baseline location.
     pub runtime_reachability: RuntimeReachability,
+    /// Baseline locations for the production AST guards.
+    pub production_ast: ProductionAst,
 }
 
 /// Source and function limits.
@@ -200,6 +202,28 @@ impl Default for RuntimeReachability {
     fn default() -> Self {
         Self {
             baseline: crate::runtime_reachability::BASELINE.into(),
+        }
+    }
+}
+
+/// Repository-relative baseline locations for the production AST guards.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProductionAst {
+    /// Per-file and per-rule loop findings.
+    pub perf_baseline: PathBuf,
+    /// Per-file floating-point findings in monetary modules.
+    pub money_baseline: PathBuf,
+    /// Domain enum variants without references.
+    pub variant_baseline: PathBuf,
+}
+
+impl Default for ProductionAst {
+    fn default() -> Self {
+        Self {
+            perf_baseline: crate::perf_antipatterns::BASELINE.into(),
+            money_baseline: crate::no_float_money::BASELINE.into(),
+            variant_baseline: crate::dead_enum_variants::BASELINE.into(),
         }
     }
 }

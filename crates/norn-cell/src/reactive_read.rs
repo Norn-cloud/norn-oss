@@ -389,7 +389,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             (SqlValue::Text(id), SqlValue::Text(concrete_type)) => {
                 (id.clone(), concrete_type.clone())
             }
-            _ => return Ok(None),
+            (_id, _ty) => return Ok(None),
         };
         let Some(sort_value) = decode_binding_sort_value(fetched.get_ref(2)?, is_integer) else {
             return Ok(None);
@@ -1813,12 +1813,7 @@ mod binding_read_tests {
             &types,
             &[],
             &[],
-            &[BindingIndexSpec {
-                object_type: "test.Customer".to_owned(),
-                property_id: "email".to_owned(),
-                sort: true,
-                filter: true,
-            }],
+            &[BindingIndexSpec::sort_and_filter("test.Customer", "email")],
         )
         .expect("model")
     }

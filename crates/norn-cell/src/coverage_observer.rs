@@ -442,7 +442,7 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
                     }
                     return;
                 }
-                _ => {}
+                _other => {}
             }
         }
         let Ok(json_text) = serde_json::to_string(event) else {

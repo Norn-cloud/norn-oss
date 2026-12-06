@@ -2,7 +2,10 @@
 //! projected tables (`norn-projections` ), and the lookups the
 //! store needs (supertype chains, column owners, defaults, lifecycles).
 
+mod binding_index;
 mod retained;
+
+pub use binding_index::{BindingIndexMode, BindingIndexSpec};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,24 +37,20 @@ struct TypeEntry {
 }
 
 fn canonical_binding_indexes(indexes: &[BindingIndexSpec]) -> Vec<BindingIndexSpec> {
-    let mut merged = BTreeMap::<(String, String), (bool, bool)>::new();
+    let mut merged = BTreeMap::<(String, String), BindingIndexMode>::new();
     for index in indexes {
-        let flags = merged
+        let entry = merged
             .entry((index.object_type.clone(), index.property_id.clone()))
             .or_default();
-        flags.0 |= index.sort;
-        flags.1 |= index.filter;
+        *entry = entry.union(index.mode);
     }
     merged
         .into_iter()
-        .map(
-            |((object_type, property_id), (sort, filter))| BindingIndexSpec {
-                object_type,
-                property_id,
-                sort,
-                filter,
-            },
-        )
+        .map(|((object_type, property_id), mode)| BindingIndexSpec {
+            object_type,
+            property_id,
+            mode,
+        })
         .collect()
 }
 
@@ -59,30 +58,41 @@ fn binding_property_index_name(table: &str, property: &str, direction: &str) -> 
     format!("{table}/binding-property/{property}/{direction}")
 }
 
+#[derive(Clone, Copy)]
+enum IndexDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Copy)]
+enum IndexOwnership {
+    RootOwned,
+    SubtypeOwned,
+}
+
 fn binding_property_index_statement(
     table: &str,
     property: &str,
     column: &str,
-    descending: bool,
-    root_owned: bool,
+    direction: IndexDirection,
+    ownership: IndexOwnership,
 ) -> String {
-    let direction = if descending { "DESC" } else { "ASC" };
+    let (sql_dir, name_dir) = match direction {
+        IndexDirection::Asc => ("ASC", "asc"),
+        IndexDirection::Desc => ("DESC", "desc"),
+    };
     let mut columns = vec![
         quote_identifier(WORLD_COLUMN),
-        format!("{} {direction}", quote_identifier(column)),
+        format!("{} {sql_dir}", quote_identifier(column)),
         format!("{} ASC", quote_identifier(ID_COLUMN)),
     ];
-    if root_owned {
+    if matches!(ownership, IndexOwnership::RootOwned) {
         columns.push(quote_identifier(TYPE_COLUMN));
     }
     columns.push(quote_identifier(SCOPE_COLUMN));
     format!(
         "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
-        quote_identifier(&binding_property_index_name(
-            table,
-            property,
-            if descending { "desc" } else { "asc" },
-        )),
+        quote_identifier(&binding_property_index_name(table, property, name_dir)),
         quote_identifier(table),
         columns.join(", "),
     )
@@ -95,7 +105,7 @@ fn append_binding_indexes(
 ) -> Result<(), CellError> {
     let mut created = BTreeSet::new();
     for index in indexes {
-        if !index.sort && !index.filter {
+        if !index.sorts() && !index.filters() {
             continue;
         }
         let entry = types
@@ -136,7 +146,7 @@ fn append_binding_indexes(
                 "binding property index requires a physical column",
             ));
         };
-        if index.sort
+        if index.sorts()
             && (owner_name != root
                 || !matches!(
                     kind,
@@ -150,15 +160,19 @@ fn append_binding_indexes(
             return Err(CellError::OutOfRange("binding sort property index"));
         }
 
-        let owner_is_root = owner_name == root;
+        let ownership = if owner_name == root {
+            IndexOwnership::RootOwned
+        } else {
+            IndexOwnership::SubtypeOwned
+        };
         let asc_key = (table_name.clone(), index.property_id.clone(), false);
-        if (index.filter || index.sort) && created.insert(asc_key) {
+        if (index.filters() || index.sorts()) && created.insert(asc_key) {
             let statement = binding_property_index_statement(
                 &table_name,
                 &index.property_id,
                 &column_name,
-                false,
-                owner_is_root,
+                IndexDirection::Asc,
+                ownership,
             );
             let table = schema
                 .object_tables
@@ -167,15 +181,15 @@ fn append_binding_indexes(
                 .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?;
             table.statements.push(statement);
         }
-        if index.sort {
+        if index.sorts() {
             let desc_key = (table_name.clone(), index.property_id.clone(), true);
             if created.insert(desc_key) {
                 let statement = binding_property_index_statement(
                     &table_name,
                     &index.property_id,
                     &column_name,
-                    true,
-                    owner_is_root,
+                    IndexDirection::Desc,
+                    ownership,
                 );
                 let table = schema
                     .object_tables
@@ -187,24 +201,6 @@ fn append_binding_indexes(
         }
     }
     Ok(())
-}
-
-/// A direct property used by an admitted list binding's sort or filter.
-///
-/// The cell projects indexes for these properties into the owning object
-/// table. Sort indexes require a root-owned property; filter indexes follow
-/// the property declaration's physical table.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BindingIndexSpec {
-    /// Object type named by the binding.
-    pub object_type: String,
-    /// Direct, stored property id.
-    pub property_id: String,
-    /// Whether the binding sorts by this property.
-    pub sort: bool,
-    /// Whether the binding filters by this property.
-    pub filter: bool,
 }
 
 /// Where a stored property lives.
@@ -948,7 +944,7 @@ impl Model {
         descending: bool,
     ) -> Result<String, CellError> {
         if !self.binding_indexes.iter().any(|index| {
-            index.object_type == object_type && index.property_id == property_id && index.sort
+            index.object_type == object_type && index.property_id == property_id && index.sorts()
         }) {
             return Err(CellError::OutOfRange(
                 "binding sort property is not indexed",

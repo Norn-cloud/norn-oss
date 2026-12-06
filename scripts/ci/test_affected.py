@@ -287,7 +287,15 @@ class MoonCratesTests(unittest.TestCase):
         self.assertNotIn('  crates-duckdb:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-cli/**/*"', tasks_all)
         self.assertIn('  crates-runnable-status:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-ir/**/*"', tasks_all)
         self.assertNotIn('  crates-runnable-status:\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-cli/**/*"', tasks_all)
-        self.assertIn('  crates-rivet:\n    - "/crates/norn-cell-rivet/**/*"\n    - "/crates/norn-cell/**/*"\n    - "/crates/norn-ir/**/*"', tasks_all)
+        self.assertIn(
+            '  crates-rivet:\n'
+            '    - "/crates/norn-cell-rivet/**/*"\n'
+            '    - "/crates/norn-cell/**/*"\n'
+            '    - "/crates/norn-ir/**/*"\n'
+            '    - "!/crates/norn-cell/tests/**/*"\n'
+            '    - "!/crates/norn-ir/tests/**/*"',
+            tasks_all,
+        )
 
 
 if __name__ == "__main__":

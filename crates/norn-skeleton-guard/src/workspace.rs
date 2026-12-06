@@ -19,13 +19,14 @@ use crate::ring0_boundary::{
     check_member_source_seam, check_ring0_dependencies, check_ring0_ui_modules,
     check_ring1_ui_feature_seam, ring0_ui_modules,
 };
+use crate::source_guards;
 use crate::test_loc::{TEST_LOC_BASELINE, check_test_loc, ts_test_loc};
 use crate::workspace_policy::{self as policy, Findings, Members, read};
 use crate::{Violation, violation};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
 const IR_SRC: &str = "crates/norn-ir/src";
-const GUARDS: [&str; 28] = [
+const GUARDS: [&str; 31] = [
     "skeleton-dependencies",
     "ascent-no-clock",
     "boundary-files",
@@ -54,6 +55,9 @@ const GUARDS: [&str; 28] = [
     "baseline-shrink-only",
     "script-hygiene",
     "runtime-reachability",
+    crate::perf_antipatterns::GUARD,
+    crate::no_float_money::GUARD,
+    crate::dead_enum_variants::GUARD,
 ];
 
 /// Input and scope for a workspace check.
@@ -215,6 +219,11 @@ impl Workspace<'_> {
                 | "script-dangerous-bash"
                 | "non-doc-comment"
                 | "raw-json-bytes"
+                | "loop-linear-scan"
+                | "loop-heavy-work"
+                | "loop-sql"
+                | "no-float-money"
+                | "source-baseline-stale"
                 | "inner-level-lowered"
                 | "markdown-file-type"
                 | "markdown-unlisted"
@@ -346,6 +355,7 @@ impl Workspace<'_> {
                 base,
                 allowlist,
                 &self.config.runtime_reachability.baseline,
+                &self.config.production_ast,
             )?,
             None,
         ))
@@ -420,6 +430,11 @@ impl Workspace<'_> {
                 }
                 "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
                 "laws" => crate::laws::check(root)?,
+                name if inputs.production_checks.contains_key(name) => inputs
+                    .production_checks
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default(),
                 "quality" => crate::quality::check(root)?,
                 "runtime-reachability" => crate::runtime_reachability::check(
                     root,
@@ -486,6 +501,7 @@ struct Inputs<'a> {
     metrics: Option<&'a SourceMetrics>,
     members: &'a Members,
     defaults: &'a BTreeSet<String>,
+    production_checks: &'a source_guards::Checks,
 }
 
 #[expect(
@@ -543,6 +559,8 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
     };
     std::thread::scope(|scope| {
         let metadata_task = scope.spawn(|| workspace.metadata());
+        let production_task =
+            scope.spawn(|| source_guards::check(root, &config.production_ast, &workspace.chosen));
         let metrics_task = scope.spawn(|| workspace.metrics());
         let (metadata, cargo_fallback) = join(metadata_task, "metadata")?;
         let (metrics, scan) = join(metrics_task, "source scan")?;
@@ -559,11 +577,13 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
         } else {
             (Members::new(), BTreeSet::new())
         };
+        let production_checks = join(production_task, "production AST scan")?;
         let inputs = Inputs {
             metadata: metadata.as_ref(),
             metrics: metrics.as_ref(),
             members: &members,
             defaults: &defaults,
+            production_checks: &production_checks,
         };
         let checks = std::thread::scope(|scope| {
             let workspace = &workspace;

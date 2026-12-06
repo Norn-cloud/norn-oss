@@ -347,7 +347,16 @@ fn parquet_plan(
                     format!("{name} is of a type this load does not read"),
                 ));
             }
-            _ => Encoding::Plain,
+            (
+                ColumnKind::Text
+                | ColumnKind::Integer
+                | ColumnKind::Decimal { .. }
+                | ColumnKind::Boolean
+                | ColumnKind::Timestamp
+                | ColumnKind::Date
+                | ColumnKind::Opaque,
+                _,
+            ) => Encoding::Plain,
         };
         plan.push((index, encoding, column.kind));
     }

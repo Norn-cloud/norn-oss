@@ -140,34 +140,59 @@ impl Profile {
     }
 }
 
+#[derive(Default)]
+pub(super) struct CsvRecordGuard {
+    bytes: usize,
+    state: CsvField,
+}
+
+#[derive(Default)]
+enum CsvField {
+    #[default]
+    Start,
+    Bare,
+    Quoted,
+    QuoteEnd,
+}
+
+impl CsvRecordGuard {
+    pub(super) fn check(&mut self, input: &[u8], limit: usize) -> Result<(), &'static str> {
+        use CsvField::{Bare, QuoteEnd, Quoted, Start};
+
+        for &byte in input {
+            self.bytes = self.bytes.saturating_add(1);
+            if self.bytes > limit {
+                return Err("CSV record exceeds 1 MiB");
+            }
+            self.state = match (&self.state, byte) {
+                (Quoted, b'"') => QuoteEnd,
+                (Quoted, _) | (Start | QuoteEnd, b'"') => Quoted,
+                (_, b'\r' | b'\n') => {
+                    self.bytes = 0;
+                    Start
+                }
+                (_, b',') => Start,
+                _ => Bare,
+            };
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(&self) -> Result<(), &'static str> {
+        if matches!(self.state, CsvField::Quoted) {
+            return Err("a quoted cell is not closed");
+        }
+        Ok(())
+    }
+}
+
 /// Fail closed when a quoted RFC 4180 field is left open at end of input.
 fn check_closed_quotes(text: &str) -> Result<(), String> {
-    let mut in_quotes = false;
-    let mut at_field_start = true;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                } else {
-                    in_quotes = false;
-                }
-            }
-            continue;
-        }
-        match ch {
-            '"' if at_field_start => {
-                in_quotes = true;
-                at_field_start = false;
-            }
-            ',' | '\n' => at_field_start = true,
-            '\r' => {}
-            _ => at_field_start = false,
-        }
-    }
-    if in_quotes {
-        return Err("a quoted cell is not closed".into());
-    }
-    Ok(())
+    let mut guard = CsvRecordGuard::default();
+    let bytes = text.as_bytes();
+    guard.check(
+        bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes),
+        usize::MAX,
+    )?;
+    guard.finish().map_err(str::to_owned)
 }

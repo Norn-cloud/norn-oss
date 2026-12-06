@@ -114,7 +114,7 @@ fn parse_memory(limit: &str) -> std::io::Result<usize> {
         "KB" | "KIB" | "K" => 10,
         "MB" | "MIB" | "M" => 20,
         "GB" | "GIB" | "G" => 30,
-        _ => return Err(std::io::Error::other("an unreadable memory limit")),
+        _other => return Err(std::io::Error::other("an unreadable memory limit")),
     };
     digits
         .parse::<usize>()

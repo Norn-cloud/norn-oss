@@ -171,9 +171,10 @@ fn sync(store: &CellStore, engine: &Engine, world: &str) {
 }
 
 fn code(error: &CellError) -> String {
-    match error {
-        CellError::ComputeRefused(code) => (*code).into(),
-        other => format!("{other:?}"),
+    if let CellError::ComputeRefused(code) = error {
+        (*code).into()
+    } else {
+        format!("{error:?}")
     }
 }
 

@@ -472,19 +472,58 @@ fn decode_definition_rows(
     Ok(out)
 }
 
+/// Whether [`StoreReader::check_question_markings`] inspects only live values
+/// or also retained historical and deleted versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionMarkingScope {
+    /// Inspect only current live property markings.
+    Live,
+    /// Inspect live, historical, and deleted property markings.
+    Historical,
+}
+
+impl From<bool> for QuestionMarkingScope {
+    fn from(historical: bool) -> Self {
+        if historical {
+            Self::Historical
+        } else {
+            Self::Live
+        }
+    }
+}
+
+/// Caller knowledge about whether the active definition catalog declares markings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkingCatalogHint {
+    /// Caller does not guarantee a marking catalog; check model, store, and retained catalog.
+    Unknown,
+    /// Caller already verified the active definition catalog declares markings.
+    Present,
+}
+
+impl From<bool> for MarkingCatalogHint {
+    fn from(has_marking_catalog: bool) -> Self {
+        if has_marking_catalog {
+            Self::Present
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
 impl<E: SqlEngine> StoreReader<'_, E> {
     /// PRIVACY-4 / S2: verify that no grouped, filtered, measure
     /// or time path of `plan` (including every lowered sum's metric default
     /// filters) reads marked or unclassified values in `world`. When
-    /// `historical` is true, any current, past or deleted version of a
-    /// referenced property that holds a label or lacks immutable classification
-    /// evidence is refused.
+    /// `scope` is [`QuestionMarkingScope::Historical`] (or `true`), any current,
+    /// past or deleted version of a referenced property that holds a label or
+    /// lacks immutable classification evidence is refused.
     ///
-    /// Pass `has_marking_catalog = true` when the caller already knows the
-    /// active definition catalog declares markings; when `false`, the guard
-    /// still resolves the retained definition catalog, model property markings,
-    /// and stored markings (`Self::stores_markings`) before taking the fast
-    /// path.
+    /// Pass [`MarkingCatalogHint::Present`] (or `true`) when the caller already
+    /// knows the active definition catalog declares markings; when
+    /// [`MarkingCatalogHint::Unknown`] (or `false`), the guard still resolves
+    /// the retained definition catalog, model property markings, and stored
+    /// markings (`Self::stores_markings`) before taking the fast path.
     ///
     /// # Errors
     /// Unknown type, malformed retained definitions, or a SQL-engine error.
@@ -492,11 +531,14 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         &self,
         plan: &norn_checker::metric::compute::QuestionPlan,
         world: &str,
-        historical: bool,
-        has_marking_catalog: bool,
+        scope: impl Into<QuestionMarkingScope>,
+        catalog_hint: impl Into<MarkingCatalogHint>,
     ) -> Result<Option<super::objects::MarkedQuestionPath>, CellError> {
+        let scope = scope.into();
+        let catalog_hint = catalog_hint.into();
+        let historical = matches!(scope, QuestionMarkingScope::Historical);
         self.check_live()?;
-        if !has_marking_catalog
+        if matches!(catalog_hint, MarkingCatalogHint::Unknown)
             && !self.model_declares_markings()
             && !self.stores_markings()?
             && !self.has_retained_marking_catalog()?

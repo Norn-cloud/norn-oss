@@ -149,9 +149,9 @@ pub fn summarize_ingest_outcomes(
                         "dataset": input.dataset,
                         "code": reason.code,
                         "map": reason.map,
-                        "field": reason.field,
-                        "value": reason.value,
-                        "expected": reason.expected,
+                        "field": reason.field(),
+                        "value": reason.value(),
+                        "expected": reason.expected(),
                         "reason": reason.reason,
                     })
                 }));

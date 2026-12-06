@@ -533,7 +533,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             .transpose()?;
         let scope_at = match (frontier_i64, at) {
             (Some(f), Some((_, ms))) => Some((f, ms, max_consumed_inbox_position(self.conn, f)?)),
-            _ => None,
+            (None, Some(_) | None) | (Some(_), None) => None,
         };
         let disputes_sql = format!(
             "SELECT \"position\", \"observation_id\", \"observed\" FROM \"{INBOX}\" \
@@ -642,8 +642,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             let mut fallback = BTreeMap::new();
             for (dataset, record) in &cursors {
                 let check = crate::mapping_process::LegacyReplayCheck {
-                    mapping: Some(mapping_id),
-                    input: None,
+                    source: crate::mapping_process::LegacyMappingSource::MappingId(mapping_id),
                     active_binding: Some(expected_binding),
                     delivered: None,
                 };
@@ -654,7 +653,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 )? {
                     true if !record.records.is_empty() => {}
                     false if !record.records.is_empty() => return Ok(false),
-                    _ => {
+                    true | false => {
                         let Some(canonical) =
                             crate::compute::freshness::validate_cursor_json(&record.cursor_json)
                         else {

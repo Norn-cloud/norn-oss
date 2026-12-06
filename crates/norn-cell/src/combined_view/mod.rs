@@ -242,20 +242,153 @@ pub struct CellCutSnapshot {
     pub answers: Option<BTreeMap<String, QueryResult>>,
 }
 
+/// Explicit posture of a [`CombinedViewReport`] (`READ-LOCAL-1`).
+///
+/// Management views are always read-only and never consolidated financial statements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombinedViewPosture {
+    /// Non-consolidated, read-only management view.
+    NonConsolidatedReadOnly,
+}
+
+impl CombinedViewPosture {
+    /// Whether this posture represents a consolidated financial statement (always `false`).
+    #[must_use]
+    pub const fn is_consolidated_financial_statement(self) -> bool {
+        match self {
+            Self::NonConsolidatedReadOnly => false,
+        }
+    }
+
+    /// Whether this posture is read-only (always `true`).
+    #[must_use]
+    pub const fn read_only(self) -> bool {
+        match self {
+            Self::NonConsolidatedReadOnly => true,
+        }
+    }
+}
+
 /// Read-only combined projection across multiple independent cells (`READ-LOCAL-1`).
 ///
 /// Carries no cell handles or write authority; every cell retains its own local
 /// frontier, definition pin, and coverage diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombinedViewReport {
     /// Explicit view classification.
     pub view_kind: CombinedViewKind,
-    /// Always `false` for [`CombinedViewKind::CombinedManagementView`].
-    pub is_consolidated_financial_statement: bool,
-    /// Always `true`: combined views never grant or execute writes.
-    pub read_only: bool,
+    /// Explicit non-consolidated, read-only posture.
+    pub posture: CombinedViewPosture,
     /// Independent per-cell snapshots in caller-specified order.
     pub cells: Vec<CellCutSnapshot>,
+}
+
+impl CombinedViewReport {
+    /// Always `false` for [`CombinedViewKind::CombinedManagementView`].
+    #[must_use]
+    pub const fn is_consolidated_financial_statement(&self) -> bool {
+        self.posture.is_consolidated_financial_statement()
+    }
+
+    /// Always `true`: combined views never grant or execute writes.
+    #[must_use]
+    pub const fn read_only(&self) -> bool {
+        self.posture.read_only()
+    }
+}
+
+impl Serialize for CombinedViewReport {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("CombinedViewReport", 4)?;
+        state.serialize_field("view_kind", &self.view_kind)?;
+        state.serialize_field(
+            "is_consolidated_financial_statement",
+            &self.posture.is_consolidated_financial_statement(),
+        )?;
+        state.serialize_field("read_only", &self.posture.read_only())?;
+        state.serialize_field("cells", &self.cells)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for CombinedViewReport {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{self, MapAccess, Visitor};
+
+        struct ReportVisitor;
+
+        impl<'de> Visitor<'de> for ReportVisitor {
+            type Value = CombinedViewReport;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct CombinedViewReport")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut view_kind = None;
+                let mut is_consolidated = None;
+                let mut read_only = None;
+                let mut cells = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "view_kind" => {
+                            if view_kind.replace(map.next_value()?).is_some() {
+                                return Err(de::Error::duplicate_field("view_kind"));
+                            }
+                        }
+                        "is_consolidated_financial_statement" => {
+                            if is_consolidated.replace(map.next_value::<bool>()?).is_some() {
+                                return Err(de::Error::duplicate_field(
+                                    "is_consolidated_financial_statement",
+                                ));
+                            }
+                        }
+                        "read_only" => {
+                            if read_only.replace(map.next_value::<bool>()?).is_some() {
+                                return Err(de::Error::duplicate_field("read_only"));
+                            }
+                        }
+                        "cells" => {
+                            if cells.replace(map.next_value()?).is_some() {
+                                return Err(de::Error::duplicate_field("cells"));
+                            }
+                        }
+                        _other => {
+                            let _ignored: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                let view_kind = view_kind.ok_or_else(|| de::Error::missing_field("view_kind"))?;
+                let is_consolidated = is_consolidated.ok_or_else(|| {
+                    de::Error::missing_field("is_consolidated_financial_statement")
+                })?;
+                let read_only = read_only.ok_or_else(|| de::Error::missing_field("read_only"))?;
+                let cells = cells.ok_or_else(|| de::Error::missing_field("cells"))?;
+                if is_consolidated || !read_only {
+                    return Err(de::Error::custom(
+                        "combined view report must be non-consolidated and read-only",
+                    ));
+                }
+                Ok(CombinedViewReport {
+                    view_kind,
+                    posture: CombinedViewPosture::NonConsolidatedReadOnly,
+                    cells,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct(
+            "CombinedViewReport",
+            &[
+                "view_kind",
+                "is_consolidated_financial_statement",
+                "read_only",
+                "cells",
+            ],
+            ReportVisitor,
+        )
+    }
 }
 
 fn capture_cut_anchor<E: SqlEngine>(
@@ -293,8 +426,8 @@ fn capture_cut_anchor<E: SqlEngine>(
 fn build_read_token(
     pin: SnapshotPin,
     authority_pin: AuthorityPin,
-    complete: bool,
-    exact_freshness: bool,
+    completeness: Completeness,
+    semantics: ReadSemantics,
 ) -> ReadToken {
     ReadToken {
         format: ReadFormat::V1,
@@ -307,16 +440,8 @@ fn build_read_token(
             definition_pin: pin.definitions,
             authority_pin,
         },
-        completeness: if complete {
-            Completeness::Complete
-        } else {
-            Completeness::Partial
-        },
-        semantics: if exact_freshness {
-            ReadSemantics::Exact
-        } else {
-            ReadSemantics::Stale
-        },
+        completeness,
+        semantics,
     }
 }
 
@@ -477,8 +602,16 @@ fn assemble_cell_cut_snapshot<E: SqlEngine>(
     let read_token = build_read_token(
         ev.pin,
         authority_pin.clone(),
-        complete,
-        all_fresh && missing_feeds.is_empty(),
+        if complete {
+            Completeness::Complete
+        } else {
+            Completeness::Partial
+        },
+        if all_fresh && missing_feeds.is_empty() {
+            ReadSemantics::Exact
+        } else {
+            ReadSemantics::Stale
+        },
     );
     CellCutSnapshot {
         cell_id,
@@ -606,8 +739,7 @@ pub fn evaluate_combined_management_view<E: SqlEngine>(
     }
     Ok(CombinedViewReport {
         view_kind: CombinedViewKind::CombinedManagementView,
-        is_consolidated_financial_statement: false,
-        read_only: true,
+        posture: CombinedViewPosture::NonConsolidatedReadOnly,
         cells,
     })
 }

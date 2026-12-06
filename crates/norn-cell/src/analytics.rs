@@ -14,6 +14,7 @@ pub mod iceberg_federation;
 mod lower;
 mod mirror;
 mod predicate;
+mod rule_check;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 mod settle;
 mod store_body;
@@ -26,6 +27,7 @@ pub use backend::{
 };
 pub use lower::{lower, table_schema};
 pub use mirror::MirrorBatch;
+pub use rule_check::{RuleCheck, RuleDisposition, RuleExpectation};
 pub use vortex_format::{ColumnarFormat, dataset_cache_id_for_format};
 
 /// A tenant's analytics database: the hex SHA-256 of its verified cell scope key.
@@ -707,30 +709,6 @@ pub enum PredicateKind {
 /// The largest scale a lowered number may reach: past it the per-row
 /// evaluator's decimal cannot hold the value exactly.
 pub const MAX_PREDICATE_SCALE: u32 = 28;
-
-/// MANIFEST-LAWS-1: one law or invariant, as the engine checks it over a
-/// landing. Where the condition holds, the predicate must equal `expect`;
-/// a row where it does not fails the rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RuleCheck {
-    /// The rule identity findings carry: canonical JSON of its reference.
-    pub rule: String,
-    /// The law or invariant id, for people.
-    pub label: String,
-    /// DATA-QUARANTINE: whether a failing row is held back.
-    pub holds: bool,
-    /// The activation condition, if the rule has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub condition: Option<RowPredicate>,
-    /// The predicate, or `None` for a rule outside the lowered subset: every
-    /// row is then left to the per-row evaluator.
-    pub predicate: Option<RowPredicate>,
-    /// The value the predicate must have (`always`: true, `never`: false).
-    pub expect: bool,
-    /// MANIFEST-LAWS-1: static rule fuel bound ([`rule_fuel`]); rows exceeding [`row_fuel`] fall back per-row.
-    pub fuel: u64,
-}
 
 /// MANIFEST-LAWS-1: per-row decide fuel budget (`snapshot_observe::observation_rule_findings`).
 #[must_use]

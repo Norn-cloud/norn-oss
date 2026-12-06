@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Item, UseTree, Visibility};
+use syn::{Item, Visibility};
 use walkdir::WalkDir;
 
-use crate::loc_cap::{is_crate_root, module_decls, normalize};
-use crate::ratchet::{has_cfg_test, is_test_attr};
+use crate::loc_cap::{is_crate_root, normalize};
+use crate::production_ast::{
+    imports, item_attrs, module_decls, name, production, production_members, production_node,
+    source_entry,
+};
 use crate::violation;
 use crate::workspace_policy::{Findings, read};
 
@@ -34,76 +36,6 @@ const RUNTIMES: [&str; 5] = [
 
 type Reference = (String, String);
 
-fn name(ident: &syn::Ident) -> String {
-    ident.unraw().to_string()
-}
-
-fn production(attrs: &[Attribute]) -> bool {
-    !has_cfg_test(attrs) && !attrs.iter().any(is_test_attr)
-}
-
-fn item_attrs(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(item) => &item.attrs,
-        Item::Enum(item) => &item.attrs,
-        Item::ExternCrate(item) => &item.attrs,
-        Item::Fn(item) => &item.attrs,
-        Item::ForeignMod(item) => &item.attrs,
-        Item::Impl(item) => &item.attrs,
-        Item::Macro(item) => &item.attrs,
-        Item::Mod(item) => &item.attrs,
-        Item::Static(item) => &item.attrs,
-        Item::Struct(item) => &item.attrs,
-        Item::Trait(item) => &item.attrs,
-        Item::TraitAlias(item) => &item.attrs,
-        Item::Type(item) => &item.attrs,
-        Item::Union(item) => &item.attrs,
-        Item::Use(item) => &item.attrs,
-        Item::Verbatim(_) | _ => &[],
-    }
-}
-
-fn imports(tree: &UseTree, prefix: &mut Vec<String>, found: &mut impl FnMut(&[String], &str)) {
-    match tree {
-        UseTree::Path(path) => {
-            prefix.push(name(&path.ident));
-            imports(&path.tree, prefix, found);
-            prefix.pop();
-        }
-        UseTree::Group(group) => {
-            for branch in &group.items {
-                imports(branch, prefix, found);
-            }
-        }
-        UseTree::Name(item) if item.ident == "self" => {
-            if let Some(last) = prefix.last() {
-                found(prefix, last);
-            }
-        }
-        UseTree::Name(item) => {
-            let item = name(&item.ident);
-            prefix.push(item.clone());
-            found(prefix, &item);
-            prefix.pop();
-        }
-        UseTree::Rename(item) => {
-            let push = item.ident != "self";
-            if push {
-                prefix.push(name(&item.ident));
-            }
-            found(prefix, &name(&item.rename));
-            if push {
-                prefix.pop();
-            }
-        }
-        UseTree::Glob(_) => {
-            prefix.push("*".into());
-            found(prefix, "*");
-            prefix.pop();
-        }
-    }
-}
-
 #[derive(Default)]
 struct References(BTreeSet<Reference>);
 
@@ -116,49 +48,9 @@ impl References {
 }
 
 impl<'ast> Visit<'ast> for References {
-    fn visit_item(&mut self, item: &'ast Item) {
-        if production(item_attrs(item)) {
-            visit::visit_item(self, item);
-        }
-    }
-
-    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
-        let attrs = match item {
-            syn::ImplItem::Const(item) => &item.attrs,
-            syn::ImplItem::Fn(item) => &item.attrs,
-            syn::ImplItem::Macro(item) => &item.attrs,
-            syn::ImplItem::Type(item) => &item.attrs,
-            syn::ImplItem::Verbatim(_) | _ => return,
-        };
-        if production(attrs) {
-            visit::visit_impl_item(self, item);
-        }
-    }
-
-    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
-        let attrs = match item {
-            syn::TraitItem::Const(item) => &item.attrs,
-            syn::TraitItem::Fn(item) => &item.attrs,
-            syn::TraitItem::Macro(item) => &item.attrs,
-            syn::TraitItem::Type(item) => &item.attrs,
-            syn::TraitItem::Verbatim(_) | _ => return,
-        };
-        if production(attrs) {
-            visit::visit_trait_item(self, item);
-        }
-    }
-
-    fn visit_variant(&mut self, item: &'ast syn::Variant) {
-        if production(&item.attrs) {
-            visit::visit_variant(self, item);
-        }
-    }
-
-    fn visit_field(&mut self, item: &'ast syn::Field) {
-        if production(&item.attrs) {
-            visit::visit_field(self, item);
-        }
-    }
+    production_node!(visit_item, Item);
+    production_node!(visit_expr, Expr);
+    production_members!();
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         imports(&item.tree, &mut Vec::new(), &mut |path, _| {
@@ -190,10 +82,7 @@ fn load_sources(root: &Path, krate: &str) -> Result<Sources, String> {
         return Ok(Sources::new());
     }
     let mut files = Sources::new();
-    for entry in WalkDir::new(&src)
-        .into_iter()
-        .filter_entry(|entry| !entry.file_type().is_dir() || entry.file_name() != "tests")
-    {
+    for entry in WalkDir::new(&src).into_iter().filter_entry(source_entry) {
         let entry = entry.map_err(|err| err.to_string())?;
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "rs") || !entry.file_type().is_file() {

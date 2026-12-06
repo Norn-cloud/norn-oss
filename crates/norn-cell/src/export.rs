@@ -25,10 +25,18 @@ use crate::read::entry_hash;
 use crate::system::{GENESIS_HASH, STORE_FORMAT};
 use crate::{
     CellError, CommitBatch, DefinitionInstallRecord, InstalledDefinitionSet, LedgerEntry, Model,
-    ModelDefinitionSnapshot, Receipt,
+    Receipt,
 };
 
+mod optional_fields;
 mod spool;
+pub use optional_fields::{
+    ExportAutomationContinuation, ExportAutomationInline, ExportInitialModel, ExportStorageVersion,
+};
+pub(crate) use optional_fields::{
+    ExportAutomationContinuationRef, ExportAutomationInlineRef, ExportInitialModelRef,
+    is_legacy_storage_version,
+};
 pub(crate) use spool::RecordSpool;
 
 /// The version of the independently verifiable export contract.
@@ -113,24 +121,24 @@ pub struct ExportRecord {
     pub definition_install: Option<DefinitionInstallRecord>,
     /// First model for a version-zero prefix, before any runtime install.
     /// Never executable SQL; restore derives DDL from these typed definitions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub initial_model: Option<ModelDefinitionSnapshot>,
+    #[serde(default, skip_serializing_if = "ExportInitialModel::is_none")]
+    pub initial_model: ExportInitialModel,
     /// ENGINE-UPGRADE-1: the storage version of the engine that
     /// committed this batch ([`crate::engine_release`]), content-addressed
     /// with the rest of the record. A record written before the field has
     /// none and counts as storage version 1; a restore refuses an export
     /// with a record newer than its engine.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub storage_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_legacy_storage_version")]
+    pub storage_version: ExportStorageVersion,
     /// Original automation continuation, when matching paused in this commit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub automation_continuation: Option<crate::automation_outbox::AutomationOutboxContinuation>,
+    #[serde(default, skip_serializing_if = "ExportAutomationContinuation::is_none")]
+    pub automation_continuation: ExportAutomationContinuation,
     /// evidence of the inline candidates recorded before the pause,
     /// present exactly when a matcher version 2 commit paused. A restore
     /// accepts the continuation only when its replay records the same set.
     /// Absent, it leaves the record's bytes and hash unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub automation_inline: Option<crate::automation_outbox::AutomationInlineEvidence>,
+    #[serde(default, skip_serializing_if = "ExportAutomationInline::is_none")]
+    pub automation_inline: ExportAutomationInline,
     /// Late `_norn_source_evidence` attribution rows recorded between commit
     /// `commit_seq - 1` and `commit_seq` for already-consumed or pending
     /// evidence observations. Absent when empty, leaving existing export
@@ -413,7 +421,7 @@ fn advance_atomic_state(
     record: &ExportRecord,
 ) -> Result<Option<u64>, ExportError> {
     let seq = record.receipt.body.commit_seq;
-    match (pending, record.receipt.body.atomic_through) {
+    match (pending, record.receipt.body.atomic_through.as_option()) {
         (None, None) => Ok(None),
         (None, Some(end)) => {
             if record.definition_install.is_none() || end <= seq {

@@ -10,12 +10,6 @@
   "norn-authz": {
     "option-soup": 1
   },
-  "norn-cell": {
-    "excessive-bools": 16,
-    "fn-bool-params": 7,
-    "option-soup": 17,
-    "wildcard-match": 110
-  },
   "norn-cell-rivet": {
     "excessive-bools": 2,
     "option-soup": 2
