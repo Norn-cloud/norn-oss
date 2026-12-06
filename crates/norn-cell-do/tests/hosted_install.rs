@@ -262,7 +262,7 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(cell.version(), base + 1);
     let looser = with_law("self.input_g >= self.output_g + self.loss_g");
     let refusal = json_of(&cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1)));
-    assert_eq!(refusal["diagnostics"][0]["code"], "verification.upgrade.law_lock");
+    assert!(refusal["diagnostics"][0]["code"] == "verification.upgrade.law_lock");
     assert_eq!(cell.version(), base + 1);
     let mut compatible = batches_pack();
     compatible[2]["payload"]["rationale"] = json!("Account for each recorded gram of loss.");
