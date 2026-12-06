@@ -81,22 +81,26 @@ test("connector feeds preserve request paths, pull modes and exact initial ids",
   const feeds = ["Stock", "Party"].map((dataset, index) => {
     const endpoint = `/${dataset.toLowerCase()}`
     return {
-      resource: { kind: "cursor", resourceId: dataset.toLowerCase(), endpoint, itemsPath: "/data", cursorParam: "after", nextCursorPath: "/next" },
+      resource: { kind: "cursor" as const, resourceId: dataset.toLowerCase(), endpoint, itemsPath: "/data", cursorParam: "after", nextCursorPath: "/next" },
       recordKeyPath: "/id",
-      pull: { dataset, paging: { kind: "keyset", size: 50 }, versionPath: "/seq", fields: { id: "/id" },
+      pull: { dataset, paging: { kind: "keyset" as const, size: 50 }, versionPath: "/seq", fields: { id: "/id" },
         initial: index ? { version: "0", id: null } : { version: "0", idDecimal: "9007199254740992.1" },
-        mode: index ? "full_snapshot" : "patch", versionKind: index ? "int64" : "uint64" },
+        mode: index ? "full_snapshot" as const : "patch" as const, versionKind: index ? "int64" as const : "uint64" as const },
     }
   })
   const pull = { source: "erp", pipeline: "erp/1" }
   const compile = (spec: object) => compileModule(`import { Norn } from "@norn/authoring"; const C = Norn.connector(${JSON.stringify(spec)})`, options.scope)
-  const verbose = compile({ ...base, resources: feeds.map(({ resource }) => resource),
+  const spec = { ...base, resources: feeds.map(({ resource }) => resource),
     poll: { feeds: feeds.map(({ resource, recordKeyPath }) => ({ resourceId: resource.resourceId, recordKeyPath })) },
     pull: { ...pull, feeds: feeds.map(({ resource, pull, recordKeyPath }) => ({
-      ...pull, request: { method: "GET", path: resource.endpoint }, itemsPath: resource.itemsPath, idPath: recordKeyPath,
+      ...pull, request: { method: "GET" as const, path: resource.endpoint }, itemsPath: resource.itemsPath, idPath: recordKeyPath,
     })) },
-  })
+  } as const
+  const verbose = compile(spec)
   const concise = compile({ ...base, feeds, pull })
   if (!verbose.ok || !concise.ok) throw new Error(JSON.stringify({ verbose, concise }))
   expect(JSON.stringify(concise.artifacts)).toBe(JSON.stringify(verbose.artifacts))
+  const built = C.lowerConnector(C.connector(spec), { ...options, sourcePath: "module.ts" })
+  if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
+  expect(canonicalJson(verbose.artifacts[0])).toBe(canonicalJson(built.artifact))
 })

@@ -1492,7 +1492,7 @@ declare module "@norn/authoring" {
         readonly recordKeyPath?: string
         readonly fanout?: PollFeed["fanout"]
         readonly pull?: Omit<PullFeed, "request" | "idPath" | "itemsPath"> & {
-          readonly request?: Omit<PullFeed["request"], "method" | "path">
+          readonly request?: Pick<PullFeed["request"], "query" | "headers">
         }
       }>
     }

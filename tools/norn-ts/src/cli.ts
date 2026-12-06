@@ -8,8 +8,8 @@ import { admit } from "./pack.ts"
 
 const commandFlags: Readonly<Record<string, readonly string[]>> = {
   check: ["--org", "--env", "--forbid-unsafe-zen", "--json"],
-  compile: ["--org", "--env", "--out", "--forbid-unsafe-zen"],
-  profile: [], question: ["--out"], dashboard: ["--out"],
+  compile: ["--org", "--env", "--out", "--forbid-unsafe-zen", "--json"],
+  profile: ["--json"], question: ["--out", "--json"], dashboard: ["--out", "--json"],
   codegen: ["--ts", "--check", "--out", "--org", "--env", "--base"],
   setup: ["--version", "--base-url", "--cache-dir", "--repo", "--help", "-h"],
   init: ["--namespace", "--org", "--env", "--template", "--no-install", "--json"],
@@ -19,7 +19,7 @@ const commandFlags: Readonly<Record<string, readonly string[]>> = {
 const subcommand = process.argv[2] ?? ""
 const allowed = Object.hasOwn(commandFlags, subcommand) ? commandFlags[subcommand] : subcommand === "apply" ? commandFlags.plan : undefined
 if (allowed) {
-  const unknown = process.argv.slice(3).find((arg) => arg.startsWith("--") && !allowed.includes(arg))
+  const unknown = process.argv.slice(3).find((arg) => /^--?[a-z]/i.test(arg) && !allowed.includes(arg))
   if (unknown) {
     const { closestFlag } = await import("./cli-flags.ts")
     const suggestion = closestFlag(unknown, allowed)

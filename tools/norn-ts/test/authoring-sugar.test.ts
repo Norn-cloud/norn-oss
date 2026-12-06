@@ -17,7 +17,7 @@ const Project = Norn.type({
     {id: "related", target: Org, cardinality: {to: "many", from: "one", required: false}},
     {id: "other", target: Org, cardinality: {to: "one", from: "one", required: false}},
   ],
-  lifecycles: [{property: "status", initial: ["open"], transitions: [{id: "close", from: ["open"], to: "closed"}]}],
+  defaults: {status: "open"}, lifecycles: [{property: "status", initial: ["open"], transitions: [{id: "close", from: ["open"], to: "closed"}]}],
 })
 const Key = Schema.Struct({id: Schema.String})
 const Input = Schema.Struct({id: Schema.String, title: Schema.String})
@@ -45,7 +45,7 @@ const Project = domain.type({
   name: "dx.Project", title: "Project",
   properties: Schema.Struct({id: Schema.String, title: Schema.String, status: Schema.Literals(["open", "closed"])}),
   links: [Norn.belongsTo(Org), Norn.hasMany(Org, {id: "related"}), Norn.hasOne(Org, {id: "other"})],
-  lifecycles: [{property: "status", initial: ["open"], transitions: [{id: "close", from: ["open"], to: "closed"}]}],
+  defaults: {status: "open"}, lifecycles: [{property: "status", initial: ["open"], transitions: [{id: "close", from: ["open"], to: "closed"}]}],
 })
 const Add = domain.upsertAction(Project, {
   id: "dx.add", title: "Add", pick: ["id", "title"], writeMode: {kind: "create_only"},
@@ -71,7 +71,8 @@ test("domain actions, identity, links and expressions preserve native artifact b
     expect(report.receiptSha256 ?? report.diagnostics).toMatch(/^[a-f0-9]{64}$/)
     expect(report.receiptSha256).toBe(checkPack(checker, original.artifacts).receiptSha256)
   }
-  expect(build(concise.replace('ctx.input.title', '(console.log("unexpected"), ctx.input.title)')).ok).toBe(false)
+  const callback = build(concise.replace('ctx.input.title', '(console.log("unexpected"), ctx.input.title)'))
+  expect(callback.ok ? [] : callback.diagnostics.map((d) => d.code)).toEqual(expect.arrayContaining([expect.stringMatching(/^NORN-FLOW-/)]))
   const unsafe = build(concise.replace("() => Policy", "() => { console.log('unexpected'); return Policy }"))
   expect(unsafe.ok ? [] : unsafe.diagnostics.map((d) => d.message)).toContain("Use () => PolicyName for a lazy access reference")
 }, 30_000)
@@ -109,6 +110,8 @@ test("widget helpers preserve the artifact and check machine references", () => 
     .toBe(JSON.stringify(W.lowerWidget(W.widget({ ...spec, pages: [{ ...page, root: manual }] }), options)))
   // @ts-expect-error a machine event must come from the declared events
   W.machine({ states, events, initialStateId: "idle", transitions: [{ transitionId: "typo", from: "pending", on: "typo", target: "idle" }] })
+  // @ts-expect-error transition source and target must name declared states
+  W.machine({ states, events, initialStateId: "idle", transitions: [{ transitionId: "typo", from: "unknown", on: "accepted", target: "typo" }] })
   // @ts-expect-error heldIn must name a state in this page's machine
   W.page({ ...page, root: W.uiSdk("layer", "alert-dialog", { heldIn: ["typo"] }) })
 })

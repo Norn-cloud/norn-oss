@@ -334,9 +334,10 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
       const options = record(declaration(input))
       const request = options.get("request")
       const requestOptions = request ? record(declaration(request)) : new Map()
-      if (requestOptions.has("path") || requestOptions.has("method") || options.has("itemsPath") || options.has("idPath")) {
-        refuse(input, "Use the resource endpoint, method, itemsPath, and recordKeyPath for this pull feed")
+      for (const [name, value] of requestOptions) {
+        if (name !== "query" && name !== "headers") refuse(value, "A compact pull request accepts query and headers. Its method and path come from the resource")
       }
+      if (options.has("itemsPath") || options.has("idPath")) refuse(input, "Use the resource itemsPath and the feed recordKeyPath")
       options.delete("request")
       pulls.push(render([...asText(options),
         ["itemsPath", needed(config, "itemsPath", resource).getText()], ["idPath", keyPath.getText()],
@@ -553,6 +554,8 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     else visitCalls(binding.initializer!)
   }
   if (!edits.length) return
+  const syntax = (source as ts.SourceFile & { readonly parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics[0]
+  if (syntax) refuse(source, ts.flattenDiagnosticMessageText(syntax.messageText, "\n"))
   edits.sort((a, b) => a.start - b.start)
   let result = ""
   let cursor = 0
