@@ -166,14 +166,13 @@ pub(super) fn resolve_parameter_slice<X>(
 }
 
 fn effective_at_input<'a>(effective_input: &'a JsonObject, field: &str) -> Result<&'a str, String> {
-    match effective_input.get(field) {
-        Some(RuntimeValue::String(timestamp)) if !timestamp.trim().is_empty() => {
-            Ok(timestamp.as_str())
-        }
-        _ => Err(format!(
-            "parameter effectiveAt input {field:?} must be a non-empty RFC 3339 timestamp"
-        )),
-    }
+    effective_input
+        .get(field)
+        .and_then(RuntimeValue::as_str)
+        .filter(|timestamp| !timestamp.trim().is_empty())
+        .ok_or_else(|| {
+            format!("parameter effectiveAt input {field:?} must be a non-empty RFC 3339 timestamp")
+        })
 }
 
 type ProjectedSlice<'a> = (Vec<ProjectedSetting<'a>>, Option<ProjectedSetting<'a>>, u64);
@@ -317,7 +316,7 @@ fn call_scope_ref(scope: &BTreeMap<String, String>) -> Result<ScopeRef, &'static
             "workspaceId" => out.workspace_id = Some(value.clone()),
             "environmentId" => out.environment_id = Some(value.clone()),
             "businessUnitId" => out.business_unit_id = Some(value.clone()),
-            _ => {}
+            _other => {}
         }
     }
     Ok(out)
@@ -325,24 +324,22 @@ fn call_scope_ref(scope: &BTreeMap<String, String>) -> Result<ScopeRef, &'static
 
 fn project_setting_fact(values: &JsonObject) -> Result<(SettingRoot, ScopeRef), &'static str> {
     let setting_key = required_non_blank_string(values, "setting_key")?;
-    let decimal_literal = match values.get("value") {
-        Some(RuntimeValue::Number(decimal)) => {
-            let text = decimal.canonical();
-            SettingValue::decimal(&text).map_err(|_error| "inexact numeric setting value")?;
-            DecimalLiteral(text)
-        }
-        _ => return Err("value must be an exact decimal"),
+    let Some(RuntimeValue::Number(decimal)) = values.get("value") else {
+        return Err("value must be an exact decimal");
     };
+    let text = decimal.canonical();
+    SettingValue::decimal(&text).map_err(|_error| "inexact numeric setting value")?;
+    let decimal_literal = DecimalLiteral(text);
     let effective_from = required_non_blank_string(values, "effective_from")?;
     let effective_to = match values.get("effective_to") {
         None | Some(RuntimeValue::Null) => None,
         Some(RuntimeValue::String(text)) if !text.trim().is_empty() => Some(text.clone()),
         Some(_) => return Err("effective_to must be null or a non-empty timestamp string"),
     };
-    let review_state = match values.get("review_state") {
-        Some(RuntimeValue::String(state)) => parse_review_state(state)?,
-        _ => return Err("review_state must be a valid setting review state string"),
+    let Some(RuntimeValue::String(state)) = values.get("review_state") else {
+        return Err("review_state must be a valid setting review state string");
     };
+    let review_state = parse_review_state(state)?;
     let scope = ScopeRef {
         org_id: present_nullable_scope(values, "org_id")?,
         tenant_id: present_nullable_scope(values, "tenant_id")?,
@@ -389,10 +386,12 @@ fn project_setting_fact(values: &JsonObject) -> Result<(SettingRoot, ScopeRef), 
 }
 
 fn required_non_blank_string(values: &JsonObject, field: &str) -> Result<String, &'static str> {
-    match values.get(field) {
-        Some(RuntimeValue::String(text)) if !text.trim().is_empty() => Ok(text.clone()),
-        _ => Err("required string field is missing or blank"),
-    }
+    values
+        .get(field)
+        .and_then(RuntimeValue::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or("required string field is missing or blank")
 }
 
 fn present_nullable_scope(
@@ -402,7 +401,14 @@ fn present_nullable_scope(
     match values.get(field) {
         Some(RuntimeValue::Null) => Ok(None),
         Some(RuntimeValue::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
-        _ => Err("scope field must be present as null or a non-empty string"),
+        None
+        | Some(
+            RuntimeValue::Bool(_)
+            | RuntimeValue::Number(_)
+            | RuntimeValue::String(_)
+            | RuntimeValue::Array(_)
+            | RuntimeValue::Object(_),
+        ) => Err("scope field must be present as null or a non-empty string"),
     }
 }
 
@@ -414,7 +420,7 @@ fn parse_review_state(value: &str) -> Result<SettingReviewState, &'static str> {
         "active" => Ok(SettingReviewState::Active),
         "rejected" => Ok(SettingReviewState::Rejected),
         "superseded" => Ok(SettingReviewState::Superseded),
-        _ => Err("unknown setting review_state"),
+        _other => Err("unknown setting review_state"),
     }
 }
 

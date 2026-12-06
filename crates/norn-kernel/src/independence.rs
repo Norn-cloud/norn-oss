@@ -43,6 +43,29 @@ pub fn transition_guards<'a>(
         .collect()
 }
 
+/// Whether `ACTOR-INDEPENDENT-1` transition guards have been bound on a [`TypeCatalog`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum TransitionGuardBinding<'a> {
+    /// No transition guard table was bound; writers fail closed on protected types.
+    #[default]
+    Unbound,
+    /// Admitted transition guards bound from the active action definitions.
+    Bound(&'a [TransitionGuard]),
+}
+
+impl<'a> TransitionGuardBinding<'a> {
+    pub(crate) const fn is_unbound(self) -> bool {
+        matches!(self, Self::Unbound)
+    }
+
+    pub(crate) const fn as_slice(self) -> &'a [TransitionGuard] {
+        match self {
+            Self::Unbound => &[],
+            Self::Bound(guards) => guards,
+        }
+    }
+}
+
 /// The guards on firing `transition` of `lifecycle` on an object of `object_type`.
 fn guards_on<'g>(
     catalog: &TypeCatalog<'g>,
@@ -57,7 +80,7 @@ fn guards_on<'g>(
     };
     catalog
         .transition_guards
-        .unwrap_or_default()
+        .as_slice()
         .iter()
         .filter(move |guard| {
             guard.lifecycle == *lifecycle && guard.transition == *transition && related(guard)
@@ -73,7 +96,7 @@ pub(crate) fn writer_transition_refused(
     lifecycle: &PropertyId,
     transition: &TransitionId,
 ) -> bool {
-    catalog.transition_guards.is_none()
+    catalog.transition_guards.is_unbound()
         || guards_on(catalog, object_type, lifecycle, transition)
             .next()
             .is_some()
@@ -99,7 +122,7 @@ pub(crate) fn check_independent_actor<X>(
             .flat_map(|guard| &guard.independent_of),
     );
     let effective = catalog.effective_type(&target.object_type);
-    if catalog.transition_guards.is_none() && catalog.related_protected(&target.object_type) {
+    if catalog.transition_guards.is_unbound() && catalog.related_protected(&target.object_type) {
         return Err(ActionRefusal::PermissionDenied {
             reason: "ACTOR-INDEPENDENT-1: transition guards are not bound for a type with protected actors".to_owned(),
         });

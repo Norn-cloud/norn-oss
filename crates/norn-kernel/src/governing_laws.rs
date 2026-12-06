@@ -510,7 +510,7 @@ fn law_operands(
             let value = match path.as_slice() {
                 [property] => subject.get(property),
                 [link, property] => targets.get(link).and_then(|target| target.get(property)),
-                _ => None,
+                [] | [_, _, _, ..] => None,
             };
             if let Some(value) = value {
                 operands.insert(path.join("."), value.clone());

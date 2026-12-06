@@ -157,7 +157,7 @@ fn old_result_never_settles_new_generation_and_attaches_to_original_via_dispatch
     let late_gen1_outcome = dispatch_outcome(op, 1, gen1_proof, true, 0x11, 14);
     assert_eq!(ledger.apply(&late_gen1_outcome), Ok(ApplyStatus::Applied));
     assert_eq!(
-        ledger.generation(1).unwrap().outcome,
+        ledger.generation(1).unwrap().outcome(),
         Some(RecordedOutcome {
             source: OutcomeSource::DispatchProof {
                 claim_commit_seq: 11,
@@ -227,7 +227,7 @@ fn restore_fence_blocks_idempotent_reissue_and_pre_restore_consumption_until_rec
         ],
     );
     assert_eq!(
-        ledger.active().outcome.unwrap().source,
+        ledger.active().outcome().unwrap().source,
         OutcomeSource::DispatchProof {
             claim_commit_seq: 2
         }
@@ -320,14 +320,14 @@ fn assert_step_invariants(
             if let Some(new_rec) = new_rec {
                 assert_eq!(new_rec.payload_digest, old_rec.payload_digest);
                 assert_eq!(new_rec.dedup_contract, old_rec.dedup_contract);
-                if let Some(proof) = old_rec.dispatch {
-                    assert_eq!(new_rec.dispatch, Some(proof));
+                if let Some(proof) = old_rec.dispatch() {
+                    assert_eq!(new_rec.dispatch(), Some(proof));
                 }
-                if let Some(outcome) = old_rec.outcome {
-                    assert_eq!(new_rec.outcome, Some(outcome));
+                if let Some(outcome) = old_rec.outcome() {
+                    assert_eq!(new_rec.outcome(), Some(outcome));
                 }
-                if let Some(seq) = old_rec.consumed_commit_seq {
-                    assert_eq!(new_rec.consumed_commit_seq, Some(seq));
+                if let Some(seq) = old_rec.consumed_commit_seq() {
+                    assert_eq!(new_rec.consumed_commit_seq(), Some(seq));
                 }
             }
         }
@@ -337,7 +337,7 @@ fn assert_step_invariants(
         assert!(
             current
                 .generation(record.generation)
-                .is_some_and(|rec| rec.dispatch.is_none())
+                .is_some_and(|rec| rec.dispatch().is_none())
         );
     }
     if matches!(record.kind, OutboxRecordKind::Requested { .. })

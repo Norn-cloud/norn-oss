@@ -751,7 +751,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 let prior: Vec<u64> = ledger
                     .prior_generations()
                     .iter()
-                    .filter_map(|(gen_id, rec)| rec.outcome.is_some().then_some(*gen_id))
+                    .filter_map(|(gen_id, rec)| rec.outcome().is_some().then_some(*gen_id))
                     .collect();
                 if !prior.is_empty() {
                     out.push((command_id, prior));

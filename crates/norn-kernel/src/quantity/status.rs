@@ -52,7 +52,7 @@ impl TryFrom<&str> for ReservationStatus {
             "posted" => Ok(Self::Posted),
             "void" => Ok(Self::Void),
             "expired" => Ok(Self::Expired),
-            _ => Err(QuantityError::Corrupt),
+            _unknown => Err(QuantityError::Corrupt),
         }
     }
 }

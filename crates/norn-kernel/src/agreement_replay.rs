@@ -228,14 +228,28 @@ impl<'a> CheckedLaw<'a> {
             return EvidenceKind::Unknown;
         }
         match &self.verdict {
-            Ok(()) if self.writers.iter().all(|candidate| {
-                outcomes.iter().any(|outcome| {
-                    outcome.writer == candidate.writer.id
-                        && matches!(&outcome.actual, Actual::Committed { change: Ok(change), .. } if change.conserved())
-                })
-            }) => EvidenceKind::CheckedProof,
-            Err(Failure::Unbalanced { .. }) if outcomes.iter().any(|outcome| outcome.checker_witness) => EvidenceKind::Refuted,
-            _ => EvidenceKind::Unknown,
+            Ok(())
+                if self.writers.iter().all(|candidate| {
+                    outcomes.iter().any(|outcome| {
+                        outcome.writer == candidate.writer.id
+                            && matches!(&outcome.actual, Actual::Committed { change: Ok(change), .. } if change.conserved())
+                    })
+                }) =>
+            {
+                EvidenceKind::CheckedProof
+            }
+            Err(Failure::Unbalanced { .. })
+                if outcomes.iter().any(|outcome| outcome.checker_witness) =>
+            {
+                EvidenceKind::Refuted
+            }
+            Ok(())
+            | Err(
+                Failure::Unbalanced { .. }
+                | Failure::Malformed
+                | Failure::Unknown(_)
+                | Failure::Aliased { .. },
+            ) => EvidenceKind::Unknown,
         }
     }
 
@@ -323,7 +337,9 @@ fn predict(
             Some(Modelled::Bool(false)) => {
                 return Ok(Prediction::GuardRefused(guard.as_str().to_owned()));
             }
-            _ => return Err("the precondition has no exact Boolean prediction".into()),
+            Some(Modelled::Number(_)) | None => {
+                return Err("the precondition has no exact Boolean prediction".into());
+            }
         }
     }
     let parameters: Option<Vec<_>> = candidate
@@ -418,7 +434,7 @@ where
     };
     match commit_action(host, catalog, call, authorizer) {
         Ok(ActionOutcome::Committed { record, .. }) => Actual::Committed {
-            rule_binding: record.rule_binding,
+            rule_binding: record.attribution.rule_binding,
             change: load_facts(host, keys).and_then(|after| measure(coordinates, &before, &after)),
         },
         Ok(ActionOutcome::Replayed { .. }) => Actual::Replayed,
@@ -539,7 +555,8 @@ fn compare(prediction: &Result<Prediction, String>, actual: &Actual) -> Agreemen
                         == Some(*predicted)
                 })
         }
-        _ => false,
+        (Ok(Prediction::Commit { .. }), Actual::Refused { .. })
+        | (Ok(Prediction::GuardRefused(_)), Actual::Committed { .. }) => false,
     };
     if matches {
         Agreement::Matches

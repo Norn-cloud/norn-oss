@@ -384,7 +384,7 @@ pub(crate) fn load_dispatch_proof<E: SqlEngine>(
     for (_, records) in epochs.iter().rev() {
         let ledger = replay_records(records)?;
         if let Some(gen_rec) = ledger.generation(generation) {
-            return Ok(gen_rec.dispatch);
+            return Ok(gen_rec.dispatch());
         }
     }
     Ok(None)
@@ -445,7 +445,7 @@ pub(crate) fn record_enqueue<E: SqlEngine>(
     if command.generation < ledger.active_generation() {
         return Ok(EnqueueAction::Noop);
     }
-    if ledger.active().consumed_commit_seq.is_some() && ledger.compensation().is_none() {
+    if ledger.active().consumed_commit_seq().is_some() && ledger.compensation().is_none() {
         if queue != ledger.queue() && !legacy_outbox {
             return Err(refused(OutboxLedgerRefusal::QueueChanged.to_string()));
         }
@@ -586,7 +586,7 @@ pub(crate) fn record_active_outcome<E: SqlEngine>(
     };
     let meta_fence = RestoreFence::load(conn, command_id)?;
     let mut ledger = replay_epoch_with_fence(last_records, meta_fence)?.ledger;
-    let (evidence, commit_seq) = if let Some(proof) = ledger.active().dispatch {
+    let (evidence, commit_seq) = if let Some(proof) = ledger.active().dispatch() {
         (
             OutcomeEvidence::DispatchProof { proof },
             proof.claim_commit_seq,
@@ -644,7 +644,7 @@ pub(crate) fn try_attach_late_outcome<E: SqlEngine>(
         if !is_prior {
             return Ok(None);
         }
-        let Some(proof) = gen_rec.dispatch else {
+        let Some(proof) = gen_rec.dispatch() else {
             return Ok(None);
         };
         let record = OutboxRecord {
@@ -951,10 +951,10 @@ pub(crate) fn pending_late_dispatch_proof<E: SqlEngine>(
             continue;
         };
         let is_prior = *epoch < *last_epoch || generation < ledger.active_generation();
-        if !is_prior || gen_rec.outcome.is_some() {
+        if !is_prior || gen_rec.outcome().is_some() {
             return Ok(None);
         }
-        return Ok(gen_rec.dispatch);
+        return Ok(gen_rec.dispatch());
     }
     Ok(None)
 }

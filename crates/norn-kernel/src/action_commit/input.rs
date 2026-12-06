@@ -441,10 +441,7 @@ fn prepare_action_input_inner<'a, X>(
             &DerivationEvalEnv {
                 action,
                 effective_input: &effective_input,
-                actor,
-                now,
-                slice: None,
-                catalog_env: None,
+                stage: DerivationStage::PreSlice { actor, now },
             },
             index,
             derivation,
@@ -658,13 +655,26 @@ fn action_derivation_context<X>(
     Ok(context)
 }
 
+/// Phase of ordered action-input derivation evaluation.
+pub(super) enum DerivationStage<'a> {
+    /// Pre-slice input preparation: no loaded slice or catalog environment.
+    PreSlice {
+        actor: Option<&'a str>,
+        now: Option<LogicalTime>,
+    },
+    /// Post-slice evaluation: actor, commit clock, and loaded slice are all bound.
+    PostSlice {
+        actor: &'a str,
+        now: LogicalTime,
+        slice: &'a LoadedActionSlice,
+        catalog_env: Option<&'a norn_expr::ZenTypeEnv>,
+    },
+}
+
 pub(super) struct DerivationEvalEnv<'a> {
     pub(super) action: &'a ActionRoot,
     pub(super) effective_input: &'a JsonObject,
-    pub(super) actor: Option<&'a str>,
-    pub(super) now: Option<LogicalTime>,
-    pub(super) slice: Option<&'a LoadedActionSlice>,
-    pub(super) catalog_env: Option<&'a norn_expr::ZenTypeEnv>,
+    pub(super) stage: DerivationStage<'a>,
 }
 
 pub(super) fn prepare_action_derivation<X>(
@@ -679,24 +689,33 @@ pub(super) fn prepare_action_derivation<X>(
         expression: derivation.expression.as_str().to_owned(),
         reason,
     };
+    let (actor, now, slice) = match eval_env.stage {
+        DerivationStage::PreSlice { actor, now } => (actor, now, None),
+        DerivationStage::PostSlice {
+            actor, now, slice, ..
+        } => (Some(actor), Some(now), Some(slice)),
+    };
     let context = action_derivation_context(
         eval_env.action,
         eval_env.effective_input,
-        eval_env.actor,
-        eval_env.now,
-        eval_env.slice,
+        actor,
+        now,
+        slice,
         derivation,
     )?;
     let expression =
         Expression::compile(derivation.expression.as_str()).map_err(|e| fail(e.to_string()))?;
-    let env = if eval_env.slice.is_some() {
-        norn_expr::schema::action_slice_derivation_environment(
-            eval_env.action,
-            eval_env.catalog_env,
-            completed,
-        )
-    } else {
-        norn_expr::schema::action_derivation_environment(eval_env.action, completed)
+    let env = match eval_env.stage {
+        DerivationStage::PreSlice { .. } => {
+            norn_expr::schema::action_derivation_environment(eval_env.action, completed)
+        }
+        DerivationStage::PostSlice { catalog_env, .. } => {
+            norn_expr::schema::action_slice_derivation_environment(
+                eval_env.action,
+                catalog_env,
+                completed,
+            )
+        }
     }
     .map_err(&fail)?;
     let expected = action_derivation_destination(eval_env.action, derivation, &env);

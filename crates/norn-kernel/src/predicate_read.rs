@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::cell_host::{FactKey, FactVersion, JsonObject, JsonValue, ObjectTypeName};
 use crate::{CommitError, CommitModel, CommitView};
@@ -40,6 +40,45 @@ pub enum PredicateWindowKind {
     Timestamp,
 }
 
+/// Whether one edge of a [`PredicateWindow`] includes values equal to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WindowBound {
+    /// Values equal to the edge are excluded (`>` / `<`).
+    Exclusive,
+    /// Values equal to the edge match (`>=` / `<=`).
+    Inclusive,
+}
+
+impl WindowBound {
+    /// Construct a [`WindowBound`] from a boolean inclusivity flag.
+    #[must_use]
+    pub const fn from_inclusive(inclusive: bool) -> Self {
+        if inclusive {
+            Self::Inclusive
+        } else {
+            Self::Exclusive
+        }
+    }
+
+    /// Whether values equal to the edge match.
+    #[must_use]
+    pub const fn is_inclusive(self) -> bool {
+        matches!(self, Self::Inclusive)
+    }
+}
+
+impl Serialize for WindowBound {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(self.is_inclusive())
+    }
+}
+
+impl<'de> Deserialize<'de> for WindowBound {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        bool::deserialize(deserializer).map(Self::from_inclusive)
+    }
+}
+
 /// A window over one date or timestamp property. Both edges and their
 /// inclusivity are explicit.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -54,9 +93,11 @@ pub struct PredicateWindow {
     /// The end edge.
     pub end: String,
     /// Whether a value equal to `start` matches.
-    pub start_inclusive: bool,
+    #[serde(rename = "startInclusive")]
+    pub start_bound: WindowBound,
     /// Whether a value equal to `end` matches.
-    pub end_inclusive: bool,
+    #[serde(rename = "endInclusive")]
+    pub end_bound: WindowBound,
 }
 
 /// Which objects a predicate read selects: every live object whose concrete
@@ -224,15 +265,13 @@ impl PredicateWindow {
         else {
             return false;
         };
-        let after_start = if self.start_inclusive {
-            value >= start
-        } else {
-            value > start
+        let after_start = match self.start_bound {
+            WindowBound::Inclusive => value >= start,
+            WindowBound::Exclusive => value > start,
         };
-        let before_end = if self.end_inclusive {
-            value <= end
-        } else {
-            value < end
+        let before_end = match self.end_bound {
+            WindowBound::Inclusive => value <= end,
+            WindowBound::Exclusive => value < end,
         };
         after_start && before_end
     }

@@ -512,10 +512,7 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
                 );
                 assert_eq!((&record.input, &record.turn), (&req.input, &req.turn.id));
                 assert_eq!(
-                    (
-                        record.action_artifact_id.as_deref(),
-                        record.action_version.as_deref()
-                    ),
+                    (record.action_artifact_id(), record.action_version()),
                     (Some("fixture.action"), Some("0.1.0"))
                 );
                 let e = c.ledger().last().unwrap();

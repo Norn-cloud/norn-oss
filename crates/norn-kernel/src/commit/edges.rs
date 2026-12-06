@@ -1,4 +1,5 @@
 use super::PostState;
+use super::overlay_core::{EdgeDelta, EdgeMutation, EdgePresence, edge_delta};
 use super::pre::{MAX_LINK_READ_BYTES, MAX_LINK_READ_TARGETS};
 use crate::cell_host::{CellCommit, CommitError, FactKey, FactMutation, LinkKey, LinkMutation};
 use crate::commit_check::CommitView;
@@ -179,8 +180,9 @@ pub(super) fn check_acyclic_links<E, C, T, V: CommitView + ?Sized>(
                 if changed.source != node || changed.link != key.link {
                     continue;
                 }
-                match super::overlay_core::edge_delta(outgoing.contains(changed), *add) {
-                    super::overlay_core::EdgeDelta::Insert => {
+                let before = EdgePresence::from_live(outgoing.contains(changed));
+                match edge_delta(before, EdgeMutation::from_add(*add)) {
+                    EdgeDelta::Insert => {
                         charge_acyclic_bytes(
                             &mut remaining_bytes,
                             &key.source,
@@ -188,10 +190,10 @@ pub(super) fn check_acyclic_links<E, C, T, V: CommitView + ?Sized>(
                         )?;
                         outgoing.insert(changed.clone());
                     }
-                    super::overlay_core::EdgeDelta::Remove => {
+                    EdgeDelta::Remove => {
                         outgoing.remove(changed);
                     }
-                    super::overlay_core::EdgeDelta::Keep => {}
+                    EdgeDelta::Keep => {}
                 }
             }
             if outgoing.len() > remaining.saturating_sub(pending.len()) {

@@ -33,7 +33,7 @@ fn slice_identity(
     let mut read = read.into_iter();
     match (read.next(), read.next()) {
         (Some(only), None) => only.clone(),
-        _ => key,
+        (Some(_) | None, Some(_)) | (None, None) => key,
     }
 }
 
@@ -327,8 +327,9 @@ fn transition_property<X>(
                 })
                 .map(|declared| declared.to),
             transition_id: transition.as_str().to_owned(),
-            immutable_checked: true,
-            permitted: checked.as_ref().is_some_and(Result::is_ok),
+            verdict: crate::action_commit::trace::LifecycleTransitionVerdict::from_permitted(
+                checked.as_ref().is_some_and(Result::is_ok),
+            ),
         });
     }
     let (declared, from) = resolved?;

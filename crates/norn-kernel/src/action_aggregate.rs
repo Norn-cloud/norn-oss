@@ -14,7 +14,7 @@ use norn_ir::{ActionAggregateInput, AggregateWindow, ObjectTypeName, PropertyId,
 
 use crate::cell_host::{JsonObject, JsonValue};
 use crate::decision_commit::TypeCatalog;
-use crate::predicate_read::{PredicateQuery, PredicateWindow, PredicateWindowKind};
+use crate::predicate_read::{PredicateQuery, PredicateWindow, PredicateWindowKind, WindowBound};
 
 /// The predicate `aggregate` reads for this call's effective input.
 ///
@@ -90,8 +90,8 @@ pub(crate) fn build_predicate_query(
                 kind,
                 start: edge(&window.start)?,
                 end: edge(&window.end)?,
-                start_inclusive: window.start_inclusive,
-                end_inclusive: window.end_inclusive,
+                start_bound: WindowBound::from_inclusive(window.start_inclusive),
+                end_bound: WindowBound::from_inclusive(window.end_inclusive),
             })
         })
         .transpose()?;

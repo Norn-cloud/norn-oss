@@ -246,14 +246,12 @@ pub(crate) fn prepare_candidate<H>(
 where
     H: CellHost + ?Sized,
 {
-    let generated_property = match key_properties {
-        [property] => property.clone(),
-        _ => {
-            return Err(invalid(
-                "the naming series must generate one text key property",
-            ));
-        }
+    let [property] = key_properties else {
+        return Err(invalid(
+            "the naming series must generate one text key property",
+        ));
     };
+    let generated_property = property.clone();
     validate_scope(declaration, scope).map_err(invalid)?;
     let width = counter_width(&declaration.pattern).map_err(invalid)?;
     let max = counter_max(width).ok_or_else(|| invalid("counter width is unsupported"))?;
@@ -375,10 +373,10 @@ where
 }
 
 pub(crate) fn generated_property(key: &KeySpec) -> Result<PropertyId, String> {
-    match key.properties.as_slice() {
-        [property] => Ok(property.clone()),
-        _ => Err("the naming series must generate one text key property".to_owned()),
-    }
+    let [property] = key.properties.as_slice() else {
+        return Err("the naming series must generate one text key property".to_owned());
+    };
+    Ok(property.clone())
 }
 
 pub(crate) fn counter_width(pattern: &str) -> Result<u8, String> {
@@ -595,7 +593,14 @@ fn counter_values(
 fn counter_current(values: &JsonObject) -> Option<u64> {
     match values.get("current") {
         Some(RuntimeValue::Number(value)) => value.to_string().parse().ok(),
-        _ => None,
+        None
+        | Some(
+            RuntimeValue::Null
+            | RuntimeValue::Bool(_)
+            | RuntimeValue::String(_)
+            | RuntimeValue::Array(_)
+            | RuntimeValue::Object(_),
+        ) => None,
     }
 }
 

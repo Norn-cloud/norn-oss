@@ -1,5 +1,7 @@
 //! Canonical identity indexes shared by every reader of the proposed state.
-use super::overlay_core::{EdgeDelta, RowChange, RowSource, edge_delta, resolve};
+use super::overlay_core::{
+    EdgeDelta, EdgeMutation, EdgePresence, RowChange, RowSource, edge_delta, resolve,
+};
 use crate::cell_host::{
     CellCommit, CommitError, CommitVersions, FactKey, FactMutation, FactVersion, FactWrite,
     JsonObject, LinkKey, LinkMutation, LinkWrite, WrittenLinkVersion, WrittenVersion,
@@ -505,7 +507,10 @@ impl<'c, 'a, V: CommitView + ?Sized> Projection<'c, 'a, V> {
         let before = self.incident_before(&object)?;
         let mut live = (*before).clone();
         for (key, add) in changes {
-            match edge_delta(live.contains(key), *add) {
+            match edge_delta(
+                EdgePresence::from_live(live.contains(key)),
+                EdgeMutation::from_add(*add),
+            ) {
                 EdgeDelta::Keep => {}
                 EdgeDelta::Insert => {
                     live.insert(key.clone());

@@ -25,8 +25,9 @@ use std::convert::Infallible;
 use norn_kernel::action::{
     ActionAuthorityState, ActionRejection, ActionTransitionCommitted, AuthorizedActionRequest,
     AuthorizedActionShell, AuthorizedActionState, AuthorizedBinding, AuthorizedOutcome,
-    AuthorizedRejection, OwnerExpectation, ResultingVersion, TransitionBinding, VersionedAction,
-    VersionedActionRequest, VersionedOutcome, decide_authorized, decide_versioned,
+    AuthorizedRejection, OwnerExpectation, ResultingVersion, TransitionBinding,
+    TransitionIdOwnership, VersionedAction, VersionedActionRequest, VersionedOutcome,
+    decide_authorized, decide_versioned,
 };
 use norn_kernel::{
     CommitId, Decider, Entropy, EnvelopeLimits, LogicalTime, Observations, World, WorldId, step,
@@ -611,10 +612,14 @@ struct AuthorizedCase {
 }
 
 fn authorized_case() -> BoxedStrategy<AuthorizedCase> {
+    let ownership = prop_oneof![
+        Just(TransitionIdOwnership::Available),
+        (0_u8..2).prop_map(|tag| TransitionIdOwnership::Authorized(authorized_binding(tag))),
+        Just(TransitionIdOwnership::AuthorityProtocol),
+        Just(TransitionIdOwnership::LegacyVersionedProtocol),
+    ];
     (
-        prop::option::of(0_u8..2),
-        any::<bool>(),
-        any::<bool>(),
+        ownership,
         prop::option::of(prop_oneof![0_u64..3, Just(u64::MAX)]),
         0_u8..2,
         prop_oneof![0_u64..3, Just(u64::MAX)],
@@ -622,22 +627,18 @@ fn authorized_case() -> BoxedStrategy<AuthorizedCase> {
         prop::bool::weighted(0.8),
     )
         .prop_map(
-            |(existing, authority, versioned, last, tag, time, integrity, authorization)| {
-                AuthorizedCase {
-                    state: AuthorizedActionState {
-                        existing: existing.map(authorized_binding),
-                        used_by_authority_protocol: authority,
-                        used_by_versioned_protocol: versioned,
-                        last_commit_logical_time: last,
-                    },
-                    request: AuthorizedActionRequest {
-                        transition_id: "t".into(),
-                        binding: authorized_binding(tag),
-                        commit_logical_time: time,
-                    },
-                    integrity,
-                    authorization,
-                }
+            |(transition, last, tag, time, integrity, authorization)| AuthorizedCase {
+                state: AuthorizedActionState {
+                    transition,
+                    last_commit_logical_time: last,
+                },
+                request: AuthorizedActionRequest {
+                    transition_id: "t".into(),
+                    binding: authorized_binding(tag),
+                    commit_logical_time: time,
+                },
+                integrity,
+                authorization,
             },
         )
         .boxed()
@@ -676,19 +677,17 @@ fn authorized_laws(decide: AuthorizedFn, case: &AuthorizedCase) -> Result<(), Te
         );
         match outcome {
             AuthorizedOutcome::Replay => prop_assert!(
-                case.state
-                    .existing
-                    .as_ref()
-                    .is_some_and(|existing| existing.matches(&case.request.binding))
-                    && first.log == ["verify", "authorize"]
+                matches!(
+                    &case.state.transition,
+                    TransitionIdOwnership::Authorized(existing)
+                        if existing.matches(&case.request.binding)
+                ) && first.log == ["verify", "authorize"]
                     && case.integrity,
                 "law violated (re-authorization): replayed an unmatched or unverified receipt (log {:?})",
                 first.log
             ),
             AuthorizedOutcome::Proceed(()) => prop_assert!(
-                case.state.existing.is_none()
-                    && !case.state.used_by_authority_protocol
-                    && !case.state.used_by_versioned_protocol,
+                matches!(case.state.transition, TransitionIdOwnership::Available),
                 "law violated (re-authorization): proceeded on a transition id another protocol owns"
             ),
         }

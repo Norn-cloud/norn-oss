@@ -119,7 +119,7 @@ fn parse_owned_row_op<X>(
                 usize::try_from(collection_definition.max_rows.0).unwrap_or(usize::MAX);
             parse_owned_row_reorder(collection, object, collection_limit.min(slice_limit))
         }
-        _ => Err(invalid_row_ops()),
+        _other => Err(invalid_row_ops()),
     }
 }
 
@@ -535,15 +535,14 @@ fn evaluate_row_expression<X>(
     let expression = Expression::compile(source).map_err(|error| invalid(error.to_string()))?;
     let attempt = remaining_fuel
         .spend(|budget| expression.evaluate_admitted_metered(context, budget, env, expected));
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
-    )]
-    let evaluated = attempt.result.map_err(|error| match error {
-        norn_expr::ExprError::BudgetExhausted { .. } => ActionRefusal::ExpressionBudgetExceeded {
-            limit: remaining_fuel.limit(),
-        },
-        _ => invalid(error.to_string()),
+    let evaluated = attempt.result.map_err(|error| {
+        if matches!(error, norn_expr::ExprError::BudgetExhausted { .. }) {
+            ActionRefusal::ExpressionBudgetExceeded {
+                limit: remaining_fuel.limit(),
+            }
+        } else {
+            invalid(error.to_string())
+        }
     })?;
     Ok(evaluated.into_value())
 }
@@ -780,25 +779,25 @@ where
 
     let expected_parent =
         input_version::<H::Error>(&preparation.effective_input, parent_version_field)?;
-    let parent_values = match preparation.effective_input.get(parent_values_field) {
-        Some(JsonValue::Object(values)) => values.clone(),
-        _ => {
-            return Err(ActionRefusal::InvalidInput {
-                field: parent_values_field.to_owned(),
-            });
-        }
+    let Some(JsonValue::Object(parent_values)) =
+        preparation.effective_input.get(parent_values_field)
+    else {
+        return Err(ActionRefusal::InvalidInput {
+            field: parent_values_field.to_owned(),
+        });
     };
-    let delete_parent = match parent_delete_field {
-        None => false,
-        Some(field) => match preparation.effective_input.get(field) {
-            None => false,
-            Some(JsonValue::Bool(delete)) => *delete,
-            _ => {
-                return Err(ActionRefusal::InvalidInput {
-                    field: field.to_owned(),
-                });
-            }
-        },
+    let parent_values = parent_values.clone();
+    let delete_parent = if let Some(field) = parent_delete_field
+        && let Some(raw) = preparation.effective_input.get(field)
+    {
+        let JsonValue::Bool(delete) = raw else {
+            return Err(ActionRefusal::InvalidInput {
+                field: field.to_owned(),
+            });
+        };
+        *delete
+    } else {
+        false
     };
     if delete_parent && !parent_values.is_empty() {
         return Err(ActionRefusal::InvalidInput {
@@ -1059,10 +1058,11 @@ where
     );
     let record = ActionCallRecord {
         action_id: call.action.action_id.clone(),
-        action_artifact_id: Some(call.action_artifact_id.to_owned()),
-        action_version: Some(call.action_version.to_owned()),
-        effect_kind: Some(ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS.to_owned()),
-        rule_binding: None,
+        attribution: super::types::ActionCallAttribution::for_call(
+            call,
+            ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS,
+            None,
+        ),
         object: target.clone(),
         input: call.input.clone(),
         effective_input: preparation.recorded_effective_input(),
