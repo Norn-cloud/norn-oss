@@ -59,7 +59,7 @@ pub(super) fn preflight_reparented_roots<E: SqlEngine>(
             .first()
             .copied()
             .ok_or_else(|| refused(format!("candidate root table for `{name}` is unavailable")))?;
-        check_reparent_scan_budget(engine, name, &old.table)?;
+        check_reparent_scan_budget(engine, name, old)?;
         check_version_collision(engine, name, new_root.object_type.as_str())?;
         check_reparent_columns(
             engine,
@@ -86,16 +86,31 @@ pub(super) fn preflight_reparented_roots<E: SqlEngine>(
 fn check_reparent_scan_budget<E: SqlEngine>(
     engine: &E,
     object_type: &str,
-    table: &str,
+    old: &norn_projections::ObjectTable,
 ) -> Result<(), CellError> {
     let limit = i64::try_from(CONTRACT_SCAN_ROW_LIMIT.saturating_add(1)).unwrap_or(i64::MAX);
+    let mut quoted_cols = vec![
+        quote_identifier(WORLD_COLUMN),
+        quote_identifier(ID_COLUMN),
+        quote_identifier(TYPE_COLUMN),
+    ];
+    if old.has_overflow {
+        quoted_cols.push(quote_identifier(OVERFLOW_COLUMN));
+    }
+    for col in &old.columns {
+        if let Some(column) = col.column.as_deref() {
+            quoted_cols.push(quote_identifier(column));
+        }
+    }
+    let inner_cols = quoted_cols.join(", ");
+    let byte_terms: Vec<String> = quoted_cols
+        .iter()
+        .map(|col| format!("COALESCE(octet_length({col}), 0)"))
+        .collect();
     let sql = format!(
-        "SELECT COUNT(*), COALESCE(SUM({MIGRATION_SCAN_ROW_OVERHEAD_BYTES} + COALESCE(octet_length({}), 0) + COALESCE(octet_length({}), 0)), 0) FROM (SELECT {}, {} FROM {} LIMIT ?1)",
-        quote_identifier(WORLD_COLUMN),
-        quote_identifier(ID_COLUMN),
-        quote_identifier(WORLD_COLUMN),
-        quote_identifier(ID_COLUMN),
-        quote_identifier(table),
+        "SELECT COUNT(*), COALESCE(SUM({MIGRATION_SCAN_ROW_OVERHEAD_BYTES} + {}), 0) FROM (SELECT {inner_cols} FROM {} LIMIT ?1)",
+        byte_terms.join(" + "),
+        quote_identifier(&old.table),
     );
     let (rows, bytes): (i64, i64) =
         engine.query_row(&sql, params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -287,11 +302,23 @@ pub(super) fn apply_reparented_roots<E: SqlEngine>(
     candidate: &Model,
     candidate_catalog: &EffectiveCatalog,
 ) -> Result<(), CellError> {
+    let mut promoted: Vec<(usize, &norn_projections::ObjectTable)> = Vec::new();
     for old in &previous.schema().object_tables {
         let name = old.object_type.as_str();
-        if !is_reparented_root(previous, candidate, name) {
-            continue;
+        if is_reparented_root(previous, candidate, name) {
+            promoted.push((candidate.tables(name)?.len(), old));
         }
+    }
+    promoted.sort_by(|left, right| {
+        left.0.cmp(&right.0).then_with(|| {
+            left.1
+                .object_type
+                .as_str()
+                .cmp(right.1.object_type.as_str())
+        })
+    });
+    for (_, old) in promoted {
+        let name = old.object_type.as_str();
         let new_table = candidate.table(name)?;
         let candidate_tables = candidate.tables(name)?;
         let new_root = candidate_tables

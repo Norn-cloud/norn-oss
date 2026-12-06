@@ -178,11 +178,19 @@ impl CheckCtx<'_> {
                 .consumption
                 .effective_object_consumption(&target);
             if consumption >= ConsumptionMode::Affine {
+                let action_id_unique = self
+                    .ux
+                    .action_bindings
+                    .iter()
+                    .filter(|other| other.action.id == binding.action.id)
+                    .count()
+                    == 1;
                 let covered = self.ux.semantic_anchors.iter().any(|anchor| {
                     matches!(
                         anchor,
                         UiSemanticAnchor::ActionTrigger { action_id, .. }
-                            if action_id == &binding.binding_id || action_id == &binding.action.id
+                            if action_id == &binding.binding_id
+                                || (action_id_unique && action_id == &binding.action.id)
                     )
                 });
                 if !covered {
@@ -289,9 +297,7 @@ impl CheckCtx<'_> {
 
     fn matches_object(&self, anchor_obj: &str, target: &str) -> bool {
         let resolved = self.ontology.resolve_object_name(anchor_obj);
-        resolved == target
-            || self.ontology.is_subtype_of(target, &resolved)
-            || self.ontology.is_subtype_of(&resolved, target)
+        resolved == target || self.ontology.is_subtype_of(target, &resolved)
     }
 
     fn has_approval_anchor(&self, target: &str) -> bool {
@@ -599,7 +605,7 @@ fn has_raw_payload_access(stripped: &str) -> bool {
     {
         return true;
     }
-    accesses_member(stripped, "payload") && contains_ident(stripped, "input")
+    accesses_receiver_member(stripped, "input", "payload")
 }
 
 fn client_side_aggregation(stripped: &str) -> Option<&'static str> {
@@ -634,6 +640,40 @@ fn contains_ident(src: &str, ident: &str) -> bool {
             .is_some_and(is_ident_byte);
         if left_ok && right_ok {
             return true;
+        }
+    }
+    false
+}
+
+fn accesses_receiver_member(src: &str, receiver: &str, member: &str) -> bool {
+    let bytes = src.as_bytes();
+    let recv_len = receiver.len();
+    let mem_len = member.len();
+    for (idx, _) in src.match_indices(receiver) {
+        let left_ok = idx == 0
+            || !bytes
+                .get(idx.saturating_sub(1))
+                .copied()
+                .is_some_and(|b| is_ident_byte(b) || b == b'.');
+        if !left_ok {
+            continue;
+        }
+        let after_recv = src
+            .get(idx.saturating_add(recv_len)..)
+            .unwrap_or("")
+            .trim_start();
+        let after_dot = after_recv
+            .strip_prefix("?.")
+            .or_else(|| after_recv.strip_prefix('.'));
+        let Some(after_dot) = after_dot else {
+            continue;
+        };
+        let rest = after_dot.trim_start();
+        if let Some(tail) = rest.strip_prefix(member) {
+            let right_ok = !tail.as_bytes().first().copied().is_some_and(is_ident_byte);
+            if right_ok && mem_len > 0 {
+                return true;
+            }
         }
     }
     false

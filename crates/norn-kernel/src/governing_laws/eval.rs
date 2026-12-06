@@ -82,19 +82,11 @@ fn bind_links(
         let mut items = Vec::with_capacity(found.len());
         let mut rows = Vec::with_capacity(found.len());
         for item in found {
-            let short_pin = format!("{role}/{}", item.key.key);
-            let pin_key = if bound.pinned.contains_key(&short_pin) {
-                format!("{role}/{}/{}", item.key.object_type.as_str(), item.key.key)
-            } else {
-                short_pin
-            };
+            let ty = item.key.object_type.as_str();
+            let pin_key = format!("{role}/{}:{ty}/{}", ty.len(), item.key.key);
             bound.pinned.insert(
                 pin_key,
-                norn_ir::FactRef::new(
-                    item.key.object_type.as_str(),
-                    item.key.key.clone(),
-                    item.version,
-                ),
+                norn_ir::FactRef::new(ty, item.key.key.clone(), item.version),
             );
             items.push(expr_object(&item.values)?);
             rows.push(item.values);

@@ -356,7 +356,8 @@ fn reverse_traits_and_raw_escapes() -> TestResult {
         &json!({
             "actionPlacements": [
                 { "placementId": "p1", "bindingId": "b", "label": { "en": "Sum" }, "location": "toolbar", "order": 1, "selectionInputMapping": {}, "confirmation": { "severity": "safe", "strength": "none" }, "enabledWhen": { "expression": "sum(input.selection) > 0", "inputs": {} } },
-                { "placementId": "p2", "bindingId": "b", "label": { "en": "Raw" }, "location": "toolbar", "order": 2, "selectionInputMapping": {}, "confirmation": { "severity": "safe", "strength": "none" }, "enabledWhen": { "expression": "input.rawPayload != null", "inputs": {} } }
+                { "placementId": "p2", "bindingId": "b", "label": { "en": "Raw" }, "location": "toolbar", "order": 2, "selectionInputMapping": {}, "confirmation": { "severity": "safe", "strength": "none" }, "enabledWhen": { "expression": "input.payload != null", "inputs": {} } },
+                { "placementId": "p3", "bindingId": "b", "label": { "en": "Typed" }, "location": "toolbar", "order": 3, "selectionInputMapping": {}, "confirmation": { "severity": "safe", "strength": "none" }, "enabledWhen": { "expression": "input.record.payload == \"ready\"", "inputs": {} } }
             ]
         }),
     )?;

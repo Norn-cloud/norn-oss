@@ -1178,19 +1178,24 @@ fn check_effective_storage_owners(previous: &Model, candidate: &Model) -> Result
         if !candidate.has_type(name) {
             continue;
         }
-        if !reparent::is_reparented_root(previous, candidate, name) {
-            for old_column in previous.columns(name)? {
-                let property = old_column.column.property.as_str();
-                let Ok(new_column) = candidate.column(name, property) else {
-                    continue;
-                };
-                if old_column.table.table != new_column.table.table
-                    || old_column.column.column != new_column.column.column
-                {
-                    return Err(refused(format!(
-                        "effective property `{name}.{property}` changes physical storage owner or encoding"
-                    )));
-                }
+        for old_column in previous.columns(name)? {
+            if reparent::is_reparented_root(
+                previous,
+                candidate,
+                old_column.table.object_type.as_str(),
+            ) {
+                continue;
+            }
+            let property = old_column.column.property.as_str();
+            let Ok(new_column) = candidate.column(name, property) else {
+                continue;
+            };
+            if old_column.table.table != new_column.table.table
+                || old_column.column.column != new_column.column.column
+            {
+                return Err(refused(format!(
+                    "effective property `{name}.{property}` changes physical storage owner or encoding"
+                )));
             }
         }
         for old_link_table in &previous.schema().link_tables {

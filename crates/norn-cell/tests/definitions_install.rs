@@ -22,8 +22,8 @@ use norn_cell::{
     KnowledgeCutoff, LedgerHead, LinkChange, MAIN_WORLD, Model, StoreOptions,
 };
 use norn_ir::{
-    ArtifactEnvelope, FactChange, ObjectTypeName, PropertyAdditivity, PropertyConstraints,
-    PropertyId, PropertyType, ResourceLimitProfile, RuntimeValue as Value, WholeNumber,
+    ArtifactEnvelope, FactChange, ObjectTypeName, PropertyId, ResourceLimitProfile,
+    RuntimeValue as Value, WholeNumber,
 };
 use norn_kernel::{LogicalTime, OWNED_ROWS_TYPE};
 use norn_projections::sqlite_ddl::{VERSION_COLUMN, quote_identifier};
@@ -31,7 +31,7 @@ use norn_testkit::expect_test::expect;
 use norn_testkit::hegel;
 use serde_json::{Value as Json, json};
 
-use super::builders::{delete_row, put_row, writes_batch};
+use super::builders::{add_link, delete_row, put_row, writes_batch};
 use super::common::delegate_sql_engine;
 
 #[path = "definitions_install/observations.rs"]
@@ -326,16 +326,7 @@ fn governing_law_input(expression: &str, at: u64) -> (Model, InstalledDefinition
     let plain = model(false);
     let mut input = install_input("governing-laws", at, &plain);
     let mut arts: Vec<ArtifactEnvelope> = serde_json::from_str(&input.canonical_set).expect("arts");
-    arts.push(serde_json::from_value(json!({
-        "irVersion":"0.1","artifactId":"defs.name.law","kind":"law","namespace":"defs","name":"name",
-        "version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},
-        "dependencies":[{"artifactId":"defs.Item.entity","kind":"entity","version":"0.1.0","required":true}],
-        "provenance":{"source":"authoring_sdk"},
-        "payload":{"lawVersion":"0.1","id":"defs.name","owner":"defs.controls","severity":"error",
-            "rationale":"Observed names meet the declared contract","provenance":{"source":"authoring_sdk"},
-            "subject":"defs.Item","scope":{"root":{"kind":"entity","id":"defs.Item"},"objectTypes":["defs.Item"]},
-            "modality":{"kind":"always"},"response":{"kind":"predicate","expression":expression}}
-    })).expect("law"));
+    arts.push(serde_json::from_value(json!({"irVersion":"0.1","artifactId":"defs.name.law","kind":"law","namespace":"defs","name":"name","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"defs.Item.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","id":"defs.name","owner":"defs.controls","severity":"error","rationale":"Observed names meet the declared contract","provenance":{"source":"authoring_sdk"},"subject":"defs.Item","scope":{"root":{"kind":"entity","id":"defs.Item"},"objectTypes":["defs.Item"]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":expression}}})).expect("law"));
     let findings = norn_checker::check_artifact_set(
         &arts,
         &norn_checker::EntityArtifactSetContext {
@@ -1174,23 +1165,59 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
     let mut s = seeded(&orig, "ext-v1");
     let rows = vec![
         json_fact("app.Owner", "o-1", json!({"name":"Legal"})),
-        json_fact("app.Policy", "p-1", json!({"id":"POL-1","title":"Retention","body":"Keep 7y"})),
-        json_fact("app.Policy", "p-2", json!({"id":"POL-2","title":"Access","body":"Least priv"})),
+        json_fact(
+            "app.Policy",
+            "p-1",
+            json!({"id":"POL-1","title":"Retention","body":"Keep 7y"}),
+        ),
+        json_fact(
+            "app.Policy",
+            "p-2",
+            json!({"id":"POL-2","title":"Access","body":"Least priv"}),
+        ),
     ];
-    seed_batch(&mut s, 2, MAIN_WORLD, rows, vec![add_link("app.Policy", "owner", "p-1", "o-1")]);
+    let links = vec![add_link("app.Policy", "owner", "p-1", "o-1")];
+    seed_batch(&mut s, 2, MAIN_WORLD, rows, links);
     let err = check_and_install(&mut s, &removed, 1, 3).expect_err("genuine removal must refuse");
-    assert!(matches!(&err, CellError::DefinitionMigrationRefused(m) if m.contains("removing property `app.Policy.body` would orphan stored values")), "{err}");
+    let orphan = "removing property `app.Policy.body` would orphan stored values";
+    assert!(
+        matches!(&err, CellError::DefinitionMigrationRefused(m) if m.contains(orphan)),
+        "{err}"
+    );
     check_and_install(&mut s, &extended, 1, 4).expect("adding extends must migrate cleanly");
     for ty in ["app.Policy", "gov.Norm"] {
         let p = s.obj(MAIN_WORLD, ty, "p-1").expect("p-1 readable");
         let g = |k| p.values.get(k).and_then(Value::as_str);
         assert_eq!((p.object_type.as_str(), p.version), ("app.Policy", 1));
-        assert_eq!((g("id"), g("title"), g("body"), g("norm_kind")), (Some("POL-1"), Some("Retention"), Some("Keep 7y"), Some("policy")));
+        let got = [g("id"), g("title"), g("body"), g("norm_kind")];
+        assert_eq!(got, ["POL-1", "Retention", "Keep 7y", "policy"].map(Some));
     }
-    assert!(s.read().link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1").expect("link").is_some());
-    let set = FactChange::Set { object_type: ObjectTypeName("app.Policy".into()), key: "p-1".into(), property: PropertyId("body".into()), value: Value::from("Keep 10y") };
-    s.commit(&CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: 5, facts: vec![set], ..CommitBatch::default() }).expect("update");
-    assert_eq!(s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated").version, 2);
+    assert!(
+        s.read()
+            .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1")
+            .expect("link")
+            .is_some()
+    );
+    let set = FactChange::Set {
+        object_type: ObjectTypeName("app.Policy".into()),
+        key: "p-1".into(),
+        property: PropertyId("body".into()),
+        value: Value::from("Keep 10y"),
+    };
+    let batch = CommitBatch {
+        world: MAIN_WORLD.into(),
+        scope: SCOPE.into(),
+        logical_time: 5,
+        facts: vec![set],
+        ..CommitBatch::default()
+    };
+    s.commit(&batch).expect("update");
+    assert_eq!(
+        s.obj(MAIN_WORLD, "app.Policy", "p-1")
+            .expect("updated")
+            .version,
+        2
+    );
     s.put_at(delete_row("app.Policy", "p-2"), 6);
     assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
 }

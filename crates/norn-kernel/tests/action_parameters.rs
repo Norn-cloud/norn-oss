@@ -61,57 +61,8 @@ fn decimal(text: &str) -> RuntimeValue {
 }
 
 fn types() -> Vec<ObjectTypeDef> {
-    serde_json::from_value(json!([
-        {
-            "name": "billing.NumericSetting",
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {"id": "setting_key", "type": {"kind": "text"}},
-                {"id": "value", "type": {"kind": "decimal", "scale": 4}},
-                {"id": "effective_from", "type": {"kind": "timestamp", "timezone": "utc"}},
-                {"id": "effective_to", "type": {"kind": "timestamp", "timezone": "utc"}, "constraints": {"nullable": true}},
-                {"id": "review_state", "type": {"kind": "text"}},
-                {"id": "org_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                {"id": "tenant_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                {"id": "workspace_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                {"id": "environment_id", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                {"id": "business_unit_id", "type": {"kind": "text"}, "constraints": {"nullable": true}}
-            ],
-            "identity": [{"name": "primary", "properties": ["id"]}]
-        },
-        {
-            "name": "billing.SettingRegistry",
-            "properties": [{"id": "id", "type": {"kind": "text"}}],
-            "identity": [{"name": "primary", "properties": ["id"]}],
-            "links": [
-                {"id": "settings", "target": "billing.NumericSetting", "cardinality": {"to": "many", "from": "many"}}
-            ]
-        },
-        {
-            "name": "billing.Invoice",
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {
-                    "id": "status",
-                    "type": {
-                        "kind": "enum",
-                        "values": [{"value": "draft"}, {"value": "posted"}]
-                    }
-                },
-                {"id": "net", "type": {"kind": "decimal", "scale": 2}},
-                {"id": "tax", "type": {"kind": "decimal", "scale": 2}},
-                {"id": "gross", "type": {"kind": "decimal", "scale": 2}}
-            ],
-            "identity": [{"name": "primary", "properties": ["id"]}],
-            "lifecycles": [{
-                "property": "status",
-                "initial": ["draft"],
-                "terminal": ["posted"],
-                "transitions": [{"id": "post", "from": ["draft"], "to": "posted"}]
-            }]
-        }
-    ]))
-    .expect("typed entities")
+    serde_json::from_str(r#"[{"name":"billing.NumericSetting","properties":[{"id":"id","type":{"kind":"text"}},{"id":"setting_key","type":{"kind":"text"}},{"id":"value","type":{"kind":"decimal","scale":4}},{"id":"effective_from","type":{"kind":"timestamp","timezone":"utc"}},{"id":"effective_to","type":{"kind":"timestamp","timezone":"utc"},"constraints":{"nullable":true}},{"id":"review_state","type":{"kind":"text"}},{"id":"org_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"tenant_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"workspace_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"environment_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"business_unit_id","type":{"kind":"text"},"constraints":{"nullable":true}}],"identity":[{"name":"primary","properties":["id"]}]},{"name":"billing.SettingRegistry","properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}],"links":[{"id":"settings","target":"billing.NumericSetting","cardinality":{"to":"many","from":"many"}}]},{"name":"billing.Invoice","properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"posted"}]}},{"id":"net","type":{"kind":"decimal","scale":2}},{"id":"tax","type":{"kind":"decimal","scale":2}},{"id":"gross","type":{"kind":"decimal","scale":2}}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["posted"],"transitions":[{"id":"post","from":["draft"],"to":"posted"}]}]}]"#)
+        .expect("typed entities")
 }
 
 fn setting_values(fixture: SettingFixture<'_>) -> JsonObject {
@@ -177,59 +128,13 @@ fn post_tax_action(default_from: Option<&str>, precedence: &serde_json::Value) -
         properties["default_setting_id"] = json!({"type": ["string", "null"]});
     }
 
-    serde_json::from_value(json!({
-        "actionId": "billing.invoice.post",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": properties,
-            "required": ["id", "registry_id", "effective_at"]
-        },
-        "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "slice": slice,
-        "preconditions": ["slice.tax.value >= 0"],
-        "synchronousRule": {"artifactId": "billing.invoice.compute_tax.rule", "version": "1.0.0"},
-        "writes": [{"entityKind": "billing.Invoice", "change": "modified"}],
-        "effectProgram": {
-            "kind": "fire_transition",
-            "objectKind": "billing.Invoice",
-            "objectIdField": "id",
-            "lifecycle": "status",
-            "transition": "post",
-            "entityArtifactId": "billing.Invoice.entity",
-            "entityArtifactVersion": "1.0.0"
-        }
-    }))
-    .expect("post tax action")
+    serde_json::from_value(json!({"actionId":"billing.invoice.post","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":["id","registry_id","effective_at"]},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":slice,"preconditions":["slice.tax.value >= 0"],"synchronousRule":{"artifactId":"billing.invoice.compute_tax.rule","version":"1.0.0"},"writes":[{"entityKind":"billing.Invoice","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectKind":"billing.Invoice","objectIdField":"id","lifecycle":"status","transition":"post","entityArtifactId":"billing.Invoice.entity","entityArtifactVersion":"1.0.0"}}))
+        .expect("post tax action")
 }
 
 fn setting_object_schema() -> serde_json::Value {
     let nullable_str = json!({"type": ["string", "null"]});
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "id": {"type": "string"},
-            "setting_key": {"type": "string"},
-            "value": {"type": "number"},
-            "effective_from": {"type": "string"},
-            "effective_to": nullable_str,
-            "review_state": {"type": "string"},
-            "org_id": nullable_str,
-            "tenant_id": nullable_str,
-            "workspace_id": nullable_str,
-            "environment_id": nullable_str,
-            "business_unit_id": nullable_str
-        },
-        "required": [
-            "id", "setting_key", "value", "effective_from", "effective_to",
-            "review_state", "org_id", "tenant_id", "workspace_id",
-            "environment_id", "business_unit_id"
-        ]
-    })
+    json!({"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"setting_key":{"type":"string"},"value":{"type":"number"},"effective_from":{"type":"string"},"effective_to":nullable_str,"review_state":{"type":"string"},"org_id":nullable_str,"tenant_id":nullable_str,"workspace_id":nullable_str,"environment_id":nullable_str,"business_unit_id":nullable_str},"required":["id","setting_key","value","effective_from","effective_to","review_state","org_id","tenant_id","workspace_id","environment_id","business_unit_id"]})
 }
 
 fn tax_rule_input_schema() -> serde_json::Value {
