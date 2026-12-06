@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_checker::{EntityArtifactSetContext, ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
@@ -465,4 +466,97 @@ pub mod proof {
         )?
         .quint(&source, &registry, bounds)
     }
+}
+
+fn advisory(
+    engine: &str,
+    check: &str,
+    findings: &[serde_json::Value],
+    scope: &serde_json::Value,
+) -> RefusalDiagnostic {
+    RefusalDiagnostic {
+        code: "verification.analysis.advisory".into(),
+        message: format!("{engine} reported {} {check} findings", findings.len()),
+        severity: "warning".into(),
+        law: None,
+        span: None,
+        witness: Some(
+            serde_json::json!({"engine":engine,"check":check,"scope":scope,"findings":findings}),
+        ),
+    }
+}
+
+pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<RefusalDiagnostic> {
+    let mut diagnostics = Vec::new();
+    for report in verification {
+        let checks = &report["checks"];
+        if checks["governance"]["status"] == "invalid" {
+            diagnostics.push(advisory("governance","invalid",std::slice::from_ref(&checks["governance"]),&report["scope"]));
+        }
+        if checks["dependencyMarkings"]["status"] == "incomplete" {
+            diagnostics.push(advisory("dependencyMarkings","incomplete",std::slice::from_ref(&checks["dependencyMarkings"]["diagnostic"]),&report["scope"]));
+        }
+        for (engine, sources) in [
+            (
+                "redTeam",
+                &[
+                    "scopeConfinement",
+                    "unauthenticatedSettlements",
+                    "selfRatifiableTransitions",
+                    "unconstrainedWrites",
+                    "missingReadPolicies",
+                    "missingWritePolicies",
+                    "readScopeBroaderThanWrite",
+                    "evaluationErrors",
+                    "decodeErrors",
+                ][..],
+            ),
+            (
+                "governance",
+                &[
+                    "hierarchyCoi",
+                    "circularRatification",
+                    "delegationSelfRatify",
+                    "goalCascadeInversions",
+                    "evaluationErrors",
+                ][..],
+            ),
+            (
+                "structural",
+                &["nonTrivialDuplicates", "decodeErrors"][..],
+            ),
+            ("anchoring", &["findings"][..]),
+            ("ontologyLint", &["findings"][..]),
+        ] {
+            for key in sources {
+                let Some(items) = checks[engine][*key]
+                    .as_array()
+                    .filter(|items| !items.is_empty())
+                else {
+                    continue;
+                };
+                if *key == "nonTrivialDuplicates" {
+                    let active:Vec<_> = items.iter().filter(|item| item["waived"] != true).cloned().collect();
+                    if !active.is_empty() {
+                        diagnostics.push(advisory(engine,key,&active,&report["scope"]));
+                    }
+                } else {
+                    diagnostics.push(advisory(engine, key, items, &report["scope"]));
+                }
+            }
+        }
+        if let Some(grades) = checks["derivedChecks"].as_array() {
+            for grade in grades {
+                if let Some(items) = grade["findings"].as_array().filter(|rows| !rows.is_empty()) {
+                    diagnostics.push(advisory(
+                        "derivedChecks",
+                        grade["subject"].as_str().unwrap_or("findings"),
+                        items,
+                        &report["scope"],
+                    ));
+                }
+            }
+        }
+    }
+    diagnostics
 }

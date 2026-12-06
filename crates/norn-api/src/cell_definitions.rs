@@ -394,24 +394,6 @@ fn check_retained_disclosure<E: SqlEngine>(store: &norn_cell::store::CellStore<E
     Ok(())
 }
 
-fn verification_advice(
-    engine: &str,
-    check: &str,
-    findings: &[serde_json::Value],
-    scope: &serde_json::Value,
-) -> RefusalDiagnostic {
-    RefusalDiagnostic {
-        code: "verification.analysis.advisory".into(),
-        message: format!("{engine} reported {} {check} findings", findings.len()),
-        severity: "warning".into(),
-        law: None,
-        span: None,
-        witness: Some(
-            serde_json::json!({"engine":engine,"check":check,"scope":scope,"findings":findings}),
-        ),
-    }
-}
-
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
@@ -455,76 +437,7 @@ fn candidate<E: SqlEngine>(
     let verification =
         kernel_set::scope_reports(&tenant, &retained, &std::collections::BTreeSet::new());
     let mut diagnostics = crate::provision::placed(&admitted.diagnostics, &tenant);
-    for report in verification {
-        let checks = &report["checks"];
-        if checks["governance"]["status"] == "invalid" {
-            diagnostics.push(verification_advice("governance","invalid",std::slice::from_ref(&checks["governance"]),&report["scope"]));
-        }
-        if checks["dependencyMarkings"]["status"] == "incomplete" {
-            diagnostics.push(verification_advice("dependencyMarkings","incomplete",std::slice::from_ref(&checks["dependencyMarkings"]["diagnostic"]),&report["scope"]));
-        }
-        for (engine, sources) in [
-            (
-                "redTeam",
-                &[
-                    "scopeConfinement",
-                    "unauthenticatedSettlements",
-                    "selfRatifiableTransitions",
-                    "unconstrainedWrites",
-                    "missingReadPolicies",
-                    "missingWritePolicies",
-                    "readScopeBroaderThanWrite",
-                    "evaluationErrors",
-                    "decodeErrors",
-                ][..],
-            ),
-            (
-                "governance",
-                &[
-                    "hierarchyCoi",
-                    "circularRatification",
-                    "delegationSelfRatify",
-                    "goalCascadeInversions",
-                    "evaluationErrors",
-                ][..],
-            ),
-            (
-                "structural",
-                &["nonTrivialDuplicates", "decodeErrors"][..],
-            ),
-            ("anchoring", &["findings"][..]),
-            ("ontologyLint", &["findings"][..]),
-        ] {
-            for key in sources {
-                let Some(items) = checks[engine][*key]
-                    .as_array()
-                    .filter(|items| !items.is_empty())
-                else {
-                    continue;
-                };
-                if *key == "nonTrivialDuplicates" {
-                    let active:Vec<_> = items.iter().filter(|item| item["waived"] != true).cloned().collect();
-                    if !active.is_empty() {
-                        diagnostics.push(verification_advice(engine,key,&active,&report["scope"]));
-                    }
-                } else {
-                    diagnostics.push(verification_advice(engine, key, items, &report["scope"]));
-                }
-            }
-        }
-        if let Some(grades) = checks["derivedChecks"].as_array() {
-            for grade in grades {
-                if let Some(items) = grade["findings"].as_array().filter(|rows| !rows.is_empty()) {
-                    diagnostics.push(verification_advice(
-                        "derivedChecks",
-                        grade["subject"].as_str().unwrap_or("findings"),
-                        items,
-                        &report["scope"],
-                    ));
-                }
-            }
-        }
-    }
+    diagnostics.extend(kernel_set::verification_advice(verification));
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
     let ripples = Some(crate::plan_ripples::compute(
         &before_artifacts,
