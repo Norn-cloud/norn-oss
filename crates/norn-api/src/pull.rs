@@ -48,8 +48,8 @@ use serde_json::Value;
 
 #[path = "pull_cursor.rs"]
 mod cursor;
-use cursor::{CursorContinuation, Start};
 pub(crate) use cursor::SourceCursor;
+use cursor::{CursorContinuation, Start};
 #[path = "pull_paging.rs"]
 mod paging;
 #[path = "pull_profile.rs"]
@@ -745,7 +745,11 @@ impl Pull {
                     profile_id: self.profile_id.clone(),
                     committed_page: self.prior_pages.saturating_add(u64::from(self.page)),
                     provider_cursor: provider_cursor.to_owned(),
-                    starting: self.watermarks.get(&feed.dataset).cloned().map_or(Start::Initial, Start::Watermark),
+                    starting: self
+                        .watermarks
+                        .get(&feed.dataset)
+                        .cloned()
+                        .map_or(Start::Initial, Start::Watermark),
                     greatest_version: self.greatest.clone().unwrap_or_default(),
                 })
             }
