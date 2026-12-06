@@ -319,7 +319,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             params![&connector_instance, &partition, &source, &source_id, &event_id],
         )?;
         rows.into_iter()
-            .map(|values| self.checked_inbox_bundle(crate::engine::SqlRow(values)))
+            .map(|values| self.checked_inbox_bundle(&crate::engine::SqlRow(values)))
             .collect()
     }
 
@@ -347,13 +347,13 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         rows.into_iter()
             .next()
             .map(|values| {
-                self.checked_inbox_bundle(crate::engine::SqlRow(values))
+                self.checked_inbox_bundle(&crate::engine::SqlRow(values))
                     .map(|bundle| bundle.raw)
             })
             .transpose()
     }
 
-    fn checked_inbox_bundle(&self, row: crate::engine::SqlRow) -> Result<MappingBundle, CellError> {
+    fn checked_inbox_bundle(&self, row: &crate::engine::SqlRow) -> Result<MappingBundle, CellError> {
         let stored_id: String = row.get(0)?;
         let captured: String = row.get(1)?;
         let observed: Observed<RuntimeValue> = serde_json::from_str(&captured)?;

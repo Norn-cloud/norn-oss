@@ -316,14 +316,23 @@ mod tests {
         assert_eq!(bound["cursor"]["version"], greatest.to_string());
         page["data"] = json!([first["data"][0]]);
         let mut ids = Vec::new();
-        for (i, name) in ["Owner", "Updated", "Owner", "Owner"].into_iter().enumerate() {
+        for (i, name) in ["Owner", "Updated", "Owner", "Owner"]
+            .into_iter()
+            .enumerate()
+        {
             let now = T0 + 10 + u64::try_from(i).unwrap();
             claim(&mut sources, id, now);
             page["data"][0]["customer_name"] = json!(name);
             let run = drive(&host, id, &mut sources, now, |_| (200, page.clone()));
             assert_eq!(run.outcome, "ok", "{run:?}");
-            let obj = host.host_object("canon.Party", "demo/party/owner").unwrap().unwrap();
-            assert_eq!(obj.get("display_name").and_then(RuntimeValue::as_str), Some(name));
+            let obj = host
+                .host_object("canon.Party", "demo/party/owner")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                obj.get("display_name").and_then(RuntimeValue::as_str),
+                Some(name)
+            );
             ids.push(cursors(&host, id)[&feed.dataset].records.clone());
         }
         assert!(!ids[0].is_empty() && ids[0] != ids[1] && ids[0] != ids[2]);
