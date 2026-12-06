@@ -57,6 +57,7 @@ impl Checks<'_> {
     }
 
     fn overlap(&mut self, left: &str, right: &str, at: &str) -> bool {
+        if left.len().saturating_add(right.len()) > 4096 {return false;}
         let pair = (left.to_owned(), right.to_owned());
         if let Some(result) = self.overlaps.get(&pair) {
             return *result;
@@ -223,6 +224,7 @@ impl Checks<'_> {
                 return;
             }
             let mut earlier: Vec<(&String, String)> = Vec::new();
+            let mut previous:Option<(&str,String)>=None;
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
                 let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else {
@@ -246,6 +248,11 @@ impl Checks<'_> {
                         }
                     }
                     earlier.push((&row.row_id, guard));
+                } else {
+                    if let Some((id, prior))=&previous && scaled::check_guard_entailment(&guard,prior)==Ok(true) {
+                        self.emit(ADVISORY,&at,format!("first-hit row {} is shadowed by row {id}",row.row_id));
+                    }
+                    previous=Some((&row.row_id,guard));
                 }
             }
         }

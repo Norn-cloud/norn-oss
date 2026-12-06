@@ -52,7 +52,7 @@ pub(super) fn unreachable(machine: &Lifecycle, properties: &[Property]) -> Optio
     let names: Vec<_> = properties
         .iter()
         .filter(|p| {
-            p.immutable_after_create && matches!(p.property_type, PropertyType::Integer { .. })
+            p.immutable_after_create && !p.constraints.nullable && matches!(p.property_type, PropertyType::Integer { .. })
         })
         .map(|p| p.id.as_str())
         .collect();
