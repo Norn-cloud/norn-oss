@@ -1,16 +1,17 @@
 pub mod diff;
+mod journal;
 pub mod paths;
 pub mod remote;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use http::StatusCode;
 use norn_cell::compute::lineage::keyed_revision_handle;
 use norn_cell::engine::SqlEngine;
 use norn_cell::system::GENESIS_HASH;
-use norn_cell::{CellError, CellStore, ForkEngine, LedgerHead};
+use norn_cell::{CellError, CellStore, ForkEngine, ForkPin, LedgerHead};
 use norn_kernel::LogicalTime;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -26,6 +27,7 @@ use crate::scope::ScopeQuery;
 pub use diff::{
     NornScenarioDiff, NornScenarioMetric, NornScenarioRecordChange, ScenarioChange, diff_scenario,
 };
+pub use journal::{ScenarioChild, ScenarioEntry, ScenarioJournal};
 pub use paths::{
     scenario_action, scenario_action_catalog, scenario_answer, scenario_object, scenario_objects,
 };
@@ -75,6 +77,7 @@ type Open<E> = BTreeMap<String, Arc<Scenario<E>>>;
 pub(crate) struct Registry<E: SqlEngine> {
     forker: Option<Forker<E>>,
     remote: Option<Arc<dyn RemoteWorlds>>,
+    managed: OnceLock<Arc<dyn ManagedWorlds>>,
     budget: u64,
     reserved: Arc<AtomicU64>,
     open: Mutex<Open<E>>,
@@ -86,6 +89,7 @@ impl<E: SqlEngine> Registry<E> {
         Self {
             forker: None,
             remote: None,
+            managed: OnceLock::new(),
             budget: 0,
             reserved: Arc::new(AtomicU64::new(0)),
             open: Mutex::new(BTreeMap::new()),
@@ -124,12 +128,50 @@ impl Drop for Reservation {
     }
 }
 
-#[derive(Debug, Clone)]
-struct RecordedCall {
+/// A committed call retained by a managed world for scenario diffs and proposals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedCall {
     action: String,
     body: String,
     idempotency_key: String,
     touched: Option<(String, String)>,
+}
+
+/// The durable metadata needed to restore a remote scenario on the parent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteScenario {
+    /// The scenario id, also used to locate a fork whose RPC did not reply.
+    pub id: String,
+    name: String,
+    owner: String,
+    visibility: ScenarioVisibility,
+    base: LedgerHead,
+    created_at_ms: u64,
+    /// Calls already committed in the remote world.
+    #[serde(skip)]
+    pub calls: Vec<RecordedCall>,
+}
+
+/// Synchronous local admission hooks for a remote host that executes its
+/// operations asynchronously. These hooks must not perform remote I/O.
+pub trait ManagedWorlds: RemoteWorlds {
+    /// Reserve a durable child key and queue creation of the remote actor.
+    ///
+    /// # Errors
+    /// The reservation could not be stored.
+    fn stage_fork(&self, pin: &ForkPin, scenario: &RemoteScenario) -> Result<(), Refusal>;
+
+    /// Write a deletion tombstone and queue deletion of the remote actor.
+    ///
+    /// # Errors
+    /// The tombstone could not be made durable.
+    fn stage_discard(&self, id: &str, handle: &str) -> Result<(), Refusal>;
+
+    /// Append one committed call to the scenario log.
+    ///
+    /// # Errors
+    /// The call log could not be stored.
+    fn record_call(&self, id: &str, call: &RecordedCall) -> Result<(), Refusal>;
 }
 
 enum World<E: SqlEngine> {
@@ -148,6 +190,8 @@ pub struct Scenario<E: SqlEngine> {
     base: LedgerHead,
     created_at_ms: u64,
     world: World<E>,
+    deleting: AtomicBool,
+    managed: Option<Arc<dyn ManagedWorlds>>,
     calls: Mutex<Vec<RecordedCall>>,
     used: AtomicUsize,
 }
@@ -207,7 +251,50 @@ impl HeadView {
     }
 }
 
+impl RemoteScenario {
+    fn document(&self, state: ScenarioState, head: &HeadView) -> NornScenario {
+        NornScenario {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            owner: self.owner.clone(),
+            visibility: self.visibility,
+            state,
+            base: NornScenarioBase {
+                commits: self.base.commits,
+                hash: head.hash(&self.base),
+            },
+            created_at_ms: self.created_at_ms,
+            calls: 0,
+        }
+    }
+}
+
 impl<E: SqlEngine> Scenario<E> {
+    fn new(
+        record: RemoteScenario,
+        world: World<E>,
+        deleting: bool,
+        managed: Option<Arc<dyn ManagedWorlds>>,
+    ) -> Self {
+        Self {
+            id: record.id,
+            name: record.name,
+            owner: record.owner,
+            visibility: record.visibility,
+            base: record.base,
+            created_at_ms: record.created_at_ms,
+            world,
+            deleting: AtomicBool::new(deleting),
+            managed,
+            used: AtomicUsize::new(record.calls.len()),
+            calls: Mutex::new(record.calls),
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        !self.deleting.load(Ordering::Acquire)
+    }
+
     #[must_use]
     pub fn host(&self) -> Option<&DevHost<E>> {
         match &self.world {
@@ -282,12 +369,16 @@ impl<E: SqlEngine> Scenario<E> {
         {
             return Ok(());
         }
-        calls.push(RecordedCall {
+        let call = RecordedCall {
             action: action.to_owned(),
             body: body.to_owned(),
             idempotency_key: request.idempotency_key,
             touched,
-        });
+        };
+        if let Some(managed) = &self.managed {
+            managed.record_call(&self.id, &call)?;
+        }
+        calls.push(call);
         Ok(())
     }
 
@@ -326,12 +417,78 @@ impl<E: SqlEngine> DevHost<E> {
 
     #[must_use]
     pub fn has_remote_worlds(&self) -> bool {
-        self.scenarios.remote.is_some()
+        self.remote_worlds().is_some()
     }
 
     #[must_use]
     pub fn remote_worlds(&self) -> Option<&dyn RemoteWorlds> {
-        self.scenarios.remote.as_deref()
+        self.scenarios
+            .managed
+            .get()
+            .map(|worlds| -> &dyn RemoteWorlds { worlds.as_ref() })
+            .or(self.scenarios.remote.as_deref())
+    }
+
+    /// Install the managed remote worlds and restore their durable handles.
+    ///
+    /// # Errors
+    /// The registry is unavailable.
+    pub fn restore_remote_worlds(
+        &self,
+        managed: Arc<dyn ManagedWorlds>,
+        restored: Vec<(RemoteScenario, String, bool)>,
+    ) -> Result<(), Refusal> {
+        let mut open = self.scenarios.open()?;
+        if self.scenarios.managed.get().is_none() {
+            for (record, handle, deleting) in restored {
+                let id = record.id.clone();
+                let scenario = Scenario::new(
+                    record,
+                    World::Remote(handle),
+                    deleting,
+                    Some(Arc::clone(&managed)),
+                );
+                open.insert(id, Arc::new(scenario));
+            }
+            let _installed = self.scenarios.managed.set(managed);
+        }
+        Ok(())
+    }
+
+    /// Make a durably registered fork visible after the remote operation.
+    ///
+    /// # Errors
+    /// The managed world or registry is unavailable.
+    pub fn finish_remote_fork(
+        &self,
+        scenario: RemoteScenario,
+        handle: String,
+    ) -> Result<(), Refusal> {
+        let managed = self.scenarios.managed.get().ok_or_else(forks_unavailable)?;
+        let id = scenario.id.clone();
+        let scenario = Scenario::new(
+            scenario,
+            World::Remote(handle),
+            false,
+            Some(Arc::clone(managed)),
+        );
+        self.scenarios.open()?.insert(id, Arc::new(scenario));
+        Ok(())
+    }
+
+    /// Forget a tombstoned handle after its remote deletion has settled.
+    ///
+    /// # Errors
+    /// The registry is unavailable.
+    pub fn finish_remote_discard(&self, id: &str, handle: &str) -> Result<(), Refusal> {
+        let mut open = self.scenarios.open()?;
+        if open
+            .get(id)
+            .is_some_and(|scenario| !scenario.is_open() && scenario.remote() == Some(handle))
+        {
+            open.remove(id);
+        }
+        Ok(())
     }
 }
 
@@ -523,7 +680,7 @@ pub fn scenario<E: SqlEngine>(
     host.scenarios
         .open()?
         .get(id)
-        .filter(|scenario| scenario.visible_to(actor))
+        .filter(|scenario| scenario.is_open() && scenario.visible_to(actor))
         .cloned()
         .ok_or_else(scenario_not_found)
 }
@@ -572,7 +729,8 @@ pub fn fork_scenario<E: SqlEngine>(
     })?;
     let name = checked_name(&request.name)?;
     let forker = host.scenarios.forker;
-    let remote = host.scenarios.remote.clone();
+    let remote = host.remote_worlds();
+    let managed = host.scenarios.managed.get();
     if forker.is_none() && remote.is_none() {
         return Err(forks_unavailable());
     }
@@ -588,7 +746,7 @@ pub fn fork_scenario<E: SqlEngine>(
     }
     let n = host.scenarios.minted.fetch_add(1, Ordering::Relaxed);
     let id = scenario_id(&host.scope().key(), actor, &name, now_ms, n)?;
-    let (world, base) = {
+    let (world, record) = {
         let _epoch = host.definition_read()?;
         let cell = host.cell()?;
         let head = cell
@@ -604,6 +762,15 @@ pub fn fork_scenario<E: SqlEngine>(
             } else {
                 Refusal::from_compute(error)
             }
+        };
+        let record = RemoteScenario {
+            id: id.clone(),
+            name,
+            owner: actor.to_owned(),
+            visibility: request.visibility,
+            base: head.clone(),
+            created_at_ms: now_ms,
+            calls: Vec::new(),
         };
         let world = match (forker, remote) {
             (Some(forker), _remote) => {
@@ -623,23 +790,17 @@ pub fn fork_scenario<E: SqlEngine>(
             }
             (None, Some(remote)) => {
                 let pin = cell.store().fork_pin_for(&id, &head).map_err(stale)?;
+                if let Some(managed) = managed {
+                    managed.stage_fork(&pin, &record)?;
+                    return Ok(record.document(ScenarioState::Open, &head_view));
+                }
                 World::Remote(remote.fork(&pin)?)
             }
             (None, None) => return Err(forks_unavailable()),
         };
-        (world, head)
+        (world, record)
     };
-    let scenario = Arc::new(Scenario {
-        id: id.clone(),
-        name,
-        owner: actor.to_owned(),
-        visibility: request.visibility,
-        base,
-        created_at_ms: now_ms,
-        world,
-        calls: Mutex::new(Vec::new()),
-        used: AtomicUsize::new(0),
-    });
+    let scenario = Arc::new(Scenario::new(record, world, false, None));
     open.insert(id, Arc::clone(&scenario));
     Ok(scenario.document(ScenarioState::Open, &head_view))
 }
@@ -658,7 +819,7 @@ pub fn list_scenarios<E: SqlEngine>(
         .scenarios
         .open()?
         .values()
-        .filter(|scenario| scenario.visible_to(actor))
+        .filter(|scenario| scenario.is_open() && scenario.visible_to(actor))
         .cloned()
         .collect();
     let mut items: Vec<NornScenario> = visible
@@ -702,6 +863,13 @@ pub fn discard_scenario<E: SqlEngine>(
             .ok_or_else(scenario_not_found)?;
         if scenario.owner != actor {
             return Err(owner_only());
+        }
+        if let Some(managed) = &scenario.managed
+            && let Some(handle) = scenario.remote()
+        {
+            managed.stage_discard(id, handle)?;
+            scenario.deleting.store(true, Ordering::Release);
+            return Ok(scenario.document(ScenarioState::Discarded, &head_view));
         }
         open.remove(id);
         scenario
