@@ -82,6 +82,7 @@ pub(super) fn validate_connector_payload(
         &resource_ids,
     );
     validate_catalog_connector_extensions(payload.get("extensions"), diagnostics, artifact_id);
+    super::connector_feed::check(payload.get("extensions"), diagnostics, artifact_id);
     validate_connector_poll_profile(
         payload.get("extensions"),
         payload.get("resources"),

@@ -44,10 +44,17 @@ pub fn propagate<'a>(
     edges: impl IntoIterator<Item = (&'a str, &'a str)>,
     budget: ExecBudget,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
-    let tuple = |(a, b): (&str, &str)| vec![Value::Text(a.into()), Value::Text(b.into())];
+    let mut remaining = budget.max_input_facts;
+    let mut bytes = budget.max_text_bytes;
+    let mut collect = |(a, b): (&str, &str)| {
+        let refused = || crate::validate::refusal(crate::Code::BudgetExhausted, None, None);
+        remaining = remaining.checked_sub(1).ok_or_else(refused)?;
+        bytes = bytes.checked_sub(a.len()).and_then(|n| n.checked_sub(b.len())).ok_or_else(refused)?;
+        Ok::<_, Diagnostic>(vec![Value::Text(a.into()), Value::Text(b.into())])
+    };
     let facts = Facts::from([
-        ("seed".into(), seeds.into_iter().map(tuple).collect()),
-        ("edge".into(), edges.into_iter().map(tuple).collect()),
+        ("seed".into(), seeds.into_iter().map(&mut collect).collect::<Result<_, _>>()?),
+        ("edge".into(), edges.into_iter().map(collect).collect::<Result<_, _>>()?),
     ]);
     let result = evaluate(&program(), &facts, Budget::default(), budget)?;
     let mut labels = BTreeMap::<String, BTreeSet<String>>::new();

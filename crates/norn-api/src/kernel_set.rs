@@ -10,9 +10,13 @@ use norn_checker::{EntityArtifactSetContext, ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;
 
+pub use norn_checker::admission_analysis::scope_reports;
+
 /// An admitted kernel set, ready to install.
 #[derive(Debug, Clone)]
 pub struct AdmittedSet {
+    /// Non-blocking diagnostics from artifact admission.
+    pub diagnostics: Vec<norn_checker::Diagnostic>,
     /// The projected model.
     pub model: Model,
     /// Canonical JSON of the full artifact list.
@@ -204,6 +208,7 @@ fn admit_with(
         .canonical_json()
         .map_err(|e| invalid("canonical set")(&e))?;
     Ok(AdmittedSet {
+        diagnostics: checked.diagnostics,
         model,
         canonical_set: String::from_utf8(canonical_set).map_err(|e| invalid("set")(&e))?,
         receipt_sha256: checked

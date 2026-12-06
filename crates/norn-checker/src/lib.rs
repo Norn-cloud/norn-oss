@@ -20,6 +20,7 @@
 
 #![deny(clippy::disallowed_types)]
 
+pub mod admission_analysis;
 pub mod action_set;
 pub mod agent;
 pub mod anchoring;

@@ -163,6 +163,8 @@ pub struct DefinitionsPlan {
     pub checked_objects: u64,
     /// The checker's non-blocking findings and live-data warnings.
     pub diagnostics: Vec<RefusalDiagnostic>,
+    /// Verification evidence grouped by the scope of the submitted definitions.
+    pub verification: Vec<serde_json::Value>,
     /// The candidate set's admission receipt digest.
     pub receipt_sha256: String,
     /// The approvals the change installs with the set.
@@ -388,6 +390,9 @@ fn candidate<E: SqlEngine>(
     if !upgrade.is_empty() {
         return Err(refused(crate::provision::placed(&upgrade, &tenant)));
     }
+    let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
+    let retained: Vec<_> = after_artifacts.iter().filter(|a| !submitted.contains(&a.artifact_id)).cloned().collect();
+    let verification = kernel_set::scope_reports(&tenant, &retained, &std::collections::BTreeSet::new());
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
     let ripples = Some(crate::plan_ripples::compute(
         &before_artifacts,
@@ -440,7 +445,8 @@ fn candidate<E: SqlEngine>(
                 same,
                 new_object_types,
                 checked_objects,
-                diagnostics: Vec::new(),
+                verification,
+                diagnostics: crate::provision::placed(&admitted.diagnostics, &tenant),
                 receipt_sha256: admitted.receipt_sha256.clone(),
                 approvals: Vec::new(),
                 ripples,

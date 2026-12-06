@@ -302,6 +302,9 @@ fn index_laws(laws: &[LawIR]) -> (BTreeMap<&str, &LawIR>, BTreeSet<&str>) {
 }
 
 fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
+    if old.owner != new.owner || (old.severity == norn_ir::verification::LawSeverity::Error && new.severity != old.severity) {
+        return LawSetEntryStatus::Unknown { reason: "law ownership or enforcement was weakened".into() };
+    }
     if old.subject == new.subject
         && old.scope == new.scope
         && old.condition == new.condition

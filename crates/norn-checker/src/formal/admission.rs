@@ -42,7 +42,12 @@ impl Checks<'_> {
         self.dead(&always, &format!("{at}/invariants"));
         for (i, machine) in machines.iter().enumerate() {
             let at = format!("{at}/lifecycles/{i}");
-            let graph = LivenessGraph::from_lifecycle(machine);
+            if machine.transitions.iter().map(|t| t.from.len().max(1)).sum::<usize>() > 512 {
+                self.emit("verification.analysis.refused", &at, "lifecycle verification exceeds 512 transition edges".into());
+                continue;
+            }
+            let mut graph = LivenessGraph::from_lifecycle(machine);
+            graph.edges.retain(|edge| edge.is_fair);
             if !graph.terminal.is_empty()
                 && let LivenessVerdict::Livelock { lassos, .. } = check_fair_liveness(&graph)
                 && let Some(lasso) = lassos.first()
@@ -72,6 +77,10 @@ impl Checks<'_> {
 
     fn rule(&mut self, rule: &RuleRoot) {
         if let Some(RuleDecisionV1::DecisionTable { hit_policy, rows, .. }) = &rule.decision {
+            if *hit_policy == RuleHitPolicyV1::Unique && rows.len() > 256 {
+                self.emit("verification.analysis.refused", "/payload/decision/rows", "unique-table comparison exceeds 256 rows".into());
+                return;
+            }
             let mut earlier = Vec::new();
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
@@ -97,9 +106,13 @@ impl Checks<'_> {
                 }
             }
         }
+        if graph.edges.len() > 256 {
+            self.emit("verification.analysis.refused", "/payload/graph/edges", "flow termination analysis exceeds 256 edges".into());
+            return;
+        }
         let edges: Vec<_> = graph.edges.iter().map(|e| SizeChangeGraph::new(&e.source_id, &e.target_id, &e.id, &[])).collect();
         if let TerminationVerdict::NonTerminating { witness_cycle, .. } = check_size_change_termination(&edges) {
-            self.emit(DEAD, "/payload/graph/edges", format!("flow cycle has no decreasing measure: {witness_cycle:?}"));
+            self.emit(ADVISORY, "/payload/graph/edges", format!("flow cycle has no decreasing measure: {witness_cycle:?}"));
         }
     }
 }
