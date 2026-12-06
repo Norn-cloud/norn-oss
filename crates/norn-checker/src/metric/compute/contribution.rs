@@ -299,7 +299,7 @@ pub struct AsOfBuckets {
 ///
 /// # Errors
 /// Refuses a plan that is not one snapshot sum, has an unsupported time
-/// property or window, or exceeds [`MAX_AS_OF_BUCKETS`].
+/// property or window, or exceeds `MAX_AS_OF_BUCKETS`.
 pub fn as_of_buckets(plan: &QuestionPlan) -> Result<AsOfBuckets, &'static str> {
     let [sum] = plan.sums() else {
         return Err(UNSUPPORTED_ENGINE);
