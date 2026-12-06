@@ -93,6 +93,7 @@ guards! {
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
+    RouteAuthz, "route-authz-coverage", FullScan;
 }
 
 /// Input and scope for a workspace check.
@@ -274,6 +275,10 @@ impl Workspace<'_> {
                 | "markdown-unlisted"
                 | "markdown-ceiling"
                 | "markdown-ratchet"
+                | "route-table-invalid"
+                | "route-authz-invalid"
+                | "route-public-unapproved"
+                | "route-dispatch-uncovered"
                 | "tzdb-bundle-missing"
                 | "tzdb-bundle-digest"
                 | "tzdb-bundle-format"
@@ -454,6 +459,7 @@ impl Workspace<'_> {
             Guard::ProofHygiene => workspace_files::proof(self.root, inputs.files, inputs.graph()),
             Guard::AlchemyOnlyIac => workspace_files::alchemy(self.root, inputs.files),
             Guard::SpecLinks => workspace_files::spec_links(self.root),
+            Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
             Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
             Guard::Perf | Guard::Money | Guard::DeadVariants | Guard::DisclosureBoundary => {
                 Ok(source_guards::check(
@@ -548,6 +554,7 @@ impl Workspace<'_> {
                 | Guard::DeadVariants
                 | Guard::DisclosureBoundary
                 | Guard::SpecLinks
+                | Guard::RouteAuthz
                 | Guard::TomlFirst => self.check_cached(spec, inputs)?,
                 Guard::MachineBoundaries => policy::machine_boundaries(root, selected)?,
                 Guard::Ring0Boundary => {
