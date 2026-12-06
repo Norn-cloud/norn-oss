@@ -225,8 +225,8 @@ fn valid_default(projection: &PropertyProjection, value: &Value) -> bool {
         PropertyType::JsonExt => true,
         PropertyType::Date => value.as_str().is_some_and(|s| {
             s.len() == 10
-                && s.as_bytes()[4] == b'-'
-                && s.as_bytes()[7] == b'-'
+                && s.as_bytes().get(4) == Some(&b'-')
+                && s.as_bytes().get(7) == Some(&b'-')
                 && s.parse::<jiff::civil::Date>().is_ok()
         }),
         PropertyType::Timestamp { .. } => value.as_str().is_some_and(|s| {
