@@ -646,6 +646,38 @@
           ]
         },
         {
+          "description": "Post one complete vector from the pinned template.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "post"
+            },
+            "parameters": {
+              "description": "Exact input field and scale for every parameter.",
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/ActionQuantityParameter"
+              }
+            },
+            "postingIdField": {
+              "description": "Input field naming the immutable posting.",
+              "type": "string"
+            },
+            "templateId": {
+              "description": "Fixed template in the admitted ledger.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "postingIdField",
+            "templateId",
+            "parameters"
+          ]
+        },
+        {
           "description": "Post all remaining legs of the named reservation.",
           "type": "object",
           "properties": {

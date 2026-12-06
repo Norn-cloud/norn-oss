@@ -425,6 +425,11 @@ fn resolved_set_findings(
             .into_iter()
             .chain(scope_findings(norm, base))
             .chain(check_pack_instances(norm, base))
+            .chain(norm.iter().filter_map(|a| {
+                crate::quantity_ledger::bound_declaration(a, norm, base)
+                    .err()
+                    .map(|error| *error)
+            }))
             .chain(check_sub_decision_closures(norm, base))
             .chain(check_action_set_in(norm, ctx, views.registered()))
             .chain(check_lifecycle_write_set_in(norm, ctx, views.registered()))
@@ -903,7 +908,12 @@ fn cycle_findings(
     findings
 }
 
-fn finding(code: &str, message: String, artifact: &ArtifactEnvelope, pointer: &str) -> Diagnostic {
+pub(crate) fn finding(
+    code: &str,
+    message: String,
+    artifact: &ArtifactEnvelope,
+    pointer: &str,
+) -> Diagnostic {
     Diagnostic {
         witness: None,
         code: DiagnosticCode::new(code),

@@ -272,6 +272,7 @@ impl DefinitionCompiler<'_> {
     ) -> Result<LoweredDef, CompileError> {
         match id {
             SOURCE_SCHEMA => self.compile_source_schema(checker, expansion, call, options),
+            super::def_helpers::LEDGER => self.compile_ledger(checker, expansion, call, options),
             ONTOLOGY_PACK => self.compile_ontology_pack(checker, expansion, call, options),
             PACK_LINK => self.compile_pack_link(checker, expansion, call, options),
             PACK => self.compile_pack(checker, expansion, call, options),

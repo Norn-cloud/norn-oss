@@ -1,6 +1,5 @@
 //! Normalized quantity persistence inside the cell commit transaction. This is
-//! a trusted storage boundary, like `CellStore::commit`: ingress authorization
-//! belongs to the caller; tenant scope must match the cell file binding.
+//! a trusted storage boundary. The caller authorizes ingress for the bound tenant.
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::quantity_ledger::{QuantityOperation, QuantityRequest};
@@ -15,6 +14,7 @@ use crate::engine::{SqlEngine, SqlRow, SqlValue, params};
 use crate::read::{LedgerEntry, StoreReader, to_i64, to_u64};
 use crate::{CellError, CommitBatch, Model, Receipt, ReceiptBody};
 
+pub(crate) mod install;
 mod replay;
 pub(crate) use replay::{QuantityScrub, QuantityWake, verify as verify_projections};
 

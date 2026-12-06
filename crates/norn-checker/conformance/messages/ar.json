@@ -94,6 +94,9 @@
       "message": "نوع كائن النطاق {$object_type} يرتكز فقط على core.Process المجرد دون تمديد L2 أو دلالات REA أو الوكيل أو الفترة أو الحوكمة أو الاتفاق",
       "review": "needs_review"
     },
+    "anchoring.domain.manual_conserved_ledger": {
+      "message": "تحدّث الإجراءات حقلًا شبه جمعي قابلًا للتعديل في {$object_type} بوجود قانون حفظ أو تعريف قيد مرتبط."
+    },
     "anchoring.domain.materialized_projection_object": {
       "message": "نوع كائن النطاق {$object_type} يجسّد إسقاطًا أو لقطة للقراءة فقط دون ارتكاز مدعوم بالكتابة من REA أو الالتزام أو الدليل",
       "review": "needs_review"

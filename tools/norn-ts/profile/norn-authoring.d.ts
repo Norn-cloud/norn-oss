@@ -3,6 +3,20 @@
 declare module "@norn/authoring" {
   import type { Effect, Schema } from "effect"
 
+  export namespace Ledger {
+    interface Posting<Key extends string> {
+      readonly _tag: "NornLedgerPost"
+      readonly inputKeys: Key
+    }
+
+    function post<const Key extends string>(template: string, bindings: {
+      readonly ledgerId: string
+      readonly balanceVersionsField: Key
+      readonly postingIdField: Key
+      readonly parameters: Readonly<Record<string, { readonly field: Key; readonly scale: number }>>
+    }): Posting<Key>
+  }
+
   export namespace Norn {
     interface FnRef<I, O, E> {
       readonly _tag: "NornFnRef"
@@ -475,6 +489,7 @@ declare module "@norn/authoring" {
       readonly distinctFrom?: ReadonlyArray<DistinctFromWaiverSpec>
       readonly pathEquations?: ReadonlyArray<import("../src/builder/entity.ts").PathEquation>
       readonly links?: L
+      readonly accountingLeg?: { readonly journalIdProperty: string; readonly legProperty: string }
       readonly ownedCollections?: ReadonlyArray<OwnedChildCollectionSpec>
       /** Primary or named identity keys; a flat string array `["id"]` lowers to `[{ name: "primary", properties: ["id"] }]`. */
       readonly identity?: ReadonlyArray<KeySpec<EffectiveProperties<E, I, S["Type"]>>> | ReadonlyArray<keyof EffectiveProperties<E, I, S["Type"]> & string>
@@ -794,7 +809,7 @@ declare module "@norn/authoring" {
       readonly writes?: ReadonlyArray<{ readonly type: TypeDefinition<unknown> | string; readonly change: "created" | "modified" | "deleted" }>
       readonly effect?: ActionEffectSpec<I["Type"]>
       /** Atomic cell-local quantity-ledger reservation or posting (`ActionQuantityEffect`). */
-      readonly quantityEffect?: ActionQuantityEffectSpec<I["Type"]>
+      readonly quantityEffect?: ActionQuantityEffectSpec<I["Type"]> | Ledger.Posting<keyof I["Type"] & string>
       readonly compensation?: ActionDefinition<unknown>
       /** The access policy authorizing calls. Use () => Policy for a forward reference. */
       readonly access?: ActionAccess
@@ -1388,6 +1403,28 @@ declare module "@norn/authoring" {
         }>
       }>
     }
+    type LedgerAmount =
+      | { readonly op: "literal"; readonly unscaled: string; readonly scale: number }
+      | { readonly op: "parameter"; readonly parameterId: string }
+      | { readonly op: "add" | "subtract" | "multiply"; readonly left: LedgerAmount; readonly right: LedgerAmount }
+
+    interface LedgerTemplate {
+      readonly _tag: "NornLedgerTemplate"
+    }
+    function template(spec: {
+      readonly params: ReadonlyArray<{ readonly parameterId: string; readonly scale: number; readonly minUnscaled: string; readonly maxUnscaled: string }>
+      readonly legs: ReadonlyArray<{ readonly legId: string; readonly accountId: string; readonly unitId: string; readonly layer: string; readonly amount: LedgerAmount }>
+    }): LedgerTemplate
+    function ledger(id: string, spec: {
+      readonly version: string
+      readonly ontologyArtifact: { readonly artifactId: string; readonly artifactVersion: string; readonly artifactSha256: string }
+      readonly units: ReadonlyArray<{ readonly unitId: string; readonly unitTermId: string; readonly quantityKindTermId: string; readonly precision: number }>
+      readonly layers: ReadonlyArray<{ readonly layerId: string }>
+      readonly accounts: ReadonlyArray<{ readonly accountId: string; readonly allowedUnitIds: readonly string[]; readonly funding?: "gross" | "net" }>
+      readonly accountLimit: number
+      readonly unrestrictedAccounts: readonly string[]
+      readonly templates: Readonly<Record<string, LedgerTemplate>>
+    }): { readonly _tag: "NornLedger" }
     function ontologyPack(meta: OntologyPackSpec): { readonly _tag: "NornOntologyPack" }
 
     /** Checked correspondences from one ontology pack's terms into another's; lowers to a `business_pack` with `packKind: "link"`. */

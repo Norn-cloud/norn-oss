@@ -4425,6 +4425,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "norn-canonical",
+ "norn-ir",
  "rustix",
  "serde",
  "serde_json",

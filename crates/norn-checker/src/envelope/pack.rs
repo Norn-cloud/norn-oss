@@ -41,7 +41,7 @@ pub(super) fn validate_business_pack_payload(
         require_literal_field(
             payload,
             "packKind",
-            &["composition", "ontology", "link"],
+            &["composition", "ontology", "link", "quantity_ledger"],
             "payload.packKind",
             diagnostics,
             artifact_id,
@@ -69,6 +69,33 @@ pub(super) fn validate_business_pack_payload(
                 CODE,
             );
             validate_composition_pack_payload(payload, diagnostics, artifact_id);
+        }
+        Some("quantity_ledger") => {
+            if let Ok(root) = serde_json::to_value(value)
+                .and_then(serde_json::from_value::<norn_ir::business_pack::QuantityLedgerRoot>)
+            {
+                if root.pack_id != root.ledger.pack_id
+                    || artifact_id.is_some_and(|id| id != root.pack_id)
+                    || usize::try_from(root.account_limit)
+                        .is_ok_and(|limit| root.ledger.accounts.len() > limit)
+                    || root.account_limit == 0
+                    || root
+                        .unrestricted_accounts
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        != root.unrestricted_accounts.len()
+                    || root
+                        .unrestricted_accounts
+                        .iter()
+                        .any(|id| !root.ledger.accounts.iter().any(|a| &a.account_id == id))
+                {
+                    diagnostics.push(invalid_diagnostic(CODE, "ledger identity, account limit or unrestricted accounts disagree with the declaration", "payload", artifact_id));
+                }
+                if let Err(failure) = crate::quantity_ledger::seal_ledger_pack(&root.ledger) {
+                    diagnostics.extend(failure.diagnostics);
+                }
+            }
         }
         Some("ontology") => {
             ontology::validate_ontology_pack_payload(value, diagnostics, artifact_id);

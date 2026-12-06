@@ -948,7 +948,7 @@
       "crates/norn-cell/src/read/ledger.rs": 1,
       "crates/norn-cell/src/read/links.rs": 3,
       "crates/norn-cell/src/restore.rs": 1,
-      "crates/norn-cell/src/store.rs": 2,
+      "crates/norn-cell/src/store.rs": 1,
       "crates/norn-cell/src/write.rs": 3,
       "crates/norn-cell/tests/dataset_laws.rs": 1,
       "crates/norn-cell/tests/definitions_export.rs": 1,

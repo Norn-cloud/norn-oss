@@ -375,14 +375,9 @@ impl ExportRecord {
                 &install.diff,
                 install.readmission.as_ref(),
             )?;
-            let expected = CommitBatch {
-                world: crate::MAIN_WORLD.to_owned(),
-                scope: self.batch.scope.clone(),
-                logical_time: installed.installed_at,
-                events: vec![event],
-                ..CommitBatch::default()
-            };
-            if self.batch != expected || self.consumed_input.is_some() {
+            if !crate::quantity::install::verify_record(self, event)?
+                || self.consumed_input.is_some()
+            {
                 return Err(invalid(
                     "typed installation is not the exclusive install commit",
                 ));

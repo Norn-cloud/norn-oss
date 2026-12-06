@@ -92,6 +92,10 @@
     "fix": "Extend an L2 foundation type or implement a concrete REA/domain interface (such as core.EconomicEvent, core.Resource, core.Commitment, core.TimeInterval, core.Agent, core.Observation, gov.Approval, or agree.Agreement) instead of anchoring solely to bare core.Process."
   },
   {
+    "code": "anchoring.domain.manual_conserved_ledger",
+    "fix": "Declare accounts and conserving templates with Norn.ledger and bind the writer to the template with Ledger.post."
+  },
+  {
     "code": "anchoring.domain.materialized_projection_object",
     "fix": "Replace this materialized read-only projection object with a declarative View, Transform, Question, or Fork, or anchor it to a write-backed REA, Commitment, or Evidence type."
   },

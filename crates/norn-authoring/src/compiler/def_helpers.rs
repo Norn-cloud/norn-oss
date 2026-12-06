@@ -28,6 +28,7 @@ use super::value_schema::ValueSchema;
 pub const PENDING_SOURCE_SHA256: &str = "pending:same-project-source-schema";
 
 pub(crate) const SOURCE_SCHEMA: &str = "@norn/authoring#Norn.sourceSchema";
+pub(crate) const LEDGER: &str = "@norn/authoring#Norn.ledger";
 pub(crate) const ONTOLOGY_PACK: &str = "@norn/authoring#Norn.ontologyPack";
 pub(crate) const PACK_LINK: &str = "@norn/authoring#Norn.packLink";
 pub(crate) const PACK: &str = "@norn/authoring#Norn.pack";
@@ -114,6 +115,7 @@ pub(crate) fn is_definition_call(id: &str) -> bool {
     matches!(
         id,
         SOURCE_SCHEMA
+            | LEDGER
             | ONTOLOGY_PACK
             | PACK_LINK
             | PACK

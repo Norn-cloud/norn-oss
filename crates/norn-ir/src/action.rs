@@ -644,6 +644,15 @@ pub enum ActionQuantityOperation {
         /// Exclusive deadline offset from the trusted cell clock.
         ttl_ms: crate::WholeNumber,
     },
+    /// Post one complete vector from the pinned template.
+    Post {
+        /// Input field naming the immutable posting.
+        posting_id_field: String,
+        /// Fixed template in the admitted ledger.
+        template_id: String,
+        /// Exact input field and scale for every parameter.
+        parameters: BTreeMap<String, ActionQuantityParameter>,
+    },
     /// Post all remaining legs of the named reservation.
     PostReservation {
         /// Input field naming the reservation.

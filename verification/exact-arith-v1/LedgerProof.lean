@@ -5,7 +5,7 @@ import LedgerReference
 # Production ledger scaled-integer arithmetic meets VAL-EXACT-1
 
 `Decimal` is the fresh Aeneas translation of the production file
-`crates/norn-checker/src/quantity_ledger/decimal.rs`. Ledger lowering
+`crates/norn-ir/src/quantity_ledger/decimal.rs`. Ledger lowering
 (`quantity_ledger::expression`) calls these functions and only attaches an
 error code, path and message to a refusal. Each theorem covers every input.
 -/

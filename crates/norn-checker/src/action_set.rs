@@ -99,6 +99,8 @@ mod actor_binding;
 mod compensation;
 mod create_links;
 mod interval;
+mod quantity_bindings;
+use quantity_bindings::{input_schema_field_is_string, input_schema_field_required};
 mod set_fields;
 
 use actor_binding::{actor_binding_findings, transition_guard_findings, writer_protected_findings};
@@ -460,6 +462,9 @@ fn check_action(
     let mut findings = action_slice_findings(artifact, root, model);
     findings.extend(synchronous_rule_findings(artifact, root, artifacts, base));
     findings.extend(quantity_effect_findings(artifact, root, model));
+    findings.extend(quantity_bindings::posting_template_finding(
+        artifact, root, artifacts, base,
+    ));
     findings.extend(create_link_findings(artifact, root, model));
     findings.extend(interval::interval_findings(artifact, root, model));
     findings.extend(actor_binding_findings(artifact, root, model));
@@ -1735,28 +1740,6 @@ impl Defined<'_> {
     }
 }
 
-fn input_schema_field_required(schema: &JsonObject, field: &str) -> bool {
-    schema
-        .get("required")
-        .and_then(JsonValue::as_array)
-        .is_some_and(|required| {
-            required
-                .iter()
-                .any(|required| required.as_string() == Some(field))
-        })
-}
-
-fn input_schema_field_is_string(schema: &JsonObject, field: &str) -> bool {
-    schema
-        .get("properties")
-        .and_then(JsonValue::as_object)
-        .and_then(|properties| properties.get(field))
-        .and_then(JsonValue::as_object)
-        .and_then(|property| property.get("type"))
-        .and_then(JsonValue::as_string)
-        == Some("string")
-}
-
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -2746,21 +2729,28 @@ fn quantity_effect_findings(
     }
     let mut strings = Vec::new();
     match &effect.operation {
-        ActionQuantityOperation::Reserve {
-            reservation_id_field,
+        ActionQuantityOperation::Reserve { ttl_ms, .. } if ttl_ms.0 == 0 => {
+            errors.push("reserve needs a positive deadline".to_owned());
+        }
+        ActionQuantityOperation::Post {
+            posting_id_field: id_field,
             template_id,
             parameters,
-            ttl_ms,
+        }
+        | ActionQuantityOperation::Reserve {
+            reservation_id_field: id_field,
+            template_id,
+            parameters,
+            ..
         } => {
-            strings.push(reservation_id_field.as_str());
+            strings.push(id_field.as_str());
             if !identity(template_id)
-                || ttl_ms.0 == 0
                 || parameters.len() > 16
                 || parameters
                     .iter()
                     .any(|(id, p)| !identity(id) || p.scale.0 > 28)
             {
-                errors.push("reserve needs a fixed template, a positive deadline and bounded exact parameter bindings".to_owned());
+                errors.push("quantity operation needs a fixed template and bounded exact parameter bindings".to_owned());
             }
             strings.extend(parameters.values().map(|p| p.field.as_str()));
         }

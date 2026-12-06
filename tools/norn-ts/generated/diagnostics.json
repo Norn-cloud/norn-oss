@@ -185,6 +185,14 @@
       "no_fix": null
     },
     {
+      "code": "anchoring.domain.manual_conserved_ledger",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "actions maintain a mutable semi-additive field on {object_type} alongside conservation or posting declarations",
+      "fix": "Declare accounts and conserving templates with Norn.ledger and bind the writer to the template with Ledger.post.",
+      "no_fix": null
+    },
+    {
       "code": "anchoring.domain.materialized_projection_object",
       "tier": "T3",
       "severity": "error",

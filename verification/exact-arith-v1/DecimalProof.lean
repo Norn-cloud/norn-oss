@@ -5,7 +5,7 @@ import DecimalReference
 # Production `canonical_parts` meets VAL-EXACT-1
 
 `Decimal` is the fresh Aeneas translation of the production file
-`crates/norn-checker/src/quantity_ledger/decimal.rs`, with the two core models
+`crates/norn-ir/src/quantity_ledger/decimal.rs`, with the two core models
 of `Decimal/FunsExternal.lean`. The theorems cover every `i128` coefficient and
 every `u8` scale or exponent: neither function panics or diverges, and each
 returns exactly its written VAL-EXACT-1 semantics.

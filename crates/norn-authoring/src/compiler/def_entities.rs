@@ -38,6 +38,7 @@ const OBJECT_TYPE_ALLOWED: &[&str] = &[
     "distinctFrom",
     "links",
     "ownedCollections",
+    "accountingLeg",
     "identity",
     "defaults",
     "lifecycles",
@@ -332,6 +333,14 @@ impl DefinitionCompiler<'_> {
             if !links.is_empty() {
                 obj_type.insert("links".to_owned(), Value::Array(links));
             }
+        }
+        if let Some(node) = members.get("accountingLeg") {
+            let keys = &["journalIdProperty", "legProperty"];
+            let fields = self.closed_record(checker, node, keys, keys)?;
+            obj_type.insert("accountingLeg".into(), serde_json::json!({
+                "journalIdProperty": self.string(checker, Self::member(&fields, "journalIdProperty", node)?)?,
+                "legProperty": self.string(checker, Self::member(&fields, "legProperty", node)?)?,
+            }));
         }
         if let Some(owned_node) = members.get("ownedCollections") {
             let mut cols = Vec::new();

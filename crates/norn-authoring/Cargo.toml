@@ -12,6 +12,7 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
+norn-ir = { path = "../norn-ir" }
 norn-canonical = { path = "../norn-canonical" }
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 serde = { version = "1.0.228", features = ["derive"] }
