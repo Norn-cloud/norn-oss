@@ -44,12 +44,12 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   export AWS_EC2_METADATA_DISABLED="true"
   export MBX_TARGET_VIEWS="false"
   unset CARGO_INCREMENTAL
+  export MBX_GC_MIN_FREE_SIZE="4GiB"
   if [[ $group == checks ]]; then
-    export MBX_GC_MAX_SIZE="4GiB"
-    export MBX_GC_MIN_FREE_SIZE="6GiB"
+    # Prefetch can spend up to half of the session download budget set by this cap.
+    export MBX_GC_MAX_SIZE="6GiB"
   else
     export MBX_GC_MAX_SIZE="8GiB"
-    export MBX_GC_MIN_FREE_SIZE="4GiB"
   fi
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"

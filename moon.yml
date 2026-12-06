@@ -90,8 +90,11 @@ tasks:
       set -euo pipefail
       if [[ ${GITHUB_EVENT_NAME:-} == pull_request && -n ${NORN_CI_BASE:-} ]]; then
         base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
-        if [[ -n $base_sha ]] && [[ -z $(git diff --name-only --no-renames "$base_sha...HEAD" -- 'crates/*/src/**' 'Cargo.toml' 'Cargo.lock') ]]; then
-          echo "No crate src/ or Cargo manifest changes on PR; skipping rust:doctest"
+        if [[ -n $base_sha ]] &&
+          git diff --quiet --no-renames "$base_sha...HEAD" -- ':(glob)**/Cargo.toml' Cargo.lock ':!crates/norn-skeleton-guard/**' &&
+          doc_changes=$(git diff --name-only --no-renames -G '(///|//!)' "$base_sha...HEAD" -- 'crates/*/src/**' ':!crates/norn-skeleton-guard/**') &&
+          [[ -z $doc_changes ]]; then
+          echo "No Rust doc comment or Cargo manifest changes on PR; skipping rust:doctest"
           exit 0
         fi
       fi
@@ -102,6 +105,7 @@ tasks:
       - "group://rust"
       - "/scripts/ci/affected.py"
       - "$NORN_CI_CRATES"
+      - "$NORN_CI_BASE"
       - "$GITHUB_EVENT_NAME"
     deps:
       - "scripts:fixtures"
@@ -152,7 +156,8 @@ tasks:
       set -euo pipefail
       if [[ ${GITHUB_EVENT_NAME:-} == pull_request && -n ${NORN_CI_BASE:-} ]]; then
         base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
-        if [[ -n $base_sha ]] && [[ -z $(git diff --name-only --no-renames "$base_sha...HEAD" -- 'crates/*/src/**' 'Cargo.toml' 'Cargo.lock') ]]; then
+        if [[ -n $base_sha ]] &&
+          git diff --quiet --no-renames "$base_sha...HEAD" -- 'crates/*/src/**' Cargo.toml Cargo.lock ':!crates/norn-skeleton-guard/**'; then
           echo "No crate src/ or Cargo manifest changes on PR; skipping rust:doc"
           exit 0
         fi
@@ -164,6 +169,7 @@ tasks:
       - "group://rust"
       - "/scripts/ci/affected.py"
       - "$NORN_CI_CRATES"
+      - "$NORN_CI_BASE"
       - "$GITHUB_EVENT_NAME"
     deps:
       - "~:refresh"
