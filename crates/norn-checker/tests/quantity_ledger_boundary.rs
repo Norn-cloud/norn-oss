@@ -161,6 +161,10 @@ fn complete_observation(
 fn certificate_identity_binds_exact_pack_checker_unit_and_layer() {
     let original = pack();
     let seal = seal_ledger_pack(&original).expect("valid pack must seal");
+    for ((account,_,_),bounds) in seal.change_bounds() {
+        assert_eq!(bounds.never_increases_above_opening, account=="warehouse-a");
+        assert_eq!(bounds.never_decreases_below_opening, account=="warehouse-b");
+    }
     let certificate = seal
         .certificates()
         .first()

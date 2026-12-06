@@ -250,11 +250,17 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
     match &artifact.payload {
         ArtifactPayload::Entity(p) if p.is_entity_ir_v2() => {
             match p.to_json_value().decode::<EntityRoot>() {
-                Ok(EntityRoot::V2(r)) => checks.declarations(
-                    "/payload/objectType",
-                    &r.object_type.invariants,
-                    &r.object_type.lifecycles,
-                ),
+                Ok(EntityRoot::V2(r)) => {
+                    let object=&r.object_type;
+                    checks.declarations("/payload/objectType",&object.invariants,&object.lifecycles);
+                    for (i,machine) in object.lifecycles.iter().enumerate() {
+                        if let Some(blocked)=super::lifecycle_ranges::unreachable(machine,&object.properties) {
+                            for index in blocked {
+                                checks.emit(DEAD,&format!("/payload/objectType/lifecycles/{i}/transitions/{index}/guards"),"no reachable source state satisfies the immutable integer guards".into());
+                            }
+                        }
+                    }
+                }
                 Ok(EntityRoot::V2Interface(r)) => checks.declarations(
                     "/payload/interface",
                     &r.interface.invariants,
