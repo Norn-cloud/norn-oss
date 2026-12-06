@@ -632,7 +632,7 @@ export interface paths {
          *     A denied gate (the opaque 403), an undeclared type (404), an invalid query
          *     (400 with every violation), a cursor that does not continue it (400
          *     `query.cursor_invalid`), a commit since the cursor (409
-         *     `object.snapshot_moved`), a sort or filter over more visible rows than one scan
+         *     `object.snapshot_moved`), a residual sort over more matches than one scan
          *     (413), or a host failure.
          */
         get: operations["query_objects"];
@@ -17343,7 +17343,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description The request was refused (`object.scan_bound_exceeded`): a sort or filter would read more than 10,000 visible rows in one scan; page without sort or filter instead, which streams by id. */
+            /** @description The request was refused (`object.scan_bound_exceeded`): a residual sort would retain more than 10,000 matching rows in one scan; a query without a sort streams by id. */
             413: {
                 headers: {
                     [name: string]: unknown;

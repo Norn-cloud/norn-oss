@@ -23,6 +23,10 @@ use crate::error::CellError;
 use crate::read::{StoreReader, to_i64};
 use crate::store::{CommitBatch, WrittenRow};
 
+mod governed_read;
+
+pub use governed_read::{GridIndex, GridIndexPage, GridKey, GridSeek};
+
 /// ACTION-STEP-1: a flow step that calls a governed action, executed by the
 /// cell under the run starter's authority. Hosts reach the built-in through
 /// the cell.
@@ -693,6 +697,62 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 requires_sources,
             })
             .collect())
+    }
+
+    /// Persisted question source grants for a batch of concrete object rows,
+    /// aligned with the supplied rows and with the point read's subtype semantics.
+    ///
+    /// # Errors
+    /// SQL engine or decode errors.
+    pub fn run_question_sources_batch(
+        &self,
+        world: &str,
+        records: &[&crate::ObjectRecord],
+    ) -> Result<Vec<Vec<RunQuestionSource>>, CellError> {
+        self.check_live()?;
+        let mut descendants = BTreeMap::new();
+        for row in records {
+            descendants
+                .entry(row.object_type.as_str())
+                .or_insert_with(|| self.type_and_descendants(&row.object_type));
+        }
+        crate::read::read_batched(
+            records,
+            &mut |chunk| {
+                let keys: Vec<_> = chunk
+                    .iter()
+                    .map(|row| (&row.id, descendants.get(row.object_type.as_str())))
+                    .collect();
+                let Some(binding) = crate::read::batch_binding(&keys)? else {
+                    return Ok(None);
+                };
+                let rows = self.conn.query(
+                    &format!(
+                        r#"SELECT q.key, s."source_type", MAX(CASE WHEN s."requires_sources" != 0 THEN 1 ELSE 0 END)
+                        FROM json_each(?2) AS q CROSS JOIN json_each(q.value, '$[1]') AS ty
+                        CROSS JOIN "{FLOW_RUN_SOURCE}" AS s
+                        WHERE s."world" = ?1 AND s."object_type" = ty.value
+                          AND s."run_id" = json_extract(q.value, '$[0]')
+                        GROUP BY q.key, s."source_type" ORDER BY q.key, s."source_type""#
+                    ),
+                    params![world, binding],
+                )?;
+                let mut out = vec![Vec::new(); chunk.len()];
+                for row in rows.into_iter().map(SqlRow) {
+                    let position = usize::try_from(row.get::<i64>(0)?).map_err(|_negative| {
+                        CellError::OutOfRange("question source batch position")
+                    })?;
+                    out.get_mut(position)
+                        .ok_or(CellError::OutOfRange("question source batch position"))?
+                        .push(RunQuestionSource {
+                            source_type: row.get(1)?,
+                            requires_sources: row.get::<i64>(2)? != 0,
+                        });
+                }
+                Ok(Some(out))
+            },
+            &mut |row| self.run_question_source_types(world, &row.object_type, &row.id),
+        )
     }
 
     /// Distinct source object types read by any settled `norn.question@1` step
