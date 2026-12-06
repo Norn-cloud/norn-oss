@@ -26,7 +26,6 @@ use norn_ir::function::{
 };
 use serde_json::{Value, json};
 
-const UPDATE_ENV: &str = "NORN_IR_UPDATE_PAYLOAD_SCHEMAS";
 const PROFILES: [&str; 3] = ["wasm", "container", "effectful"];
 
 fn repo_root() -> PathBuf {
@@ -59,38 +58,16 @@ fn text(bytes: Vec<u8>) -> String {
 
 #[test]
 fn function_manifest_schemas_are_checked_in_and_current() {
-    let mut stale = Vec::new();
-    for (file, schema) in [
-        ("function_manifest.schema.json", function_manifest_schema()),
-        (
-            "function_invocation.schema.json",
-            function_invocation_schema(),
-        ),
-        ("function_receipt.schema.json", function_receipt_schema()),
-    ] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("schema")
-            .join(file);
-        let rendered = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&schema).expect("schema should serialize")
-        );
-        if std::env::var_os(UPDATE_ENV).is_some() {
-            fs::write(&path, &rendered).expect("schema should write");
-        }
-        let checked_in: Option<Value> = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok());
-        let current: Value = serde_json::from_str(&rendered).expect("rendered schema parses");
-        if checked_in.as_ref() != Some(&current) {
-            stale.push(format!("---BEGIN {file}---\n{rendered}---END {file}---"));
-        }
-    }
-    assert_eq!(
-        stale.len(),
-        0,
-        "stale schemas; regenerate with {UPDATE_ENV}=1 cargo test -p norn-ir --test suites function_manifest::\n{}",
-        stale.join("\n")
+    super::support::assert_schemas_current(
+        [
+            ("function_manifest.schema.json", function_manifest_schema()),
+            (
+                "function_invocation.schema.json",
+                function_invocation_schema(),
+            ),
+            ("function_receipt.schema.json", function_receipt_schema()),
+        ],
+        "function_manifest::",
     );
 }
 

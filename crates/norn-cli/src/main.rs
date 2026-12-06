@@ -703,39 +703,24 @@ fn main() -> ExitCode {
 )]
 mod tests {
     //! HOST-TREE-EXCLUDE: the walk's exclusion order (Core 07, HOST-TREE-1).
-    use std::path::{Path, PathBuf};
+    use super::test_support::TempWorkspace;
+    use std::path::Path;
 
-    /// A fresh directory holding `src/lib.rs`, removed on drop.
-    struct Tree(PathBuf);
+    struct Tree(TempWorkspace);
 
     impl Tree {
         fn new(name: &str) -> Self {
-            let root =
-                std::env::temp_dir().join(format!("norn-host-tree-{name}-{}", std::process::id()));
-            let _stale = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(root.join("src")).unwrap();
-            std::fs::write(root.join("src/lib.rs"), b"//! crate\n").unwrap();
-            Self(root)
-        }
-
-        fn write(&self, path: &str, bytes: &[u8]) {
-            let path = self.0.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, bytes).unwrap();
+            let workspace = TempWorkspace::new(name).unwrap();
+            workspace.write("src/lib.rs", "//! crate\n").unwrap();
+            Self(workspace)
         }
 
         fn digest(&self) -> Result<String, String> {
-            super::source_digest(&self.0)
+            super::source_digest(self.path())
         }
 
         fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Tree {
-        fn drop(&mut self) {
-            let _cleaned = std::fs::remove_dir_all(&self.0);
+            self.0.path()
         }
     }
 
@@ -743,11 +728,15 @@ mod tests {
     fn hidden_entries_and_target_directories_are_skipped_at_any_depth() {
         let base = Tree::new("base").digest().unwrap();
         let tree = Tree::new("skipped");
-        tree.write(".hidden", b"x");
-        tree.write(".git/config", b"x");
-        tree.write("src/.cache/blob", b"x");
-        tree.write("target/debug/out", b"x");
-        tree.write("src/target/nested", b"x");
+        for file in [
+            ".hidden",
+            ".git/config",
+            "src/.cache/blob",
+            "target/debug/out",
+            "src/target/nested",
+        ] {
+            tree.0.write(file, "x").unwrap();
+        }
         assert_eq!(tree.digest().unwrap(), base);
     }
 
@@ -755,7 +744,7 @@ mod tests {
     fn a_file_named_target_counts() {
         let base = Tree::new("file-base").digest().unwrap();
         let tree = Tree::new("file");
-        tree.write("src/target", b"x");
+        tree.0.write("src/target", "x").unwrap();
         assert_ne!(tree.digest().unwrap(), base);
     }
 
@@ -830,11 +819,10 @@ mod tests {
     fn a_symlink_root_is_refused_not_followed() {
         use std::os::unix::fs::symlink;
         let tree = Tree::new("symlink-root-target");
-        let link = std::env::temp_dir().join(format!("norn-host-tree-link-{}", std::process::id()));
-        let _stale = std::fs::remove_file(&link);
+        let links = TempWorkspace::new("root-link").unwrap();
+        let link = links.path().join("link");
         symlink(tree.path(), &link).unwrap();
         let refused = super::source_digest(&link).unwrap_err();
-        let _cleaned = std::fs::remove_file(&link);
         assert!(refused.contains("symlinks are refused"), "{refused}");
     }
 }

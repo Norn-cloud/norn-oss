@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_expr::env::TypeEnvVersion;
 use norn_expr::{EntityDefinitions, EnvOptions, Expression, Type, ZenTypeEnv};
 use norn_ir::{InterfaceDef, InterfaceName, ObjectTypeDef, ObjectTypeName};
+use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -21,8 +22,27 @@ fn assert_refused(env: &ZenTypeEnv, source: &str, expected: &Type, code: &str) -
     Ok(())
 }
 
-fn interface_def(json: &str) -> TestResult<InterfaceDef> {
-    Ok(serde_json::from_str(json)?)
+fn interface_def(
+    name: &str,
+    extends: &[&str],
+    bindings: &[(&str, &str)],
+    flag: bool,
+    links: &[(&str, &str, bool)],
+) -> TestResult<InterfaceDef> {
+    let mut properties: Vec<_> = bindings
+        .iter()
+        .map(|(id, group)| json!({"id": id, "type": {"kind": "decimal-binding", "group": group}}))
+        .collect();
+    if flag {
+        properties.push(json!({"id": "flag", "type": {"kind": "boolean"}}));
+    }
+    let links: Vec<_> = links.iter().map(|(id, target, required)| {
+        let to = if *required { "one" } else { "many" };
+        json!({"id": id, "target": target, "cardinality": {"from": "many", "to": to, "required": required}})
+    }).collect();
+    Ok(serde_json::from_value(json!({
+        "name": name, "extends": extends, "properties": properties, "links": links,
+    }))?)
 }
 
 fn interface_env(interfaces: &[InterfaceDef], self_interface: &str) -> TestResult<ZenTypeEnv> {
@@ -41,56 +61,35 @@ fn interface_env(interfaces: &[InterfaceDef], self_interface: &str) -> TestResul
 fn test_interfaces() -> TestResult<[InterfaceDef; 5]> {
     Ok([
         interface_def(
-            r#"{
-                "name": "core.Conversion",
-                "properties": [
-                    {"id": "input", "type": {"kind": "decimal-binding", "group": "conversion"}},
-                    {"id": "output", "type": {"kind": "decimal-binding", "group": "conversion"}},
-                    {"id": "loss", "type": {"kind": "decimal-binding", "group": "conversion"}},
-                    {"id": "flag", "type": {"kind": "boolean"}}
-                ],
-                "links": [
-                    {"id": "other", "target": "core.Conversion", "cardinality": {"from": "many", "to": "one", "required": true}},
-                    {"id": "others", "target": "core.Conversion", "cardinality": {"from": "many", "to": "many", "required": false}}
-                ]
-            }"#,
+            "core.Conversion",
+            &[],
+            &[
+                ("input", "conversion"),
+                ("output", "conversion"),
+                ("loss", "conversion"),
+            ],
+            true,
+            &[
+                ("other", "core.Conversion", true),
+                ("others", "core.Conversion", false),
+            ],
         )?,
         interface_def(
-            r#"{
-                "name": "toy.ChildConversion",
-                "extends": ["core.Conversion"],
-                "properties": [
-                    {"id": "child_qty", "type": {"kind": "decimal-binding", "group": "conversion"}}
-                ]
-            }"#,
+            "toy.ChildConversion",
+            &["core.Conversion"],
+            &[("child_qty", "conversion")],
+            false,
+            &[],
         )?,
         interface_def(
-            r#"{
-                "name": "toy.I1",
-                "properties": [
-                    {"id": "a", "type": {"kind": "decimal-binding", "group": "g"}},
-                    {"id": "flag", "type": {"kind": "boolean"}}
-                ],
-                "links": [
-                    {"id": "peer", "target": "toy.I2", "cardinality": {"from": "many", "to": "one", "required": true}}
-                ]
-            }"#,
+            "toy.I1",
+            &[],
+            &[("a", "g")],
+            true,
+            &[("peer", "toy.I2", true)],
         )?,
-        interface_def(
-            r#"{
-                "name": "toy.I2",
-                "properties": [
-                    {"id": "b", "type": {"kind": "decimal-binding", "group": "g"}}
-                ]
-            }"#,
-        )?,
-        interface_def(
-            r#"{
-                "name": "toy.I3",
-                "extends": ["toy.I1", "toy.I2"],
-                "properties": []
-            }"#,
-        )?,
+        interface_def("toy.I2", &[], &[("b", "g")], false, &[])?,
+        interface_def("toy.I3", &["toy.I1", "toy.I2"], &[], false, &[])?,
     ])
 }
 
@@ -149,17 +148,11 @@ fn interface_decimal_binding_admits_same_owner_same_instance_and_refuses_owner_m
 fn nested_alias_shadowing_isolates_and_restores_bound_scopes() -> TestResult {
     let mut interfaces = test_interfaces()?.to_vec();
     interfaces.push(interface_def(
-        r#"{
-            "name": "toy.OuterConversion",
-            "extends": ["core.Conversion"],
-            "properties": [
-                {"id": "outer_only", "type": {"kind": "decimal-binding", "group": "outer"}},
-                {"id": "outer_peer", "type": {"kind": "decimal-binding", "group": "outer"}}
-            ],
-            "links": [
-                {"id": "outer_items", "target": "toy.OuterConversion", "cardinality": {"from": "many", "to": "many", "required": false}}
-            ]
-        }"#,
+        "toy.OuterConversion",
+        &["core.Conversion"],
+        &[("outer_only", "outer"), ("outer_peer", "outer")],
+        false,
+        &[("outer_items", "toy.OuterConversion", false)],
     )?);
     let conv_env = interface_env(&interfaces, "core.Conversion")?;
     let outer_env = interface_env(&interfaces, "toy.OuterConversion")?;
@@ -230,31 +223,9 @@ fn list_and_optional_decimal_binding_refuse_v1_even_without_owners() -> TestResu
 
 #[test]
 fn child_redeclaring_inherited_decimal_binding_refuses_and_changes_env_hash() -> TestResult {
-    let parent = interface_def(
-        r#"{
-            "name": "toy.Parent",
-            "properties": [
-                {"id": "x", "type": {"kind": "decimal-binding", "group": "g"}},
-                {"id": "y", "type": {"kind": "decimal-binding", "group": "g"}}
-            ]
-        }"#,
-    )?;
-    let child_inherited = interface_def(
-        r#"{
-            "name": "toy.Child",
-            "extends": ["toy.Parent"],
-            "properties": []
-        }"#,
-    )?;
-    let child_redeclared = interface_def(
-        r#"{
-            "name": "toy.Child",
-            "extends": ["toy.Parent"],
-            "properties": [
-                {"id": "x", "type": {"kind": "decimal-binding", "group": "g"}}
-            ]
-        }"#,
-    )?;
+    let parent = interface_def("toy.Parent", &[], &[("x", "g"), ("y", "g")], false, &[])?;
+    let child_inherited = interface_def("toy.Child", &["toy.Parent"], &[], false, &[])?;
+    let child_redeclared = interface_def("toy.Child", &["toy.Parent"], &[("x", "g")], false, &[])?;
 
     let inherited_interfaces = [parent.clone(), child_inherited];
     let redeclared_interfaces = [parent, child_redeclared];
@@ -274,8 +245,13 @@ fn child_redeclaring_inherited_decimal_binding_refuses_and_changes_env_hash() ->
         "core.values.unit_mismatch",
     )?;
 
-    assert_eq!(inherited_env.reference()?.version, 3);
-    assert_eq!(redeclared_env.reference()?.version, 3);
+    for env in [&inherited_env, &redeclared_env] {
+        assert_eq!(env.reference()?.version, 3);
+        assert!(
+            env.reference_at_version(TypeEnvVersion::V1).is_err(),
+            "DecimalBinding environments must refuse historical V1 serialization"
+        );
+    }
     assert_ne!(
         inherited_env.to_canonical_value(),
         redeclared_env.to_canonical_value(),
@@ -300,18 +276,6 @@ fn child_redeclaring_inherited_decimal_binding_refuses_and_changes_env_hash() ->
     assert!(
         !v2_json.contains("decimalBindingOwners"),
         "historical norn.expr.env/2 preimage must omit decimalBindingOwners"
-    );
-    assert!(
-        inherited_env
-            .reference_at_version(TypeEnvVersion::V1)
-            .is_err(),
-        "DecimalBinding environments must refuse historical V1 serialization"
-    );
-    assert!(
-        redeclared_env
-            .reference_at_version(TypeEnvVersion::V1)
-            .is_err(),
-        "DecimalBinding environments must refuse historical V1 serialization"
     );
     Ok(())
 }

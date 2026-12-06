@@ -343,6 +343,12 @@ fn operand(text: &str) -> Option<Decimal> {
     Decimal::parse(text).ok()
 }
 
+fn rounds(case: &Case) -> bool {
+    case.conditions
+        .iter()
+        .any(|condition| ROUNDING.contains(&condition.as_str()))
+}
+
 fn run_parse(case: &Case, tally: &mut Tally) {
     let [text] = case.operands.as_slice() else {
         tally.skip("malformed parse testcase");
@@ -372,11 +378,7 @@ fn run_parse(case: &Case, tally: &mut Tally) {
         }
         return;
     }
-    if case
-        .conditions
-        .iter()
-        .any(|c| ROUNDING.contains(&c.as_str()))
-    {
+    if rounds(case) {
         tally.skip("parse: testcase rounds to context precision; Norn never rounds");
         return;
     }
@@ -435,11 +437,7 @@ fn run_arithmetic(case: &Case, tally: &mut Tally) {
         }
         return;
     }
-    if case
-        .conditions
-        .iter()
-        .any(|c| ROUNDING.contains(&c.as_str()))
-    {
+    if rounds(case) {
         tally.skip("arithmetic: testcase rounds to context precision; Norn never rounds");
         return;
     }
@@ -529,19 +527,29 @@ fn sums_are_normalized_and_never_rounded() {
 #[test]
 fn the_exact_reader_agrees_with_hand_examples() {
     let canonical = |text: &str| Exact::read(text).map(|e| e.canonical());
-    assert_eq!(canonical("-1.20E+3").as_deref(), Some("-1200"));
-    assert_eq!(canonical("0E-7").as_deref(), Some("0"));
-    assert_eq!(canonical("-0").as_deref(), Some("0"));
-    assert_eq!(canonical("12.500").as_deref(), Some("12.5"));
-    assert_eq!(
-        canonical("1E-28").as_deref(),
-        Some("0.0000000000000000000000000001")
-    );
-    assert_eq!(canonical("NaN"), None);
-    assert!(Exact::read("79228162514264337593543950335").is_some_and(|e| e.in_range()));
-    assert!(!Exact::read("79228162514264337593543950336").is_some_and(|e| e.in_range()));
-    assert!(!Exact::read("1E-29").is_some_and(|e| e.in_range()));
-    assert!(
-        json_number("-0.5e+3") && !json_number(".5") && !json_number("1.") && !json_number("01")
-    );
+    for (text, expected) in [
+        ("-1.20E+3", Some("-1200")),
+        ("0E-7", Some("0")),
+        ("-0", Some("0")),
+        ("12.500", Some("12.5")),
+        ("1E-28", Some("0.0000000000000000000000000001")),
+        ("NaN", None),
+    ] {
+        assert_eq!(canonical(text).as_deref(), expected, "{text}");
+    }
+    for (text, expected) in [
+        ("79228162514264337593543950335", true),
+        ("79228162514264337593543950336", false),
+        ("1E-29", false),
+    ] {
+        assert_eq!(
+            Exact::read(text).is_some_and(|e| e.in_range()),
+            expected,
+            "{text}"
+        );
+    }
+    assert!(json_number("-0.5e+3"));
+    for invalid in [".5", "1.", "01"] {
+        assert!(!json_number(invalid), "{invalid}");
+    }
 }
