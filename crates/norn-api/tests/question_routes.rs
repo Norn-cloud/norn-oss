@@ -263,11 +263,17 @@ fn sq(o: Option<&str>, e: Option<&str>) -> ScopeQuery {
 fn dsq() -> ScopeQuery {
     sq(Some("org_demo"), Some("dev"))
 }
+fn trace_in_scope(org: Option<&str>, env: Option<&str>) -> TraceQuery {
+    let mut trace = TraceQuery::default();
+    trace.scope.org_id = org.map(Into::into);
+    trace.scope.environment_id = env.map(Into::into);
+    trace
+}
 fn tq(lin: &str, bkt: &str) -> TraceQuery {
-    serde_json::from_value(json!({
-        "orgId": "org_demo", "environmentId": "dev", "lineageRef": lin, "bucket": bkt
-    }))
-    .unwrap()
+    let mut trace = trace_in_scope(Some("org_demo"), Some("dev"));
+    trace.target.lineage_ref = Some(lin.into());
+    trace.target.bucket = Some(bkt.into());
+    trace
 }
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn qhost<E: SqlEngine>(s: CellStore<E>) -> DevHost<E> {
@@ -452,7 +458,7 @@ fn scope_and_principal_denials_are_opaque_before_resolution() {
     ];
     for (org, env) in scopes {
         let scope = sq(org, env);
-        let trace = serde_json::from_value(json!({"orgId": org, "environmentId": env})).unwrap();
+        let trace = trace_in_scope(org, env);
         for actor in [
             None,
             Some("unknown"),
