@@ -103,7 +103,11 @@ impl UxChecker<'_, '_, '_, '_> {
         let marked = match norn_checker::path_markings([found]) {
             Ok(labels) => !labels.is_empty(),
             Err(problem) => {
-                self.coded("verification.analysis.refused", pointer, format!("unable to resolve property markings: {problem:?}"));
+                self.coded(
+                    "verification.analysis.refused",
+                    pointer,
+                    format!("unable to resolve property markings: {problem:?}"),
+                );
                 return;
             }
         };

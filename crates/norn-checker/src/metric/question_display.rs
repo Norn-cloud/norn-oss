@@ -162,7 +162,11 @@ impl super::Checker<'_> {
         }
     }
 
-    pub(super) fn check_path_markings(&mut self, properties: &[&crate::EffectiveProperty], at: &str) {
+    pub(super) fn check_path_markings(
+        &mut self,
+        properties: &[&crate::EffectiveProperty],
+        at: &str,
+    ) {
         match crate::path_markings(properties.iter().copied()) {
             Ok(markings) if !markings.is_empty() => self.reject(super::codes::MARKED_FIELD, at),
             Err(_) => self.reject("verification.analysis.refused", at),

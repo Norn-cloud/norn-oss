@@ -24,9 +24,9 @@
 //!   against the real [`norn_expr::Expression`] runtime evaluator.
 
 pub(crate) mod admission;
-mod lifecycle_ranges;
 pub mod agreement;
 pub mod law_lock;
+mod lifecycle_ranges;
 pub mod minimization;
 pub mod octagon;
 pub mod stuttering;

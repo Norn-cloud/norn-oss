@@ -85,37 +85,89 @@ fn answer(query: &str) -> proof::Answer {
     }
 }
 
-fn quint(definitions: &Path, base: Option<&Path>, profile: &Path, output: &Path) -> Result<(String,bool),String> {
-    let profile: serde_json::Value = serde_json::from_str(&read(profile)?).map_err(|e| e.to_string())?;
-    let field = |key| profile.get(key).and_then(serde_json::Value::as_str).map(str::to_owned).ok_or_else(|| format!("missing bounds field {key}"));
-    let bounds = proof::Bounds { action:field("action")?, identity:field("identity")?, inputs:serde_json::from_value(profile["inputs"].clone()).map_err(|e| e.to_string())?,
-        seed:profile["seed"].as_u64().ok_or("missing numeric seed")? };
+fn quint(
+    definitions: &Path,
+    base: Option<&Path>,
+    profile: &Path,
+    output: &Path,
+) -> Result<(String, bool), String> {
+    let profile: serde_json::Value =
+        serde_json::from_str(&read(profile)?).map_err(|e| e.to_string())?;
+    let field = |key| {
+        profile
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("missing bounds field {key}"))
+    };
+    let bounds = proof::Bounds {
+        action: field("action")?,
+        identity: field("identity")?,
+        inputs: serde_json::from_value(profile["inputs"].clone()).map_err(|e| e.to_string())?,
+        seed: profile["seed"].as_u64().ok_or("missing numeric seed")?,
+    };
     let base = base.map(read).transpose()?.unwrap_or_else(|| "[]".into());
-    let batch = proof::quint(&read(definitions)?, &base, &bounds).map_err(|e|e.to_string())?;
-    std::fs::create_dir(output).map_err(|e|format!("{}: {e}",output.display()))?;
+    let batch = proof::quint(&read(definitions)?, &base, &bounds).map_err(|e| e.to_string())?;
+    std::fs::create_dir(output).map_err(|e| format!("{}: {e}", output.display()))?;
     let mut verified = !batch.goals.is_empty();
     let mut results = Vec::new();
     for (i, goal) in batch.goals.into_iter().enumerate() {
-        let kind = batch.challenge.body()["obligations"][i]["goal"]["kind"].as_str().ok_or("missing obligation kind")?;
-        let source = match goal { Ok(source) => source, Err(reason) => {
-            verified=false;
-            results.push(json!({"index":i,"kind":kind,"status":"unsupported","reason":reason}));
-            continue;
-        }};
+        let kind = batch.challenge.body()["obligations"][i]["goal"]["kind"]
+            .as_str()
+            .ok_or("missing obligation kind")?;
+        let source = match goal {
+            Ok(source) => source,
+            Err(reason) => {
+                verified = false;
+                results.push(json!({"index":i,"kind":kind,"status":"unsupported","reason":reason}));
+                continue;
+            }
+        };
         let model = output.join(format!("goal-{i}.qnt"));
         let trace = output.join(format!("goal-{i}.itf.json"));
-        std::fs::write(&model, source).map_err(|e|e.to_string())?;
-        let mut solver=Command::new("quint");
-        solver.arg("verify").arg(&model).args(["--backend","veil","--main","generated","--max-steps","1","--step",if kind=="initialization" {"idle"} else {"step"}]);
+        std::fs::write(&model, source).map_err(|e| e.to_string())?;
+        let mut solver = Command::new("quint");
+        solver.arg("verify").arg(&model).args([
+            "--backend",
+            "veil",
+            "--main",
+            "generated",
+            "--max-steps",
+            "1",
+            "--step",
+            if kind == "initialization" {
+                "idle"
+            } else {
+                "step"
+            },
+        ]);
         let observation = kind == "non_vacuity";
         if observation {
-            solver.args(["--no-invariant","--observation","not(unreachable)","--out-itf"]).arg(&trace);
+            solver
+                .args([
+                    "--no-invariant",
+                    "--observation",
+                    "not(unreachable)",
+                    "--out-itf",
+                ])
+                .arg(&trace);
         } else {
-            solver.args(["--invariants","law","--out-itf"]).arg(&trace);
+            solver
+                .args(["--invariants", "law", "--out-itf"])
+                .arg(&trace);
         }
-        let answer=solver.output().map_err(|e|format!("could not start quint: {e}"))?;
-        let has_witness = std::fs::read(&trace).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok())
-            .and_then(|v| v["states"].as_array().map(|states| states.iter().any(|s| s["present"].as_bool()==Some(true)))).unwrap_or(false);
+        let answer = solver
+            .output()
+            .map_err(|e| format!("could not start quint: {e}"))?;
+        let has_witness = std::fs::read(&trace)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| {
+                v["states"]
+                    .as_array()
+                    .map(|states| states.iter().any(|s| s["present"].as_bool() == Some(true)))
+            })
+            .unwrap_or(false);
         let passed = answer.status.success() && (!observation || has_witness);
         verified &= passed;
         results.push(json!({"index":i,"kind":kind,"status":if passed {"bounded_pass"} else if !observation && has_witness {"counterexample"} else {"unknown"},
@@ -126,7 +178,12 @@ fn quint(definitions: &Path, base: Option<&Path>, profile: &Path, output: &Path)
 
 pub(crate) fn execute(args: &VerifyArgs) -> Result<(String, bool), String> {
     match &args.backend {
-        Backend::Quint {definitions, base, bounds, output} => quint(definitions, base.as_deref(), bounds, output),
+        Backend::Quint {
+            definitions,
+            base,
+            bounds,
+            output,
+        } => quint(definitions, base.as_deref(), bounds, output),
         Backend::Smt { definitions, base } => {
             let base = base
                 .as_deref()

@@ -41,9 +41,16 @@ pub(super) fn check(
         diagnostics.push(invalid("", "pull profile must be representable as JSON"));
         return;
     };
-    for key in ["source","pipeline"] {
-        if !profile.get(key).and_then(serde_json::Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
-            diagnostics.push(invalid(&format!(".{key}"), "the pull source and pipeline must be named"));
+    for key in ["source", "pipeline"] {
+        if !profile
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            diagnostics.push(invalid(
+                &format!(".{key}"),
+                "the pull source and pipeline must be named",
+            ));
         }
     }
     let Some(feeds) = profile
@@ -73,22 +80,42 @@ pub(super) fn check(
         };
         for key in ["idPath", "versionPath", "itemsPath"] {
             if !field(key).is_some_and(pointer) {
-                diagnostics.push(invalid(&format!("{at}.{key}"), "the feed requires a JSON pointer"));
+                diagnostics.push(invalid(
+                    &format!("{at}.{key}"),
+                    "the feed requires a JSON pointer",
+                ));
             }
         }
         let paging = &feed["paging"];
-        if !paging["size"].as_f64().is_some_and(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n))
+        if !paging["size"]
+            .as_f64()
+            .is_some_and(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n))
             || !match paging["kind"].as_str() {
                 Some("keyset") => true,
-                Some("cursor") => ["hasNextPath","nextCursorPath"].iter().all(|key| paging[*key].as_str().is_some_and(pointer)),
+                Some("cursor") => ["hasNextPath", "nextCursorPath"]
+                    .iter()
+                    .all(|key| paging[*key].as_str().is_some_and(pointer)),
                 _ => false,
-            } {
-            diagnostics.push(invalid(&format!("{at}.paging"), "declare a positive page size and keyset or cursor continuation"));
+            }
+        {
+            diagnostics.push(invalid(
+                &format!("{at}.paging"),
+                "declare a positive page size and keyset or cursor continuation",
+            ));
         }
         let request = &feed["request"];
-        if !matches!(request["method"].as_str(), Some("GET" | "POST")) || !request["path"].as_str().is_some_and(|s| s.starts_with('/') && !s.contains("://"))
-            || !feed["fields"].as_object().is_some_and(|fields| !fields.is_empty() && fields.values().all(|v| v.as_str().is_some_and(pointer))) {
-            diagnostics.push(invalid(&at,"a feed needs a relative request path, a read method and field pointers"));
+        if !matches!(request["method"].as_str(), Some("GET" | "POST"))
+            || !request["path"]
+                .as_str()
+                .is_some_and(|s| s.starts_with('/') && !s.contains("://"))
+            || !feed["fields"].as_object().is_some_and(|fields| {
+                !fields.is_empty() && fields.values().all(|v| v.as_str().is_some_and(pointer))
+            })
+        {
+            diagnostics.push(invalid(
+                &at,
+                "a feed needs a relative request path, a read method and field pointers",
+            ));
         }
         let initial = feed.get("initial");
         let kind = match feed.get("versionKind") {

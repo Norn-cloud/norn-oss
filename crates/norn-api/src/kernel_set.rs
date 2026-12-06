@@ -449,10 +449,20 @@ pub mod proof {
     ///
     /// # Errors
     /// The declarations, base, or bounds cannot generate the challenge.
-    pub fn quint(definitions: &str, base: &str, bounds: &Bounds) -> Result<QuintBatch, ChallengeError> {
+    pub fn quint(
+        definitions: &str,
+        base: &str,
+        bounds: &Bounds,
+    ) -> Result<QuintBatch, ChallengeError> {
         let source = DefinitionSource::parse(definitions, base)?;
         let registry = BTreeSet::new();
-        ApprovedContract::approve(&source, &registry, json!({"expression":"norn-zen/7","lowering":"norn.quint.one-create/1"}),
-            json!({"store":"empty","objects":1,"steps":1}), json!({"level":"exhaustive-finite/bounded"}))?.quint(&source, &registry, bounds)
+        ApprovedContract::approve(
+            &source,
+            &registry,
+            json!({"expression":"norn-zen/7","lowering":"norn.quint.one-create/1"}),
+            json!({"store":"empty","objects":1,"steps":1}),
+            json!({"level":"exhaustive-finite/bounded"}),
+        )?
+        .quint(&source, &registry, bounds)
     }
 }

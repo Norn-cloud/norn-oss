@@ -15,8 +15,8 @@
 //!    `Overlapping`, `Unknown`) with honest [`StructuralEvidenceLevel`] labels.
 
 pub mod adapters;
-mod duplicates;
 mod declaration_duplicates;
+mod duplicates;
 mod entity;
 pub mod index;
 mod matching;
@@ -350,7 +350,12 @@ fn analyze(
         &near_duplicates,
         &base_matches,
     );
-    non_trivial_duplicates.extend(declaration_duplicates::findings(artifacts, &exact_clusters, &near_duplicates, &base_matches));
+    non_trivial_duplicates.extend(declaration_duplicates::findings(
+        artifacts,
+        &exact_clusters,
+        &near_duplicates,
+        &base_matches,
+    ));
     let relations = adapters::prove_bucket_relations(&predicates);
     let threshold_cliffs = adapters::find_threshold_cliffs(&predicates);
     StructuralReport {

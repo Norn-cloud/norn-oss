@@ -498,16 +498,34 @@ pub(crate) fn check(
             );
         for (property, pointer, role) in uses {
             let origins = lineage.carried(input, property);
-            let labels = match crate::markings::sink_markings(origins.iter().map(|m| (m.path.as_str(),m.marking.as_str()))) {
+            let labels = match crate::markings::sink_markings(
+                origins
+                    .iter()
+                    .map(|m| (m.path.as_str(), m.marking.as_str())),
+            ) {
                 Ok(labels) => labels,
                 Err(problem) => {
-                    findings.push(finding("verification.analysis.refused", format!("model input markings could not be resolved: {problem:?}"),pointer,artifact));
+                    findings.push(finding(
+                        "verification.analysis.refused",
+                        format!("model input markings could not be resolved: {problem:?}"),
+                        pointer,
+                        artifact,
+                    ));
                     continue;
                 }
             };
-            let markings: Vec<_> = labels.iter().filter(|label| trains_personal_data(catalog,label)).map(String::as_str).collect();
-            if markings.is_empty() { continue; }
-            let carried: Vec<_> = origins.iter().filter(|origin| markings.binary_search(&origin.marking.as_str()).is_ok()).collect();
+            let markings: Vec<_> = labels
+                .iter()
+                .filter(|label| trains_personal_data(catalog, label))
+                .map(String::as_str)
+                .collect();
+            if markings.is_empty() {
+                continue;
+            }
+            let carried: Vec<_> = origins
+                .iter()
+                .filter(|origin| markings.binary_search(&origin.marking.as_str()).is_ok())
+                .collect();
             let paths = carried
                 .iter()
                 .map(|carried| format!("`{}` via {}", carried.marking, carried.path))
