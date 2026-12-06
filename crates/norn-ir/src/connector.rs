@@ -419,6 +419,15 @@ pub struct ConnectorReceiptContract {
     /// Optional child row field storing the action id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_id_field: Option<String>,
+    /// Receipt columns identifying the target document.
+    #[serde(flatten)]
+    pub target: ReceiptTargetFields,
+}
+
+/// Receipt columns identifying the target document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptTargetFields {
     /// Optional child row field storing the document type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doctype_field: Option<String>,

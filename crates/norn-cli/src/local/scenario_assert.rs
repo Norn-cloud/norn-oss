@@ -16,26 +16,61 @@ use super::scenario::ScenarioOutcome;
 /// Optional step assertions; unknown expectation keys fail closed during parsing.
 #[derive(Debug, Default)]
 pub(super) struct StepExpect {
-    pub(super) ok: Option<bool>,
-    pub(super) refusal_code: Option<String>,
-    pub(super) diagnostic_code: Option<String>,
-    pub(super) min_definitions: Option<usize>,
-    pub(super) version: Option<u64>,
-    pub(super) unchanged: Option<bool>,
-    pub(super) base_version: Option<u64>,
-    pub(super) next_version: Option<u64>,
+    pub(super) status: ExpectedStatus,
+    pub(super) definitions: ExpectedDefinitions,
+    pub(super) plan: ExpectedPlan,
     pub(super) definitions_version: Option<u64>,
-    pub(super) ripple_ids: Option<Vec<String>>,
+    pub(super) receipt: ExpectedReceipt,
+    pub(super) object: ExpectedObject,
+    pub(super) visibility: ExpectedVisibility,
+    pub(super) rows: ExpectedRows,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExpectedRows {
+    pub(super) count: Option<usize>,
+    pub(super) min_count: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExpectedVisibility {
+    pub(super) output_contains: Option<RuntimeObject>,
+    pub(super) withheld: Option<bool>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExpectedObject {
+    pub(super) object_type: Option<String>,
+    pub(super) object_id: Option<String>,
+    pub(super) fields: Option<RuntimeObject>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExpectedReceipt {
     pub(super) assert_receipt: Option<bool>,
     pub(super) pending: Option<bool>,
     pub(super) replayed: Option<bool>,
-    pub(super) object_type: Option<String>,
-    pub(super) object_id: Option<String>,
-    pub(super) output_contains: Option<RuntimeObject>,
-    pub(super) withheld: Option<bool>,
-    pub(super) fields: Option<RuntimeObject>,
-    pub(super) count: Option<usize>,
-    pub(super) min_count: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExpectedPlan {
+    pub(super) base_version: Option<u64>,
+    pub(super) next_version: Option<u64>,
+    pub(super) ripple_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExpectedDefinitions {
+    pub(super) min_definitions: Option<usize>,
+    pub(super) version: Option<u64>,
+    pub(super) unchanged: Option<bool>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ExpectedStatus {
+    pub(super) ok: Option<bool>,
+    pub(super) refusal_code: Option<String>,
+    pub(super) diagnostic_code: Option<String>,
 }
 
 /// Return true if `actual` matches `expected` using exact `RuntimeValue`
@@ -108,16 +143,16 @@ pub(super) fn step_report_entry(
 }
 
 fn expect_ok_default(expect: &StepExpect) -> bool {
-    expect
-        .ok
-        .unwrap_or_else(|| expect.refusal_code.is_none() && expect.diagnostic_code.is_none())
+    expect.status.ok.unwrap_or_else(|| {
+        expect.status.refusal_code.is_none() && expect.status.diagnostic_code.is_none()
+    })
 }
 
 fn check_refusal(refusal: &Refusal, expect: &StepExpect) -> Result<(), String> {
     if expect_ok_default(expect) {
         return Err(format!("expected ok, got {}", format_refusal(refusal)));
     }
-    if let Some(expected_code) = &expect.refusal_code
+    if let Some(expected_code) = &expect.status.refusal_code
         && refusal.code != *expected_code
     {
         return Err(format!(
@@ -125,7 +160,7 @@ fn check_refusal(refusal: &Refusal, expect: &StepExpect) -> Result<(), String> {
             refusal.code, refusal.message
         ));
     }
-    if let Some(expected_diag) = &expect.diagnostic_code
+    if let Some(expected_diag) = &expect.status.diagnostic_code
         && !refusal
             .diagnostics
             .iter()
@@ -158,7 +193,7 @@ pub(super) fn check_defs_result(
         Err(refusal) => check_refusal(&refusal, expect),
         Ok(defs) => {
             reject_unexpected_success(expect)?;
-            if let Some(min_defs) = expect.min_definitions
+            if let Some(min_defs) = expect.definitions.min_definitions
                 && defs.artifacts.len() < min_defs
             {
                 return Err(format!(
@@ -166,7 +201,7 @@ pub(super) fn check_defs_result(
                     defs.artifacts.len()
                 ));
             }
-            if let Some(expected_version) = expect.version
+            if let Some(expected_version) = expect.definitions.version
                 && defs.version != expected_version
             {
                 return Err(format!(
@@ -187,7 +222,7 @@ pub(super) fn check_plan_result(
         Err(refusal) => check_refusal(&refusal, expect),
         Ok(plan) => {
             reject_unexpected_success(expect)?;
-            if let Some(unchanged) = expect.unchanged
+            if let Some(unchanged) = expect.definitions.unchanged
                 && plan.unchanged != unchanged
             {
                 return Err(format!(
@@ -195,7 +230,7 @@ pub(super) fn check_plan_result(
                     plan.unchanged
                 ));
             }
-            if let Some(base) = expect.base_version
+            if let Some(base) = expect.plan.base_version
                 && plan.base_version != base
             {
                 return Err(format!(
@@ -203,7 +238,7 @@ pub(super) fn check_plan_result(
                     plan.base_version
                 ));
             }
-            if let Some(next) = expect.next_version
+            if let Some(next) = expect.plan.next_version
                 && plan.next_version != next
             {
                 return Err(format!(
@@ -211,7 +246,7 @@ pub(super) fn check_plan_result(
                     plan.next_version
                 ));
             }
-            if let Some(expected_ripples) = &expect.ripple_ids {
+            if let Some(expected_ripples) = &expect.plan.ripple_ids {
                 let actual: Vec<&str> = plan.ripples.as_ref().map_or_else(Vec::new, |report| {
                     report
                         .ripples
@@ -241,7 +276,7 @@ pub(super) fn check_apply_result(
         Ok(applied) => {
             reject_unexpected_success(expect)?;
             let is_unchanged = matches!(applied.outcome, ApplyOutcome::Unchanged);
-            if let Some(unchanged) = expect.unchanged
+            if let Some(unchanged) = expect.definitions.unchanged
                 && is_unchanged != unchanged
             {
                 return Err(format!(
@@ -279,7 +314,7 @@ pub(super) fn check_upload_result(
         Err(refusal) => check_refusal(refusal, expect),
         Ok(metadata) => {
             reject_unexpected_success(expect)?;
-            if let Some(expected) = &expect.output_contains
+            if let Some(expected) = &expect.visibility.output_contains
                 && let Some(diff) = object_contains(metadata, expected)
             {
                 return Err(diff);
@@ -298,22 +333,22 @@ pub(super) fn check_action_result(
         Ok(answer) => {
             reject_unexpected_success(expect)?;
             let ActionAnswer::Receipt(receipt) = answer else {
-                return if expect.pending == Some(true) {
+                return if expect.receipt.pending == Some(true) {
                     Ok(())
                 } else {
                     Err("action parked behind an approval (pending)".to_owned())
                 };
             };
-            if expect.pending == Some(true) {
+            if expect.receipt.pending == Some(true) {
                 return Err("expected action to park behind approval".to_owned());
             }
-            if expect.assert_receipt == Some(true)
+            if expect.receipt.assert_receipt == Some(true)
                 && (receipt.receipt.receipt_hash.trim().is_empty()
                     || receipt.receipt.commit_seq == 0)
             {
                 return Err("action receipt missing receiptHash or commitSeq".to_owned());
             }
-            if let Some(want_replayed) = expect.replayed {
+            if let Some(want_replayed) = expect.receipt.replayed {
                 let is_replayed = receipt.outcome == ActionCallOutcome::Replayed;
                 if is_replayed != want_replayed {
                     return Err(format!(
@@ -321,7 +356,7 @@ pub(super) fn check_action_result(
                     ));
                 }
             }
-            if let Some(want_type) = &expect.object_type
+            if let Some(want_type) = &expect.object.object_type
                 && receipt.object_type != *want_type
             {
                 return Err(format!(
@@ -329,7 +364,7 @@ pub(super) fn check_action_result(
                     receipt.object_type
                 ));
             }
-            if let Some(want_id) = &expect.object_id
+            if let Some(want_id) = &expect.object.object_id
                 && receipt.object_id != *want_id
             {
                 return Err(format!(
@@ -337,7 +372,7 @@ pub(super) fn check_action_result(
                     receipt.object_id
                 ));
             }
-            if let Some(want_ver) = expect.version
+            if let Some(want_ver) = expect.definitions.version
                 && receipt.version != want_ver
             {
                 return Err(format!(
@@ -345,7 +380,7 @@ pub(super) fn check_action_result(
                     receipt.version
                 ));
             }
-            if let Some(subset) = &expect.output_contains {
+            if let Some(subset) = &expect.visibility.output_contains {
                 let wire = norn_ir::runtime::encode(&receipt)?;
                 if let Some(mismatch) = object_contains(&wire, subset) {
                     return Err(format!("outputContains failed: {mismatch}"));
@@ -364,7 +399,7 @@ pub(super) fn check_get_object_result(
         Err(refusal) => check_refusal(&refusal, expect),
         Ok(record) => {
             reject_unexpected_success(expect)?;
-            if let Some(withheld) = expect.withheld
+            if let Some(withheld) = expect.visibility.withheld
                 && record.withheld != withheld
             {
                 return Err(format!(
@@ -372,7 +407,7 @@ pub(super) fn check_get_object_result(
                     record.withheld
                 ));
             }
-            if let Some(ver) = expect.version
+            if let Some(ver) = expect.definitions.version
                 && record.version != Some(ver)
             {
                 return Err(format!(
@@ -380,7 +415,7 @@ pub(super) fn check_get_object_result(
                     record.version
                 ));
             }
-            if let Some(fields) = &expect.fields {
+            if let Some(fields) = &expect.object.fields {
                 let raw = serialize_disclosed(&record).map_err(|err| format_refusal(&err))?;
                 let wire = RuntimeValue::from_json_text(&raw).map_err(|err| err.to_string())?;
                 let values = wire.get("values").unwrap_or(&RuntimeValue::Null);
@@ -401,7 +436,7 @@ pub(super) fn check_list_objects_result(
         Err(refusal) => check_refusal(&refusal, expect),
         Ok(page) => {
             reject_unexpected_success(expect)?;
-            if let Some(count) = expect.count
+            if let Some(count) = expect.rows.count
                 && page.records.len() != count
             {
                 return Err(format!(
@@ -409,7 +444,7 @@ pub(super) fn check_list_objects_result(
                     page.records.len()
                 ));
             }
-            if let Some(min_count) = expect.min_count
+            if let Some(min_count) = expect.rows.min_count
                 && page.records.len() < min_count
             {
                 return Err(format!(

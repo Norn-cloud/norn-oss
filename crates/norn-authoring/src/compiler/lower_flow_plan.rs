@@ -218,7 +218,7 @@ impl FlowLowering<'_> {
         if let Some(sm) = source_map {
             owners.push(sm.id.clone());
         }
-        if let Some(sm) = perform.source_map.as_ref() {
+        if let Some(sm) = perform.source.source_map.as_ref() {
             owners.push(sm.id.clone());
         }
         self.wait(path, perform, next, Some(policy), owners)

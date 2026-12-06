@@ -224,9 +224,11 @@ pub(crate) fn command_tool(spec: &ToolSpec) -> Result<McpTool, String> {
         "inputSchema": schema,
         "annotations": McpToolAnnotations {
             title: None,
+            effects: norn_ir::action::ToolEffectHints {
             read_only_hint: Some(true),
             destructive_hint: None,
             idempotent_hint: None,
+            },
             open_world_hint: Some(false),
         },
     }))
@@ -590,11 +592,11 @@ fn run_mcp_check(
     workspace_root: &Path,
     detail: Detail,
 ) -> Result<CallOutput, Refusal> {
-    confine_opt_path(&mut check_args.artifacts, workspace_root)?;
-    confine_opt_path(&mut check_args.context, workspace_root)?;
-    confine_opt_path(&mut check_args.source, workspace_root)?;
-    confine_opt_path(&mut check_args.tool_root, workspace_root)?;
-    confine_all(&mut check_args.base, workspace_root)?;
+    confine_opt_path(&mut check_args.artifact_input.artifacts, workspace_root)?;
+    confine_opt_path(&mut check_args.artifact_input.context, workspace_root)?;
+    confine_opt_path(&mut check_args.source_input.source, workspace_root)?;
+    confine_opt_path(&mut check_args.source_input.tool_root, workspace_root)?;
+    confine_all(&mut check_args.artifact_input.base, workspace_root)?;
     let output = crate::run_check_args_confined(&check_args, workspace_root);
     from_command_output(&output, None).map(|call| summarize_check(call, detail))
 }
@@ -610,8 +612,8 @@ fn run_mcp_compile(
         ));
     }
     compile_args.path = confine_path(&compile_args.path, workspace_root)?;
-    confine_opt_path(&mut compile_args.tool_root, workspace_root)?;
-    confine_opt_path(&mut compile_args.root, workspace_root)?;
+    confine_opt_path(&mut compile_args.scope.tool_root, workspace_root)?;
+    confine_opt_path(&mut compile_args.metadata.root, workspace_root)?;
     confine_opt_path(&mut compile_args.modules, workspace_root)?;
     let output = crate::authoring::execute_compile_confined(&compile_args, workspace_root);
     from_command_output(&output, Some("artifacts")).map(|call| summarize_compile(call, detail))
@@ -624,7 +626,7 @@ fn run_mcp_explain(
 ) -> Result<CallOutput, Refusal> {
     confine_opt_path(&mut explain_args.defs, workspace_root)?;
     confine_opt_path(&mut explain_args.context, workspace_root)?;
-    confine_opt_path(&mut explain_args.wording, workspace_root)?;
+    confine_opt_path(&mut explain_args.translation.wording, workspace_root)?;
     confine_all(&mut explain_args.base, workspace_root)?;
     let (text, admitted) = crate::explain::execute(&explain_args).map_err(|error| {
         Refusal::invalid(format!(

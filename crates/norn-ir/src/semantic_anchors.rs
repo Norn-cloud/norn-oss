@@ -13,6 +13,50 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Composition tier and its optional waiver.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetCompositionTier {
+    /// Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`).
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier")]
+    pub tier: Option<WidgetTier>,
+    /// Structured waiver required when `tier` is `escape_hatch_t2`.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier2Waiver")]
+    pub tier2_waiver: Option<WidgetTier2Waiver>,
+}
+
+/// A screen-level composition override and waiver.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetPageComposition {
+    /// Optional screen-level composition tier overriding the widget's tier.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier")]
+    pub tier: Option<WidgetTier>,
+    /// Optional screen-level waiver when this page declares `escape_hatch_t2`.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "WidgetTier2Waiver")]
+    pub tier2_waiver: Option<WidgetTier2Waiver>,
+}
+
 /// Semantic anchor binding one free-form UI slot to a backend ontology contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(

@@ -642,7 +642,7 @@ impl<'a> Projection<'a> {
                 }
             }
             PolicyRoot::Obligations(ob) => {
-                if let Some(target) = &ob.applies_to {
+                if let Some(target) = &ob.approval.applies_to {
                     self.add_type_edge(id, target)?;
                     self.add_action_edge(id, target)?;
                 }

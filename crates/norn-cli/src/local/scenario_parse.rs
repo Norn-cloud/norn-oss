@@ -76,7 +76,7 @@ pub(super) fn parse_scenario(
     let name = req_string(obj, "name", "scenario")?;
     let (org, env) = (
         opt_string(obj, "org", "scenario")?
-            .or_else(|| args.org.clone())
+            .or_else(|| args.scope.org.clone())
             .ok_or_else(|| {
                 format!(
                     "{}: `org` (or --org) is required. {SCENARIO_HINT}",
@@ -84,7 +84,7 @@ pub(super) fn parse_scenario(
                 )
             })?,
         opt_string(obj, "env", "scenario")?
-            .or_else(|| args.env.clone())
+            .or_else(|| args.scope.env.clone())
             .ok_or_else(|| {
                 format!(
                     "{}: `env` (or --env) is required. {SCENARIO_HINT}",
@@ -97,7 +97,7 @@ pub(super) fn parse_scenario(
         || Ok(cli_default_pack(args)),
         |v| parse_pack_object(v, base_dir).map(Some),
     )?;
-    let mut base_packs = args.base.clone();
+    let mut base_packs = args.pack.base.clone();
     if let Some(val) = obj.get("basePacks") {
         let items = val
             .as_array()
@@ -143,10 +143,11 @@ pub(super) fn parse_scenario(
 }
 
 fn cli_default_pack(args: &TestArgs) -> Option<PackInput> {
-    if let Some(source) = &args.source {
+    if let Some(source) = &args.pack.source {
         Some(PackInput::Source(source.clone()))
     } else {
-        args.artifacts
+        args.pack
+            .artifacts
             .as_ref()
             .map(|artifacts| PackInput::Artifacts(artifacts.clone()))
     }
@@ -686,9 +687,11 @@ fn parse_list_objects_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioSte
         object_type: req_string(obj, "type", ctx)?,
         actor: parse_opt_actor(obj, ctx)?,
         scope: parse_step_scope(obj, ctx)?,
-        limit,
-        sort: opt_string(obj, "sort", ctx)?,
-        filter,
+        query: super::scenario::ListObjectsQuery {
+            limit,
+            sort: opt_string(obj, "sort", ctx)?,
+            filter,
+        },
         expect: parse_expect(
             obj,
             &["ok", "refusalCode", "diagnosticCode", "count", "minCount"],
@@ -768,26 +771,40 @@ fn parse_expect(obj: &RuntimeObject, allowed: &[&str], ctx: &str) -> Result<Step
         .ok_or_else(|| format!("{expect_ctx}: must be a JSON object"))?;
     reject_unknown_keys(exp, allowed, &expect_ctx)?;
     Ok(StepExpect {
-        ok: opt_bool(exp, "ok", &expect_ctx)?,
-        refusal_code: opt_string(exp, "refusalCode", &expect_ctx)?,
-        diagnostic_code: opt_string(exp, "diagnosticCode", &expect_ctx)?,
-        min_definitions: opt_usize(exp, "minDefinitions", &expect_ctx)?,
-        version: opt_u64(exp, "version", &expect_ctx)?,
-        unchanged: opt_bool(exp, "unchanged", &expect_ctx)?,
-        base_version: opt_u64(exp, "baseVersion", &expect_ctx)?,
-        next_version: opt_u64(exp, "nextVersion", &expect_ctx)?,
+        status: super::scenario_assert::ExpectedStatus {
+            ok: opt_bool(exp, "ok", &expect_ctx)?,
+            refusal_code: opt_string(exp, "refusalCode", &expect_ctx)?,
+            diagnostic_code: opt_string(exp, "diagnosticCode", &expect_ctx)?,
+        },
+        definitions: super::scenario_assert::ExpectedDefinitions {
+            min_definitions: opt_usize(exp, "minDefinitions", &expect_ctx)?,
+            version: opt_u64(exp, "version", &expect_ctx)?,
+            unchanged: opt_bool(exp, "unchanged", &expect_ctx)?,
+        },
+        plan: super::scenario_assert::ExpectedPlan {
+            base_version: opt_u64(exp, "baseVersion", &expect_ctx)?,
+            next_version: opt_u64(exp, "nextVersion", &expect_ctx)?,
+            ripple_ids: opt_string_vec(exp, "rippleIds", &expect_ctx)?,
+        },
         definitions_version: opt_u64(exp, "definitionsVersion", &expect_ctx)?,
-        ripple_ids: opt_string_vec(exp, "rippleIds", &expect_ctx)?,
-        assert_receipt: opt_bool(exp, "assertReceipt", &expect_ctx)?,
-        pending: opt_bool(exp, "pending", &expect_ctx)?,
-        replayed: opt_bool(exp, "replayed", &expect_ctx)?,
-        object_type: opt_string(exp, "objectType", &expect_ctx)?,
-        object_id: opt_string(exp, "objectId", &expect_ctx)?,
-        output_contains: opt_object(exp, "outputContains", &expect_ctx)?,
-        withheld: opt_bool(exp, "withheld", &expect_ctx)?,
-        fields: opt_object(exp, "fields", &expect_ctx)?,
-        count: opt_usize(exp, "count", &expect_ctx)?,
-        min_count: opt_usize(exp, "minCount", &expect_ctx)?,
+        receipt: super::scenario_assert::ExpectedReceipt {
+            assert_receipt: opt_bool(exp, "assertReceipt", &expect_ctx)?,
+            pending: opt_bool(exp, "pending", &expect_ctx)?,
+            replayed: opt_bool(exp, "replayed", &expect_ctx)?,
+        },
+        object: super::scenario_assert::ExpectedObject {
+            object_type: opt_string(exp, "objectType", &expect_ctx)?,
+            object_id: opt_string(exp, "objectId", &expect_ctx)?,
+            fields: opt_object(exp, "fields", &expect_ctx)?,
+        },
+        visibility: super::scenario_assert::ExpectedVisibility {
+            output_contains: opt_object(exp, "outputContains", &expect_ctx)?,
+            withheld: opt_bool(exp, "withheld", &expect_ctx)?,
+        },
+        rows: super::scenario_assert::ExpectedRows {
+            count: opt_usize(exp, "count", &expect_ctx)?,
+            min_count: opt_usize(exp, "minCount", &expect_ctx)?,
+        },
     })
 }
 

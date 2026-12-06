@@ -423,7 +423,7 @@ fn materialization(root: &ViewIrPayload, out: &mut Vec<Diagnostic>) -> Option<Ma
         out.push(finding(codes::INVALID_PLAN, message, pointer));
         None
     };
-    match (&root.maintenance, &root.refresh) {
+    match (&root.maintenance, &root.refresh_policy.refresh) {
         (ViewMaintenance::RecomputeOnRead, None) => None,
         (ViewMaintenance::RecomputeOnRead, Some(_)) => refusal(
             out,
@@ -547,6 +547,7 @@ impl<'a> Context<'a> {
         let mut out = Vec::new();
         let materialization = materialization(&root, &mut out);
         if root
+            .refresh_policy
             .temporal_scope
             .as_ref()
             .is_some_and(|scope| scope.mode != norn_ir::TemporalScopeMode::Current)

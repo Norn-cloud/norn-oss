@@ -113,14 +113,18 @@ impl FlowLowering<'_> {
     }
 
     fn collect_perform(&mut self, perform: &PerformStep) {
-        self.register_durable(&perform.step, perform.at.as_ref());
+        self.register_durable(&perform.step, perform.source.at.as_ref());
         if !self.performs.contains_key(&perform.step) {
             self.performs_order.push(perform.step.clone());
         }
         self.performs.insert(perform.step.clone(), perform.clone());
         self.register_function(&perform.func);
         if let Some(bind) = &perform.bind {
-            self.register_binding(bind, perform.func.output.clone(), perform.at.as_ref());
+            self.register_binding(
+                bind,
+                perform.func.output.clone(),
+                perform.source.at.as_ref(),
+            );
         }
     }
 

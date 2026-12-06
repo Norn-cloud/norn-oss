@@ -91,7 +91,7 @@ pub const RECOVERY_MS: u64 = 60_000;
 pub(crate) const OPEN_RETRY_MS: u64 = 60_000;
 /// Engine steps one request may take.
 const ENGINE_STEPS: usize = 64;
-/// Continuation steps (`reply.then`) one request may take.
+/// Continuation steps (`reply.connection_work.then`) one request may take.
 const MAX_THEN_STEPS: usize = 16;
 const FIRST_STEP_ROWS: usize = 8;
 const MAX_STEP_ROWS: usize = 500;
@@ -260,6 +260,13 @@ pub fn refusal(
     )
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum AlarmScope {
+    #[default]
+    Pending,
+    Stored,
+}
+
 /// What the actor keeps about its cell between requests.
 #[derive(Default)]
 struct OpenState {
@@ -268,7 +275,7 @@ struct OpenState {
     /// Cold-open post-steps (`keep_scope` + `opened`) finished for a serving cell.
     bootstrapped: bool,
     /// The scope was stored for alarms.
-    scope_kept: bool,
+    scope: AlarmScope,
     /// The last operator error logged.
     policy_error: Option<String>,
 }
@@ -333,6 +340,7 @@ impl Actor for CellActor {
     async fn create(ctx: &Ctx<Self>) -> Result<Self> {
         let config = crate::config::get();
         let checkpoint_key = config
+            .storage_secrets
             .checkpoint_key
             .as_deref()
             .map(norn_cell::CheckpointKey::from_hex)
@@ -458,7 +466,7 @@ impl CellActor {
         let mut state = self.open.lock().await;
         state.failure = None;
         state.bootstrapped = false;
-        state.scope_kept = false;
+        state.scope = AlarmScope::Pending;
     }
 
     /// The alarm's trigger fired at `now` (Unix ms): the `WakeNow` handler.
@@ -670,7 +678,7 @@ impl CellActor {
         scope: &CellScope,
         worlds: Option<Arc<crate::fork::RivetWorlds>>,
     ) -> Result<bool> {
-        if self.config.profile_invalid {
+        if self.config.profile_admission == crate::config::ProfileAdmission::Invalid {
             return Err(anyhow!(
                 "NORN_HOST_PROFILE is not recognized; refusing to open cell"
             ));
@@ -688,21 +696,26 @@ impl CellActor {
                 "this cell build accepts fixture principals and serves only a smoke or test stage (NORN_STAGE)"
             ));
         }
-        let jwks = match self.config.issuer {
+        let jwks = match self.config.authentication.issuer {
             Some(_) => Some(self.jwks(true).await?),
             None => None,
         };
         let args = OpenArgs {
             profile: self.config.profile,
             scope: scope.clone(),
-            issuer: self.config.issuer.clone(),
+            issuer: self.config.authentication.issuer.clone(),
             jwks_at_ms: jwks.as_ref().map_or_else(now_ms, |jwks| jwks.at),
             jwks: jwks.map(|jwks| jwks.text),
-            lineage_key: self.config.lineage_key.clone(),
+            lineage_key: self.config.storage_secrets.lineage_key.clone(),
         };
         let sources = self.config.sources.clone();
         let vars = self.config.connect_vars.clone();
-        let olap = self.config.olap_url.as_ref().map(|_| self.config.olap());
+        let olap = self
+            .config
+            .external_olap
+            .url
+            .as_ref()
+            .map(|_| self.config.olap());
         let embedded = olap.is_none() && self.olap.is_some();
         self.cell
             .call(move |slot| -> Result<bool, String> {
@@ -732,14 +745,14 @@ impl CellActor {
     /// Store the scope for alarms, for a serving cell only.
     async fn keep_scope(&self, ctx: &Ctx<Self>, scope: &CellScope) -> Result<()> {
         let mut state = self.open.lock().await;
-        if state.scope_kept || !self.serving().await? {
+        if state.scope == AlarmScope::Stored || !self.serving().await? {
             return Ok(());
         }
         let wanted = serde_json::to_string(&[&scope.org_id, &scope.environment_id])?;
         if self.alarm.scope(ctx).await?.as_deref() != Some(wanted.as_str()) {
             self.alarm.keep_scope(ctx, &wanted).await?;
         }
-        state.scope_kept = true;
+        state.scope = AlarmScope::Stored;
         Ok(())
     }
 
@@ -971,7 +984,7 @@ impl CellActor {
             self.publish_live(ctx);
         }
         let mut then_steps = 0_usize;
-        while let Some((token, planned)) = reply.then.take() {
+        while let Some((token, planned)) = reply.connection_work.then.take() {
             if then_steps >= MAX_THEN_STEPS {
                 return Ok(unavailable_response("host.unavailable").into());
             }
@@ -990,7 +1003,7 @@ impl CellActor {
                 })
                 .await?;
         }
-        if let Some(sync) = reply.start_sync.take() {
+        if let Some(sync) = reply.connection_work.start_sync.take() {
             self.keep_sync(ctx, sync);
         }
         let now = now_ms();

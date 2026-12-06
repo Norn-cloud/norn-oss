@@ -847,7 +847,7 @@ mod ontology_derived_measures {
         Property {
             protected: false,
             origin: None,
-            immutable_after_create: false,
+            immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
             id: PropertyId(id.to_owned()),
             description: None,
             property_type: kind,

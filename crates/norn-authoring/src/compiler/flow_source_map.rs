@@ -295,6 +295,11 @@ pub(crate) struct PerformStep {
     pub(crate) input: Expr,
     /// Optional result binding name.
     pub(crate) bind: Option<String>,
+    pub(crate) source: PerformSource,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PerformSource {
     /// Optional display label.
     pub(crate) label: Option<String>,
     /// Source location.
@@ -425,7 +430,7 @@ impl Step {
     #[must_use]
     pub(crate) fn source_map(&self) -> Option<&FlowSourceMapAnnotation> {
         match self {
-            Self::Perform(p) => p.source_map.as_ref(),
+            Self::Perform(p) => p.source.source_map.as_ref(),
             Self::Retry { source_map, .. }
             | Self::Sleep { source_map, .. }
             | Self::Route { source_map, .. }
@@ -441,7 +446,7 @@ impl Step {
     /// Sets the [`FlowSourceMapAnnotation`] on this step.
     pub(crate) fn set_source_map(&mut self, annotation: FlowSourceMapAnnotation) {
         match self {
-            Self::Perform(p) => p.source_map = Some(annotation),
+            Self::Perform(p) => p.source.source_map = Some(annotation),
             Self::Retry { source_map, .. }
             | Self::Sleep { source_map, .. }
             | Self::Route { source_map, .. }
@@ -662,7 +667,7 @@ impl GraphBuilder {
     }
 
     fn visit_retry(&mut self, id: Option<String>, perform: &PerformStep) -> Vec<String> {
-        let Some(perf_ann) = perform.source_map.as_ref() else {
+        let Some(perf_ann) = perform.source.source_map.as_ref() else {
             return id.into_iter().collect();
         };
         let perf_id = perf_ann.id.clone();

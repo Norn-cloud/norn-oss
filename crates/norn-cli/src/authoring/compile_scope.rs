@@ -26,7 +26,7 @@ pub(super) fn compile_with_project_scope(
         PinnedSourceTarget::Directory(dir) => dir,
         PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
     };
-    let needs_scope = args.org.is_none() && args.env.is_none();
+    let needs_scope = args.scope.org.is_none() && args.scope.env.is_none();
     let app_root = if needs_scope {
         find_norn_app_root_from_dir(start_dir, boundary_root).map_err(AuthoringFailure::Io)?
     } else if start_dir.display_path().is_absolute() {
@@ -53,11 +53,13 @@ pub(super) fn compile_with_project_scope(
     let opts = CompileDirOptions {
         org: &org,
         env: &env,
-        forbid_unsafe_zen: args.forbid_unsafe_zen,
-        tool_root: args.tool_root.as_deref(),
+        forbid_unsafe_zen: args.scope.forbid_unsafe_zen,
+        tool_root: args.scope.tool_root.as_deref(),
         boundary_root,
-        allow_empty: false,
-        provenance_root: Some(&provenance_root),
+        sources: crate::authoring::CompileSourceOptions {
+            allow_empty: false,
+            provenance_root: Some(&provenance_root),
+        },
     };
     match target {
         PinnedSourceTarget::File {
@@ -88,7 +90,7 @@ fn resolve_scope(
     project_dir: &TrustedDir,
     budget: &mut InvocationBudget,
 ) -> Result<(String, String), AuthoringFailure> {
-    match (args.org.as_deref(), args.env.as_deref()) {
+    match (args.scope.org.as_deref(), args.scope.env.as_deref()) {
         (Some(org), Some(env)) => Ok((org.to_owned(), env.to_owned())),
         (None, None) if in_project => read_norn_scope_from_dir(project_dir, budget)
             .map_err(AuthoringFailure::Io)?
@@ -164,15 +166,14 @@ mod tests {
     fn compile_args(path: PathBuf, scope: Option<(&str, &str)>) -> CompileArgs {
         CompileArgs {
             path,
-            org: scope.map(|(org, _)| org.to_owned()),
-            env: scope.map(|(_, env)| env.to_owned()),
-            forbid_unsafe_zen: false,
+            scope: crate::authoring::CompileScope {
+                org: scope.map(|(org, _)| org.to_owned()),
+                env: scope.map(|(_, env)| env.to_owned()),
+                forbid_unsafe_zen: false,
+                tool_root: None,
+            },
             out: None,
-            tool_root: None,
-            pack_json: false,
-            registry: None,
-            root: None,
-            source_path: None,
+            metadata: Default::default(),
             modules: None,
             allow_empty: false,
             max_expansion_work: None,

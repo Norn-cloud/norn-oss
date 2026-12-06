@@ -23,7 +23,7 @@ pub(super) fn fixture() -> Vec<Value> {
         .map(|id| norn_ir::Property {
             protected: false,
             origin: None,
-            immutable_after_create: false,
+            immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
             id: norn_ir::PropertyId(id.into()),
             description: None,
             property_type: if id == "id" {

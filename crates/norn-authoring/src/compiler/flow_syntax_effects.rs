@@ -8,8 +8,9 @@ use tsrs_core::P;
 use crate::checker::resolve::{list_nodes, node_text};
 
 use super::expr::Expr;
-use super::flow_source_map::{FlowSourceMapStepKind, PerformStep, Step};
+use super::flow_source_map::{FlowSourceMapStepKind, PerformSource, PerformStep, Step};
 use super::flow_syntax::{Env, Plan, SyntaxCompiler, json_scalar_to_string};
+use super::flow_syntax_steps::ReturnContext;
 use super::types::CompileError;
 use super::value_schema::{BudgetExceeded, ExpansionBudget, ValueSchema, merge_schemas};
 
@@ -260,8 +261,11 @@ impl SyntaxCompiler<'_> {
         let body_steps = self.statements(
             body.as_block().statements.nodes(),
             env,
-            false,
-            !pure,
+            if pure {
+                ReturnContext::NestedGenerator
+            } else {
+                ReturnContext::NestedHandler
+            },
             checker,
             expansion,
         )?;
@@ -415,9 +419,11 @@ impl SyntaxCompiler<'_> {
                 func,
                 input: input_expr,
                 bind: bind.clone(),
-                label: None,
-                at: Some(self.at(e)),
-                source_map: None,
+                source: PerformSource {
+                    label: None,
+                    at: Some(self.at(e)),
+                    source_map: None,
+                },
             })),
             e,
             FlowSourceMapStepKind::Perform,
@@ -606,8 +612,7 @@ impl SyntaxCompiler<'_> {
         let body_steps = self.statements(
             body.as_block().statements.nodes(),
             env,
-            false,
-            false,
+            ReturnContext::NestedGenerator,
             checker,
             expansion,
         )?;

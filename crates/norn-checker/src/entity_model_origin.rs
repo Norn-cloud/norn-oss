@@ -28,7 +28,7 @@ pub(crate) fn apply_property_origin_flags<'a, F, I>(
                 continue;
             }
             protected |= candidate.protected;
-            immutable_after_create |= candidate.immutable_after_create;
+            immutable_after_create |= candidate.immutable_after_create.is_create_only();
             if let Some(origin) = candidate.origin
                 && matches!(effective_origin, None | Some(PropertyOrigin::Caller))
             {

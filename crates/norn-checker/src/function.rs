@@ -593,26 +593,26 @@ fn check_wasm_evidence(evidence: &WasmQualification, out: &mut Vec<Diagnostic>) 
             }
         }
     }
-    match evidence.fresh_instance {
+    match evidence.execution.fresh_instance {
         None => missing_evidence(P, "freshInstance", out),
         Some(false) => inadmissible(P, "freshInstance", "instances must be fresh or reset", out),
         Some(true) => {}
     }
-    match evidence.threads {
+    match evidence.execution.threads {
         None => missing_evidence(P, "threads", out),
         Some(true) => inadmissible(P, "threads", "threads and shared state are refused", out),
         Some(false) => {}
     }
-    if evidence.simd.is_none() {
+    if evidence.execution.simd.is_none() {
         missing_evidence(P, "simd", out);
     }
     if evidence.float_policy.is_none() {
         missing_evidence(P, "floatPolicy", out);
     }
     for (value, member) in [
-        (evidence.fuel, "fuel"),
-        (evidence.max_stack_bytes, "maxStackBytes"),
-        (evidence.max_module_bytes, "maxModuleBytes"),
+        (evidence.limits.fuel, "fuel"),
+        (evidence.limits.max_stack_bytes, "maxStackBytes"),
+        (evidence.limits.max_module_bytes, "maxModuleBytes"),
     ] {
         match value {
             None => missing_evidence(P, member, out),
@@ -624,10 +624,11 @@ fn check_wasm_evidence(evidence: &WasmQualification, out: &mut Vec<Diagnostic>) 
 
 fn check_hermetic_evidence(evidence: &HermeticEvidence, out: &mut Vec<Diagnostic>) {
     const P: &str = "hermetic_container";
+    let isolation = &evidence.isolation;
     for (value, member, refused) in [
-        (evidence.network, "network", true),
-        (evidence.credentials, "credentials", true),
-        (evidence.isolated_scratch, "isolatedScratch", false),
+        (isolation.network, "network", true),
+        (isolation.credentials, "credentials", true),
+        (isolation.isolated_scratch, "isolatedScratch", false),
     ] {
         match value {
             None => missing_evidence(P, member, out),
@@ -705,12 +706,12 @@ fn check_hermetic_evidence(evidence: &HermeticEvidence, out: &mut Vec<Diagnostic
 
 fn check_bounds(bounds: &ResourceBounds, out: &mut Vec<Diagnostic>) {
     for (value, member) in [
-        (bounds.max_cpu_millis, "maxCpuMillis"),
-        (bounds.max_wall_millis, "maxWallMillis"),
-        (bounds.max_memory_bytes, "maxMemoryBytes"),
-        (bounds.max_input_bytes, "maxInputBytes"),
-        (bounds.max_decoded_bytes, "maxDecodedBytes"),
-        (bounds.max_output_bytes, "maxOutputBytes"),
+        (bounds.execution.max_cpu_millis, "maxCpuMillis"),
+        (bounds.execution.max_wall_millis, "maxWallMillis"),
+        (bounds.execution.max_memory_bytes, "maxMemoryBytes"),
+        (bounds.data.max_input_bytes, "maxInputBytes"),
+        (bounds.data.max_decoded_bytes, "maxDecodedBytes"),
+        (bounds.data.max_output_bytes, "maxOutputBytes"),
     ] {
         if value.is_none_or(|bound| bound == 0) {
             out.push(error(
@@ -971,7 +972,7 @@ fn check_input_bound(
     manifest: &FunctionManifest,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(bound) = manifest.bounds.max_input_bytes else {
+    let Some(bound) = manifest.bounds.data.max_input_bytes else {
         return;
     };
     let scalar_bytes = match norn_ir::canonical::canonical_json_of(&invocation.inputs) {
@@ -1261,11 +1262,8 @@ fn check_outcome(
                 .outputs
                 .iter()
                 .fold(0_u64, |sum, output| sum.saturating_add(output.size_bytes));
-            if manifest
-                .bounds
-                .max_output_bytes
-                .is_some_and(|bound| written > bound)
-            {
+            let output_limit = manifest.bounds.data.max_output_bytes;
+            if output_limit.is_some_and(|bound| written > bound) {
                 out.push(error(
                     codes::BOUND_EXCEEDED,
                     format!("the outputs hold {written} bytes, beyond the manifest's output bound"),
@@ -1307,16 +1305,17 @@ fn check_completed_use(
     out: &mut Vec<Diagnostic>,
 ) {
     let used = &receipt.resources;
-    let bounds = &manifest.bounds;
+    let execution = &manifest.bounds.execution;
+    let data = &manifest.bounds.data;
     for (value, bound, member) in [
-        (used.cpu_millis, bounds.max_cpu_millis, "cpuMillis"),
-        (used.wall_millis, bounds.max_wall_millis, "wallMillis"),
+        (used.cpu_millis, execution.max_cpu_millis, "cpuMillis"),
+        (used.wall_millis, execution.max_wall_millis, "wallMillis"),
         (
             used.peak_memory_bytes,
-            bounds.max_memory_bytes,
+            execution.max_memory_bytes,
             "peakMemoryBytes",
         ),
-        (used.output_bytes, bounds.max_output_bytes, "outputBytes"),
+        (used.output_bytes, data.max_output_bytes, "outputBytes"),
     ] {
         if bound.is_some_and(|bound| value > bound) {
             out.push(error(
@@ -1329,7 +1328,7 @@ fn check_completed_use(
         }
     }
     if let DeterminismProfile::QualifiedWasm(evidence) = &manifest.determinism {
-        let budget = evidence.fuel.unwrap_or(0);
+        let budget = evidence.limits.fuel.unwrap_or(0);
         match used.fuel {
             Some(fuel) if fuel <= budget => {}
             Some(fuel) => out.push(error(

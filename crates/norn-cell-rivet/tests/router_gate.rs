@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
 use norn_cell_rivet::actor::{MAX_PROVISION_BODY, now_ms};
-use norn_cell_rivet::config::{CELL_ZERO_ORG, HostConfig, HostProfile};
+use norn_cell_rivet::config::{CELL_ZERO_ORG, HostAuthentication, HostConfig, HostProfile};
 use norn_cell_rivet::gate::COLD_BACKOFF;
 use norn_cell_rivet::router::{Router, app};
 use rivetkit::client::{Client, ClientConfig};
@@ -99,9 +99,8 @@ async fn host(profile: HostProfile, invalid: bool, env: &str) -> Host {
     tokio::spawn(async move { axum::serve(eng_l, services).await.unwrap() });
     let cfg = Arc::new(HostConfig {
         profile,
-        profile_invalid: invalid,
-        issuer: Some(ISSUER.into()),
-        jwks_url: Some(format!("http://{eng_a}/jwks")),
+        profile_admission: invalid.into(),
+        authentication: HostAuthentication::pinned(ISSUER.into(), format!("http://{eng_a}/jwks")),
         environments: vec![env.into()],
         ..HostConfig::default()
     });

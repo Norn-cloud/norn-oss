@@ -48,9 +48,44 @@ pub struct AggregateWindow {
     /// The input field holding the end edge.
     pub end: String,
     /// Whether an object exactly at `start` matches.
-    pub start_inclusive: bool,
+    #[schemars(with = "bool")]
+    pub start_inclusive: WindowEdge,
     /// Whether an object exactly at `end` matches.
-    pub end_inclusive: bool,
+    #[schemars(with = "bool")]
+    pub end_inclusive: WindowEdge,
+}
+
+/// Whether an aggregate window includes its endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum WindowEdge {
+    #[default]
+    Exclusive,
+    Inclusive,
+}
+
+impl WindowEdge {
+    /// Whether this declaration enables the effect.
+    #[must_use]
+    pub const fn is_inclusive(self) -> bool {
+        matches!(self, Self::Inclusive)
+    }
+}
+
+impl From<bool> for WindowEdge {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Inclusive
+        } else {
+            Self::Exclusive
+        }
+    }
+}
+
+impl From<WindowEdge> for bool {
+    fn from(value: WindowEdge) -> Self {
+        value.is_inclusive()
+    }
 }
 
 /// The fold computed over the matched objects.

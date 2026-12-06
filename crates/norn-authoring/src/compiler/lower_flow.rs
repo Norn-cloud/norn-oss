@@ -233,7 +233,7 @@ fn step_labels(steps: &[Step], out: &mut Vec<FlowStepLabel>) {
     for step in steps {
         match step {
             Step::Perform(p) => {
-                if let Some(label) = &p.label {
+                if let Some(label) = &p.source.label {
                     out.push(FlowStepLabel {
                         id: p.step.clone(),
                         label: label.clone(),
@@ -241,7 +241,7 @@ fn step_labels(steps: &[Step], out: &mut Vec<FlowStepLabel>) {
                 }
             }
             Step::Retry { perform, .. } => {
-                if let Some(label) = &perform.label {
+                if let Some(label) = &perform.source.label {
                     out.push(FlowStepLabel {
                         id: perform.step.clone(),
                         label: label.clone(),

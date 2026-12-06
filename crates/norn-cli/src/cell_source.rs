@@ -31,9 +31,14 @@ pub(crate) struct ResolvedTarget {
 #[derive(Clone, Debug, Default)]
 struct ManifestTargetProfile {
     url: Option<String>,
+    scope: ManifestScope,
+    token_env: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ManifestScope {
     org: Option<String>,
     env: Option<String>,
-    token_env: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,7 +59,7 @@ pub(crate) fn resolve_target(target: &Target) -> Result<ResolvedTarget, String> 
     let profile = select_target_profile(target.profile.as_deref(), manifest.as_ref())?;
 
     let url = pick_non_empty(
-        target.url.as_deref(),
+        target.destination.url.as_deref(),
         profile.and_then(|p| p.url.as_deref()),
     )
     .ok_or_else(|| {
@@ -63,9 +68,9 @@ pub(crate) fn resolve_target(target: &Target) -> Result<ResolvedTarget, String> 
         )
     })?;
     let org = pick_non_empty(
-        target.org.as_deref(),
+        target.destination.org.as_deref(),
         profile
-            .and_then(|p| p.org.as_deref())
+            .and_then(|p| p.scope.org.as_deref())
             .or_else(|| manifest.as_ref().and_then(|m| m.scope_org.as_deref())),
     )
     .ok_or_else(|| {
@@ -74,9 +79,9 @@ pub(crate) fn resolve_target(target: &Target) -> Result<ResolvedTarget, String> 
         )
     })?;
     let env = pick_non_empty(
-        target.env.as_deref(),
+        target.destination.env.as_deref(),
         profile
-            .and_then(|p| p.env.as_deref())
+            .and_then(|p| p.scope.env.as_deref())
             .or_else(|| manifest.as_ref().and_then(|m| m.scope_env.as_deref())),
     )
     .ok_or_else(|| {
@@ -85,11 +90,11 @@ pub(crate) fn resolve_target(target: &Target) -> Result<ResolvedTarget, String> 
         )
     })?;
 
-    let token_env = if target.email.is_some() {
+    let token_env = if target.credentials.email.is_some() {
         None
     } else {
         pick_non_empty(
-            target.token_env.as_deref(),
+            target.credentials.token_env.as_deref(),
             profile.and_then(|p| p.token_env.as_deref()),
         )
     };
@@ -99,8 +104,8 @@ pub(crate) fn resolve_target(target: &Target) -> Result<ResolvedTarget, String> 
         org,
         env,
         token_env,
-        email: target.email.clone(),
-        password_env: target.password_env.clone(),
+        email: target.credentials.email.clone(),
+        password_env: target.credentials.password_env.clone(),
     })
 }
 
@@ -193,6 +198,7 @@ fn unknown_target_message(what: &str, name: &str, targets: &ManifestTargets) -> 
 
 fn load_enclosing_manifest_targets(target: &Target) -> Result<Option<ManifestTargets>, String> {
     let seed = target
+        .source_input
         .source
         .as_deref()
         .or_else(|| target.paths.first().map(PathBuf::as_path));
@@ -321,7 +327,7 @@ fn parse_single_profile(
                 )?);
             }
             "org" => {
-                profile.org = Some(non_empty_string_field(
+                profile.scope.org = Some(non_empty_string_field(
                     name,
                     key,
                     field_val,
@@ -329,7 +335,7 @@ fn parse_single_profile(
                 )?);
             }
             "env" => {
-                profile.env = Some(non_empty_string_field(
+                profile.scope.env = Some(non_empty_string_field(
                     name,
                     key,
                     field_val,
@@ -391,20 +397,7 @@ mod tests {
     type TestResult = Result<(), Box<dyn Error>>;
 
     fn base_target() -> Target {
-        Target {
-            url: None,
-            org: None,
-            env: None,
-            profile: None,
-            source: None,
-            forbid_unsafe_zen: false,
-            tool_root: None,
-            token_env: None,
-            email: None,
-            password_env: None,
-            json: false,
-            paths: Vec::new(),
-        }
+        Target::default()
     }
 
     #[test]
@@ -438,7 +431,7 @@ mod tests {
         std::fs::create_dir_all(&src_dir)?;
 
         let mut req = base_target();
-        req.source = Some(scratch.path().to_path_buf());
+        req.source_input.source = Some(scratch.path().to_path_buf());
         let dev = resolve_target(&req)?;
         assert_eq!(dev.url, "http://127.0.0.1:8787");
         assert_eq!(dev.org, "org_dev");
@@ -446,7 +439,7 @@ mod tests {
         assert_eq!(dev.token_env.as_deref(), Some("NORN_DEV_TOKEN"));
 
         req.profile = Some("staging".to_owned());
-        req.env = Some("preview".to_owned());
+        req.destination.env = Some("preview".to_owned());
         let staging = resolve_target(&req)?;
         assert_eq!(staging.url, "https://staging.example.com");
         assert_eq!(staging.org, "org_stage");
@@ -481,7 +474,7 @@ mod tests {
             .to_string(),
         )?;
         let mut req = base_target();
-        req.source = Some(scratch.path().to_path_buf());
+        req.source_input.source = Some(scratch.path().to_path_buf());
         let err = resolve_target(&req)
             .err()
             .ok_or("raw secret in norn.json target must refuse")?;
@@ -489,7 +482,7 @@ mod tests {
 
         let lonely = TempWorkspace::new("no-manifest")?;
         let mut bare = base_target();
-        bare.source = Some(lonely.path().to_path_buf());
+        bare.source_input.source = Some(lonely.path().to_path_buf());
         let missing = resolve_target(&bare)
             .err()
             .ok_or("missing --url must fail closed")?;

@@ -387,8 +387,8 @@ fn check_profile(
     timestamp(&profile.as_of, at("asOf"), out);
     let rows = profile.rows_seen.0;
     for (member, count) in [
-        ("nullCount", profile.null_count),
-        ("distinctCount", profile.distinct_count),
+        ("nullCount", profile.counts.null_count),
+        ("distinctCount", profile.counts.distinct_count),
     ] {
         let Some(count) = count else { continue };
         if profile.field.is_none() {
@@ -408,7 +408,7 @@ fn check_profile(
             ));
         }
     }
-    if profile.distinct_count.is_some() != profile.distinct_precision.is_some() {
+    if profile.counts.distinct_count.is_some() != profile.counts.distinct_precision.is_some() {
         out.push(error(
             codes::PROFILE_COUNTS,
             "distinctPrecision is present exactly when distinctCount is".to_owned(),

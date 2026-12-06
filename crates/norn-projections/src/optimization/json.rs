@@ -98,9 +98,9 @@ fn objective(value: &GoalObjectiveDecl) -> JsonValue {
         ("direction", string(value.direction.as_str())),
         ("priorityTier", string(value.priority_tier.as_str())),
         ("targetValue", optional(value.target_value)),
-        ("lowerBound", optional(value.lower_bound)),
-        ("upperBound", optional(value.upper_bound)),
-        ("unitCode", optional(value.unit_code.as_deref())),
+        ("lowerBound", optional(value.bounds.lower_bound)),
+        ("upperBound", optional(value.bounds.upper_bound)),
+        ("unitCode", optional(value.bounds.unit_code.as_deref())),
         ("weight", string(value.weight.to_string())),
         ("epsilonTolerance", optional(value.epsilon_tolerance)),
     ])
@@ -115,9 +115,9 @@ fn constraint(value: &GoalConstraintDecl) -> JsonValue {
         ("predicateExpr", string(&value.predicate_expr)),
         ("priorityTier", string(value.priority_tier.as_str())),
         ("nonCompensatory", JsonValue::Bool(value.non_compensatory)),
-        ("lowerBound", optional(value.lower_bound)),
-        ("upperBound", optional(value.upper_bound)),
-        ("unitCode", optional(value.unit_code.as_deref())),
+        ("lowerBound", optional(value.bounds.lower_bound)),
+        ("upperBound", optional(value.bounds.upper_bound)),
+        ("unitCode", optional(value.bounds.unit_code.as_deref())),
         ("sourceArtifactId", string(&value.source_artifact_id)),
     ])
 }

@@ -17,7 +17,8 @@ use crate::runtime::{
     is_serde_json_value_deserializer,
 };
 pub use crate::semantic_anchors::{
-    WidgetApp, WidgetPageRef, WidgetRoute, WidgetRouteParameter, WidgetTier, WidgetTier2Waiver,
+    WidgetApp, WidgetCompositionTier, WidgetPageComposition, WidgetPageRef, WidgetRoute,
+    WidgetRouteParameter, WidgetTier, WidgetTier2Waiver,
 };
 use crate::{JsonValue, UiSemanticAnchor, ZenExpression};
 
@@ -73,22 +74,9 @@ pub struct WidgetUx {
     /// Optional UI-to-backend ontology semantic anchors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub semantic_anchors: Vec<UiSemanticAnchor>,
-    /// Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetTier")]
-    pub tier: Option<WidgetTier>,
-    /// Structured waiver required when `tier` is `escape_hatch_t2`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetTier2Waiver")]
-    pub tier2_waiver: Option<WidgetTier2Waiver>,
+    /// Composition tier and its optional waiver.
+    #[serde(flatten)]
+    pub composition: WidgetCompositionTier,
 }
 
 #[derive(Deserialize)]
@@ -113,10 +101,8 @@ struct WidgetUxWire {
     context_reads: Vec<WidgetContextRead>,
     #[serde(default)]
     semantic_anchors: Vec<UiSemanticAnchor>,
-    #[serde(default, deserialize_with = "present_non_null")]
-    tier: Option<WidgetTier>,
-    #[serde(default, deserialize_with = "present_non_null")]
-    tier2_waiver: Option<WidgetTier2Waiver>,
+    #[serde(flatten)]
+    composition: WidgetCompositionTier,
 }
 
 impl From<WidgetUxWire> for WidgetUx {
@@ -136,8 +122,7 @@ impl From<WidgetUxWire> for WidgetUx {
             catalog: wire.catalog,
             context_reads: wire.context_reads,
             semantic_anchors: wire.semantic_anchors,
-            tier: wire.tier,
-            tier2_waiver: wire.tier2_waiver,
+            composition: wire.composition,
         }
     }
 }
@@ -216,22 +201,9 @@ pub struct WidgetPage {
     )]
     #[schemars(with = "WidgetMachine")]
     pub machine: Option<WidgetMachine>,
-    /// Optional screen-level composition tier overriding the widget's tier.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetTier")]
-    pub tier: Option<WidgetTier>,
-    /// Optional screen-level waiver when this page declares `escape_hatch_t2`.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "WidgetTier2Waiver")]
-    pub tier2_waiver: Option<WidgetTier2Waiver>,
+    /// Composition tier and its optional waiver.
+    #[serde(flatten)]
+    pub composition: WidgetPageComposition,
 }
 
 /// A page's place in the UI ontology.
@@ -814,6 +786,18 @@ pub struct WidgetCatalogEntry {
     /// Accessibility behaviours the component implements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behaviors: Vec<WidgetBehavior>,
+    /// Density and the field value type this component renders.
+    #[serde(flatten)]
+    pub rendering: WidgetCatalogRendering,
+    /// Values it draws faithfully beyond plain ones (a masked value, an exact decimal).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handles: Vec<WidgetValueHandling>,
+}
+
+/// Density and the field value type this component renders.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetCatalogRendering {
     /// Density tier the component is drawn at.
     #[serde(
         default,
@@ -831,9 +815,6 @@ pub struct WidgetCatalogEntry {
     )]
     #[schemars(with = "WidgetValueType")]
     pub renders: Option<WidgetValueType>,
-    /// Values it draws faithfully beyond plain ones (a masked value, an exact decimal).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub handles: Vec<WidgetValueHandling>,
 }
 
 /// Values a field renderer declares it draws faithfully.
@@ -1406,6 +1387,15 @@ pub struct WidgetFieldPresentation {
     )]
     #[schemars(with = "String")]
     pub option_query_binding_id: Option<String>,
+    /// Conditions governing field visibility, requiredness, and editability.
+    #[serde(flatten)]
+    pub conditions: FieldConditions,
+}
+
+/// Conditions governing field visibility, requiredness, and editability.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldConditions {
     /// Whether this field is visible.
     #[serde(
         default,

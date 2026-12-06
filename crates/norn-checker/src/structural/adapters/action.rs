@@ -34,7 +34,8 @@ pub(super) fn adapt_action(
     let mut g = StructuralGraph::default();
     let root = g.add_node(format!(
         "action:idem={}:ledg={}",
-        action.idempotent, action.ledgered,
+        action.idempotent,
+        action.ledgered.appends_event(),
     ));
     attach_action_schema(
         &mut g,

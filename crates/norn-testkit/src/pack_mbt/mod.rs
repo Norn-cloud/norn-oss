@@ -400,7 +400,7 @@ fn prop_spec(id: &str, property_type: PropertyType, nullable: bool) -> Property 
     Property {
         protected: false,
         origin: None,
-        immutable_after_create: false,
+        immutable_after_create: false.into(),
         id: PropertyId(id.to_owned()),
         description: None,
         property_type,

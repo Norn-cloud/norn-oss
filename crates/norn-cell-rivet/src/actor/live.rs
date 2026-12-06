@@ -14,6 +14,7 @@ impl CellActor {
     pub(super) async fn jwks(&self, reuse: bool) -> Result<crate::jwks::Jwks> {
         let url = self
             .config
+            .authentication
             .jwks_url
             .clone()
             .context("NORN_HOST_JWKS_URL is not set")?;

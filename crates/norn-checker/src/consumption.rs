@@ -461,7 +461,7 @@ fn is_consuming_action(root: &ActionRoot, object_kind: &str, index: &Consumption
     if root
         .ui_effects
         .as_ref()
-        .is_some_and(|effects| effects.irreversible || effects.destructive)
+        .is_some_and(|effects| effects.irreversible.is_irreversible() || effects.destructive)
     {
         return true;
     }
@@ -535,10 +535,9 @@ fn check_action(
             }
         }
         None => {
-            let ui_consuming = root
-                .ui_effects
-                .as_ref()
-                .is_some_and(|effects| effects.irreversible || effects.destructive);
+            let ui_consuming = root.ui_effects.as_ref().is_some_and(|effects| {
+                effects.irreversible.is_irreversible() || effects.destructive
+            });
             for (idx, write) in root.writes.iter().enumerate() {
                 let consuming_write = write.change == WriteChange::Deleted
                     || (ui_consuming && write.change == WriteChange::Modified);

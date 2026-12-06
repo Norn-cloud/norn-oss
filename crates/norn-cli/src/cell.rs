@@ -20,30 +20,27 @@ pub(super) struct CellArgs {
     command: CellCommand,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Args, Default)]
 pub(super) struct Target {
-    /// The cell's base URL: the host itself, or Studio's proxy
-    /// (for example <https://studio.example/api/host>). Falls back to `norn.json` target profile when omitted.
-    #[arg(long)]
-    pub(super) url: Option<String>,
-    /// Organization scope (`scope.orgId`). Falls back to `norn.json` target profile or `scope.orgId` when omitted.
-    #[arg(long)]
-    pub(super) org: Option<String>,
-    /// Environment scope (`scope.environmentId`). Falls back to `norn.json` target profile or `scope.environmentId` when omitted.
-    #[arg(long)]
-    pub(super) env: Option<String>,
+    #[command(flatten)]
+    pub(super) destination: TargetDestination,
     /// Named target profile in `norn.json` (`targets.<NAME>`); defaults to `defaultTarget` when omitted.
     #[arg(id = "target", long = "target", value_name = "TARGET")]
     pub(super) profile: Option<String>,
-    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile in-process and push directly.
-    #[arg(long, conflicts_with = "paths", required_unless_present = "paths")]
-    pub(super) source: Option<PathBuf>,
-    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`.
-    #[arg(long, requires = "source")]
-    pub(super) forbid_unsafe_zen: bool,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect` when compiling `--source`.
-    #[arg(long, requires = "source")]
-    pub(super) tool_root: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) source_input: TargetSource,
+    #[command(flatten)]
+    pub(super) credentials: TargetCredentials,
+    /// Print the cell's JSON documents instead of the summary.
+    #[arg(long)]
+    pub(super) json: bool,
+    /// Artifact JSON files, or directories of them (every `*.json`, by name).
+    #[arg(conflicts_with = "source", required_unless_present = "source")]
+    pub(super) paths: Vec<PathBuf>,
+}
+
+#[derive(Debug, Args, Default)]
+pub(super) struct TargetCredentials {
     /// Environment variable holding a host bearer token; never a token argument.
     #[arg(long, conflicts_with = "email")]
     pub(super) token_env: Option<String>,
@@ -54,12 +51,33 @@ pub(super) struct Target {
     /// Environment variable holding the Studio password; never a password argument.
     #[arg(long, requires = "email")]
     pub(super) password_env: Option<String>,
-    /// Print the cell's JSON documents instead of the summary.
+}
+
+#[derive(Debug, Args, Default)]
+pub(super) struct TargetSource {
+    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile in-process and push directly.
+    #[arg(long, conflicts_with = "paths", required_unless_present = "paths")]
+    pub(super) source: Option<PathBuf>,
+    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`.
+    #[arg(long, requires = "source")]
+    pub(super) forbid_unsafe_zen: bool,
+    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect` when compiling `--source`.
+    #[arg(long, requires = "source")]
+    pub(super) tool_root: Option<PathBuf>,
+}
+
+#[derive(Debug, Args, Default)]
+pub(super) struct TargetDestination {
+    /// The cell's base URL: the host itself, or Studio's proxy
+    /// (for example <https://studio.example/api/host>). Falls back to `norn.json` target profile when omitted.
     #[arg(long)]
-    pub(super) json: bool,
-    /// Artifact JSON files, or directories of them (every `*.json`, by name).
-    #[arg(conflicts_with = "source", required_unless_present = "source")]
-    pub(super) paths: Vec<PathBuf>,
+    pub(super) url: Option<String>,
+    /// Organization scope (`scope.orgId`). Falls back to `norn.json` target profile or `scope.orgId` when omitted.
+    #[arg(long)]
+    pub(super) org: Option<String>,
+    /// Environment scope (`scope.environmentId`). Falls back to `norn.json` target profile or `scope.environmentId` when omitted.
+    #[arg(long)]
+    pub(super) env: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -749,12 +767,12 @@ fn load_pack(
     target: &Target,
     resolved: &crate::cell_source::ResolvedTarget,
 ) -> Result<Vec<Artifact>, String> {
-    if let Some(source_path) = &target.source {
+    if let Some(source_path) = &target.source_input.source {
         crate::cell_source::compile_source_artifacts(
             source_path,
             resolved,
-            target.forbid_unsafe_zen,
-            target.tool_root.as_deref(),
+            target.source_input.forbid_unsafe_zen,
+            target.source_input.tool_root.as_deref(),
         )
     } else {
         artifacts(&target.paths)

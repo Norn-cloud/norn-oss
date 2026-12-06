@@ -90,8 +90,8 @@ pub(crate) fn build_predicate_query(
                 kind,
                 start: edge(&window.start)?,
                 end: edge(&window.end)?,
-                start_bound: WindowBound::from_inclusive(window.start_inclusive),
-                end_bound: WindowBound::from_inclusive(window.end_inclusive),
+                start_bound: WindowBound::from_inclusive(window.start_inclusive.is_inclusive()),
+                end_bound: WindowBound::from_inclusive(window.end_inclusive.is_inclusive()),
             })
         })
         .transpose()?;

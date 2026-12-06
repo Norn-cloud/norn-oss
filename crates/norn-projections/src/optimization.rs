@@ -43,8 +43,8 @@ pub use cvar::{
     lower_cvar_into_lp, lower_cvar_into_milp,
 };
 pub use economics::{
-    DecisionEconomicsInput, DecisionEconomicsPolicy, EconomicsPolicyKind, EconomicsRefusal,
-    SafetyFloorOverride,
+    BinaryDecisionCosts, DecisionEconomicsInput, DecisionEconomicsPolicy, EconomicsPolicyKind,
+    EconomicsRefusal, InventoryDecisionCosts, SafetyFloorOverride,
 };
 pub use receipt::{LexicographicStageReceipt, OptimizationReceipt, SOLVER_VERSION};
 pub use solver::{
@@ -138,16 +138,23 @@ pub struct GoalObjectiveDecl {
     pub priority_tier: PriorityTier,
     /// Optional numeric target value (exact scaled decimal text or integer).
     pub target_value: Option<i128>,
+    /// Inclusive metric bounds and their declared unit.
+    pub bounds: MetricBounds,
+    /// Non-negative weight within the same lexicographic tier (default `1`).
+    pub weight: u64,
+    /// Optional epsilon slack permitted when solving strictly lower tiers.
+    pub epsilon_tolerance: Option<i128>,
+}
+
+/// Inclusive metric bounds and their declared unit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetricBounds {
     /// Optional inclusive lower bound (same unit/scale as `target_value`).
     pub lower_bound: Option<i128>,
     /// Optional inclusive upper bound (same unit/scale as `target_value`).
     pub upper_bound: Option<i128>,
     /// Optional unit code (`UCUM`/`QUDT`/ISO-4217) bound via Law C5.
     pub unit_code: Option<String>,
-    /// Non-negative weight within the same lexicographic tier (default `1`).
-    pub weight: u64,
-    /// Optional epsilon slack permitted when solving strictly lower tiers.
-    pub epsilon_tolerance: Option<i128>,
 }
 
 /// Declared hard constraint (projected from `goals.Constraint` or `LawIR`).
@@ -167,12 +174,8 @@ pub struct GoalConstraintDecl {
     pub priority_tier: PriorityTier,
     /// Whether this constraint is non-compensatory (must be `true` for hard/safety tiers).
     pub non_compensatory: bool,
-    /// Optional hard lower bound on `metric_expr`.
-    pub lower_bound: Option<i128>,
-    /// Optional hard upper bound on `metric_expr`.
-    pub upper_bound: Option<i128>,
-    /// Optional unit code (`UCUM`/`QUDT`/ISO-4217).
-    pub unit_code: Option<String>,
+    /// Inclusive metric bounds and their declared unit.
+    pub bounds: MetricBounds,
     /// Source artifact identifier for audit provenance.
     pub source_artifact_id: String,
 }
@@ -348,7 +351,8 @@ pub fn compile_optimization_problem(
                 constraint.id.clone(),
             ));
         }
-        if let (Some(lower), Some(upper)) = (constraint.lower_bound, constraint.upper_bound)
+        if let (Some(lower), Some(upper)) =
+            (constraint.bounds.lower_bound, constraint.bounds.upper_bound)
             && lower > upper
         {
             return Err(OptimizationCompileError::InvertedBounds {
@@ -365,7 +369,7 @@ pub fn compile_optimization_problem(
                     &mut unit_bindings,
                     &mut conflicts,
                     &norm,
-                    constraint.unit_code.as_deref(),
+                    constraint.bounds.unit_code.as_deref(),
                     &constraint.id,
                 );
             }
@@ -384,7 +388,7 @@ pub fn compile_optimization_problem(
         if norm.is_empty() {
             return Err(OptimizationCompileError::EmptyExpression(obj.id.clone()));
         }
-        if let (Some(lower), Some(upper)) = (obj.lower_bound, obj.upper_bound)
+        if let (Some(lower), Some(upper)) = (obj.bounds.lower_bound, obj.bounds.upper_bound)
             && lower > upper
         {
             return Err(OptimizationCompileError::InvertedBounds {
@@ -398,7 +402,7 @@ pub fn compile_optimization_problem(
             &mut unit_bindings,
             &mut conflicts,
             &norm,
-            obj.unit_code.as_deref(),
+            obj.bounds.unit_code.as_deref(),
             &obj.id,
         );
         by_metric.entry(norm).or_default().push(obj);
@@ -488,10 +492,10 @@ fn detect_constraint_pair_conflicts(
                 continue;
             }
             if bounds_disjoint(
-                first.lower_bound,
-                first.upper_bound,
-                second.lower_bound,
-                second.upper_bound,
+                first.bounds.lower_bound,
+                first.bounds.upper_bound,
+                second.bounds.lower_bound,
+                second.bounds.upper_bound,
             ) {
                 conflicts.push(GoalConflictFinding {
                     kind: GoalConflictKind::HardConstraintContradiction,
@@ -544,10 +548,10 @@ fn detect_objective_conflicts(
                 });
             }
             if bounds_disjoint(
-                first.lower_bound,
-                first.upper_bound,
-                second.lower_bound,
-                second.upper_bound,
+                first.bounds.lower_bound,
+                first.bounds.upper_bound,
+                second.bounds.lower_bound,
+                second.bounds.upper_bound,
             ) {
                 conflicts.push(GoalConflictFinding {
                     kind: GoalConflictKind::HardConstraintContradiction,
@@ -569,14 +573,14 @@ fn detect_objective_conflicts(
                 continue;
             }
             let target_conflicts = first.target_value.is_some_and(|target| {
-                constraint.lower_bound.is_some_and(|lo| target < lo)
-                    || constraint.upper_bound.is_some_and(|hi| target > hi)
+                constraint.bounds.lower_bound.is_some_and(|lo| target < lo)
+                    || constraint.bounds.upper_bound.is_some_and(|hi| target > hi)
             });
             let interval_conflicts = bounds_disjoint(
-                first.lower_bound,
-                first.upper_bound,
-                constraint.lower_bound,
-                constraint.upper_bound,
+                first.bounds.lower_bound,
+                first.bounds.upper_bound,
+                constraint.bounds.lower_bound,
+                constraint.bounds.upper_bound,
             );
             if target_conflicts || interval_conflicts {
                 conflicts.push(GoalConflictFinding {
@@ -753,9 +757,11 @@ impl GoalProgramInput {
                     priority_tier: fields
                         .parse(fields.key("priorityTier", "priority_tier"), parse_tier)?,
                     target_value: fields.integer(fields.key("targetValue", "target_value"))?,
-                    lower_bound: fields.integer(fields.key("lowerBound", "lower_bound"))?,
-                    upper_bound: fields.integer(fields.key("upperBound", "upper_bound"))?,
-                    unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
+                    bounds: MetricBounds {
+                        lower_bound: fields.integer(fields.key("lowerBound", "lower_bound"))?,
+                        upper_bound: fields.integer(fields.key("upperBound", "upper_bound"))?,
+                        unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
+                    },
                     weight,
                     epsilon_tolerance: fields
                         .integer(fields.key("epsilonTolerance", "epsilon_tolerance"))?,
@@ -839,9 +845,11 @@ impl GoalProgramInput {
             predicate_expr,
             priority_tier: fields.parse(fields.key("priorityTier", "priority_tier"), parse_tier)?,
             non_compensatory: *non_compensatory,
-            lower_bound,
-            upper_bound,
-            unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
+            bounds: MetricBounds {
+                lower_bound,
+                upper_bound,
+                unit_code: fields.optional_string(fields.key("unitCode", "unit_code"))?,
+            },
             source_artifact_id,
         });
         Ok(())

@@ -417,6 +417,27 @@ pub struct SourceProfile {
     pub method: ProfileMethod,
     /// How many rows the measurement read.
     pub rows_seen: WholeNumber,
+    /// Counts and precision for one measured field.
+    #[serde(flatten)]
+    pub counts: SourceProfileCounts,
+    /// Bounded sample values (field profiles only).
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "SampleSet")]
+    pub samples: Option<SampleSet>,
+    /// Evidence for the measurement (the query or file it read). Omitted
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<EvidenceRef>,
+}
+
+/// Counts and precision for one measured field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceProfileCounts {
     /// Null values among the rows seen (field profiles only).
     #[serde(
         default,
@@ -441,18 +462,6 @@ pub struct SourceProfile {
     )]
     #[schemars(with = "CountPrecision")]
     pub distinct_precision: Option<CountPrecision>,
-    /// Bounded sample values (field profiles only).
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "SampleSet")]
-    pub samples: Option<SampleSet>,
-    /// Evidence for the measurement (the query or file it read). Omitted
-    /// when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub evidence: Vec<EvidenceRef>,
 }
 
 /// How sample values are redacted.

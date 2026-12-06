@@ -95,7 +95,7 @@ impl UxChecker<'_, '_, '_, '_> {
             .ux
             .catalog
             .iter()
-            .find(|entry| entry.renders == Some(value_type))
+            .find(|entry| entry.rendering.renders == Some(value_type))
         else {
             return;
         };

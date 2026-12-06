@@ -338,9 +338,7 @@ impl SchemaProjection<'_> {
     ) -> Result<DecimalType, CompileError> {
         let mut dec = DecimalType {
             scale,
-            unit: None,
-            currency_source: None,
-            per_unit: None,
+            denomination: Default::default(),
             rounding: None,
             additivity: None,
             unit_source: Vec::new(),
@@ -354,7 +352,7 @@ impl SchemaProjection<'_> {
                 ));
             }
             let prop = Self::read_string_literal(Some(cur), opt_arg, "the currency property")?;
-            dec.currency_source = Some(super::value_types::CurrencySource {
+            dec.denomination.currency_source = Some(super::value_types::CurrencySource {
                 links: Vec::new(),
                 property: prop,
             });
@@ -378,7 +376,7 @@ impl SchemaProjection<'_> {
             }
             let code =
                 Self::read_string_literal(unit_map.get("code").copied(), u_node, "unit.code")?;
-            dec.unit = Some(UnitRef { system, code });
+            dec.denomination.unit = Some(UnitRef { system, code });
         }
         Ok(dec)
     }

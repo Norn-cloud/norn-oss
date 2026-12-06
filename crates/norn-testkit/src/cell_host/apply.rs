@@ -138,6 +138,26 @@ fn apply_commit<H: SimulatedCell>(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct TransitionExpectations {
+    pub(super) expected: Option<Expect>,
+    /// The expectation for the preparing commit of the most recently
+    /// applied [`Faulted`] transition.
+    pub(super) prepared: Option<Expect>,
+    /// The fault the most recently applied operation ran under.
+    pub(super) fault: Option<ArmedFault>,
+    /// The expectations of the most recently applied [`Dispatching`], in
+    /// order.
+    pub(super) chain: Vec<Expect>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct ReissueAuthorizations {
+    pub(super) before_prepare: Option<ReissueAuth>,
+    pub(super) before_commit: Option<ReissueAuth>,
+    pub(super) before_reissue: Option<ReissueAuth>,
+}
+
 impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
     type SystemUnderTest = H;
     type Reference = Self;
@@ -147,10 +167,12 @@ impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
     }
 
     fn apply(mut host: H, reference: &CellReference, op: CellOp) -> H {
-        let expected = reference.expected.clone().unwrap_or(Expect::Nothing);
+        let state = &reference.transition;
+        let auth = &reference.authorizations;
+        let expected = state.expected.clone().unwrap_or(Expect::Nothing);
         match op {
             CellOp::Commit(commit) => {
-                authorize_reissue(&mut host, reference.auth_before_commit.as_ref());
+                authorize_reissue(&mut host, auth.before_commit.as_ref());
                 apply_commit(&mut host, &commit, &expected, None);
             }
             CellOp::Perform => apply_perform(&mut host, expected, None),
@@ -181,22 +203,22 @@ impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
             }
             CellOp::Inject { id, payload } => apply_inject(&mut host, id, payload, &expected),
             CellOp::Reinject(reinjecting) => {
-                apply_reinjecting(&mut host, &reinjecting, &reference.chain);
+                apply_reinjecting(&mut host, &reinjecting, &state.chain);
             }
             CellOp::Exchange(exchange) => apply_exchange(
                 &mut host,
                 &exchange,
-                &reference.chain,
-                reference.auth_before_prepared.as_ref(),
-                reference.auth_before_reissue.as_ref(),
+                &state.chain,
+                auth.before_prepare.as_ref(),
+                auth.before_reissue.as_ref(),
             ),
             CellOp::Dispatch(dispatching) => {
                 apply_dispatching(
                     &mut host,
                     &dispatching,
-                    &reference.chain,
-                    reference.auth_before_prepared.as_ref(),
-                    reference.auth_before_reissue.as_ref(),
+                    &state.chain,
+                    auth.before_prepare.as_ref(),
+                    auth.before_reissue.as_ref(),
                 );
             }
             CellOp::Deliver(_) | CellOp::Lose(_) => apply_network(&mut host, &op, &expected),
@@ -205,15 +227,15 @@ impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
                     prepare, target, ..
                 } = *faulted;
                 if let Some(commit) = prepare {
-                    authorize_reissue(&mut host, reference.auth_before_prepared.as_ref());
-                    let prepared = reference.prepared.clone().unwrap_or(Expect::Nothing);
+                    authorize_reissue(&mut host, auth.before_prepare.as_ref());
+                    let prepared = state.prepared.clone().unwrap_or(Expect::Nothing);
                     apply_commit(&mut host, &commit, &prepared, None);
                 }
                 match target {
                     FaultTarget::Commit(commit) => {
-                        apply_commit(&mut host, &commit, &expected, reference.fault);
+                        apply_commit(&mut host, &commit, &expected, state.fault);
                     }
-                    FaultTarget::Perform => apply_perform(&mut host, expected, reference.fault),
+                    FaultTarget::Perform => apply_perform(&mut host, expected, state.fault),
                 }
             }
         }

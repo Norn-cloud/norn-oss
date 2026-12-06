@@ -37,26 +37,21 @@ fn command(operation: &str) -> ActionCommand {
 #[test]
 fn commands_drive_open_world_and_conservative_mutation_hints() {
     let mut create_only = fixture_action();
-    create_only.ledgered = false;
+    create_only.ledgered = norn_ir::action::ActionLedgerEffect::NoEvent;
     create_only.writes.clear();
     create_only.commands = vec![command("create")];
-    let a = ann(&create_only);
-    assert_eq!(
-        (
-            a.read_only_hint,
-            a.destructive_hint,
-            a.idempotent_hint,
-            a.open_world_hint
-        ),
-        (Some(false), Some(false), Some(true), Some(true))
-    );
+    let read = ann(&create_only);
+    assert_eq!(read.effects.read_only_hint, Some(false));
+    assert_eq!(read.effects.destructive_hint, Some(false));
+    assert_eq!(read.effects.idempotent_hint, Some(true));
+    assert_eq!(read.open_world_hint, Some(true));
+
     let mut update = fixture_action();
     update.commands = vec![command("update")];
-    let b = ann(&update);
-    assert_eq!(
-        (b.read_only_hint, b.destructive_hint, b.open_world_hint),
-        (Some(false), Some(true), Some(true))
-    );
+    let write = ann(&update);
+    assert_eq!(write.effects.read_only_hint, Some(false));
+    assert_eq!(write.effects.destructive_hint, Some(true));
+    assert_eq!(write.open_world_hint, Some(true));
 }
 
 fn upsert_create_only() -> ActionEffectProgram {
@@ -94,11 +89,11 @@ fn destructive_hint_covers_deleted_writes_and_writes_alongside_create_only_effec
         parent_delete_field: Some("deleteParent".into()),
         collections: Vec::new(),
     });
-    assert_eq!(ann(&parent_delete).destructive_hint, Some(true));
+    assert_eq!(ann(&parent_delete).effects.destructive_hint, Some(true));
     for change in [WriteChange::Modified, WriteChange::Deleted] {
         let mut act = fixture_action();
         act.writes[0].change = change;
         act.effect_program = Some(upsert_create_only());
-        assert_eq!(ann(&act).destructive_hint, Some(true), "{change:?}");
+        assert_eq!(ann(&act).effects.destructive_hint, Some(true), "{change:?}");
     }
 }

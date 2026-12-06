@@ -25,8 +25,7 @@ pub(crate) struct CheckArtifactsRequest<'a> {
     pub(crate) artifacts: &'a Path,
     pub(crate) context: Option<&'a Path>,
     pub(crate) base: &'a [PathBuf],
-    pub(crate) org: Option<&'a str>,
-    pub(crate) env: Option<&'a str>,
+    pub(crate) scope: ExplicitScope<'a>,
     pub(crate) boundary_root: Option<&'a Path>,
 }
 
@@ -46,7 +45,7 @@ pub(crate) fn execute_check_artifacts(req: &CheckArtifactsRequest<'_>) -> CheckR
 }
 
 fn check_artifacts(req: &CheckArtifactsRequest<'_>) -> Result<CheckRun, AuthoringFailure> {
-    let explicit = match (req.org, req.env) {
+    let explicit = match (req.scope.org, req.scope.env) {
         (Some(org), Some(env)) => Some((org.to_owned(), env.to_owned())),
         (None, None) => None,
         (Some(_), None) | (None, Some(_)) => {
@@ -103,8 +102,10 @@ fn check_artifacts(req: &CheckArtifactsRequest<'_>) -> Result<CheckRun, Authorin
         (None, None) => return Err(AuthoringFailure::Io(MISSING_SCOPE.to_owned())),
     };
     let base_scope = base_packs::BasePackScope {
-        org: scope.as_ref().map(|(org, _)| org.as_str()),
-        env: scope.as_ref().map(|(_, env)| env.as_str()),
+        scope: crate::authoring::ExplicitScope {
+            org: scope.as_ref().map(|(org, _)| org.as_str()),
+            env: scope.as_ref().map(|(_, env)| env.as_str()),
+        },
         forbid_unsafe_zen: false,
         tool_root: None,
         boundary_root: req.boundary_root,
@@ -298,8 +299,7 @@ mod tests {
             artifacts,
             context: None,
             base: &[],
-            org,
-            env,
+            scope: ExplicitScope { org, env },
             boundary_root: None,
         }
     }

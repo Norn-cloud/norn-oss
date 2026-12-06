@@ -97,10 +97,13 @@ impl Gate {
     /// # Errors
     /// The outbound HTTP client cannot be built.
     pub fn new(config: &HostConfig) -> Result<Self> {
-        let mode = if config.profile_invalid {
+        let mode = if config.profile_admission == crate::config::ProfileAdmission::Invalid {
             Mode::Closed
         } else {
-            match (&config.issuer, &config.jwks_url) {
+            match (
+                &config.authentication.issuer,
+                &config.authentication.jwks_url,
+            ) {
                 (Some(issuer), Some(jwks_url)) => Mode::Tokens(Box::new(Tokens {
                     jwks_url: jwks_url.clone(),
                     issuer: issuer.clone(),

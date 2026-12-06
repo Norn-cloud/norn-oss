@@ -43,8 +43,8 @@ pub use conformal::{
     SplitConformalCalibrator, detect_changepoints, detect_residual_anomalies,
 };
 pub use forecast::{
-    BitemporalSeriesPoint, ForecastError, ForecastModelKind, HierarchySpec, ModelScore,
-    ReconciledHierarchy, ReconciliationMethod, TournamentConfig, TournamentResult,
+    BaselineComparison, BitemporalSeriesPoint, ForecastError, ForecastModelKind, HierarchySpec,
+    ModelScore, ReconciledHierarchy, ReconciliationMethod, TournamentConfig, TournamentResult,
     reconcile_hierarchy, run_bitemporal_tournament, validate_asof_knowledge,
 };
 

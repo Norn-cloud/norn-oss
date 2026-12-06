@@ -162,7 +162,7 @@ fn check_compensation_contract(
             COMPENSATION_POINTER,
         ));
     }
-    if !comp_root.ledgered {
+    if !comp_root.ledgered.appends_event() {
         findings.push(finding(
             codes::INVALID_COMPENSATION,
             format!(

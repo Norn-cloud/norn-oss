@@ -103,15 +103,18 @@ pub enum LabelReview {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluralForms {
-    /// The `zero` plural category.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zero: Option<String>,
-    /// The `one` plural category.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub one: Option<String>,
-    /// The `two` plural category.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub two: Option<String>,
+    /// Forms for the zero, one, and two plural categories.
+    #[serde(flatten)]
+    pub numbered: NumberedPluralForms,
+    /// Forms for the few, many, and other plural categories.
+    #[serde(flatten)]
+    pub remaining: OtherPluralForms,
+}
+
+/// Forms for the few, many, and other plural categories.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherPluralForms {
     /// The `few` plural category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub few: Option<String>,
@@ -121,6 +124,21 @@ pub struct PluralForms {
     /// The `other` plural category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other: Option<String>,
+}
+
+/// Forms for the zero, one, and two plural categories.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberedPluralForms {
+    /// The `zero` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero: Option<String>,
+    /// The `one` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one: Option<String>,
+    /// The `two` plural category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two: Option<String>,
 }
 
 /// How a glossary term is rendered across locales.

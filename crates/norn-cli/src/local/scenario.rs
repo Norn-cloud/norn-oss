@@ -141,10 +141,15 @@ pub(super) struct ListObjectsStep {
     pub(super) object_type: String,
     pub(super) actor: Option<LocalActor>,
     pub(super) scope: StepScope,
+    pub(super) query: ListObjectsQuery,
+    pub(super) expect: StepExpect,
+}
+
+#[derive(Debug)]
+pub(super) struct ListObjectsQuery {
     pub(super) limit: Option<String>,
     pub(super) sort: Option<String>,
     pub(super) filter: Option<String>,
-    pub(super) expect: StepExpect,
 }
 
 /// Payload for an `assert_quarantine` scenario step: a reviewed read as `actor`.
@@ -224,12 +229,39 @@ const SCENARIO_AFTER_HELP: &str = concat!(
 #[derive(Debug, Args)]
 #[command(after_help = SCENARIO_AFTER_HELP)]
 pub(crate) struct TestArgs {
+    #[command(flatten)]
+    pub(crate) selection: ScenarioSelection,
+    #[command(flatten)]
+    pub(crate) pack: TestPack,
+    #[command(flatten)]
+    pub(crate) scope: ScenarioScope,
+    /// Emit structured JSON summary instead of human-readable output.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ScenarioSelection {
     /// One or more scenario JSON files or directories of `*.json` scenarios.
     #[arg(required_unless_present = "schema")]
     pub(crate) scenarios: Vec<PathBuf>,
     /// Print the canonical JSON Schema for `norn test` scenario files and exit.
     #[arg(long)]
     pub(crate) schema: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct ScenarioScope {
+    /// Default organization scope when a scenario omits `org`.
+    #[arg(long)]
+    pub(crate) org: Option<String>,
+    /// Default environment scope when a scenario omits `env`.
+    #[arg(long)]
+    pub(crate) env: Option<String>,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct TestPack {
     /// Default authoring source (`.ts` file or directory) when a scenario omits `pack`.
     #[arg(long, conflicts_with = "artifacts")]
     pub(crate) source: Option<PathBuf>,
@@ -239,15 +271,6 @@ pub(crate) struct TestArgs {
     /// Base pack(s) (JSON or `TypeScript`) installed before the app pack.
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
-    /// Default organization scope when a scenario omits `org`.
-    #[arg(long)]
-    pub(crate) org: Option<String>,
-    /// Default environment scope when a scenario omits `env`.
-    #[arg(long)]
-    pub(crate) env: Option<String>,
-    /// Emit structured JSON summary instead of human-readable output.
-    #[arg(long)]
-    pub(crate) json: bool,
 }
 
 pub(super) struct ScenarioOutcome {
@@ -279,11 +302,12 @@ pub(crate) fn execute_test_confined(args: &TestArgs, workspace_root: &Path) -> C
 }
 
 fn execute_test_with_boundary(args: &TestArgs, boundary_root: Option<&Path>) -> CommandOutput {
-    if args.schema {
+    if args.selection.schema {
         return CommandOutput::ok(scenario_json_schema());
     }
     let inputs = match boundary_root {
         Some(root) => match args
+            .selection
             .scenarios
             .iter()
             .map(|path| confine(path, root))
@@ -292,7 +316,7 @@ fn execute_test_with_boundary(args: &TestArgs, boundary_root: Option<&Path>) -> 
             Ok(confined) => confined,
             Err(err) => return CommandOutput::usage_or_io_error(&err),
         },
-        None => args.scenarios.clone(),
+        None => args.selection.scenarios.clone(),
     };
     let collected = if boundary_root.is_some() {
         collect_scenario_files_confined(&inputs)
@@ -828,9 +852,9 @@ fn run_list_objects_step(
 ) -> Result<(), String> {
     let sq = step_scope_query(scenario, &step.scope);
     let params = ObjectQueryParams {
-        limit: step.limit.clone(),
-        sort: step.sort.clone(),
-        filter: step.filter.clone(),
+        limit: step.query.limit.clone(),
+        sort: step.query.sort.clone(),
+        filter: step.query.filter.clone(),
         after: None,
     };
     check_list_objects_result(

@@ -315,7 +315,7 @@ fn satisfy_effective_invariants(
     let nullable_props: Vec<&str> = props
         .iter()
         .filter(|prop| {
-            prop.nullable
+            prop.constraints.nullable
                 && !prop.is_read_only()
                 && !initial_by_prop.contains_key(prop.id.as_str())
                 && !key_props.contains(prop.id.as_str())
@@ -511,7 +511,7 @@ pub fn pick_non_lifecycle_mutation(
     for prop in effective_properties(pack, object_type) {
         let id = prop.id.as_str();
         if prop.is_read_only()
-            || prop.protected
+            || prop.declared.is_some_and(|property| property.protected)
             || lifecycle_props.contains(id)
             || key_props.contains(id)
         {
@@ -696,15 +696,14 @@ fn lifecycle_property_names<'a>(
 pub(super) struct EffectiveProp<'a> {
     id: &'a PropertyId,
     pub(super) property_type: &'a PropertyType,
-    read_only: bool,
-    protected: bool,
-    nullable: bool,
+    declared: Option<&'a Property>,
+    constraints: &'a super::PropertyConstraints,
     default: Option<&'a IrJsonValue>,
 }
 
 impl EffectiveProp<'_> {
     fn is_read_only(&self) -> bool {
-        self.read_only
+        self.declared.is_some_and(Property::is_read_only)
     }
 }
 
@@ -721,9 +720,8 @@ fn effective_properties<'a>(
                 out.push(EffectiveProp {
                     id: &prop.id,
                     property_type: &prop.property_type,
-                    read_only: prop.is_read_only(),
-                    protected: prop.protected,
-                    nullable: prop.constraints.nullable,
+                    declared: Some(prop),
+                    constraints: &prop.constraints,
                     default: prop.default.as_ref().map(|d| &d.0),
                 });
             }
@@ -735,9 +733,8 @@ fn effective_properties<'a>(
                 out.push(EffectiveProp {
                     id: &prop.id,
                     property_type: &prop.property_type,
-                    read_only: false,
-                    protected: false,
-                    nullable: prop.constraints.nullable,
+                    declared: None,
+                    constraints: &prop.constraints,
                     default: None,
                 });
             }
