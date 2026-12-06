@@ -13,4 +13,5 @@ tasks:
       - "rust:refresh"
     options:
       cache: false
+      mutex: native-cargo
       runFromWorkspaceRoot: true

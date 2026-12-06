@@ -163,6 +163,8 @@ pub use mapping_dispute_resolve::{
 };
 pub use mapping_process::{MappingOutcome, QuarantineReason};
 pub use model::{BindingIndexSpec, Model, ModelDefinitionSnapshot};
+/// Pure Ring-0 optimization solver, `CVaR` lowering, decision economics, and receipts.
+pub use norn_projections::optimization;
 pub use read::{
     BindingSortValue, BindingSortedCandidate, BindingSortedPosition, FindingLedgerPage,
     LedgerEntry, LedgerHead, LinkRecord, MarkedQuestionPath, ObjectRecord, ParkedPage,

@@ -41,21 +41,44 @@ pub fn compose_views(
 ) -> Result<ComposeReceipt, ComposeRefusal> {
     #[cfg(feature = "native")]
     {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .map_err(|err| {
-                ComposeRefusal::new(
-                    COMPOSE_INVALID_INPUT,
-                    format!("failed to initialize compose runtime: {err}"),
-                    "Retry the compose request or call `compose_views_async` inside an existing runtime.",
-                )
-            })?;
-        runtime.block_on(compose_views_async(inputs, sql, limits))
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return std::thread::scope(|scope| {
+                scope
+                    .spawn(|| compose_views_blocking(inputs, sql, limits))
+                    .join()
+                    .map_err(|_panicked| {
+                        ComposeRefusal::new(
+                            COMPOSE_INVALID_INPUT,
+                            "compose worker thread terminated unexpectedly",
+                            "Simplify the SQL query and retry.",
+                        )
+                    })?
+            });
+        }
+        compose_views_blocking(inputs, sql, limits)
     }
     #[cfg(not(feature = "native"))]
     {
         futures::executor::block_on(compose_views_async(inputs, sql, limits))
     }
+}
+
+#[cfg(feature = "native")]
+fn compose_views_blocking(
+    inputs: &[ComposeInputView],
+    sql: &str,
+    limits: ComposeLimits,
+) -> Result<ComposeReceipt, ComposeRefusal> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|err| {
+            ComposeRefusal::new(
+                COMPOSE_INVALID_INPUT,
+                format!("failed to initialize compose runtime: {err}"),
+                "Retry the compose request or call `compose_views_async` inside an existing runtime.",
+            )
+        })?;
+    runtime.block_on(compose_views_async(inputs, sql, limits))
 }
 
 /// Execute a governed read-only SQL query across multiple pinned

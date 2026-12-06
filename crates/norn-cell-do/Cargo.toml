@@ -93,7 +93,7 @@ fixtures = []
 # Shared marker enabling the `norn-olapd` binary for either analytics engine.
 olapd = []
 duckdb = ["olapd", "norn-cell/duckdb"]
-datafusion = ["olapd", "norn-cell/datafusion"]
+datafusion = ["olapd", "norn-cell/datafusion", "norn-api/datafusion"]
 
 [lints]
 workspace = true
