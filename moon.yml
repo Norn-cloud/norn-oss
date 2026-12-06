@@ -82,6 +82,8 @@ tasks:
       - "$NORN_CI_CRATES"
     deps:
       - "scripts:fixtures"
+    outputs:
+      - "target/nextest/ci-rest-1/junit.xml"
   tests-2:
     command: "bash scripts/ci/rust-nextest.sh rest-2"
     inputs:

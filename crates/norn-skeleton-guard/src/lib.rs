@@ -30,6 +30,7 @@ mod laws;
 pub mod lint_pin;
 pub mod loc_cap;
 pub mod markdown;
+pub mod quality;
 pub mod ratchet;
 mod raw_json;
 pub mod report;

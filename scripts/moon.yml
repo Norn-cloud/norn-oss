@@ -80,16 +80,14 @@ tasks:
     options:
       cache: false
   runnable-status:
-    command: "python3 -I scripts/ci/runnable_status.py"
+    command: "python3 -I scripts/ci/runnable_status.py --junit target/nextest/ci-rest-1/junit.xml"
     inputs:
       - "group://rust-shared"
       - "group://crates-runnable-status"
       - "/docs/authoring/runnable/status.md"
       - "/scripts/ci/runnable_status.py"
-    deps:
-      - "rust:refresh"
     options:
-      mutex: native-cargo
+      cache: false
       runFromWorkspaceRoot: true
   native-1:
     command: "noop"

@@ -15,6 +15,7 @@ python_checks() {
   python3 -I -B scripts/ci/moon_crates.py --check
   python3 -I -B scripts/ci/test_affected.py
   python3 -I -B scripts/ci/test_rust_shards.py
+  python3 -I -B scripts/ci/test_runnable_status.py
   bash scripts/ci/ascent-no-clock-dependency-tree.sh --self-test
   PYTHONPATH="$PWD/sdks/python/regression" python3 -B sdks/python/regression/test_receipt.py
 }

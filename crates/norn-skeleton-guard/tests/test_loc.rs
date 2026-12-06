@@ -116,46 +116,24 @@ fn units_above_ceiling_or_unrecorded_fail_and_shrinking_passes() -> TestResult {
     let baseline =
         test_loc_baseline_json(&units(&[("crates/a", 100)]), &units(&[("apps/web", 40)]))
             .to_string();
-    let cases: [(&str, TestLoc, TestLoc, &[&str]); 6] = [
-        (
-            "at ceiling",
-            units(&[("crates/a", 100)]),
-            units(&[("apps/web", 40)]),
-            &[],
-        ),
-        (
-            "below ceiling",
-            units(&[("crates/a", 1)]),
-            TestLoc::new(),
-            &[],
-        ),
-        (
-            "rust +1",
-            units(&[("crates/a", 101)]),
-            TestLoc::new(),
-            &["test-loc-exceeded"],
-        ),
-        (
-            "ts +1",
-            TestLoc::new(),
-            units(&[("apps/web", 41)]),
-            &["test-loc-exceeded"],
-        ),
-        (
-            "rust unit without ceiling",
-            units(&[("crates/b", 1)]),
-            TestLoc::new(),
-            &["test-loc-unrecorded"],
-        ),
-        (
-            "ts ceiling does not cover a rust unit of the same name",
-            units(&[("apps/web", 1)]),
-            TestLoc::new(),
-            &["test-loc-unrecorded"],
-        ),
-    ];
-    for (label, rust, ts, expected) in cases {
-        let v = check_test_loc(&rust, &ts, &baseline, None)?;
+    let at_ceiling = &[][..];
+    let exceeded = &["test-loc-exceeded"][..];
+    let unrecorded = &["test-loc-unrecorded"][..];
+    for (rust, ts, expected) in [
+        (Some(("crates/a", 100)), Some(("apps/web", 40)), at_ceiling),
+        (Some(("crates/a", 1)), None, at_ceiling),
+        (Some(("crates/a", 101)), None, exceeded),
+        (None, Some(("apps/web", 41)), exceeded),
+        (Some(("crates/b", 1)), None, unrecorded),
+        (Some(("apps/web", 1)), None, unrecorded),
+    ] {
+        let label = format!("Rust {rust:?}, TypeScript {ts:?}");
+        let v = check_test_loc(
+            &units(rust.as_slice()),
+            &units(ts.as_slice()),
+            &baseline,
+            None,
+        )?;
         assert_eq!(rules_of(&v), expected, "{label}: {}", render(&v));
     }
 
@@ -300,77 +278,37 @@ fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() ->
     }
     write_file(root, "crates/new/src/lib.rs", "")?;
 
+    let updated = |section: &str, unit: &str, value| {
+        let mut payload = base.clone();
+        payload[section][unit] = value;
+        payload
+    };
+    let raised = Some("ceiling rose");
+    let existing = Some("exists on");
+    let malformed = Some("malformed");
     let cases = [
-        ("unchanged", base, None),
-        (
-            "lowered and removed",
-            json!({ "rust": { "crates/a": 99 }, "ts": {} }),
-            None,
-        ),
-        (
-            "new unit",
-            json!({ "rust": { "crates/a": 100, "crates/new": 7 }, "ts": { "apps/web": 40 } }),
-            None,
-        ),
-        (
-            "rust ceiling raised",
-            json!({ "rust": { "crates/a": 101 }, "ts": { "apps/web": 40 } }),
-            Some("ceiling rose"),
-        ),
-        (
-            "ts ceiling raised",
-            json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 41 } }),
-            Some("ceiling rose"),
-        ),
-        (
-            "entry for a unit that exists on the base",
-            json!({ "rust": { "crates/a": 100, "crates/old": 1 }, "ts": { "apps/web": 40 } }),
-            Some("exists on"),
-        ),
-        (
-            "ts entry for a unit that exists on the base",
-            json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 40, "apps/old": 1 } }),
-            Some("exists on"),
-        ),
-        (
-            "entry for a crate that exists on the base under its package name",
-            json!({ "rust": { "crates/a": 100, "named-pkg": 1 }, "ts": { "apps/web": 40 } }),
-            Some("exists on"),
-        ),
-        (
-            "entry for a TS package that exists on the base under its name",
-            json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 40, "@demo/ui": 1 } }),
-            Some("exists on"),
-        ),
-        (
-            "a [[test]] target name is not a package name",
-            json!({ "rust": { "crates/a": 100, "suites": 3 }, "ts": { "apps/web": 40 } }),
-            None,
-        ),
-        (
-            "new package name",
-            json!({ "rust": { "crates/a": 100, "fresh-pkg": 3 }, "ts": { "apps/web": 40 } }),
-            None,
-        ),
-        (
-            "malformed",
-            json!({ "rust": { "crates/a": 100 } }),
-            Some("malformed"),
-        ),
-        (
-            "non-integer",
-            json!({ "rust": { "crates/a": 1.5 }, "ts": {} }),
-            Some("malformed"),
-        ),
+        (base.clone(), None),
+        (json!({ "rust": { "crates/a": 99 }, "ts": {} }), None),
+        (updated("rust", "crates/new", json!(7)), None),
+        (updated("rust", "crates/a", json!(101)), raised),
+        (updated("ts", "apps/web", json!(41)), raised),
+        (updated("rust", "crates/old", json!(1)), existing),
+        (updated("ts", "apps/old", json!(1)), existing),
+        (updated("rust", "named-pkg", json!(1)), existing),
+        (updated("ts", "@demo/ui", json!(1)), existing),
+        (updated("rust", "suites", json!(3)), None),
+        (updated("rust", "fresh-pkg", json!(3)), None),
+        (json!({ "rust": { "crates/a": 100 } }), malformed),
+        (json!({ "rust": { "crates/a": 1.5 }, "ts": {} }), malformed),
     ];
-    for (label, payload, refusal) in cases {
+    for (payload, refusal) in cases {
         write_file(root, TEST_LOC_BASELINE, &payload.to_string())?;
         let (ok, out) = run_shrink_gate(root)?;
         match refusal {
-            None => assert!(ok, "{label} must pass:\n{out}"),
+            None => assert!(ok, "{payload} must pass:\n{out}"),
             Some(needle) => assert!(
                 !ok && out.contains(needle),
-                "{label} must fail with `{needle}`:\n{out}"
+                "{payload} must fail with `{needle}`:\n{out}"
             ),
         }
     }

@@ -20,7 +20,7 @@ coverage remains bounded or unknown as described in the [core contracts](../../s
 | 07 World boundary | Unfinished claims reopen as outcome-unknown | Full reconciliation/compensation contract | `cargo test --locked -p norn-cell --test suites cell_host::deterministic_replays_preserve_the_ledger_and_delivered_result_on_reopen -- --exact` |
 | 08 Worlds/projections | Root tombstones stay world-scoped | Complete historical/restatement/lineage qualification | `cargo test --locked -p norn-cell --lib suites::reactive_query::tombstones_in_another_world_do_not_hide_root_rows -- --exact` |
 
-The integration gate builds the test targets together per package and runs
-each listed test by its exact name, requiring one passing test per row.
-A green row does not promote its remaining target to complete. Update this
-baseline and its evidence together when qualifying a later release.
+CI verifies one passing nextest result per exact row. Standalone checks build
+and run the named tests per package.
+A green row does not complete its remaining target. Update the baseline and
+its evidence together for a later release.
