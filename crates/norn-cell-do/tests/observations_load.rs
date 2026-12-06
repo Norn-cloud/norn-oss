@@ -399,7 +399,7 @@ fn signed_worker_completion_and_batches_keep_row_lineage() {
         columns: table.columns,
         lake: Some(lake),
     };
-    let sign = |domain: Domain, receipt: &Receipt| worker::seal(&s3, domain, receipt).unwrap();
+    let sign = |receipt: &Receipt| worker::seal(&s3, Domain::Receipt, receipt).unwrap();
     let refuse = |signed: &Sealed| {
         worker::verify_receipt(&s3, &receipt.job, signed)
             .unwrap_err()
@@ -407,18 +407,18 @@ fn signed_worker_completion_and_batches_keep_row_lineage() {
     };
     let mut wrong = receipt.clone();
     wrong.sha256 = "0".repeat(64);
-    assert_eq!(refuse(&sign(Domain::Receipt, &wrong)), "upload.changed");
+    assert_eq!(refuse(&sign(&wrong)), "upload.changed");
     wrong.sha256 = sha.clone();
     wrong.lake.as_mut().unwrap().uri = "s3://uploads-bucket/datasets/other/dev/swap.parquet".into();
-    assert_eq!(
-        refuse(&sign(Domain::Receipt, &wrong)),
-        "upload.worker_receipt"
-    );
-    assert_eq!(
-        refuse(&sign(Domain::Job, &receipt)),
-        "upload.worker_receipt"
-    );
-    let signed = sign(Domain::Receipt, &receipt);
+    assert_eq!(refuse(&sign(&wrong)), "upload.worker_receipt");
+    wrong.clone_from(&receipt);
+    wrong.columns.first_mut().unwrap().nullable = true;
+    assert_eq!(refuse(&sign(&wrong)), "upload.worker_receipt");
+    let signed = sign(&receipt);
+    let mut tampered = serde_json::to_value(&signed).unwrap();
+    tampered["payload"] = json!("{}");
+    let tampered: Sealed = serde_json::from_value(tampered).unwrap();
+    assert_eq!(refuse(&tampered), "upload.worker_receipt");
     let encoded = serde_json::to_vec(&signed).unwrap();
     let response = connect.resume(Some(&host), &token, 200, &encoded, 1000);
     assert_eq!(response.status, 200, "{}", response.body);
