@@ -497,7 +497,10 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         ("norn_inbox", json!({})),
         ("norn_list_definitions", json!({})),
         ("norn_query_objects", json!({"type": kind})),
-        ("norn_get_object", target.clone()),
+        (
+            "norn_get_object",
+            json!({"type": kind, "id": object, "include": ["links", "findings", "lineage"]}),
+        ),
         ("norn_object_links", target.clone()),
         ("norn_trace_object", target.clone()),
         ("norn_profile_type", json!({"type": kind})),
@@ -527,6 +530,21 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         (
             "norn_call_action",
             json!({"action": action, "input": {"id": object}}),
+        ),
+        ("norn_scenario", json!({"op": "fork", "name": "isolation"})),
+        ("norn_scenario", json!({"op": "list"})),
+        ("norn_scenario", json!({"op": "get", "scenarioId": "scn-1"})),
+        (
+            "norn_scenario",
+            json!({"op": "diff", "scenarioId": "scn-1"}),
+        ),
+        (
+            "norn_scenario",
+            json!({"op": "propose", "scenarioId": "scn-1"}),
+        ),
+        (
+            "norn_scenario",
+            json!({"op": "discard", "scenarioId": "scn-1"}),
         ),
     ]
 }

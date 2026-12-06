@@ -88,6 +88,35 @@ fn loaded(path: &Path) -> Cell {
     cell
 }
 
+#[test]
+fn record_investigation_uses_each_disclosed_route() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut cell = loaded(&directory.path().join("mcp.sqlite"));
+    let actor = user("member");
+    let path = "/v1/objects/canon.Party/demo%2Fparty%2Fcustomer";
+    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{
+        "name":"norn_get_object", "arguments":{"type":"canon.Party", "id":"demo/party/customer",
+        "include":["links","findings","lineage"]}
+    }});
+    let response = cell.call("POST", "/v1/mcp", &actor, &request.to_string());
+    let mut record = json_of(&response)["result"]["structuredContent"].clone();
+    for section in ["links", "findings", "lineage"] {
+        let direct = cell.call("GET", &format!("{path}/{section}"), &actor, "");
+        assert_eq!(
+            record.as_object_mut().unwrap().remove(section),
+            Some(json_of(&direct))
+        );
+    }
+    let direct = cell.call("GET", path, &actor, "");
+    assert_eq!(direct.status, 200);
+    assert_eq!(record, json_of(&direct));
+    assert!(record["masked"]["display_name"].is_object(), "{record}");
+    let outsider = bearer("user", "other_org", "owner", "outsider", false);
+    let denied = cell.call("POST", "/v1/mcp", &outsider, &request.to_string());
+    assert_eq!(denied.status, 403);
+    assert!(!denied.body.contains("demo/party/customer"));
+}
+
 /// PRIVACY-1 on the engine: a type none of whose live rows carries a label
 /// profiles on `DuckDB`, exactly as natively; a type with a marked property
 /// keeps the native profile over projected values.

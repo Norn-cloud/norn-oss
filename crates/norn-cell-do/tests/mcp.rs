@@ -92,17 +92,48 @@ fn direct(cell: &Cell, path: &str, query: &str, auth: Option<&str>) -> (u16, Val
     )
 }
 
-/// Every object key at any depth, lower-cased.
-fn keys(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            for (key, inner) in map {
-                out.push(key.to_lowercase());
-                keys(inner, out);
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|item| keys(item, out)),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+#[test]
+fn hosted_schemas_have_constant_size_across_workspace_domains() {
+    use norn_projections::tool_manifest::{Domains, ToolManifest, route_tool};
+    let paths = norn_api::tool_catalog::tool_operations().unwrap();
+    let manifest =
+        ToolManifest::from_openapi_paths(&serde_json::from_value(paths).unwrap()).unwrap();
+    let types = (0..50)
+        .map(|id| format!("test.Type{id}"))
+        .collect::<Vec<_>>();
+    let questions = (0..25)
+        .map(|id| format!("test.question_{id}"))
+        .collect::<Vec<_>>();
+    let render = |object_types, questions| {
+        let domains = Domains {
+            object_types,
+            questions,
+        };
+        let tools = manifest
+            .tools()
+            .iter()
+            .map(|tool| route_tool(tool, &domains))
+            .collect::<Vec<_>>();
+        serde_json::to_string(&tools).unwrap()
+    };
+    assert_eq!(render(&[], &[]), render(&types, &questions));
+
+    let cell = cell();
+    let tools = tools(&cell, VIEWER);
+    for (name, pointer) in [
+        (
+            "norn_evaluate",
+            "/inputSchema/properties/question/properties/aggregate",
+        ),
+        (
+            "norn_optimize",
+            "/inputSchema/$defs/OptimizeVariable/properties/lower",
+        ),
+        ("norn_trace_answer", "/inputSchema/properties/knownAsOf"),
+        ("norn_trace_evaluated", "/inputSchema/properties/nowMs"),
+    ] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert!(tool.pointer(pointer).is_some(), "{name}: {pointer}");
     }
 }
 
@@ -191,6 +222,21 @@ fn a_tool_answers_exactly_what_its_route_answers_the_same_caller() {
         assert_eq!(summary["version"], catalog["version"]);
         assert_eq!(summary["types"][0]["name"], analytics::TYPE);
         assert_eq!(summary["questions"], json!([QUESTION]));
+        let search = call_tool(
+            &cell,
+            auth,
+            "norn_catalog",
+            &json!({"prefix":"DEMO.", "search":"yield"}),
+        );
+        assert_eq!(search["structuredContent"]["types"], json!([]));
+        assert_eq!(search["structuredContent"]["questions"], json!([QUESTION]));
+        let metrics = call_tool(
+            &cell,
+            auth,
+            "norn_question_catalog",
+            &json!({"search":"absent"}),
+        );
+        assert_eq!(metrics["structuredContent"]["metrics"], json!([]));
         let full = call_tool(
             &cell,
             auth,

@@ -207,6 +207,114 @@ fn a_scenario_commits_apart_from_live_and_diffs_what_the_caller_reads() {
 }
 
 #[test]
+fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn std::error::Error>>
+{
+    let live = forking();
+    let (model, install) = super::action_cell::melt_install_edited(
+        DERIVES_LOSS,
+        |artifacts| {
+            if let Some(entity) = artifacts
+                .iter_mut()
+                .find(|doc| doc.get("artifactId") == Some(&json!("constitution.Melt.entity")))
+                && let Some(properties) = entity
+                    .pointer_mut("/payload/objectType/properties")
+                    .and_then(Value::as_array_mut)
+            {
+                properties.push(
+                    json!({"id":"occurred_at", "type":{"kind":"timestamp","timezone":"utc"},
+                    "default":"2026-07-07T12:00:00Z"}),
+                );
+            }
+        },
+        norn_api::action_admission::prepare_action_model,
+        NOW.saturating_mul(1000),
+    );
+    live.host.install_definitions(model, install, None)?;
+    let derived =
+        norn_cell_do::questions::DerivedQuestions::new([9; 32], live.host.scope().clone());
+    let runtime = derived.questions(&live.host)?;
+    let rpc = |auth, name, arguments: Value| {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
+        let request = http_request("POST", "/v1/mcp", SCOPE, auth, NOW, &body);
+        let (status, doc) = crate::hosted::document(&server::handle_all(
+            &live.host,
+            &live.principals,
+            Some(&runtime),
+            &live.kinds,
+            &request,
+        ));
+        assert_eq!(status, 200, "{doc}");
+        doc.get("result").cloned().unwrap_or(doc)
+    };
+    let call = |name, arguments| {
+        let result = rpc(OPERATOR, name, arguments);
+        assert_eq!(result.get("isError"), Some(&json!(false)), "{result}");
+        result.get("structuredContent").cloned().unwrap_or_default()
+    };
+    let fork = call(
+        "norn_scenario",
+        json!({"op":"fork","name":"mcp simulation"}),
+    );
+    let id = fork
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing scenario ID")?;
+    let read = |scenario| json!({"type": MELT, "scenarioId": scenario});
+    let action = call(
+        "norn_call_action",
+        json!({"scenarioId":id, "action":MELT_ACTION,
+        "input":{"id":"melt-7","input_fine_g":"12","output_fine_g":"10"}}),
+    );
+    assert_eq!(action.get("outcome"), Some(&json!("committed")));
+    assert_eq!(
+        call("norn_query_objects", read(id)).pointer("/items/0/id"),
+        Some(&json!("melt-7"))
+    );
+    assert_eq!(
+        call("norn_query_objects", json!({"type":MELT})).get("items"),
+        Some(&json!([]))
+    );
+    let baseline = rpc(MEMBER, "norn_query_objects", read("scn-absent"));
+    assert_eq!(rpc(MEMBER, "norn_query_objects", read(id)), baseline);
+
+    let question = json!({"irVersion":"0.1", "name":"ops.melt_count", "objectSet":MELT,
+        "aggregate":[{"metric":"ops.melt_count","inline":{"name":"ops.melt_count","agg":"count",
+            "aggTimeDimension":{"property":"occurred_at"},
+            "x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"owner":"ops","certified":false}}}],
+        "window":{"start":"2026-07-06T00:00:00Z","end":"2026-07-08T00:00:00Z"},
+        "freshness":{"kind":"live","maxAgeMs":60000}});
+    let answer = call(
+        "norn_evaluate",
+        json!({"scenarioId":id,"question":question}),
+    );
+    assert_eq!(answer.get("simulated"), Some(&json!(true)), "{answer}");
+    assert_eq!(
+        answer.pointer("/result/world"),
+        Some(&json!(id)),
+        "{answer}"
+    );
+    let solved = call(
+        "norn_optimize",
+        json!({"scenarioId":id,"kind":"lp",
+        "variables":[{"name":"x","upper":1}],"objective":{"sense":"max","terms":{"x":1}}}),
+    );
+    assert_eq!(solved.get("status"), Some(&json!("optimal")));
+    let diff = call("norn_scenario", json!({"op":"diff","scenarioId":id}));
+    assert_eq!(
+        diff.pointer("/records/0/objectId"),
+        Some(&json!("melt-7")),
+        "{diff}"
+    );
+    let discarded = call("norn_scenario", json!({"op":"discard","scenarioId":id}));
+    assert_eq!(discarded.get("state"), Some(&json!("discarded")));
+    assert_eq!(
+        rpc(OPERATOR, "norn_query_objects", read(id)).pointer("/structuredContent/code"),
+        Some(&json!("scenario.not_found"))
+    );
+    Ok(())
+}
+
+#[test]
 #[allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,

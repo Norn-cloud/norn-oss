@@ -1,7 +1,10 @@
 //! Core 08 (`WORLD-ISOLATE-1`, `FORK-PIN-1`): fork-scoped question
 //! evaluation through the shared read authority and disclosure boundary.
 
-use super::{MARKED_HISTORY, QuestionRuntime, admit_named_question};
+use super::{
+    AdHocQuestions, EvaluateRequest, MARKED_HISTORY, QuestionRuntime, admit_ad_hoc,
+    admit_named_question, bucket_bound_exceeded, collection_epoch,
+};
 use crate::{
     authz::read_denied,
     host::DevHost,
@@ -182,6 +185,28 @@ fn fork_answer_plan<E: SqlEngine>(
         },
     )?;
     disclosed.map_err(Refusal::from_compute)?
+}
+
+/// Admit an ad-hoc question and read the authorized snapshot of a scenario.
+///
+/// # Errors
+/// The same admission and disclosure refusals as `evaluate_question`, or a
+/// world refusal if the host cannot provide a simulated answer.
+pub fn evaluate_fork_question<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    request: &EvaluateRequest,
+    runtime: &dyn AdHocQuestions<E>,
+) -> Result<DisclosedForkAnswer, Refusal> {
+    let actor = actor.ok_or_else(read_denied)?;
+    let (plan, key) = admit_ad_hoc(host, scope, actor, &request.question, runtime)?;
+    let _epoch = collection_epoch(host, scope, runtime, actor, &request.question)?;
+    let answer = fork_answer_plan(host, runtime, actor, &request.question.name, &plan, key)?;
+    if answer.as_inner().result.rows.len() > runtime.max_buckets() {
+        return Err(bucket_bound_exceeded());
+    }
+    Ok(answer)
 }
 
 fn admit_world_question<'h, 'a, 'r, E: SqlEngine>(
