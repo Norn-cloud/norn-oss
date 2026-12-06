@@ -596,15 +596,15 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
     roots.extend([&*workflow, &*example, &*governed, &*imports]);
     let program = AuthoringProgram::new(vfs, &roots, profile)?
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
-    let flow = compile_flow_program(&checker, &program, &[&workflow], &Default::default())?;
+    let flow_opts = FlowCompileOptions::default();
+    let flow = compile_flow_program(&checker, &program, &[&workflow], &flow_opts)?;
     let [FlowCompileOutcome::Ok(output)] = flow.as_slice() else {
         return Err(format!("{flow:?}").into());
     };
     assert!(canonical_json(&Value::Array(output.artifacts.clone()))?.contains("demo.item.approve"));
-    let probe =
-        compile_definitions_program(&checker, &program, &[&example, &governed, &imports], |_| {
-            DefinitionsCompileOptions::default()
-        })?;
+    let def_opts = |_: &str| DefinitionsCompileOptions::default();
+    let probes = [&*example, &*governed, &*imports];
+    let probe = compile_definitions_program(&checker, &program, &probes, def_opts)?;
     let [
         DefinitionsCompileOutcome::Ok(example),
         DefinitionsCompileOutcome::Ok(gov),

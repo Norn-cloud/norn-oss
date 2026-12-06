@@ -50,7 +50,10 @@ impl FileWalk<'_> {
                 self.perform_call(call, args, ctx);
                 true
             }
-            "@norn/authoring#Norn.action" => {
+            "@norn/authoring#Norn.action"
+            | "@norn/authoring#Norn.create"
+            | "@norn/authoring#Norn.update"
+            | "@norn/authoring#Norn.transition" => {
                 self.action_call(call, ctx);
                 true
             }
