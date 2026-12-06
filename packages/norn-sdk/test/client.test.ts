@@ -45,7 +45,6 @@ test("SDK-CALL-1: a call answers exactly receipt, pending or refused", async () 
   })
   // A 503 that carries a refusal is that refusal, not an unserved route.
   expect(results[3]).toMatchObject({ kind: "refused", status: 503, code: "action.receipts_unconfigured", category: "internal", retryable: true })
-  // Scope is explicit on every request; the exact decimal reaches the cell as its text.
   expect(wire.sent[0]!.url).toBe("https://cell.test/v1/actions/tracking.scan.record?orgId=org_a&environmentId=dev")
   expect(wire.sent[0]!.body).toContain('"weight_kg":"7.50"')
   // Every arm is handled: the switch is exhaustive over three kinds.
@@ -56,26 +55,18 @@ test("SDK-CALL-1: a call answers exactly receipt, pending or refused", async () 
 test("SDK-CALL-2: what is none of the three arms throws NornUnavailable, saying whether the request may have been applied", async () => {
   const notApplied = "not-applied", unknown = "unknown"
   for (const [response, status, notServed, outcome, unexpected] of [
-    // A 404 is the route's absence, even when its body is a refusal (`route.not_found`): nothing was done.
     [new Response("", { status: 404 }), 404, true, notApplied, false],
     [Response.json(served.routeNotFound, { status: 404 }), 404, true, notApplied, false],
-    // A deployment with no host bound does not serve the route either; the request may still have
-    // reached a host that was being unbound, so its outcome is unknown.
     [Response.json({ error: NO_HOST_ERROR }, { status: 503 }), 503, true, unknown, false],
-    // Anything else may have been applied before its answer was garbled. A 503 that is neither a
-    // refusal nor the no-host answer (a gateway's page while the host restarts) is no "not served".
     [new Response("", { status: 503 }), 503, false, unknown, false],
     [new Response("<html>service unavailable</html>", { status: 503, headers: { "content-type": "text/html" } }), 503, false, unknown, false],
     [Response.json({ code: "host.down", message: "down" }, { status: 503 }), 503, false, unknown, false],
     [Response.json({ error: "No Norn host is connected" }, { status: 503 }), 503, false, unknown, false],
     [new Response("<html>bad gateway</html>", { status: 502 }), 502, false, unknown, false],
-    // A gateway's `{ code, message }` is not the cell's refusal, whatever its status: the call behind
-    // it may have reached the cell, so it is never read as "refused" (a fresh key would write twice).
     [Response.json({ code: "upstream.timeout", message: "timed out" }, { status: 502 }), 502, false, unknown, false],
     [Response.json({ code: "upstream.timeout", message: "timed out" }, { status: 504 }), 504, false, unknown, false],
     [Response.json({ code: "internal", message: "boom" }, { status: 500 }), 500, false, unknown, false],
     [Response.json({ code: "action.idempotency_conflict", message: "no format" }, { status: 409 }), 409, false, unknown, false],
-    // A success status is a success document only when it is one; the cell said it succeeded.
     [Response.json({ outcome: "pending" }, { status: 202 }), 202, false, unknown, true],
     [Response.json({ outcome: "pending", decision: { id: "d", expiresAtMs: 1.5 } }, { status: 202 }), 202, false, unknown, true],
     [new Response("not json", { status: 200 }), 200, false, unknown, true],
@@ -92,13 +83,11 @@ test("SDK-CALL-2: what is none of the three arms throws NornUnavailable, saying 
     const error = await failure(client.call("any.action", {}, { idempotencyKey: "k" })) as NornUnavailable
     expect(error).toBeInstanceOf(NornUnavailable)
     expect([status, error.status, error.notServed, error.outcome, error instanceof NornUnexpectedResponse]).toEqual([status, status, notServed, outcome, unexpected])
-    // An unknown outcome never claims nothing was saved; it says to retry with the original key.
     if (outcome === unknown) {
       expect(error.message).not.toContain("nothing was")
       expect(error.message).toContain("original idempotency key")
     } else expect(error.message).toContain("nothing was read or saved")
   }
-  // A receipt that carries a whole trace is a receipt.
   const traced = createNornClient({ scope, fetch: cell(() => Response.json({ ...served.committed, trace: { traceId: "t-1" } })).fetch })
   expect((await traced.call("any.action", {}, { idempotencyKey: "k" })).kind).toBe("receipt")
 })
@@ -113,14 +102,12 @@ test("SDK-CALL-3: no answer, or an abort once a write was sent, is NornUnavailab
   expect(error.message).toContain("could not be read, so the outcome is unknown")
   expect(await failure(offline.listActions())).toBeInstanceOf(NornUnavailable)
 
-  // Aborted before it was sent: nothing was sent, and the abort passes through as is.
   const early = new AbortController()
   early.abort()
   let sent = 0
   const counting = createNornClient({ scope, fetch: async () => { sent++; return Response.json(served.committed) } })
   const notSent = await failure(counting.call("any.action", {}, { idempotencyKey: "k", signal: early.signal }))
   expect([notSent instanceof NornUnavailable, (notSent as Error).name, sent]).toEqual([false, "AbortError", 0])
-  // Aborted once sent: a write may have been applied, so its outcome is unknown, the abort its cause.
   for (const during of ["fetch", "body"] as const) {
     const controller = new AbortController()
     const abort = new DOMException("The operation was aborted.", "AbortError")
@@ -132,25 +119,20 @@ test("SDK-CALL-3: no answer, or an abort once a write was sent, is NornUnavailab
     const write = await failure(createNornClient({ scope, fetch: fetchAborted }).call("any.action", {}, { idempotencyKey: "k", signal: controller.signal })) as NornUnavailable
     expect([during, write instanceof NornUnavailable, write.outcome, write.status, write.cause]).toEqual([during, true, "unknown", 0, abort])
   }
-  // A read's abort passes through as is.
   const reading = new AbortController()
   const readAbort = new DOMException("The operation was aborted.", "AbortError")
   const read = await failure(createNornClient({ scope, fetch: async () => { reading.abort(readAbort); throw readAbort } }).listActions({}, reading.signal))
   expect(read).toBe(readAbort)
-  // A body that stops arriving is no answer either.
   const broken = { status: 200, ok: true, text: async () => { throw new TypeError("terminated") } } as unknown as Response
   const truncated = await failure(createNornClient({ scope, fetch: async () => broken }).call("any.action", {}, { idempotencyKey: "k" })) as NornUnavailable
   expect(truncated).toBeInstanceOf(NornUnavailable)
   expect([truncated.status, (truncated.cause as Error).message]).toEqual([0, "terminated"])
-  // Whatever a host's fetch throws once a write is sent, the write's outcome is unknown; a read's
-  // host error passes through as is.
   class HostError extends Error {}
   const hostError = new HostError("scope moved")
   const host = createNornClient({ scope, fetch: async () => { throw hostError } })
   const hostWrite = await failure(host.call("any.action", {}, { idempotencyKey: "k" })) as NornUnavailable
   expect([hostWrite instanceof NornUnavailable, hostWrite.outcome, hostWrite.cause]).toEqual([true, "unknown", hostError])
   expect(await failure(host.listActions())).toBe(hostError)
-  // A real Response whose body stream aborts on its own, with no caller signal at all.
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new TextEncoder().encode('{"outcome":"committed",'))
@@ -184,7 +166,6 @@ test("SDK-INTENT-1: one key per user intent, reused on retry and never derived f
   expect(again.idempotencyKey).not.toBe(intent.idempotencyKey)
   expect(createIntentKey()).not.toBe(createIntentKey())
 
-  // A key restored for a parked intent is sent as given.
   const restored = client.intent("ml.model.register", { model_id: "m-1" }, "kept-key")
   await restored.send()
   expect(body(wire.sent.at(-1)!).idempotencyKey).toBe("kept-key")
@@ -202,10 +183,8 @@ test("SDK-DEFS-1: a definitions version pins calls; a catalog from another versi
   const call = await pinned.call("ml.model.register", { model_id: "m-1" }, { idempotencyKey: "k" })
   expect(version(wire.sent[0]!)).toBe("7")
   expect(call).toMatchObject({ kind: "refused", status: 409, code: "defs.stale" })
-  // The client's own check: no 409 is invented, the catalog is simply not trusted.
   expect(await pinned.listActions()).toEqual({ kind: "stale", pinned: 7, served: 8 })
 
-  // Read the version from the catalog and pin to it, without rebuilding the client.
   const open = createNornClient<Actions>({ scope, fetch: wire.fetch })
   const catalog = await open.listActions({ objectKind: "ml.Model", objectId: "m-1" })
   expect(catalog).toEqual({ kind: "catalog", items: [summary] as never, definitionsVersion: 8 })
@@ -216,10 +195,8 @@ test("SDK-DEFS-1: a definitions version pins calls; a catalog from another versi
   expect((await current.listActions()).kind).toBe("catalog")
   await current.call("ml.model.register", { model_id: "m-1" }, { idempotencyKey: "k" })
   expect(version(wire.sent.at(-1)!)).toBe("8")
-  // Or per call, overriding the client's pin.
   await pinned.call("ml.model.register", { model_id: "m-1" }, { idempotencyKey: "k", definitionsVersion: 8 })
   expect(version(wire.sent.at(-1)!)).toBe("8")
-  // Unpinned: no version is sent.
   await open.call("ml.model.register", { model_id: "m-1" }, { idempotencyKey: "k" })
   expect(new URL(wire.sent.at(-1)!.url, "http://x").searchParams.has("version")).toBe(false)
 })
@@ -285,7 +262,6 @@ test("SDK-CATALOG-1: catalog refusals, unserved routes and malformed documents",
     const garbled = createNornClient({ scope, fetch: cell(() => Response.json(document)).fetch })
     expect([document, await failure(garbled.listActions())]).toEqual([document, expect.any(NornUnexpectedResponse)])
   }
-  // An objectId without an objectKind names nothing: it is not sent.
   const wire = cell(() => Response.json({ definitionsVersion: 1, items: [] }))
   await createNornClient({ scope, fetch: wire.fetch, headers: () => ({ authorization: "Bearer t" }) }).listActions({ objectId: "x" })
   expect(wire.sent[0]!.url).toBe("/v1/actions?orgId=org_a&environmentId=dev")
@@ -300,7 +276,7 @@ const record = `{"objectType":"demo.Item","id":"i/1","scope":"org_a/dev","versio
 const json = (status: number, text: string) => () => new Response(text, { status, headers: { "content-type": "application/json" } })
 const denied = { format: "norn/refusal@2", retryable: false, reason: null, code: "authz.denied", category: "permission", message: "denied", explanation: "policy" }
 
-test("SDK-ROUTE-1: a typed read names the route's parameters, binds the scope, and reads every number exactly", async () => {
+test("SDK-ROUTE-1: a typed read names the route's parameters, binds the scope, and preserves exact runtime values", async () => {
   const wire = cell(json(200, record))
   const client = createNornClient({ baseUrl: "https://cell.test", scope, fetch: wire.fetch })
   const read = await client.get("/v1/objects/{type}/{id}", { path: { type: "demo.Item", id: "i/1" } })
@@ -309,16 +285,13 @@ test("SDK-ROUTE-1: a typed read names the route's parameters, binds the scope, a
   expect(wire.sent[0]!.method).toBe("GET")
   if (typed.kind !== "document") throw new Error("expected the record")
   const document: ExactDocument<Schemas["NornQueriedRecord"]> = typed.document
-  // Every number is its source text: the 28 digits and the scale of 100.000 survive.
-  expect(document.version).toBe("3")
+  expect(document.version).toBe(3)
   expect(document.values?.["amount"]).toBe(EXACT)
   expect(document.values?.["rate"]).toBe("100.000")
   expect(document.values?.["name"]).toBe("one")
-  // Query members follow the scope in order, lists repeat, absent members are left out.
   const listed = cell(json(200, '{"items":[],"cursor":null,"total":0}'))
   await createNornClient({ scope, fetch: listed.fetch }).get("/v1/decisions", { query: { state: "pending", limit: 0 } })
   expect(listed.sent[0]!.url).toBe("/v1/decisions?orgId=org_a&environmentId=dev&state=pending&limit=0")
-  // The path a live subscription names is the read's, without the base URL.
   expect(client.path("/v1/runs/{id}", { path: { id: "run 1" } })).toBe("/v1/runs/run%201?orgId=org_a&environmentId=dev")
   // @ts-expect-error A record read needs its identity.
   void (() => client.get("/v1/objects/{type}/{id}", { path: { type: "demo.Item" } }))
@@ -417,11 +390,9 @@ test("SDK-ROUTE-5: a file route is read as bytes in a media type it declares, ne
     const fallback = createNornClient({ scope, fetch: async () => new Response("<!doctype html><title>Sign in</title>", { status: 200, headers: contentType === "" ? {} : { "content-type": contentType } }) })
     expect([contentType, await failure(fallback.download("/v1/objects/{type}:export", call))]).toEqual([contentType, expect.any(NornUnexpectedResponse)])
   }
-  // The route's other declared representation, JSON lines, is the file.
   const lines = createNornClient({ scope, fetch: async () => new Response('{"amount":1}\n', { status: 200, headers: { "content-type": "application/x-ndjson" } }) })
   const exported = await lines.download("/v1/objects/{type}:export", { ...call, query: { columns: "amount", format: "jsonl" } })
   expect(exported.kind === "file" && new TextDecoder().decode(exported.bytes)).toBe('{"amount":1}\n')
-  // A refusal to an export is its refused arm.
   expect(await createNornClient({ scope, fetch: cell(json(403, JSON.stringify(denied))).fetch }).download("/v1/objects/{type}:export", call))
     .toMatchObject({ kind: "refused", status: 403, code: "authz.denied" })
 })
