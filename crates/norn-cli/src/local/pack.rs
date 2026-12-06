@@ -189,6 +189,7 @@ fn load_layers(
     let mut base_artifacts = Vec::new();
     let mut questions = Vec::new();
     let mut seen_base_ids = BTreeSet::new();
+    let base_stage = crate::cache::stage("base_compile");
     for base_path in base_paths {
         let loaded = load_auto_pack_budgeted(&mut questions, base_path, scope, &mut budget)?;
         for raw in loaded {
@@ -207,6 +208,7 @@ fn load_layers(
             base_artifacts.push(raw);
         }
     }
+    drop(base_stage);
     let app_artifacts = match app_pack {
         None => Vec::new(),
         Some(PackInput::Source(path)) => {

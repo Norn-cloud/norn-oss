@@ -14,6 +14,7 @@ use super::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinn
 use super::zero_ci::find_norn_app_root_from_dir;
 use super::{AuthoringFailure, CommandOutput, MAX_CHECK_CONTEXT_BYTES, base_packs};
 use crate::check_render::CheckRun;
+use crate::red_team::CheckPolicy;
 
 /// Size ceiling of one `--artifacts` JSON file (matches the `--context` ceiling).
 const MAX_CANDIDATE_FILE_BYTES: u64 = MAX_CHECK_CONTEXT_BYTES;
@@ -37,14 +38,20 @@ struct Candidates {
 }
 
 /// Executes `norn check --artifacts <FILE|DIR> [--context <FILE>] [--base <PATH>...] [--org <ID> --env <ID>]`.
-pub(crate) fn execute_check_artifacts(req: &CheckArtifactsRequest<'_>) -> CheckRun {
-    match check_artifacts(req) {
+pub(crate) fn execute_check_artifacts(
+    req: &CheckArtifactsRequest<'_>,
+    policy: CheckPolicy,
+) -> CheckRun {
+    match check_artifacts(req, policy) {
         Ok(run) => run,
         Err(failure) => failure.into_output().into(),
     }
 }
 
-fn check_artifacts(req: &CheckArtifactsRequest<'_>) -> Result<CheckRun, AuthoringFailure> {
+fn check_artifacts(
+    req: &CheckArtifactsRequest<'_>,
+    policy: CheckPolicy,
+) -> Result<CheckRun, AuthoringFailure> {
     let explicit = match (req.scope.org, req.scope.env) {
         (Some(org), Some(env)) => Some((org.to_owned(), env.to_owned())),
         (None, None) => None,
@@ -118,9 +125,12 @@ fn check_artifacts(req: &CheckArtifactsRequest<'_>) -> Result<CheckRun, Authorin
         &base_scope,
         &mut budget,
     )?;
-    let output = match crate::red_team::check_with_red_team(&candidates.json, &context_json) {
-        Ok((report, true)) => CommandOutput::ok(report),
-        Ok((report, false)) => CommandOutput::refused(report),
+    let output = match policy.with_manifest(candidates.strict_anchoring).check(
+        &candidates.json,
+        &context_json,
+        &base_scope.scope,
+    ) {
+        Ok(output) => output,
         Err(err) => CommandOutput {
             stdout: String::new(),
             stderr: format!("norn: {err}"),
@@ -130,7 +140,6 @@ fn check_artifacts(req: &CheckArtifactsRequest<'_>) -> Result<CheckRun, Authorin
     Ok(CheckRun {
         output,
         artifacts_json: Some(candidates.json),
-        strict_anchoring: candidates.strict_anchoring,
     })
 }
 
@@ -264,7 +273,7 @@ fn verify_candidate_scope(artifacts_json: &str, org: &str, env: &str) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{CheckArtifactsRequest, execute_check_artifacts};
+    use super::{CheckArtifactsRequest, CheckPolicy, execute_check_artifacts};
     use crate::test_support::TempWorkspace;
     use serde_json::Value;
     use std::error::Error;
@@ -290,18 +299,17 @@ mod tests {
         Ok((scope("orgId")?, scope("environmentId")?))
     }
 
-    fn request<'a>(
-        artifacts: &'a Path,
-        org: Option<&'a str>,
-        env: Option<&'a str>,
-    ) -> CheckArtifactsRequest<'a> {
-        CheckArtifactsRequest {
-            artifacts,
-            context: None,
-            base: &[],
-            scope: crate::authoring::ExplicitScope { org, env },
-            boundary_root: None,
-        }
+    fn check(artifacts: &Path, org: Option<&str>, env: Option<&str>) -> super::CheckRun {
+        execute_check_artifacts(
+            &CheckArtifactsRequest {
+                artifacts,
+                context: None,
+                base: &[],
+                scope: crate::authoring::ExplicitScope { org, env },
+                boundary_root: None,
+            },
+            CheckPolicy::default(),
+        )
     }
 
     #[test]
@@ -315,7 +323,7 @@ mod tests {
             scratch.write(&format!("dist/nested/{index:03}.json"), &item.to_string())?;
         }
         let dist = scratch.path().join("dist");
-        let run = execute_check_artifacts(&request(&dist, Some(&org), Some(&env)));
+        let run = check(&dist, Some(&org), Some(&env));
         assert_eq!(
             run.output.exit_code, 0,
             "stdout={} stderr={}",
@@ -334,7 +342,7 @@ mod tests {
         let scratch = TempWorkspace::new("no-scope")?;
         let (org, env) = crm_scope()?;
         let file = scratch.write("crm.json", &std::fs::read_to_string(crm_ir())?)?;
-        let missing = execute_check_artifacts(&request(&file, None, None));
+        let missing = check(&file, None, None);
         assert_eq!(missing.output.exit_code, 2);
         assert!(
             missing.output.stderr.contains("missing tenant scope")
@@ -342,14 +350,14 @@ mod tests {
             "{}",
             missing.output.stderr
         );
-        let wrong = execute_check_artifacts(&request(&file, Some("org_other"), Some(&env)));
+        let wrong = check(&file, Some("org_other"), Some(&env));
         assert_eq!(wrong.output.exit_code, 2);
         assert!(
             wrong.output.stderr.contains("scope.orgId"),
             "{}",
             wrong.output.stderr
         );
-        let half = execute_check_artifacts(&request(&file, Some(&org), None));
+        let half = check(&file, Some(&org), None);
         assert_eq!(half.output.exit_code, 2);
         Ok(())
     }

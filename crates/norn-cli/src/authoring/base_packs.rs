@@ -125,6 +125,7 @@ pub(crate) fn merge_base_packs_into_context(
     scope: &BasePackScope<'_>,
     budget: &mut InvocationBudget,
 ) -> Result<String, AuthoringFailure> {
+    let _stage = crate::cache::stage("base_compile");
     if manifest_base_packs.is_empty() && cli_base_paths.is_empty() {
         return Ok(context_json.to_owned());
     }

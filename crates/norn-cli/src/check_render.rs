@@ -32,7 +32,6 @@ pub(crate) enum CheckFormat {
 pub(crate) struct CheckRun {
     pub(crate) output: crate::authoring::CommandOutput,
     pub(crate) artifacts_json: Option<String>,
-    pub(crate) strict_anchoring: bool,
 }
 
 impl From<crate::authoring::CommandOutput> for CheckRun {
@@ -40,7 +39,6 @@ impl From<crate::authoring::CommandOutput> for CheckRun {
         Self {
             output,
             artifacts_json: None,
-            strict_anchoring: false,
         }
     }
 }
@@ -50,7 +48,6 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
     let CheckRun {
         mut output,
         artifacts_json,
-        ..
     } = run;
     if output.stdout.is_empty() {
         return output;

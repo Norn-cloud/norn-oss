@@ -548,6 +548,7 @@ fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
         }
         Err(BootFailure::Io(msg)) => return Err(msg),
     };
+    let _stage = crate::cache::stage("scenario_steps");
     if !scenario.function_authorities.is_empty() {
         cell.grant_function_authorities(&scenario.function_authorities)
             .map_err(|refusal| format!("{}: {}", scenario.name, super::format_refusal(&refusal)))?;

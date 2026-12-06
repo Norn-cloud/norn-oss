@@ -4,6 +4,8 @@
 //! All source and relative-import reads run through FD-pinned [`TrustedDir`] handles
 //! under an invocation-wide [`InvocationBudget`] without reopening pathnames.
 
+mod output;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +19,9 @@ use norn_authoring::{
 };
 use serde_json::{Value, json};
 
+use crate::cache::{self, Entry, sha256_hex};
+
+use self::output::{ArtifactSink, Emission, emit_artifact, retain_question};
 use super::AuthoringFailure;
 use super::atomic_io::write_file_atomic;
 use super::fs_io::{
@@ -65,6 +70,7 @@ pub(super) struct MountedTsContext {
     pub(super) root_vpaths: Vec<String>,
     pub(super) root_rels: BTreeMap<String, PathBuf>,
     pub(super) source_paths: BTreeMap<String, String>,
+    pub(super) closure_hash: Option<String>,
 }
 
 fn diagnostics_json(file: &str, diagnostics: &[ProfileDiagnostic]) -> String {
@@ -82,7 +88,7 @@ fn mount_pinned_packages(
     start: &Path,
     explicit_tool_root: Option<&Path>,
     boundary_root: Option<&Path>,
-) -> Result<Option<&'static str>, AuthoringFailure> {
+) -> Result<bool, AuthoringFailure> {
     let Some(tool_root) = discover_tool_root(start, explicit_tool_root, boundary_root)
         .map_err(AuthoringFailure::Io)?
     else {
@@ -91,7 +97,7 @@ fn mount_pinned_packages(
                 "failed to mount embedded offline `effect` declarations: {err} (pass --tool-root pointing to tools/norn-ts)"
             ))
         })?;
-        return Ok(Some(PINNED_EFFECT_DIST_PREFIX));
+        return Ok(true);
     };
     let effect_dir = tool_root.join("node_modules/effect");
     if !effect_dir.join("package.json").is_file() {
@@ -110,7 +116,7 @@ fn mount_pinned_packages(
             profile.pins.effect.version
         ))
     })?;
-    Ok(Some(PINNED_EFFECT_DIST_PREFIX))
+    Ok(false)
 }
 
 fn enrich_effect_resolution_hint(diagnostics: Vec<ProfileDiagnostic>) -> Vec<ProfileDiagnostic> {
@@ -408,6 +414,8 @@ fn collect_ts_import_closure(
     Ok((root_rels, loaded))
 }
 
+/// Hash the checked closure when using embedded declarations. External declarations can
+/// change independently of the executable fingerprint.
 pub(super) fn mount_ts_closure(
     base_dir: &TrustedDir,
     inputs: TsClosureInputs<'_>,
@@ -415,9 +423,10 @@ pub(super) fn mount_ts_closure(
     boundary_root: Option<&Path>,
     budget: &mut InvocationBudget,
 ) -> Result<MountedTsContext, AuthoringFailure> {
+    let _stage = cache::stage("mount_vfs");
     let profile = Profile::load().map_err(|err| AuthoringFailure::Io(err.to_string()))?;
     let mut vfs = BoundedVfs::default();
-    let effect_dist_prefix = mount_pinned_packages(
+    let embedded_effect = mount_pinned_packages(
         &mut vfs,
         &profile,
         inputs.package_hint_path,
@@ -433,11 +442,16 @@ pub(super) fn mount_ts_closure(
         .unwrap_or(0);
     let mut source_paths = BTreeMap::new();
     let mut rel_to_vpath = BTreeMap::new();
+    let mut hashes = (embedded_effect && cache::active()).then(BTreeMap::new);
     for file in loaded {
         let vpath = virtual_path_from_rel(&file.rel_path, up_levels)?;
+        let hash = hashes.as_ref().map(|_| sha256_hex(file.content.as_bytes()));
         let normalized = vfs
             .add_file(&vpath, file.content)
             .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
+        if let Some((hashes, hash)) = hashes.as_mut().zip(hash) {
+            hashes.insert(normalized.clone(), hash);
+        }
         source_paths.insert(normalized.clone(), display_posix_path(&file.display_path));
         rel_to_vpath.insert(file.rel_path, normalized);
     }
@@ -455,13 +469,18 @@ pub(super) fn mount_ts_closure(
         root_vpaths.push(vpath);
     }
 
+    let closure_hash = hashes.and_then(|hashes| {
+        let key = serde_json::to_string(&(&root_vpaths, hashes)).ok()?;
+        Some(sha256_hex(key.as_bytes()))
+    });
     Ok(MountedTsContext {
         profile,
         vfs,
-        effect_dist_prefix,
+        effect_dist_prefix: Some(PINNED_EFFECT_DIST_PREFIX),
         root_vpaths,
         root_rels: root_rels_by_vpath,
         source_paths,
+        closure_hash,
     })
 }
 
@@ -507,36 +526,6 @@ fn open_single_ts_file_pinned(
     open_regular_file_pinned(path, budget).map_err(AuthoringFailure::Io)
 }
 
-struct ArtifactSink<'a> {
-    seen_ids: &'a mut BTreeSet<String>,
-    out: &'a mut BoundedJsonArray,
-    budget: &'a mut InvocationBudget,
-}
-
-fn append_unique_artifact(
-    artifact: &Value,
-    source_path: &str,
-    sink: &mut ArtifactSink<'_>,
-) -> Result<(), AuthoringFailure> {
-    if let Some(id) = artifact.get("artifactId").and_then(Value::as_str)
-        && !sink.seen_ids.insert(id.to_owned())
-    {
-        let refused = json!({
-            "ok": false,
-            "diagnostics": [{
-                "code": "NORN-FLOW-LITERAL",
-                "message": format!("duplicate artifactId `{id}` declared in `{source_path}`"),
-                "file": source_path,
-            }],
-        })
-        .to_string();
-        return Err(AuthoringFailure::Diagnostics(refused));
-    }
-    sink.out
-        .push_value("typescript compile output", artifact, sink.budget)
-        .map_err(AuthoringFailure::Io)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModuleSelection {
     Single,
@@ -566,25 +555,15 @@ fn collect_module_artifacts(
         }
         DefinitionsCompileOutcome::Ok(out) => {
             let has_retained = !out.retained.is_empty();
-            if sink.budget.questions.is_some() {
-                for doc in out
-                    .retained
-                    .into_iter()
-                    .filter(|doc| doc.kind == "question")
-                {
-                    let bytes = norn_ir::canonical::canonical_json_of(&doc)
-                        .map_err(|e| AuthoringFailure::Io(e.to_string()))?;
-                    sink.budget
-                        .charge_output_bytes(source_path, bytes.len())
-                        .map_err(AuthoringFailure::Io)?;
-                    if let Some(list) = &mut sink.budget.questions {
-                        list.push(doc);
-                    }
+            for doc in out.retained {
+                retain_question(source_path, &doc, sink)?;
+                if let Some(emissions) = &mut sink.emissions {
+                    emissions.push(Emission::Retained(source_path.to_owned(), doc));
                 }
             }
             let before_count = sink.out.len();
             for artifact in out.artifacts {
-                append_unique_artifact(&artifact, source_path, sink)?;
+                emit_artifact(artifact, source_path, sink)?;
             }
             if out.flows > 0 {
                 let flow_opts = FlowCompileOptions {
@@ -606,7 +585,7 @@ fn collect_module_artifacts(
                     match flow_outcome {
                         FlowCompileOutcome::Ok(flow_out) => {
                             for artifact in flow_out.artifacts {
-                                append_unique_artifact(&artifact, source_path, sink)?;
+                                emit_artifact(artifact, source_path, sink)?;
                             }
                         }
                         FlowCompileOutcome::Err { diagnostics } => {
@@ -634,15 +613,11 @@ fn collect_module_artifacts(
 }
 
 fn run_ts_program_compilation_into(
-    mut mounted: MountedTsContext,
+    mounted: MountedTsContext,
     opts: &TsCompileOptions<'_>,
     single_module: bool,
     sink: &mut ArtifactSink<'_>,
 ) -> Result<(), AuthoringFailure> {
-    for source_path in mounted.source_paths.values_mut() {
-        *source_path =
-            super::compile_scope::provenance_source_path(source_path, opts.provenance_root);
-    }
     let root_slices: Vec<&str> = mounted.root_vpaths.iter().map(String::as_str).collect();
     let checker = ProfileChecker::new(mounted.profile.clone());
     let mut program = AuthoringProgram::new(mounted.vfs, &root_slices, mounted.profile)
@@ -724,7 +699,7 @@ pub(crate) fn compile_ts_targets_into(
         TsCompileTarget::SingleFile { .. } => true,
         TsCompileTarget::Directory { root_files, .. } => root_files.len() == 1,
     };
-    let mounted = match target {
+    let mut mounted = match target {
         TsCompileTarget::SingleFile {
             parent_dir,
             file_name,
@@ -757,12 +732,41 @@ pub(crate) fn compile_ts_targets_into(
             mount_ts_closure(root_dir, inputs, opts.tool_root, opts.boundary_root, budget)?
         }
     };
+    let _stage = cache::stage("ts_compile");
+    for source_path in mounted.source_paths.values_mut() {
+        *source_path =
+            super::compile_scope::provenance_source_path(source_path, opts.provenance_root);
+    }
+    let entry = mounted.closure_hash.as_ref().and_then(|closure| {
+        Entry::new(
+            "ts_compile",
+            (
+                closure,
+                &mounted.source_paths,
+                opts.org,
+                opts.env,
+                opts.forbid_unsafe_zen,
+                single_module,
+            ),
+        )
+    });
     let mut sink = ArtifactSink {
         seen_ids,
         out,
         budget,
+        emissions: None,
     };
-    run_ts_program_compilation_into(mounted, opts, single_module, &mut sink)
+    if let Some(emissions) = entry.as_ref().and_then(Entry::read::<Vec<Emission>>) {
+        return emissions
+            .iter()
+            .try_for_each(|emission| emission.apply(&mut sink));
+    }
+    sink.emissions = entry.as_ref().map(|_| Vec::new());
+    run_ts_program_compilation_into(mounted, opts, single_module, &mut sink)?;
+    if let Some((entry, emissions)) = entry.zip(sink.emissions) {
+        entry.write(&emissions);
+    }
+    Ok(())
 }
 
 /// Compiles one `TypeScript` target into a bounded JSON artifact array.

@@ -76,6 +76,7 @@ pub(crate) fn boot_local_cell_bounded(
     boundary_root: Option<&Path>,
 ) -> Result<ScenarioCell, BootFailure> {
     let loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
+    let _stage = crate::cache::stage("scenario_setup");
     let packs = LocalCellPacks {
         base_artifacts: &loaded.base_artifacts,
         app_artifacts: &loaded.app_artifacts,

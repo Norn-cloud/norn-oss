@@ -1,7 +1,7 @@
 //! Native Rust authoring subcommands (`compile`, `fmt`, `profile`, `question`, `dashboard`)
 //! and in-process `check --source` wiring `norn-authoring` (`TypeScript`) with zero Node/Bun/`tsc`.
 
-mod atomic_io;
+pub(crate) mod atomic_io;
 pub(crate) mod base_packs;
 mod check_artifacts;
 mod compile_scope;
@@ -900,12 +900,13 @@ fn compile_check_source_pinned(
 /// [`execute_check_source_run`] without the compiled candidate artifacts.
 #[cfg(test)]
 pub(crate) fn execute_check_source(req: &CheckSourceRequest<'_>) -> CommandOutput {
-    execute_check_source_run(req).output
+    execute_check_source_run(req, crate::red_team::CheckPolicy::default()).output
 }
 
 /// Executes `norn check --source <PATH> [--org <ID> --env <ID>] [--context <FILE>] [--base <PATH>...]`.
 pub(crate) fn execute_check_source_run(
     req: &CheckSourceRequest<'_>,
+    policy: crate::red_team::CheckPolicy,
 ) -> crate::check_render::CheckRun {
     let target = match open_source_target_pinned(req.source) {
         Ok(pinned) => pinned,
@@ -976,15 +977,16 @@ pub(crate) fn execute_check_source_run(
         Err(failure) => return failure.into_output().into(),
     };
 
-    let output = match crate::red_team::check_with_red_team(&compiled.artifacts_json, &context_json)
-    {
-        Ok((report, true)) => CommandOutput::ok(report),
-        Ok((report, false)) => CommandOutput::refused(report),
+    let output = match policy.with_manifest(manifest_strict_anchoring).check(
+        &compiled.artifacts_json,
+        &context_json,
+        &base_scope.scope,
+    ) {
+        Ok(output) => output,
         Err(err) => CommandOutput::usage_or_io_error(&err),
     };
     crate::check_render::CheckRun {
         output,
         artifacts_json: Some(compiled.artifacts_json),
-        strict_anchoring: manifest_strict_anchoring,
     }
 }
