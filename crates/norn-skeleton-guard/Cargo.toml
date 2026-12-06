@@ -28,6 +28,7 @@ hex = "0.4.3"
 regex = "1"
 roxmltree = "0.20"
 wait-timeout = "0.2"
+datafox = "0.8.0"
 
 [dev-dependencies]
 tempfile = "3"

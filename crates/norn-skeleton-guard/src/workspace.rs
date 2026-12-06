@@ -94,6 +94,7 @@ guards! {
     SpecLinks, "spec-links";
     TomlFirst, "toml-first", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
+    DatalogLaws, "datalog-laws";
 }
 
 /// Input and scope for a workspace check.
@@ -279,6 +280,9 @@ impl Workspace<'_> {
                 | "route-authz-invalid"
                 | "route-public-unapproved"
                 | "route-dispatch-uncovered"
+                | "datalog-crate-cycle"
+                | "datalog-ring-inversion"
+                | "datalog-undeclared-dep"
                 | "tzdb-bundle-missing"
                 | "tzdb-bundle-digest"
                 | "tzdb-bundle-format"
@@ -480,6 +484,26 @@ impl Workspace<'_> {
         }
     }
 
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "only layout guards run in this helper"
+    )]
+    fn check_layout_guard(
+        &self,
+        id: Guard,
+        guard: &Path,
+        inputs: &Inputs<'_>,
+        metadata: Option<&Metadata>,
+        selected: &dyn Fn(&Path) -> bool,
+    ) -> Result<Vec<Violation>, String> {
+        match id {
+            Guard::WorkspacePolicy => policy::guard_workspace(guard, inputs.members, metadata),
+            Guard::MachineBoundaries => policy::machine_boundaries(self.root, selected),
+            Guard::DatalogLaws => crate::datalog_laws::check(self.root),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     fn check(&self, spec: GuardSpec, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
         let started = Instant::now();
         let root = self.root;
@@ -545,8 +569,8 @@ impl Workspace<'_> {
                 {
                     policy::ci_profile(root, &guard)?
                 }
-                Guard::WorkspacePolicy => {
-                    policy::guard_workspace(&guard, inputs.members, metadata)?
+                Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
+                    self.check_layout_guard(spec.id, &guard, inputs, metadata, &selected)?
                 }
                 Guard::Laws
                 | Guard::IrValidators
@@ -561,7 +585,6 @@ impl Workspace<'_> {
                 | Guard::SpecLinks
                 | Guard::RouteAuthz
                 | Guard::TomlFirst => self.check_cached(spec, inputs)?,
-                Guard::MachineBoundaries => policy::machine_boundaries(root, selected)?,
                 Guard::Ring0Boundary => {
                     let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
                     skipped = skip;
