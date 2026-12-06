@@ -170,7 +170,9 @@ function classifyLockPackages(
 }
 
 describe("pins", () => {
-  test("installed effect matches the profile pin and typescript is retired", () => {
+  const syntaxParserVersion = "5.9.3"
+  const syntaxParserIntegrity = "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
+  test("installed Effect and the authoring syntax parser match the declared pins", () => {
     expect(profile.pins.effect.version).toBe("4.2.0")
     const pkg = (name: string) =>
       JSON.parse(readFileSync(join(TOOL_ROOT, "node_modules", name, "package.json"), "utf8")) as {
@@ -178,10 +180,10 @@ describe("pins", () => {
         license: string
       }
     expect(pkg("effect").version).toBe(profile.pins.effect.version)
-    expect(existsSync(join(TOOL_ROOT, "node_modules", "typescript"))).toBe(false)
+    expect(pkg("typescript").version).toBe(syntaxParserVersion)
   })
 
-  test("package.json pins exact versions and bun.lock records the pinned integrity (no typescript)", () => {
+  test("package.json pins exact versions and bun.lock records the pinned integrity", () => {
     const manifest = JSON.parse(readFileSync(join(TOOL_ROOT, "package.json"), "utf8")) as {
       dependencies: Record<string, string>
       devDependencies: Record<string, string>
@@ -190,11 +192,13 @@ describe("pins", () => {
       expect(range).toMatch(/^\d+\.\d+\.\d+(-[\w.]+)?$/)
     }
     expect(manifest.dependencies.effect).toBe(profile.pins.effect.version)
-    expect(manifest.dependencies.typescript).toBeUndefined()
+    expect(manifest.dependencies.typescript).toBe(syntaxParserVersion)
     expect(manifest.devDependencies.typescript).toBeUndefined()
     const lock = readFileSync(join(TOOL_ROOT, "bun.lock"), "utf8")
     expect(lock).toContain(`"effect@${profile.pins.effect.version}", "", {}, "${profile.pins.effect.integrity}"`)
-    expect(lock).not.toContain('"typescript@')
+    const { packages } = Bun.JSONC.parse(lock) as { packages: { typescript: readonly unknown[] } }
+    const parser = packages.typescript
+    expect([parser[0], parser[3]]).toEqual([`typescript@${syntaxParserVersion}`, syntaxParserIntegrity])
   })
 
   test("every locked package carries an allowed license (MIT / Apache-2.0)", () => {

@@ -7,6 +7,9 @@ import { TOOL_ROOT } from "../src/profile.ts"
 
 // The scripted authoring portion; dev/HTTP/subscriptions await P6/P7.
 test("new_developer_init_author_and_repair", async () => {
+  const refused = Bun.spawnSync([process.execPath, join(TOOL_ROOT, "src/cli.ts"), "compile", "unused.ts", "--forbid-unsafe-zne"])
+  expect(refused.exitCode).toBe(2)
+  expect(refused.stderr.toString()).toContain("Did you mean --forbid-unsafe-zen?")
   const root = mkdtempSync(join(tmpdir(), "norn-developer-"))
   try {
     const dir = join(root, "shop")
@@ -21,7 +24,7 @@ test("new_developer_init_author_and_repair", async () => {
     const good = compile()
     expect(good.ok).toBe(true)
     if (good.ok) expect(good.artifacts).toHaveLength(4)
-    writeFileSync(file, customer.replace('properties: ["sku"]', 'properties: ["uuid"]'))
+    writeFileSync(file, customer.replace('identity: ["sku"]', 'identity: ["uuid"]'))
     expect(compile().ok).toBe(false)
     writeFileSync(file, customer)
     expect(compile()).toEqual(good)
