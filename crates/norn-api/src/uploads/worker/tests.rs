@@ -6,7 +6,7 @@ use crate::uploads::{ColumnKind, MAX_OBJECT_BYTES, sha256_hex};
 #[test]
 #[allow(clippy::indexing_slicing, reason = "the fixture has two columns")]
 fn normalizes_large_csv_and_non_csv_with_nulls() {
-    let mut large = b"id,units\nA,\"  \"\n".to_vec();
+    let mut large = b" id ,units\n\" A \",\"  \"\n".to_vec();
     let row = format!("{},12\n", "x".repeat(8192));
     large.extend_from_slice(row.repeat(2700).as_bytes());
     let jsonl = br#"{"id":"A","units":" "}

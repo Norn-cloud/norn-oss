@@ -11,11 +11,16 @@ autotests = false
 name = "suites"
 path = "tests/suites.rs"
 
+[[bin]]
+name = "norn-upload-worker"
+path = "src/bin/norn-upload-worker.rs"
+required-features = ["upload-worker"]
+
 [features]
 default = []
 native = ["norn-cell/native"]
 datafusion = ["norn-cell/datafusion"]
-upload-worker = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:calamine", "dep:parquet", "dep:tempfile", "dep:ureq"]
+upload-worker = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:axum", "dep:calamine", "dep:parquet", "dep:tempfile", "dep:tokio", "dep:tokio-stream", "dep:ureq"]
 # Trusted local-fixture intake and review assertions for `norn test` only.
 scenario-harness = ["native"]
 
@@ -49,9 +54,12 @@ utoipa = "6.0.0"
 arrow-array = { version = "=59.3.3", optional = true }
 arrow-cast = { version = "=59.3.3", optional = true }
 arrow-schema = { version = "=59.3.3", optional = true }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 calamine = { version = "=0.39.0", default-features = false, optional = true }
 parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2-rust_backend", "brotli"], optional = true }
 tempfile = { version = "3.27.0", optional = true }
+tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "net", "sync"], optional = true }
+tokio-stream = { version = "0.1.19", optional = true }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"], optional = true }
 
 # Native SQLite for this crate's own tests only: a host links the cell engine

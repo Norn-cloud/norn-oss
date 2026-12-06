@@ -30,15 +30,15 @@ mod completion;
 mod csv_profile;
 pub(crate) use completion::normalized_dataset;
 pub use csv_profile::parse_csv;
-use csv_profile::{Profile, csv_reader, visit_csv};
 #[cfg(all(feature = "upload-worker", not(target_arch = "wasm32")))]
-use csv_profile::{csv_row, normalize_cell};
+use csv_profile::{CsvRecordGuard, normalize_cell};
+use csv_profile::{Profile, csv_reader, visit_csv};
 mod ingest;
 pub mod worker;
 pub use completion::{
     Begun, CsvProfile, InlineLoad, UploadObject, begin_upload, check_upload_size, complete_upload,
     complete_worker_upload, load_inline, normalized_upload, owns, readable, unseal, upload_id,
-    upload_key_name,
+    upload_key_name, upload_metadata,
 };
 pub use ingest::{
     OutcomeSummary, PinnedIngestReceipt, PinnedIngestRequest, PinnedUploadContext,

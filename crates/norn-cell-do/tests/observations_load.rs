@@ -353,10 +353,9 @@ fn a_load_commits_nothing_while_a_read_is_pinned() {
 fn signed_worker_completion_and_batches_keep_row_lineage() {
     use norn_api::uploads::{
         S3Config, Store, sha256_hex,
-        worker::{self, Batch, Domain, Receipt, Sealed},
+        worker::{self, Batch, Domain, Format, Receipt, Sealed},
     };
     use norn_cell::dataset_manifest::ManifestFile;
-
     let (host, principals) = host();
     let mut vars = upload_vars();
     vars["NORN_S3_UPLOAD_WORKER_URL"] = json!("https://worker.example/parse");
@@ -372,9 +371,10 @@ fn signed_worker_completion_and_batches_keep_row_lineage() {
     };
     let csv = "name,custom_norn_ref,label,role\nSOURCE-1,demo/party/worker-1,Owner,owner\nSOURCE-2,demo/party/worker-2,Other,custodian\n";
     let size = norn_api::uploads::MAX_OBJECT_BYTES.saturating_add(1);
-    let begin = json!({"fileName":"rows.csv","contentType":"text/csv","size":size}).to_string();
+    let begin = json!({"fileName":"rows","contentType":"TEXT/CSV","size":size}).to_string();
     let (status, begun) = post(&mut connect, "/v1/uploads:begin", &begin);
     assert_eq!(status, 200);
+    connect = Connect::new(host.scope(), "[]", &config).unwrap();
     let id = begun["uploadId"].as_str().unwrap();
     let path = format!("/v1/uploads/{id}:complete");
     let (sha, lake_sha) = (sha256_hex(csv.as_bytes()), sha256_hex(b"parquet identity"));
@@ -386,9 +386,9 @@ fn signed_worker_completion_and_batches_keep_row_lineage() {
         .then
         .unwrap();
     assert_eq!(planned.url, "https://worker.example/parse");
-    assert_eq!(planned.method, "POST");
     let handoff: Sealed = serde_json::from_str(&planned.body.unwrap()).unwrap();
     let job: worker::Job = worker::open(&s3, Domain::Job, &handoff).unwrap();
+    assert_eq!((planned.method, job.format), ("POST", Some(Format::Csv)));
     let table = norn_api::uploads::parse_csv(csv).unwrap();
     let key = worker::lake_key(&job.scope, &sha, &lake_sha);
     let lake = ManifestFile::parquet(s3.uri(&key), lake_sha.clone(), 2, 1024);

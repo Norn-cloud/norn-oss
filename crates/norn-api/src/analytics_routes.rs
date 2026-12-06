@@ -100,8 +100,7 @@ mod profile_view;
 use answer_gate::{finish_answer, grain_admitted, linked_rows_admitted, linked_targets_admitted};
 use profile_view::property_profile;
 
-/// The marker error of a request that ended with an engine call; the host
-/// performs the call and re-enters instead of answering.
+/// Ask the host to perform the pending engine call and re-enter.
 fn pending() -> CellError {
     CellError::Engine("an analytics engine call is pending".to_owned())
 }
@@ -125,8 +124,7 @@ fn refused(body: &str) -> CellError {
     CellError::Engine(format!("the analytics engine refused: {code}"))
 }
 
-/// ANALYTICS-FRONTIER-1: bring `world`'s mirror to `head`, then perform
-/// `last` and return its answer.
+/// ANALYTICS-FRONTIER-1: catch up the mirror before issuing the read.
 fn exchange<E: SqlEngine>(
     store: &CellStore<E>,
     transport: &dyn Transport,
@@ -215,12 +213,21 @@ fn evaluate_on<E: SqlEngine>(
     }
 }
 
-/// A question runtime whose answers come from the tenant's engine. Every
-/// other decision is the wrapped runtime's.
+type SnapshotFn<'a, E> = dyn Fn(&CellStore<E>, &QuestionPlan, &str) -> Result<QuestionSnapshot, Refusal>
+    + Send
+    + Sync
+    + 'a;
+
+enum QuestionEngine<'a, E: SqlEngine> {
+    Offload(&'a dyn Transport, TenantId),
+    Snapshot(&'a SnapshotFn<'a, E>),
+}
+
+/// Delegate question admission and authority to the wrapped runtime, with
+/// either engine-backed evaluation or a request-specific snapshot.
 pub struct EngineQuestions<'a, E: SqlEngine> {
     inner: &'a dyn AdHocQuestions<E>,
-    transport: &'a dyn Transport,
-    tenant: TenantId,
+    engine: QuestionEngine<'a, E>,
 }
 
 impl<'a, E: SqlEngine> EngineQuestions<'a, E> {
@@ -232,8 +239,19 @@ impl<'a, E: SqlEngine> EngineQuestions<'a, E> {
     ) -> Self {
         Self {
             inner,
-            transport,
-            tenant: TenantId::of_scope(&scope.key()),
+            engine: QuestionEngine::Offload(transport, TenantId::of_scope(&scope.key())),
+        }
+    }
+
+    /// Keep the evaluation engine and use a request-specific authenticated snapshot.
+    #[must_use]
+    pub fn with_snapshot(
+        inner: &'a dyn AdHocQuestions<E>,
+        snapshot: &'a SnapshotFn<'a, E>,
+    ) -> Self {
+        Self {
+            inner,
+            engine: QuestionEngine::Snapshot(snapshot),
         }
     }
 }
@@ -251,7 +269,10 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         plan: &QuestionPlan,
         actor: &str,
     ) -> Result<QuestionSnapshot, Refusal> {
-        self.inner.snapshot(store, plan, actor)
+        match &self.engine {
+            QuestionEngine::Offload(..) => self.inner.snapshot(store, plan, actor),
+            QuestionEngine::Snapshot(snapshot) => snapshot(store, plan, actor),
+        }
     }
     fn snapshot_at(
         &self,
@@ -299,15 +320,8 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         self.inner
             .collection_access(scope, actor, capability, object_type)
     }
-    /// The engine answers when both the root grain whole-type probe
-    /// (`RowVisibilityRole::GrainProbe`) and, for linked-time questions, the
-    /// policy-backed unconditional linked-target probe
-    /// (`RowVisibilityRole::LinkedTargetProbe`) admit sidecar evaluation.
-    /// When either probe cannot admit the sidecar (for example, per-Run
-    /// inherited sources split across Runs, or row-conditional linked targets),
-    /// evaluation falls back to exact concrete-row evaluation on the cell
-    /// store, or returns `core.compute.unsupported_engine` where exact cell
-    /// evaluation is unsupported (loaded datasets).
+    /// Sidecar evaluation needs whole-type access to the grain and linked
+    /// time target. Otherwise fall back to exact evaluation where supported.
     fn evaluate(
         &self,
         store: &CellStore<E>,
@@ -315,6 +329,9 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         context: QueryContext,
         visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
     ) -> Result<QueryResult, CellError> {
+        let QuestionEngine::Offload(transport, tenant) = &self.engine else {
+            return self.inner.evaluate(store, plan, context, visible);
+        };
         let grain = plan.grain().as_str().to_owned();
         let scope = context.scope.clone();
         let exact_context = context.clone();
@@ -326,10 +343,10 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
             });
         }
         let prepared = store
-            .analytics_prepare(plan, context, &self.tenant)?
-            .expecting(self.transport.capabilities().engine);
+            .analytics_prepare(plan, context, tenant)?
+            .expecting(transport.capabilities().engine);
         let is_dataset = matches!(prepared.request().source, Source::Dataset { .. });
-        let response = evaluate_on(store, self.transport, &self.tenant, prepared.request())?;
+        let response = evaluate_on(store, *transport, tenant, prepared.request())?;
         let mut result = store.analytics_answer(prepared, response)?;
         if !linked_rows_admitted(store, plan, &result, visible)?
             || !finish_answer(store, plan, &mut result, None, is_dataset, visible)?
@@ -340,11 +357,7 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         }
         Ok(result)
     }
-    /// ASOF-KNOWLEDGE-1 on the engine: the answer as known at `cutoff`, from
-    /// the mirror at the cutoff's frontier, in the exact engine's historical
-    /// envelope; gated as a current answer is, falling back to exact historical
-    /// concrete-row evaluation when whole-type probes cannot admit the sidecar
-    /// (or refusing loaded datasets where exact evaluation is unsupported).
+    /// Evaluate the historical mirror under the live whole-type gate.
     fn evaluate_known_at(
         &self,
         store: &CellStore<E>,
@@ -353,6 +366,11 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
         cutoff: norn_cell::KnowledgeCutoff,
         visible: &mut dyn FnMut(&ObjectRecord, RowVisibilityRole) -> Result<bool, CellError>,
     ) -> Result<norn_cell::compute::HistoricalQuestionResult, CellError> {
+        let QuestionEngine::Offload(transport, tenant) = &self.engine else {
+            return self
+                .inner
+                .evaluate_known_at(store, plan, context, cutoff, visible);
+        };
         let grain = plan.grain().as_str().to_owned();
         let exact_context = context.clone();
         if !grain_admitted(store, &grain, &context.scope, visible)?
@@ -363,10 +381,10 @@ impl<E: SqlEngine> QuestionRuntime<E> for EngineQuestions<'_, E> {
             });
         }
         let prepared = store
-            .analytics_prepare_known_at(plan, context, &self.tenant, cutoff)?
-            .expecting(self.transport.capabilities().engine);
+            .analytics_prepare_known_at(plan, context, tenant, cutoff)?
+            .expecting(transport.capabilities().engine);
         let is_dataset = matches!(prepared.request().source, Source::Dataset { .. });
-        let response = evaluate_on(store, self.transport, &self.tenant, prepared.request())?;
+        let response = evaluate_on(store, *transport, tenant, prepared.request())?;
         let mut answer = store.analytics_answer_known_at(prepared, response)?;
         if !finish_answer(
             store,
@@ -400,8 +418,7 @@ impl<E: SqlEngine> AdHocQuestions<E> for EngineQuestions<'_, E> {
     fn max_buckets(&self) -> usize {
         self.inner.max_buckets()
     }
-    /// The wrapped runtime admits: a derived question keeps its default unit
-    /// and currency grouping on the engine (METRIC-UNIT-PARTITION-1).
+    /// Delegate admission and its unit grouping (METRIC-UNIT-PARTITION-1).
     fn admit(
         &self,
         question: &QuestionIR,
@@ -1236,22 +1253,14 @@ struct Landing {
     uris: [String; 2],
 }
 
-/// Landing steps one load may take: the landing, its residue settles, then
-/// storing its files. MANIFEST-LAWS-1: the bound every host shares
-/// (the engine refuses a landing whose residue takes more pages).
+/// MANIFEST-LAWS-1: shared bound for landing, settling, and storing.
 const MAX_LAND_STEPS: u32 = norn_cell::analytics::MAX_ENGINE_STEPS;
 /// Residue rows one landing answer carries at most.
 const RESIDUE_PAGE: u32 = norn_cell::analytics::RESIDUE_PAGE_ROWS;
 
-/// MANIFEST-LAND-1: type `record` by `object_type` on the engine, land it
-/// as the data and held-set Parquet files under an attempt the engine
-/// mints, and store them at their content-addressed objects.
-///
-/// MANIFEST-01: the landing's identity is the digest of its whole request
-/// without the attempt: the file, the table, the binding and the pins it is
-/// typed and checked by. An answer continues this landing only if it names
-/// that identity; the attempt is then the one the answer ran as, and its
-/// pins are carried to the commit unchanged.
+/// MANIFEST-LAND-1: land the data and held set as content-addressed Parquet.
+/// MANIFEST-01 binds the answer to the request digest (file, table, binding,
+/// and pins). The engine mints the attempt and its pins reach the commit unchanged.
 #[allow(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -1271,8 +1280,8 @@ fn land_upload<E: SqlEngine>(
     let pins = contract.pins.clone();
     let checks = contract.checks.clone();
     let format = if normalized.is_some()
-        || record.content_type.contains("parquet")
-        || record.uri.ends_with(".parquet")
+        || crate::uploads::worker::format(&record.file_name, &record.content_type)
+            == Some(crate::uploads::worker::Format::Parquet)
     {
         FileFormat::Parquet
     } else {
@@ -1433,11 +1442,8 @@ fn stale_landing() -> Refusal {
     )
 }
 
-/// MANIFEST-COMMIT-1: commit the landing's manifest as the type's current
-/// dataset. Everything in it is the landing's own: the pins it was typed
-/// and checked by (MANIFEST-01), its files' digests and the cache identity
-/// made of them; nothing is recomputed, and pins that are no longer
-/// current refuse (`dataset.stale_pins`).
+/// MANIFEST-COMMIT-1: commit the landing's manifest with its original pins,
+/// digests, and cache identity. Stale pins refuse (`dataset.stale_pins`).
 fn commit_manifest<E: SqlEngine>(
     host: &DevHost<E>,
     object_type: &str,
@@ -1894,9 +1900,7 @@ impl DatasetMarks {
     }
 }
 
-/// The marks of the current dataset of `object_type`: the monotone union of
-/// its manifest's marked columns and the type's currently declared property
-/// markings, under the cell's marking catalog.
+/// Union of the dataset manifest's and the current type's markings.
 fn dataset_marks<E: SqlEngine>(
     host: &DevHost<E>,
     store: &CellStore<E>,
@@ -1925,9 +1929,7 @@ fn dataset_marks<E: SqlEngine>(
     })
 }
 
-/// MANIFEST-MARK-1: a marked column on a path that would read its stored
-/// values outside a projection (a filter, a sort, a profile, an export or a
-/// question) refuses.
+/// MANIFEST-MARK-1: refuse reads of marked columns outside projection.
 fn marked_column(column: &str) -> Refusal {
     Refusal::new(
         http::StatusCode::FORBIDDEN,
