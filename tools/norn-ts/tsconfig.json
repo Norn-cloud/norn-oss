@@ -12,7 +12,20 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": true,
+        "diagnosticSeverity": {
+          "floatingEffect": "error",
+          "missingEffectError": "error",
+          "missingEffectContext": "error",
+          "unnecessaryEffectGen": "error",
+          "returnEffectInGen": "error"
+        }
+      }
+    ]
   },
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

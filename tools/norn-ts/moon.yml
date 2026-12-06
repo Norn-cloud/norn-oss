@@ -12,6 +12,16 @@ tasks:
       - "group://typescript"
     deps:
       - "~:install"
+      - "~:lint-effect"
+  lint-effect:
+    command: "bash scripts/ci/authoring.sh --lint-effect"
+    inputs:
+      - "group://typescript"
+      - "/scripts/ci/authoring.sh"
+    deps:
+      - "~:install"
+    options:
+      runFromWorkspaceRoot: true
   fixtures:
     command: "bash scripts/ci/authoring.sh"
     inputs:
