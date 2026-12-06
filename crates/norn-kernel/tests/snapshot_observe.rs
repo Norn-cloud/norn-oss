@@ -449,9 +449,12 @@ fn pointwise_recovery_tracks_rule_failure_not_original_outcome() {
     let finding = cell.ledger()[0]
         .events
         .iter()
-        .find_map(|event| match event {
-            ObservationEvent::DataQualityFinding { fact } => Some(fact.clone()),
-            _ => None,
+        .find_map(|event| {
+            if let ObservationEvent::DataQualityFinding { fact } = event {
+                Some(fact.clone())
+            } else {
+                None
+            }
         })
         .unwrap();
     hegel::Hegel::new(move |tc| {

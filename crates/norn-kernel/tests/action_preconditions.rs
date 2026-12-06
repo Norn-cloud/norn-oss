@@ -17,7 +17,7 @@ use norn_kernel::{
     LinkKey, Observed, Performed, TypeCatalog, commit_action,
 };
 use norn_testkit::insta;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::cell::{Cell as Counter, RefCell};
 use std::convert::Infallible;
 
@@ -47,40 +47,20 @@ fn action() -> ActionRoot {
     }))
 }
 
-fn call<'a>(
-    action: &'a ActionRoot,
-    artifact: &'a str,
-    version: &'a str,
-    actor: &str,
-    id: &str,
-    now: u64,
-    input: Value,
-) -> ActionCall<'a> {
+fn invocation(action: &ActionRoot) -> ActionCall<'_> {
     ActionCall {
         action,
-        action_artifact_id: artifact,
-        action_version: version,
+        action_artifact_id: "fashion.collection.create.action",
+        action_version: "0.1.0",
         scope: demo_scope(),
-        actor: actor.to_owned(),
+        actor: "fashion:manager".into(),
         approved_intent: None,
-        input: rec(input),
-        idempotency_key: id.to_owned(),
+        input: rec(json!({"code":" c26 ","season_code":" ss26 ","brand":"NORN"})),
+        idempotency_key: "create-c26".into(),
         object_type: None,
-        turn: main_turn(format!("{id}-turn"), now),
+        turn: main_turn("create-c26-turn", 1000),
         trace: None,
     }
-}
-
-fn invocation(action: &ActionRoot) -> ActionCall<'_> {
-    call(
-        action,
-        "fashion.collection.create.action",
-        "0.1.0",
-        "fashion:manager",
-        "create-c26",
-        1000,
-        json!({"code":" c26 ", "season_code":" ss26 ", "brand":"NORN"}),
-    )
 }
 
 fn put(cell: &mut Cell, key: FactKey, values: JsonObject) {
@@ -107,19 +87,13 @@ struct ReadPolicy {
     hidden: bool,
     deny_collection: bool,
     type_attempts: Counter<usize>,
-    precision: Counter<bool>,
-    precision_after_read: bool,
 }
 
 impl ActionAuthorizer for ReadPolicy {
-    fn supports_reference_lineage(&self) -> bool {
-        self.precision.get()
-    }
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
     fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        self.precision.set(self.precision_after_read);
         if self.hidden {
             Err(ActionDenial::Invisible)
         } else {
@@ -161,10 +135,7 @@ fn slice_refusals_are_atomic_and_opaque() {
     let mut alias = aliased.slice[0].clone();
     alias.name = "season_alias".into();
     aliased.slice.push(alias);
-    let mut host = seeded(season(true, "NORN", 140_000));
-    let refused = commit_action(&mut host, &catalog, &invocation(&aliased), &AllowAll).unwrap_err();
-    assert_eq!(refused.code(), "action.slice_unavailable");
-    assert_eq!(host.ledger().len(), 1);
+    let mut cases = vec![(aliased, 140_000)];
     for key in [
         SliceKey::TriggerObject,
         SliceKey::TriggerBefore,
@@ -173,9 +144,12 @@ fn slice_refusals_are_atomic_and_opaque() {
     ] {
         let mut trigger = action.clone();
         trigger.slice[0].key = key;
-        let mut host = seeded(season(true, "NORN", 0));
+        cases.push((trigger, 0));
+    }
+    for (action, bytes) in cases {
+        let mut host = seeded(season(true, "NORN", bytes));
         let refused =
-            commit_action(&mut host, &catalog, &invocation(&trigger), &AllowAll).unwrap_err();
+            commit_action(&mut host, &catalog, &invocation(&action), &AllowAll).unwrap_err();
         assert_eq!(refused.code(), "action.slice_unavailable");
         assert_eq!(host.ledger().len(), 1);
         absent(&host, COLLECTION, "C26");
@@ -184,7 +158,7 @@ fn slice_refusals_are_atomic_and_opaque() {
 
 struct RacingCell {
     cell: RefCell<Cell>,
-    bounded_race: RefCell<Option<(FactKey, JsonObject)>>,
+    bounded_race: RefCell<Option<JsonObject>>,
 }
 impl CellHost for RacingCell {
     type Event = FactEvent;
@@ -219,14 +193,10 @@ impl CellHost for RacingCell {
         key: &FactKey,
         max_bytes: u64,
     ) -> Result<Option<BoundedFact>, Self::Error> {
-        if self
-            .bounded_race
-            .borrow()
-            .as_ref()
-            .is_some_and(|(target, _)| target == key)
+        if key == &fk(COLLECTION, "C26")
+            && let Some(values) = self.bounded_race.borrow_mut().take()
         {
-            let (target, values) = self.bounded_race.borrow_mut().take().expect("pending race");
-            put(&mut self.cell.borrow_mut(), target, values);
+            put(&mut self.cell.borrow_mut(), key.clone(), values);
         }
         self.cell.borrow().load_bounded(key, max_bytes)
     }
@@ -290,7 +260,7 @@ fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
         rec(json!({"code":"C26","season_code":"SS26","brand":"OTHER","label":"competing"}));
     let mut host = RacingCell {
         cell: RefCell::new(seeded(season(true, "NORN", 0))),
-        bounded_race: RefCell::new(Some((target.clone(), values.clone()))),
+        bounded_race: RefCell::new(Some(values.clone())),
     };
     let refused = commit_action(&mut host, &catalog, &invocation(&action), &AllowAll).unwrap_err();
     assert_eq!(refused.code(), "action.precondition_stale_read");

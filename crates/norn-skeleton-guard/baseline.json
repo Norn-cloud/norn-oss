@@ -909,7 +909,6 @@
       "crates/norn-cell/tests/restatement_activation.rs": 1,
       "crates/norn-cell/tests/restore.rs": 2,
       "crates/norn-checker/tests/ontology_link.rs": 2,
-      "crates/norn-kernel/tests/psm_action_laws.rs": 3,
       "crates/norn-kernel/tests/result_reconciliation.rs": 1,
       "crates/norn-kernel/tests/snapshot_observe.rs": 1,
       "crates/norn-skeleton-guard/tests/skeleton.rs": 1

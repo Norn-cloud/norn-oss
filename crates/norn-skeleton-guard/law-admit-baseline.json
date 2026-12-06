@@ -88,7 +88,7 @@
   "crates/norn-decisions/src/evaluate.rs": 1,
   "crates/norn-decisions/src/principal.rs": 1,
   "crates/norn-decisions/tests/evaluate.rs": 21,
-  "crates/norn-decisions/tests/principal_inputs.rs": 10,
+  "crates/norn-decisions/tests/principal_inputs.rs": 8,
   "crates/norn-decisions/tests/support/mod.rs": 1,
   "crates/norn-expr/src/check/units/algebra.rs": 6,
   "crates/norn-expr/src/check.rs": 1,

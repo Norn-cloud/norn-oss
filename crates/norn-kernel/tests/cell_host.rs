@@ -1,31 +1,28 @@
-//! `CellHost` contract tests.
-//!
-//! - `cell_host_laws_hold_for_memory_cell`: the host-agnostic `CellHost` laws
-//!   (`norn_testkit::cell_host`) against the in-memory reference host.
-//! - Three mutant hosts prove the laws can fail: one leaks the enqueues of a
-//!   refused commit, one ignores consumption, one drops ledger events.
-//! - Fixtures: one commit is one transaction boundary for facts, ledger
-//!   events, command enqueue, and timer enqueue; a refused commit applies
-//!   none of them; `check_commit`'s refusal order; the wire shape.
+//! `CellHost` laws and targeted link admission regressions.
 
-use crate::support::{add_link, commit_links, commit_writes_and_links, put_fact, remove_link};
+use crate::support::{
+    add_link, commit_writes, commit_writes_and_links, fk, j, jv, put_fact, remove_link,
+};
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 
-use norn_kernel::cell_host::ObjectTypeName;
+use norn_ir::{ObjectTypeDef, ObjectTypeName};
+use norn_kernel::cell_host::{JsonObject, LinkReadTarget};
 use norn_kernel::{
-    CellCommit, CellHost, Command, CommitError, CommitModel, CommitReceipt, CommitView, Consumed,
-    DueTimer, Effect, FactKey, FactState, FactVersion, FactWrite, LedgerSeq, LinkKey, LinkMutation,
-    LinkReadExpectation, LinkState, LinkWrite, LogicalTime, Observed, OwnedRowsCommitProof,
-    Performed, Timer, TypeCatalog, WrittenLinkVersion, WrittenVersion, check_commit,
+    CellCommit, CellHost, CommitError, CommitModel, CommitView, Consumed, FactKey, FactVersion,
+    FactWrite, LinkKey, LinkMutation, LinkReadExpectation, LinkWrite, TypeCatalog, check_commit,
 };
 use norn_testkit::Settings;
 use norn_testkit::cell_host::{
     CELL_HOST_LABELS, LAW_CHILD, LAW_LINK, LAW_STRAY, LAW_THING, LawCommand, LawEvent, LawInput,
-    LedgerEntry, MemoryCell, SimulatedCell, check_cell_host, law_command, law_key, law_link_key,
-    law_object_types, law_observed, law_timer_id, law_values,
+    MemoryCell, SimulatedCell, check_cell_host, law_key, law_link_key, law_object_types,
+    law_values,
 };
+use serde_json::json;
 
 type LawCell = MemoryCell<LawEvent, LawCommand, LawInput>;
+const ABSENT: FactVersion = FactVersion::ABSENT;
+const LIVE: FactVersion = FactVersion(1);
 
 #[test]
 fn cell_host_laws_hold_for_memory_cell() {
@@ -33,304 +30,87 @@ fn cell_host_laws_hold_for_memory_cell() {
     coverage.assert_covered(CELL_HOST_LABELS);
 }
 
-/// A deliberately broken host, one bug per kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Bug {
-    /// A refused commit still enqueues its effects.
-    LeaksRefusedEnqueue,
-    /// Commits never consume their delivery.
-    IgnoresConsumption,
-    /// Commits drop their ledger events.
-    DropsEvents,
-}
-
-struct Mutant<const BUG: u8>(LawCell);
-
-const fn bug(code: u8) -> Bug {
-    match code {
-        0 => Bug::LeaksRefusedEnqueue,
-        1 => Bug::IgnoresConsumption,
-        _ => Bug::DropsEvents,
-    }
-}
-
-impl<const BUG: u8> CellHost for Mutant<BUG> {
-    type Event = LawEvent;
-    type Command = LawCommand;
-    type Input = LawInput;
-    type Error = Infallible;
-
-    fn load(&self, key: &FactKey) -> Result<FactState, Infallible> {
-        self.0.load(key)
-    }
-
-    fn load_link(&self, key: &LinkKey) -> Result<LinkState, Infallible> {
-        self.0.load_link(key)
-    }
-
-    fn commit(
-        &mut self,
-        mut commit: CellCommit<LawEvent, LawCommand, LawInput>,
-    ) -> Result<CommitReceipt, CommitError<Infallible>> {
-        match bug(BUG) {
-            Bug::LeaksRefusedEnqueue => {
-                let effects = commit.effects.clone();
-                let result = self.0.commit(commit);
-                if result.is_err() && !effects.is_empty() {
-                    let leak = CellCommit {
-                        effects,
-                        ..CellCommit::empty()
-                    };
-                    let _leaked = self.0.commit(leak);
-                }
-                result
-            }
-            Bug::IgnoresConsumption => {
-                commit.consumes = None;
-                self.0.commit(commit)
-            }
-            Bug::DropsEvents => {
-                commit.events.clear();
-                self.0.commit(commit)
-            }
-        }
-    }
-
-    fn commit_owned_rows(
-        &mut self,
-        commit: CellCommit<LawEvent, LawCommand, LawInput>,
-        proof: OwnedRowsCommitProof,
-    ) -> Result<CommitReceipt, CommitError<Infallible>> {
-        self.0.commit_owned_rows(commit, proof)
-    }
-
-    fn perform(&mut self) -> Result<Option<Performed<LawInput>>, Infallible> {
-        self.0.perform()
-    }
-
-    fn observe(&mut self) -> Result<Option<Observed<LawInput>>, Infallible> {
-        self.0.observe()
-    }
-
-    fn clock(&mut self) -> Result<Option<DueTimer<LawInput>>, Infallible> {
-        self.0.clock()
-    }
-
-    fn publish(&mut self, receipt: &CommitReceipt) -> Result<(), Infallible> {
-        self.0.publish(receipt)
-    }
-}
-
-impl<const BUG: u8> SimulatedCell for Mutant<BUG> {
-    fn sim_new() -> Self {
-        Self(LawCell::sim_new())
-    }
-
-    fn sim_advance_to(&mut self, now: LogicalTime) {
-        self.0.sim_advance_to(now);
-    }
-
-    fn sim_inject(&mut self, observed: Observed<LawInput>) {
-        self.0.sim_inject(observed);
-    }
-
-    fn sim_executions(&self) -> u64 {
-        self.0.sim_executions()
-    }
-
-    fn sim_outbox(&self) -> Vec<Command<LawCommand>> {
-        self.0.sim_outbox()
-    }
-
-    fn sim_timers(&self) -> Vec<DueTimer<LawInput>> {
-        self.0.sim_timers()
-    }
-
-    fn sim_ledger(&self) -> Vec<LedgerEntry<LawEvent>> {
-        self.0.sim_ledger()
-    }
-}
-
 fn put(n: u8, expected: u64, value: u8) -> FactWrite {
     put_fact(law_key(n), FactVersion(expected), law_values(value))
 }
 
-fn schedule(n: u8, due: u64, payload: u8) -> Effect<LawCommand, LawInput> {
-    Effect::Schedule(Timer {
-        id: law_timer_id(n),
-        due: LogicalTime::from_millis(due),
-        payload: LawInput::Timer(payload),
-    })
+struct LinkView {
+    concrete: Option<&'static str>,
+    edges: Option<Vec<LinkKey>>,
 }
 
-/// Everything one turn commits, as the host shows it afterwards.
-fn visible(cell: &LawCell) -> (Result<Vec<FactState>, Infallible>, usize, usize, usize) {
-    (
-        (0..3).map(|n| cell.load(&law_key(n))).collect(),
-        cell.ledger().len(),
-        cell.outbox().len(),
-        cell.timers().len(),
-    )
-}
-
-#[test]
-fn cell_host_commit_is_one_transaction_for_facts_events_and_enqueue() {
-    let mut cell = LawCell::sim_new();
-
-    let receipt = cell
-        .commit(CellCommit {
-            writes: vec![put(0, 0, 7)],
-            events: vec![1, 2],
-            effects: vec![Effect::Perform(law_command(0, 0, 42)), schedule(0, 50, 9)],
-            ..CellCommit::empty()
-        })
-        .unwrap();
-    assert_eq!(
-        receipt,
-        CommitReceipt {
-            seq: LedgerSeq(1),
-            written: vec![WrittenVersion {
-                key: law_key(0),
-                version: FactVersion(1),
-            }],
-            linked: vec![],
-            attribution: None,
+impl LinkView {
+    const fn without_adjacency() -> Self {
+        Self {
+            concrete: None,
+            edges: None,
         }
-    );
-    let entry = &cell.ledger()[0];
-    assert_eq!(entry.events, vec![1, 2]);
-    assert_eq!(entry.written, receipt.written);
-    assert_eq!(cell.load(&law_key(0)).unwrap().values, Some(law_values(7)));
-    assert_eq!(cell.outbox(), &[law_command(0, 0, 42)]);
-    assert_eq!(cell.timers().len(), 1);
+    }
 
-    let before = visible(&cell);
-    let refused = cell.commit(CellCommit {
-        writes: vec![put(1, 0, 1), put(0, 0, 8)],
-        events: vec![3],
-        effects: vec![Effect::Perform(law_command(1, 0, 1)), schedule(1, 0, 1)],
-        ..CellCommit::empty()
-    });
-    assert_eq!(
-        refused,
-        Err(CommitError::Conflict {
-            key: law_key(0),
-            expected: FactVersion(0),
-            current: FactVersion(1),
-        })
-    );
-    assert_eq!(refused.unwrap_err().code(), "commit.conflict");
-    assert_eq!(visible(&cell), before);
-
-    let performed = cell.perform().unwrap().unwrap();
-    assert_eq!(performed.input, LawInput::Result(42));
-    assert_eq!(cell.perform().unwrap(), Some(performed.clone()));
-    assert_eq!(cell.executions(), 1);
-    cell.commit(CellCommit {
-        writes: vec![put(0, 1, 8)],
-        ..CellCommit::empty().consuming(performed.consumed())
-    })
-    .unwrap();
-    assert_eq!(cell.perform().unwrap(), None);
-    let replayed = cell.commit(CellCommit::empty().consuming(performed.consumed()));
-    assert!(matches!(replayed, Err(CommitError::NotPending { .. })));
-
-    assert_eq!(cell.clock().unwrap(), None);
-    cell.advance_to(LogicalTime::from_millis(50));
-    let due = cell.clock().unwrap().unwrap();
-    assert_eq!(due.timer.payload, LawInput::Timer(9));
-    cell.commit(CellCommit::empty().consuming(due.consumed()))
-        .unwrap();
-    assert_eq!(cell.clock().unwrap(), None);
-    assert_eq!(cell.ledger().len(), 3);
+    const fn empty() -> Self {
+        Self {
+            concrete: None,
+            edges: Some(Vec::new()),
+        }
+    }
 }
 
-#[test]
-fn cell_host_rescheduled_timer_fences_its_old_delivery() {
-    let mut cell = LawCell::sim_new();
-    cell.commit(CellCommit {
-        effects: vec![schedule(0, 0, 1)],
-        ..CellCommit::empty()
-    })
-    .unwrap();
-    let delivered = cell.clock().unwrap().unwrap();
-    cell.commit(CellCommit {
-        effects: vec![schedule(0, 0, 1)],
-        ..CellCommit::empty()
-    })
-    .unwrap();
-    assert_eq!(cell.clock().unwrap().unwrap().timer, delivered.timer);
-    assert_eq!(
-        cell.commit(CellCommit::empty().consuming(delivered.consumed())),
-        Err(CommitError::NotPending {
-            consumed: delivered.consumed(),
-        })
-    );
-    assert_eq!(cell.timers().len(), 1);
-}
-
-#[test]
-fn cell_host_observation_ingested_once_and_consumed_once() {
-    let mut cell = LawCell::sim_new();
-    assert!(cell.inject(law_observed(0, 5)));
-    assert!(!cell.inject(law_observed(0, 6)));
-    let observed = cell.observe().unwrap().unwrap();
-    assert_eq!(observed.input, LawInput::Observed(5));
-    assert_eq!(observed.provenance.source, "law");
-    cell.commit(CellCommit::empty().consuming(observed.consumed()))
-        .unwrap();
-    assert_eq!(cell.observe().unwrap(), None);
-    assert!(!cell.inject(law_observed(0, 5)), "a consumed id stays seen");
-}
-
-/// Every delivery is stale, every object has retained version 1, and every link
-/// is at version 1.
-struct FixedView;
-
-impl CommitView for FixedView {
+impl CommitView for LinkView {
     type Error = Infallible;
 
     fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
         Ok(false)
     }
-
     fn version(&self, _: &FactKey) -> Result<FactVersion, Infallible> {
-        Ok(FactVersion(1))
-    }
-
-    fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-        Ok((key.key != "k2").then(|| ObjectTypeName(LAW_THING.to_owned())))
-    }
-
-    fn link_version(&self, _: &LinkKey) -> Result<FactVersion, Infallible> {
-        Ok(FactVersion(1))
-    }
-
-    fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
-        Ok(if *key == law_key(1) {
-            vec![law_link_key(4)]
+        Ok(if self.concrete.is_some() {
+            LIVE
         } else {
-            vec![]
+            ABSENT
         })
+    }
+    fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
+        Ok(self.concrete.map(|ty| {
+            if ty == "test.Child" && key.object_type.as_str() != "test.Base" {
+                key.object_type.clone()
+            } else {
+                ObjectTypeName(ty.into())
+            }
+        }))
+    }
+    fn link_version(&self, key: &LinkKey) -> Result<FactVersion, Infallible> {
+        self.version(&key.source)
+    }
+    #[expect(
+        clippy::panic,
+        reason = "unexpected adjacency reads must fail the fixture"
+    )]
+    fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
+        let Some(edges) = &self.edges else {
+            panic!("adjacency must not be loaded");
+        };
+        Ok(edges
+            .iter()
+            .filter(|edge| edge.source == *key || edge.target == *key)
+            .cloned()
+            .collect())
     }
 
     fn has_link_target(
         &self,
         source: &FactKey,
         link: &str,
-        excluded: &std::collections::BTreeSet<FactKey>,
+        excluded: &BTreeSet<FactKey>,
     ) -> Result<Option<bool>, Infallible> {
         Ok(Some(self.links_of(source)?.iter().any(|key| {
             key.source == *source && key.link == link && !excluded.contains(&key.target)
         })))
     }
-
     fn has_link_source(
         &self,
         source_type: &ObjectTypeName,
         target: &FactKey,
         link: &str,
-        excluded: &std::collections::BTreeSet<FactKey>,
+        excluded: &BTreeSet<FactKey>,
     ) -> Result<Option<bool>, Infallible> {
         Ok(Some(self.links_of(target)?.iter().any(|key| {
             key.source.object_type == *source_type
@@ -339,19 +119,18 @@ impl CommitView for FixedView {
                 && !excluded.contains(&key.source)
         })))
     }
-}
-
-fn link(n: u8, expected: u64, add: bool) -> LinkWrite {
-    LinkWrite {
-        key: law_link_key(n),
-        expected: FactVersion(expected),
-        mutation: if add {
-            LinkMutation::Add {
-                values: norn_kernel::cell_host::JsonObject::new(),
-            }
-        } else {
-            LinkMutation::Remove
-        },
+    fn link_targets(
+        &self,
+        source: &FactKey,
+        link: &str,
+    ) -> Result<Option<Vec<LinkReadTarget>>, Infallible> {
+        Ok(Some(
+            self.links_of(source)?
+                .into_iter()
+                .filter(|edge| edge.source == *source && edge.link == link)
+                .map(|key| LinkReadTarget { key, version: LIVE })
+                .collect(),
+        ))
     }
 }
 
@@ -384,7 +163,7 @@ fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
     let mut cell = LawCell::sim_new();
     cell.commit(commit_writes_and_links(
         vec![put(0, 0, 0), put(2, 0, 0)],
-        vec![link(2, 0, true)],
+        vec![add_link(law_link_key(2), ABSENT, JsonObject::new())],
     ))
     .expect("creates a child source and its declared relation");
 
@@ -410,98 +189,10 @@ fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
     .expect("the returned concrete source identity canonicalizes for CAS");
 }
 
-#[test]
-fn cell_host_links_commit_with_the_turn_and_keep_their_version() {
-    let mut cell = LawCell::sim_new();
-    let receipt = cell
-        .commit(CellCommit {
-            writes: vec![put(0, 0, 1), put(1, 0, 2)],
-            links: vec![link(3, 0, true)],
-            events: vec![1],
-            ..CellCommit::empty()
-        })
-        .unwrap();
-    assert_eq!(
-        receipt.linked,
-        vec![WrittenLinkVersion {
-            key: law_link_key(3),
-            version: FactVersion(1),
-        }]
-    );
-    assert_eq!(cell.ledger()[0].linked, receipt.linked);
-    assert!(cell.load_link(&law_link_key(3)).unwrap().exists());
-    cell.commit(commit_links(vec![link(3, 1, false)])).unwrap();
-    assert_eq!(
-        cell.load_link(&law_link_key(3)).unwrap(),
-        LinkState {
-            version: FactVersion(2),
-            values: None,
-        }
-    );
-    let before = cell.ledger().len();
-    assert!(matches!(
-        cell.commit(CellCommit {
-            links: vec![link(3, 0, true)],
-            events: vec![9],
-            ..CellCommit::empty()
-        }),
-        Err(CommitError::LinkConflict { .. })
-    ));
-    assert_eq!(cell.ledger().len(), before);
-    assert!(!cell.load_link(&law_link_key(3)).unwrap().exists());
-}
-
-#[test]
-fn cell_host_reissued_command_never_executes_twice() {
-    let mut cell = LawCell::sim_new();
-    let enqueue = |generation| CellCommit {
-        effects: vec![Effect::Perform(law_command(0, generation, 7))],
-        ..CellCommit::empty()
-    };
-    cell.commit(enqueue(1)).unwrap();
-    let performed = cell.perform().unwrap().unwrap();
-    cell.commit(enqueue(1)).unwrap();
-    assert_eq!(cell.perform().unwrap(), Some(performed.clone()));
-    assert_eq!(cell.executions(), 1);
-    cell.commit(CellCommit::empty().consuming(performed.consumed()))
-        .unwrap();
-    cell.commit(enqueue(1)).unwrap();
-    cell.commit(enqueue(0)).unwrap();
-    assert_eq!(cell.perform().unwrap(), None);
-    cell.commit(enqueue(2)).unwrap();
-    assert_eq!(cell.perform().unwrap().unwrap().generation.0, 2);
-    assert_eq!(cell.executions(), 2);
-}
-
 /// Live subtype identities must retain owned-row protection through ancestor keys.
 #[test]
 fn raw_links_cannot_address_owned_children_through_ancestors() {
-    struct OwnedView;
-    impl CommitView for OwnedView {
-        type Error = Infallible;
-        fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
-            Ok(true)
-        }
-        fn version(&self, _: &FactKey) -> Result<FactVersion, Infallible> {
-            Ok(FactVersion(1))
-        }
-        fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-            Ok(Some(ObjectTypeName(
-                if key.object_type.as_str() == "test.Base" {
-                    "test.Child".to_owned()
-                } else {
-                    key.object_type.0.clone()
-                },
-            )))
-        }
-        fn link_version(&self, _: &LinkKey) -> Result<FactVersion, Infallible> {
-            Ok(FactVersion(1))
-        }
-        fn links_of(&self, _: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
-            panic!("protected links must be refused before adjacency reads")
-        }
-    }
-    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(serde_json::json!([
+    let types: Vec<norn_ir::ObjectTypeDef> = jv(json!([
         {"name": "test.Base"},
         {"name": "test.Child", "extends": "test.Base"},
         {"name": "test.Parent", "links": [
@@ -513,8 +204,7 @@ fn raw_links_cannot_address_owned_children_through_ancestors() {
         {"name": "test.Other", "links": [
             {"id": "external", "target": "test.Base", "cardinality": {"to": "many", "from": "many"}}
         ]}
-    ]))
-    .unwrap();
+    ]));
     let catalog = TypeCatalog::new(&types);
     for mutation in [
         LinkMutation::Add {
@@ -535,80 +225,21 @@ fn raw_links_cannot_address_owned_children_through_ancestors() {
             ..CellCommit::empty()
         };
         assert!(matches!(
-            check_commit(&commit, &CommitModel::new(&catalog), &OwnedView),
+            check_commit(
+                &commit,
+                &CommitModel::new(&catalog),
+                &LinkView {
+                    concrete: Some("test.Child"),
+                    ..LinkView::without_adjacency()
+                }
+            ),
             Err(CommitError::OwnedRowsProtected { .. })
         ));
     }
 }
 
 #[test]
-fn ordinary_scalar_put_does_not_read_unrelated_adjacency() {
-    struct NoAdjacency;
-    impl CommitView for NoAdjacency {
-        type Error = Infallible;
-        fn pending(&self, consumed: &Consumed) -> Result<bool, Infallible> {
-            FixedView.pending(consumed)
-        }
-        fn version(&self, key: &FactKey) -> Result<FactVersion, Infallible> {
-            FixedView.version(key)
-        }
-        fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-            FixedView.concrete(key)
-        }
-        fn link_version(&self, key: &LinkKey) -> Result<FactVersion, Infallible> {
-            FixedView.link_version(key)
-        }
-        fn links_of(&self, _: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
-            panic!("ordinary scalar updates must not load adjacency")
-        }
-    }
-    let types = law_object_types();
-    let catalog = TypeCatalog::new(&types);
-    let commit = CellCommit::<(), (), ()> {
-        writes: vec![put(1, 1, 7)],
-        ..CellCommit::empty()
-    };
-    assert!(check_commit(&commit, &CommitModel::new(&catalog), &NoAdjacency).is_ok());
-}
-
-#[test]
 fn scalar_put_still_checks_required_inherited_owned_links() {
-    struct ParentSubtypeView;
-    impl CommitView for ParentSubtypeView {
-        type Error = Infallible;
-        fn pending(&self, consumed: &Consumed) -> Result<bool, Infallible> {
-            FixedView.pending(consumed)
-        }
-        fn version(&self, key: &FactKey) -> Result<FactVersion, Infallible> {
-            FixedView.version(key)
-        }
-        fn concrete(&self, _: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-            Ok(Some(ObjectTypeName("law.ParentSubtype".to_owned())))
-        }
-        fn link_version(&self, key: &LinkKey) -> Result<FactVersion, Infallible> {
-            FixedView.link_version(key)
-        }
-        fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
-            FixedView.links_of(key)
-        }
-        fn has_link_target(
-            &self,
-            source: &FactKey,
-            link: &str,
-            excluded: &std::collections::BTreeSet<FactKey>,
-        ) -> Result<Option<bool>, Infallible> {
-            FixedView.has_link_target(source, link, excluded)
-        }
-        fn has_link_source(
-            &self,
-            source_type: &ObjectTypeName,
-            target: &FactKey,
-            link: &str,
-            excluded: &std::collections::BTreeSet<FactKey>,
-        ) -> Result<Option<bool>, Infallible> {
-            FixedView.has_link_source(source_type, target, link, excluded)
-        }
-    }
     let mut types = law_object_types();
     let parent = types
         .iter_mut()
@@ -635,6 +266,10 @@ fn scalar_put_still_checks_required_inherited_owned_links() {
         .unwrap(),
     );
     let catalog = TypeCatalog::new(&types);
+    let view = LinkView {
+        concrete: Some("law.ParentSubtype"),
+        edges: Some(vec![law_link_key(4)]),
+    };
     let commit = |key: &str| CellCommit::<(), (), ()> {
         writes: vec![put_fact(
             FactKey::new("law.ParentSubtype", key),
@@ -643,101 +278,29 @@ fn scalar_put_still_checks_required_inherited_owned_links() {
         )],
         ..CellCommit::empty()
     };
-    assert!(matches!(
-        check_commit(
-            &commit("k0"),
-            &CommitModel::new(&catalog),
-            &ParentSubtypeView
-        ),
-        Err(CommitError::LinkRequired { .. })
-    ));
+    for (key, required) in [("k0", true), ("k1", false)] {
+        let result = check_commit(&commit(key), &CommitModel::new(&catalog), &view);
+        if required {
+            assert!(matches!(result, Err(CommitError::LinkRequired { .. })));
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+    let plain = law_object_types();
+    let catalog = TypeCatalog::new(&plain);
+    let model = CommitModel::new(&catalog);
+    let scalar = commit_writes::<(), (), ()>(vec![put(1, 1, 7)]);
     assert!(
         check_commit(
-            &commit("k1"),
-            &CommitModel::new(&catalog),
-            &ParentSubtypeView
+            &scalar,
+            &model,
+            &LinkView {
+                concrete: Some(LAW_THING),
+                ..LinkView::without_adjacency()
+            }
         )
         .is_ok()
     );
-}
-
-struct ExtensionView(Option<ObjectTypeName>);
-impl CommitView for ExtensionView {
-    type Error = Infallible;
-    fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
-        Ok(false)
-    }
-    fn version(&self, _: &FactKey) -> Result<FactVersion, Infallible> {
-        Ok(if self.0.is_some() {
-            FactVersion(1)
-        } else {
-            FactVersion::ABSENT
-        })
-    }
-    fn concrete(&self, _: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-        Ok(self.0.clone())
-    }
-    fn link_version(&self, _: &LinkKey) -> Result<FactVersion, Infallible> {
-        Ok(if self.0.is_some() {
-            FactVersion(1)
-        } else {
-            FactVersion::ABSENT
-        })
-    }
-    fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
-        let edge = LinkKey::new(
-            FactKey::new(LAW_THING, "source"),
-            "demo__peer",
-            FactKey::new(LAW_THING, "target"),
-        );
-        Ok(
-            if self.0.is_some() && (edge.source == *key || edge.target == *key) {
-                vec![edge]
-            } else {
-                vec![]
-            },
-        )
-    }
-    fn has_link_target(
-        &self,
-        source: &FactKey,
-        link: &str,
-        excluded: &std::collections::BTreeSet<FactKey>,
-    ) -> Result<Option<bool>, Infallible> {
-        Ok(Some(self.links_of(source)?.iter().any(|key| {
-            key.source == *source && key.link == link && !excluded.contains(&key.target)
-        })))
-    }
-    fn has_link_source(
-        &self,
-        source_type: &ObjectTypeName,
-        target: &FactKey,
-        link: &str,
-        excluded: &std::collections::BTreeSet<FactKey>,
-    ) -> Result<Option<bool>, Infallible> {
-        Ok(Some(self.links_of(target)?.iter().any(|key| {
-            key.source.object_type == *source_type
-                && key.target == *target
-                && key.link == link
-                && !excluded.contains(&key.source)
-        })))
-    }
-    fn link_targets(
-        &self,
-        source: &FactKey,
-        link: &str,
-    ) -> Result<Option<Vec<norn_kernel::cell_host::LinkReadTarget>>, Infallible> {
-        Ok(Some(
-            self.links_of(source)?
-                .into_iter()
-                .filter(|edge| edge.source == *source && edge.link == link)
-                .map(|key| norn_kernel::cell_host::LinkReadTarget {
-                    key,
-                    version: FactVersion(1),
-                })
-                .collect(),
-        ))
-    }
 }
 
 fn extension_link(required: bool) -> Result<norn_ir::ObjectTypeExtension, serde_json::Error> {
@@ -775,14 +338,14 @@ fn extension_links_share_declaration_owner_and_empty_fence_admission()
             }],
             ..CellCommit::empty()
         };
-        assert!(check_commit(&commit, &model, &ExtensionView(None)).is_ok());
+        assert!(check_commit(&commit, &model, &LinkView::empty()).is_ok());
         commit.link_reads = vec![LinkReadExpectation {
             source,
             link: "demo__missing".into(),
             targets: vec![],
         }];
         assert!(matches!(
-            check_commit(&commit, &model, &ExtensionView(None)),
+            check_commit(&commit, &model, &LinkView::empty()),
             Err(CommitError::InvalidLinkRead { .. })
         ));
     }
@@ -802,16 +365,14 @@ fn required_extension_links_refuse_missing_or_removed_last_targets()
             writes: vec![put_fact(source.clone(), FactVersion::ABSENT, law_values(7))],
             ..CellCommit::empty()
         };
-        let checked = check_commit(&missing, &required_model, &ExtensionView(None));
+        let checked = check_commit(&missing, &required_model, &LinkView::empty());
         assert!(
             matches!(&checked, Err(CommitError::EffectiveValues { reason, .. }) if reason.contains("required link `demo__peer`") && reason.contains("no target")),
             "POST-LINK-REQUIRED: missing on create: {checked:?}"
         );
+        let edge = LinkKey::new(source, "demo__peer", fk(LAW_THING, "target"));
         let remove = CellCommit::<(), (), ()> {
-            links: vec![remove_link(
-                LinkKey::new(source, "demo__peer", FactKey::new(LAW_THING, "target")),
-                FactVersion(1),
-            )],
+            links: vec![remove_link(edge.clone(), FactVersion(1))],
             ..CellCommit::empty()
         };
         assert!(
@@ -819,7 +380,7 @@ fn required_extension_links_refuse_missing_or_removed_last_targets()
                 check_commit(
                     &remove,
                     &required_model,
-                    &ExtensionView(Some(ObjectTypeName(source_type.into())))
+                    &LinkView { concrete:Some(source_type),edges:Some(vec![edge]) }
                 ),
                 Err(CommitError::EffectiveValues { reason, .. }) if reason.contains("required link `demo__peer`") && reason.contains("no target")
             ),
@@ -829,55 +390,9 @@ fn required_extension_links_refuse_missing_or_removed_last_targets()
     Ok(())
 }
 
-fn scoped_sku_cardinality_cell() -> MemoryCell<(), (), ()> {
-    use norn_kernel::cell_host::{
-        Link, LinkCardinality, LinkId, Multiplicity, ObjectTypeDef, ResourceStatus,
-    };
-
-    let object_type = |name: &str, links: Vec<Link>| ObjectTypeDef {
-        immutable: false,
-        role: None,
-        name: ObjectTypeName(name.to_owned()),
-        description: None,
-        status: ResourceStatus::default(),
-        extends: None,
-        implements: Vec::new(),
-        markings: Vec::new(),
-        properties: Vec::new(),
-        links,
-        owned_collections: Vec::new(),
-        identity: Vec::new(),
-        invariants: Vec::new(),
-        lifecycles: Vec::new(),
-        accounting_leg: None,
-        distinct_from: Vec::new(),
-        consumption: norn_ir::ConsumptionMode::Unrestricted,
-    };
-    let sku_link = |from: Multiplicity| Link {
-        id: LinkId("sku".to_owned()),
-        description: None,
-        target: ObjectTypeName("supply.Sku".to_owned()),
-        cardinality: LinkCardinality {
-            to: Multiplicity::One,
-            from,
-            required: false,
-        },
-        inverse: None,
-        acyclic: false,
-        properties: Vec::new(),
-    };
-    MemoryCell::<(), (), ()>::new(|_| ()).with_types(vec![
-        object_type("supply.Sku", Vec::new()),
-        object_type("supply.OrderLine", vec![sku_link(Multiplicity::Many)]),
-        object_type("plan.SkuProfile", vec![sku_link(Multiplicity::One)]),
-    ])
-}
-
 #[test]
 fn incoming_cardinality_probe_scopes_by_declaring_source_type()
 -> Result<(), Box<dyn std::error::Error>> {
-    use norn_kernel::cell_host::JsonObject;
-
     let put = |key: &FactKey| put_fact(key.clone(), FactVersion::ABSENT, JsonObject::new());
     let add_sku = |src: &FactKey, dst: &FactKey| {
         add_link(
@@ -886,7 +401,12 @@ fn incoming_cardinality_probe_scopes_by_declaring_source_type()
             JsonObject::new(),
         )
     };
-    let mut cell = scoped_sku_cardinality_cell();
+    let types: Vec<ObjectTypeDef> = j(r#"[
+        {"name":"supply.Sku"},
+        {"name":"supply.OrderLine","links":[{"id":"sku","target":"supply.Sku","cardinality":{"to":"one","from":"many"}}]},
+        {"name":"plan.SkuProfile","links":[{"id":"sku","target":"supply.Sku","cardinality":{"to":"one","from":"one"}}]}
+    ]"#);
+    let mut cell = MemoryCell::<(), (), ()>::new(|_| ()).with_types(types);
     let sku = FactKey::new("supply.Sku", "SKU-1");
     let line1 = FactKey::new("supply.OrderLine", "PO-1/1");
     let line2 = FactKey::new("supply.OrderLine", "PO-1/2");

@@ -19,8 +19,8 @@
 use std::collections::BTreeMap;
 
 use crate::support::{
-    AllowAll as Allow, HookCell, add_link, commit_links, commit_writes, demo_scope, main_turn,
-    put_fact,
+    AllowAll as Allow, HookCell, add_link, array_schema, closed_schema, commit_links, demo_scope,
+    fact_values, jv, main_turn, put_commit, rec, scalar_schema,
 };
 
 use norn_ir::{ActionRoot, Decimal, ObjectTypeDef, RuleRoot, RuntimeValue};
@@ -28,32 +28,21 @@ use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
     ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal,
-    CellHost, Command, DecisionBinding, FactEvent, FactKey, LinkKey, SynchronousRule, TypeCatalog,
-    commit_action,
+    CellHost, DecisionBinding, FactKey, LinkKey, SynchronousRule, TypeCatalog, commit_action,
 };
-use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
 
-type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
+use crate::support::Cell;
 
-#[derive(Clone, Copy)]
-struct SettingFixture<'a> {
-    id: &'a str,
-    setting_key: &'a str,
-    value: &'a str,
-    effective_from: &'a str,
-    effective_to: Option<&'a str>,
-    review_state: &'a str,
-    org_id: Option<&'a str>,
-    environment_id: Option<&'a str>,
-}
+const SETTING: &str = "billing.NumericSetting";
+const REGISTRY: &str = "billing.SettingRegistry";
+const INVOICE: &str = "billing.Invoice";
+const JUNE: &str = "2026-06-01T00:00:00Z";
+const JULY: &str = "2026-07-01T00:00:00Z";
+const JUNE_END: &str = "2026-06-30T23:59:59.999999999Z";
 
 fn new_cell() -> Cell {
-    Cell::new(|command: &Command<JsonObject>| command.payload.clone()).with_types(types())
-}
-
-fn object(value: serde_json::Value) -> JsonObject {
-    serde_json::from_value(value).expect("exact fixture object")
+    crate::support::new_cell().with_types(types())
 }
 
 fn decimal(text: &str) -> RuntimeValue {
@@ -65,212 +54,101 @@ fn types() -> Vec<ObjectTypeDef> {
         .expect("typed entities")
 }
 
-fn setting_values(fixture: SettingFixture<'_>) -> JsonObject {
-    let opt = |value: Option<&str>| match value {
-        Some(text) => RuntimeValue::String(text.to_owned()),
-        None => RuntimeValue::Null,
-    };
-    JsonObject::from([
-        ("id".to_owned(), RuntimeValue::String(fixture.id.to_owned())),
-        (
-            "setting_key".to_owned(),
-            RuntimeValue::String(fixture.setting_key.to_owned()),
-        ),
-        ("value".to_owned(), decimal(fixture.value)),
-        (
-            "effective_from".to_owned(),
-            RuntimeValue::String(fixture.effective_from.to_owned()),
-        ),
-        ("effective_to".to_owned(), opt(fixture.effective_to)),
-        (
-            "review_state".to_owned(),
-            RuntimeValue::String(fixture.review_state.to_owned()),
-        ),
-        ("org_id".to_owned(), opt(fixture.org_id)),
-        ("tenant_id".to_owned(), RuntimeValue::Null),
-        ("workspace_id".to_owned(), RuntimeValue::Null),
-        ("environment_id".to_owned(), opt(fixture.environment_id)),
-        ("business_unit_id".to_owned(), RuntimeValue::Null),
-    ])
-}
-
-fn post_tax_action(default_from: Option<&str>, precedence: &serde_json::Value) -> ActionRoot {
-    let mut slice = vec![
-        json!({"name": "registry", "objectType": "billing.SettingRegistry", "key": {"property": {"from": "input", "property": "registry_id"}}}),
-        json!({"name": "settings", "objectType": "billing.NumericSetting", "key": {"link": {"from": "registry", "link": "settings"}}}),
-        json!({"name": "invoice", "objectType": "billing.Invoice", "key": {"property": {"from": "input", "property": "id"}}}),
-    ];
-    if default_from.is_some() {
-        slice.push(json!({
-            "name": "fallback",
-            "objectType": "billing.NumericSetting",
-            "key": {"property": {"from": "input", "property": "default_setting_id"}},
-            "optional": true
-        }));
-    }
-    let mut parameter = json!({
-        "from": "settings",
-        "settingKey": "billing.vat_rate",
-        "effectiveAt": "effective_at",
-        "precedence": precedence
-    });
-    if let Some(default_name) = default_from {
-        parameter["defaultFrom"] = json!(default_name);
-    }
-    slice.push(json!({"name": "tax", "objectType": "billing.NumericSetting", "key": {"parameter": parameter}}));
-
-    let mut properties = json!({
-        "id": {"type": "string"},
-        "registry_id": {"type": "string"},
-        "effective_at": {"type": "string"}
-    });
-    if default_from.is_some() {
-        properties["default_setting_id"] = json!({"type": ["string", "null"]});
-    }
-
-    serde_json::from_value(json!({"actionId":"billing.invoice.post","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":["id","registry_id","effective_at"]},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"slice":slice,"preconditions":["slice.tax.value >= 0"],"synchronousRule":{"artifactId":"billing.invoice.compute_tax.rule","version":"1.0.0"},"writes":[{"entityKind":"billing.Invoice","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectKind":"billing.Invoice","objectIdField":"id","lifecycle":"status","transition":"post","entityArtifactId":"billing.Invoice.entity","entityArtifactVersion":"1.0.0"}}))
-        .expect("post tax action")
-}
-
-fn setting_object_schema() -> serde_json::Value {
-    let nullable_str = json!({"type": ["string", "null"]});
-    json!({"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"setting_key":{"type":"string"},"value":{"type":"number"},"effective_from":{"type":"string"},"effective_to":nullable_str,"review_state":{"type":"string"},"org_id":nullable_str,"tenant_id":nullable_str,"workspace_id":nullable_str,"environment_id":nullable_str,"business_unit_id":nullable_str},"required":["id","setting_key","value","effective_from","effective_to","review_state","org_id","tenant_id","workspace_id","environment_id","business_unit_id"]})
-}
-
-fn tax_rule_input_schema() -> serde_json::Value {
-    let setting = setting_object_schema();
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-            "event": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "actor": {"type": "string"},
-                    "input": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "id": {"type": "string"},
-                            "registry_id": {"type": "string"},
-                            "effective_at": {"type": "string"},
-                            "default_setting_id": {"type": ["string", "null"]}
-                        },
-                        "required": ["id", "registry_id", "effective_at"]
-                    },
-                    "operationId": {"type": "string"}
-                },
-                "required": ["input", "actor", "operationId"]
-            },
-            "slice": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "registry": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {"id": {"type": "string"}},
-                        "required": ["id"]
-                    },
-                    "settings": {"type": "array", "items": setting},
-                    "invoice": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "id": {"type": "string"},
-                            "status": {"type": "string"},
-                            "net": {"type": "number"},
-                            "tax": {"type": "number"},
-                            "gross": {"type": "number"}
-                        },
-                        "required": ["id", "status", "net", "tax", "gross"]
-                    },
-                    "fallback": setting,
-                    "tax": setting
-                },
-                "required": ["registry", "settings", "invoice", "tax"]
-            }
+fn action(optional_registry: bool) -> ActionRoot {
+    let input = closed_schema(
+        json!({"id":{"type":"string"},"registry_id":{"type":["string","null"]},"effective_at":{"type":"string"}}),
+        if optional_registry {
+            &["id", "effective_at"]
+        } else {
+            &["id", "registry_id", "effective_at"]
         },
-        "required": ["slice", "event"]
-    })
+    );
+    jv(json!({
+        "actionId":"billing.invoice.post","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
+        "inputSchema":input,"outputSchema":scalar_schema(&[]),
+        "slice":[
+            {"name":"registry","objectType":REGISTRY,"optional":optional_registry,"key":{"property":{"from":"input","property":"registry_id"}}},
+            {"name":"settings","objectType":SETTING,"key":{"link":{"from":"registry","link":"settings"}}},
+            {"name":"invoice","objectType":INVOICE,"key":{"property":{"from":"input","property":"id"}}},
+            {"name":"tax","objectType":SETTING,"key":{"parameter":{"from":"settings","settingKey":"billing.vat_rate","effectiveAt":"effective_at",
+                "precedence":[{"orgId":"org_demo","environmentId":"dev"},{"orgId":"org_demo"},{}]}}}
+        ],
+        "preconditions":["slice.tax.value >= 0"],
+        "synchronousRule":{"artifactId":"billing.invoice.compute_tax.rule","version":"1.0.0"},
+        "writes":[{"entityKind":INVOICE,"change":"modified"}],
+        "effectProgram":{"kind":"fire_transition","objectKind":INVOICE,"objectIdField":"id","lifecycle":"status","transition":"post",
+            "entityArtifactId":"billing.Invoice.entity","entityArtifactVersion":"1.0.0"}
+    }))
 }
 
 fn tax_rule() -> SynchronousRule {
-    let root: RuleRoot = serde_json::from_value(json!({
-        "ruleVersion": "2.0",
-        "ruleId": "billing.invoice.compute_tax",
-        "contract": "decide",
-        "scopeRequired": ["orgId", "environmentId"],
-        "inputSchema": tax_rule_input_schema(),
-        "outputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "commands": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {}}},
-                "facts": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "op": {"type": "string", "enum": ["set"]},
-                            "objectType": {"type": "string", "enum": ["billing.Invoice"]},
-                            "key": {"type": "string"},
-                            "property": {"type": "string", "enum": ["tax", "gross"]},
-                            "value": {"type": "number"}
-                        },
-                        "required": ["op", "objectType", "key", "property", "value"]
-                    }
-                },
-                "timers": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {}}}
-            },
-            "required": ["facts", "commands", "timers"]
-        },
-        "graph": {
-            "contentType": "application/vnd.gorules.decision",
-            "nodes": [
-                {"id": "in", "type": "inputNode", "name": "input"},
-                {
-                    "id": "decision",
-                    "type": "decisionTableNode",
-                    "name": "decision",
-                    "content": {
-                        "hitPolicy": "first",
-                        "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
-                        "outputs": [
-                            {"field": "facts", "id": "out_facts", "name": "facts"},
-                            {"field": "commands", "id": "out_commands", "name": "commands"},
-                            {"field": "timers", "id": "out_timers", "name": "timers"}
-                        ],
-                        "rules": [{
-                            "_id": "row_0",
-                            "condition": "",
-                            "out_facts": "[{op: 'set', objectType: 'billing.Invoice', key: slice.invoice.id, property: 'tax', value: slice.invoice.net * slice.tax.value}, {op: 'set', objectType: 'billing.Invoice', key: slice.invoice.id, property: 'gross', value: slice.invoice.net + (slice.invoice.net * slice.tax.value)}]",
-                            "out_commands": "[]",
-                            "out_timers": "[]"
-                        }]
-                    }
-                },
-                {"id": "out", "type": "outputNode", "name": "output"}
-            ],
-            "edges": [
-                {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
-                {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
-            ]
-        }
-    }))
-    .expect("tax rule root");
+    let strings = ["id", "setting_key", "effective_from", "review_state"];
+    let nullable = [
+        "effective_to",
+        "org_id",
+        "tenant_id",
+        "workspace_id",
+        "environment_id",
+        "business_unit_id",
+    ];
+    let mut fields = json!({"value":{"type":"number"}});
+    for field in strings {
+        fields[field] = json!({"type":"string"});
+    }
+    for field in nullable {
+        fields[field] = json!({"type":["string","null"]});
+    }
+    let required = ["value"]
+        .into_iter()
+        .chain(strings)
+        .chain(nullable)
+        .collect::<Vec<_>>();
+    let setting = closed_schema(fields, &required);
+    let slice = closed_schema(
+        json!({
+            "registry":scalar_schema(&[("id","string")]),"settings":array_schema(setting.clone()),"tax":setting,
+            "invoice":scalar_schema(&[("id","string"),("status","string"),("net","number"),("tax","number"),("gross","number")])
+        }),
+        &["registry", "settings", "invoice", "tax"],
+    );
+    let event = closed_schema(
+        json!({
+            "input":scalar_schema(&[("id","string"),("registry_id","string"),("effective_at","string")]),
+            "actor":{"type":"string"},"operationId":{"type":"string"}
+        }),
+        &["input", "actor", "operationId"],
+    );
+    let facts = closed_schema(
+        json!({
+            "op":{"type":"string","enum":["set"]},"objectType":{"type":"string","enum":[INVOICE]},
+            "key":{"type":"string"},"property":{"type":"string","enum":["tax","gross"]},"value":{"type":"number"}
+        }),
+        &["op", "objectType", "key", "property", "value"],
+    );
+    let empty = array_schema(scalar_schema(&[]));
+    let root: RuleRoot = jv(json!({
+        "ruleVersion":"2.0","ruleId":"billing.invoice.compute_tax","contract":"decide","scopeRequired":["orgId","environmentId"],
+        "inputSchema":closed_schema(json!({"slice":slice,"event":event}), &["slice","event"]),
+        "outputSchema":closed_schema(json!({"facts":array_schema(facts),"commands":empty,"timers":empty}), &["facts","commands","timers"]),
+        "graph":{"contentType":"application/vnd.gorules.decision","nodes":[
+            {"id":"in","type":"inputNode","name":"input"},
+            {"id":"x","type":"expressionNode","name":"compute","content":{"expressions":[
+                {"id":"facts","key":"facts","value":"[{op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'tax', value:slice.invoice.net * slice.tax.value}, {op:'set', objectType:'billing.Invoice', key:slice.invoice.id, property:'gross', value:slice.invoice.net + slice.invoice.net * slice.tax.value}]"},
+                {"id":"commands","key":"commands","value":"[]"}, {"id":"timers","key":"timers","value":"[]"}
+            ]}},
+            {"id":"out","type":"outputNode","name":"output"}],
+            "edges":[{"id":"a","sourceId":"in","targetId":"x"},{"id":"b","sourceId":"x","targetId":"out"}]}
+    }));
     SynchronousRule::admit(
         norn_ir::ActionRuleRef {
-            artifact_id: "billing.invoice.compute_tax.rule".to_owned(),
-            version: "1.0.0".to_owned(),
+            artifact_id: "billing.invoice.compute_tax.rule".into(),
+            version: "1.0.0".into(),
         },
         &root,
         &BTreeMap::new(),
         DecisionBinding {
-            profile_id: "norn-zen/6".to_owned(),
-            environment_hash: "test-env".to_owned(),
+            profile_id: "norn-zen/6".into(),
+            environment_hash: "test-env".into(),
         },
     )
     .expect("admitted tax rule")
@@ -299,7 +177,7 @@ impl ActionAuthorizer for DenySettingType {
 fn put(store: &mut Cell, key: FactKey, values: JsonObject) {
     let expected = store.load(&key).expect("load").version;
     store
-        .commit(commit_writes(vec![put_fact(key, expected, values)]))
+        .commit(put_commit(key, expected, values))
         .expect("seed fact");
 }
 
@@ -315,410 +193,208 @@ fn link(store: &mut Cell, source: FactKey, link_name: &str, target: FactKey) {
         .expect("seed link");
 }
 
-fn invocation_for<'a>(
-    action: &'a ActionRoot,
-    invoice_id: &str,
-    effective_at: &str,
-    idempotency_key: &str,
-    default_setting_id: Option<&str>,
-) -> ActionCall<'a> {
-    let mut input = JsonObject::from([
-        ("id".to_owned(), RuntimeValue::String(invoice_id.to_owned())),
-        (
-            "registry_id".to_owned(),
-            RuntimeValue::String("reg-main".to_owned()),
-        ),
-        (
-            "effective_at".to_owned(),
-            RuntimeValue::String(effective_at.to_owned()),
-        ),
-    ]);
-    if let Some(default_id) = default_setting_id {
-        input.insert(
-            "default_setting_id".to_owned(),
-            RuntimeValue::String(default_id.to_owned()),
-        );
-    }
+fn request<'a>(action: &'a ActionRoot, id: &str, at: &str) -> ActionCall<'a> {
     ActionCall {
         action,
         action_artifact_id: "billing.invoice.post.action",
         action_version: "1.0.0",
         scope: demo_scope(),
-        actor: "billing:clerk".to_owned(),
+        actor: "billing:clerk".into(),
         approved_intent: None,
-        input,
-        idempotency_key: idempotency_key.to_owned(),
+        input: rec(json!({"id":id,"registry_id":"main","effective_at":at})),
+        idempotency_key: id.into(),
         object_type: None,
-        turn: main_turn(format!("turn-{idempotency_key}"), 10_000),
+        turn: main_turn(id, 10_000),
         trace: None,
     }
 }
 
-fn seed_invoice(store: &mut Cell, id: &str, net: &str) {
-    put(
-        store,
-        FactKey::new("billing.Invoice", id),
-        JsonObject::from([
-            ("id".to_owned(), RuntimeValue::String(id.to_owned())),
-            (
-                "status".to_owned(),
-                RuntimeValue::String("draft".to_owned()),
-            ),
-            ("net".to_owned(), decimal(net)),
-            ("tax".to_owned(), decimal("0")),
-            ("gross".to_owned(), decimal("0")),
-        ]),
+fn setting(
+    store: &mut Cell,
+    id: &str,
+    rate: &str,
+    from: &str,
+    to: Option<&str>,
+    review: &str,
+) -> FactKey {
+    let key = FactKey::new(SETTING, id);
+    let mut values = rec(
+        json!({"id":id,"setting_key":"billing.vat_rate","effective_from":from,"effective_to":to,
+        "review_state":review,"org_id":"org_demo","environment_id":"dev","tenant_id":null,"workspace_id":null,"business_unit_id":null}),
     );
+    values.insert("value".into(), decimal(rate));
+    put(store, key.clone(), values);
+    key
 }
 
-fn seed_june_july_settings(store: &mut Cell) -> (FactKey, FactKey) {
-    let registry = FactKey::new("billing.SettingRegistry", "reg-main");
-    put(store, registry.clone(), object(json!({"id": "reg-main"})));
-    let june_key = FactKey::new("billing.NumericSetting", "vat-june");
-    let july_key = FactKey::new("billing.NumericSetting", "vat-july");
-    put(
-        store,
-        june_key.clone(),
-        setting_values(SettingFixture {
-            id: "vat-june",
-            setting_key: "billing.vat_rate",
-            value: "0.10",
-            effective_from: "2026-06-01T00:00:00Z",
-            effective_to: Some("2026-07-01T00:00:00Z"),
-            review_state: "approved",
-            org_id: Some("org_demo"),
-            environment_id: Some("dev"),
-        }),
-    );
-    put(
-        store,
-        july_key.clone(),
-        setting_values(SettingFixture {
-            id: "vat-july",
-            setting_key: "billing.vat_rate",
-            value: "0.12",
-            effective_from: "2026-07-01T00:00:00Z",
-            effective_to: None,
-            review_state: "active",
-            org_id: Some("org_demo"),
-            environment_id: Some("dev"),
-        }),
-    );
-    link(store, registry.clone(), "settings", june_key.clone());
-    link(store, registry, "settings", july_key.clone());
-    (june_key, july_key)
-}
-
-fn load_invoice(store: &Cell, id: &str) -> JsonObject {
+fn seeded(invoices: &[&str]) -> Cell {
+    let mut store = new_cell();
+    let registry = FactKey::new(REGISTRY, "main");
+    put(&mut store, registry.clone(), rec(json!({"id":"main"})));
+    for (id, rate, from, to) in [
+        ("june", "0.10", JUNE, Some(JULY)),
+        ("july", "0.12", JULY, None),
+    ] {
+        let key = setting(&mut store, id, rate, from, to, "approved");
+        link(&mut store, registry.clone(), "settings", key);
+    }
+    for id in invoices {
+        put(
+            &mut store,
+            FactKey::new(INVOICE, *id),
+            rec(json!({"id":id,"status":"draft","net":100,"tax":0,"gross":0})),
+        );
+    }
     store
-        .load(&FactKey::new("billing.Invoice", id))
-        .expect("load invoice")
-        .values
-        .expect("invoice exists")
-}
-
-fn load_call_record(store: &Cell, key: &str) -> ActionCallRecord {
-    ActionCallRecord::from_values(
-        store
-            .load(&FactKey::new(ACTION_CALL_TYPE, key))
-            .expect("load call record")
-            .values
-            .as_ref()
-            .expect("call record exists"),
-    )
-    .expect("decode call record")
-}
-
-fn expect_committed(outcome: ActionOutcome) -> ActionCallRecord {
-    let ActionOutcome::Committed { record, .. } = outcome else {
-        panic!("expected committed action outcome: {outcome:?}");
-    };
-    record
-}
-
-fn revise_june_july_settings(store: &mut Cell, june_key: FactKey, july_key: FactKey) {
-    put(
-        store,
-        june_key,
-        setting_values(SettingFixture {
-            id: "vat-june",
-            setting_key: "billing.vat_rate",
-            value: "0.15",
-            effective_from: "2026-06-01T00:00:00Z",
-            effective_to: Some("2026-07-01T00:00:00Z"),
-            review_state: "superseded",
-            org_id: Some("org_demo"),
-            environment_id: Some("dev"),
-        }),
-    );
-    put(
-        store,
-        july_key,
-        setting_values(SettingFixture {
-            id: "vat-july",
-            setting_key: "billing.vat_rate",
-            value: "0.20",
-            effective_from: "2026-07-01T00:00:00Z",
-            effective_to: None,
-            review_state: "active",
-            org_id: Some("org_demo"),
-            environment_id: Some("dev"),
-        }),
-    );
 }
 
 #[test]
-fn parameter_slice_complete_tax_resolves_windows_pins_receipts_and_retains_pins_after_revision() {
+fn parameter_windows_pin_exact_tax_and_survive_revisions() {
     let types = types();
-    let rule = tax_rule();
-    let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let action = post_tax_action(
-        None,
-        &json!([{"orgId": "org_demo", "environmentId": "dev"}, {"orgId": "org_demo"}, {}]),
+    let rules = [tax_rule()];
+    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+    let action = action(false);
+    let mut store = seeded(&["before", "boundary"]);
+    let mut records = Vec::new();
+    for (id, at, selected, tax, gross) in [
+        ("before", JUNE_END, "june", "10", "110"),
+        ("boundary", JULY, "july", "12", "112"),
+    ] {
+        let call = request(&action, id, at);
+        let ActionOutcome::Committed { record, .. } =
+            commit_action(&mut store, &catalog, &call, &Allow).unwrap()
+        else {
+            panic!("parameterized action must commit")
+        };
+        let values = fact_values(&store, &FactKey::new(INVOICE, id));
+        assert_eq!(values["status"].as_str(), Some("posted"));
+        assert_eq!(
+            (&values["tax"], &values["gross"]),
+            (&decimal(tax), &decimal(gross))
+        );
+        let [pin] = record.parameter_pins.as_slice() else {
+            panic!("one parameter pin")
+        };
+        assert_eq!(
+            (
+                pin.entry.as_str(),
+                pin.setting_key.as_str(),
+                pin.effective_at.as_str()
+            ),
+            ("tax", "billing.vat_rate", at)
+        );
+        assert_eq!(
+            (pin.setting.clone(), pin.version),
+            (FactKey::new(SETTING, selected), 1)
+        );
+        assert!(pin.digest.starts_with("sha256:"));
+        records.push((call, record));
+    }
+    assert_ne!(
+        records[0].1.parameter_pins[0].digest,
+        records[1].1.parameter_pins[0].digest
     );
-    let mut store = new_cell();
-    let (june_key, july_key) = seed_june_july_settings(&mut store);
-    seed_invoice(&mut store, "inv-june", "100.00");
-    seed_invoice(&mut store, "inv-july", "100.00");
-
-    let june_req = invocation_for(
-        &action,
-        "inv-june",
-        "2026-06-30T23:59:59.999999999Z",
-        "post-inv-june",
-        None,
-    );
-    let june_record =
-        expect_committed(commit_action(&mut store, &catalog, &june_req, &Allow).expect("June"));
-    let inv_june = load_invoice(&store, "inv-june");
-    assert_eq!(
-        inv_june.get("status"),
-        Some(&RuntimeValue::String("posted".to_owned()))
-    );
-    assert_eq!(inv_june.get("tax"), Some(&decimal("10")));
-    assert_eq!(inv_june.get("gross"), Some(&decimal("110")));
-    assert_eq!(june_record.parameter_pins.len(), 1);
-    let june_pin = &june_record.parameter_pins[0];
-    assert_eq!(june_pin.entry, "tax");
-    assert_eq!(june_pin.setting_key, "billing.vat_rate");
-    assert_eq!(june_pin.effective_at, "2026-06-30T23:59:59.999999999Z");
-    assert_eq!(june_pin.setting, june_key);
-    assert_eq!(june_pin.version, 1);
-    assert!(june_pin.digest.starts_with("sha256:"));
-
-    let july_req = invocation_for(
-        &action,
-        "inv-july",
-        "2026-07-01T00:00:00Z",
-        "post-inv-july",
-        None,
-    );
-    let july_record =
-        expect_committed(commit_action(&mut store, &catalog, &july_req, &Allow).expect("July"));
-    let inv_july = load_invoice(&store, "inv-july");
-    assert_eq!(inv_july.get("tax"), Some(&decimal("12")));
-    assert_eq!(inv_july.get("gross"), Some(&decimal("112")));
-    let july_pin = &july_record.parameter_pins[0];
-    assert_eq!(july_pin.setting, july_key);
-    assert_ne!(june_pin.digest, july_pin.digest);
-
-    revise_june_july_settings(&mut store, june_key, july_key);
-    assert_eq!(
-        load_call_record(&store, "billing.invoice.post/post-inv-june").parameter_pins,
-        vec![june_pin.clone()]
-    );
-    assert_eq!(
-        load_call_record(&store, "billing.invoice.post/post-inv-july").parameter_pins,
-        vec![july_pin.clone()]
-    );
-
-    let replayed = commit_action(&mut store, &catalog, &june_req, &Allow).expect("replay");
-    assert_eq!(
-        replayed,
-        ActionOutcome::Replayed {
-            record: june_record
-        }
-    );
-    let conflicting = invocation_for(
-        &action,
-        "inv-june",
-        "2026-07-01T00:00:00Z",
-        "post-inv-june",
-        None,
-    );
+    setting(&mut store, "june", "0.15", JUNE, Some(JULY), "superseded");
+    setting(&mut store, "july", "0.20", JULY, None, "active");
+    for (call, record) in records {
+        let key = FactKey::new(
+            ACTION_CALL_TYPE,
+            format!("billing.invoice.post/{}", call.idempotency_key),
+        );
+        assert_eq!(
+            ActionCallRecord::from_values(&fact_values(&store, &key))
+                .unwrap()
+                .parameter_pins,
+            record.parameter_pins
+        );
+        assert_eq!(
+            commit_action(&mut store, &catalog, &call, &Allow).unwrap(),
+            ActionOutcome::Replayed { record }
+        );
+    }
     assert!(matches!(
-        commit_action(&mut store, &catalog, &conflicting, &Allow),
+        commit_action(
+            &mut store,
+            &catalog,
+            &request(&action, "before", JULY),
+            &Allow
+        ),
         Err(ActionRefusal::IdempotencyConflict { .. })
     ));
 }
 
-fn seeded_race_cell() -> Cell {
-    let mut store = new_cell();
-    let _ = seed_june_july_settings(&mut store);
-    seed_invoice(&mut store, "inv-race", "100.00");
-    store
+#[test]
+fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
+    let types = types();
+    let rules = [tax_rule()];
+    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+    let action = action(false);
+    let call = request(&action, "raced", JUNE_END);
+    for phantom in [false, true] {
+        let mut host = HookCell::on_commit_once(seeded(&["raced"]), move |store| {
+            let key = setting(
+                store,
+                if phantom { "phantom" } else { "july" },
+                "0.14",
+                JUNE,
+                None,
+                "approved",
+            );
+            if phantom {
+                link(store, FactKey::new(REGISTRY, "main"), "settings", key);
+            }
+        });
+        let (expected, role) = if phantom {
+            (FactKey::new(REGISTRY, "main"), Some("settings"))
+        } else {
+            (FactKey::new(SETTING, "july"), None)
+        };
+        let refused = commit_action(&mut host, &catalog, &call, &Allow);
+        assert!(
+            matches!(&refused, Err(ActionRefusal::StalePreconditionRead {key,link}) if *key == expected && link.as_deref() == role)
+        );
+        assert_eq!(
+            fact_values(&*host.cell(), &FactKey::new(INVOICE, "raced"))["status"].as_str(),
+            Some("draft")
+        );
+    }
 }
 
 #[test]
-fn parameter_slice_concurrent_candidate_edit_and_link_mutation_refuse_stale_read() {
+fn omitted_parent_does_not_skip_setting_type_authorization() {
     let types = types();
-    let rule = tax_rule();
-    let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let action = post_tax_action(
-        None,
-        &json!([{"orgId": "org_demo", "environmentId": "dev"}]),
-    );
-    let request = invocation_for(
-        &action,
-        "inv-race",
-        "2026-06-15T00:00:00Z",
-        "post-race",
-        None,
-    );
-
-    let mut non_winner_race = HookCell::on_commit_once(seeded_race_cell(), |store| {
-        put(
-            store,
-            FactKey::new("billing.NumericSetting", "vat-july"),
-            setting_values(SettingFixture {
-                id: "vat-july",
-                setting_key: "billing.vat_rate",
-                value: "0.14",
-                effective_from: "2026-06-01T00:00:00Z",
-                effective_to: None,
-                review_state: "approved",
-                org_id: Some("org_demo"),
-                environment_id: Some("dev"),
-            }),
-        );
-    });
-    let err = commit_action(&mut non_winner_race, &catalog, &request, &Allow)
-        .expect_err("concurrent candidate edit must refuse");
+    let rules = [tax_rule()];
+    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+    let action = action(true);
+    let mut call = request(&action, "omitted", JUNE_END);
+    call.input.remove("registry_id");
     assert!(matches!(
-        err,
-        ActionRefusal::StalePreconditionRead { ref key, link: None }
-            if key == &FactKey::new("billing.NumericSetting", "vat-july")
-    ));
-    assert_eq!(
-        load_invoice(&non_winner_race.cell(), "inv-race").get("status"),
-        Some(&RuntimeValue::String("draft".to_owned()))
-    );
-
-    let mut phantom_link_race = HookCell::on_commit_once(seeded_race_cell(), |store| {
-        let phantom = FactKey::new("billing.NumericSetting", "vat-phantom");
-        put(
-            store,
-            phantom.clone(),
-            setting_values(SettingFixture {
-                id: "vat-phantom",
-                setting_key: "billing.vat_rate",
-                value: "0.11",
-                effective_from: "2026-06-01T00:00:00Z",
-                effective_to: None,
-                review_state: "approved",
-                org_id: Some("org_demo"),
-                environment_id: Some("dev"),
-            }),
-        );
-        link(
-            store,
-            FactKey::new("billing.SettingRegistry", "reg-main"),
-            "settings",
-            phantom,
-        );
-    });
-    let err = commit_action(&mut phantom_link_race, &catalog, &request, &Allow)
-        .expect_err("phantom candidate link must refuse");
-    assert!(matches!(
-        err,
-        ActionRefusal::StalePreconditionRead {
-            ref key,
-            link: Some(ref link_name)
-        } if key == &FactKey::new("billing.SettingRegistry", "reg-main") && link_name == "settings"
+        commit_action(&mut seeded(&["omitted"]), &catalog, &call, &DenySettingType),
+        Err(ActionRefusal::TargetNotFound)
     ));
 }
 
 #[test]
-fn parameter_slice_enforces_type_read_authz_when_optional_parent_is_omitted() {
+fn approved_intent_binds_parameter_version_even_when_the_value_is_unchanged() {
     let types = types();
-    let rule = tax_rule();
-    let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let mut action_json = serde_json::to_value(post_tax_action(
-        None,
-        &json!([{"orgId": "org_demo", "environmentId": "dev"}]),
-    ))
-    .expect("action json");
-    action_json["slice"][0]["optional"] = json!(true);
-    action_json["inputSchema"]["properties"]["registry_id"] = json!({"type": ["string", "null"]});
-    action_json["inputSchema"]["required"] = json!(["id", "effective_at"]);
-    let action: ActionRoot = serde_json::from_value(action_json).expect("optional-parent action");
-
-    let mut store = new_cell();
-    seed_invoice(&mut store, "inv-omitted-parent", "100.00");
-
-    let mut request = invocation_for(
-        &action,
-        "inv-omitted-parent",
-        "2026-06-15T00:00:00Z",
-        "post-omitted-parent-denied",
-        None,
-    );
-    request.input.remove("registry_id");
-
-    let denied = commit_action(&mut store, &catalog, &request, &DenySettingType)
-        .expect_err("denied setting type must fail closed");
-    assert!(matches!(denied, ActionRefusal::TargetNotFound));
-}
-
-/// AUTH-INDEPENDENT-PERSON: an approval binds the parameter its commit
-/// pinned. A setting restated at a new version with the same value leaves the
-/// posted amounts as they were, yet the commit under the earlier approval is
-/// refused.
-#[test]
-fn approved_intent_binds_the_pinned_parameter() {
-    let types = types();
-    let rule = tax_rule();
-    let catalog = TypeCatalog::new(&types).with_action_rules(std::slice::from_ref(&rule));
-    let action = post_tax_action(
-        None,
-        &json!([{"orgId": "org_demo", "environmentId": "dev"}]),
-    );
-    let mut store = new_cell();
-    let (june_key, _july_key) = seed_june_july_settings(&mut store);
-    seed_invoice(&mut store, "inv-june", "100.00");
-    let june = invocation_for(
-        &action,
-        "inv-june",
-        "2026-06-30T23:59:59.999999999Z",
-        "post-inv-june",
-        None,
-    );
+    let rules = [tax_rule()];
+    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
+    let action = action(false);
+    let mut store = seeded(&["approved"]);
+    let mut call = request(&action, "approved", JUNE_END);
     let norn_kernel::Prepared::Commit(granted) =
-        norn_kernel::prepare_action_intent(&store, &catalog, &june, &Allow).expect("prepared")
+        norn_kernel::prepare_action_intent(&store, &catalog, &call, &Allow).unwrap()
     else {
-        panic!("the call reaches its commit point");
+        panic!("action must prepare a commit")
     };
-    let restated = store
-        .load(&june_key)
-        .expect("load")
-        .values
-        .expect("setting");
-    put(&mut store, june_key, restated);
-    let refused = commit_action(
-        &mut store,
-        &catalog,
-        &ActionCall {
-            approved_intent: Some(granted.digest),
-            ..june
-        },
-        &Allow,
-    );
-    assert!(
-        matches!(refused, Err(ActionRefusal::ApprovedIntentChanged)),
-        "{refused:?}"
-    );
+    setting(&mut store, "june", "0.10", JUNE, Some(JULY), "approved");
+    call.approved_intent = Some(granted.digest);
+    assert!(matches!(
+        commit_action(&mut store, &catalog, &call, &Allow),
+        Err(ActionRefusal::ApprovedIntentChanged)
+    ));
     assert_eq!(
-        load_invoice(&store, "inv-june").get("tax"),
-        Some(&decimal("0"))
+        fact_values(&store, &FactKey::new(INVOICE, "approved"))["tax"],
+        decimal("0")
     );
 }

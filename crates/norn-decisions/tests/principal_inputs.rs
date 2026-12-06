@@ -1,168 +1,140 @@
-//! PRINCIPAL-INPUT-1: a decide rule's declared principal inputs at
-//! the evaluator: admitted with their closed `principal` record, bound by the
-//! host, and never defaulted.
-
 use std::collections::BTreeMap;
 
 use norn_decisions::{
-    AdmissionError, AdmittedDecision, DecisionBinding, DecisionError, TypedEvent, ValidatedSlice,
-    evaluate,
+    AdmissionError, AdmittedDecision, DecisionError, TypedEvent, ValidatedSlice, evaluate,
 };
 use norn_expr::{EvaluationBudget, Value};
-use norn_ir::{FactChange, RuleRoot, RuntimeValue};
-use serde_json::json;
+use norn_ir::{FactChange, RuntimeValue};
+use serde_json::{Value as Json, json};
+
+use super::support::{binding, rule};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn empty_list() -> serde_json::Value {
-    json!({"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {}}})
+fn record(fields: &Json) -> Json {
+    let required: Vec<_> = fields
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key)
+        .collect();
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":fields})
 }
 
-/// A decision that writes `reviewed = principal.isReviewer`.
-fn rule_json() -> serde_json::Value {
-    json!({
-        "ruleVersion": "2.0",
-        "ruleId": "document.review.decide",
-        "contract": "decide",
-        "scopeRequired": ["orgId"],
-        "principalInputs": [
-            {"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}
-        ],
-        "inputSchema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["slice", "event", "principal"],
-            "properties": {
-                "slice": {"type": "object", "additionalProperties": false, "properties": {}},
-                "event": {
-                    "type": "object", "additionalProperties": false, "required": ["document"],
-                    "properties": {"document": {"type": "string"}}
-                },
-                "principal": {
-                    "type": "object", "additionalProperties": false, "required": ["isReviewer"],
-                    "properties": {"isReviewer": {"type": "boolean"}}
-                }
-            }
-        },
-        "outputSchema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["facts", "commands", "timers"],
-            "properties": {
-                "commands": empty_list(),
-                "timers": empty_list(),
-                "facts": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["op", "objectType", "key", "property", "value"],
-                    "properties": {
-                        "op": {"type": "string", "enum": ["set"]},
-                        "objectType": {"type": "string", "enum": ["document.Document"]},
-                        "key": {"type": "string"},
-                        "property": {"type": "string", "enum": ["reviewed"]},
-                        "value": {"type": "boolean"}
-                    }
-                }}
-            }
-        },
-        "graph": {
-            "contentType": "application/vnd.gorules.decision",
-            "nodes": [
-                {"id": "in", "type": "inputNode", "name": "input"},
-                {"id": "decision", "type": "decisionTableNode", "name": "decision", "content": {
-                    "hitPolicy": "first",
-                    "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
-                    "outputs": [
-                        {"field": "facts", "id": "out_facts", "name": "facts"},
-                        {"field": "commands", "id": "out_commands", "name": "commands"},
-                        {"field": "timers", "id": "out_timers", "name": "timers"}
-                    ],
-                    "rules": [{
-                        "_id": "row_0",
-                        "condition": "",
-                        "out_facts": "[{op: 'set', objectType: 'document.Document', key: event.document, property: 'reviewed', value: principal.isReviewer}]",
-                        "out_commands": "[]",
-                        "out_timers": "[]"
-                    }]
-                }},
-                {"id": "out", "type": "outputNode", "name": "output"}
-            ],
-            "edges": [
-                {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
-                {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
-            ]
+#[expect(clippy::indexing_slicing, reason = "fixed fixture paths")]
+fn fixture(id: &str, declaration: Option<&str>, column: Option<&str>) -> Json {
+    let mut input = json!({"slice": record(&json!({})), "event": record(&json!({"document":{"type":"string"}}))});
+    if let Some(name) = column {
+        input["principal"] = record(&json!({(name): {"type":"boolean"}}));
+    }
+    let facts = if column == Some("isReviewer") {
+        "[{op:'set', objectType:'document.Document', key:event.document, property:'reviewed', value:principal.isReviewer}]"
+    } else {
+        "[]"
+    };
+    let list = |items| json!({"type":"array","items":record(&items)});
+    let nodes = [
+        ("in", "inputNode"),
+        ("decision", "decisionTableNode"),
+        ("out", "outputNode"),
+    ];
+    let mut graph_nodes = nodes.map(|(id, kind)| json!({"id":id,"name":id,"type":kind}));
+    let outputs =
+        ["facts", "commands", "timers"].map(|field| json!({"field":field,"id":field,"name":field}));
+    let edges = [("in", "decision"), ("decision", "out")]
+        .map(|(src, dst)| json!({"id":src,"sourceId":src,"targetId":dst,"type":"edge"}));
+    graph_nodes[1]["content"] = json!({
+        "hitPolicy":"first",
+        "inputs":[{"id":"condition","name":"condition","type":"expression"}],
+        "outputs":outputs,
+        "rules":[{"_id":"row","condition":"","facts":facts,"commands":"[]","timers":"[]"}]
+    });
+    let mut rule = json!({
+        "ruleVersion":"2.0", "ruleId":id, "contract":"decide", "scopeRequired":["orgId"],
+        "inputSchema":record(&input),
+        "outputSchema":record(&json!({
+            "commands":list(json!({})), "timers":list(json!({})),
+            "facts":list(json!({
+                "op":{"type":"string","enum":["set"]},
+                "objectType":{"type":"string","enum":["document.Document"]},
+                "key":{"type":"string"}, "property":{"type":"string","enum":["reviewed"]},
+                "value":{"type":"boolean"}
+            }))
+        })),
+        "graph":{
+            "contentType":"application/vnd.gorules.decision",
+            "nodes":graph_nodes,
+            "edges":edges
         }
-    })
+    });
+    if let Some(name) = declaration {
+        rule["principalInputs"] =
+            json!([{"name":name,"kind":{"holdsRole":{"role":"reviewer","at":"resource"}}}]);
+    }
+    rule
 }
 
-fn admit(rule: serde_json::Value) -> TestResult<Result<AdmittedDecision, AdmissionError>> {
-    let root: RuleRoot = serde_json::from_value(rule)?;
-    Ok(AdmittedDecision::admit(
-        &root,
+const ID: &str = "document.review.decide";
+const REVIEWER: Option<&str> = Some("isReviewer");
+
+fn admit(
+    id: &str,
+    declaration: Option<&str>,
+    column: Option<&str>,
+) -> Result<AdmittedDecision, AdmissionError> {
+    AdmittedDecision::admit(
+        &rule(&fixture(id, declaration, column)),
         &BTreeMap::new(),
-        DecisionBinding {
-            profile_id: "norn-zen/7".to_owned(),
-            environment_hash: "principal-inputs".to_owned(),
-        },
-    ))
+        binding(),
+    )
 }
 
 fn typed(decision: &AdmittedDecision) -> TestResult<(ValidatedSlice, TypedEvent)> {
-    let slice = decision.validate_slice(Value::object::<&str>([]))?;
-    let event = decision.type_event(Value::object([("document", Value::from("DOC-1"))]))?;
-    Ok((slice, event))
+    Ok((
+        decision.validate_slice(Value::object::<&str>([]))?,
+        decision.type_event(Value::object([("document", Value::from("DOC-1"))]))?,
+    ))
 }
 
 #[test]
-fn bound_principal_inputs_are_the_typed_principal_columns() -> TestResult {
-    let decision = admit(rule_json())??;
-    assert_eq!(decision.principal_inputs().len(), 1);
-    for held in [true, false] {
-        let (slice, event) = typed(&decision)?;
-        let principal = Value::object([("isReviewer", Value::Bool(held))]);
-        let event = decision.bind_principal(event, principal)?;
-        let output = evaluate(&decision, &slice, &event, EvaluationBudget::default())?.output;
-        let [FactChange::Set { value, .. }] = output.facts.as_slice() else {
-            panic!("one set fact");
-        };
-        assert_eq!(*value, RuntimeValue::Bool(held));
-    }
-    Ok(())
-}
-
-#[test]
-fn declared_inputs_that_are_not_bound_produce_no_effects_and_no_default() -> TestResult {
-    let decision = admit(rule_json())??;
+#[allow(clippy::unwrap_in_result, reason = "assertion-only refusal fixtures")]
+fn declared_principal_columns_require_a_typed_binding() -> TestResult {
+    let decision = admit(ID, REVIEWER, REVIEWER)?;
     let (slice, event) = typed(&decision)?;
-    let error = evaluate(&decision, &slice, &event, EvaluationBudget::default())
-        .expect_err("nothing was bound");
-    assert!(
-        matches!(error, DecisionError::PrincipalInputUnavailable { .. }),
-        "{error}"
-    );
+    let budget = EvaluationBudget::default();
+    assert_eq!(decision.principal_inputs().len(), 1);
+    let error = evaluate(&decision, &slice, &event, budget).expect_err("missing binding");
+    assert!(matches!(
+        error,
+        DecisionError::PrincipalInputUnavailable { .. }
+    ));
     assert!(
         error
             .to_string()
             .starts_with("decision.principal_input_unavailable")
     );
-    Ok(())
-}
 
-#[test]
-fn a_bound_value_of_another_type_or_name_is_refused_without_repeating_it() -> TestResult {
-    let decision = admit(rule_json())??;
+    for held in [true, false] {
+        let bound = decision.bind_principal(
+            event.clone(),
+            Value::object([("isReviewer", Value::Bool(held))]),
+        )?;
+        let output = evaluate(&decision, &slice, &bound, budget)?.output;
+        assert!(
+            matches!(output.facts.as_slice(), [FactChange::Set { value, .. }] if *value == RuntimeValue::Bool(held))
+        );
+    }
+    let secret = Value::from("secret-role-list");
     for principal in [
-        Value::object([("isReviewer", Value::from("secret-role-list"))]),
-        Value::object([
-            ("isReviewer", Value::Bool(true)),
-            ("ownerOf", Value::from("secret-role-list")),
-        ]),
+        Value::object([("isReviewer", secret.clone())]),
+        Value::object([("isReviewer", Value::Bool(true)), ("ownerOf", secret)]),
         Value::object::<&str>([]),
     ] {
-        let (_slice, event) = typed(&decision)?;
         let error = decision
-            .bind_principal(event, principal)
-            .expect_err("does not conform");
+            .bind_principal(event.clone(), principal)
+            .expect_err("invalid binding");
         assert!(
-            matches!(&error, DecisionError::PrincipalInputType { path } if path.starts_with("principal")),
-            "{error}"
+            matches!(&error, DecisionError::PrincipalInputType { path } if path.starts_with("principal"))
         );
         assert!(!error.to_string().contains("secret"), "{error}");
     }
@@ -170,116 +142,53 @@ fn a_bound_value_of_another_type_or_name_is_refused_without_repeating_it() -> Te
 }
 
 #[test]
-fn declarations_and_the_principal_record_are_admitted_only_together() -> TestResult {
-    let mut undeclared = rule_json();
-    undeclared
-        .as_object_mut()
-        .ok_or("payload")?
-        .remove("principalInputs");
-    let mut no_record = rule_json();
-    let input = no_record
-        .pointer_mut("/inputSchema")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or("input schema")?;
-    input.insert("required".to_owned(), json!(["slice", "event"]));
-    input
-        .get_mut("properties")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or("properties")?
-        .remove("principal");
-    let mut other_column = rule_json();
-    *other_column
-        .pointer_mut("/principalInputs/0/name")
-        .ok_or("name")? = json!("isOwner");
-    for rule in [undeclared, no_record, other_column] {
-        let refused = admit(rule)?.expect_err("the pair does not match");
+#[allow(clippy::unwrap_in_result, reason = "assertion-only refusal fixtures")]
+fn admission_requires_matching_declarations_and_schema() -> TestResult {
+    for (declaration, column) in [
+        (None, REVIEWER),
+        (REVIEWER, None),
+        (Some("isOwner"), REVIEWER),
+    ] {
+        let error = admit(ID, declaration, column).expect_err("unpaired declaration");
         assert!(
-            matches!(&refused, AdmissionError::InvalidSchema { path, .. } if path.contains("principal")),
-            "{refused}"
+            matches!(&error, AdmissionError::InvalidSchema { path, .. } if path.contains("principal"))
         );
     }
-    Ok(())
-}
-
-#[test]
-fn a_decision_that_declares_nothing_accepts_no_principal() -> TestResult {
-    let mut rule = rule_json();
-    rule.as_object_mut()
-        .ok_or("payload")?
-        .remove("principalInputs");
-    let input = rule
-        .pointer_mut("/inputSchema")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or("input schema")?;
-    input.insert("required".to_owned(), json!(["slice", "event"]));
-    input
-        .get_mut("properties")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or("properties")?
-        .remove("principal");
-    *rule
-        .pointer_mut("/graph/nodes/1/content/rules/0/out_facts")
-        .ok_or("cell")? = json!("[]");
-    let decision = admit(rule)??;
+    let decision = admit(ID, None, None)?;
     assert_eq!(decision.principal_inputs(), []);
     let (slice, event) = typed(&decision)?;
-    let refused = decision
-        .bind_principal(
-            event.clone(),
-            Value::object([("isReviewer", Value::Bool(true))]),
-        )
-        .expect_err("nothing is declared");
-    assert!(matches!(refused, DecisionError::PrincipalInputType { .. }));
-    let output = evaluate(&decision, &slice, &event, EvaluationBudget::default())?.output;
-    assert_eq!(output.facts, []);
+    let principal = Value::object([("isReviewer", Value::Bool(true))]);
+    assert!(matches!(
+        decision.bind_principal(event.clone(), principal),
+        Err(DecisionError::PrincipalInputType { .. })
+    ));
+    assert_eq!(
+        evaluate(&decision, &slice, &event, EvaluationBudget::default())?
+            .output
+            .facts,
+        []
+    );
     Ok(())
 }
 
 #[test]
-fn bind_principal_and_evaluate_reject_mismatched_decision_or_principal_schema() -> TestResult {
-    let decision_a = admit(rule_json())??;
-    let mut other_id = rule_json();
-    *other_id.pointer_mut("/ruleId").ok_or("ruleId")? = json!("document.other.decide");
-    let decision_other = admit(other_id)??;
+fn bindings_are_scoped_to_the_decision_and_principal_schema() -> TestResult {
+    let decision = admit(ID, REVIEWER, REVIEWER)?;
+    let other = admit("document.other.decide", REVIEWER, REVIEWER)?;
+    let (_, foreign_event) = typed(&other)?;
+    let principal = Value::object([("isReviewer", Value::Bool(true))]);
+    assert!(matches!(
+        decision.bind_principal(foreign_event, principal),
+        Err(DecisionError::InputBinding { .. })
+    ));
 
-    let (_slice_other, event_other) = typed(&decision_other)?;
-    let foreign_bind = decision_a
-        .bind_principal(
-            event_other,
-            Value::object([("isReviewer", Value::Bool(true))]),
-        )
-        .expect_err("foreign event must not bind to decision_a");
-    assert!(
-        matches!(foreign_bind, DecisionError::InputBinding { .. }),
-        "{foreign_bind}"
-    );
-
-    let mut v2 = rule_json();
-    *v2.pointer_mut("/principalInputs/0/name").ok_or("name")? = json!("isOwner");
-    v2.pointer_mut("/inputSchema/properties/principal")
-        .ok_or("principal")?
-        .as_object_mut()
-        .ok_or("principal obj")?
-        .insert("required".to_owned(), json!(["isOwner"]));
-    *v2.pointer_mut("/inputSchema/properties/principal/properties")
-        .ok_or("props")? = json!({"isOwner": {"type": "boolean"}});
-    *v2.pointer_mut("/graph/nodes/1/content/rules/0/out_facts")
-        .ok_or("cell")? = json!("[]");
-    let decision_v2 = admit(v2)??;
-
-    let (slice_a, event_a) = typed(&decision_a)?;
-    let bound_v2 =
-        decision_v2.bind_principal(event_a, Value::object([("isOwner", Value::Bool(true))]))?;
-    let mismatch = evaluate(
-        &decision_a,
-        &slice_a,
-        &bound_v2,
-        EvaluationBudget::default(),
-    )
-    .expect_err("principal bound under v2 schema must not evaluate against v1");
-    assert!(
-        matches!(mismatch, DecisionError::InputBinding { .. }),
-        "{mismatch}"
-    );
+    let owner = Some("isOwner");
+    let updated = admit(ID, owner, owner)?;
+    let (slice, event) = typed(&decision)?;
+    let event = updated.bind_principal(event, Value::object([("isOwner", Value::Bool(true))]))?;
+    assert!(matches!(
+        evaluate(&decision, &slice, &event, EvaluationBudget::default()),
+        Err(DecisionError::InputBinding { .. })
+    ));
     Ok(())
 }
