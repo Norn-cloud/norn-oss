@@ -206,11 +206,8 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
         records(json!({"type":MELT})).get("records"),
         Some(&json!([]))
     );
-    let hidden = rpc(MEMBER, "norn_query_objects", read(id));
-    assert_eq!(
-        hidden,
-        rpc(MEMBER, "norn_query_objects", read("scn-absent"))
-    );
+    let outsider = |args| rpc(MEMBER, "norn_query_objects", args);
+    assert_eq!(outsider(read(id)), outsider(read("scn-absent")));
     let unowned = rpc(MEMBER, "norn_call_action", action);
     assert_eq!(
         unowned.pointer("/structuredContent/code"),
