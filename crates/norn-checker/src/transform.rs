@@ -32,8 +32,10 @@ use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverit
 
 mod disclosure;
 mod labels;
+mod order;
 pub use labels::ColumnLabel;
 use labels::{declared_labels, passthrough};
+use order::topological;
 
 /// Stable codes of `ViewIR` v1 admission. The metric layer's additivity codes
 /// are reused verbatim where the law is the same (VIEW-AGG-1).
@@ -356,6 +358,8 @@ pub struct TransformPlan {
     pub version: String,
     /// The view id.
     pub view_id: String,
+    /// Input alias whose authorized contributors are navigation targets.
+    pub drill_to: Option<String>,
     /// Inputs by alias.
     pub inputs: BTreeMap<String, ScanInput>,
     /// Node ids in evaluation order (every input before its consumers).
@@ -416,6 +420,31 @@ fn view_root(artifact: &ArtifactEnvelope) -> Option<ViewIrPayload> {
     serde_json::to_value(payload.to_json_value())
         .and_then(serde_json::from_value::<ViewIrPayload>)
         .ok()
+}
+
+fn drill_target(
+    root: &ViewIrPayload,
+    inputs: &BTreeMap<String, ScanInput>,
+    out: &mut Vec<Diagnostic>,
+) -> Option<String> {
+    match root
+        .extensions
+        .as_ref()
+        .and_then(|ext| ext.get("norn.drill/1"))
+    {
+        Some(norn_ir::JsonValue::String(alias)) if inputs.contains_key(alias) => {
+            Some(alias.clone())
+        }
+        None => None,
+        Some(_) => {
+            out.push(finding(
+                codes::INVALID_PLAN,
+                "drillTo requires a declared input alias",
+                "/payload/extensions/norn.drill~11",
+            ));
+            None
+        }
+    }
 }
 
 /// VIEW-MAT-1: the maintenance and refresh a relational transform declares.
@@ -567,6 +596,7 @@ impl<'a> Context<'a> {
             ));
         }
         let inputs = self.inputs(artifact, &root, &mut out);
+        let drill_to = drill_target(&root, &inputs, &mut out);
         let Some(order) = topological(plan, &mut out) else {
             return Err(out);
         };
@@ -605,6 +635,7 @@ impl<'a> Context<'a> {
             artifact_id: artifact.artifact_id.clone(),
             version: artifact.version.clone(),
             view_id: root.view_id,
+            drill_to,
             inputs,
             order,
             nodes,
@@ -693,110 +724,6 @@ fn valid_name(name: &str) -> bool {
         .is_some_and(|first| first.is_ascii_lowercase() || first == '_')
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && name.len() <= 64
-}
-
-fn node_inputs(node: &ViewNode) -> Vec<&str> {
-    match node {
-        ViewNode::Scan(_) => Vec::new(),
-        ViewNode::Filter(n) => vec![&n.input],
-        ViewNode::Project(n) => vec![&n.input],
-        ViewNode::Join(n) => vec![&n.left, &n.right],
-        ViewNode::Aggregate(n) => vec![&n.input],
-        ViewNode::Window(n) => vec![&n.input],
-        ViewNode::Union(n) => n.inputs.iter().map(String::as_str).collect(),
-        ViewNode::Dedupe(n) => vec![&n.input],
-    }
-}
-
-/// Evaluation order: every node after its inputs. Unknown references,
-/// cycles, unreachable nodes and an unknown output refuse.
-fn topological(plan: &norn_ir::RelationalPlan, out: &mut Vec<Diagnostic>) -> Option<Vec<String>> {
-    let before = out.len();
-    if plan.nodes.is_empty() || plan.nodes.len() > 256 {
-        out.push(finding(
-            codes::INVALID_PLAN,
-            "a relational plan has 1 to 256 nodes",
-            "/payload/calc/nodes",
-        ));
-        return None;
-    }
-    for (id, node) in &plan.nodes {
-        if !valid_name(id) {
-            out.push(finding(
-                codes::INVALID_PLAN,
-                format!("node id {id:?} must be a lower-case identifier"),
-                format!("/payload/calc/nodes/{}", pointer_token(id)),
-            ));
-        }
-        for input in node_inputs(node) {
-            if !plan.nodes.contains_key(input) {
-                out.push(finding(
-                    codes::INVALID_PLAN,
-                    format!("node {id:?} reads unknown node {input:?}"),
-                    format!("/payload/calc/nodes/{}", pointer_token(id)),
-                ));
-            }
-        }
-    }
-    if !plan.nodes.contains_key(&plan.output) {
-        out.push(finding(
-            codes::INVALID_PLAN,
-            format!("output node {:?} is not declared", plan.output),
-            "/payload/calc/output",
-        ));
-    }
-    if out.len() > before {
-        return None;
-    }
-    let mut order = Vec::new();
-    let mut state: BTreeMap<&str, bool> = BTreeMap::new();
-    let mut stack: Vec<(&str, bool)> = vec![(plan.output.as_str(), false)];
-    while let Some((id, expanded)) = stack.pop() {
-        if expanded {
-            state.insert(id, true);
-            order.push(id.to_owned());
-            continue;
-        }
-        match state.get(id) {
-            Some(true) => continue,
-            Some(false) => {
-                out.push(finding(
-                    codes::INVALID_PLAN,
-                    format!("node {id:?} is part of a cycle"),
-                    format!("/payload/calc/nodes/{}", pointer_token(id)),
-                ));
-                return None;
-            }
-            None => {}
-        }
-        state.insert(id, false);
-        stack.push((id, true));
-        let inputs = plan.nodes.get(id).map_or_default(node_inputs);
-        for input in inputs.into_iter().rev() {
-            match state.get(input) {
-                Some(true) => {}
-                Some(false) => {
-                    out.push(finding(
-                        codes::INVALID_PLAN,
-                        format!("node {input:?} is part of a cycle"),
-                        format!("/payload/calc/nodes/{}", pointer_token(input)),
-                    ));
-                    return None;
-                }
-                None => stack.push((input, false)),
-            }
-        }
-    }
-    for id in plan.nodes.keys() {
-        if !state.contains_key(id.as_str()) {
-            out.push(finding(
-                codes::INVALID_PLAN,
-                format!("node {id:?} does not contribute to the output"),
-                format!("/payload/calc/nodes/{}", pointer_token(id)),
-            ));
-        }
-    }
-    (out.len() == before).then_some(order)
 }
 
 struct Builder<'c, 'a> {

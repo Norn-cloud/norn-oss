@@ -517,3 +517,21 @@ pub(super) fn render_text_summary(outcomes: &[ScenarioOutcome]) -> String {
     );
     out
 }
+
+pub(super) fn check_question_result(
+    result: Result<RuntimeValue, Refusal>,
+    expect: &StepExpect,
+) -> Result<(), String> {
+    match result {
+        Err(refusal) => check_refusal(&refusal, expect),
+        Ok(answer) => {
+            reject_unexpected_success(expect)?;
+            if let Some(fields) = &expect.visibility.output_contains
+                && let Some(mismatch) = object_contains(&answer, fields)
+            {
+                return Err(mismatch);
+            }
+            Ok(())
+        }
+    }
+}

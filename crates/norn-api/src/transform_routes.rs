@@ -159,12 +159,23 @@ pub struct NornTransformPage {
 pub struct NornTransformMember {
     /// The input alias.
     pub input: String,
+    /// Authorized object identity for navigation through the governed object read route.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drill_to: Option<TransformDestination>,
     /// The object type.
     pub object_type: String,
     /// The object id.
     pub id: String,
     /// The version read.
     pub version: u64,
+}
+
+/// A destination for an ordinary, independently authorized object read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformDestination {
+    pub object_type: String,
+    pub id: String,
 }
 
 /// One row's lineage: the input rows it derives from.
@@ -691,6 +702,27 @@ pub fn get_transform_row_lineage<E: SqlEngine>(
                 .iter()
                 .map(|member| NornTransformMember {
                     input: member.alias.clone(),
+                    drill_to: evaluated
+                        .plan
+                        .drill_to
+                        .as_ref()
+                        .filter(|alias| *alias == &member.alias)
+                        .and_then(|_| {
+                            let row = crate::object_routes::get_queried_object(
+                                host,
+                                scope,
+                                actor,
+                                &member.object_type,
+                                &member.id,
+                                access,
+                            )
+                            .ok()?;
+                            let record = row.as_inner();
+                            (!record.withheld).then(|| TransformDestination {
+                                object_type: record.object_type.clone(),
+                                id: record.id.clone(),
+                            })
+                        }),
                     object_type: member.object_type.clone(),
                     id: member.id.clone(),
                     version: member.version,

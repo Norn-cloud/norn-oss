@@ -5417,6 +5417,7 @@ export interface components {
         };
         /** @description One input row a transform row derives from. */
         NornTransformMember: {
+            drillTo?: components["schemas"]["TransformDestination"] | null;
             /** @description The object id. */
             id: string;
             /** @description The input alias. */
@@ -6567,6 +6568,11 @@ export interface components {
              *     together (1 to 256 UTF-8 bytes, no control characters or outer whitespace).
              */
             traceId: string;
+        };
+        /** @description A destination for an ordinary, independently authorized object read. */
+        TransformDestination: {
+            id: string;
+            objectType: string;
         };
     };
     responses: never;

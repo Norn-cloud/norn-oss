@@ -22,7 +22,7 @@
   "crates/norn-api/src/privacy/source_grants.rs:ObjectRecord": 12,
   "crates/norn-api/src/privacy/source_grants.rs:QueryResult": 5,
   "crates/norn-api/src/privacy_guard.rs:ObjectRecord": 7,
-  "crates/norn-api/src/question_routes.rs:ObjectRecord": 10,
+  "crates/norn-api/src/question_routes.rs:ObjectRecord": 9,
   "crates/norn-api/src/question_routes.rs:QueryResult": 4,
   "crates/norn-api/src/question_routes/fork.rs:ObjectRecord": 2,
   "crates/norn-api/src/scenarios/diff.rs:QueryResult": 3,
@@ -30,7 +30,6 @@
   "crates/norn-api/src/transform_routes/clearance.rs:ObjectRecord": 2,
   "crates/norn-cell-do/src/analytics.rs:ObjectRecord": 2,
   "crates/norn-cell-do/src/policy.rs:ObjectRecord": 1,
-  "crates/norn-cell-do/src/questions.rs:ObjectRecord": 2,
   "crates/norn-cell-do/src/runs.rs:ObjectRecord": 4,
   "crates/norn-cell-do/src/runs.rs:QueryResult": 1,
   "crates/norn-cell-do/src/tenant/receipt_handles.rs:ObjectRecord": 2

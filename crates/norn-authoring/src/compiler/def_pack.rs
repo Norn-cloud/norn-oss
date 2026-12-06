@@ -31,6 +31,7 @@ const PACK_ARTIFACT_KINDS: &[&str] = &[
     "defined_concept",
     "labels",
     "model",
+    "derived",
 ];
 
 const PIN_MEMBERS: &[&str] = &["artifactId", "version", "kind"];

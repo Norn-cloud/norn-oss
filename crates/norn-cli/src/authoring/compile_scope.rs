@@ -20,7 +20,14 @@ pub(super) fn compile_with_project_scope(
     args: &CompileArgs,
     boundary_root: Option<&Path>,
 ) -> Result<String, AuthoringFailure> {
-    let mut budget = InvocationBudget::new();
+    compile_with_budget(args, boundary_root, &mut InvocationBudget::new())
+}
+
+pub(super) fn compile_with_budget(
+    args: &CompileArgs,
+    boundary_root: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<String, AuthoringFailure> {
     let target = open_source_target_pinned(&args.path).map_err(AuthoringFailure::Io)?;
     let start_dir = match &target {
         PinnedSourceTarget::Directory(dir) => dir,
@@ -47,7 +54,7 @@ pub(super) fn compile_with_project_scope(
         }
         _ => root_dir.display_path().to_path_buf(),
     };
-    let (org, env) = resolve_scope(args, app_root.is_some(), root_dir, &mut budget)?;
+    let (org, env) = resolve_scope(args, app_root.is_some(), root_dir, budget)?;
     validate_non_empty_scope("--org", &org)?;
     validate_non_empty_scope("--env", &env)?;
     let opts = CompileDirOptions {
@@ -73,12 +80,12 @@ pub(super) fn compile_with_project_scope(
             &display_path,
             opened,
             &opts,
-            &mut budget,
+            budget,
         ),
         PinnedSourceTarget::Directory(dir) => {
             let manifest =
-                read_norn_manifest_from_dir(&dir, &mut budget).map_err(AuthoringFailure::Io)?;
-            compile_directory_pinned(&dir, manifest.as_ref(), &opts, &mut budget)
+                read_norn_manifest_from_dir(&dir, budget).map_err(AuthoringFailure::Io)?;
+            compile_directory_pinned(&dir, manifest.as_ref(), &opts, budget)
         }
     }
 }

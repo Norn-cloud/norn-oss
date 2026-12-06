@@ -762,6 +762,7 @@ pub(crate) const fn pack_kind(kind: PackArtifactKind) -> ArtifactKind {
         PackArtifactKind::Law => ArtifactKind::Law,
         PackArtifactKind::DefinedConcept => ArtifactKind::DefinedConcept,
         PackArtifactKind::Labels => ArtifactKind::Labels,
+        PackArtifactKind::Derived => ArtifactKind::Derived,
         PackArtifactKind::Model => ArtifactKind::Model,
     }
 }

@@ -49,6 +49,7 @@ pub(crate) const CONNECTOR: &str = "@norn/authoring#Norn.connector";
 pub(crate) const MAPPING: &str = "@norn/authoring#Norn.mapping";
 pub(crate) const LAW: &str = "@norn/authoring#Norn.law";
 pub(crate) const SETTING: &str = "@norn/authoring#Norn.setting";
+pub(crate) const PROJECTION: &str = "@norn/authoring#Norn.projection";
 pub(crate) const TRANSFORM: &str = "@norn/authoring#Norn.transform";
 pub(crate) const EXAMPLE: &str = "@norn/authoring#Norn.example";
 pub(crate) const OBLIGATION: &str = "@norn/authoring#Norn.obligation";
@@ -137,6 +138,7 @@ pub(crate) fn is_definition_call(id: &str) -> bool {
             | CONNECTOR
             | LABELS
             | MODEL
+            | PROJECTION
             | TRANSFORM
             | SETTING
     )
@@ -188,7 +190,7 @@ pub struct CompiledExample {
 /// Retained cell definition (`Norn.approval`), admitted beside artifacts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RetainedDefinitionDoc {
-    /// Retained definition kind (currently `"approval"`).
+    /// Retained definition kind (`"approval"` or `"question"`).
     pub kind: String,
     /// Retained definition identifier.
     pub id: String,

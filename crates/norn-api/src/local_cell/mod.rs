@@ -148,8 +148,21 @@ fn provision_fresh_store(
     base: &[ArtifactEnvelope],
     clock_ms: u64,
 ) -> Result<CellStore<NativeEngine>, Refusal> {
-    let admitted: AdmittedSet =
-        kernel_set::admit_kernel_set(base).map_err(kernel_refusal_to_refusal)?;
+    for artifact in base {
+        if norn_checker::scope_conflict(&scope.as_scope_ref(), &artifact.scope).is_some() {
+            return Err(Refusal::invalid(format!(
+                "base artifact {} is outside the cell scope",
+                artifact.artifact_id
+            )));
+        }
+    }
+    kernel_set::admit_kernel_set(base).map_err(kernel_refusal_to_refusal)?;
+    let base_ids = base
+        .iter()
+        .map(|artifact| artifact.artifact_id.clone())
+        .collect();
+    let admitted: AdmittedSet = kernel_set::admit_kernel_set_with_base(base, &base_ids)
+        .map_err(kernel_refusal_to_refusal)?;
     let model = reopen_model(&admitted.canonical_set, Serving::ACTIONS)?;
     check_reopens(&model, &admitted.canonical_set, Serving::ACTIONS)?;
     let input = InstalledDefinitionInput {
@@ -254,13 +267,29 @@ impl LocalCell {
         scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
         let store = open_or_provision_store(engine, &scope, &base, clock_ms)?;
+        let host = DevHost::from_store(store, scope.clone(), responder)?;
+        let cell = Self::from_host(host, clock_ms)?;
+        if !packs.app_artifacts.is_empty() {
+            let expected = cell.active_definitions_version()?.unwrap_or(1);
+            let body = encode_apply_body(packs.app_artifacts, expected);
+            let scope_query = ScopeQuery {
+                org_id: Some(scope.org_id),
+                environment_id: Some(scope.environment_id),
+            };
+            let owner = LocalActor::owner(LOCAL_OWNER_ACTOR);
+            let _applied = cell.apply_definitions(&scope_query, Some(&owner), &body)?;
+        }
+        Ok(cell)
+    }
+
+    fn from_host(host: DevHost<NativeEngine>, clock_ms: u64) -> Result<Self, Refusal> {
         let policies: PolicySlot = Arc::new(RwLock::new(Arc::new(PolicySnapshot::default())));
         let policy = LocalPolicy {
-            scope: scope.clone(),
+            scope: host.scope().clone(),
             policies: Arc::clone(&policies),
         };
-        let disclosure = LocalDisclosure::for_scope(&scope);
-        let host = DevHost::from_store(store, scope.clone(), responder)?
+        let disclosure = LocalDisclosure::for_scope(host.scope());
+        let host = host
             .with_authorizer(policy)
             .with_pseudonym_secret(Some(&disclosure.handle_key));
         let kinds = DefinitionKinds::default()
@@ -275,16 +304,6 @@ impl LocalCell {
             definitions_epoch: RwLock::new(()),
         };
         cell.refresh_policies()?;
-        if !packs.app_artifacts.is_empty() {
-            let expected = cell.active_definitions_version()?.unwrap_or(1);
-            let body = encode_apply_body(packs.app_artifacts, expected);
-            let scope_query = ScopeQuery {
-                org_id: Some(scope.org_id),
-                environment_id: Some(scope.environment_id),
-            };
-            let owner = LocalActor::owner(LOCAL_OWNER_ACTOR);
-            let _applied = cell.apply_definitions(&scope_query, Some(&owner), &body)?;
-        }
         Ok(cell)
     }
 

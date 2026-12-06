@@ -4,7 +4,7 @@ import { envelope, type EnvelopeOptions } from "./envelope.ts"
 
 export const PACK_ARTIFACT_KINDS = [
   "entity", "relation", "action", "rule", "connector", "widget", "customization", "setting",
-  "business_pack", "policy", "source_schema", "mapping", "law", "defined_concept", "labels", "model",
+  "business_pack", "policy", "source_schema", "mapping", "law", "defined_concept", "labels", "model", "derived",
 ] as const
 export type PackArtifactKind = (typeof PACK_ARTIFACT_KINDS)[number]
 

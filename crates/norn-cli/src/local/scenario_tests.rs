@@ -69,6 +69,15 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult
     Ok(())
 }
 
+#[test]
+fn base_projection_answers_in_main_and_isolated_fork_after_extension_write() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/projection");
+    let mut args = args_for(vec![fixtures.join("stock.scenario.json")]);
+    args.pack.base.push(fixtures.join("events.ts"));
+    let output = execute_test(&args);
+    assert_eq!(output.exit_code, 0, "{output:?}");
+}
+
 fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOutput {
     execute_test_confined(&args_for(scenarios), root)
 }

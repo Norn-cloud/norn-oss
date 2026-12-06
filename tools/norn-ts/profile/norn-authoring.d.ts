@@ -1179,13 +1179,20 @@ declare module "@norn/authoring" {
         }
       | { readonly op: "union"; readonly inputs: ReadonlyArray<string>; readonly branch: string }
       | { readonly op: "dedupe"; readonly input: string; readonly key: ReadonlyArray<string>; readonly orderBy: ReadonlyArray<TransformOrder>; readonly keep: "first" | "last" }
-    function transform<const N extends { readonly [id: string]: TransformNode }>(meta: {
+    interface TransformSpec<N extends Readonly<Record<string, TransformNode>>> {
       readonly id: string
       readonly title: string
       readonly version: string
       readonly inputs: { readonly [alias: string]: TypeDefinition<any, any> }
       readonly nodes: N
       readonly output: keyof N & string
+    }
+    function transform<const N extends Readonly<Record<string, TransformNode>>>(meta: TransformSpec<N>): TransformDefinition
+    /** A derived view with optional retained questions and contributor navigation. */
+    function projection<const N extends Readonly<Record<string, TransformNode>>>(meta: TransformSpec<N> & {
+      readonly questions?: ReadonlyArray<QuestionDefinition>
+      /** Input alias whose disclosed contributors link to an independently authorized object read. */
+      readonly drillTo?: string
     }): TransformDefinition
 
     /** Opaque decision definition; the syntax compiler lowers the call. */
@@ -1448,7 +1455,7 @@ declare module "@norn/authoring" {
 
     type PackArtifactKind =
       | "entity" | "relation" | "action" | "rule" | "connector" | "widget" | "customization" | "setting"
-      | "business_pack" | "policy" | "source_schema" | "mapping" | "law" | "defined_concept" | "labels" | "model"
+      | "business_pack" | "policy" | "source_schema" | "mapping" | "law" | "defined_concept" | "labels" | "model" | "derived"
     interface PackPin {
       readonly artifactId: string
       readonly version: string
@@ -1456,7 +1463,7 @@ declare module "@norn/authoring" {
     }
     type PackHandleTag =
       | "NornType" | "NornInterface" | "NornVocabulary" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
-      | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
+      | "NornTransform" | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
       | "NornOntologyPack" | "NornPackLink" | "NornPack"
     type PackMember = { readonly _tag: PackHandleTag } | PackPin
     interface PackSpec {
@@ -1535,9 +1542,10 @@ declare module "@norn/authoring" {
       | { readonly kind: "webhook"; readonly resourceId: string; readonly eventType: string; readonly payloadPath: string }
       | { readonly kind: "csv_import"; readonly resourceId: string; readonly delimiter: "," | ";" | "\t"; readonly columns: ReadonlyArray<string> }
 
-    type ConnectorMapping =
-      | { readonly kind: "field"; readonly resourceId: string; readonly sourcePath: string; readonly targetObjectKind: string; readonly targetField: string }
-      | { readonly kind: "external_id"; readonly resourceId: string; readonly sourcePath: string; readonly targetObjectKind: string; readonly externalSource: string }
+    type ConnectorMappingTarget = { readonly into: TypeDefinition<any, any>; readonly targetObjectKind?: never } | { readonly targetObjectKind: string; readonly into?: never }
+    type ConnectorMapping = ConnectorMappingTarget & (
+      | { readonly kind: "field"; readonly resourceId: string; readonly sourcePath: string; readonly targetField: string }
+      | { readonly kind: "external_id"; readonly resourceId: string; readonly sourcePath: string; readonly externalSource: string })
 
     interface ConnectorSpec {
       readonly id: string
@@ -1546,6 +1554,19 @@ declare module "@norn/authoring" {
       readonly auth: ConnectorAuth
       readonly resources: ReadonlyArray<ConnectorResource>
       readonly mappings: ReadonlyArray<ConnectorMapping>
+      readonly commands?: ReadonlyArray<{
+        readonly action: ActionDefinition<any>
+        readonly operation: "submit" | "create" | "update" | "cancel"
+        readonly endpoint: string
+        readonly method: "GET" | "POST" | "PUT" | "DELETE"
+        readonly doctypes?: ReadonlyArray<string>
+        readonly bodyFields?: ReadonlyArray<string>
+        readonly fixedBody?: Readonly<Record<string, unknown>>
+        readonly idempotency?: Readonly<Record<string, unknown>>
+        readonly lifecycle?: Readonly<Record<string, unknown>>
+        readonly conflicts?: ReadonlyArray<Readonly<Record<string, unknown>>>
+        readonly mergeProfiles?: ReadonlyArray<Readonly<Record<string, unknown>>>
+      }>
       readonly cursor?: { readonly cursorId: string; readonly resourceId: string; readonly storageKey: string }
       readonly deadLetterPolicy?: { readonly maxFailures: number; readonly route: "ledger" | "queue" }
       /** Ordered feeds lower to the existing provider-neutral norn.poll/1 extension. */
@@ -1591,7 +1612,7 @@ declare module "@norn/authoring" {
       }>
     }
     interface ConnectorDefinition { readonly _tag: "NornConnector" }
-    /** Declarative read-only connector; host configuration supplies endpoints and secret resolution. */
+    /** Declarative connector; host configuration supplies endpoints and secret resolution. */
     function connector(meta: ConnectorSpec | CompactConnectorSpec): ConnectorDefinition
 
     /** Review state of a governed setting artifact (`SettingReviewState`). */

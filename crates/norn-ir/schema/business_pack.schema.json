@@ -922,7 +922,7 @@
       ]
     },
     "PackArtifactKind": {
-      "description": "Artifact kinds a composition pack may contain (not `derived`).",
+      "description": "Artifact kinds a composition pack may contain.",
       "oneOf": [
         {
           "type": "string",
@@ -964,6 +964,11 @@
           "description": "A typed predictive model (`ModelIR`).",
           "type": "string",
           "const": "model"
+        },
+        {
+          "description": "A derived relational view.",
+          "type": "string",
+          "const": "derived"
         }
       ]
     },

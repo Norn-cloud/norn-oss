@@ -1,0 +1,119 @@
+[
+  {
+    "irVersion": "0.1",
+    "artifactId": "warehouse.event.extension",
+    "kind": "entity",
+    "namespace": "warehouse",
+    "name": "Warehouse aisle",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [],
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "tenant.json"
+    },
+    "payload": {
+      "entityVersion": "2.0",
+      "objectTypeExtension": {
+        "namespace": "warehouse",
+        "target": "stock.Event",
+        "properties": [
+          {
+            "id": "warehouse__aisle",
+            "type": {
+              "kind": "text"
+            },
+            "constraints": {
+              "nullable": true
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "irVersion": "0.1",
+    "artifactId": "warehouse.record.action",
+    "kind": "action",
+    "namespace": "warehouse",
+    "name": "Record event",
+    "version": "1.0.0",
+    "lifecycle": "draft",
+    "scope": {
+      "orgId": "org_demo",
+      "environmentId": "dev"
+    },
+    "dependencies": [],
+    "provenance": {
+      "source": "authoring_sdk",
+      "sourcePath": "tenant.json"
+    },
+    "payload": {
+      "actionId": "warehouse.record",
+      "effectProgram": {
+        "entityArtifactId": "stock.Event.entity",
+        "entityArtifactVersion": "1.0.0",
+        "kind": "upsert_input_object",
+        "objectIdField": "event_id",
+        "objectKind": "stock.Event"
+      },
+      "idempotent": true,
+      "ledgered": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "number"
+          },
+          "warehouse__aisle": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "event_id",
+          "recorded_at",
+          "quantity",
+          "warehouse__aisle"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "event_id"
+        ]
+      },
+      "scopeRequired": [
+        "orgId",
+        "environmentId"
+      ],
+      "title": "Record event",
+      "writes": [
+        {
+          "change": "created",
+          "entityKind": "stock.Event"
+        },
+        {
+          "change": "modified",
+          "entityKind": "stock.Event"
+        }
+      ]
+    }
+  }
+]

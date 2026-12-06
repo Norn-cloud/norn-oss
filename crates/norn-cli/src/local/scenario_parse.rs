@@ -6,8 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use norn_api::local_cell::{FixtureDispatch, FixtureFault, LocalActor};
-use norn_api::uploads::PinnedIngestRequest;
+use norn_api::local_cell::LocalActor;
+mod fixtures;
+use fixtures::{parse_retain_step, parse_upload_step};
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use super::pack::{PackInput, read_runtime_json_file};
@@ -22,6 +23,8 @@ const MAX_SCENARIO_BYTES: &str = "16 MiB scenario file limit";
 const SCENARIO_HINT: &str = "Run 'norn test --schema' or 'norn test --help' for an example.";
 const PACK_EXAMPLE: &str = "Example: \"pack\": { \"source\": \"src/app.ts\" }.";
 const VALID_STEP_OPS: &[&str] = &[
+    "question",
+    "fork",
     "advance_clock",
     "defs",
     "plan",
@@ -264,10 +267,12 @@ pub(super) fn parse_step(
                 },
             )))
         }
+        "question" => Ok(ScenarioStep::Question(parse_question_step(obj, ctx)?)),
+        "fork" => parse_fork_step(obj, ctx),
         "defs" => parse_defs_step(obj, ctx),
         "plan" => parse_plan_step(obj, base_dir, ctx),
         "apply" => parse_apply_step(obj, base_dir, ctx),
-        "action" => parse_action_step(obj, ctx),
+        "action" => parse_action_step(obj, ctx).map(ScenarioStep::Action),
         "get_object" => parse_get_object_step(obj, ctx),
         "list_objects" => parse_list_objects_step(obj, ctx),
         "retain_function_receipt" => parse_retain_step(obj, ctx),
@@ -372,7 +377,7 @@ fn parse_apply_step(
     })))
 }
 
-fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<Box<ActionStep>, String> {
     let allowed = [
         "op",
         "actionId",
@@ -427,7 +432,7 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         "version",
         "outputContains",
     ];
-    Ok(ScenarioStep::Action(Box::new(ActionStep {
+    Ok(Box::new(ActionStep {
         action_id: req_string(obj, "actionId", ctx)?,
         idempotency_key: req_string(obj, "idempotencyKey", ctx)?,
         actor: parse_opt_actor(obj, ctx)?,
@@ -437,201 +442,7 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Str
         receipt_inputs,
         upload_inputs,
         expect: parse_expect(obj, &expect_keys, ctx)?,
-    })))
-}
-
-fn parse_upload_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
-    reject_unknown_keys(
-        obj,
-        &[
-            "op",
-            "actor",
-            "org",
-            "env",
-            "fileName",
-            "contentType",
-            "sha256",
-            "text",
-            "base64",
-            "file",
-            "as",
-            "mapping",
-            "mappingSha256",
-            "dataset",
-            "source",
-            "connectorInstance",
-            "sourceVersion",
-            "idColumn",
-            "expect",
-        ],
-        ctx,
-    )?;
-    let fixture = match (
-        opt_string(obj, "text", ctx)?,
-        opt_string(obj, "base64", ctx)?,
-        opt_string(obj, "file", ctx)?,
-    ) {
-        (Some(text), None, None) => UploadFixture::Text(text),
-        (None, Some(encoded), None) => UploadFixture::Base64(encoded),
-        (None, None, Some(path)) => UploadFixture::File(PathBuf::from(path)),
-        _ => {
-            return Err(format!(
-                "{ctx}: upload needs exactly one of `text`, `base64` or `file`"
-            ));
-        }
-    };
-    let sha256 = req_string(obj, "sha256", ctx)?;
-    if !is_lower_hex_sha256(&sha256) {
-        return Err(format!("{ctx}: `sha256` must be 64 lowercase hex digits"));
-    }
-    let bind = opt_string(obj, "as", ctx)?;
-    if bind.as_deref() == Some("") {
-        return Err(format!("{ctx}: upload binding `as` must be nonempty"));
-    }
-    let ingest = parse_upload_ingest(obj, &sha256, ctx)?;
-    Ok(ScenarioStep::Upload(Box::new(UploadStep {
-        actor: parse_opt_actor(obj, ctx)?,
-        scope: parse_step_scope(obj, ctx)?,
-        file_name: req_string(obj, "fileName", ctx)?,
-        content_type: req_string(obj, "contentType", ctx)?,
-        fixture,
-        sha256,
-        bind,
-        ingest,
-        expect: parse_expect(
-            obj,
-            &["ok", "refusalCode", "diagnosticCode", "outputContains"],
-            ctx,
-        )?,
-    })))
-}
-
-fn is_lower_hex_sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn parse_upload_ingest(
-    obj: &RuntimeObject,
-    sha256: &str,
-    ctx: &str,
-) -> Result<Option<PinnedIngestRequest>, String> {
-    let mapping = opt_string(obj, "mapping", ctx)?;
-    let mapping_sha256 = opt_string(obj, "mappingSha256", ctx)?;
-    let dataset = opt_string(obj, "dataset", ctx)?;
-    let source = opt_string(obj, "source", ctx)?;
-    let connector_instance = opt_string(obj, "connectorInstance", ctx)?;
-    let source_version = opt_string(obj, "sourceVersion", ctx)?;
-    let id_column = opt_string(obj, "idColumn", ctx)?;
-    let Some(mapping) = mapping else {
-        if mapping_sha256.is_some()
-            || dataset.is_some()
-            || source.is_some()
-            || connector_instance.is_some()
-            || source_version.is_some()
-            || id_column.is_some()
-        {
-            return Err(format!(
-                "{ctx}: upload ingest options (`dataset`, `source`, `connectorInstance`, `mappingSha256`, `sourceVersion`, `idColumn`) require `mapping`"
-            ));
-        }
-        return Ok(None);
-    };
-    if mapping.trim().is_empty() {
-        return Err(format!("{ctx}: `mapping` must be nonempty"));
-    }
-    if let Some(pin) = &mapping_sha256
-        && !is_lower_hex_sha256(pin)
-    {
-        return Err(format!(
-            "{ctx}: `mappingSha256` must be 64 lowercase hex digits"
-        ));
-    }
-    Ok(Some(PinnedIngestRequest {
-        mapping,
-        mapping_sha256,
-        dataset,
-        source,
-        connector_instance,
-        sha256: Some(sha256.to_owned()),
-        source_version,
-        id_column,
     }))
-}
-
-fn parse_retain_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
-    let allowed = [
-        "op",
-        "as",
-        "commandId",
-        "runId",
-        "authority",
-        "manifest",
-        "inputs",
-        "pins",
-        "deadlineMs",
-        "result",
-        "fault",
-        "expect",
-    ];
-    reject_unknown_keys(obj, &allowed, ctx)?;
-    let command_id = req_string(obj, "commandId", ctx)?;
-    let fault = opt_string(obj, "fault", ctx)?
-        .map(|name| {
-            FixtureFault::parse(&name).ok_or_else(|| {
-                format!(
-                    "{ctx}: unknown `fault` `{name}`. Valid faults: {}",
-                    FixtureFault::NAMES.join(", ")
-                )
-            })
-        })
-        .transpose()?;
-    let result = opt_object(obj, "result", ctx)?.ok_or_else(|| {
-        format!(
-            "{ctx}: `result` is required: the summary the fixture executor reports. {SCENARIO_HINT}"
-        )
-    })?;
-    Ok(ScenarioStep::RetainFunctionReceipt(Box::new(
-        RetainReceiptStep {
-            bind: opt_string(obj, "as", ctx)?,
-            dispatch: FixtureDispatch {
-                run_id: opt_string(obj, "runId", ctx)?.unwrap_or_else(|| command_id.clone()),
-                command_id,
-                authority: req_string(obj, "authority", ctx)?,
-                manifest: req_string(obj, "manifest", ctx)?,
-                inputs: opt_object(obj, "inputs", ctx)?.unwrap_or_default(),
-                pins: parse_pins(obj, ctx)?,
-                deadline_ms: opt_u64(obj, "deadlineMs", ctx)?
-                    .unwrap_or(DEFAULT_RECEIPT_DEADLINE_MS),
-                result,
-                fault,
-            },
-            expect: parse_expect(obj, &["ok", "refusalCode", "diagnosticCode"], ctx)?,
-        },
-    )))
-}
-
-fn parse_pins(obj: &RuntimeObject, ctx: &str) -> Result<Vec<(String, String)>, String> {
-    let Some(val) = obj.get("pins") else {
-        return Ok(Vec::new());
-    };
-    let items = val
-        .as_array()
-        .ok_or_else(|| format!("{ctx}: `pins` must be an array of `type`/`id` objects"))?;
-    items
-        .iter()
-        .enumerate()
-        .map(|(idx, item)| {
-            let pin_ctx = format!("{ctx}.pins[{idx}]");
-            let pin = item
-                .as_object()
-                .ok_or_else(|| format!("{pin_ctx}: must be a JSON object"))?;
-            reject_unknown_keys(pin, &["type", "id"], &pin_ctx)?;
-            Ok((
-                req_string(pin, "type", &pin_ctx)?,
-                req_string(pin, "id", &pin_ctx)?,
-            ))
-        })
-        .collect()
 }
 
 fn parse_get_object_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
@@ -974,4 +785,62 @@ fn opt_object(obj: &RuntimeObject, key: &str, ctx: &str) -> Result<Option<Runtim
                 .ok_or_else(|| format!("{ctx}: `{key}` must be a JSON object"))
         })
         .transpose()
+}
+
+fn parse_fork_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    reject_unknown_keys(obj, &["op", "world", "atCommit", "steps"], ctx)?;
+    let nodes = obj
+        .get("steps")
+        .and_then(RuntimeValue::as_array)
+        .ok_or_else(|| format!("{ctx}: steps must be an array"))?;
+    if nodes.is_empty() || nodes.len() > norn_api::scenarios::MAX_SCENARIO_CALLS {
+        return Err(format!("{ctx}: a fork needs 1 to 256 steps"));
+    }
+    let mut steps = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let context = format!("{ctx}.steps[{index}]");
+        let fields = node
+            .as_object()
+            .ok_or_else(|| format!("{context}: expected a step"))?;
+        steps.push(match fields.get("op").and_then(RuntimeValue::as_str) {
+            Some("action") => {
+                super::scenario::ForkStep::Action(parse_action_step(fields, &context)?)
+            }
+            Some("question") => {
+                super::scenario::ForkStep::Question(parse_question_step(fields, &context)?)
+            }
+            _ => return Err(format!("{context}: expected a fork action or question")),
+        });
+    }
+    Ok(ScenarioStep::Fork {
+        world: req_string(obj, "world", ctx)?,
+        at_commit: opt_u64(obj, "atCommit", ctx)?,
+        steps,
+    })
+}
+
+fn parse_question_step(
+    obj: &RuntimeObject,
+    ctx: &str,
+) -> Result<Box<super::scenario::QuestionStep>, String> {
+    reject_unknown_keys(
+        obj,
+        &["op", "actor", "org", "env", "question", "expect"],
+        ctx,
+    )?;
+    let question = obj
+        .get("question")
+        .filter(|q| q.as_str().is_some() || q.as_object().is_some())
+        .ok_or_else(|| format!("{ctx}: question requires a retained name or QuestionIR"))?
+        .clone();
+    Ok(Box::new(super::scenario::QuestionStep {
+        question,
+        actor: parse_opt_actor(obj, ctx)?,
+        scope: parse_step_scope(obj, ctx)?,
+        expect: parse_expect(
+            obj,
+            &["ok", "refusalCode", "diagnosticCode", "outputContains"],
+            ctx,
+        )?,
+    }))
 }

@@ -18475,6 +18475,17 @@
           "version"
         ],
         "properties": {
+          "drillTo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TransformDestination",
+                "description": "Authorized object identity for navigation through the governed object read route."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "description": "The object id."
@@ -21101,6 +21112,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "TransformDestination": {
+        "type": "object",
+        "description": "A destination for an ordinary, independently authorized object read.",
+        "required": [
+          "objectType",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          }
+        }
       }
     },
     "securitySchemes": {

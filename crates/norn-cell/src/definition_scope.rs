@@ -398,9 +398,9 @@ fn nullable(id: &str, property_type: PropertyType) -> Property {
 /// inputs, [`kernel_record_types_recording_principal_inputs`]), and only
 /// shared property types the
 /// set declares identically. As at provisioning, a set may declare neither a
-/// reserved kernel name nor an object type extension, which a cell model
-/// does not project.
+/// reserved kernel name nor a model member absent from its admitted definitions.
 fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
+    let mut extensions = Vec::new();
     let (mut objects, mut interfaces, mut properties) =
         (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for artifact in artifacts
@@ -436,15 +436,11 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
                     .into_iter()
                     .map(|def| (def.name.0.clone(), def)),
             ),
-            EntityRoot::V2Extension(_) => {
-                return Err(refused(format!(
-                    "{:?} extends an object type, which a cell model does not project",
-                    artifact.artifact_id
-                )));
-            }
+            EntityRoot::V2Extension(root) => extensions.push(root.object_type_extension),
             EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
         }
     }
+    Model::apply_extensions(objects.values_mut(), extensions)?;
     let kernel = kernel_record_types();
     let recording = kernel_record_types_recording_principal_inputs();
     let function_command = function_command_record_type();

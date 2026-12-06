@@ -79,6 +79,7 @@
     "`@norn/authoring#Norn.example`",
     "`@norn/authoring#Norn.labels`",
     "`@norn/authoring#Norn.model`",
+    "`@norn/authoring#Norn.projection`",
     "`@norn/authoring#Norn.transform`",
     "`@norn/authoring#Norn.setting`",
     "`@norn/authoring#Norn.decimal`",

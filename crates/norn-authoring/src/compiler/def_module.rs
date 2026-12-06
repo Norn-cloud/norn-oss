@@ -11,8 +11,8 @@ use super::def_helpers::{
     ACCESS, ACTION, AGENT, APPROVAL, COMMITMENT, CONNECTOR, CompiledExample, DASHBOARD, DECISION,
     DefinitionCompiler, DefinitionSource, ECONOMIC_EVENT, FLOW, INTERFACE, LABELS, LAW, LoweredDef,
     MAPPING, MARKINGS, MODEL, NORM_MEMBERS, OBJECT_TYPES, OBSERVATION, ONTOLOGY_PACK, PACK,
-    PACK_LINK, QUESTION, RESOURCE, RetainedDefinitionDoc, SETTING, SOURCE_SCHEMA, TRANSFORM, TYPE,
-    VOCABULARY, is_definition_call, is_norm_call, object_type_auto_interface,
+    PACK_LINK, PROJECTION, QUESTION, RESOURCE, RetainedDefinitionDoc, SETTING, SOURCE_SCHEMA,
+    TRANSFORM, TYPE, VOCABULARY, is_definition_call, is_norm_call, object_type_auto_interface,
 };
 use super::types::{CompileError, EnvelopeOptions, diagnostic_for_node};
 use super::value_schema::ExpansionBudget;
@@ -197,6 +197,45 @@ impl DefinitionCompiler<'_> {
             return Ok(());
         }
         let artifacts = self.expand_definition(checker, expansion, &id, init, options)?;
+        if id == PROJECTION {
+            let Some(&meta) = init.as_call_expression().arguments().nodes().first() else {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "expected projection metadata",
+                    init,
+                ));
+            };
+            let meta = self.record(checker, meta)?;
+            if let Some(questions) = meta.get("questions") {
+                let mut names = acc.retained.iter().map(|doc| doc.id.clone()).collect();
+                for handle in self.list(checker, questions)? {
+                    let call = self.deref(checker, handle)?;
+                    if call.kind() != Kind::CallExpression
+                        || self.call_id(checker, call).as_deref() != Some(QUESTION)
+                    {
+                        return Err(CompileError::new(
+                            "NORN-FLOW-LITERAL",
+                            "expected a Norn.question handle",
+                            handle,
+                        ));
+                    }
+                    let payload =
+                        self.compile_one_question(checker, expansion, call, &mut names)?;
+                    let name = payload
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            CompileError::new("NORN-FLOW-LITERAL", "question needs a name", handle)
+                        })?
+                        .to_owned();
+                    acc.retained.push(RetainedDefinitionDoc {
+                        kind: "question".into(),
+                        id: name,
+                        payload,
+                    });
+                }
+            }
+        }
         acc.def_count = acc.def_count.saturating_add(1);
         for (artifact, at) in artifacts {
             if let Some(at) = at {
@@ -292,7 +331,7 @@ impl DefinitionCompiler<'_> {
             CONNECTOR => self.compile_connector(checker, expansion, call, options),
             MAPPING => self.compile_mapping(checker, expansion, call, options),
             LAW => self.compile_law(checker, expansion, call, options),
-            TRANSFORM => self.compile_transform(checker, expansion, call, options),
+            TRANSFORM | PROJECTION => self.compile_transform(checker, expansion, call, options),
             SETTING => self.compile_setting(checker, expansion, call, options),
             LABELS => self.compile_labels(checker, expansion, call, options),
             MODEL => self.compile_model(checker, expansion, call, options),

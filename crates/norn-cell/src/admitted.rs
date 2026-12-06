@@ -14,7 +14,8 @@
 //! by construction. Fail-closed semantics are unchanged: a catalog built any
 //! other way without guards still refuses.
 
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactPayload, EntityRoot};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactPayload, EntityRoot, ObjectTypeDef};
+use std::collections::BTreeMap;
 
 use crate::error::CellError;
 use crate::model::Model;
@@ -56,6 +57,7 @@ impl AdmittedDefinitions {
     pub fn from_envelopes(artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
         let (mut types, mut interfaces, mut property_types, mut actions) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut extensions = Vec::new();
         for artifact in artifacts {
             match &artifact.payload {
                 ArtifactPayload::Entity(entity) => {
@@ -68,9 +70,10 @@ impl AdmittedDefinitions {
                         EntityRoot::V2PropertyTypes(root) => {
                             property_types.extend(root.property_types);
                         }
-                        EntityRoot::V2Extension(_)
-                        | EntityRoot::V2Markings(_)
-                        | EntityRoot::V1(_) => {}
+                        EntityRoot::V2Extension(root) => {
+                            extensions.push(root.object_type_extension);
+                        }
+                        EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
                     }
                 }
                 ArtifactPayload::Action(_) => actions.push(AdmittedAction {
@@ -95,6 +98,7 @@ impl AdmittedDefinitions {
                 | ArtifactPayload::Model(_) => {}
             }
         }
+        Model::apply_extensions(&mut types, extensions)?;
         types.extend(crate::kernel_record_types());
         let needs_function_receipts = actions.iter().any(|action| {
             matches!(
@@ -209,4 +213,35 @@ pub(crate) fn check_candidate_law_support(
         }
     }
     findings
+}
+
+impl Model {
+    /// Attach admitted extension members to their owning type before projecting storage.
+    /// Subtypes inherit those members through the normal type hierarchy.
+    ///
+    /// # Errors
+    /// An extension names a target outside this cell's definitions.
+    pub fn apply_extensions<'a>(
+        objects: impl IntoIterator<Item = &'a mut ObjectTypeDef>,
+        extensions: Vec<norn_ir::ObjectTypeExtension>,
+    ) -> Result<(), CellError> {
+        if extensions.is_empty() {
+            return Ok(());
+        }
+        let mut targets: BTreeMap<_, _> = objects
+            .into_iter()
+            .map(|ty| (ty.name.clone(), ty))
+            .collect();
+        for extension in extensions {
+            let Some(target) = targets.get_mut(&extension.target) else {
+                return Err(CellError::DefinitionReceiptInvalid(format!(
+                    "missing extension target {}",
+                    extension.target.as_str()
+                )));
+            };
+            target.properties.extend(extension.properties);
+            target.links.extend(extension.links);
+        }
+        Ok(())
+    }
 }

@@ -222,6 +222,7 @@
     { "symbol": "@norn/authoring#Norn.example", "probe": "norn.Norn.example", "row": "ontology", "use": "call", "context": "definition", "note": "A checked case of a law or norm, run by norn check with the checker's law semantics (LAW-EXAMPLE-1)" },
     { "symbol": "@norn/authoring#Norn.labels", "probe": "norn.Norn.labels", "row": "ontology", "use": "call", "context": "definition", "note": "A standalone labels catalog: a tenant or locale pack labels definitions another layer owns (LABEL-LOCALE-1)" },
     { "symbol": "@norn/authoring#Norn.model", "probe": "norn.Norn.model", "row": "ontology", "use": "call", "context": "definition", "note": "ModelIR: a typed predictive model whose internals stay opaque" },
+    { "symbol": "@norn/authoring#Norn.projection", "probe": "norn.Norn.projection", "row": "ontology", "use": "call", "context": "definition", "note": "A pack-pinnable relational view with retained questions" },
     { "symbol": "@norn/authoring#Norn.transform", "probe": "norn.Norn.transform", "row": "ontology", "use": "call", "context": "definition", "note": "ViewIR v1: a typed relational transform; the Rust checker admits its plan" },
     { "symbol": "@norn/authoring#Norn.setting", "probe": "norn.Norn.setting", "row": "ontology", "use": "call", "context": "definition", "note": "SettingIR: effective-dated governed configuration parameter (PARAM-EXACT-1)" },
     { "symbol": "@norn/authoring#Norn.decimal", "probe": "norn.Norn.decimal", "row": "schema", "use": "call", "context": "definition", "note": "Norn value type: exact decimal with a declared scale (EntityIR `decimal`); Effect has no exact fixed-scale number" },
@@ -364,7 +365,6 @@
   "reservedIntrinsics": {
     "Norn.relation": "deferred (v1 declares links inline in Norn.type)",
     "Norn.lifecycle": "deferred (v1 declares lifecycles inline in Norn.type)",
-    "Norn.connector": "deferred",
     "Norn.task": "deferred"
   },
   "rejectedConstructs": [

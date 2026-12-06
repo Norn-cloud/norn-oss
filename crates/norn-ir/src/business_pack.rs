@@ -278,7 +278,7 @@ pub struct PackArtifactRef {
     pub additional: JsonObject,
 }
 
-/// Artifact kinds a composition pack may contain (not `derived`).
+/// Artifact kinds a composition pack may contain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PackArtifactKind {
@@ -303,6 +303,8 @@ pub enum PackArtifactKind {
     Labels,
     /// A typed predictive model (`ModelIR`).
     Model,
+    /// A derived relational view.
+    Derived,
 }
 
 /// An ontology pack: a closed-world, semantic-only ontology profile.

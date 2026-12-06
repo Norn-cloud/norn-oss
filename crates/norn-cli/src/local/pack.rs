@@ -12,7 +12,7 @@ use clap::Parser as _;
 use norn_ir::RuntimeValue;
 use serde_json::value::RawValue;
 
-use crate::authoring::{AuthoringFailure, compile_source_artifacts};
+use crate::authoring::{AuthoringFailure, compile_local_pack};
 #[cfg(unix)]
 use crate::cell::{read_file_bounded, read_open_json_dir};
 use crate::cell::{read_file_or_json_dir_bounded, read_regular_file_bounded};
@@ -50,6 +50,7 @@ pub(crate) enum PackInput {
 /// reserved `core.*`/`std.*` namespaces.
 #[derive(Debug, Default)]
 pub(crate) struct LoadedPacks {
+    pub(crate) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
     pub(crate) base_artifacts: Vec<Box<RawValue>>,
     pub(crate) app_artifacts: Vec<Box<RawValue>>,
 }
@@ -82,6 +83,7 @@ fn load_json_artifacts_budgeted(
 }
 
 fn load_source_artifacts_budgeted(
+    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
     path: &Path,
     scope: &PackScope<'_>,
     budget: &mut u64,
@@ -92,15 +94,20 @@ fn load_source_artifacts_budgeted(
             path.display()
         )));
     }
-    let compiled = match scope.boundary_root {
-        None => compile_source_artifacts(path, scope.org, scope.env)?,
-        Some(root) => compile_source_confined(path, scope.org, scope.env, root)?,
-    };
+    let (compiled, retained) =
+        compile_source_pack(path, scope.org, scope.env, scope.boundary_root)?;
+    for doc in retained {
+        let bytes = norn_ir::canonical::canonical_json_of(&doc)
+            .map_err(|e| PackLoadError::Io(e.to_string()))?;
+        charge_budget(budget, bytes.len(), path)?;
+        questions.push(doc);
+    }
     charge_budget(budget, compiled.len(), path)?;
     parse_raw_artifact_list(&compiled, path)
 }
 
 fn load_auto_pack_budgeted(
+    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
     path: &Path,
     scope: &PackScope<'_>,
     budget: &mut u64,
@@ -111,7 +118,7 @@ fn load_auto_pack_budgeted(
         is_authoring_target(path)?
     };
     if authoring {
-        load_source_artifacts_budgeted(path, scope, budget)
+        load_source_artifacts_budgeted(questions, path, scope, budget)
     } else {
         load_json_artifacts_budgeted(path, scope, budget)
     }
@@ -180,9 +187,10 @@ fn load_layers(
 ) -> Result<LoadedPacks, PackLoadError> {
     let mut budget = total_budget;
     let mut base_artifacts = Vec::new();
+    let mut questions = Vec::new();
     let mut seen_base_ids = BTreeSet::new();
     for base_path in base_paths {
-        let loaded = load_auto_pack_budgeted(base_path, scope, &mut budget)?;
+        let loaded = load_auto_pack_budgeted(&mut questions, base_path, scope, &mut budget)?;
         for raw in loaded {
             let Some(id) = artifact_id_of(&raw) else {
                 return Err(PackLoadError::Io(format!(
@@ -201,10 +209,13 @@ fn load_layers(
     }
     let app_artifacts = match app_pack {
         None => Vec::new(),
-        Some(PackInput::Source(path)) => load_source_artifacts_budgeted(path, scope, &mut budget)?,
+        Some(PackInput::Source(path)) => {
+            load_source_artifacts_budgeted(&mut questions, path, scope, &mut budget)?
+        }
         Some(PackInput::Artifacts(path)) => load_json_artifacts_budgeted(path, scope, &mut budget)?,
     };
     Ok(LoadedPacks {
+        questions,
         base_artifacts,
         app_artifacts,
     })
@@ -224,7 +235,9 @@ pub(crate) fn load_pack_input(
         boundary_root,
     };
     match input {
-        PackInput::Source(path) => load_source_artifacts_budgeted(path, &scope, &mut budget),
+        PackInput::Source(path) => {
+            load_source_artifacts_budgeted(&mut Vec::new(), path, &scope, &mut budget)
+        }
         PackInput::Artifacts(path) => load_json_artifacts_budgeted(path, &scope, &mut budget),
     }
 }
@@ -232,12 +245,12 @@ pub(crate) fn load_pack_input(
 /// Compile `.ts` sources through the real `norn compile` handler confined inside
 /// `boundary_root`: TypeScript imports, `tools/norn-ts` discovery and the zero-CI walk never
 /// look outside it.
-fn compile_source_confined(
+fn compile_source_pack(
     path: &Path,
     org: &str,
     env: &str,
-    boundary_root: &Path,
-) -> Result<String, PackLoadError> {
+    boundary_root: Option<&Path>,
+) -> Result<(String, Vec<norn_authoring::RetainedDefinitionDoc>), PackLoadError> {
     let argv: [OsString; 6] = [
         "norn".into(),
         "compile".into(),
@@ -253,18 +266,7 @@ fn compile_source_confined(
             "internal: `norn compile` arguments did not parse as compile".to_owned(),
         ));
     };
-    let output = crate::authoring::execute_compile_confined(&compile_args, boundary_root);
-    match output.exit_code {
-        0 => Ok(output.stdout),
-        1 => Err(PackLoadError::Diagnostics(output.stdout)),
-        _ => Err(PackLoadError::Io(
-            output
-                .stderr
-                .strip_prefix("norn: ")
-                .unwrap_or(&output.stderr)
-                .to_owned(),
-        )),
-    }
+    compile_local_pack(&compile_args, boundary_root).map_err(Into::into)
 }
 
 /// Build the exact JSON body for `POST /v1/cell/definitions:plan` or `:apply`
