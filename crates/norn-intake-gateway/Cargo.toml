@@ -1,0 +1,24 @@
+[package]
+name = "norn-intake-gateway"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Cloudflare AI Gateway multimodal WhatsApp group intake with membership-bounded scope"
+
+[dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+jiff = { version = "0.2.37", default-features = false, features = ["std"] }
+norn-authz = { path = "../norn-authz" }
+norn-canonical = { path = "../norn-canonical" }
+norn-ir = { path = "../norn-ir" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+sha2 = "0.10.9"
+thiserror = "2.0.20"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+url = { version = "2.5.8", default-features = false, features = ["std"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true
