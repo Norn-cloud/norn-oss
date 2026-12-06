@@ -489,9 +489,14 @@ fn advisory(
 pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<RefusalDiagnostic> {
     let mut diagnostics = Vec::new();
     for report in verification {
-        let Some(checks) = report.get("checks") else { continue };
+        let Some(checks) = report.get("checks") else {
+            continue;
+        };
         let scope = report.get("scope").unwrap_or(&serde_json::Value::Null);
-        if let Some(row) = checks.get("governance").filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("invalid")) {
+        if let Some(row) = checks
+            .get("governance")
+            .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("invalid"))
+        {
             diagnostics.push(advisory(
                 "governance",
                 "invalid",
@@ -499,7 +504,13 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
                 scope,
             ));
         }
-        if let Some(row) = checks.get("dependencyMarkings").filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("incomplete")).and_then(|row|row.get("diagnostic")) {
+        if let Some(row) = checks
+            .get("dependencyMarkings")
+            .filter(|row| {
+                row.get("status").and_then(serde_json::Value::as_str) == Some("incomplete")
+            })
+            .and_then(|row| row.get("diagnostic"))
+        {
             diagnostics.push(advisory(
                 "dependencyMarkings",
                 "incomplete",
@@ -538,7 +549,10 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
             ("ontologyLint", &["findings"][..]),
         ] {
             for key in sources {
-                let Some(items) = checks.get(engine).and_then(|r| r.get(*key)).and_then(serde_json::Value::as_array)
+                let Some(items) = checks
+                    .get(engine)
+                    .and_then(|r| r.get(*key))
+                    .and_then(serde_json::Value::as_array)
                     .filter(|items| !items.is_empty())
                 else {
                     continue;
@@ -547,8 +561,17 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
                     let active: Vec<_> = items
                         .iter()
                         .filter(|item| {
-                            if *key == "nonTrivialDuplicates" {return item.get("waived").and_then(serde_json::Value::as_bool) != Some(true);}
-                            ["markedReadableTypes","unreviewedIrreversibleActions"].iter().any(|field| item.get(*field).and_then(serde_json::Value::as_array).is_some_and(|rows| !rows.is_empty()))
+                            if *key == "nonTrivialDuplicates" {
+                                return item.get("waived").and_then(serde_json::Value::as_bool)
+                                    != Some(true);
+                            }
+                            ["markedReadableTypes", "unreviewedIrreversibleActions"]
+                                .iter()
+                                .any(|field| {
+                                    item.get(*field)
+                                        .and_then(serde_json::Value::as_array)
+                                        .is_some_and(|rows| !rows.is_empty())
+                                })
                         })
                         .cloned()
                         .collect();
@@ -560,12 +583,22 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
                 }
             }
         }
-        if let Some(grades) = checks.get("derivedChecks").and_then(serde_json::Value::as_array) {
+        if let Some(grades) = checks
+            .get("derivedChecks")
+            .and_then(serde_json::Value::as_array)
+        {
             for grade in grades {
-                if let Some(items) = grade.get("findings").and_then(serde_json::Value::as_array).filter(|rows| !rows.is_empty()) {
+                if let Some(items) = grade
+                    .get("findings")
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|rows| !rows.is_empty())
+                {
                     diagnostics.push(advisory(
                         "derivedChecks",
-                        grade.get("subject").and_then(serde_json::Value::as_str).unwrap_or("findings"),
+                        grade
+                            .get("subject")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("findings"),
                         items,
                         scope,
                     ));
@@ -627,7 +660,8 @@ pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
                 };
                 if kind == "question" {
                     check(&value)?;
-                } else if let Some(tiles) = value.get("tiles").and_then(serde_json::Value::as_array) {
+                } else if let Some(tiles) = value.get("tiles").and_then(serde_json::Value::as_array)
+                {
                     for q in tiles.iter().filter_map(|t| t.get("question")) {
                         check(q)?;
                     }

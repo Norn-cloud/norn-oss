@@ -57,7 +57,9 @@ impl Checks<'_> {
     }
 
     fn overlap(&mut self, left: &str, right: &str, at: &str) -> bool {
-        if left.len().saturating_add(right.len()) > 4096 {return false;}
+        if left.len().saturating_add(right.len()) > 4096 {
+            return false;
+        }
         let pair = (left.to_owned(), right.to_owned());
         if let Some(result) = self.overlaps.get(&pair) {
             return *result;
@@ -109,23 +111,47 @@ impl Checks<'_> {
         }
     }
 
-    fn required_guards<'a>(&mut self, expressions: impl Iterator<Item=&'a str>, at: &str) -> String {
-        use crate::structural::{CanonicalNormalizer,RelationProver,SemanticRelation,StructuralEvidenceLevel};
-        let guards:Vec<_>=expressions.collect();
-        let combined=conjunction(guards.iter().copied());
-        let before=self.out.len();
-        self.dead(&combined,at);
-        if self.out.len()!=before || guards.len()>16 {return combined;}
-        let predicates:Vec<_>=guards.iter().filter(|g| g.len()<=4096).map(|g| CanonicalNormalizer::normalize(g)).collect();
-        for (i,p) in predicates.iter().enumerate() {
+    fn required_guards<'a>(
+        &mut self,
+        expressions: impl Iterator<Item = &'a str>,
+        at: &str,
+    ) -> String {
+        use crate::structural::{
+            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
+        };
+        let guards: Vec<_> = expressions.collect();
+        let combined = conjunction(guards.iter().copied());
+        let before = self.out.len();
+        self.dead(&combined, at);
+        if self.out.len() != before || guards.len() > 16 {
+            return combined;
+        }
+        let predicates: Vec<_> = guards
+            .iter()
+            .filter(|g| g.len() <= 4096)
+            .map(|g| CanonicalNormalizer::normalize(g))
+            .collect();
+        for (i, p) in predicates.iter().enumerate() {
             for q in predicates.iter().take(i) {
-                let names=p.var_map.keys().chain(q.var_map.keys());
-                let boolean=names.clone().all(|v|self.boolean_fields.contains(v));
-                let integer=names.clone().all(|v|self.integer_fields.contains(v));
-                if !boolean && !integer {continue;}
-                let proof=RelationProver::prove_aligned(p,q);
-                if proof.relation==SemanticRelation::Contradictory && ((boolean && proof.evidence==StructuralEvidenceLevel::ExhaustiveFinite)||(integer && proof.evidence==StructuralEvidenceLevel::CheckedProof)) {
-                    self.emit(DEAD,at,format!("required guards are contradictory: {} and {}",p.source,q.source));
+                let names = p.var_map.keys().chain(q.var_map.keys());
+                let boolean = names.clone().all(|v| self.boolean_fields.contains(v));
+                let integer = names.clone().all(|v| self.integer_fields.contains(v));
+                if !boolean && !integer {
+                    continue;
+                }
+                let proof = RelationProver::prove_aligned(p, q);
+                if proof.relation == SemanticRelation::Contradictory
+                    && ((boolean && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite)
+                        || (integer && proof.evidence == StructuralEvidenceLevel::CheckedProof))
+                {
+                    self.emit(
+                        DEAD,
+                        at,
+                        format!(
+                            "required guards are contradictory: {} and {}",
+                            p.source, q.source
+                        ),
+                    );
                     return combined;
                 }
             }
@@ -138,7 +164,8 @@ impl Checks<'_> {
             invariants
                 .iter()
                 .filter(|i| i.classification.is_integrity())
-                .map(|i| i.expression.as_str()), &format!("{at}/invariants"),
+                .map(|i| i.expression.as_str()),
+            &format!("{at}/invariants"),
         );
         for (i, machine) in machines.iter().enumerate() {
             let at = format!("{at}/lifecycles/{i}");
@@ -177,7 +204,8 @@ impl Checks<'_> {
                     t.guards
                         .iter()
                         .map(ZenExpression::as_str)
-                        .chain((!always.is_empty()).then_some(always.as_str())),&format!("{at}/transitions/{j}/guards"),
+                        .chain((!always.is_empty()).then_some(always.as_str())),
+                    &format!("{at}/transitions/{j}/guards"),
                 );
                 guards.push(if guard.is_empty() {
                     "true".into()
@@ -224,7 +252,7 @@ impl Checks<'_> {
                 return;
             }
             let mut earlier: Vec<(&String, String)> = Vec::new();
-            let mut previous:Option<(&str,String)>=None;
+            let mut previous: Option<(&str, String)> = None;
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
                 let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else {
@@ -249,10 +277,16 @@ impl Checks<'_> {
                     }
                     earlier.push((&row.row_id, guard));
                 } else {
-                    if let Some((id, prior))=&previous && scaled::check_guard_entailment(&guard,prior)==Ok(true) {
-                        self.emit(ADVISORY,&at,format!("first-hit row {} is shadowed by row {id}",row.row_id));
+                    if let Some((id, prior)) = &previous
+                        && scaled::check_guard_entailment(&guard, prior) == Ok(true)
+                    {
+                        self.emit(
+                            ADVISORY,
+                            &at,
+                            format!("first-hit row {} is shadowed by row {id}", row.row_id),
+                        );
                     }
-                    previous=Some((&row.row_id,guard));
+                    previous = Some((&row.row_id, guard));
                 }
             }
         }
@@ -281,8 +315,12 @@ impl Checks<'_> {
             .map(|e| SizeChangeGraph::new(&e.source_id, &e.target_id, &e.id, &[]))
             .collect();
         match check_size_change_termination(&edges) {
-            TerminationVerdict::Terminating { .. }=>{},
-            TerminationVerdict::BudgetExceeded{limit}=>self.emit("verification.analysis.refused","/payload/graph/edges",format!("flow termination closure exceeds {limit} graphs")),
+            TerminationVerdict::Terminating { .. } => {}
+            TerminationVerdict::BudgetExceeded { limit } => self.emit(
+                "verification.analysis.refused",
+                "/payload/graph/edges",
+                format!("flow termination closure exceeds {limit} graphs"),
+            ),
             TerminationVerdict::NonTerminating { witness_cycle, .. } => self.emit(
                 ADVISORY,
                 "/payload/graph/edges",
