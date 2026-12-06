@@ -7,10 +7,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { TOOL_ROOT } from "../src/profile.ts"
-import { native } from "./dev-harness.ts"
+
+const nornBin = process.env.NORN_BIN
+if (process.env.CI && !nornBin) throw new Error("quantity ledger test requires NORN_BIN")
 
 test("authored conserved quantities install, post and restore atomically", async () => {
-  if (!native) return
+  if (!nornBin) return
   const root = mkdtempSync(join(tmpdir(), "norn-quantity-"))
   const fixtures = join(TOOL_ROOT, "../../verification")
   const source = readFileSync(join(fixtures, "quantity-ledger/book.ts"), "utf8")
@@ -33,7 +35,7 @@ test("authored conserved quantities install, post and restore atomically", async
     } finally { conn.close(false) }
   }
   async function serve(db: string, run: (url: string) => Promise<void>) {
-    const child = spawn(native!, args(db), { env, stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(nornBin!, args(db), { env, stdio: ["ignore", "pipe", "pipe"] })
     const stopped = once(child, "exit")
     let detail = ""
     child.stdout.on("data", chunk => { detail += chunk })
@@ -61,7 +63,7 @@ test("authored conserved quantities install, post and restore atomically", async
       [source.split("\n").filter(line => !line.includes('legId: "mass-in"') && !line.includes('legId: "items-out"')).join("\n"), "ledger.template.unbalanced_coefficient"],
     ] as const) {
       writeFileSync(app, invalid)
-      const rejected = spawnSync(native, args(database), { env, encoding: "utf8", timeout: 15_000 })
+      const rejected = spawnSync(nornBin, args(database), { env, encoding: "utf8", timeout: 15_000 })
       expect(rejected.status).not.toBe(0)
       expect(rejected.stdout + rejected.stderr).toContain(reason)
       const current = state(database)
@@ -81,7 +83,7 @@ test("authored conserved quantities install, post and restore atomically", async
       expect(state(database)["_norn_quantity_balance"]).toHaveLength(4)
     })
     const restored = join(root, "restored.sqlite")
-    const restore = spawnSync(native, ["cell", "restore", database, "--target", restored, "--staging", join(root, "journal"), "--json"], { encoding: "utf8" })
+    const restore = spawnSync(nornBin, ["cell", "restore", database, "--target", restored, "--staging", join(root, "journal"), "--json"], { encoding: "utf8" })
     expect(restore.status, restore.stderr + restore.stdout).toBe(0)
     await serve(restored, async url => {
       const before = state(restored)
