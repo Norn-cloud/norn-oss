@@ -231,74 +231,10 @@ opt-level = 1
 [profile.test.package.norn-cell-do]
 opt-level = 1
 
-# Hot test-runtime dependencies: optimizing these inner-loop crates cuts
-# heavy SQLite/crypto/JSON/ZEN/Cedar test execution time without touching
-# `dev` / `clippy` / `doc` builds (cached in remote mbx across CI runs).
-[profile.test.package.cedar-policy]
-opt-level = 2
-
-[profile.test.package.cedar-policy-core]
-opt-level = 2
-[profile.test.package.libsqlite3-sys]
-opt-level = 2
-
-[profile.test.package.rusqlite]
-opt-level = 2
-
-[profile.test.package.sha2]
-opt-level = 2
-
-# Hosted tests verify real signatures on each request, including the full
-# tenant isolation matrix. Keep the curve arithmetic optimized in that path.
-[profile.test.package.curve25519-dalek]
-opt-level = 2
-
-[profile.test.package.serde_json]
-opt-level = 2
-
-# Source capture and hosted request traces spend much of their time scanning
-# retained JSON and normalizing strings. Keep the parsing dependencies
-# optimized along with serde_json.
-[profile.test.package.memchr]
-opt-level = 2
-
-[profile.test.package.unicode-normalization]
-opt-level = 2
-
-[profile.test.package."schemars@1.2.3"]
-opt-level = 2
-
-[profile.test.package.dyn-clone]
-opt-level = 2
-
-[profile.test.package.rust_decimal]
-opt-level = 2
-
-[profile.test.package.jiff]
-opt-level = 2
-
-[profile.test.package.chrono]
-opt-level = 2
-
-[profile.test.package.regex]
-opt-level = 2
-
-[profile.test.package.regex-automata]
-opt-level = 2
-
-[profile.test.package.aho-corasick]
-opt-level = 2
-
-[profile.test.package.zen-expression]
-opt-level = 2
-
-[profile.test.package.zen-engine]
-opt-level = 2
-
-[profile.test.package.zen-types]
-opt-level = 2
-
-[profile.test.package.zen-tmpl]
+# Optimize all non-workspace dependencies in test builds (SQLite, crypto, JSON,
+# ZEN, Cedar, DataFusion/Arrow, Tokio, Serde) without touching `dev` / `clippy`
+# / `doc` builds. Cached in remote mbx across CI runs.
+[profile.test.package."*"]
 opt-level = 2
 
 # overflow-checks stay on in release: silent wraparound is never acceptable
