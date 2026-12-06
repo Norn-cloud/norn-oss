@@ -88,9 +88,16 @@ fn snapshot_address(feed: &Feed, response: &RuntimeValue, index: usize) -> Strin
     {
         let start = cells.split(':').next().unwrap_or(cells);
         let digits = start.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '$');
-        let first = if digits.is_empty() { Some(1) } else { digits.parse::<usize>().ok() };
+        let first = if digits.is_empty() {
+            Some(1)
+        } else {
+            digits.parse::<usize>().ok()
+        };
         if let Some(row) = first.and_then(|n| n.checked_add(index)) {
-            let sheet = sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(sheet);
+            let sheet = sheet
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .unwrap_or(sheet);
             return format!("{book}/{}!{row}", sheet.replace("''", "'"));
         }
     }

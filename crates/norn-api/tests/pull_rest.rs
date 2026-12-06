@@ -29,7 +29,7 @@ use norn_cell::analytics::{
     EngineCapabilities, LandRequest, LandResponse, LandedFile, LoadResponse, StoreRequest,
     dataset_cache_id,
 };
-use norn_cell::engine::NativeEngine;
+use norn_cell::engine::{NativeEngine, SqlEngine};
 
 use norn_cell::{CellStore, InstalledDefinitionInput, Model};
 
@@ -88,17 +88,16 @@ fn txt<'a>(o: &'a RuntimeObject, f: &str) -> Option<&'a str> {
     o.get(f).and_then(RuntimeValue::as_str)
 }
 
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn feed_for<'a>(profile: &'a PullProfile, request: &HttpRequest) -> &'a str {
     let feed = profile
         .feeds
         .iter()
         .find(|feed| request.url.contains(feed.request.path.as_str()));
-    &feed.unwrap().dataset
+    &feed.expect("matching feed").dataset
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn sync<E: norn_cell::engine::SqlEngine>(
+fn sync<E: SqlEngine>(
     host: &DevHost<E>,
     sources: &mut Sources,
     id: &str,
@@ -145,7 +144,7 @@ fn request(step: Step) -> HttpRequest {
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn record<E: norn_cell::engine::SqlEngine>(
+fn record<E: SqlEngine>(
     host: &DevHost<E>,
     kind: &str,
     id: &str,
@@ -342,7 +341,10 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
         Value::Array(c).to_string()
     };
     for (org, stage) in [("org_other", "dev"), ("org_demo", "prod")] {
-        let other = CellScope { org_id: org.into(), environment_id: stage.into() };
+        let other = CellScope {
+            org_id: org.into(),
+            environment_id: stage.into(),
+        };
         let (cfg, h) = (theirs(&other, &[]), host_in(&arts(), other.clone()));
         let mut prev = None;
         for (man, tr, act) in [
@@ -389,7 +391,11 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
         }
         let shared = theirs(&other, &["erpnext-rest-token"]);
         let config = Sources::with_allowed_hosts(&other, &shared, &secrets(), HOSTS);
-        assert!(config.unwrap_err().contains("NORN_SECRET_ERPNEXT_REST_TOKEN"));
+        assert!(
+            config
+                .unwrap_err()
+                .contains("NORN_SECRET_ERPNEXT_REST_TOKEN")
+        );
     }
 
     for (inst, base, allow, err) in [
