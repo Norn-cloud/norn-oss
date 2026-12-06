@@ -144,11 +144,7 @@ fn request(step: Step) -> HttpRequest {
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn record<E: SqlEngine>(
-    host: &DevHost<E>,
-    kind: &str,
-    id: &str,
-) -> RuntimeObject {
+fn record<E: SqlEngine>(host: &DevHost<E>, kind: &str, id: &str) -> RuntimeObject {
     host.host_object(kind, id).unwrap().unwrap()
 }
 
