@@ -16,7 +16,7 @@ use norn_kernel::{
     CellHost, CommitError, CommitReceipt, DueTimer, FactEvent, FactKey, FactState, FactVersion,
     LinkKey, Observed, Performed, TypeCatalog, commit_action,
 };
-use norn_testkit::expect_test::expect;
+use norn_testkit::insta;
 use serde_json::{Value, json};
 use std::cell::{Cell as Counter, RefCell};
 use std::convert::Infallible;
@@ -183,7 +183,7 @@ fn slice_refusals_are_atomic_and_opaque() {
         let refused =
             commit_action(&mut host, &catalog, &invocation(&action), &policy).unwrap_err();
         assert_eq!(refused.code(), "action.target_not_found");
-        expect!["the target object was not found"].assert_eq(&refused.to_string());
+        insta::allow_duplicates! { insta::assert_snapshot!(refused.to_string(), @"the target object was not found"); }
         assert_eq!(host.ledger().len(), before);
     }
     let mut aliased = action.clone();

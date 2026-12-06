@@ -11,7 +11,7 @@ use norn_kernel::{
     SynchronousRule, TransitionGuard, TypeCatalog, World, commit_action_with_preparation,
     prepare_action_input_for_call, transition_guards,
 };
-use norn_testkit::{expect_test::expect, pack_mbt::action_call_object_type};
+use norn_testkit::{insta, pack_mbt::action_call_object_type};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -287,7 +287,7 @@ fn invoice_creation_approval_replay_and_laws() {
             .as_i64()
             .unwrap_or_else(|| value.as_str().unwrap().parse().unwrap())
     });
-    expect!["[100, 5, 105, 105]"].assert_eq(&format!("{numbers:?}"));
+    insta::assert_snapshot!(format!("{numbers:?}"), @"[100, 5, 105, 105]");
     assert_eq!(invoice["status"], "submitted");
     assert_eq!(invoice["submitted_by"], SUBMITTER);
     let before = cell.store().read().dump().unwrap();

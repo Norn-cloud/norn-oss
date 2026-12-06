@@ -46,9 +46,9 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         assert_eq!(store.defs(None).as_ref(), Some(&first));
         diagnostics.push(error.to_string());
     }
-    expect![[r"
+    insta::assert_snapshot!(diagnostics.join("\n"), @r"
         definition admission receipt refused: stored receipt digest bd7cf3e41ad3c8de68e5eb6edf462e2ad0da614a8e6a5de3774d7453e860dce6 does not match recorded digest f369fcd16815a3719c7f93677fbb05e9cd52a962ba12a1492128ce69742683d8
-        definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles"]].assert_eq(&diagnostics.join("\n"));
+        definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles");
 
     let upgraded = store
         .install_definitions(original, input, Some(first.version), "org_demo/dev")

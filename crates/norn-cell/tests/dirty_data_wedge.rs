@@ -23,7 +23,7 @@ use norn_kernel::{
     FactVersion, FactWrite, LinkKey, LinkMutation, LinkWrite, LogicalTime, ObservationEvent,
     ObservationId, Observed,
 };
-use norn_testkit::expect_test::expect;
+use norn_testkit::insta;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -651,7 +651,7 @@ fn out_of_order_snapshots_and_late_corrections_obey_both_clocks() {
     let result = stock.view.result();
     let totals =
         ["2026-10-19", "2026-11-09"].map(|week| weeks(result, week, true).expect("week total"));
-    expect![r#"["250", "340"]"#].assert_eq(&format!("{totals:?}"));
+    insta::assert_snapshot!(format!("{totals:?}"), @r#"["250", "340"]"#);
 
     let mut cell = three_systems(&dir.path().join("knowledge.sqlite"), false);
     load(&mut cell, "erpnext");

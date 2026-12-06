@@ -27,8 +27,8 @@ use norn_kernel::{
     ObservationId, Observed, Provenance, Timer, TimerId, TypeCatalog, World, commit_action,
 };
 use norn_testkit::{
-    expect_test::expect,
     hegel::{Hegel, Settings, TestCase, generators as gs},
+    insta,
 };
 use serde_json::{Value, json};
 
@@ -489,8 +489,7 @@ fn generated_native_histories() {
             let actual = cell.load_link(&link)?;
             assert_eq!((actual.version, actual.exists()), link_state);
         }
-        expect!["commit.conflict | commit.link_conflict commit.link_read_conflict | commit.not_pending commit.not_pending | commit.not_pending | commit.not_pending | stale version, replay, changed input | I/O and crash roll back"]
-            .assert_eq(&evidence.into_values().collect::<Vec<_>>().join(" | "));
+        insta::allow_duplicates! { insta::assert_snapshot!(evidence.into_values().collect::<Vec<_>>().join(" | "), @"commit.conflict | commit.link_conflict commit.link_read_conflict | commit.not_pending commit.not_pending | commit.not_pending | commit.not_pending | stale version, replay, changed input | I/O and crash roll back"); }
         Ok(())
     });
 }

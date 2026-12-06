@@ -32,7 +32,7 @@ use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::seed;
 use norn_cell_do::server::{Response, Route};
 use norn_cell_do::tenant::{ACCESS_DECIDE_PATH, Gate, Served, Tenant};
-use norn_testkit::{expect_test::expect, hegel::generators::integers};
+use norn_testkit::{hegel::generators::integers, insta};
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];
@@ -1026,7 +1026,7 @@ fn incident_ids_do_not_leak_another_tenants_errors() {
     capture();
     let fresh = |cause: &str| {
         let response = respond(norn_api::refusal::Refusal::host(cause));
-        expect!["500"].assert_eq(&response.status.to_string());
+        insta::allow_duplicates! { insta::assert_snapshot!(response.status.to_string(), @"500"); }
         let doc = json_of(&response);
         let id = doc["incidentId"].as_str().unwrap();
         let hex = id.strip_prefix("inc-").unwrap();

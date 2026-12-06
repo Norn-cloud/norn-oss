@@ -29,7 +29,7 @@ use norn_cell::engine::{NativeEngine, SqlEngine as _, SqlValue};
 use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, Model};
 use norn_checker::entity_scopes::ScopedView;
 use norn_ir::RuntimeValue as V;
-use norn_testkit::{expect_test::expect, hegel};
+use norn_testkit::{hegel, insta};
 use serde_json::{Value as Json, json};
 
 const TYPE: &str = "shop.Customer";
@@ -287,8 +287,7 @@ fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
     let values = first.values.as_ref().unwrap();
     let text = values["email"].as_str().unwrap();
     assert!(text.starts_with("Customer #") && !text.contains("ada"));
-    expect![[r#"{"mode":"pseudonym","markings":["pii.contact"],"revealable":false}"#]]
-        .assert_eq(&serialized(&first.masked["email"]));
+    insta::assert_snapshot!(serialized(&first.masked["email"]), @r#"{"mode":"pseudonym","markings":["pii.contact"],"revealable":false}"#);
     assert_eq!(values["name"], V::from("Ada"));
     for id in ["c1", "c2"] {
         assert_eq!(read(id)["values"]["email"], text);

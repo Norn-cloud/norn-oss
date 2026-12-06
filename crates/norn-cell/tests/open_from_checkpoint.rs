@@ -14,7 +14,7 @@ use norn_cell::{
     StoreOptions,
 };
 use norn_ir::{RuntimeValue, quantity_ledger::QuantityRequest, runtime_object};
-use norn_testkit::{expect_test::expect, hegel};
+use norn_testkit::{hegel, insta};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -284,7 +284,7 @@ fn checkpoint_and_suffix_refusals() {
         )
         .expect("report");
     }
-    expect![[r"
+    insta::assert_snapshot!(report, @r"
         text served
         upper integer served
         lower integer served
@@ -300,8 +300,7 @@ fn checkpoint_and_suffix_refusals() {
         suffix ledger digest corrupt corrupt
         suffix fact digest unproven unproven
         cell binding binding binding
-    "]]
-    .assert_eq(&report);
+    ");
 }
 
 #[test]
