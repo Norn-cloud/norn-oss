@@ -514,7 +514,8 @@ impl<E: SqlEngine> CellStore<E> {
             definitions: pins.definitions.clone(),
         };
         Ok(StepOutcome::Seeded(
-            self.record_scrub_checkpoint(checkpoint)?.map(Box::new),
+            self.record_scrub_checkpoint(checkpoint, &run.tree)?
+                .map(Box::new),
         ))
     }
 
@@ -530,6 +531,21 @@ impl<E: SqlEngine> CellStore<E> {
                 .map_err(|_range| CellError::OutOfRange("tree step"))?;
             let mut leaves = Vec::with_capacity(count);
             let mut pos = run.tree.len();
+            if pos < log.frontier_base() {
+                let page_end = to.min(log.frontier_base());
+                let from_seq = crate::read::to_i64(pos, "tree step start")?;
+                let to_seq = crate::read::to_i64(page_end, "tree step end")?;
+                for row in self.conn.query(
+                    "SELECT \"receipt_hash\" FROM \"_norn_receipt\" WHERE \"commit_seq\" > ?1 AND \"commit_seq\" <= ?2 ORDER BY \"commit_seq\"",
+                    crate::engine::params![from_seq, to_seq],
+                )? {
+                    leaves.push(crate::engine::SqlRow(row).get::<String>(0)?);
+                    pos = pos.saturating_add(1);
+                }
+                if pos != page_end {
+                    return Err(defect(pos, "the stored receipt log is short"));
+                }
+            }
             while pos < to {
                 let leaf = usize::try_from(pos)
                     .ok()
@@ -561,14 +577,16 @@ impl<E: SqlEngine> CellStore<E> {
                 return Err(defect(expected, "a receipt is missing from the history"));
             }
             if commit <= loaded_len {
-                let loaded = usize::try_from(commit.saturating_sub(1))
-                    .ok()
-                    .and_then(|index| log.get(index));
-                if loaded != Some(&receipt.hash) {
-                    return Err(defect(
-                        commit,
-                        "a stored receipt digest is not the one the open loaded",
-                    ));
+                if commit > log.frontier_base() {
+                    let loaded = usize::try_from(commit.saturating_sub(1))
+                        .ok()
+                        .and_then(|index| log.get(index));
+                    if loaded != Some(&receipt.hash) {
+                        return Err(defect(
+                            commit,
+                            "a stored receipt digest is not the one the open loaded",
+                        ));
+                    }
                 }
             } else {
                 log_append.push((commit, receipt.hash.clone()));

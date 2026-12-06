@@ -93,6 +93,36 @@ pub(crate) const DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_open_checkpoin
       "mac" TEXT NOT NULL
     )"#;
 
+/// Create all additive checkpoint-acceleration and metadata index tables.
+pub(crate) fn init_auxiliary_tables<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
+    crate::transparency::init_tables(conn)?;
+    crate::link_claim_frontier_verify::init_checkpoint_table(conn)?;
+    crate::compute::freshness::init_mapping_binding_table(conn)
+}
+
+/// FORK-PIN-1: refuse a fork pin whose base is past `head_commits`.
+pub(crate) fn refuse_pin_past(
+    fork: Option<&crate::fork::ForkPin>,
+    head_commits: u64,
+) -> Result<(), CellError> {
+    if fork.is_some_and(|pin| pin.base.commits > head_commits) {
+        return Err(CellError::Encoding(
+            "fork pin: the base is past the store's head".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Load the fork pin and refuse one whose base is past `head_commits` (FORK-PIN-1).
+pub(crate) fn load_checked_fork_pin<E: SqlEngine>(
+    conn: &E,
+    head_commits: u64,
+) -> Result<Option<crate::fork::ForkPin>, CellError> {
+    let fork = crate::fork::load_pin(conn)?;
+    refuse_pin_past(fork.as_ref(), head_commits)?;
+    Ok(fork)
+}
+
 /// How many commits apart checkpoints are written: an open verifies at most
 /// this many commits of history before the latest one.
 pub(crate) const EVERY: u64 = 128;
@@ -126,6 +156,10 @@ impl CheckpointKey {
         Self(bytes)
     }
 
+    pub(crate) const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// A key given as 64 hexadecimal digits (how a secret store holds it).
     ///
     /// # Errors
@@ -140,6 +174,10 @@ impl CheckpointKey {
         key.copy_from_slice(&bytes);
         Ok(Self(key))
     }
+}
+
+pub(crate) fn decode_hex_bytes(text: &str) -> Option<Vec<u8>> {
+    decode_hex(text)
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
@@ -537,6 +575,8 @@ pub(crate) fn record(
 /// # Errors
 /// SQL failures.
 pub(crate) fn drop_row(engine: &impl SqlEngine) -> Result<(), CellError> {
+    crate::transparency::drop_frontier(engine)?;
+    crate::link_claim_frontier_verify::drop_checkpoint(engine)?;
     engine.execute(&format!("DELETE FROM \"{TABLE}\""), params![])
 }
 

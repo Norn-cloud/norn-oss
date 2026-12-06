@@ -2,7 +2,8 @@
 //! the engine.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_expr::Value;
 use norn_ir::jdm::{
@@ -78,14 +79,90 @@ pub struct AdmittedDecision {
     defaults: BTreeMap<String, Value>,
 }
 
+/// Maximum compiled decisions retained in the process cache before eviction.
+const DECISION_CACHE_CAP: usize = 256;
+
+static COMPILED_DECISIONS: AtomicU64 = AtomicU64::new(0);
+
+fn decision_cache() -> &'static Mutex<BTreeMap<String, AdmittedDecision>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, AdmittedDecision>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn cache_key(
+    root: &RuleRoot,
+    sub_decisions: &BTreeMap<String, RuleRoot>,
+    binding: &DecisionBinding,
+    exact_defaults: Option<&RuntimeObject>,
+    tzdb_sha256: &str,
+) -> Option<String> {
+    norn_ir::canonical::domain_hash_hex(
+        b"norn.decisions.admit.cache/1\0",
+        &(
+            ENGINE_TAG,
+            &binding.profile_id,
+            &binding.environment_hash,
+            tzdb_sha256,
+            root,
+            sub_decisions,
+            exact_defaults,
+        ),
+    )
+    .ok()
+}
+
 impl AdmittedDecision {
+    /// Total number of ZEN decision graphs compiled by this process (cache
+    /// hits do not increment this counter).
+    #[must_use]
+    pub fn compiled_count() -> u64 {
+        COMPILED_DECISIONS.load(Ordering::Relaxed)
+    }
+
     /// [`Self::admit_with_defaults`] against an explicit versioned
     /// [`TzdbBundle`](norn_expr::temporal::TzdbBundle).
+    ///
+    /// Compiled decisions are cached by pinned `(rule, sub_decisions, binding,
+    /// defaults, tzdb_digest)` so steady-state evaluations avoid redundant ZEN
+    /// graph compilation.
     ///
     /// # Errors
     ///
     /// As [`Self::admit_with_defaults`].
     pub fn admit_with_defaults_in(
+        root: &RuleRoot,
+        sub_decisions: &BTreeMap<String, RuleRoot>,
+        binding: DecisionBinding,
+        exact_defaults: Option<&RuntimeObject>,
+        tzdb: &norn_expr::temporal::TzdbBundle,
+    ) -> Result<Self, AdmissionError> {
+        let key = cache_key(root, sub_decisions, &binding, exact_defaults, tzdb.sha256());
+        if let Some(ref key) = key
+            && let Ok(cache) = decision_cache().lock()
+            && let Some(admitted) = cache.get(key)
+        {
+            return Ok(admitted.clone());
+        }
+        let admitted = Self::admit_with_defaults_in_uncached(
+            root,
+            sub_decisions,
+            binding,
+            exact_defaults,
+            tzdb,
+        )?;
+        COMPILED_DECISIONS.fetch_add(1, Ordering::Relaxed);
+        if let Some(key) = key
+            && let Ok(mut cache) = decision_cache().lock()
+        {
+            if cache.len() >= DECISION_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(key, admitted.clone());
+        }
+        Ok(admitted)
+    }
+
+    fn admit_with_defaults_in_uncached(
         root: &RuleRoot,
         sub_decisions: &BTreeMap<String, RuleRoot>,
         binding: DecisionBinding,

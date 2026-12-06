@@ -35,6 +35,7 @@ mod diag;
 mod entitlement;
 mod grants;
 mod lower;
+mod narrow;
 mod pdp;
 mod principal_inputs;
 mod request;
