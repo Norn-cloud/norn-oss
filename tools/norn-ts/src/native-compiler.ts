@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative, resolve, sep } from "node:path"
 import type { SourceLocation } from "./builder/diagnostics.ts"
-import type { Json } from "./canonical.ts"
+import { parseArtifactJson, type Json } from "./canonical.ts"
 import type { CompiledExample } from "./examples.ts"
 import type { FlowSourceMapDraft, FlowSourceMapFlow } from "./flow-source-map.ts"
 import { TOOL_ROOT, loadProfile, type Profile } from "./profile.ts"
@@ -244,7 +244,7 @@ export function runNativeCompilePackJson(options: NativeCompilePackArgs): Native
     if (run.exitCode !== 0 && run.exitCode !== 1) {
       throw new Error(`norn compile failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
     }
-    return JSON.parse(run.stdout) as NativePackOutput
+    return parseArtifactJson(run.stdout) as NativePackOutput
   } finally {
     if (manifestDir) rmSync(manifestDir, { recursive: true, force: true })
   }
@@ -384,7 +384,7 @@ export function compileFile(file: string, options: FlowCompileOptionsInput): Flo
 export function compileQuestions(file: string, options: { readonly allowEmpty?: boolean } = {}): QuestionsCompileResult {
   const run = runNorn(["question", resolve(file), "--tool-root", TOOL_ROOT, ...(options.allowEmpty ? ["--allow-empty"] : [])])
   if (run.exitCode === 0) {
-    return { ok: true, questions: JSON.parse(run.stdout) as ReadonlyArray<Json> }
+    return { ok: true, questions: parseArtifactJson(run.stdout) as ReadonlyArray<Json> }
   }
   if (run.exitCode === 1) {
     const parsed = JSON.parse(run.stdout) as { readonly diagnostics?: ReadonlyArray<Diagnostic> }
@@ -397,7 +397,7 @@ export function compileQuestions(file: string, options: { readonly allowEmpty?: 
 export function compileDashboards(file: string): DashboardsCompileResult {
   const run = runNorn(["dashboard", resolve(file), "--tool-root", TOOL_ROOT])
   if (run.exitCode === 0) {
-    return { ok: true, dashboards: JSON.parse(run.stdout) as ReadonlyArray<Json> }
+    return { ok: true, dashboards: parseArtifactJson(run.stdout) as ReadonlyArray<Json> }
   }
   if (run.exitCode === 1) {
     const parsed = JSON.parse(run.stdout) as { readonly diagnostics?: ReadonlyArray<Diagnostic> }
