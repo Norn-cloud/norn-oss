@@ -235,6 +235,7 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
     let evaluate = json!({"scenarioId":id,"question":question});
     let answer = invoke("norn_evaluate", evaluate);
     assert_eq!(answer.get("simulated"), Some(&json!(true)), "{answer}");
+    assert!(answer.to_string().contains("melt-7"), "{answer}");
     let lp = json!({"scenarioId":id,"kind":"lp","variables":[{"name":"x","upper":1}],
         "objective":{"sense":"max","terms":{"x":1}}});
     let solved = invoke("norn_optimize", lp);

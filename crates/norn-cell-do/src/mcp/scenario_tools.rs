@@ -16,7 +16,7 @@ pub(super) fn scenario_tool() -> Result<McpTool, Refusal> {
             "inputSchema": {"type": "object", "additionalProperties": false, "required": ["op"], "properties": {
                 "op": {"type": "string", "enum": ["fork", "list", "get", "diff", "propose", "discard"]},
                 "scenarioId": {"type": "string", "description": "Required for get, diff, propose, and discard."},
-                "name": {"type": "string", "minLength": 1, "maxLength": MAX_SCENARIO_NAME_CHARS, "description": "Name for a new fork."},
+                "name": {"type": "string", "minLength": 1, "maxLength": MAX_SCENARIO_NAME_CHARS, "description": "Required for fork. Display name for the scenario."},
                 "against": {"type": "string", "description": "Diff against live (default) or another scenario ID."},
                 "questions": {"type": "array", "maxItems": MAX_DIFF_QUESTIONS, "items": {"type": "string"}, "description": "Admitted question names to compare in a diff."}
             }},

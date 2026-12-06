@@ -139,7 +139,7 @@ norn_trace_object trace a value to its source records; norn_explain turns any re
 into guidance. Actions change state only through their own tools (or norn_call_action with an action id, for one installed during the conversation): each call is decided by the workspace's \
 laws and policy and comes back accepted with a receipt or refused with the reason; a refusal is an answer, \
 so read it, fix the input and call again rather than guessing. Decimal values travel as exact strings; \
-never round them. Use norn_scenario to fork and compare work before proposing a change. +norn_compose_questions runs read-only SQL over governed input rows pinned to their receipts.";
+never round them. Use norn_scenario to fork and compare work before proposing a change. norn_compose_questions runs read-only SQL over governed input rows pinned to their receipts.";
 
 /// Serve one MCP POST. Notifications answer 202 with no body.
 pub fn serve<E: SqlEngine>(

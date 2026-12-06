@@ -585,8 +585,11 @@ fn hosted_tool(mut tool: Value) -> Result<Value, serde_json::Error> {
             "local",
         ),
         "norn_evaluate" => {
-            object_at(&mut tool, "")?.insert("description".to_owned(), json!("Admit and answer a question once. Use norn_question_catalog to choose metrics and their object types."));
+            object_at(&mut tool, "")?.insert("description".to_owned(), json!("Admit and answer a question once. Choose metrics in norn_question_catalog. Scenario answers carry buckets under result."));
             question_schema(&mut tool)?;
+        }
+        "norn_answer" => {
+            object_at(&mut tool, "")?.insert("description".to_owned(), json!("Answer an admitted question with its freshness. Scenario answers carry buckets under result. To trace a live answer, pass its lineageRef to norn_trace_answer."));
         }
         "norn_optimize" => optimization_schema(&mut tool)?,
         _ => {}

@@ -84,11 +84,14 @@ impl CatalogArgs {
                 catalog_summary(&value, questions, tools),
                 &["types", "laws", "actions", "questions"],
             )),
-            CatalogDetail::Full if (1..=20).contains(&self.names.len()) => {
+            CatalogDetail::Full
+                if (1..=20).contains(&self.names.len())
+                    && self.names.iter().all(|name| !name.trim().is_empty()) =>
+            {
                 Ok(filter.apply(catalog_full(value, &self.names), &["artifacts"]))
             }
             CatalogDetail::Full => Err(Refusal::invalid(
-                "detail full requires 1 to 20 artifact ids or names",
+                "detail full requires 1 to 20 nonblank artifact ids or names",
             )),
         }
     }
