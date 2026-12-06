@@ -20,6 +20,8 @@
 //! [`test_loc`] per-crate test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules` must only shrink
 //! (`scripts/baseline-shrink-only.sh`). [`lint_pin`] pins the lint floor (`lint-pin.json`).
 
+mod ascent;
+mod baseline_shrink;
 pub mod ci {
     pub mod cache;
     pub mod source;
@@ -35,6 +37,7 @@ pub mod ratchet;
 mod raw_json;
 pub mod report;
 pub mod ring0_boundary;
+mod script_hygiene;
 pub mod test_loc;
 pub mod tzdb_pin;
 pub mod workspace;
@@ -327,18 +330,18 @@ pub const RING0_IO_CRATES: &[&str] = &[
     "libsqlite3-sys",
 ];
 
-/// Walk every ring-0 workspace crate's transitive normal/build dependency
-/// closure in `resolve`, calling `inspect(root_name, dep_name, via)` for each
+/// Walk selected workspace crates' transitive normal/build dependency
+/// closure in `resolve`, calling `inspect(root_name, dep_name, &dep.pkg, via)` for each
 /// reached edge. Returning `Some(v)` records `v` and prunes further traversal
 /// past that edge.
-pub(crate) fn walk_ring0_transitive_deps<F>(
+pub(crate) fn walk_transitive_deps<F>(
     metadata: &Metadata,
     resolve: &cargo_metadata::Resolve,
     mut is_root: impl FnMut(&str) -> bool,
     mut inspect: F,
     out: &mut Vec<Violation>,
 ) where
-    F: FnMut(&str, &str, &[&str]) -> Option<Violation>,
+    F: FnMut(&str, &str, &cargo_metadata::PackageId, &[&str]) -> Option<Violation>,
 {
     let names: BTreeMap<&cargo_metadata::PackageId, &str> = metadata
         .packages
@@ -371,7 +374,7 @@ pub(crate) fn walk_ring0_transitive_deps<F>(
                 let dep_name = names.get(&dep.pkg).copied().unwrap_or(dep.name.as_str());
                 let mut via = path.clone();
                 via.push(dep_name);
-                if let Some(found) = inspect(root_name, dep_name, &via) {
+                if let Some(found) = inspect(root_name, dep_name, &dep.pkg, &via) {
                     out.push(found);
                     continue;
                 }
@@ -395,11 +398,11 @@ pub fn check_ring0_io_free(metadata: &Metadata) -> Vec<Violation> {
         )];
     };
     let mut out = Vec::new();
-    walk_ring0_transitive_deps(
+    walk_transitive_deps(
         metadata,
         resolve,
         |name| crate_rule(name).is_some_and(|rule| rule.ring == Ring::Zero),
-        |root_name, dep_name, via| {
+        |root_name, dep_name, _id, via| {
             RING0_IO_CRATES.contains(&dep_name).then(|| {
                 violation(
                     "ring0-io-transitive",

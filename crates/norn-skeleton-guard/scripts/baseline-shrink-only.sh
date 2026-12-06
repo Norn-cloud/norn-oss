@@ -17,7 +17,8 @@
 # Markdown also freezes paths and ceilings. Its first baseline may list only
 # Markdown already present on the base, and strict entries may only shrink.
 # Quality freezes each crate's count per category after the first baseline.
-# Usage: baseline-shrink-only.sh [base-ref]
+# Pass the built norn-guard to run the workspace guards against the same base.
+# Usage: baseline-shrink-only.sh [base-ref] [norn-guard]
 set -euo pipefail
 
 base="${1:-${NORN_CI_BASE:-origin/main}}"
@@ -292,4 +293,8 @@ if git cat-file -e "${base}:${admit_file}" 2>/dev/null; then
     exit 1
   fi
   echo "${admit_file}: no entries added and no count raised relative to ${base}."
+fi
+
+if [[ -n ${2:-} ]]; then
+  exec "$2" check --root "$PWD" --base "$base"
 fi

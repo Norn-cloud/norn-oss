@@ -146,5 +146,5 @@ Structural bounds (`StructuralLimits::NORN_EXPR_4`) and the static cost bound ag
 Three other suites also cover the profile:
 - `tests/check.rs` (per-rule checker fixtures)
 - `tests/corpus.rs` (the fork's whole expression corpus, with verdicts)
-- `norn-decisions`' `zen_corpus` and `dmn_tck` gates
+- `norn-decisions`' `zen_corpus` gate
 <!-- profile:end -->

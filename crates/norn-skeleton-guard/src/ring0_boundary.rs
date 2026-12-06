@@ -278,11 +278,11 @@ fn check_ring0_transitive(
     resolve: &cargo_metadata::Resolve,
     out: &mut Vec<Violation>,
 ) {
-    crate::walk_ring0_transitive_deps(
+    crate::walk_transitive_deps(
         metadata,
         resolve,
         is_ring0,
-        |root_name, dep_name, via| {
+        |root_name, dep_name, _id, via| {
             let (base_rule, category, prefix) = forbidden_ring0_category(dep_name, false)?;
             let rule = match base_rule {
                 "ring0-host-adapter" => "ring0-host-adapter-transitive",
