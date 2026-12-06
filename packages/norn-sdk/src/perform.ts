@@ -486,7 +486,14 @@ export function createPerformerRegistry(
       }
 
       try {
-        const result = await Promise.race([run(), interrupted.promise])
+        const execution = run().catch((error: unknown) => {
+          if (!(error instanceof PerformerError)) throw error
+          return {
+            outcome: { failure: { code: error.code, detail: error.detail } },
+            outputBytes: textEncoder.encode(canonicalJson(error.detail)).byteLength,
+          }
+        })
+        const result = await Promise.race([execution, interrupted.promise])
         const elapsed = now() - started
         const stop = stopped(elapsed)
         if (stop) return { kind: "receipt", receipt: makeReceipt(envelope, stop, elapsed, 0) }
@@ -495,18 +502,6 @@ export function createPerformerRegistry(
         const elapsed = now() - started
         const stop = stopped(elapsed) ?? (err instanceof CancelledSignal ? { cancelled: {} } : undefined)
         if (stop) return { kind: "receipt", receipt: makeReceipt(envelope, stop, elapsed, 0) }
-        if (err instanceof PerformerError) {
-          const detailBytes = textEncoder.encode(canonicalJson(err.detail)).byteLength
-          return {
-            kind: "receipt",
-            receipt: makeReceipt(
-              envelope,
-              { failure: { code: err.code, detail: err.detail } },
-              elapsed,
-              detailBytes,
-            ),
-          }
-        }
         return {
           kind: "retryable_crash",
           retryable: true,

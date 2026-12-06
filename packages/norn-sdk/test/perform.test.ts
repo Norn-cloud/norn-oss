@@ -203,7 +203,8 @@ describe("durable perform worker boundary", () => {
           id: "erp.reject",
           version: "1.0.0",
           manifest: manifestFail,
-          run: async () => {
+          run: async (input) => {
+            if (input.invalid) throw new PerformerError("erp.invalid", { "é": 1, "e\u0301": 2 })
             throw new PerformerError("erp.duplicate_voucher", { voucher: "V-9" })
           },
         }),
@@ -226,12 +227,11 @@ describe("durable perform worker boundary", () => {
     )
 
     const failRes = await registry.execute(makeEnvelope({ manifest: manifestFail }))
-    expect(failRes.kind).toBe("receipt")
-    if (failRes.kind === "receipt") {
-      expect(failRes.receipt.outcome).toEqual({
-        failure: { code: "erp.duplicate_voucher", detail: { voucher: "V-9" } },
-      })
-    }
+    expect(failRes).toMatchObject({ kind: "receipt", receipt: { outcome: {
+      failure: { code: "erp.duplicate_voucher", detail: { voucher: "V-9" } },
+    } } })
+    const invalid = await registry.execute(makeEnvelope({ manifest: manifestFail, inputs: { invalid: true } }))
+    expect(invalid.kind).toBe("retryable_crash")
 
     const crashRes = await registry.execute(makeEnvelope({ manifest: manifestCrash }))
     expect(crashRes.kind).toBe("retryable_crash")

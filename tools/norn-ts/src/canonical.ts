@@ -35,7 +35,7 @@ export function toJson(value: unknown, path = "$", seen: Set<object> = new Set()
       if (!Number.isFinite(value)) throw new NonJsonValue(path, `non-finite number ${value}`)
       return Object.is(value, -0) ? 0 : value
     case "object": {
-      if (value === null || JSON.isRawJSON(value)) return value
+      if (value === null || JSON.isRawJSON?.(value)) return value
       if (seen.has(value)) throw new NonJsonValue(path, "cycle")
       seen.add(value)
       try {
