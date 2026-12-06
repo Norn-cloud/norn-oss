@@ -19,8 +19,20 @@ pub(crate) const ADMIT_BASELINE_PATH: &str = "crates/norn-skeleton-guard/law-adm
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Manifest {
+pub(crate) struct Manifest {
     law: Vec<Law>,
+    #[serde(default)]
+    pub(crate) datalog_law: Vec<DatalogLaw>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DatalogLaw {
+    pub(crate) id: String,
+    pub(crate) rule: String,
+    pub(crate) predicate: String,
+    pub(crate) statement: String,
+    pub(crate) program: String,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +253,23 @@ pub(crate) fn check(root: &Path, summaries: &Summaries) -> Findings {
             }
         }
     }
+    for dl in &manifest.datalog_law {
+        if dl.id.trim().is_empty()
+            || dl.rule.trim().is_empty()
+            || dl.predicate.trim().is_empty()
+            || dl.statement.trim().is_empty()
+            || dl.program.trim().is_empty()
+            || !ids.insert(dl.id.as_str())
+        {
+            findings.push(violation(
+                "law-manifest",
+                format!(
+                    "{MANIFEST}: datalog_law {:?} needs a unique non-empty ID, rule, predicate, statement, and program",
+                    dl.id
+                ),
+            ));
+        }
+    }
     check_escapes(&root, summaries, &mut findings)?;
     Ok(findings)
 }
@@ -275,6 +304,19 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
                     format!("{MANIFEST}: {} lost witness {}", law.id, witness.symbol),
                 ));
             }
+        }
+    }
+    let dl_ids: BTreeSet<_> = current
+        .datalog_law
+        .iter()
+        .map(|law| law.id.as_str())
+        .collect();
+    for law in old.datalog_law {
+        if !dl_ids.contains(law.id.as_str()) {
+            findings.push(violation(
+                "law-removed",
+                format!("{MANIFEST}: datalog_law {} was removed", law.id),
+            ));
         }
     }
     Ok(findings)

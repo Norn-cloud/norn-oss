@@ -102,3 +102,57 @@ enforced_by = [
   { path = "crates/norn-canonical/tests/map_order.rs", symbol = "domain_hash_is_pinned" },
 ]
 max_escapes = 0
+
+[[datalog_law]]
+id = "crate-acyclic"
+rule = "datalog-crate-cycle"
+predicate = "crate_cycle"
+statement = "No workspace crate may participate in a dependency cycle."
+program = """
+reaches(A, B) :- crate_dep(A, B).
+reaches(A, C) :- reaches(A, B), crate_dep(B, C).
+crate_cycle(A) :- reaches(A, A).
+"""
+
+[[datalog_law]]
+id = "ring0-isolation"
+rule = "datalog-ring-inversion"
+predicate = "ring_inversion"
+statement = "No ring-Zero crate may transitively reach a non-Zero crate."
+program = """
+reaches(A, B) :- crate_dep(A, B).
+reaches(A, C) :- reaches(A, B), crate_dep(B, C).
+ring_inversion(A, B) :- crate_ring(A, "Zero"), reaches(A, B), non_zero_ring(B).
+"""
+
+[[datalog_law]]
+id = "boundary-allowed-norn"
+rule = "datalog-undeclared-dep"
+predicate = "undeclared_norn_dep"
+statement = "Every direct norn-* crate dependency must be declared in boundary.toml allowed_norn."
+program = """
+undeclared_norn_dep(A, B) :- crate_dep(A, B), norn_crate(B), !allowed_norn(A, B).
+"""
+
+[[datalog_law]]
+id = "state-machine-no-unreachable"
+rule = "datalog-sm-unreachable"
+predicate = "sm_unreachable"
+statement = "Every state variant of an auto-extracted Rust state-machine enum must be reachable from its initial state."
+program = """
+sm_reachable(M, S) :- sm_initial(M, S).
+sm_reachable(M, To) :- sm_reachable(M, From), sm_edge(M, From, To).
+sm_unreachable(M, S) :- sm_state(M, S), !sm_reachable(M, S).
+"""
+
+[[datalog_law]]
+id = "state-machine-no-deadlock"
+rule = "datalog-sm-deadlock"
+predicate = "sm_deadlocked"
+statement = "Every reachable non-terminal state of an auto-extracted Rust state-machine enum must have at least one outgoing transition."
+program = """
+sm_reachable(M, S) :- sm_initial(M, S).
+sm_reachable(M, To) :- sm_reachable(M, From), sm_edge(M, From, To).
+sm_has_exit(M, From) :- sm_edge(M, From, _).
+sm_deadlocked(M, S) :- sm_reachable(M, S), !sm_terminal(M, S), !sm_has_exit(M, S).
+"""
