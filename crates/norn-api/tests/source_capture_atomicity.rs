@@ -410,7 +410,7 @@ mod tests {
                 let reopened = native(&[], Some((db.path(), false)));
                 let summary = sync(&reopened, ERP, &mut retry, now, false);
                 assert_eq!(summary.rows_landed, count);
-                assert!(reopened.pending_source_captures(ERP).unwrap().is_empty());
+                assert_eq!(reopened.pending_source_captures(ERP).unwrap().as_slice(), []);
                 assert!(reopened.host_object(party.0, party.1).unwrap().is_some());
                 summary
             } else {
