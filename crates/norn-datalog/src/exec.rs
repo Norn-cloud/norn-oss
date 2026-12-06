@@ -256,7 +256,7 @@ impl Domain<'_> {
                 .enumerate()
                 .filter_map(|(column, slot)| match slot {
                     Slot::Variable(index) if !bound.contains(index) => None,
-                    _ => Some(column),
+                    Slot::Variable(_) | Slot::Constant(_) => Some(column),
                 })
                 .collect();
             if columns.iter().copied().ne(0..columns.len()) {
