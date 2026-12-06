@@ -101,11 +101,77 @@
           "entity": "stripe.ChargeObservation.entity",
           "interface": "stripe.ChargeRecord.interface"
         }
+      },
+      {
+        "gaps": [
+          {
+            "member": "phenomenon_time",
+            "note": "Stripe charge JSON emits unix integer created rather than an interval object.",
+            "reason": "not_in_source"
+          },
+          {
+            "member": "knowledge_frontier",
+            "note": "Assigned by the local cell ledger upon commit.",
+            "reason": "derived_elsewhere"
+          }
+        ],
+        "id": "charge_revisit",
+        "properties": [
+          {
+            "property": "observation_id",
+            "value": "input.id"
+          },
+          {
+            "property": "source_system",
+            "value": "'stripe'"
+          },
+          {
+            "property": "source_record",
+            "value": "input.id"
+          },
+          {
+            "property": "charge_id",
+            "value": "input.id"
+          },
+          {
+            "property": "amount_cents",
+            "value": "input.amount"
+          },
+          {
+            "property": "currency",
+            "value": "input.currency"
+          },
+          {
+            "property": "status",
+            "value": "input.status"
+          },
+          {
+            "property": "customer_ref",
+            "value": "input.customer"
+          },
+          {
+            "property": "paid",
+            "value": "input.paid"
+          },
+          {
+            "property": "result_time",
+            "value": "input.created"
+          }
+        ],
+        "source": {
+          "dataset": "ChargeRevisit"
+        },
+        "sourceRecord": "input.id",
+        "subject": "input.id",
+        "target": {
+          "entity": "stripe.ChargeObservation.entity",
+          "interface": "stripe.ChargeRecord.interface"
+        }
       }
     ],
     "source": {
       "schemaId": "stripe.source",
-      "sha256": "0ac483597052778c83edbb807e470dc071107bdbfc6e9e080a206a0eb016e6a1",
+      "sha256": "79e00b59a2d297284252fa8469832184dd5e3dd4eeb994bf545d203f9b2e9aed",
       "version": "0.1.0"
     }
   },

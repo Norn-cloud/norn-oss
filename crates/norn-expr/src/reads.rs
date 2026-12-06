@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use zen_expression::functions::{ClosureFunction, FunctionKind};
 use zen_expression::parser::Node;
 
 use norn_ir::ResourceLimitProfile;
@@ -123,9 +124,10 @@ pub fn expression_read_paths_with_closures(
 }
 
 /// LAW-LINK-MANY-1: the member paths each closure builtin reads from the
-/// elements of a literal collection below `root`, by that collection's path
-/// below `root`: `map(self.lines, #.amount)` and
-/// `all(self.lines as line, line.amount > 0)` both read `[amount]` from
+/// elements of a collection below `root` (whether named directly or derived
+/// from a computed collection such as `filter(self.lines, ...)`), keyed by
+/// each underlying collection's path below `root`: `map(self.lines, #.amount)`
+/// and `all(self.lines as line, line.amount > 0)` both read `[amount]` from
 /// `[lines]`. An element read that is not a literal member path (the element
 /// as a whole, a dynamic selector, anything inside a nested closure) is the
 /// empty path, so a caller refuses what it cannot resolve exactly.
@@ -148,25 +150,113 @@ pub fn expression_element_paths(
             let Node::Closure { body, alias } = closure else {
                 return;
             };
-            let Some(path) = literal_path(collection) else {
-                return;
-            };
-            let Some((first, below)) = path.split_first() else {
-                return;
-            };
-            if first != root {
+            let mut sources = BTreeSet::new();
+            collection_element_sources(collection, root, &mut sources);
+            if sources.is_empty() {
                 return;
             }
             let mut reads = BTreeSet::new();
             element_paths(body, *alias, &mut reads);
-            found
-                .borrow_mut()
-                .entry(below.to_vec())
-                .or_insert_with(BTreeSet::new)
-                .extend(reads);
+            let mut map = found.borrow_mut();
+            for below in sources {
+                map.entry(below)
+                    .or_insert_with(BTreeSet::new)
+                    .extend(reads.iter().cloned());
+            }
         });
         found.into_inner()
     })
+}
+
+/// Underlying `root`-rooted collection paths whose elements flow into a
+/// closure's collection argument, traversing element-preserving wrappers such
+/// as `filter`, slices, conditionals, array literals, and `map`/`flatMap`
+/// bodies without attributing scalar `map` projections back to the input list.
+fn collection_element_sources(node: &Node<'_>, root: &str, output: &mut BTreeSet<Vec<String>>) {
+    if let Some(path) = literal_path(node) {
+        if let Some((first, below)) = path.split_first()
+            && first == root
+        {
+            output.insert(below.to_vec());
+        }
+        return;
+    }
+    match node {
+        Node::Null
+        | Node::Bool(_)
+        | Node::Number(_)
+        | Node::String(_)
+        | Node::Identifier(_)
+        | Node::Root
+        | Node::Pointer
+        | Node::Assignments { .. }
+        | Node::Error { .. } => {}
+        Node::Parenthesized(inner)
+        | Node::Unary { node: inner, .. }
+        | Node::Slice { node: inner, .. }
+        | Node::Closure { body: inner, .. } => {
+            collection_element_sources(inner, root, output);
+        }
+        Node::Conditional {
+            on_true, on_false, ..
+        } => {
+            collection_element_sources(on_true, root, output);
+            collection_element_sources(on_false, root, output);
+        }
+        Node::Array(parts) | Node::TemplateString(parts) => {
+            for part in *parts {
+                collection_element_sources(part, root, output);
+            }
+        }
+        Node::Object(entries) => {
+            for (_, value) in *entries {
+                collection_element_sources(value, root, output);
+            }
+        }
+        Node::Member {
+            node: base,
+            property,
+        } => {
+            collection_element_sources(base, root, output);
+            collection_element_sources(property, root, output);
+        }
+        Node::Interval { left, right, .. } | Node::Binary { left, right, .. } => {
+            collection_element_sources(left, root, output);
+            collection_element_sources(right, root, output);
+        }
+        Node::FunctionCall { kind, arguments } => match kind {
+            FunctionKind::Closure(ClosureFunction::Filter) => {
+                if let Some(first) = arguments.first() {
+                    collection_element_sources(first, root, output);
+                }
+            }
+            FunctionKind::Closure(ClosureFunction::Map | ClosureFunction::FlatMap) => {
+                if let Some(Node::Closure { body, .. }) = arguments.get(1) {
+                    collection_element_sources(body, root, output);
+                }
+            }
+            FunctionKind::Closure(
+                ClosureFunction::All
+                | ClosureFunction::Some
+                | ClosureFunction::None
+                | ClosureFunction::One
+                | ClosureFunction::Count,
+            ) => {}
+            FunctionKind::Internal(_) | FunctionKind::Deprecated(_) => {
+                for argument in *arguments {
+                    collection_element_sources(argument, root, output);
+                }
+            }
+        },
+        Node::MethodCall {
+            this, arguments, ..
+        } => {
+            collection_element_sources(this, root, output);
+            for argument in *arguments {
+                collection_element_sources(argument, root, output);
+            }
+        }
+    }
 }
 
 /// Every element read in a closure body: a literal member path below the
@@ -858,6 +948,14 @@ mod tests {
         assert_eq!(
             read("len(map(self.lines, map(#.parts, #.x))) > 0"),
             one("lines", &["", "parts"])
+        );
+        assert_eq!(
+            read("all(filter(self.lines, true), #.document != null)"),
+            one("lines", &["document"])
+        );
+        assert_eq!(
+            read("all(map(self.lines, #.amount), # > 0)"),
+            one("lines", &["amount"])
         );
         assert_eq!(read("len(self.lines) > 0"), []);
     }

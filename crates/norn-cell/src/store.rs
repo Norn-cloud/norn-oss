@@ -2536,6 +2536,7 @@ impl<E: SqlEngine> CellStore<E> {
         if let Some(active) = Self::read_active_definitions(conn)? {
             crate::definition_scope::check_active_model(model, &active)?;
         }
+        crate::history::backfill_fact_time_index(conn, model)?;
         Ok(())
     }
 
@@ -3187,6 +3188,7 @@ impl<E: SqlEngine> CellStore<E> {
                     let pass = RefCell::default();
                     let verified = self.verify_history(&pass)?;
                     crate::definition_scope::verify_active(&self.conn, &self.model, &active)?;
+                    crate::history::backfill_fact_time_index(&self.conn, &self.model)?;
                     crate::link_claim_frontier::verify_or_rebuild_on_open(&self.verifier(), matches!(admission, crate::engine_release::Admission::Upgrade { from } if from < 13))?;
                     crate::open_checkpoint::refuse_pin_past(self.fork.as_ref(), verified.head.commits)?;
                     self.finish_open_scrub(upgrading, &verified)?;

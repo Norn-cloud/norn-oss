@@ -693,10 +693,11 @@ impl<S: ExportStorage> StorageExporter<S> {
 
     /// Verify an export without access to the originating cell file.
     ///
-    /// Follows content addresses backwards into a disk-backed staging spool,
-    /// then verifies batches and the original ledger forwards from genesis in
-    /// bounded memory, including zero-event commits. An unreferenced object
-    /// from an interrupted upload is safely ignored.
+    /// Follows content addresses backwards into a staging spool (disk-backed
+    /// under `feature = "native"` for bounded memory, with an in-memory
+    /// fallback otherwise), then verifies batches and the original ledger
+    /// forwards from genesis, including zero-event commits. An unreferenced
+    /// object from an interrupted upload is safely ignored.
     ///
     /// # Errors
     ///
@@ -708,7 +709,9 @@ impl<S: ExportStorage> StorageExporter<S> {
     }
 
     /// Verify an export prefix and retain its sequence-indexed staging spool
-    /// for bounded-memory forward replay without fetching objects twice.
+    /// (disk-backed under `feature = "native"` for bounded memory, with an
+    /// in-memory fallback otherwise) for forward replay without fetching
+    /// objects twice.
     pub(crate) async fn verify_spooled(
         &mut self,
     ) -> Result<(ExportManifest, RecordSpool), ExportError> {

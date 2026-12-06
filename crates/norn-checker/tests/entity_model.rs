@@ -256,8 +256,13 @@ fn interface_graph_diagnostics() {
             "properties":properties,"links":[{"id":"parent","target":"test.Child","cardinality":{"to":"one","from":"many","required":true}}]}])));
     }
     let effect = json!({"id":"subject","target":"test.Subject","inverse":"effects","cardinality":{"to":"one","from":"many"}});
+    let effect_b = json!({"id":"alt","target":"test.Subject","inverse":"effects","cardinality":{"to":"one","from":"many"}});
+    let needs_a = json!({"name":"test.NeedsA","links":[{"id":"effects","target":"test.A","cardinality":{"to":"many","from":"one"}}]});
+    let needs_ev = json!({"name":"test.NeedsEv","links":[{"id":"effects","target":"test.Event","cardinality":{"to":"many","from":"one"}}]});
     graph_cases! {
         "compatible inverse sources": [{"name":"test.Event"}], [{"name":"test.Subject"},{"name":"test.A","implements":["test.Event"],"links":[effect]},{"name":"test.B","implements":["test.Event"],"links":[effect]}];
+        "inherited shared inverse retains all": [{"name":"test.Event"}, needs_a], [{"name":"test.Subject"},{"name":"test.Sub","extends":"test.Subject","implements":["test.NeedsA"]},{"name":"test.A","implements":["test.Event"],"links":[effect]},{"name":"test.B","implements":["test.Event"],"links":[effect]}];
+        "subtype shared inverse widens from": [{"name":"test.Event"}, needs_ev], [{"name":"test.Subject","implements":["test.NeedsEv"]},{"name":"test.A","implements":["test.Event"],"links":[effect]},{"name":"test.B","extends":"test.A","links":[effect_b]}];
     }
     let a = json!({"name":"test.A"});
     let b = json!({"name":"test.B","disjointWith":["test.A"]});
@@ -283,6 +288,8 @@ fn interface_graph_diagnostics() {
         diamond default: object_type.validation.default_violates_constraint /objectTypes/0/properties/0/default
         diamond missing property: object_type.validation.missing_interface_property /objectTypes/0/implements/0
         compatible inverse sources: clean
+        inherited shared inverse retains all: object_type.validation.interface_link_target_mismatch /objectTypes/1/implements/0
+        subtype shared inverse widens from: object_type.validation.member_id_conflict /objectTypes/2/links/0/inverse | object_type.validation.interface_link_widens_cardinality /objectTypes/0/implements/0
         separate implementors: clean
         disjoint direct: interface.validation.disjoint_violation /objectTypes/0/implements
         disjoint symmetric: interface.validation.disjoint_violation /objectTypes/0/implements

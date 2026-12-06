@@ -431,55 +431,45 @@ fn law_lock_proves_strengthening_refutes_weakening_and_fails_closed_on_nonlinear
             evidence: LockEvidence::CheckedProof
         }
     );
-
-    let weaker = check_law_weakening("self.amount <= 500", "self.amount <= 1000", &[]);
-    match weaker.verdict {
-        LawLockVerdict::Weaker {
-            counterexample,
-            runtime_confirmed,
-        } => {
-            assert!(runtime_confirmed);
-            let amount = counterexample["self.amount"];
-            assert!(amount > 500 && amount <= 1000);
-        }
-        other @ (LawLockVerdict::Kept { .. } | LawLockVerdict::Unknown { .. }) => {
-            panic!("expected Weaker verdict, got {other:?}")
-        }
-    }
-
-    let multi_weaker = check_law_weakening(
+    let LawLockVerdict::Weaker {
+        counterexample,
+        runtime_confirmed,
+    } = check_law_weakening("self.amount <= 500", "self.amount <= 1000", &[]).verdict
+    else {
+        panic!("expected Weaker verdict");
+    };
+    assert!(
+        runtime_confirmed
+            && counterexample["self.amount"] > 500
+            && counterexample["self.amount"] <= 1000
+    );
+    let LawLockVerdict::Weaker {
+        counterexample: cx,
+        runtime_confirmed: ok,
+    } = check_law_weakening(
         "self.reserved + self.spend <= 100",
         "self.reserved + self.spend <= 150",
         &["self.reserved >= 0", "self.spend >= 0"],
-    );
-    match multi_weaker.verdict {
-        LawLockVerdict::Weaker {
-            counterexample,
-            runtime_confirmed,
-        } => {
-            assert!(runtime_confirmed);
-            let reserved = counterexample["self.reserved"];
-            let spend = counterexample["self.spend"];
-            assert!(reserved >= 0 && spend >= 0);
-            assert!(reserved + spend > 100 && reserved + spend <= 150);
-        }
-        other @ (LawLockVerdict::Kept { .. } | LawLockVerdict::Unknown { .. }) => {
-            panic!("expected multi-variable Weaker verdict, got {other:?}")
-        }
-    }
-
-    let nonlinear = check_law_weakening(
+    )
+    .verdict
+    else {
+        panic!("expected multi-variable Weaker verdict");
+    };
+    let (r, s) = (cx["self.reserved"], cx["self.spend"]);
+    assert!(ok && r >= 0 && s >= 0 && r + s > 100 && r + s <= 150);
+    let nl = check_law_weakening(
         "self.price * self.qty <= 1000",
         "self.price * self.qty <= 500",
         &[],
     );
-    assert!(matches!(nonlinear.verdict, LawLockVerdict::Unknown { .. }));
+    assert!(matches!(nl.verdict, LawLockVerdict::Unknown { .. }));
 }
 
 #[test]
 fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
     let old_laws = vec![
         predicate_law("law.kept", "self.amount <= 1000", None),
+        predicate_law("law.signed", "self.temp >= -100", None),
         predicate_law("law.weaker", "self.amount <= 500", None),
         predicate_law("law.removed", "self.amount >= 0", None),
         predicate_law("law.unknown", "self.a * self.b <= 10", None),
@@ -487,53 +477,49 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
     ];
     let new_laws = vec![
         predicate_law("law.kept", "self.amount <= 500", None),
+        predicate_law("law.signed", "self.temp >= -90", None),
         predicate_law("law.weaker", "self.amount <= 500", Some("self.tier <= 1")),
         predicate_law("law.added", "self.spend <= 200", None),
         predicate_law("law.unknown", "self.a * self.b <= 5", None),
         predicate_law("law.concat", "true", None),
     ];
-
     let blocked = check_law_set_lock(&old_laws, &new_laws);
-    assert!(!blocked.is_admitted());
     let blocked_ids = ["law.concat", "law.removed", "law.unknown", "law.weaker"];
-    assert_eq!(blocked.blocking_law_ids, blocked_ids);
-    let statuses: BTreeMap<&str, &LawSetEntryStatus> = blocked
+    assert!(!blocked.is_admitted() && blocked.blocking_law_ids == blocked_ids);
+    let st: BTreeMap<&str, &LawSetEntryStatus> = blocked
         .entries
         .iter()
-        .map(|entry| (entry.law_id.as_str(), &entry.status))
+        .map(|e| (e.law_id.as_str(), &e.status))
         .collect();
+    for kept in ["law.kept", "law.signed"] {
+        assert!(matches!(
+            st[kept],
+            LawSetEntryStatus::Kept {
+                evidence: LockEvidence::CheckedProof
+            }
+        ));
+    }
+    assert!(matches!(st["law.added"], LawSetEntryStatus::Added));
+    assert!(matches!(st["law.removed"], LawSetEntryStatus::Removed));
     assert!(matches!(
-        statuses["law.kept"],
-        LawSetEntryStatus::Kept {
-            evidence: LockEvidence::CheckedProof
-        }
-    ));
-    assert!(matches!(statuses["law.added"], LawSetEntryStatus::Added));
-    assert!(matches!(
-        statuses["law.removed"],
-        LawSetEntryStatus::Removed
-    ));
-    assert!(matches!(
-        statuses["law.weaker"],
+        st["law.weaker"],
         LawSetEntryStatus::Weaker {
             runtime_confirmed: true,
             ..
         }
     ));
     for id in ["law.concat", "law.unknown"] {
-        assert!(matches!(statuses[id], LawSetEntryStatus::Unknown { .. }));
+        assert!(matches!(st[id], LawSetEntryStatus::Unknown { .. }));
     }
-
-    let approvals = blocked_ids
+    let approvals: Vec<_> = blocked_ids
         .into_iter()
         .map(|id| LawLockApproval {
             law_id: id.to_owned(),
             approver: "alice".to_owned(),
             rationale: "Reviewed migration waiver".to_owned(),
         })
-        .collect::<Vec<_>>();
-    let admitted = check_law_set_lock_with_approvals(&old_laws, &new_laws, &approvals);
-    assert!(admitted.is_admitted());
+        .collect();
+    assert!(check_law_set_lock_with_approvals(&old_laws, &new_laws, &approvals).is_admitted());
 }
 
 #[test]
