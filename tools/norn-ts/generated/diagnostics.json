@@ -5473,6 +5473,54 @@
       "no_fix": null
     },
     {
+      "code": "verification.analysis.advisory",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "Static verification finding: {detail}",
+      "fix": "Inspect the named artifact and the evidence for the finding.",
+      "no_fix": null
+    },
+    {
+      "code": "verification.analysis.refused",
+      "tier": "T3",
+      "severity": "error",
+      "message": "A required verification pass could not complete: {detail}",
+      "fix": "Reduce the indicated verification workload or correct the invalid input.",
+      "no_fix": null
+    },
+    {
+      "code": "verification.guard.ambiguous",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "Guards potentially overlap: {detail}",
+      "fix": "Make the guards disjoint or choose one destination.",
+      "no_fix": null
+    },
+    {
+      "code": "verification.guard.unsatisfiable",
+      "tier": "T3",
+      "severity": "error",
+      "message": "The guard conjunction has no solution: {detail}",
+      "fix": "Correct the incompatible conditions or remove the unreachable declaration.",
+      "no_fix": null
+    },
+    {
+      "code": "verification.upgrade.law_lock",
+      "tier": "T4",
+      "severity": "error",
+      "message": "The candidate cannot preserve an installed law: {detail}",
+      "fix": "Restore the protected law or strengthen it within the supported proof fragment.",
+      "no_fix": null
+    },
+    {
+      "code": "verification.upgrade.lifecycle",
+      "tier": "T4",
+      "severity": "error",
+      "message": "The candidate cannot simulate an installed lifecycle: {detail}",
+      "fix": "Retain reachable states, outcomes and observable transitions.",
+      "no_fix": null
+    },
+    {
       "code": "widget.authority.action_outside_binding",
       "tier": "T2",
       "severity": "error",
@@ -5606,6 +5654,14 @@
       "severity": "error",
       "message": "a dialog has no focus restore target (action control inside it, named enclosing region or page): {detail}",
       "fix": "Provide a valid focus restore target (an action control, named enclosing region, or page) for when the dialog closes.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.interaction.evaluation_refused",
+      "tier": "T2",
+      "severity": "error",
+      "message": "Interaction relations exceeded the evaluation profile: {detail}",
+      "fix": "Reduce the size of the widget containment or navigation graph.",
       "no_fix": null
     },
     {
