@@ -252,3 +252,60 @@ fn a_composed_retained_page_is_held_to_its_lifecycle_composition() {
         assert_eq!(host_refused, refused, "{found:#?}");
     }
 }
+
+fn effect_ui_screen() -> Value {
+    serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/norn-ui/test/fixtures/submit-order.widget.json"
+        ))
+        .req("effect ui screen"),
+    )
+    .req("effect ui screen parses")
+}
+
+fn screen_diagnostics(widget: Value) -> Vec<Diagnostic> {
+    let artifacts: Vec<ArtifactEnvelope> = [
+        entity(|_| {}),
+        read_json("rule-ir-v2/valid/purchase-order-approval.rule.json"),
+        action(),
+        widget,
+    ]
+    .into_iter()
+    .map(|value| serde_json::from_value(value).req("artifact decodes"))
+    .collect();
+    check_artifact_set(
+        &artifacts,
+        &EntityArtifactSetContext {
+            registry: &BTreeSet::new(),
+            base: &[],
+            tenant: None,
+        },
+    )
+}
+
+#[test]
+fn an_effect_ui_screen_declared_once_is_admitted_with_its_lifecycle() {
+    let found: Vec<String> = screen_diagnostics(effect_ui_screen())
+        .iter()
+        .filter(|finding| finding.code.as_str().starts_with("widget."))
+        .map(|finding| format!("{} {}", finding.code.as_str(), finding.message))
+        .collect();
+    assert_eq!(found, Vec::<String>::new(), "{found:#?}");
+}
+
+#[test]
+fn an_effect_ui_screen_shown_where_its_lifecycle_assumption_fails_is_refused() {
+    let mut widget = effect_ui_screen();
+    widget["payload"]["ux"]["pages"][0]["machine"]["lifecycle"]["assumes"] = json!([
+        { "stateId": "Done", "lifecycleStates": ["submitted", "approved", "received"] }
+    ]);
+    let codes: BTreeSet<String> = screen_diagnostics(widget)
+        .iter()
+        .map(|finding| finding.code.as_str().to_owned())
+        .collect();
+    assert!(
+        codes.contains("widget.lifecycle.assumption_violated"),
+        "{codes:#?}"
+    );
+}

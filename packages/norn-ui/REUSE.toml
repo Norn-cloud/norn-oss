@@ -1,0 +1,6 @@
+version = 1
+
+[[annotations]]
+path = ["**", ".oxlintrc.json"]
+SPDX-FileCopyrightText = "2026 Norn contributors"
+SPDX-License-Identifier = "Apache-2.0"

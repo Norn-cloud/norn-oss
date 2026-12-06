@@ -1,0 +1,8 @@
+{
+  "ignorePatterns": ["node_modules", "dist", "dist-unit"],
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/ban-ts-comment": ["error", { "ts-expect-error": true, "ts-ignore": true, "ts-nocheck": true, "ts-check": true }]
+  }
+}
