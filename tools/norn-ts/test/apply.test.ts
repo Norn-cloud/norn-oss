@@ -1,10 +1,18 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import setting from "../../../fixtures/ir/retail-reorder-threshold.setting.json"
+import { checkPack, compilePack } from "../src/pack.ts"
+import { canonicalJson } from "../src/canonical.ts"
 import { expect, test } from "bun:test"
+import { checker } from "./checker.ts"
 import {
   APPLY_PATH,
   PLAN_PATH,
   change,
   credentialsAllowed,
   extractCookieHeader,
+  loadPack,
   normalizeTargetUrl,
   parseCookieDate,
   post,
@@ -45,6 +53,34 @@ test("apply plans first, applies against the planned revision, and stops at a re
   } finally {
     server.stop(true)
   }
+})
+
+test("project and pack JSON imports reach the checker and both HTTP requests with their exact tokens", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "norn-apply-"))
+  const scope = { orgId: "o", environmentId: "e" }
+  const numbers = "[9007199254740993,0.1000000000000000055511151231257827021181583404541015625,12345678901234567890.25,1.00E+3,-0]"
+  const template = { ...setting, payload: { ...setting.payload, valueType: "json", value: "__numbers__" } }
+  const artifact = JSON.stringify(template).replace('"__numbers__"', numbers)
+  try {
+    const file = join(dir, "artifact.json")
+    writeFileSync(file, artifact)
+    writeFileSync(join(dir, "norn.json"), JSON.stringify({ format: "norn-project/1", name: "test", sources: ["."], scope, dev: { port: 0, actor: "dev" }, cell: "cell" }))
+    for (const pack of [compilePack(dir, { scope, imports: [file] }), loadPack(dir, scope).pack]) {
+      if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
+      expect(JSON.stringify(pack.artifacts)).toBe(`[${artifact}]`)
+      expect(canonicalJson(pack.artifacts)).toContain("12345678901234567890.25")
+      // The checker must see (and refuse) the decimal outside its 28-place runtime range.
+      const abi = checker
+      if (abi) expect(() => checkPack(abi, pack.artifacts)).toThrow(numbers.split(",")[1]!)
+      const seen: string[] = []
+      const result = await change({ url: "https://cell.test", org: "o", env: "e", headers: {}, fetchImpl: async (url, init) => {
+        seen.push(new URL(String(url)).pathname + " " + init?.body)
+        return Response.json({ baseVersion: 3 })
+      } }, "apply", pack.artifacts, true)
+      expect(result.ok).toBe(true)
+      expect(seen).toEqual([`${PLAN_PATH} {"artifacts":[${artifact}]}`, `${APPLY_PATH} {"artifacts":[${artifact}],"expectedVersion":3}`])
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test("apply sends the pack's approvals with the set, signing the plan's restatement", async () => {
@@ -120,13 +156,9 @@ test("an approval refused at apply fails the command and nothing else is sent", 
 test("credentials go only over HTTPS or to loopback", () => {
   expect(credentialsAllowed("https://studio.example/api/host")).toBe(true)
   expect(credentialsAllowed("http://127.0.0.1:8787")).toBe(true)
-  expect(credentialsAllowed("http://studio.example/api/host")).toBe(false)
-  expect(credentialsAllowed("http://localhost.example")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host?extra=1")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host#frag")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host?")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host#")).toBe(false)
-  expect(credentialsAllowed("https://user:pass@studio.example/api/host")).toBe(false)
+  for (const url of ["http://studio.example/api/host", "http://localhost.example", "https://studio.example/api/host?extra=1",
+    "https://studio.example/api/host#frag", "https://studio.example/api/host?", "https://studio.example/api/host#",
+    "https://user:pass@studio.example/api/host"]) expect(credentialsAllowed(url)).toBe(false)
 })
 
 test("normalizeTargetUrl rejects query strings, fragments, userinfo, and non-HTTP schemes", () => {
@@ -158,39 +190,11 @@ test("normalizeTargetUrl rejects query strings, fragments, userinfo, and non-HTT
 
 test("extractCookieHeader deduplicates cookies last-write-wins and honors Max-Age/Expires deletions", () => {
   const now = Date.parse("2026-11-26T21:00:00Z")
-  expect(
-    extractCookieHeader(
-      [
-        "session=old; Path=/; HttpOnly",
-        "csrf=tok1; Path=/",
-        "session=new; Path=/; Secure",
-      ],
-      now,
-    ),
-  ).toBe("session=new; csrf=tok1")
-
-  // Max-Age=0 deletes an earlier cookie.
-  expect(
-    extractCookieHeader(
-      [
-        "session=old; Path=/",
-        "session=; Max-Age=0; Path=/",
-        "theme=dark; Path=/",
-      ],
-      now,
-    ),
-  ).toBe("theme=dark")
-
-  // Max-Age takes precedence over Expires per RFC 6265 §5.3.
-  expect(
-    extractCookieHeader(
-      [
-        "session=alive; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
-        "gone=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
-      ],
-      now,
-    ),
-  ).toBe("session=alive")
+  const cookies = (...values: string[]) => extractCookieHeader(values, now)
+  expect(cookies("session=old; Path=/; HttpOnly", "csrf=tok1; Path=/", "session=new; Path=/; Secure")).toBe("session=new; csrf=tok1")
+  expect(cookies("session=old; Path=/; HttpOnly", "session=; Max-Age=0; Path=/", "theme=dark; Path=/")).toBe("theme=dark")
+  expect(cookies("session=alive; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+    "gone=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")).toBe("session=alive")
 
   // Duplicate Expires attributes: the last valid RFC 6265 cookie-date wins;
   // invalid values like "0" or "not-a-date" are ignored (RFC 6265 §5.1.1).
@@ -411,12 +415,8 @@ test("post enforces response byte bounds, HTTP timeouts, redirects, and target U
 })
 
 test("plan, apply and check name each source question and dashboard they leave out", async () => {
-  const { loadPack } = await import("../src/apply.ts")
   const { HOSTED_READS_REASON } = await import("../src/worker.ts")
   const { TOOL_ROOT } = await import("../src/profile.ts")
-  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs")
-  const { tmpdir } = await import("node:os")
-  const { join } = await import("node:path")
   const CLI = join(TOOL_ROOT, "src/cli.ts")
   const base = mkdtempSync(join(tmpdir(), "norn-omitted-"))
   const dir = join(base, "lab")
@@ -488,9 +488,6 @@ test("apply CLI rejects non-integer --expected-version and worker rejects escapi
   const { main } = await import("../src/apply.ts")
   const { compileProjectPack } = await import("../src/worker.ts")
   const { readProject } = await import("../src/project.ts")
-  const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs")
-  const { tmpdir } = await import("node:os")
-  const { join } = await import("node:path")
 
   const root = mkdtempSync(join(tmpdir(), "norn-apply-hardening-"))
   try {

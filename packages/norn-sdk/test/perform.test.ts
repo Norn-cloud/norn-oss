@@ -1,3 +1,4 @@
+import vectors from "../../../fixtures/canonical/norn1-vectors.json"
 import { describe, expect, test } from "bun:test"
 import {
   canonicalJson,
@@ -38,6 +39,8 @@ function makeEnvelope(
     ...overrides,
   }
 }
+
+const registryOptions = { executor: "w", placement: "p", runtimeDigest: RUNTIME, executionProfileDigest: PROFILE }
 
 describe("durable perform worker boundary", () => {
   test("PERFORM-1: executes plain performer with stable operationId and canonical FunctionReceipt", async () => {
@@ -82,15 +85,9 @@ describe("durable perform worker boundary", () => {
     expect("success" in res.receipt.outcome).toBe(true)
     if (!("success" in res.receipt.outcome)) throw new Error("expected success")
 
-    const expectedManifest = await computeOutputManifestDigest([], {
-      erpRef: "ERP-R-17",
-      posted: true,
-    })
-    expect(res.receipt.outcome.success.outputManifest).toBe(expectedManifest)
-    expect(res.receipt.outcome.success.summary).toEqual({
-      erpRef: "ERP-R-17",
-      posted: true,
-    })
+    const expectedSummary = { erpRef: "ERP-R-17", posted: true }
+    expect(res.receipt.outcome.success.outputManifest).toBe(await computeOutputManifestDigest([], expectedSummary))
+    expect(res.receipt.outcome.success.summary).toEqual(expectedSummary)
 
     // Canonical JSON sorts keys deterministically and matches domain prefix contract.
     expect(canonicalJson({ b: 1, a: 2 })).toBe('{"a":2,"b":1}')
@@ -137,20 +134,10 @@ describe("durable perform worker boundary", () => {
     const p1 = definePerformer({ id: "a", version: "1.0.0", manifest: MANIFEST, run: async () => ({}) })
     const p2 = definePerformer({ id: "b", version: "1.0.0", manifest: MANIFEST, run: async () => ({}) })
     expect(() =>
-      createPerformerRegistry([p1, p2], {
-        executor: "w",
-        placement: "p",
-        runtimeDigest: RUNTIME,
-        executionProfileDigest: PROFILE,
-      }),
+      createPerformerRegistry([p1, p2], registryOptions),
     ).toThrow()
 
-    const registry = createPerformerRegistry([p1], {
-      executor: "w",
-      placement: "p",
-      runtimeDigest: RUNTIME,
-      executionProfileDigest: PROFILE,
-    })
+    const registry = createPerformerRegistry([p1], registryOptions)
     const res = await registry.execute(makeEnvelope({ manifest: `sha256:${"0".repeat(64)}` }))
     expect(res.kind).toBe("refused")
     if (res.kind === "refused") expect(res.code).toBe("perform.unknown_manifest")
@@ -167,13 +154,7 @@ describe("durable perform worker boundary", () => {
         return { ok: true }
       },
     })
-    const registry = createPerformerRegistry([p], {
-      executor: "w",
-      placement: "p",
-      runtimeDigest: RUNTIME,
-      executionProfileDigest: PROFILE,
-      clock: () => 10_000,
-    })
+    const registry = createPerformerRegistry([p], { ...registryOptions, clock: () => 10_000 })
 
     const res = await registry.execute(makeEnvelope({ deadlineMillis: 10_000 }))
     expect(called).toBe(false)
@@ -182,6 +163,34 @@ describe("durable perform worker boundary", () => {
       expect(res.receipt.outcome).toEqual({ deadline_exceeded: {} })
     }
   })
+
+  test("canonical output matches the shared Rust Norn1 bytes", async () => {
+    for (const [source, expected] of vectors) {
+      const exact = JSON.parse(source!, (_key: string, value: unknown, ctx: { source?: string }) =>
+        typeof value === "number" ? JSON.rawJSON(ctx.source!) : value)
+      expect(canonicalJson(exact)).toBe(expected!)
+      const wire = `{"outputs":[],"summary":{"value":${expected}}}`
+      const hash = new Bun.CryptoHasher("sha256").update(OUTPUT_MANIFEST_DOMAIN).update(wire).digest("hex")
+      expect(await computeOutputManifestDigest([], { value: exact })).toBe(`sha256:${hash}`)
+    }
+    expect(canonicalJson([1e-7, -0, 1e21])).toBe("[0.0000001,0,1000000000000000000000]")
+    expect(() => canonicalJson({ "é": 1, "e\u0301": 2 })).toThrow("duplicate")
+  })
+
+  test.each(["never settles", "returns after deadline"] as const)("deadline when performer %s", async (mode) => {
+    let now = 0
+    let signal: AbortSignal | undefined
+    const performer = definePerformer({ id: "p", version: "1", manifest: MANIFEST, run: async (_input, ctx) => {
+      signal = ctx.signal
+      if (mode === "never settles") return new Promise<never>(() => {})
+      now = ctx.deadlineMillis + 1
+      return { ok: true }
+    } })
+    const registry = createPerformerRegistry([performer], { ...registryOptions, clock: () => now })
+    const result = await registry.execute(makeEnvelope({ deadlineMillis: mode === "never settles" ? 5 : 10_000 }))
+    expect(result).toMatchObject({ kind: "receipt", receipt: { outcome: { deadline_exceeded: {} } } })
+    expect(signal?.aborted).toBe(true)
+  }, 1000)
 
   test("PERFORM-5: separates typed PerformerError, transient crash, and oversize summary", async () => {
     const manifestFail: Digest = `sha256:${"1".repeat(64)}`
@@ -194,7 +203,8 @@ describe("durable perform worker boundary", () => {
           id: "erp.reject",
           version: "1.0.0",
           manifest: manifestFail,
-          run: async () => {
+          run: async (input) => {
+            if (input.invalid) throw new PerformerError("erp.invalid", { "é": 1, "e\u0301": 2 })
             throw new PerformerError("erp.duplicate_voucher", { voucher: "V-9" })
           },
         }),
@@ -213,22 +223,15 @@ describe("durable perform worker boundary", () => {
           run: async () => ({ blob: "x".repeat(MAX_RECEIPT_SUMMARY_BYTES + 100) }),
         }),
       ],
-      {
-        executor: "w",
-        placement: "p",
-        runtimeDigest: RUNTIME,
-        executionProfileDigest: PROFILE,
-        clock: () => 1_000,
-      },
+      { ...registryOptions, clock: () => 1_000 },
     )
 
     const failRes = await registry.execute(makeEnvelope({ manifest: manifestFail }))
-    expect(failRes.kind).toBe("receipt")
-    if (failRes.kind === "receipt") {
-      expect(failRes.receipt.outcome).toEqual({
-        failure: { code: "erp.duplicate_voucher", detail: { voucher: "V-9" } },
-      })
-    }
+    expect(failRes).toMatchObject({ kind: "receipt", receipt: { outcome: {
+      failure: { code: "erp.duplicate_voucher", detail: { voucher: "V-9" } },
+    } } })
+    const invalid = await registry.execute(makeEnvelope({ manifest: manifestFail, inputs: { invalid: true } }))
+    expect(invalid.kind).toBe("retryable_crash")
 
     const crashRes = await registry.execute(makeEnvelope({ manifest: manifestCrash }))
     expect(crashRes.kind).toBe("retryable_crash")
@@ -309,13 +312,7 @@ describe("durable perform worker boundary", () => {
             }) as never,
         }),
       ],
-      {
-        executor: "w",
-        placement: "p",
-        runtimeDigest: RUNTIME,
-        executionProfileDigest: PROFILE,
-        clock: () => 1_000,
-      },
+      { ...registryOptions, clock: () => 1_000 },
     )
 
     const rOk = await registry.execute(makeEnvelope({ manifest: mOk }))

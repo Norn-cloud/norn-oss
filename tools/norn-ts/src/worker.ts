@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs"
 import { join, relative, resolve, sep } from "node:path"
-import { canonicalJson, type Json } from "./canonical.ts"
+import { canonicalJson, parseArtifactJson, type Json } from "./canonical.ts"
 import { compileQuestions, type RetainedDefinitionDoc } from "./native-compiler.ts"
 import { artifactId, compilePack, isArtifact, packModules, readArtifacts, type PackResult } from "./pack.ts"
 import { TOOL_ROOT } from "./profile.ts"
@@ -145,22 +145,6 @@ class DefinitionSourceError extends Error {
 }
 
 /**
- * A `JSON.parse` reviver that keeps each number token's exact source text and
- * records, in `inexact`, every one that is not a plain safe integer (a
- * fraction, an exponent, or an integer past 2^53): its parsed double may
- * already be rounded (`1000.00000000000001` parses as 1000). Without the
- * source text (a runtime that does not pass it) every number is inexact.
- */
-function exactNumbers(inexact: string[]): (key: string, value: unknown, context?: { readonly source?: string }) => unknown {
-  return (_key, value, context) => {
-    if (typeof value !== "number") return value
-    const source = context?.source
-    if (source === undefined || !/^-?(?:0|[1-9]\d*)$/.test(source) || !Number.isSafeInteger(value)) inexact.push(source ?? String(value))
-    return value
-  }
-}
-
-/**
  * Top-level `*.json` files in each source directory, checked for project
  * confinement before reading and parsed once for both pre-compiled artifact
  * envelopes and retained definitions (`{ kind, id, payload }`, kind
@@ -184,14 +168,14 @@ function projectJsonSources(
       const realFile = resolveInsideProject(realRoot, join(dir.real, entry))
       if (realFile === undefined) throw outside(`artifact ${path}`)
       if (!statSync(realFile).isFile()) continue
-      const inexact: string[] = []
-      const value: unknown = JSON.parse(readFileSync(realFile, "utf8"), exactNumbers(inexact))
+      let inexact: string | undefined
+      const value: unknown = parseArtifactJson(readFileSync(realFile, "utf8"), (source) => { inexact ??= source })
       if (isArtifact(value)) artifacts.push(value)
       if (typeof value !== "object" || value === null || Array.isArray(value)) continue
       const doc = value as { readonly kind?: unknown; readonly id?: unknown; readonly payload?: unknown }
       if (typeof doc.kind !== "string" || !RETAINED_KINDS.has(doc.kind)) continue
-      if (inexact.length > 0) {
-        throw new DefinitionSourceError(path, `${path} writes the number ${inexact[0]}, which JSON cannot carry exactly: write an integer such as 1000, or the exact decimal as text, such as "1000.10"`)
+      if (inexact !== undefined) {
+        throw new DefinitionSourceError(path, `${path} writes the number ${inexact}, which JSON cannot carry exactly: write an integer such as 1000, or the exact decimal as text, such as "1000.10"`)
       }
       if (typeof doc.id !== "string" || doc.id === "" || typeof doc.payload !== "object" || doc.payload === null || Array.isArray(doc.payload)) {
         throw new DefinitionSourceError(path, `${path} declares ${doc.kind === "approval" ? "an" : "a"} ${doc.kind} that is not { kind, id, payload } with a non-empty id and an object payload`)
