@@ -157,8 +157,20 @@ impl super::Checker<'_> {
         let before = self.out.len();
         let resolved = self.path(root, path, &format!("{at}/path"));
         self.out.truncate(before);
-        if resolved.is_some_and(|path| path.properties.iter().any(|p| !p.markings.is_empty())) {
-            self.reject(super::codes::MARKED_FIELD, at);
+        if let Some(path) = resolved {
+            self.check_path_markings(&path.properties, at);
+        }
+    }
+
+    pub(super) fn check_path_markings(
+        &mut self,
+        properties: &[&crate::EffectiveProperty],
+        at: &str,
+    ) {
+        match crate::path_markings(properties.iter().copied()) {
+            Ok(markings) if !markings.is_empty() => self.reject(super::codes::MARKED_FIELD, at),
+            Err(_) => self.reject("verification.analysis.refused", at),
+            Ok(_) => {}
         }
     }
 

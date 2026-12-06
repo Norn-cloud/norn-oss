@@ -202,7 +202,7 @@ pub struct DefinitionsApplied {
     pub plan: DefinitionsPlan,
 }
 
-fn refused(diagnostics: Vec<RefusalDiagnostic>) -> Refusal {
+pub(crate) fn refused(diagnostics: Vec<RefusalDiagnostic>) -> Refusal {
     let mut refusal = Refusal::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         codes::REFUSED,
@@ -258,6 +258,7 @@ fn preflight_refusal(error: CellError) -> Refusal {
 
 /// A checked submission: what it admits to, and its plan.
 struct Candidate {
+    disclosure_catalog: Option<norn_checker::EffectiveCatalog>,
     admitted: AdmittedSet,
     model: Model,
     active: InstalledDefinitionSet,
@@ -358,9 +359,56 @@ fn diff(
 /// install on the store without writing. Call only after authorization.
 type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
 
+fn admission_diagnostics(
+    tenant: &[ArtifactEnvelope],
+    after_artifacts: &[ArtifactEnvelope],
+    admitted: &AdmittedSet,
+) -> Vec<RefusalDiagnostic> {
+    let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
+    let retained: Vec<_> = after_artifacts
+        .iter()
+        .filter(|a| !submitted.contains(&a.artifact_id))
+        .cloned()
+        .collect();
+    let verification =
+        kernel_set::scope_reports(tenant, &retained, &std::collections::BTreeSet::new());
+    let mut diagnostics = crate::provision::placed(&admitted.diagnostics, tenant);
+    diagnostics.extend(kernel_set::verification_advice(verification));
+    diagnostics
+}
+
+fn disclosure_catalog(
+    scope: &norn_ir::ScopeRef,
+    tenant: &[ArtifactEnvelope],
+    after_artifacts: &[ArtifactEnvelope],
+    same: &[String],
+) -> Option<norn_checker::EffectiveCatalog> {
+    tenant
+        .iter()
+        .any(|a| {
+            matches!(
+                a.kind(),
+                norn_ir::ArtifactKind::Entity
+                    | norn_ir::ArtifactKind::Derived
+                    | norn_ir::ArtifactKind::Mapping
+                    | norn_ir::ArtifactKind::SourceSchema
+            ) && !same.contains(&a.artifact_id)
+        })
+        .then(|| {
+            norn_checker::entity_scopes::ScopedView::bound(
+                scope,
+                after_artifacts,
+                &[],
+                &std::collections::BTreeSet::new(),
+            )
+            .into_catalog()
+        })
+}
+
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
+    metrics: &[norn_ir::MetricDefinition],
 ) -> Result<(Candidate, Option<u64>, Approvals), Refusal> {
     let (mut request, tenant) = submission(host, body)?;
     let approvals = std::mem::take(&mut request.approvals);
@@ -384,6 +432,7 @@ fn candidate<E: SqlEngine>(
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
+    let diagnostics = admission_diagnostics(&tenant, &after_artifacts, &admitted);
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
     let ripples = Some(crate::plan_ripples::compute(
         &before_artifacts,
@@ -391,9 +440,16 @@ fn candidate<E: SqlEngine>(
         &added,
         &changed,
     ));
+    let disclosure_catalog = disclosure_catalog(
+        &host.scope().as_scope_ref(),
+        &tenant,
+        &after_artifacts,
+        &same,
+    );
     let (model, unchanged, new_object_types, next_version, checked_objects) = {
         let cell = host.cell()?;
         let store = cell.store();
+        kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics)?;
         let serving = serves_actions(store.model());
         let model = reopen_model(&admitted.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
@@ -425,8 +481,17 @@ fn candidate<E: SqlEngine>(
             .collect();
         (model, unchanged, new_object_types, next_version, checked)
     };
+    let upgrade = norn_checker::formal::check_upgrade(
+        &before_artifacts,
+        &after_artifacts,
+        &std::collections::BTreeSet::new(),
+    );
+    if !upgrade.is_empty() {
+        return Err(refused(crate::provision::placed(&upgrade, &tenant)));
+    }
     Ok((
         Candidate {
+            disclosure_catalog,
             plan: DefinitionsPlan {
                 base_version: active.version,
                 next_version,
@@ -436,7 +501,7 @@ fn candidate<E: SqlEngine>(
                 same,
                 new_object_types,
                 checked_objects,
-                diagnostics: Vec::new(),
+                diagnostics,
                 receipt_sha256: admitted.receipt_sha256.clone(),
                 approvals: Vec::new(),
                 ripples,
@@ -661,8 +726,23 @@ pub fn plan_definitions<E: SqlEngine>(
     kinds: &DefinitionKinds,
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
+    plan_definitions_with_metrics(host, scope, actor, kinds, &[], body)
+}
+
+/// Run [`plan_definitions`] with the metric catalogue serving this cell.
+///
+/// # Errors
+/// Returns the same admission and authority refusals as [`plan_definitions`].
+pub fn plan_definitions_with_metrics<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    kinds: &DefinitionKinds,
+    metrics: &[norn_ir::MetricDefinition],
+    body: &str,
+) -> Result<DefinitionsPlan, Refusal> {
     crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, _expected, approvals) = candidate(host, body)?;
+    let (candidate, _expected, approvals) = candidate(host, body, metrics)?;
     let approvals = riding(host, actor, kinds, &candidate, &approvals, None)?;
     let mut plan = candidate.plan;
     with_approvals(&mut plan, &approvals);
@@ -812,8 +892,24 @@ pub fn apply_definitions<E: SqlEngine>(
     body: &str,
     now_ms: u64,
 ) -> Result<DefinitionsApplied, Refusal> {
+    apply_definitions_with_metrics(host, scope, actor, kinds, &[], body, now_ms)
+}
+
+/// Run [`apply_definitions`] with the metric catalogue serving this cell.
+///
+/// # Errors
+/// Returns the same admission and authority refusals as [`apply_definitions`].
+pub fn apply_definitions_with_metrics<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    kinds: &DefinitionKinds,
+    metrics: &[norn_ir::MetricDefinition],
+    body: &str,
+    now_ms: u64,
+) -> Result<DefinitionsApplied, Refusal> {
     crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, expected, approvals) = candidate(host, body)?;
+    let (candidate, expected, approvals) = candidate(host, body, metrics)?;
     let input = install_input(&candidate.admitted, &candidate.active, now_ms);
     let approvals = riding(
         host,
@@ -831,6 +927,7 @@ pub fn apply_definitions<E: SqlEngine>(
         Refusal::invalid("an apply names the expectedVersion its plan was made against")
     })?;
     let Candidate {
+        disclosure_catalog,
         model,
         active,
         mut plan,
@@ -853,7 +950,13 @@ pub fn apply_definitions<E: SqlEngine>(
             plan,
         });
     }
-    let installed = host.install_definitions_riding(model, input, Some(expected), &changes)?;
+    let installed = host.install_definitions_with(
+        Some(model),
+        input,
+        Some(expected),
+        |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics),
+        &changes,
+    )?;
     plan.checked_objects = host.cell()?.store().live_law_checked();
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,

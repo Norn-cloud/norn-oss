@@ -339,3 +339,44 @@ pub(super) fn run_sod_reachability(
     out.dedup();
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joining_actions_to_transitions_scales_with_matching_edges()
+    -> Result<(), norn_datalog::Diagnostic> {
+        let mut facts = Facts::new();
+        for pack in 0..32 {
+            for object in 0..64 {
+                let owner = s(&format!("pack{pack}.object{object}"));
+                let lifecycle = s("status");
+                let transition = s("settle");
+                let action = s(&format!("settle{pack}_{object}"));
+                push_fact(
+                    &mut facts,
+                    "transition_action",
+                    vec![action, owner.clone(), lifecycle.clone(), transition.clone()],
+                );
+                push_fact(
+                    &mut facts,
+                    "transition_edge",
+                    vec![owner, lifecycle, transition, s("open"), s("closed")],
+                );
+            }
+        }
+        let budget = ExecBudget {
+            max_work: 2048 * 64,
+            ..ExecBudget::default()
+        };
+        let result = evaluate(
+            &sod_reachability_program(),
+            &facts,
+            Budget::default(),
+            budget,
+        )?;
+        assert_eq!(result.tuples("edge_without_sod").len(), 2048);
+        Ok(())
+    }
+}

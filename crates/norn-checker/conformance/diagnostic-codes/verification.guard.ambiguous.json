@@ -1,0 +1,7 @@
+{
+  "code": "verification.guard.ambiguous",
+  "message": "Guards potentially overlap: {detail}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

@@ -2736,6 +2736,30 @@
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
   {
+    "code": "verification.analysis.advisory",
+    "fix": "Inspect the named artifact and the evidence for the finding."
+  },
+  {
+    "code": "verification.analysis.refused",
+    "fix": "Reduce the indicated verification workload or correct the invalid input."
+  },
+  {
+    "code": "verification.guard.ambiguous",
+    "fix": "Make the guards disjoint or choose one destination."
+  },
+  {
+    "code": "verification.guard.unsatisfiable",
+    "fix": "Correct the incompatible conditions or remove the unreachable declaration."
+  },
+  {
+    "code": "verification.upgrade.law_lock",
+    "fix": "Restore the protected law or strengthen it within the supported proof fragment."
+  },
+  {
+    "code": "verification.upgrade.lifecycle",
+    "fix": "Retain reachable states, outcomes and observable transitions."
+  },
+  {
     "code": "widget.authority.action_outside_binding",
     "fix": "Declare an action binding for the action and start it with a call of kind \"action\"; never call the action or MCP route as a host operation."
   },
@@ -2802,6 +2826,10 @@
   {
     "code": "widget.interaction.dialog_no_restore_target",
     "fix": "Provide a valid focus restore target (an action control, named enclosing region, or page) for when the dialog closes."
+  },
+  {
+    "code": "widget.interaction.evaluation_refused",
+    "fix": "Reduce the size of the widget containment or navigation graph."
   },
   {
     "code": "widget.interaction.keyboard_unreachable_control",

@@ -47,7 +47,7 @@ test("syntax and data builders emit identical canonical bytes", () => {
 test("all auth declarations are admitted by the Rust checker", () => {
   if (!checker) return
   const admitted = checker.checkArtifactSet(artifacts())
-  expect(admitted.diagnostics.diagnostics).toEqual([])
+  expect(admitted.diagnostics.diagnostics.map((d) => [d.severity, d.code])).toEqual([["warning", "verification.analysis.advisory"]])
   expect(admitted.admitted).toBe(true)
 })
 

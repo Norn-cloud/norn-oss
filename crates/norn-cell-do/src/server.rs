@@ -716,7 +716,7 @@ fn route<E: SqlEngine>(
     } else if let Some(route) =
         route_of.filter(|route| matches!(route, Route::DefinitionsPlan | Route::DefinitionsApply))
     {
-        cell_definitions(host, kinds, actor, route, request)
+        cell_definitions(host, kinds, questions, actor, route, request)
     } else if let Some(stage) = norn_api::definition_staging::parse_stage_route(path) {
         norn_api::definition_staging::dispatch(
             host,
@@ -846,6 +846,7 @@ fn provisioned<E: SqlEngine>(
 fn cell_definitions<E: SqlEngine>(
     host: Option<&DevHost<E>>,
     kinds: &DefinitionKinds,
+    questions: Option<&dyn AdHocQuestions<E>>,
     actor: Option<&str>,
     route: Route,
     request: &Request<'_>,
@@ -865,20 +866,23 @@ fn cell_definitions<E: SqlEngine>(
     };
     let host = cell(host)?;
     definition_routes::authorize(host, &scope, actor, Operation::WriteDefinitions)?;
+    let metrics = questions.map_or(&[][..], |runtime| runtime.definitions());
     if route == Route::DefinitionsPlan {
-        document_json(&norn_api::cell_definitions::plan_definitions(
+        document_json(&norn_api::cell_definitions::plan_definitions_with_metrics(
             host,
             &scope,
             actor,
             kinds,
+            metrics,
             request.body,
         )?)
     } else {
-        document_json(&norn_api::cell_definitions::apply_definitions(
+        document_json(&norn_api::cell_definitions::apply_definitions_with_metrics(
             host,
             &scope,
             actor,
             kinds,
+            metrics,
             request.body,
             request.now.saturating_mul(1000),
         )?)

@@ -1,0 +1,7 @@
+{
+  "code": "verification.upgrade.law_lock",
+  "message": "The candidate cannot preserve an installed law: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T4"
+}

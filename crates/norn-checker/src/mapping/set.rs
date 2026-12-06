@@ -294,7 +294,8 @@ fn path_findings(
                 .map(path_pin)
                 .collect::<Result<_, _>>()?;
             pins.push(mapping_pin.clone()?);
-            Ok::<_, Vec<Diagnostic>>(crate::consistency::finding(
+            let mut diagnostics = evidence.coverage;
+            diagnostics.push(crate::consistency::finding(
                 "consistency.path_mapping.preserved",
                 crate::DiagnosticSeverity::Info,
                 format!(
@@ -303,10 +304,11 @@ fn path_findings(
                     evidence.obligations
                 ),
                 None,
-            ))
+            ));
+            Ok::<_, Vec<Diagnostic>>(diagnostics)
         })();
         match result {
-            Ok(finding) => out.push(locate(finding)),
+            Ok(findings) => out.extend(findings.into_iter().map(locate)),
             Err(findings) => {
                 let exhausted = findings
                     .iter()

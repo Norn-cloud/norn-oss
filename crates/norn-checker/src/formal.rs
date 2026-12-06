@@ -23,8 +23,10 @@
 //!   verification (`Agreed`, `Violated`, `Unconfirmed`, `Misread`) replayed
 //!   against the real [`norn_expr::Expression`] runtime evaluator.
 
+pub(crate) mod admission;
 pub mod agreement;
 pub mod law_lock;
+mod lifecycle_ranges;
 pub mod minimization;
 pub mod octagon;
 pub mod stuttering;
@@ -62,3 +64,27 @@ pub use termination::{
     MAX_SIZE_CHANGE_CLOSURE, SizeChange, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
     check_size_change_termination,
 };
+
+mod upgrade;
+pub use upgrade::check_upgrade;
+
+fn finding(
+    code: &str,
+    severity: crate::DiagnosticSeverity,
+    id: &str,
+    pointer: &str,
+    message: String,
+) -> crate::Diagnostic {
+    crate::Diagnostic {
+        code: crate::DiagnosticCode::new(code),
+        severity,
+        artifact_id: Some(id.into()),
+        span: Some(crate::Span::pointer(pointer)),
+        message,
+        witness: None,
+        remediation: Some(crate::DiagnosticRemediation::FixDefinition),
+    }
+}
+
+/// Bounded relational verification primitives shared with document admission.
+pub use norn_datalog as datalog;

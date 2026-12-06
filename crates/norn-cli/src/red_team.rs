@@ -1,12 +1,10 @@
 //! Auto-wired `RED-TEAM-1` advisory analysis and read-only obligation summary
 //! for `norn check`.
 //!
-//! Runs `norn_checker_wasm::analyze_red_team_json` and
-//! `norn_checker_wasm::analyze_obligations_json` on every admitted artifact
-//! set checked via `norn check` (`--artifacts`, `--source`, and MCP
-//! `norn.check`) and attaches the deterministic reports under the additive
-//! `"redTeam"` and `"obligations"` fields without altering `admitted`,
-//! `receipt`, `receiptSha256`, or the command exit code.
+//! Enrich admitted sets with the scoped analyses used by hosted definition
+//! planning. The top-level reports preserve the CLI output contract and the
+//! verification array retains each candidate scope. Obligation inventories
+//! come from the checker ABI.
 
 use serde_json::Value;
 
@@ -28,16 +26,24 @@ pub(crate) fn check_with_red_team(
     if !admitted {
         return Ok((report, false));
     }
-    let red_team = match norn_checker_wasm::analyze_red_team_json(artifacts_json)
-        .map_err(|error| error.to_string())
-        .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()))
-    {
-        Ok(report) => report,
-        Err(error) => serde_json::json!({
-            "status": "unavailable",
-            "error": error,
-        }),
-    };
+    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
+    let context: Value = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
+    let base = context
+        .get("base")
+        .cloned()
+        .map(serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>)
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let registry = context
+        .get("registry")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let verification = norn_api::kernel_set::scope_reports(&artifacts, &base, &registry);
     let obligations =
         match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json).and_then(
             |json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()),
@@ -53,46 +59,42 @@ pub(crate) fn check_with_red_team(
                 "truncated": false,
             }),
         };
-    let structural =
-        match norn_checker_wasm::analyze_structural_with_context_json(artifacts_json, context_json)
-            .map_err(|error| error.to_string())
-            .and_then(|json| {
-                serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
-            }) {
-            Ok(report) => report,
-            Err(error) => serde_json::json!({
-                "status": "unavailable",
-                "error": error,
-            }),
-        };
-    let ontology_lint =
-        match norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json)
-            .map_err(|error| error.to_string())
-            .and_then(|json| {
-                serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
-            }) {
-            Ok(report) => report,
-            Err(error) => serde_json::json!({
-                "status": "unavailable",
-                "error": error,
-            }),
-        };
-    let anchoring = match norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json)
-        .map_err(|error| error.to_string())
-        .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()))
-    {
-        Ok(report) => report,
-        Err(error) => serde_json::json!({
-            "status": "unavailable",
-            "error": error,
-        }),
-    };
     if let Some(object) = value.as_object_mut() {
-        object.insert("redTeam".to_owned(), red_team);
-        object.insert("obligations".to_owned(), obligations);
-        object.insert("structural".to_owned(), structural);
-        object.insert("ontologyLint".to_owned(), ontology_lint);
-        object.insert("anchoring".to_owned(), anchoring);
+        if let [scope] = verification.as_slice()
+            && let Some(checks) = scope.get("checks").and_then(Value::as_object)
+        {
+            object.extend(checks.clone());
+        } else {
+            for (name, report) in [
+                (
+                    "redTeam",
+                    norn_checker_wasm::analyze_red_team_json(artifacts_json),
+                ),
+                (
+                    "structural",
+                    norn_checker_wasm::analyze_structural_with_context_json(
+                        artifacts_json,
+                        context_json,
+                    ),
+                ),
+                (
+                    "anchoring",
+                    norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json),
+                ),
+                (
+                    "ontologyLint",
+                    norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json),
+                ),
+            ] {
+                let report = report.map_err(|e| e.to_string())?;
+                object.insert(
+                    name.into(),
+                    serde_json::from_str(&report).map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        object.insert("obligations".into(), obligations);
+        object.insert("verification".into(), Value::Array(verification));
     }
     let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
     Ok((enriched, true))

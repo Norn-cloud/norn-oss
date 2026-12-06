@@ -21,6 +21,7 @@
 #![deny(clippy::disallowed_types)]
 
 pub mod action_set;
+pub mod admission_analysis;
 pub mod agent;
 pub mod anchoring;
 pub mod artifact_set;
@@ -183,7 +184,7 @@ pub use lifecycles::{
     DeclaredLifecycle, LifecycleWrite, check_lifecycle_writes, check_transition_firing,
     declared_lifecycles,
 };
-pub use markings::marking_catalog_from_artifacts;
+pub use markings::{marking_catalog_from_artifacts, path_markings};
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
 pub use ontology::{

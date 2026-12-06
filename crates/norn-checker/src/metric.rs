@@ -5,6 +5,8 @@
 
 pub mod compute;
 pub mod derive;
+mod markings;
+pub use markings::{retained_metric_markings, retained_question_markings};
 pub mod question_display;
 pub mod restate;
 
@@ -1310,9 +1312,7 @@ impl<'a> Checker<'a> {
                 {
                     self.reject(codes::INVALID_DIMENSION, &dimension_at);
                 }
-                if path.properties.iter().any(|p| !p.markings.is_empty()) {
-                    self.reject(codes::MARKED_FIELD, &dimension_at);
-                }
+                self.check_path_markings(&path.properties, &dimension_at);
             }
         }
     }

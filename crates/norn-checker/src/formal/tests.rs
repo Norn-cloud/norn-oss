@@ -19,7 +19,7 @@ use super::octagon::{
     add_allen_relation, check_guard_entailment, check_guard_satisfiable, check_guards_overlap,
 };
 use super::stuttering::{
-    StrandedReason, UpgradeLts, UpgradeTransition, UpgradeVerdict, check_lifecycle_upgrade,
+    StrandedReason, UpgradeLts, UpgradeVerdict, check_lifecycle_upgrade,
     check_stuttering_simulation,
 };
 use super::termination::{
@@ -68,34 +68,32 @@ fn lifecycle(
 
 #[test]
 fn octagon_catches_contradictory_guards_intervals_and_underflows() {
-    assert_eq!(
-        check_guard_satisfiable("amount > balance && amount <= balance").unwrap(),
-        GuardSatResult::Unsatisfiable
-    );
-    assert_eq!(
-        check_guard_satisfiable("reserved + spend <= 100 && reserved >= 60 && spend >= 50")
-            .unwrap(),
-        GuardSatResult::Unsatisfiable
-    );
-    assert_eq!(
-        check_guard_satisfiable("start < end && end <= start").unwrap(),
-        GuardSatResult::Unsatisfiable
-    );
-    assert_eq!(
-        check_guard_satisfiable(
-            "limit <= 100 && reserved + spend <= limit && reserved >= 60 && spend >= 50"
-        )
-        .unwrap(),
-        GuardSatResult::Unsatisfiable
-    );
-    assert_eq!(
-        check_guards_overlap("amount <= 50", "amount >= 51").unwrap(),
-        GuardSatResult::Unsatisfiable
-    );
-    assert_eq!(
-        check_guards_overlap("amount <= 50", "amount >= 50").unwrap(),
-        GuardSatResult::Satisfiable
-    );
+    for guard in [
+        "amount > balance && amount <= balance",
+        "reserved + spend <= 100 && reserved >= 60 && spend >= 50",
+        "start < end && end <= start",
+        "limit <= 100 && reserved + spend <= limit && reserved >= 60 && spend >= 50",
+    ] {
+        assert_eq!(
+            check_guard_satisfiable(guard).unwrap(),
+            GuardSatResult::Unsatisfiable
+        );
+    }
+    for (guard, expected) in [
+        ("amount >= 51", GuardSatResult::Unsatisfiable),
+        ("amount >= 50", GuardSatResult::Satisfiable),
+    ] {
+        assert_eq!(
+            check_guards_overlap("amount <= 50", guard).unwrap(),
+            expected
+        );
+    }
+    for (expr, sat) in [
+        ("x > 0.1 and x < 1/5", true),
+        ("x <= 1/3 and x >= 0.34", false),
+    ] {
+        assert_eq!(super::law_lock::rational_satisfiable(expr), Ok(sat));
+    }
     let mut intervals = OctagonDomain::with_vars(&["a_s", "a_e", "b_s", "b_e"]).unwrap();
     let (a_s, a_e, b_s, b_e) = (
         intervals.lookup_var("a_s").unwrap(),
@@ -113,30 +111,30 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
     let mut odd = OctagonDomain::with_vars(&["x", "y"]).unwrap();
     let x = odd.lookup_var("x").unwrap();
     let y = odd.lookup_var("y").unwrap();
-    odd.add_constraint(OctagonConstraint::SumLe {
-        lhs: x,
-        rhs: y,
-        bound: 1,
-    })
-    .unwrap();
-    odd.add_constraint(OctagonConstraint::DiffLe {
-        lhs: x,
-        rhs: y,
-        bound: 0,
-    })
-    .unwrap();
-    odd.add_constraint(OctagonConstraint::DiffLe {
-        lhs: y,
-        rhs: x,
-        bound: 0,
-    })
-    .unwrap();
-    odd.add_constraint(OctagonConstraint::NegSumLe {
-        lhs: x,
-        rhs: y,
-        bound: -1,
-    })
-    .unwrap();
+    for constraint in [
+        OctagonConstraint::SumLe {
+            lhs: x,
+            rhs: y,
+            bound: 1,
+        },
+        OctagonConstraint::DiffLe {
+            lhs: x,
+            rhs: y,
+            bound: 0,
+        },
+        OctagonConstraint::DiffLe {
+            lhs: y,
+            rhs: x,
+            bound: 0,
+        },
+        OctagonConstraint::NegSumLe {
+            lhs: x,
+            rhs: y,
+            bound: -1,
+        },
+    ] {
+        odd.add_constraint(constraint).unwrap();
+    }
     assert!(!odd.is_satisfiable());
 
     assert_eq!(
@@ -152,19 +150,17 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
         GuardEntailment::NotEntailed
     );
 
-    let mut left = OctagonDomain::with_vars(&["x"]).unwrap();
+    let interval = |lower, upper| {
+        let mut d = OctagonDomain::with_vars(&["x"]).unwrap();
+        let var = d.lookup_var("x").unwrap();
+        d.add_constraint(OctagonConstraint::LowerBound { var, bound: lower })
+            .unwrap();
+        d.add_constraint(OctagonConstraint::UpperBound { var, bound: upper })
+            .unwrap();
+        d
+    };
+    let (left, right) = (interval(0, 5), interval(3, 10));
     let vx = left.lookup_var("x").unwrap();
-    left.add_constraint(OctagonConstraint::LowerBound { var: vx, bound: 0 })
-        .unwrap();
-    left.add_constraint(OctagonConstraint::UpperBound { var: vx, bound: 5 })
-        .unwrap();
-    let mut right = OctagonDomain::with_vars(&["x"]).unwrap();
-    right
-        .add_constraint(OctagonConstraint::LowerBound { var: vx, bound: 3 })
-        .unwrap();
-    right
-        .add_constraint(OctagonConstraint::UpperBound { var: vx, bound: 10 })
-        .unwrap();
     let joined = left.join(&right).unwrap();
     assert_eq!(joined.lower_bound(vx), Some(0));
     assert_eq!(joined.upper_bound(vx), Some(10));
@@ -172,34 +168,19 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
     assert_eq!(met.lower_bound(vx), Some(3));
     assert_eq!(met.upper_bound(vx), Some(5));
 
-    let mut acc = OctagonDomain::with_vars(&["i"]).unwrap();
-    let vi = acc.lookup_var("i").unwrap();
-    acc.add_constraint(OctagonConstraint::LowerBound { var: vi, bound: 0 })
-        .unwrap();
-    acc.add_constraint(OctagonConstraint::UpperBound { var: vi, bound: 0 })
-        .unwrap();
-    let mut converged = false;
-    for step in 1_i128..=8 {
-        let mut iter_dom = OctagonDomain::with_vars(&["i"]).unwrap();
-        iter_dom
-            .add_constraint(OctagonConstraint::LowerBound { var: vi, bound: 0 })
-            .unwrap();
-        iter_dom
-            .add_constraint(OctagonConstraint::UpperBound {
-                var: vi,
-                bound: step,
+    let fixed = interval(0, 0)
+        .widened_fixpoint(8, |d| {
+            Ok(match d.upper_bound(vx) {
+                Some(n) => interval(0, n.saturating_add(1)),
+                None => d.clone(),
             })
-            .unwrap();
-        let next = acc.widen(&iter_dom).unwrap();
-        if next == acc {
-            converged = true;
-            break;
-        }
-        acc = next;
-    }
-    assert!(converged, "widening must stabilize in bounded iterations");
-    assert_eq!(acc.lower_bound(vi), Some(0));
-    assert_eq!(acc.upper_bound(vi), None);
+        })
+        .unwrap()
+        .expect("widening stabilizes");
+    assert_eq!(
+        (fixed.lower_bound(vx), fixed.upper_bound(vx)),
+        (Some(0), None)
+    );
 }
 
 #[test]
@@ -283,22 +264,15 @@ fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrad
         }
     }
 
-    let v2_breaking = UpgradeLts {
-        states: ["draft", "approved"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-        initial: ["draft"].into_iter().map(str::to_owned).collect(),
-        terminal: ["approved"].into_iter().map(str::to_owned).collect(),
-        state_labels: [("approved".to_owned(), "completed".to_owned())]
-            .into_iter()
-            .collect(),
-        transitions: vec![UpgradeTransition {
-            from: "draft".to_owned(),
-            label: Some("approve".to_owned()),
-            to: "approved".to_owned(),
-        }],
-    };
+    let v2_breaking = UpgradeLts::from_lifecycle(
+        &lifecycle(
+            &["draft"],
+            &["approved"],
+            &[("approved", LifecycleOutcome::Completed)],
+            vec![transition("approve", &["draft"], "approved", None)],
+        ),
+        &BTreeSet::new(),
+    );
     let v1_lts = UpgradeLts::from_lifecycle(&v1, &BTreeSet::new());
     match check_stuttering_simulation(&v1_lts, &v2_breaking) {
         UpgradeVerdict::MigrationRequired {
@@ -320,20 +294,11 @@ fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrad
 
 #[test]
 fn size_change_termination_proves_bounded_retry_and_catches_unbounded_cascade() {
-    let bounded = vec![
-        SizeChangeGraph::new(
-            "start",
-            "retry",
-            "enter_retry",
-            &[(0, SizeChange::DownEq, 0)],
-        ),
-        SizeChangeGraph::new(
-            "retry",
-            "retry",
-            "attempt_fail",
-            &[(0, SizeChange::Down, 0)],
-        ),
-    ];
+    let bounded = [
+        ("start", "enter_retry", SizeChange::DownEq),
+        ("retry", "attempt_fail", SizeChange::Down),
+    ]
+    .map(|(from, label, order)| SizeChangeGraph::new(from, "retry", label, &[(0, order, 0)]));
     assert!(matches!(
         check_size_change_termination(&bounded),
         TerminationVerdict::Terminating { .. }
@@ -403,38 +368,20 @@ fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
             .collect(),
         initial: ["init"].into_iter().map(str::to_owned).collect(),
         terminal: ["done"].into_iter().map(str::to_owned).collect(),
-        edges: vec![
-            LivenessEdge {
-                id: "enter".to_owned(),
-                from: "init".to_owned(),
-                to: "s1".to_owned(),
-                is_fair: false,
-            },
-            LivenessEdge {
-                id: "spin".to_owned(),
-                from: "s1".to_owned(),
-                to: "s1".to_owned(),
-                is_fair: false,
-            },
-            LivenessEdge {
-                id: "to_s2".to_owned(),
-                from: "s1".to_owned(),
-                to: "s2".to_owned(),
-                is_fair: false,
-            },
-            LivenessEdge {
-                id: "back_s1".to_owned(),
-                from: "s2".to_owned(),
-                to: "s1".to_owned(),
-                is_fair: false,
-            },
-            LivenessEdge {
-                id: "fair_exit".to_owned(),
-                from: "s2".to_owned(),
-                to: "done".to_owned(),
-                is_fair: true,
-            },
-        ],
+        edges: [
+            ("enter", "init", "s1", false),
+            ("spin", "s1", "s1", false),
+            ("to_s2", "s1", "s2", false),
+            ("back_s1", "s2", "s1", false),
+            ("fair_exit", "s2", "done", true),
+        ]
+        .map(|(id, from, to, is_fair)| LivenessEdge {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            is_fair,
+        })
+        .to_vec(),
     };
     match check_fair_liveness(&livelock_graph) {
         LivenessVerdict::Livelock {
@@ -548,14 +495,8 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
 
     let blocked = check_law_set_lock(&old_laws, &new_laws);
     assert!(!blocked.is_admitted());
-    assert_eq!(
-        blocked.blocking_law_ids,
-        vec![
-            "law.removed".to_owned(),
-            "law.unknown".to_owned(),
-            "law.weaker".to_owned()
-        ]
-    );
+    let blocked_ids = ["law.removed", "law.unknown", "law.weaker"];
+    assert_eq!(blocked.blocking_law_ids, blocked_ids);
     let statuses: BTreeMap<&str, &LawSetEntryStatus> = blocked
         .entries
         .iter()
@@ -584,7 +525,7 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
         LawSetEntryStatus::Unknown { .. }
     ));
 
-    let approvals = ["law.weaker", "law.removed", "law.unknown"]
+    let approvals = blocked_ids
         .into_iter()
         .map(|id| LawLockApproval {
             law_id: id.to_owned(),

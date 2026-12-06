@@ -471,6 +471,7 @@ fn resolved_set_findings(
                 views.registered(),
             ))
             .chain(crate::model::check_model_set(norm, base, views.plain()))
+            .chain(norm.iter().flat_map(crate::formal::admission::check))
             .collect(),
     )
 }

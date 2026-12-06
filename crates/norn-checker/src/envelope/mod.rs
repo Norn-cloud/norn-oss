@@ -4,6 +4,7 @@
 mod action;
 mod closed_schema;
 mod connector;
+mod connector_feed;
 mod customization;
 mod derived_view;
 mod entity;

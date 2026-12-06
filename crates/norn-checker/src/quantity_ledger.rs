@@ -20,6 +20,8 @@ use norn_ir::quantity_ledger::*;
 use norn_ir::{Diagnostic, DiagnosticRemediation, DiagnosticSeverity};
 
 mod boundary;
+mod change_bounds;
+pub use change_bounds::{BalanceSlice, ChangeBounds};
 mod decimal;
 mod expression;
 pub(crate) use boundary::normalize_ledger_pack_for_conservation;
@@ -1108,7 +1110,7 @@ fn validate_unit_entry<'a>(
             format!("{path}.unitTermId"),
             artifact_id.map(str::to_owned),
         ));
-    } else if !is_exact_ontology_identity(unit.unit_term_id.as_str()) {
+    } else if !exact_identity(unit.unit_term_id.as_str(), b"*") {
         diagnostics.push(diag(
             diagnostic_codes::INVALID_UNIT_TERM,
             "unitTermId must be one exact term identity without whitespace or wildcards",
@@ -1133,7 +1135,7 @@ fn validate_unit_entry<'a>(
             format!("{path}.quantityKindTermId"),
             artifact_id.map(str::to_owned),
         ));
-    } else if !is_exact_ontology_identity(unit.quantity_kind_term_id.as_str()) {
+    } else if !exact_identity(unit.quantity_kind_term_id.as_str(), b"*") {
         diagnostics.push(diag(
             diagnostic_codes::INVALID_QUANTITY_KIND_TERM,
             "quantityKindTermId must be one exact term identity without whitespace or wildcards",
@@ -1187,7 +1189,7 @@ fn validate_ontology_artifact_pin(
             "ontologyArtifact.artifactId",
             artifact_id.clone(),
         ));
-    } else if !is_exact_ontology_identity(pack.ontology_artifact.artifact_id.as_str()) {
+    } else if !exact_identity(pack.ontology_artifact.artifact_id.as_str(), b"*") {
         diagnostics.push(diag(
             diagnostic_codes::NON_EXACT_ONTOLOGY_ARTIFACT_ID,
             "ontology artifactId must be one exact identity without whitespace or wildcards",
@@ -1202,7 +1204,7 @@ fn validate_ontology_artifact_pin(
             "ontologyArtifact.artifactVersion",
             artifact_id.clone(),
         ));
-    } else if !is_exact_artifact_version(pack.ontology_artifact.artifact_version.as_str()) {
+    } else if !exact_identity(pack.ontology_artifact.artifact_version.as_str(), b"*^~<>=,") {
         diagnostics.push(diag(
             diagnostic_codes::NON_EXACT_ONTOLOGY_ARTIFACT_VERSION,
             "ontology artifactVersion must be one exact version, not a range or wildcard",
@@ -1220,18 +1222,11 @@ fn validate_ontology_artifact_pin(
     }
 }
 
-fn is_exact_ontology_identity(value: &str) -> bool {
+fn exact_identity(value: &str, forbidden: &[u8]) -> bool {
     nonempty(value)
         && !value
             .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte == b'*')
-}
-
-fn is_exact_artifact_version(value: &str) -> bool {
-    nonempty(value)
-        && !value
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || b"*^~<>=,".contains(&byte))
+            .any(|byte| byte.is_ascii_whitespace() || forbidden.contains(&byte))
 }
 
 fn is_canonical_sha256(value: &str) -> bool {

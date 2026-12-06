@@ -5,14 +5,19 @@
 
 use std::collections::BTreeSet;
 
+use crate::refusal::RefusalDiagnostic;
 use norn_cell::Model;
 use norn_checker::{EntityArtifactSetContext, ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;
 
+pub use norn_checker::admission_analysis::scope_reports;
+
 /// An admitted kernel set, ready to install.
 #[derive(Debug, Clone)]
 pub struct AdmittedSet {
+    /// Non-blocking diagnostics from artifact admission.
+    pub diagnostics: Vec<norn_checker::Diagnostic>,
     /// The projected model.
     pub model: Model,
     /// Canonical JSON of the full artifact list.
@@ -204,6 +209,7 @@ fn admit_with(
         .canonical_json()
         .map_err(|e| invalid("canonical set")(&e))?;
     Ok(AdmittedSet {
+        diagnostics: checked.diagnostics,
         model,
         canonical_set: String::from_utf8(canonical_set).map_err(|e| invalid("set")(&e))?,
         receipt_sha256: checked
@@ -412,4 +418,260 @@ pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, 
         return Err("retained definitions must be an artifact array".to_owned());
     };
     sources.iter().map(norn_ir::runtime::decode).collect()
+}
+
+/// The native CLI uses the same admitted declarations as the verification engines.
+#[cfg(feature = "native")]
+pub mod proof {
+    pub use norn_checker::obligations::quint::{Batch as QuintBatch, Bounds};
+    pub use norn_checker::obligations::translation::{Answer, Batch, classify};
+    use norn_checker::obligations::{ApprovedContract, ChallengeError, DefinitionSource};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    /// Reconstruct and lower the admitted translation challenge.
+    ///
+    /// # Errors
+    /// The declarations, retained base or challenge cannot be admitted.
+    pub fn translation(definitions: &str, base: &str) -> Result<Batch, ChallengeError> {
+        let source = DefinitionSource::parse(definitions, base)?;
+        let registry = BTreeSet::new();
+        ApprovedContract::approve(
+            &source,
+            &registry,
+            json!({"expr":"norn-zen/6"}),
+            json!({"store":"empty"}),
+            json!({"level":"smt"}),
+        )?
+        .translation(&source, &registry)
+    }
+
+    /// Lower the admitted one-create challenge using the declared finite bounds.
+    ///
+    /// # Errors
+    /// The declarations, base, or bounds cannot generate the challenge.
+    pub fn quint(
+        definitions: &str,
+        base: &str,
+        bounds: &Bounds,
+    ) -> Result<QuintBatch, ChallengeError> {
+        let source = DefinitionSource::parse(definitions, base)?;
+        let registry = BTreeSet::new();
+        ApprovedContract::approve(
+            &source,
+            &registry,
+            json!({"expression":"norn-zen/7","lowering":"norn.quint.one-create/1"}),
+            json!({"store":"empty","objects":1,"steps":1}),
+            json!({"level":"exhaustive-finite/bounded"}),
+        )?
+        .quint(&source, &registry, bounds)
+    }
+}
+
+fn advisory(
+    engine: &str,
+    check: &str,
+    findings: &[serde_json::Value],
+    scope: &serde_json::Value,
+) -> RefusalDiagnostic {
+    RefusalDiagnostic {
+        code: "verification.analysis.advisory".into(),
+        message: format!("{engine} reported {} {check} findings", findings.len()),
+        severity: "warning".into(),
+        law: None,
+        span: None,
+        witness: Some(
+            serde_json::json!({"engine":engine,"check":check,"scope":scope,"findings":findings}),
+        ),
+    }
+}
+
+pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<RefusalDiagnostic> {
+    let mut diagnostics = Vec::new();
+    for report in verification {
+        let Some(checks) = report.get("checks") else {
+            continue;
+        };
+        let scope = report.get("scope").unwrap_or(&serde_json::Value::Null);
+        if let Some(row) = checks
+            .get("governance")
+            .filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("invalid"))
+        {
+            diagnostics.push(advisory(
+                "governance",
+                "invalid",
+                std::slice::from_ref(row),
+                scope,
+            ));
+        }
+        if let Some(row) = checks
+            .get("dependencyMarkings")
+            .filter(|row| {
+                row.get("status").and_then(serde_json::Value::as_str) == Some("incomplete")
+            })
+            .and_then(|row| row.get("diagnostic"))
+        {
+            diagnostics.push(advisory(
+                "dependencyMarkings",
+                "incomplete",
+                std::slice::from_ref(row),
+                scope,
+            ));
+        }
+        for (engine, sources) in [
+            (
+                "redTeam",
+                &[
+                    "scopeConfinement",
+                    "rogueBlastRadius",
+                    "unauthenticatedSettlements",
+                    "selfRatifiableTransitions",
+                    "unconstrainedWrites",
+                    "missingReadPolicies",
+                    "missingWritePolicies",
+                    "readScopeBroaderThanWrite",
+                    "evaluationErrors",
+                    "decodeErrors",
+                ][..],
+            ),
+            (
+                "governance",
+                &[
+                    "hierarchyCoi",
+                    "circularRatification",
+                    "delegationSelfRatify",
+                    "goalCascadeInversions",
+                    "evaluationErrors",
+                ][..],
+            ),
+            ("structural", &["nonTrivialDuplicates", "decodeErrors"][..]),
+            ("anchoring", &["findings"][..]),
+            ("ontologyLint", &["findings"][..]),
+        ] {
+            for key in sources {
+                let Some(items) = checks
+                    .get(engine)
+                    .and_then(|r| r.get(*key))
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|items| !items.is_empty())
+                else {
+                    continue;
+                };
+                if matches!(*key, "nonTrivialDuplicates" | "rogueBlastRadius") {
+                    let active: Vec<_> = items
+                        .iter()
+                        .filter(|item| {
+                            if *key == "nonTrivialDuplicates" {
+                                return item.get("waived").and_then(serde_json::Value::as_bool)
+                                    != Some(true);
+                            }
+                            ["markedReadableTypes", "unreviewedIrreversibleActions"]
+                                .iter()
+                                .any(|field| {
+                                    item.get(*field)
+                                        .and_then(serde_json::Value::as_array)
+                                        .is_some_and(|rows| !rows.is_empty())
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    if !active.is_empty() {
+                        diagnostics.push(advisory(engine, key, &active, scope));
+                    }
+                } else {
+                    diagnostics.push(advisory(engine, key, items, scope));
+                }
+            }
+        }
+        if let Some(grades) = checks
+            .get("derivedChecks")
+            .and_then(serde_json::Value::as_array)
+        {
+            for grade in grades {
+                if let Some(items) = grade
+                    .get("findings")
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|rows| !rows.is_empty())
+                {
+                    diagnostics.push(advisory(
+                        "derivedChecks",
+                        grade
+                            .get("subject")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("findings"),
+                        items,
+                        scope,
+                    ));
+                }
+            }
+        }
+    }
+    diagnostics
+}
+
+pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
+    store: &norn_cell::store::CellStore<E>,
+    catalog: Option<&norn_checker::EffectiveCatalog>,
+    metrics: &[norn_ir::MetricDefinition],
+) -> Result<(), crate::refusal::Refusal> {
+    use crate::cell_definitions::refused;
+    use crate::refusal::Refusal;
+    let Some(catalog) = catalog else {
+        return Ok(());
+    };
+    let marked = norn_checker::metric::retained_metric_markings(metrics, catalog);
+    if !marked.is_empty() {
+        return Err(refused(RefusalDiagnostic::from_checker(&marked, "")));
+    }
+    let reader = store.read();
+    let mut bytes = 16_usize * 1024 * 1024;
+    for kind in ["question", "dashboard"] {
+        let mut after = None;
+        loop {
+            let page = reader
+                .retained_definitions(kind, false, after.as_deref(), 32)
+                .map_err(Refusal::host)?;
+            let done = page.len() < 32;
+            for record in page {
+                let def = record.definition;
+                bytes = bytes.checked_sub(def.payload.len()).ok_or_else(|| {
+                    refused(vec![RefusalDiagnostic::error(
+                        "verification.analysis.refused",
+                        "saved-question verification exceeds 16 MiB",
+                        "/artifacts",
+                    )])
+                })?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&def.payload).map_err(Refusal::host)?;
+                let check = |doc: &serde_json::Value| -> Result<(), Refusal> {
+                    let question = serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
+                    let findings = norn_checker::metric::retained_question_markings(
+                        metrics, &question, catalog,
+                    );
+                    if findings.is_empty() {
+                        return Ok(());
+                    }
+                    let mut placed = RefusalDiagnostic::from_checker(&findings, "");
+                    for d in &mut placed {
+                        d.span = None;
+                        d.message = format!("saved {kind} {}: {}", def.id, d.message);
+                    }
+                    Err(refused(placed))
+                };
+                if kind == "question" {
+                    check(&value)?;
+                } else if let Some(tiles) = value.get("tiles").and_then(serde_json::Value::as_array)
+                {
+                    for q in tiles.iter().filter_map(|t| t.get("question")) {
+                        check(q)?;
+                    }
+                }
+                after = Some(def.id);
+            }
+            if done {
+                break;
+            }
+        }
+    }
+    Ok(())
 }

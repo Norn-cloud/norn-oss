@@ -261,16 +261,16 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(json_of(&applied)["code"], "defs.live_data_refused");
     assert_eq!(cell.version(), base + 1);
     let looser = with_law("self.input_g >= self.output_g + self.loss_g");
-    let applied = cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1));
-    assert_eq!(applied.status, 200, "{}", applied.body);
-    assert_eq!(json_of(&applied)["plan"]["checkedObjects"], 1);
-    assert_eq!(
-        json_of(&applied)["plan"]["changed"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let refusal = json_of(&cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1)));
+    let diagnostic = &refusal["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "verification.upgrade.law_lock");
+    assert_eq!(cell.version(), base + 1);
+    let mut compatible = batches_pack();
+    compatible[2]["payload"]["rationale"] = json!("Account for each recorded gram of loss.");
+    let applied = cell.change(APPLY_PATH, Some("owner"), &compatible, Some(base + 1));
+    let plan = &json_of(&applied)["plan"];
+    assert_eq!((applied.status, &plan["checkedObjects"]), (200, &json!(1)));
+    assert_eq!(plan["changed"].as_array().unwrap().len(), 1);
     assert_eq!(cell.version(), base + 2);
 }
 

@@ -1,0 +1,7 @@
+{
+  "code": "verification.guard.unsatisfiable",
+  "message": "The guard conjunction has no solution: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}
