@@ -19,7 +19,7 @@ use norn_api::object_routes::{ObjectAccess, get_object, get_object_page};
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, CommitBatch, MAIN_WORLD, Model, ObjectRecord};
+use norn_cell::{CellStore, CommitBatch, MAIN_WORLD, Model, ObjectRecord, StoreOptions};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -284,7 +284,7 @@ impl ObjectAccess for SnapshotWrite {
 
 impl SnapshotWrite {
     fn inject(&self) {
-        let mut store = CellStore::open(&self.path, self.model.clone(), Default::default())
+        let mut store = CellStore::open(&self.path, self.model.clone(), StoreOptions::default())
             .expect("second connection");
         let before = store.read().head_commit_seq().expect("head");
         match self.effect {
@@ -323,9 +323,9 @@ fn writes_between_or_inside_snapshot_reads_refuse_the_page() {
             path: dir.path().join("cell.sqlite"),
             model: quality_model().0,
             inside,
-            sections: Default::default(),
+            sections: std::sync::atomic::AtomicUsize::new(0),
             effect,
-            heads: Default::default(),
+            heads: std::sync::Mutex::new(None),
         };
         let page = |access: &dyn ObjectAccess| {
             get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, access)

@@ -192,14 +192,14 @@ fn body_schema() -> Schema {
 /// Cell data that can change the answer to a live GET.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dependency {
-    /// An ObjectType collection or one key in it.
+    /// An `ObjectType` collection or one key in it.
     Object {
-        /// ObjectType as named on the route.
+        /// `ObjectType` as named on the route.
         object_type: String,
         /// The row key, or the whole collection.
         key: Option<String>,
     },
-    /// A derived view whose inputs may span ObjectTypes.
+    /// A derived view whose inputs may span object types.
     View,
     /// The caller's inbox and quality-review projection.
     Inbox,

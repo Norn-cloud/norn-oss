@@ -233,11 +233,11 @@ impl<E: SqlEngine> ScenarioJournal<E> {
 #[cfg(not(target_arch = "wasm32"))]
 fn a_failed_delete_can_retry_after_reopening_the_journal() -> Result<()> {
     use crate::scenarios::ScenarioVisibility;
-    use norn_cell::{LedgerHead, engine::NativeEngine};
+    use norn_cell::{LedgerHead, StoreOptions, engine::NativeEngine};
 
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("scenario.db");
-    let open = || NativeEngine::open(&path, Default::default()).map(ScenarioJournal::new);
+    let open = || NativeEngine::open(&path, StoreOptions::default()).map(ScenarioJournal::new);
     let id = "scn-01";
     let handle = "remote-actor-01".to_owned();
     let deleting = ScenarioChild::Deleting {
