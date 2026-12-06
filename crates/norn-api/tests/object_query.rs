@@ -167,11 +167,11 @@ impl SqlEngine for CountedEngine {
     }
 }
 
-fn host_of(rows: Vec<FactWriteRow>) -> (Host, tempfile::TempDir) {
+fn host_of(rows: &[FactWriteRow]) -> (Host, tempfile::TempDir) {
     counted_host(rows, Arc::default())
 }
 
-fn counted_host(rows: Vec<FactWriteRow>, calls: Arc<AtomicUsize>) -> (Host, tempfile::TempDir) {
+fn counted_host(rows: &[FactWriteRow], calls: Arc<AtomicUsize>) -> (Host, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let object = nullable_type();
@@ -222,7 +222,6 @@ fn query(host: &Host, actor: &str, params: &ObjectQueryParams) -> Result<Page, R
     get_object_query(host, &scope(), Some(actor), TYPE, params, &Mapping)
 }
 
-/// Every page of `params`, following `next`.
 fn pages(host: &Host, actor: &str, params: &ObjectQueryParams) -> Vec<Page> {
     let mut all = Vec::new();
     let mut params = params.clone();
@@ -287,8 +286,11 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
 /// Population-only caller byte-identical responses, page by page.
 #[test]
 fn withheld_values_never_change_a_population_only_response() {
-    let (low, _low) = host_of(writes([(Some("1"), Some("gold")), (None, None)]));
-    let (high, _high) = host_of(writes([(Some("5000"), None), (Some("60"), Some("silver"))]));
+    let (low, _low) = host_of(&writes([(Some("1"), Some("gold")), (None, None)]));
+    let (high, _high) = host_of(&writes([
+        (Some("5000"), None),
+        (Some("60"), Some("silver")),
+    ]));
     for params in grid_queries() {
         let one = serde_json::to_string(&pages(&low, "pop", &params)).unwrap();
         let other = serde_json::to_string(&pages(&high, "pop", &params)).unwrap();
@@ -301,7 +303,7 @@ fn withheld_values_never_change_a_population_only_response() {
 /// readable rows' alone.
 #[test]
 fn a_filter_never_matches_a_withheld_row() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     let numeric = ["0", "8", "256", "511", "512", "513", "100000"]
         .into_iter()
         .flat_map(|value| {
@@ -327,7 +329,7 @@ fn a_filter_never_matches_a_withheld_row() {
 /// A withheld record carries its id and existence only.
 #[test]
 fn a_withheld_record_shows_no_values() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     let page = query(&host, "pop", &params(None, None, None)).unwrap();
     let rows = &page.records;
     let no_withheld: &[String] = &[];
@@ -352,7 +354,7 @@ fn a_withheld_record_shows_no_values() {
 /// id order; decimals compare exactly and `id` breaks ties.
 #[test]
 fn a_sort_puts_missing_and_withheld_values_last_in_id_order() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     for (actor, sort, limit, expected) in [
         ("pop", "desc", "3", "08 01 05 02 07 03 04 06"),
         ("pop", "asc", "2", "07 02 01 05 08 03 04 06"),
@@ -375,7 +377,7 @@ fn a_sort_puts_missing_and_withheld_values_last_in_id_order() {
 /// Every violation is reported at once, each at its pointer.
 #[test]
 fn an_invalid_query_lists_every_violation() {
-    let (host, _dir) = host_of(writes([(None, None), (None, None)]));
+    let (host, _dir) = host_of(&writes([(None, None), (None, None)]));
     let bad = filter(&json!([
         {"property":"ghost","op":"eq","value":"x"},
         {"property":"input","op":"contains","value":"1"},
@@ -422,7 +424,7 @@ fn an_invalid_query_lists_every_violation() {
 /// snapshot: anything else is 400 at `/after`, and a commit since is 409.
 #[test]
 fn a_cursor_binds_its_query_caller_and_snapshot() {
-    let (host, dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     let sorted = params(Some("2"), Some("input:desc"), None);
     let first = query(&host, "full", &sorted).unwrap();
     let next = first.next.clone().unwrap();
@@ -464,10 +466,9 @@ fn a_cursor_binds_its_query_caller_and_snapshot() {
     assert_eq!(ids(&pages(&host, "full", &sorted)).len(), 9);
 }
 
-/// Pages of a plain listing stream by id and together list every row once.
 #[test]
 fn plain_pages_stream_every_row_once() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     for limit in ["1", "3", "8", "50"] {
         let all = pages(&host, "pop", &params(Some(limit), None, None));
         let expected = (1..=8).map(|id| format!("R-{id:02}")).collect::<Vec<_>>();
@@ -481,10 +482,9 @@ fn plain_pages_stream_every_row_once() {
     }
 }
 
-/// An undeclared type is 404 and an anonymous caller the shared denial.
 #[test]
 fn the_collection_gate_comes_first() {
-    let (host, _dir) = host_of(writes([(None, None), (None, None)]));
+    let (host, _dir) = host_of(&writes([(None, None), (None, None)]));
     let at = scope();
     let query = ObjectQueryParams::default();
     for (actor, ty, status) in [(None, TYPE, 403), (Some("full"), "demo.Ghost", 404)] {
@@ -506,7 +506,7 @@ fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound() {
     rows.extend(
         (0..BOUND + 50).map(|index| row(&format!("H-{index:05}"), Some("1"), Some("gold"))),
     );
-    let (host, _dir) = host_of(rows);
+    let (host, _dir) = host_of(&rows);
     let sorted = params(None, Some("input:desc"), None);
     let at = scope();
     let within =
@@ -530,7 +530,7 @@ fn a_4000_byte_id_pages_through_plain_and_sorted() {
     let long = format!("L-{}", "\"\\é".repeat(1_000));
     let mut rows = writes([(Some("512"), Some("gold")), (Some("8"), None)]);
     rows.push(row(&long, Some("300"), Some("gold")));
-    let (host, _dir) = host_of(rows);
+    let (host, _dir) = host_of(&rows);
     for base in [
         params(Some("1"), None, None),
         params(Some("1"), Some("input:desc"), None),
@@ -586,7 +586,7 @@ fn write_elsewhere(path: &std::path::Path, write: FactWriteRow) {
 /// snapshot.
 #[test]
 fn a_withheld_object_read_detects_a_commit_during_authorization() {
-    let (host, dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     let commits = CommitsOnRowAccess {
         path: dir.path().join("cell.sqlite"),
         committed: std::sync::atomic::AtomicBool::new(false),
@@ -605,7 +605,7 @@ fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
     let rows = (0..257)
         .map(|index| row(&format!("R-{index:05}"), Some("1"), Some("gold")))
         .collect();
-    let (host, dir) = host_of(rows);
+    let (host, dir) = host_of(&rows);
     let at = scope();
     let response = || {
         let actor = Some("few");
@@ -638,7 +638,7 @@ fn selective_grid_and_inbox_reads_use_bounded_sql_batches() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut rows = writes([(Some("512"), Some("gold")), (Some("8"), None)]);
     rows.extend((0..10_010).map(|index| row(&format!("Z-{index:05}"), Some("1"), Some("copper"))));
-    let (host, _dir) = counted_host(rows, Arc::clone(&calls));
+    let (host, _dir) = counted_host(&rows, Arc::clone(&calls));
     let gold = filter(&json!([{"property":"metal","op":"eq","value":"gold"}]));
     let filtered = ["R-01", "R-04", "R-08"];
     let sorted = ["R-02", "R-01", "R-04", "R-08", "R-07", "Z-00000"];

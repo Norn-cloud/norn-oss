@@ -104,7 +104,7 @@ pub(super) fn quarantine_count<E: SqlEngine>(
         if keys.len() < super::SCAN_BATCH {
             return Ok(count);
         }
-        after = keys.into_iter().last();
+        after = keys.into_iter().next_back();
     }
 }
 
