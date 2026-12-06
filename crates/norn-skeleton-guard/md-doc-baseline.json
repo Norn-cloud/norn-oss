@@ -32,7 +32,6 @@
     "QUICK_START.md": 8270,
     "SECURITY.md": 572,
     "TRADEMARKS.md": 264,
-    "crates/norn-kernel/tests/specs/lifecycle-refusals.md": 1865,
     "docs/authoring/agent-handbook.md": 5737,
     "docs/authoring/runnable/status.md": 2796,
     "docs/ci-runners.md": 7700,
@@ -62,8 +61,6 @@
     "vendor/zen/core/expression/README.md": 1725,
     "vendor/zen/core/macros/README.md": 935,
     "vendor/zen/core/template/README.md": 1078,
-    "vendor/zen/core/types/README.md": 1077,
-    "verification/ordered-fold-v1/contract.md": 19280,
-    "verification/ordered-fold-v1/partition-reads.md": 2676
+    "vendor/zen/core/types/README.md": 1077
   }
 }
