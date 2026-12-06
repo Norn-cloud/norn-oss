@@ -254,7 +254,13 @@ pub(super) fn rational_satisfiable(source: &str) -> Result<bool, String> {
     let mut vars = BTreeSet::new();
     let formula = parse_formula(&scaled, &mut vars)?;
     let names: Vec<_> = vars.iter().map(String::as_str).collect();
-    for branch in to_dnf(&formula, false, MAX_DNF_BRANCHES)? {
+    let branches=to_dnf(&formula,false,MAX_DNF_BRANCHES)?;
+    let constraints:usize=branches.iter().map(Vec::len).sum();
+    let dimension=names.len().saturating_mul(2).max(1);
+    if constraints.saturating_mul(dimension.saturating_pow(3))>4_000_000 {
+        return Err("octagon closure work budget exceeded".into());
+    }
+    for branch in branches {
         let mut domain = OctagonDomain::with_vars(&names).map_err(|error| format!("{error:?}"))?;
         let mut consistent = true;
         for atom in &branch {
@@ -347,14 +353,14 @@ fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
             reason: "runtime division is outside exact decimal law comparison".into(),
         };
     }
-    match rational_satisfiable(&format!("({new_expr}) and not ({old_expr})")) {
-        Ok(false) => {
+    match super::octagon::scaled::check_guard_entailment(&new_expr, &old_expr) {
+        Ok(true) => {
             return LawSetEntryStatus::Kept {
                 evidence: LockEvidence::CheckedProof,
             };
         }
         Err(reason) => return LawSetEntryStatus::Unknown { reason },
-        Ok(true) => {}
+        Ok(false) => {}
     }
     match check_law_weakening(&old_expr, &new_expr, &[]).verdict {
         LawLockVerdict::Kept { .. } => LawSetEntryStatus::Unknown {

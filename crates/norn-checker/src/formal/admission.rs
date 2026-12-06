@@ -3,7 +3,7 @@
 
 use super::{
     LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
-    check_size_change_termination, finding, law_lock::rational_satisfiable,
+    check_size_change_termination, finding, octagon::scaled,
 };
 use crate::{Diagnostic, DiagnosticSeverity};
 use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
@@ -46,7 +46,7 @@ impl Checks<'_> {
         if guard.is_empty() || guard.len() > 4096 {
             return;
         }
-        let decimal = (!guard.contains('/')).then(|| rational_satisfiable(guard));
+        let decimal = (!guard.contains('/')).then(|| scaled::check_guard_satisfiable(guard));
         let contradiction = match decimal {
             Some(Ok(sat)) => !sat,
             _ => {
@@ -125,7 +125,7 @@ impl Checks<'_> {
                     if t.trigger == u.trigger
                         && t.to != u.to
                         && t.from.iter().any(|s| u.from.contains(s))
-                        && rational_satisfiable(&conjunction([guard.as_str(), other.as_str()]))
+                        && scaled::check_guards_overlap(guard,other)
                             == Ok(true)
                     {
                         self.emit(
@@ -156,7 +156,7 @@ impl Checks<'_> {
                 );
                 return;
             }
-            let mut earlier = Vec::new();
+            let mut earlier: Vec<(&String,String)> = Vec::new();
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
                 let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else {
@@ -170,7 +170,7 @@ impl Checks<'_> {
                 self.dead(&guard, &at);
                 if *hit_policy == RuleHitPolicyV1::Unique {
                     for (id, other) in &earlier {
-                        if rational_satisfiable(&format!("({guard}) and ({other})")) == Ok(true) {
+                        if scaled::check_guards_overlap(&guard,other) == Ok(true) {
                             self.emit(
                                 OVERLAP,
                                 &at,
