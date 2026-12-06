@@ -7,6 +7,8 @@ allowed_norn = [
   "norn-ir",
   "norn-expr",
   "norn-decisions",
+  "norn-intake-gateway",
+  "norn-workers",
 ]
 dev_only_norn = []
 third_party = []

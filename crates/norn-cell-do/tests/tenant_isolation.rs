@@ -452,6 +452,8 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
         ("transform", TRANSFORM),
         ("row", if route == DatasetLineage { "1" } else { row }),
         ("scenarioId", "scn-1"),
+        ("compiler", "variance"),
+        ("op", "forecast"),
     ] {
         path = path.replace(&format!("{{{field}}}"), value);
     }
@@ -477,50 +479,52 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
 }
 
 fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
-    let (kind, object, question) = (ids.kind, &ids.object, ids.question);
+    let (kind, object, q) = (ids.kind, &ids.object, ids.question);
     let target = json!({"type": kind, "id": object});
-    let apply = json!({"artifacts": [], "expectedVersion": 1});
+    let get = json!({"type": kind, "id": object, "include": ["links", "findings", "lineage"]});
     let propose = json!({"kind": "dashboard", "id": "studio.dashboard.d1", "payload": {}});
-    let compose = json!({"sql": "SELECT 1", "inputs": []});
+    let apply = json!({"artifacts": [], "expectedVersion": 1});
     let act = json!({"action": ACTION, "input": {"id": object}});
-    let exp = json!({"op": "iceberg_export", "objectType": kind});
-    let trace = |q: Value| json!({"question": q, "lineageRef": object, "bucket": 0});
+    let trace = |v: Value| json!({"question": v, "lineageRef": object, "bucket": 0});
     let mut tools = vec![
-        ("norn_catalog", json!({})),
-        ("norn_inbox", json!({})),
-        ("norn_list_definitions", json!({})),
-        ("norn_query_objects", json!({"type": kind})),
-        (
-            "norn_get_object",
-            json!({"type": kind, "id": object, "include": ["links", "findings", "lineage"]}),
-        ),
-        ("norn_object_links", target.clone()),
-        ("norn_trace_object", target.clone()),
-        ("norn_profile_type", json!({"type": kind})),
-        ("norn_list_held", json!({"type": kind})),
-        ("norn_get_findings", target),
+        ("norn_get_object", get),
         ("norn_explain", json!({"code": "authz.denied"})),
         ("norn_plan_definitions", json!({"artifacts": []})),
         ("norn_apply_definitions", apply),
-        ("norn_question_catalog", json!({})),
-        ("norn_list_metrics", json!({})),
-        ("norn_answer", json!({"question": question})),
-        ("norn_trace_answer", trace(json!(question))),
+        ("norn_answer", json!({"question": q})),
+        ("norn_trace_answer", trace(json!(q))),
         ("norn_evaluate", json!({"question": {}})),
         ("norn_trace_evaluated", trace(json!({}))),
         ("norn_propose_definition", propose),
         ("norn_optimize", json!({"kind": "lp"})),
-        ("norn_compose_questions", compose),
+        (
+            "norn_compose_questions",
+            json!({"sql": "SELECT 1", "inputs": []}),
+        ),
         ("norn_call_action", act),
         ("norn_scenario", json!({"op": "fork", "name": "isolation"})),
         ("norn_scenario", json!({"op": "list"})),
-        ("norn_dataset", exp),
+        (
+            "norn_dataset",
+            json!({"op": "iceberg_export", "objectType": kind}),
+        ),
         ("norn_audit_proof", json!({"op": "checkpoint"})),
+        (
+            "norn_analyze",
+            json!({"compiler": "variance", "payload": {}}),
+        ),
+        ("norn_science", json!({"op": "forecast", "payload": {}})),
+        ("norn_resolve_entities", json!({"records": []})),
     ];
-    tools.extend(
-        ["get", "diff", "propose", "discard"]
-            .map(|op| ("norn_scenario", json!({"op":op,"scenarioId":"scn-1"}))),
-    );
+    let z = "norn_catalog norn_inbox norn_list_definitions norn_question_catalog norn_list_metrics";
+    tools.extend(z.split(' ').map(|n| (n, json!({}))));
+    let k = "norn_query_objects norn_profile_type norn_list_held";
+    tools.extend(k.split(' ').map(|n| (n, json!({"type": kind}))));
+    let t = "norn_object_links norn_trace_object norn_get_findings";
+    tools.extend(t.split(' ').map(|n| (n, target.clone())));
+    let s = "get diff propose discard";
+    let scn = |op| ("norn_scenario", json!({"op": op, "scenarioId": "scn-1"}));
+    tools.extend(s.split(' ').map(scn));
     tools
 }
 

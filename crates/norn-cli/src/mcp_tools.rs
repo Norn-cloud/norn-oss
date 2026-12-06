@@ -783,7 +783,12 @@ pub(crate) fn call_tool(
         | Command::Version { .. }
         | Command::Dev(_)
         | Command::Perform(_)
-        | Command::Pack(_) => Err(Refusal::invalid("backend unavailable")),
+        | Command::Pack(_)
+        | Command::Analyze(_)
+        | Command::Science(_)
+        | Command::Resolve(_)
+        | Command::Intake(_)
+        | Command::Worker(_) => Err(Refusal::invalid("backend unavailable")),
     }
 }
 

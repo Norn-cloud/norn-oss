@@ -139,11 +139,7 @@ impl Markdown {
                     continue;
                 }
                 header_row |= rendered.is_empty() && tag == "th";
-                if attrs
-                    .borrow()
-                    .iter()
-                    .any(|attr| matches!(&*attr.name.local, "rowspan" | "colspan"))
-                {
+                if has_span_attr(&attrs.borrow()) {
                     self.note(LossKind::Layout, "table spans omitted");
                 }
                 let mut value = Self {
@@ -214,7 +210,6 @@ impl Markdown {
     }
 
     fn text(&mut self, text: &str) {
-        const ESCAPE: &str = "\\`*_{}[]<>()#+-.!|";
         for ch in text.chars() {
             if ch.is_whitespace() {
                 if self.output.ends_with(|ch: char| !ch.is_whitespace()) {
@@ -222,7 +217,7 @@ impl Markdown {
                 }
                 continue;
             }
-            if ESCAPE.contains(ch) {
+            if is_markdown_escape(ch) {
                 self.output.push('\\');
             }
             self.output.push(ch);
@@ -245,12 +240,7 @@ impl Markdown {
     }
 
     fn link(&mut self, node: &Handle, depth: usize, href: Option<&str>) {
-        if let Some(href) = href.filter(|href| {
-            (href.starts_with("https://") || href.starts_with("http://") || href.starts_with('#'))
-                && !href.contains(|ch: char| {
-                    ch.is_control() || ch.is_whitespace() || "<>\\\"".contains(ch)
-                })
-        }) {
+        if let Some(href) = href.filter(|href| is_safe_href(href)) {
             self.output.push('[');
             self.children(node, depth);
             let _written = write!(self.output, "](<{href}>)");
@@ -276,6 +266,42 @@ impl Markdown {
             self.losses.push(loss(kind, "HTML", detail));
         }
     }
+}
+
+fn has_span_attr(attrs: &[html5ever::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| matches!(&*attr.name.local, "rowspan" | "colspan"))
+}
+
+const fn is_markdown_escape(ch: char) -> bool {
+    matches!(
+        ch,
+        '\\' | '`'
+            | '*'
+            | '_'
+            | '{'
+            | '}'
+            | '['
+            | ']'
+            | '<'
+            | '>'
+            | '('
+            | ')'
+            | '#'
+            | '+'
+            | '-'
+            | '.'
+            | '!'
+            | '|'
+    )
+}
+
+fn is_safe_href(href: &str) -> bool {
+    (href.starts_with("https://") || href.starts_with("http://") || href.starts_with('#'))
+        && href.chars().all(|ch| {
+            !ch.is_control() && !ch.is_whitespace() && !matches!(ch, '<' | '>' | '\\' | '"')
+        })
 }
 
 fn table_rows(node: &Handle, rows: &mut Vec<Handle>, depth: usize) {

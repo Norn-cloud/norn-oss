@@ -13,9 +13,12 @@
 //! the host's [`norn_api::authz::Authorizer`]. No SQL, schema or table name is
 //! ever accepted or returned.
 
+mod entities;
+mod intelligence;
 mod lake_transparency;
+mod science;
 mod trace_query;
-use trace_query::trace_query;
+use trace_query::{TransformLeaf, trace_query, transform_path, transform_refresh_path};
 
 use std::collections::BTreeMap;
 
@@ -188,6 +191,10 @@ routes! {
     QuestionsTrace => ("POST", "/v1/questions:trace"),
     QuestionsCompose => ("POST", "/v1/questions:compose"),
     Optimize => ("POST", "/v1/optimize"),
+    Intelligence => ("POST", "/v1/intelligence/{compiler}"),
+    Science => ("POST", "/v1/science/{op}"),
+    EntitiesResolve => ("POST", "/v1/entities:resolve"),
+    MiningDiscover => ("POST", "/v1/mining:discover"),
     SourceSync => ("POST", "/v1/sources/{id}:sync"),
     UploadBegin => ("POST", "/v1/uploads:begin"),
     UploadRead => ("POST", "/v1/uploads:read"),
@@ -280,6 +287,8 @@ impl Route {
             "/v1/questions:trace" => return Some(Self::QuestionsTrace),
             norn_api::compose_routes::COMPOSE_PATH => return Some(Self::QuestionsCompose),
             norn_api::optimize_routes::OPTIMIZE_PATH => return Some(Self::Optimize),
+            norn_api::entity_routes::ENTITIES_RESOLVE_PATH => return Some(Self::EntitiesResolve),
+            norn_api::mining_routes::MINING_DISCOVER_PATH => return Some(Self::MiningDiscover),
             crate::mcp::MCP_PATH => return Some(Self::Mcp),
             "/v1/questions:metrics" => return Some(Self::QuestionsMetrics),
             "/v1/runs" => return Some(Self::RunStart),
@@ -379,6 +388,12 @@ impl Route {
         if lake_transparency::dataset_iceberg_type(path).is_some() {
             return Some(Self::DatasetIceberg);
         }
+        if intelligence::intelligence_compiler(path).is_some() {
+            return Some(Self::Intelligence);
+        }
+        if intelligence::science_op(path).is_some() {
+            return Some(Self::Science);
+        }
         if dataset_lineage_path(path).is_some() {
             return Some(Self::DatasetLineage);
         }
@@ -396,14 +411,6 @@ impl Route {
             .filter(|id| !id.is_empty() && !id.contains('/'))
             .map(|_| Self::Action)
     }
-}
-
-/// What `/v1/transforms/{transform}/…` reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TransformLeaf<'p> {
-    Rows,
-    Lineage(&'p str),
-    Plan,
 }
 
 /// VIEW-SQL-1: `POST /v1/transforms:compile`, scoped by the query string and
@@ -431,34 +438,6 @@ fn compile<E: SqlEngine>(
     let request: CompileTransformRequest = serde_json::from_str(body)
         .map_err(|_invalid| Refusal::invalid("the body is not a transform compile request"))?;
     document_json(&compile_transform(host, &scope, actor, &request)?)
-}
-
-/// The transform id and leaf of a `/v1/transforms/...` path.
-fn transform_path(path: &str) -> Option<(&str, TransformLeaf<'_>)> {
-    let rest = path.strip_prefix("/v1/transforms/")?;
-    let mut segments = rest.split('/');
-    let transform = segments.next().filter(|id| !id.is_empty())?;
-    let leaf = match (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) {
-        (Some("rows"), None, None, None) => TransformLeaf::Rows,
-        (Some("plan"), None, None, None) => TransformLeaf::Plan,
-        (Some("rows"), Some(row), Some("lineage"), None) if !row.is_empty() => {
-            TransformLeaf::Lineage(row)
-        }
-        _ => return None,
-    };
-    Some((transform, leaf))
-}
-
-/// The transform id of a `/v1/transforms/{transform}:refresh` path.
-fn transform_refresh_path(path: &str) -> Option<&str> {
-    path.strip_prefix("/v1/transforms/")?
-        .strip_suffix(":refresh")
-        .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
 /// `POST /v1/transforms/{transform}:refresh` (VIEW-MAT-1), scoped by the
@@ -764,6 +743,8 @@ fn route<E: SqlEngine>(
         route_of.filter(|route| matches!(route, Route::Optimize | Route::QuestionsCompose))
     {
         crate::optimize_compose::dispatch(host, actor, route, method, query, body)
+    } else if let Some(target) = route_of.and_then(intelligence::target) {
+        intelligence::dispatch(host, actor, target, request)
     } else if let Some(target) = route_of.and_then(lake_transparency::target) {
         lake_transparency::dispatch(host, actor, target, request)
     } else if route_of == Some(Route::Inbox) {

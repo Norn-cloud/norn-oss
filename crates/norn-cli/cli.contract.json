@@ -1,6 +1,102 @@
 {
   "args": {},
   "subcommands": {
+    "analyze": {
+      "args": {
+        "compiler": {
+          "long": "compiler",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "env": {
+          "long": "env",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "input": {
+          "long": "input",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "json": {
+          "long": "json",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "org": {
+          "long": "org",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "scenario": {
+          "long": "scenario",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "token_env": {
+          "long": "token-env",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "url": {
+          "long": "url",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        }
+      },
+      "subcommands": {}
+    },
     "capabilities": {
       "args": {
         "cursor": {
@@ -1231,6 +1327,221 @@
       },
       "subcommands": {}
     },
+    "intake": {
+      "args": {},
+      "subcommands": {
+        "ingest": {
+          "args": {
+            "account_id": {
+              "long": "account-id",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "date_order": {
+              "long": "date-order",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "day-first"
+              ],
+              "values": [
+                "day-first",
+                "month-first"
+              ]
+            },
+            "env": {
+              "long": "env",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "gateway_id": {
+              "long": "gateway-id",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "gateway_token_env": {
+              "long": "gateway-token-env",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "group_id": {
+              "long": "group-id",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "members": {
+              "long": "members",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": true,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "org": {
+              "long": "org",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "provider_token_env": {
+              "long": "provider-token-env",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "zip": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
+        "models": {
+          "args": {
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          "subcommands": {}
+        },
+        "parse": {
+          "args": {
+            "date_order": {
+              "long": "date-order",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "day-first"
+              ],
+              "values": [
+                "day-first",
+                "month-first"
+              ]
+            },
+            "group_id": {
+              "long": "group-id",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "path": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        }
+      }
+    },
     "mcp": {
       "args": {
         "explore": {
@@ -1801,6 +2112,187 @@
         }
       }
     },
+    "resolve": {
+      "args": {
+        "env": {
+          "long": "env",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "input": {
+          "long": "input",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "json": {
+          "long": "json",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "org": {
+          "long": "org",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "scenario": {
+          "long": "scenario",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "token_env": {
+          "long": "token-env",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "url": {
+          "long": "url",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        }
+      },
+      "subcommands": {}
+    },
+    "science": {
+      "args": {
+        "env": {
+          "long": "env",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "input": {
+          "long": "input",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "json": {
+          "long": "json",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "op": {
+          "long": "op",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "org": {
+          "long": "org",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        },
+        "scenario": {
+          "long": "scenario",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "token_env": {
+          "long": "token-env",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
+        "url": {
+          "long": "url",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": true,
+          "default": [],
+          "values": []
+        }
+      },
+      "subcommands": {}
+    },
     "source": {
       "args": {},
       "subcommands": {
@@ -2129,6 +2621,376 @@
         }
       },
       "subcommands": {}
+    },
+    "worker": {
+      "args": {},
+      "subcommands": {
+        "media": {
+          "args": {
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          "subcommands": {
+            "audio-inspect": {
+              "args": {
+                "input": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "pdf-select": {
+              "args": {
+                "input": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "output": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "pages": {
+                  "long": "pages",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": true,
+                  "required": false,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "table-convert": {
+              "args": {
+                "from": {
+                  "long": "from",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": [
+                    "csv",
+                    "jsonl",
+                    "xlsx",
+                    "parquet"
+                  ]
+                },
+                "input": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "output": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "to": {
+                  "long": "to",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": [
+                    "csv",
+                    "jsonl",
+                    "xlsx",
+                    "parquet"
+                  ]
+                }
+              },
+              "subcommands": {}
+            },
+            "zstd-compress": {
+              "args": {
+                "input": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "output": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "zstd-decompress": {
+              "args": {
+                "input": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "output": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            }
+          }
+        },
+        "parse": {
+          "args": {
+            "format": {
+              "long": "format",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": [
+                "csv",
+                "spreadsheet",
+                "pdf",
+                "eml",
+                "html",
+                "text",
+                "docx",
+                "pptx",
+                "sql-ddl",
+                "open-api-json",
+                "open-api-yaml",
+                "json-schema"
+              ]
+            },
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "path": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
+        "utility": {
+          "args": {
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          "subcommands": {
+            "pii-scrub": {
+              "args": {
+                "input": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "qr-svg": {
+              "args": {
+                "payload": {
+                  "long": "payload",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "recurrence": {
+              "args": {
+                "max_results": {
+                  "long": "max-results",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": false,
+                  "default": [
+                    "16"
+                  ],
+                  "values": []
+                },
+                "rules": {
+                  "long": "rules",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "vat": {
+              "args": {
+                "net_minor": {
+                  "long": "net-minor",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "rate_bps": {
+                  "long": "rate-bps",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "verify-evidence": {
+              "args": {
+                "input": {
+                  "long": null,
+                  "short": null,
+                  "aliases": [],
+                  "positional": true,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            }
+          }
+        }
+      }
     }
   },
   "format": "norn-cli-contract/1"

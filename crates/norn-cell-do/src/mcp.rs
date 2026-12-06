@@ -18,6 +18,7 @@
 //! whose static templates the edge serves.
 
 mod discovery;
+mod intelligence_tools;
 mod lake_audit_tools;
 mod scenario_tools;
 
@@ -45,6 +46,10 @@ use serde_json::json;
 use crate::principal::{PrincipalResolver, RequestScope};
 use crate::server::{Request, Response, handle_all};
 use discovery::{CatalogArgs, DiscoveryFilter, titled_metrics};
+use intelligence_tools::{
+    AnalyzeArgs, ResolveEntitiesArgs, ScienceArgs, analyze_tool, resolve_entities_tool,
+    science_tool,
+};
 use lake_audit_tools::{AuditProofOperation, DatasetOperation, audit_proof_tool, dataset_tool};
 use scenario_tools::{ScenarioOperation, scenario_tool};
 
@@ -327,6 +332,9 @@ impl Catalog {
         tools.push(scenario_tool()?);
         tools.push(dataset_tool()?);
         tools.push(audit_proof_tool()?);
+        tools.push(analyze_tool()?);
+        tools.push(science_tool()?);
+        tools.push(resolve_entities_tool()?);
         if questions.is_some() {
             tools.push(call_action_tool()?);
         }
@@ -1278,6 +1286,30 @@ impl<E: SqlEngine> Backend for Loopback<'_, E> {
         }
         if name == "norn_audit_proof" {
             let routed = typed::<AuditProofOperation>(arguments)?.route(self.scope.pairs());
+            let (ok, value) = self.send(&routed)?;
+            return Ok(CallOutput {
+                value,
+                is_error: !ok,
+            });
+        }
+        if name == "norn_analyze" {
+            let routed = typed::<AnalyzeArgs>(arguments)?.route(self.scope.pairs())?;
+            let (ok, value) = self.send(&routed)?;
+            return Ok(CallOutput {
+                value,
+                is_error: !ok,
+            });
+        }
+        if name == "norn_science" {
+            let routed = typed::<ScienceArgs>(arguments)?.route(self.scope.pairs())?;
+            let (ok, value) = self.send(&routed)?;
+            return Ok(CallOutput {
+                value,
+                is_error: !ok,
+            });
+        }
+        if name == "norn_resolve_entities" {
+            let routed = typed::<ResolveEntitiesArgs>(arguments)?.route(self.scope.pairs())?;
             let (ok, value) = self.send(&routed)?;
             return Ok(CallOutput {
                 value,

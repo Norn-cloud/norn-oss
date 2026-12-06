@@ -412,12 +412,12 @@ pub fn pair_conversational_threads(
     let window = f64::from(u32::try_from(config.max_window_seconds.max(1)).unwrap_or(u32::MAX));
 
     for (reply_idx, reply) in candidates.iter().enumerate() {
-        let Some(target_anchor_kinds) = expected_anchor_kinds(reply.kind) else {
+        let Some(target_anchor_kind) = expected_anchor_kind(reply.kind) else {
             continue;
         };
         let mut best: Option<ConversationalPair> = None;
         for anchor in candidates.get(..reply_idx).unwrap_or_default() {
-            if !target_anchor_kinds.contains(&anchor.kind) {
+            if anchor.kind != target_anchor_kind {
                 continue;
             }
             let delta = reply.epoch_seconds.saturating_sub(anchor.epoch_seconds);
@@ -457,12 +457,12 @@ pub fn pair_conversational_threads(
     pairs
 }
 
-const fn expected_anchor_kinds(reply_kind: IntakeItemKind) -> Option<&'static [IntakeItemKind]> {
+const fn expected_anchor_kind(reply_kind: IntakeItemKind) -> Option<IntakeItemKind> {
     match reply_kind {
         IntakeItemKind::PriceQuote | IntakeItemKind::DiscountApproval => {
-            Some(&[IntakeItemKind::ProductPhoto])
+            Some(IntakeItemKind::ProductPhoto)
         }
-        IntakeItemKind::ScaleWeight => Some(&[IntakeItemKind::ScaleWeight]),
+        IntakeItemKind::ScaleWeight => Some(IntakeItemKind::ScaleWeight),
         IntakeItemKind::PaperInvoice
         | IntakeItemKind::BankTransfer
         | IntakeItemKind::EmployeeSchedule

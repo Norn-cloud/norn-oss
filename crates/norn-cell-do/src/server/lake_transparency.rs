@@ -71,6 +71,10 @@ pub(super) const fn target(route: Route) -> Option<Target> {
         | Route::QuestionsTrace
         | Route::QuestionsCompose
         | Route::Optimize
+        | Route::Intelligence
+        | Route::Science
+        | Route::EntitiesResolve
+        | Route::MiningDiscover
         | Route::SourceSync
         | Route::UploadBegin
         | Route::UploadRead

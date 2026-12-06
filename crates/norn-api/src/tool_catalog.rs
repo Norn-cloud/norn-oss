@@ -39,6 +39,9 @@ pub fn supports_scenario(name: &str) -> bool {
             | "norn_answer"
             | "norn_evaluate"
             | "norn_optimize"
+            | "norn_analyze"
+            | "norn_science"
+            | "norn_resolve_entities"
     )
 }
 

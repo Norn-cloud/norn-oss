@@ -5,14 +5,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     IntelligenceError, ObjectRef, Receipt, Snapshot, identifier, invalid, receipt, sha256, unique,
 };
 
 /// Action classifications from the governing policy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum EventKind {
     Action {
         approval_event_id: Option<String>,
@@ -25,7 +25,7 @@ pub enum EventKind {
 }
 
 /// One verified ledger event. Sequence breaks same-millisecond ordering ties.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Event {
     pub id: String,
     pub sequence: u64,
@@ -39,7 +39,7 @@ pub struct Event {
 
 /// A Commitment to complete the named Action on the Object by a deadline.
 /// Completion requires a compliant Action naming this Commitment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Deadline {
     pub commitment_id: String,
     pub object: ObjectRef,
@@ -49,7 +49,7 @@ pub struct Deadline {
 }
 
 /// Admitted policy for checks over the supplied population.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Policy {
     pub id: String,
     /// Unordered pairs of incompatible action identities.

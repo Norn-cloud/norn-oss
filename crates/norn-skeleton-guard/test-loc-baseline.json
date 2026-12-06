@@ -23,7 +23,7 @@
     "norn-skeleton-guard": 3903,
     "norn-testkit": 17045,
     "norn-ui-checker": 2707,
-    "norn-workers": 551
+    "norn-workers": 546
   },
   "ts": {
     "@norn/authoring": 12315,

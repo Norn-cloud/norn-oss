@@ -1,8 +1,1 @@
-[
-  "norn-cell::mining",
-  "norn-projections::data_science",
-  "norn-projections::entity_resolution",
-  "norn-projections::intelligence",
-  "norn-projections::lifecycle",
-  "norn-projections::lineage"
-]
+[]

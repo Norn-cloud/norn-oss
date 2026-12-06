@@ -93,7 +93,19 @@ fn target(path: &str) -> Option<(Route, Target<'_>)> {
         "questions:evaluate" => return inner(Route::QuestionsEvaluate, None),
         "questions:compose" => return inner(Route::QuestionsCompose, None),
         "optimize" => return inner(Route::Optimize, None),
+        "entities:resolve" => return inner(Route::EntitiesResolve, None),
+        "mining:discover" => return inner(Route::MiningDiscover, None),
         _ => {}
+    }
+    if let Some(compiler) = tail.strip_prefix("intelligence/")
+        && segment(compiler)
+    {
+        return inner(Route::Intelligence, None);
+    }
+    if let Some(op) = tail.strip_prefix("science/")
+        && segment(op)
+    {
+        return inner(Route::Science, None);
     }
     if let Some(action) = tail.strip_prefix("actions/") {
         return segment(action)

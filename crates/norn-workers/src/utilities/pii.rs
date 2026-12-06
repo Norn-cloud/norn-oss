@@ -44,18 +44,42 @@ pub struct Scrubbed {
     pub source: EvidenceProvenance,
 }
 
+fn compile_detector(kind: Kind, pattern: &str, group: usize) -> Result<Detector> {
+    Regex::new(pattern)
+        .map(|regex| (kind, regex, group))
+        .map_err(|error| invalid("PII detector", error))
+}
+
 type Detector = (Kind, Regex, usize);
 static DETECTORS: LazyLock<Result<Vec<Detector>>> = LazyLock::new(|| {
-    [
-        (Kind::Iban, r"(?i)\b[A-Z]{2}[0-9]{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b", 0),
-        (Kind::Email, r"(?i)[a-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[a-z0-9](?:[a-z0-9\-]{0,62})(?:\.[a-z0-9](?:[a-z0-9\-]{0,62}))+\b", 0),
-        (Kind::NationalId, r"(?i)(?:national[ -]?id|ssn|iqama|رقم الهوية|الرقم القومي)\s*[:#]?\s*(\b[0-9](?:[ -]?[0-9]){7,15}\b)", 1),
-        (Kind::Pan, r"\b[0-9](?:[ -]?[0-9]){12,18}\b", 0),
-        (Kind::Phone, r"(?:\+[0-9][0-9 .()\-]{6,94}[0-9]\b|\b[0-9]{3}[.\-][0-9]{3}[.\-][0-9]{4}\b|\([0-9]{3}\)[ ]?[0-9]{3}[.\-][0-9]{4}\b)", 0),
-        (Kind::Phone, r"(?i)(?:phone|mobile|tel|هاتف|جوال)\s*[:#]?\s*(\+?[0-9][0-9 .()\-]{5,94}[0-9]\b)", 1),
-    ].into_iter().map(|(kind, pattern, group)|
-        Regex::new(pattern).map(|regex| (kind, regex, group)).map_err(|error| invalid("PII detector", error))
-    ).collect()
+    Ok(vec![
+        compile_detector(
+            Kind::Iban,
+            r"(?i)\b[A-Z]{2}[0-9]{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b",
+            0,
+        )?,
+        compile_detector(
+            Kind::Email,
+            r"(?i)[a-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[a-z0-9](?:[a-z0-9\-]{0,62})(?:\.[a-z0-9](?:[a-z0-9\-]{0,62}))+\b",
+            0,
+        )?,
+        compile_detector(
+            Kind::NationalId,
+            r"(?i)(?:national[ -]?id|ssn|iqama|رقم الهوية|الرقم القومي)\s*[:#]?\s*(\b[0-9](?:[ -]?[0-9]){7,15}\b)",
+            1,
+        )?,
+        compile_detector(Kind::Pan, r"\b[0-9](?:[ -]?[0-9]){12,18}\b", 0)?,
+        compile_detector(
+            Kind::Phone,
+            r"(?:\+[0-9][0-9 .()\-]{6,94}[0-9]\b|\b[0-9]{3}[.\-][0-9]{3}[.\-][0-9]{4}\b|\([0-9]{3}\)[ ]?[0-9]{3}[.\-][0-9]{4}\b)",
+            0,
+        )?,
+        compile_detector(
+            Kind::Phone,
+            r"(?i)(?:phone|mobile|tel|هاتف|جوال)\s*[:#]?\s*(\+?[0-9][0-9 .()\-]{5,94}[0-9]\b)",
+            1,
+        )?,
+    ])
 });
 
 /// Scrub deterministic PII patterns before exposing text to an LLM. PAN and
@@ -148,6 +172,14 @@ pub fn scrub(input: &str, treatment: Treatment<'_>) -> Result<Scrubbed> {
     })
 }
 
+fn is_phone_len(len: usize) -> bool {
+    (7..=15).contains(&len)
+}
+
+fn has_space(text: &str) -> bool {
+    text.contains(' ')
+}
+
 fn phone_candidates(
     mut raw: &str,
     mut start: usize,
@@ -162,10 +194,10 @@ fn phone_candidates(
             let right = right.trim_start();
             let right_digits = canonical(Kind::Phone, right);
             let right_token = right.split_ascii_whitespace().next().unwrap_or_default();
-            let separate = (7..=15).contains(&canonical(Kind::Phone, right_token).len())
-                || right.starts_with('(');
-            let valid_left = (7..=15).contains(&left_digits.len());
-            let overlong_token = left_digits.len() > 15 && !left.contains(' ');
+            let separate =
+                is_phone_len(canonical(Kind::Phone, right_token).len()) || right.starts_with('(');
+            let valid_left = is_phone_len(left_digits.len());
+            let overlong_token = left_digits.len() > 15 && !has_space(left);
             (right_digits.len() >= 7
                 && (valid_left || overlong_token)
                 && (separate || digits.len() > 15))
@@ -176,7 +208,7 @@ fn phone_candidates(
             .filter_map(split)
             .max_by_key(|(separate, end, _)| (*separate, std::cmp::Reverse(*end)));
         let (_, end, digits) = boundary.unwrap_or((false, raw.len(), digits));
-        if (7..=15).contains(&digits.len())
+        if is_phone_len(digits.len())
             && let (Some(&original_start), Some(&original_end)) =
                 (offsets.get(start), offsets.get(start.saturating_add(end)))
         {

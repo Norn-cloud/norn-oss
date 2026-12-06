@@ -1,0 +1,5 @@
+name = "norn-workers"
+ring = "One"
+allowed_norn = ["norn-canonical"]
+dev_only_norn = []
+third_party = []

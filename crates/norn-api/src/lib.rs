@@ -25,6 +25,12 @@ pub mod compose_routes;
 pub mod contracts;
 pub(crate) mod decision_refusal;
 pub mod decisions;
+/// Governed Ring-0 Fellegi-Sunter entity resolution (`POST /v1/entities:resolve`).
+pub mod entity_routes;
+/// Deterministic ontology intelligence compilers (`POST /v1/intelligence/{compiler}`).
+pub mod intelligence_routes;
+/// Bounded conservation candidate discovery (`POST /v1/mining:discover`).
+pub mod mining_routes;
 pub mod olap_credential;
 pub mod openapi;
 /// Governed Ring-0 optimization and asymmetric decision-economics (`POST /v1/optimize`).
@@ -34,6 +40,8 @@ pub mod principal_member;
 pub mod refusal;
 /// Single static route metadata table shared across transports.
 pub mod route_table;
+/// Ring-0 data science, lifecycle, and lineage routes (`POST /v1/science/{op}`).
+pub mod science_routes;
 /// Explicit cell and request scope perimeter.
 pub mod scope;
 /// TOOL-MANIFEST-1: the tools the server offers over its own routes.

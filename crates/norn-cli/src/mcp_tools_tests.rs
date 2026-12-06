@@ -43,12 +43,12 @@ fn every_advertised_argument_is_a_matching_clap_argument() {
                     assert!(arg.get_action().takes_values() && !repeats, "{}", param.key);
                 }
                 ParamKind::Choice(values) => {
-                    let accepted: Vec<String> = arg
-                        .get_possible_values()
-                        .iter()
-                        .map(|value| value.get_name().to_owned())
-                        .collect();
-                    assert!(values.iter().all(|v| accepted.iter().any(|a| a == v)));
+                    let possible = arg.get_possible_values();
+                    assert!(
+                        values
+                            .iter()
+                            .all(|v| possible.iter().any(|p| p.get_name() == *v))
+                    );
                 }
             }
         }
@@ -65,22 +65,11 @@ fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_t
         &format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}"),
     )
     .unwrap();
-    let compiled = call(
-        &ws,
-        "norn.compile",
-        &json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" }),
-    );
-    assert!(
-        compiled.get("count").and_then(Value::as_u64).unwrap() >= 1,
-        "{compiled}"
-    );
-    let root = crate::authoring::TrustedDir::open(ws.path()).unwrap();
+    let req = json!({ "path": "src/app/model.ts", "org": "org_ops", "env": "dev" });
+    assert!(call(&ws, "norn.compile", &req)["count"].as_u64().unwrap() >= 1);
     let mut budget = crate::authoring::InvocationBudget::new();
-    let refused = root
-        .probe_confined_file_rel(
-            std::path::Path::new("src/../src/shared/types.ts"),
-            &mut budget,
-        )
-        .unwrap_err();
+    let root = crate::authoring::TrustedDir::open(ws.path()).unwrap();
+    let path = std::path::Path::new("src/../src/shared/types.ts");
+    let refused = root.probe_confined_file_rel(path, &mut budget).unwrap_err();
     assert!(refused.contains("must stay inside directory"), "{refused}");
 }

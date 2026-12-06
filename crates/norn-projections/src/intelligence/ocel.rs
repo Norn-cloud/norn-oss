@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     IntelligenceError, ObjectRef, Receipt, Snapshot, count, identifier, invalid, receipt, sha256,
@@ -11,7 +11,7 @@ use super::{
 };
 
 /// One governed Lifecycle transition and all additional event-to-Object links.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Transition {
     pub event_id: String,
     pub timestamp_ms: i64,

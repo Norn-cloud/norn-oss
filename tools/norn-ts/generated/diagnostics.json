@@ -289,6 +289,14 @@
       "no_fix": null
     },
     {
+      "code": "artifact_set.action.missing_slice_read_policy",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "action `{actionId}` reads governed slice type `{objectType}` without slice or direct read coverage for role(s): {roles}",
+      "fix": "Add a purpose-scoped `norn.read.slice` (or `norn.read`) AccessIR rule covering the sliced object type for every role permitted to invoke the action.",
+      "no_fix": null
+    },
+    {
       "code": "artifact_set.action.naming_series_target_mismatch",
       "tier": "T3",
       "severity": "error",

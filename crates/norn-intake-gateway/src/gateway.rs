@@ -737,7 +737,7 @@ impl<T: GatewayTransport> AiGatewayClient<T> {
             };
             let is_last = idx.saturating_add(1) >= routes.len();
             match self.transport.post_json(&request) {
-                Ok(response) if (200..300).contains(&response.status) => {
+                Ok(response) if is_http_success(response.status) => {
                     let envelope: WorkersAiEnvelope<Res> = serde_json::from_str(&response.body)
                         .map_err(|err| {
                             GatewayError::Decode(format!(
@@ -800,6 +800,10 @@ fn enforce_fail_closed_verdict(
         };
     }
     remote_verdict
+}
+
+fn is_http_success(status: u16) -> bool {
+    (200..300).contains(&status)
 }
 
 const fn is_retryable_status(status: u16) -> bool {

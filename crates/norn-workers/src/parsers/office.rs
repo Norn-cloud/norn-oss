@@ -137,11 +137,16 @@ fn presentation_parts(entries: &BTreeMap<&str, &[u8]>) -> Result<Vec<(String, Se
         .get("ppt/_rels/presentation.xml.rels")
         .ok_or_else(|| invalid("PPTX", "missing slide relationships"))?;
     let relationships = relationships(xml)?;
+    let slide_targets: BTreeMap<&str, &str> = relationships
+        .iter()
+        .filter(|(_, _, kind)| kind.ends_with("/slide"))
+        .map(|(rel_id, target, _)| (rel_id.as_str(), target.as_str()))
+        .collect();
     let mut parts = Vec::new();
     for id in ids {
-        let (_, target, _) = relationships
-            .iter()
-            .find(|(rel_id, _, kind)| rel_id == &id && kind.ends_with("/slide"))
+        let target = slide_targets
+            .get(id.as_str())
+            .copied()
             .ok_or_else(|| invalid("PPTX", "missing internal slide target"))?;
         let path = resolve_part("ppt", target)?;
         let file = path.rsplit('/').next().unwrap_or(&path);

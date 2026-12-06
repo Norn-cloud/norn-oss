@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use norn_authz::ScopeKey;
 use norn_authz::{
     AccessRequest, ActorKind, AuthzSchema, Binding, CapabilityGrant, DenyReason, Pdp, PdpDecision,
-    ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal, compile,
+    ResourceInput, UnboundProfile, VerifiedPrincipal, compile,
 };
 use norn_ir::access::{
     AccessCondition, AccessIr, AccessRule, AccessScope, MARKING_RESOURCE_TYPE, MarkingCondition,
@@ -487,6 +488,12 @@ pub struct MembershipBoundedIndex {
     entries: Vec<BoundedEmbeddingEntry>,
 }
 
+impl BoundedEmbeddingEntry {
+    fn is_visible_to(&self, caller: &MemberId) -> bool {
+        self.allowed_members.contains(caller)
+    }
+}
+
 impl MembershipBoundedIndex {
     /// Create an empty membership-bounded vector index.
     #[must_use]
@@ -516,13 +523,13 @@ impl MembershipBoundedIndex {
     pub fn visible_len_for(&self, caller: &MemberId) -> usize {
         self.entries
             .iter()
-            .filter(|entry| entry.allowed_members.contains(caller))
+            .filter(|entry| entry.is_visible_to(caller))
             .count()
     }
 
     /// Search multimodal embeddings strictly within `caller`'s authorized membership scope.
     ///
-    /// Membership filtering (`entry.allowed_members.contains(caller)`) executes
+    /// Membership filtering (`entry.is_visible_to(caller)`) executes
     /// BEFORE any cosine similarity computation, ranking, or truncation so
     /// non-members learn zero information (not even counts or scores).
     #[must_use]
@@ -538,7 +545,7 @@ impl MembershipBoundedIndex {
         let mut hits: Vec<BoundedSearchHit> = self
             .entries
             .iter()
-            .filter(|entry| entry.allowed_members.contains(caller))
+            .filter(|entry| entry.is_visible_to(caller))
             .map(|entry| BoundedSearchHit {
                 entry_id: entry.entry_id.clone(),
                 message_id: entry.message_id.clone(),

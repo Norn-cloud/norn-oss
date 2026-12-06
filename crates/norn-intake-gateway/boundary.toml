@@ -1,0 +1,9 @@
+name = "norn-intake-gateway"
+ring = "One"
+allowed_norn = [
+  "norn-authz",
+  "norn-canonical",
+  "norn-ir",
+]
+dev_only_norn = []
+third_party = []

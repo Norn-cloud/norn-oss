@@ -724,6 +724,46 @@ pub fn evaluate_cell_cut<E: SqlEngine>(
 /// Returns `CellError::ComputeRefused("core.compute.duplicate_cell")` if two
 /// inputs resolve to the same [`CellId`], or propagates any error from
 /// [`evaluate_cell_cut`].
+/// Sealed per-cell question result carried across the `norn-api` boundary for
+/// combined management view aggregation.
+#[derive(Debug, Clone)]
+pub struct CombinedCellAnswer(crate::compute::QueryResult);
+
+impl CombinedCellAnswer {
+    /// Wrap a governed cell query result for combined-view aggregation.
+    #[must_use]
+    pub const fn new(inner: crate::compute::QueryResult) -> Self {
+        Self(inner)
+    }
+
+    /// Extract the inner query result inside `norn-cell`.
+    #[must_use]
+    pub fn into_inner(self) -> crate::compute::QueryResult {
+        self.0
+    }
+}
+
+/// Evaluate a read-only `READ-LOCAL-1` combined management view from a shared
+/// [`CellCoverageSpec`] using sealed [`CombinedCellAnswer`] values.
+///
+/// # Errors
+/// Propagates any [`CellError`] from
+/// [`evaluate_combined_management_view_from_spec`].
+pub fn evaluate_combined_management_view_sealed<E: SqlEngine>(
+    spec: &CellCoverageSpec,
+    bindings: &[SpecCellBinding<'_, E>],
+    mut evaluate: impl FnMut(
+        usize,
+        &str,
+        &QuestionPlan,
+        QueryContext,
+    ) -> Result<CombinedCellAnswer, CellError>,
+) -> Result<CombinedViewReport, CellError> {
+    evaluate_combined_management_view_from_spec(spec, bindings, |idx, cell_id, plan, ctx| {
+        evaluate(idx, cell_id, plan, ctx).map(CombinedCellAnswer::into_inner)
+    })
+}
+
 pub fn evaluate_combined_management_view<E: SqlEngine>(
     inputs: &[CellViewInput<'_, E>],
     mut evaluate: impl FnMut(usize, &str, &QuestionPlan, QueryContext) -> Result<QueryResult, CellError>,
