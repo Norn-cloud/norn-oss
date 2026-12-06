@@ -24,6 +24,9 @@ mod ascent;
 mod baseline_shrink;
 pub mod ci {
     pub mod cache;
+    pub(crate) mod facts;
+    pub mod lint;
+    pub(crate) mod modules;
     pub mod source;
     pub mod yaml;
 }
@@ -47,6 +50,7 @@ mod source_guards;
 pub mod test_loc;
 pub mod tzdb_pin;
 pub mod workspace;
+mod workspace_files;
 mod workspace_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1404,8 +1408,8 @@ impl fmt::Display for ScanError {
 impl std::error::Error for ScanError {}
 
 #[derive(Default)]
-struct ValidateFnVisitor {
-    found: Vec<String>,
+pub(crate) struct ValidateFnVisitor {
+    pub(crate) found: Vec<String>,
 }
 
 impl ValidateFnVisitor {

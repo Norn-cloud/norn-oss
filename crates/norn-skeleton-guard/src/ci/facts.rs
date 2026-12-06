@@ -1,0 +1,72 @@
+//! Cached facts used by the production source and syntactic guards.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use syn::visit::Visit;
+
+use crate::production_ast::{production, source_crate};
+use crate::{GUARD_CRATE, dead_enum_variants, laws, quality, runtime_reachability, source_guards};
+
+use super::lint;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct FileFacts {
+    pub(crate) production: bool,
+    pub(crate) quality: Vec<quality::Hotspot>,
+    pub(crate) occurrences: source_guards::FileOccurrences,
+    pub(crate) reachability: runtime_reachability::Reachability,
+    pub(crate) variants: dead_enum_variants::FileVariants,
+    pub(crate) laws: laws::LawFacts,
+    pub(crate) lint: Vec<lint::Hit>,
+    pub(crate) proof: Vec<lint::Hit>,
+    pub(crate) sealed_idents: Vec<String>,
+    pub(crate) validators: Vec<String>,
+}
+
+pub(crate) fn namespace(path: &Path) -> String {
+    if let Some(krate) = source_crate(path) {
+        if runtime_reachability::feature_root(path) {
+            format!("source/{krate}/root")
+        } else {
+            format!("source/{krate}/body")
+        }
+    } else if path.starts_with("crates/norn-ir/src") {
+        "ir".to_owned()
+    } else {
+        "other".to_owned()
+    }
+}
+
+impl FileFacts {
+    pub(crate) fn scan(path: &Path, text: &str, syntax: &syn::File) -> Result<Self, syn::Error> {
+        let mut validators = crate::ValidateFnVisitor::default();
+        if path.starts_with("crates/norn-ir/src") {
+            validators.visit_file(syntax);
+        }
+        let mut facts = Self {
+            production: production(&syntax.attrs),
+            laws: laws::summarize(text, syntax),
+            lint: lint::summarize(text, syntax),
+            proof: lint::proof(syntax),
+            sealed_idents: crate::ring0_boundary::sealed_idents(text),
+            validators: validators.found,
+            ..Self::default()
+        };
+        if let Some(krate) = source_crate(path).filter(|_| facts.production) {
+            if krate != GUARD_CRATE {
+                facts.quality = quality::summarize(krate, syntax);
+            }
+            if !matches!(krate, GUARD_CRATE | "norn-testkit") {
+                facts.occurrences = source_guards::summarize(text, syntax);
+                facts.variants = dead_enum_variants::summarize(krate, syntax);
+            }
+            facts.reachability = runtime_reachability::summarize(
+                krate,
+                runtime_reachability::feature_root(path),
+                syntax,
+            )?;
+        }
+        Ok(facts)
+    }
+}

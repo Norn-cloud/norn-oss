@@ -1,16 +1,16 @@
 //! Production AST traversal shared by source guards.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+use crate::ci::cache::{Summaries, resolve_module_declarations};
 use syn::ext::IdentExt;
 use syn::parse::ParseStream;
 use syn::{Attribute, Item, Meta, Token, UseTree};
-use walkdir::{DirEntry, WalkDir};
 
-use crate::loc_cap::{ModDecl, is_crate_root, module_decls_with, normalize};
+use crate::loc_cap::{ModDecl, is_crate_root, normalize};
 use crate::ratchet::is_test_attr;
-use crate::workspace_policy::read;
 
 pub(crate) fn name(ident: &syn::Ident) -> String {
     ident.unraw().to_string()
@@ -54,18 +54,6 @@ pub(crate) fn production(attrs: &[Attribute]) -> bool {
                     .parse_args::<Meta>()
                     .is_ok_and(|meta| nonproduction_cfg(&meta)))
     })
-}
-
-pub(crate) fn module_decls(path: &Path, items: &[Item]) -> Result<Vec<ModDecl>, syn::Error> {
-    module_decls_with(path, items, |attrs| !production(attrs))
-}
-
-pub(crate) fn source_entry(entry: &DirEntry) -> bool {
-    !entry.file_type().is_dir()
-        || !matches!(
-            entry.file_name().to_str(),
-            Some("tests" | "benches" | "examples")
-        )
 }
 
 macro_rules! attrs {
@@ -252,82 +240,113 @@ pub(crate) fn imports(
     }
 }
 
-struct Source {
-    text: String,
-    syntax: syn::File,
-    children: Vec<ModDecl>,
+pub(crate) fn source_crate(path: &Path) -> Option<&str> {
+    let mut parts = path.iter();
+    if parts.next()? != "crates" {
+        return None;
+    }
+    let krate = parts.next()?.to_str()?;
+    if parts.next()? != "src" {
+        return None;
+    }
+    parts.next_back()?;
+    (!parts.any(|part| matches!(part.to_str(), Some("tests" | "benches" | "examples"))))
+        .then_some(krate)
 }
 
-/// Visit production source files once. The scope predicate also applies to a
-/// module's declared name when a path attribute gives it a different file name.
-pub(crate) fn scan_crate(
-    root: &Path,
-    src: &Path,
-    in_scope: fn(&str) -> bool,
-    mut visit: impl FnMut(&Path, &str, &syn::File, bool),
-) -> Result<(), String> {
-    let mut sources = BTreeMap::new();
-    let mut declared = BTreeSet::new();
-    for entry in WalkDir::new(src).into_iter().filter_entry(source_entry) {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "rs") {
-            continue;
-        }
-        let text = read(path)?;
-        let syntax = syn::parse_file(&text).map_err(|err| format!("{}: {err}", path.display()))?;
-        let children = module_decls(path, &syntax.items)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        declared.extend(
-            children
-                .iter()
-                .flat_map(|decl| decl.candidates.iter().map(|path| normalize(path))),
-        );
-        sources.insert(
-            path.to_path_buf(),
-            Source {
-                text,
-                syntax,
-                children,
-            },
-        );
-    }
-    let mut pending: Vec<_> = sources
-        .keys()
-        .filter(|path| {
-            !declared.contains(*path) || path.strip_prefix(root).is_ok_and(is_crate_root)
-        })
-        .cloned()
-        .map(|path| (path, false))
-        .collect();
-    let mut visited = BTreeMap::new();
-    while let Some((path, parent_in_scope)) = pending.pop() {
-        let Some(source) = sources.get(&path) else {
-            continue;
-        };
-        if !production(&source.syntax.attrs) {
-            continue;
-        }
-        let relative = path.strip_prefix(root).unwrap_or(&path);
-        let scoped = parent_in_scope || in_scope(&relative.to_string_lossy());
-        if visited.get(&path).is_some_and(|&seen| seen || !scoped) {
-            continue;
-        }
-        visited.insert(path, scoped);
-        for decl in source.children.iter().filter(|decl| !decl.test_only) {
-            let scoped = scoped || decl.modules.iter().any(|part| in_scope(part));
-            pending.extend(decl.candidates.iter().map(|path| (normalize(path), scoped)));
+pub(crate) struct ModuleGraph<'a> {
+    summaries: &'a Summaries,
+    nodes: BTreeMap<&'a Path, Vec<ModDecl>>,
+    roots: Vec<&'a Path>,
+    production_files: OnceLock<BTreeMap<&'a Path, bool>>,
+}
+
+impl<'a> ModuleGraph<'a> {
+    pub(crate) fn new(summaries: &'a Summaries) -> Self {
+        let nodes: BTreeMap<_, _> = summaries
+            .iter()
+            .filter(|(path, _)| source_crate(path).is_some())
+            .map(|(path, summary)| {
+                let mut children = resolve_module_declarations(path, &summary.mod_tree, true);
+                for child in &mut children {
+                    for path in &mut child.candidates {
+                        *path = normalize(path);
+                    }
+                }
+                (path.as_path(), children)
+            })
+            .collect();
+        let declared: BTreeSet<_> = nodes
+            .iter()
+            .flat_map(|(path, edges)| {
+                edges
+                    .iter()
+                    .flat_map(|edge| &edge.candidates)
+                    .filter(move |child| source_crate(path) == source_crate(child))
+            })
+            .map(PathBuf::as_path)
+            .collect();
+        let roots = nodes
+            .keys()
+            .copied()
+            .filter(|path| !declared.contains(*path) || is_crate_root(path))
+            .collect();
+        Self {
+            summaries,
+            nodes,
+            roots,
+            production_files: OnceLock::new(),
         }
     }
-    for (path, scoped) in visited {
-        if let Some(source) = sources.get(&path) {
-            visit(
-                path.strip_prefix(root).unwrap_or(&path),
-                &source.text,
-                &source.syntax,
-                scoped,
-            );
-        }
+
+    pub(crate) fn file(&self, path: &Path) -> Option<&'a crate::ci::cache::FileScanSummary> {
+        self.summaries
+            .get(path)
+            .filter(|summary| summary.facts.production)
     }
-    Ok(())
+
+    pub(crate) fn roots(&self) -> impl Iterator<Item = &'a Path> + '_ {
+        self.roots.iter().copied()
+    }
+
+    pub(crate) fn production_files(&self) -> &BTreeMap<&'a Path, bool> {
+        self.production_files
+            .get_or_init(|| self.reachable(self.roots(), crate::no_float_money::monetary))
+    }
+
+    pub(crate) fn reachable<P: AsRef<Path>>(
+        &self,
+        paths: impl IntoIterator<Item = P>,
+        in_scope: fn(&str) -> bool,
+    ) -> BTreeMap<&'a Path, bool> {
+        let key = |path: &Path| self.nodes.get_key_value(path).map(|(&path, _)| path);
+        let mut pending: Vec<_> = paths
+            .into_iter()
+            .filter_map(|path| Some((key(path.as_ref())?, false)))
+            .collect();
+        let mut visited = BTreeMap::new();
+        while let Some((path, parent_in_scope)) = pending.pop() {
+            if self.file(path).is_none() {
+                continue;
+            }
+            let scoped = parent_in_scope || in_scope(&path.to_string_lossy());
+            if visited.get(path).is_some_and(|&seen| seen || !scoped) {
+                continue;
+            }
+            let krate = source_crate(path);
+            if let Some(edges) = self.nodes.get(path) {
+                for edge in edges.iter().filter(|edge| !edge.test_only) {
+                    let scoped = scoped || edge.modules.iter().any(|part| in_scope(part));
+                    pending.extend(
+                        edge.candidates
+                            .iter()
+                            .filter(|child| source_crate(child) == krate)
+                            .filter_map(|child| Some((key(child)?, scoped))),
+                    );
+                }
+            }
+            visited.insert(path, scoped);
+        }
+        visited
+    }
 }

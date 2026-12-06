@@ -17,11 +17,12 @@
 //!    are frozen as a shrink-only migration list in `baseline.json`
 //!    `ring0_ui_modules` until extracts them to `norn-ui-checker`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::ci::cache::{ModNode, Summaries, extract_mod_tree};
 use cargo_metadata::Metadata;
-use syn::visit::Visit;
 
 use crate::loc_cap::normalize;
 use crate::{BaselineError, CRATES, Ring, ScanError, Violation, crate_rule, violation};
@@ -333,20 +334,9 @@ struct UiModVisitor<'a> {
 }
 
 impl UiModVisitor<'_> {
-    fn out_of_line_is_covered(&self, node: &syn::ItemMod, name: &str) -> bool {
-        let explicit = node.attrs.iter().find_map(|attr| {
-            if let syn::Meta::NameValue(pair) = &attr.meta
-                && pair.path.is_ident("path")
-                && let syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(path),
-                    ..
-                }) = &pair.value
-            {
-                Some(path.value())
-            } else {
-                None
-            }
-        });
+    fn out_of_line_is_covered(&self, node: &ModNode) -> bool {
+        let name = &node.name;
+        let explicit = node.direct_paths.first();
         let candidates = if let Some(path) = explicit {
             let base = if self.inline.is_empty() {
                 self.file_dir.to_path_buf()
@@ -385,22 +375,96 @@ impl UiModVisitor<'_> {
     }
 }
 
-impl<'ast> Visit<'ast> for UiModVisitor<'_> {
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        let name = node.ident.to_string();
-        if node.content.is_none() {
-            if is_ui_widget_segment(&name) && !self.out_of_line_is_covered(node, &name) {
-                self.found.push(name);
+impl UiModVisitor<'_> {
+    fn visit(&mut self, tree: &[ModNode]) {
+        for node in tree {
+            if is_ui_widget_segment(&node.name)
+                && (node.children.is_some() || !self.out_of_line_is_covered(node))
+            {
+                self.found.push(node.name.clone());
             }
-            return;
+            if let Some(children) = &node.children {
+                self.inline.push(node.name.clone());
+                self.visit(children);
+                self.inline.pop();
+            }
         }
-        if is_ui_widget_segment(&name) {
-            self.found.push(name.clone());
-        }
-        self.inline.push(name);
-        syn::visit::visit_item_mod(self, node);
-        self.inline.pop();
     }
+}
+
+fn record_ui_modules<'a>(
+    root: &Path,
+    path: &Path,
+    krate: &str,
+    tree: impl FnOnce() -> Result<Cow<'a, [ModNode]>, ScanError>,
+    found: &mut BTreeSet<String>,
+) -> Result<(), ScanError> {
+    let relative = path.to_string_lossy().replace('\\', "/");
+    if NORN_IR_SCHEMA_WIDGET_MODULES.contains(&relative.as_str()) {
+        return Ok(());
+    }
+    let src = Path::new("crates").join(krate).join("src");
+    if path.strip_prefix(&src).is_ok_and(path_has_ui_segment) {
+        found.insert(relative);
+        return Ok(());
+    }
+    let file_dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let conventional = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| matches!(name, "lib.rs" | "main.rs" | "mod.rs" | "build.rs"));
+    let dir = if conventional {
+        file_dir.to_path_buf()
+    } else {
+        file_dir.join(path.file_stem().unwrap_or_default())
+    };
+    let mut visitor = UiModVisitor {
+        workspace_root: root,
+        crate_name: krate,
+        src_dir: &root.join(src),
+        dir,
+        file_dir,
+        inline: Vec::new(),
+        found: Vec::new(),
+    };
+    visitor.visit(&tree()?);
+    found.extend(
+        visitor
+            .found
+            .into_iter()
+            .map(|name| format!("{relative}::mod {name}")),
+    );
+    Ok(())
+}
+
+pub(crate) fn cached_ui_modules(
+    root: &Path,
+    summaries: &Summaries,
+) -> Result<BTreeSet<String>, ScanError> {
+    let mut found = BTreeSet::new();
+    for (path, summary) in summaries {
+        let mut parts = path.iter();
+        if parts.next().is_none_or(|part| part != "crates") {
+            continue;
+        }
+        let Some(krate) = parts
+            .next()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|name| is_ring0(name))
+        else {
+            continue;
+        };
+        if parts.next().is_some_and(|part| part == "src") {
+            record_ui_modules(
+                root,
+                path,
+                krate,
+                || Ok(Cow::Borrowed(&summary.mod_tree)),
+                &mut found,
+            )?;
+        }
+    }
+    Ok(found)
 }
 
 /// Scans `src/` of every [`Ring::Zero`] crate under `workspace_root` and
@@ -432,43 +496,22 @@ pub fn ring0_ui_modules(workspace_root: &Path) -> Result<BTreeSet<String>, ScanE
             if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "rs") {
                 continue;
             }
-            let rel_path = path.strip_prefix(workspace_root).unwrap_or(path);
-            let rel_workspace = rel_path.to_string_lossy().replace('\\', "/");
-            if NORN_IR_SCHEMA_WIDGET_MODULES.contains(&rel_workspace.as_str()) {
-                continue;
-            }
-            let rel_src = path.strip_prefix(&src_dir).unwrap_or(path);
-            if path_has_ui_segment(rel_src) {
-                found.insert(rel_workspace);
-                continue;
-            }
-            let source = std::fs::read_to_string(path)
-                .map_err(|err| ScanError::Io(path.to_path_buf(), err))?;
-            let file = syn::parse_file(&source)
-                .map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
-            let file_dir = rel_path.parent().unwrap_or_else(|| Path::new(""));
-            let mod_rs = rel_path
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .is_some_and(|name| matches!(name, "lib.rs" | "main.rs" | "mod.rs" | "build.rs"));
-            let dir = if mod_rs {
-                file_dir.to_path_buf()
-            } else {
-                file_dir.join(rel_path.file_stem().unwrap_or_default())
-            };
-            let mut visitor = UiModVisitor {
+            let rel = path.strip_prefix(workspace_root).unwrap_or(path);
+            record_ui_modules(
                 workspace_root,
-                crate_name: rule.name,
-                src_dir: &src_dir,
-                dir,
-                file_dir,
-                inline: Vec::new(),
-                found: Vec::new(),
-            };
-            visitor.visit_file(&file);
-            for mod_name in visitor.found {
-                found.insert(format!("{rel_workspace}::mod {mod_name}"));
-            }
+                rel,
+                rule.name,
+                || {
+                    let source = std::fs::read_to_string(path)
+                        .map_err(|err| ScanError::Io(path.to_path_buf(), err))?;
+                    let syntax = syn::parse_file(&source)
+                        .map_err(|err| ScanError::Parse(path.to_path_buf(), err))?;
+                    extract_mod_tree(&syntax)
+                        .map(Cow::Owned)
+                        .map_err(|err| ScanError::Parse(path.to_path_buf(), err))
+                },
+                &mut found,
+            )?;
         }
     }
     Ok(found)
@@ -698,9 +741,13 @@ fn collect_package_rust_files(
 /// `.rs` file cannot be read.
 pub fn check_ring1_ui_source_seam(metadata: &Metadata) -> Result<Vec<Violation>, ScanError> {
     let workspace_root = metadata.workspace_root.as_std_path();
-    check_member_source_seam(workspace_root, &BTreeMap::default(), Some(metadata), |_| {
-        true
-    })
+    check_member_source_seam(
+        workspace_root,
+        &BTreeMap::default(),
+        Some(metadata),
+        |_| true,
+        None,
+    )
 }
 
 pub(crate) fn check_member_source_seam(
@@ -708,6 +755,7 @@ pub(crate) fn check_member_source_seam(
     members: &crate::workspace_policy::Members,
     metadata: Option<&Metadata>,
     selected: impl Fn(&Path) -> bool,
+    summaries: Option<&Summaries>,
 ) -> Result<Vec<Violation>, ScanError> {
     let mut files = BTreeSet::new();
     if let Some(metadata) = metadata {
@@ -717,62 +765,98 @@ pub(crate) fn check_member_source_seam(
             }
         }
     } else {
+        let crates = root.join("crates");
+        let mut cached = BTreeSet::new();
         for (name, dir) in members {
-            if name != crate::GUARD_CRATE {
+            if name == crate::GUARD_CRATE {
+                continue;
+            }
+            if summaries.is_some()
+                && dir.parent() == Some(&crates)
+                && dir.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            {
+                cached.insert(dir.file_name());
+            } else {
                 collect_directory_rust_files(dir, &mut files)?;
             }
         }
+        if let Some(summaries) = summaries {
+            for (relative, summary) in summaries {
+                if !summary.facts.sealed_idents.is_empty()
+                    && let Ok(path) = relative.strip_prefix("crates")
+                    && cached.contains(&path.iter().next())
+                    && !path
+                        .iter()
+                        .any(|part| matches!(part.to_str(), Some(".git" | "node_modules")))
+                {
+                    files.insert(root.join(relative));
+                }
+            }
+        }
     }
-    check_seam_files(root, files, selected)
+    check_seam_files(root, files, selected, summaries)
 }
 
 fn check_seam_files(
     workspace_root: &Path,
     files: BTreeSet<PathBuf>,
     selected: impl Fn(&Path) -> bool,
+    summaries: Option<&Summaries>,
 ) -> Result<Vec<Violation>, ScanError> {
     let mut out = Vec::new();
     for path in files.into_iter().filter(|path| selected(path)) {
-        let source =
-            std::fs::read_to_string(&path).map_err(|err| ScanError::Io(path.clone(), err))?;
-        if !source.contains(RING1_UI_INTERNAL_FEATURE)
-            && !RING1_UI_SEALED_IDENTS
-                .iter()
-                .any(|name| source.contains(name))
-        {
-            continue;
-        }
-        let mut matched = BTreeSet::new();
-        if let Ok(stream) = source.parse::<proc_macro2::TokenStream>() {
-            scan_tokens_for_sealed_idents(stream, &mut matched);
+        let relative = path.strip_prefix(workspace_root).unwrap_or(&path);
+        let fresh;
+        let matched = if let Some(summary) = summaries.and_then(|files| files.get(relative)) {
+            &summary.facts.sealed_idents
         } else {
-            for &sealed in RING1_UI_SEALED_IDENTS {
-                if source.contains(sealed) {
-                    matched.insert(sealed);
-                }
-            }
-            if source.contains(RING1_UI_INTERNAL_FEATURE) {
-                matched.insert(RING1_UI_INTERNAL_FEATURE);
-            }
-        }
+            let source =
+                std::fs::read_to_string(&path).map_err(|err| ScanError::Io(path.clone(), err))?;
+            fresh = sealed_idents(&source);
+            &fresh
+        };
         if !matched.is_empty() {
             let rel = path
                 .strip_prefix(workspace_root)
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let idents: Vec<&str> = matched.into_iter().collect();
             out.push(violation(
                 "ring1-ui-internal-source-leak",
                 format!(
                     "`{rel}` references forbidden Ring-1 UI seam token(s) `{}`; Ring-0 \
                      `norn-checker` must stay free of UI callback hooks and `{RING1_UI_OWNER_CRATE}` \
                      must compose strictly above Ring-0 ({RING0_UI_MIGRATION_ISSUE})",
-                    idents.join(", ")
+                    matched.join(", ")
                 ),
             ));
         }
     }
     out.sort();
     Ok(out)
+}
+
+pub(crate) fn sealed_idents(source: &str) -> Vec<String> {
+    if !source.contains(RING1_UI_INTERNAL_FEATURE)
+        && !RING1_UI_SEALED_IDENTS
+            .iter()
+            .any(|name| source.contains(name))
+    {
+        return Vec::new();
+    }
+    let mut found = BTreeSet::new();
+    if let Ok(stream) = source.parse::<proc_macro2::TokenStream>() {
+        scan_tokens_for_sealed_idents(stream, &mut found);
+    } else {
+        found.extend(
+            RING1_UI_SEALED_IDENTS
+                .iter()
+                .copied()
+                .filter(|name| source.contains(name)),
+        );
+        if source.contains(RING1_UI_INTERNAL_FEATURE) {
+            found.insert(RING1_UI_INTERNAL_FEATURE);
+        }
+    }
+    found.into_iter().map(str::to_owned).collect()
 }

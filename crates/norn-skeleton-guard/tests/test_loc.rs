@@ -62,50 +62,31 @@ fn rust_test_loc_counts_test_sources_by_package_name() -> TestResult {
     write_file(root, "crates/demo/tests/suite.rs", &lines(11)?)?;
     write_file(root, "crates/demo/tests/support/mod.rs", &lines(5)?)?;
     write_file(root, "crates/prod/src/lib.rs", &lines(9)?)?;
-
-    let rust = rust_test_loc(root)?;
-    assert_eq!(rust, units(&[("demo-pkg", 29)]));
-
-    let non_test: usize = loc_counts(root)?.values().sum();
+    assert_eq!(rust_test_loc(root)?, units(&[("demo-pkg", 29)]));
+    let before = loc_counts(root)?;
+    let non_test: usize = before.values().sum();
     let physical: usize = [lib.lines().count(), 7, 11, 5, 9].iter().sum();
     assert_eq!(non_test.saturating_add(29), physical);
-
-    let before = loc_counts(root)?;
-    write_file(
-        root,
-        "crates/prod/src/lib.rs",
-        &format!(
-            "{}mod tests {{\n    #[test]\n    fn checks() {{\n        assert!(true);\n    }}\n}}\n",
-            lines(9)?
-        ),
-    )?;
-    write_file(
-        root,
-        "crates/prod/Cargo.toml",
-        "[package]\nname = \"prod\"\n\n[[test]]\nname = \"probe\"\npath = \"checks/main.rs\"\n",
-    )?;
-    write_file(
-        root,
-        "crates/prod/checks/main.rs",
-        &format!("mod part;\n{}", lines(3)?),
-    )?;
+    let test_fn = "mod tests {\n    #[test]\n    fn checks() {\n        assert!(true);\n    }\n}\n";
+    let prod = lines(9)? + test_fn;
+    write_file(root, "crates/prod/src/lib.rs", &prod)?;
+    let manifest =
+        "[package]\nname = \"prod\"\n\n[[test]]\nname = \"probe\"\npath = \"checks/main.rs\"\n";
+    write_file(root, "crates/prod/Cargo.toml", manifest)?;
+    let probe = format!("mod part;\n{}", lines(3)?);
+    write_file(root, "crates/prod/checks/main.rs", &probe)?;
     write_file(root, "crates/prod/checks/part.rs", &lines(2)?)?;
-    write_file(
-        root,
-        "crates/norn-testkit/Cargo.toml",
-        "[package]\nname = \"norn-testkit\"\n",
-    )?;
+    let testkit = "[package]\nname = \"norn-testkit\"\n";
+    write_file(root, "crates/norn-testkit/Cargo.toml", testkit)?;
     write_file(root, "crates/norn-testkit/src/lib.rs", &lines(6)?)?;
-    let rust = rust_test_loc(root)?;
-    assert_eq!(
-        rust,
-        units(&[("demo-pkg", 29), ("norn-testkit", 6), ("prod", 10)])
-    );
+    let expected = units(&[("demo-pkg", 29), ("norn-testkit", 6), ("prod", 10)]);
+    assert_eq!(rust_test_loc(root)?, expected);
     let after = loc_counts(root)?;
-    for (path, count) in &before {
-        if path != "crates/prod/src/lib.rs" {
-            assert_eq!(after.get(path), Some(count), "{path}");
-        }
+    for (path, count) in before
+        .iter()
+        .filter(|(path, _)| *path != "crates/prod/src/lib.rs")
+    {
+        assert_eq!(after.get(path), Some(count), "{path}");
     }
     assert_eq!(after.get("crates/prod/src/lib.rs"), Some(&15));
     Ok(())
@@ -116,7 +97,7 @@ fn units_above_ceiling_or_unrecorded_fail_and_shrinking_passes() -> TestResult {
     let baseline =
         test_loc_baseline_json(&units(&[("crates/a", 100)]), &units(&[("apps/web", 40)]))
             .to_string();
-    let at_ceiling = &[][..];
+    let at_ceiling: &[&str] = &[];
     let exceeded = &["test-loc-exceeded"][..];
     let unrecorded = &["test-loc-unrecorded"][..];
     for (rust, ts, expected) in [
@@ -128,30 +109,18 @@ fn units_above_ceiling_or_unrecorded_fail_and_shrinking_passes() -> TestResult {
         (Some(("apps/web", 1)), None, unrecorded),
     ] {
         let label = format!("Rust {rust:?}, TypeScript {ts:?}");
-        let v = check_test_loc(
-            &units(rust.as_slice()),
-            &units(ts.as_slice()),
-            &baseline,
-            None,
-        )?;
+        let (rust, ts) = (units(rust.as_slice()), units(ts.as_slice()));
+        let v = check_test_loc(&rust, &ts, &baseline, None)?;
         assert_eq!(rules_of(&v), expected, "{label}: {}", render(&v));
     }
 
     let base = test_loc_baseline_json(&units(&[("crates/a", 100)]), &TestLoc::new()).to_string();
-    for (label, measured, expected) in [
-        ("new entry exact", 40, &[][..]),
-        (
-            "new entry with slack",
-            39,
-            &["test-loc-new-entry-inexact"][..],
-        ),
-    ] {
-        let v = check_test_loc(
-            &units(&[("crates/a", 90)]),
-            &units(&[("apps/web", measured)]),
-            &baseline,
-            Some(base.as_str()),
-        )?;
+    let exact: &[&str] = &[];
+    let slack = &["test-loc-new-entry-inexact"][..];
+    let rust = units(&[("crates/a", 90)]);
+    for (label, measured, expected) in [("exact", 40, exact), ("slack", 39, slack)] {
+        let ts = units(&[("apps/web", measured)]);
+        let v = check_test_loc(&rust, &ts, &baseline, Some(&base))?;
         assert_eq!(rules_of(&v), expected, "{label}: {}", render(&v));
     }
     Ok(())
@@ -201,11 +170,8 @@ fn ts_test_files_are_classified_by_name_or_directory() -> TestResult {
     write_file(root, "apps/web/node_modules/dep/index.test.js", "a\nb\n")?;
     write_file(root, "apps/web/.cache/x.test.ts", "a\n")?;
     write_file(root, "apps/empty/src/main.ts", "a\n")?;
-    write_file(
-        root,
-        "packages/sdk/package.json",
-        r#"{"name": "@demo/sdk"}"#,
-    )?;
+    let sdk = r#"{"name": "@demo/sdk"}"#;
+    write_file(root, "packages/sdk/package.json", sdk)?;
     write_file(root, "packages/sdk/test/sdk.test.ts", "a\nb\n")?;
     write_file(root, "tools/norn-ts/test/cli.test.ts", "a\nb\nc\nd\n")?;
     write_file(root, "tools/proofs/check.test.ts", "a\n")?;

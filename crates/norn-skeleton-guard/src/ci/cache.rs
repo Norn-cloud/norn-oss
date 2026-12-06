@@ -2,8 +2,8 @@
 //!
 //! Each `.rs` file under `crates/` is keyed by `sha256(file_bytes)` in a shared
 //! cache directory resolved from `git rev-parse --git-common-dir`
-//! (`<git-common-dir>/norn-guard-cache/v1/`, falling back to
-//! `<root>/.norn-guard-cache/v1/`). Cache writes use atomic temp-file rename so
+//! (`<git-common-dir>/norn-guard-cache/v2/`, falling back to
+//! `<root>/.norn-guard-cache/v2/`). Cache writes use atomic temp-file rename so
 //! concurrent worktree processes never observe partial entries.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,15 +14,18 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use syn::visit::Visit;
 
+pub use crate::ci::modules::ModNode;
+pub(crate) use crate::ci::modules::{
+    extract_mod_tree, extract_mod_tree_items, resolve_mod_tree, resolve_module_declarations,
+};
 use crate::ci::source::{SourceMetrics, scan_rust_comments};
 use crate::lint_pin::{InnerLevels, Level, file_inner_levels};
 use crate::loc_cap::{
-    ModDecl, ScannedFile, extract_path_attrs_raw, is_crate_integration_test, is_crate_root,
-    measure_file_loc, non_test_counts, normalize,
+    ModDecl, ScannedFile, is_crate_integration_test, is_crate_root, measure_file_loc,
+    non_test_counts, normalize,
 };
-use crate::ratchet::{INNER_ALLOW, RULES, RatchetCounts, count_file, has_cfg_test};
+use crate::ratchet::{INNER_ALLOW, RULES, RatchetCounts, count_file};
 use crate::raw_json::raw_json_byte_calls_parsed;
 use crate::test_loc::count_rust_test_loc;
 use crate::{RAW_JSON_BYTES_OWNER, ScanError, Violation};
@@ -65,21 +68,6 @@ pub struct FileRatchetSummary {
     pub inner_allows: BTreeMap<String, usize>,
 }
 
-/// Path-independent representation of a `mod` item for resolving module graphs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModNode {
-    /// Module identifier.
-    pub name: String,
-    /// True when the `mod` item itself carries `#[cfg(test)]`.
-    pub test_only: bool,
-    /// Direct `#[path = "..."]` attributes on this `mod` item.
-    pub direct_paths: Vec<String>,
-    /// Conditional `#[cfg_attr(..., path = "...")]` attributes on this `mod` item.
-    pub conditional_paths: Vec<String>,
-    /// `None` for out-of-line `mod foo;`, `Some(children)` for inline `mod foo { ... }`.
-    pub children: Option<Vec<Self>>,
-}
-
 /// Content-addressed per-file scan summary keyed by `sha256(file_bytes)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileScanSummary {
@@ -103,45 +91,74 @@ pub struct FileScanSummary {
     pub inner_levels: BTreeMap<String, Level>,
     /// Nested module declaration tree for graph resolution.
     pub mod_tree: Vec<ModNode>,
+    pub(crate) facts: crate::ci::facts::FileFacts,
 }
 
 /// Resolves the shared content-addressed cache directory for `root`.
 ///
 /// Uses `explicit_dir` when supplied, disables caching when `no_cache` is true,
-/// and otherwise resolves `<git-common-dir>/norn-guard-cache/v1` via
-/// `git rev-parse --git-common-dir` (falling back to `<root>/.norn-guard-cache/v1`).
+/// and otherwise resolves `<git-common-dir>/norn-guard-cache/v2` via
+/// `git rev-parse --git-common-dir` (falling back to `<root>/.norn-guard-cache/v2`).
 #[must_use]
 pub fn resolve_cache_dir(
     root: &Path,
     explicit_dir: Option<&Path>,
     no_cache: bool,
 ) -> Option<PathBuf> {
-    if no_cache {
-        return None;
-    }
-    Some(explicit_dir.map_or_else(
-        || {
-            git_dir(root, "--git-common-dir").map_or_else(
-                || root.join(".norn-guard-cache").join("v1"),
-                |common| common.join("norn-guard-cache").join("v1"),
-            )
-        },
-        Path::to_path_buf,
-    ))
+    let common = (!no_cache && explicit_dir.is_none())
+        .then(|| repository(root))
+        .flatten();
+    resolve_cache_dir_from_common(
+        root,
+        common.as_ref().map(|(_, dir)| dir.as_path()),
+        explicit_dir,
+        no_cache,
+    )
 }
 
+/// Resolve the cache directory using already-discovered Git paths.
+#[must_use]
+pub fn resolve_cache_dir_from_common(
+    root: &Path,
+    common: Option<&Path>,
+    explicit_dir: Option<&Path>,
+    no_cache: bool,
+) -> Option<PathBuf> {
+    (!no_cache).then(|| {
+        explicit_dir.map_or_else(
+            || {
+                common.map_or_else(
+                    || root.join(".norn-guard-cache").join("v2"),
+                    |dir| dir.join("norn-guard-cache").join("v2"),
+                )
+            },
+            Path::to_path_buf,
+        )
+    })
+}
+
+/// Get the worktree root and common Git directory in a single invocation.
+#[must_use]
 #[expect(
     clippy::disallowed_methods,
-    reason = "workspace guard queries git directory paths"
+    reason = "discovers local Git repository paths"
 )]
-fn git_dir(root: &Path, flag: &str) -> Option<PathBuf> {
+pub fn repository(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let output = Command::new("git")
-        .current_dir(root)
-        .args(["rev-parse", flag])
+        .current_dir(cwd)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ])
         .output()
         .ok()?;
-    let text = std::str::from_utf8(&output.stdout).ok()?.trim_end();
-    (output.status.success() && !text.is_empty()).then(|| root.join(text))
+    if !output.status.success() {
+        return None;
+    }
+    let mut paths = std::str::from_utf8(&output.stdout).ok()?.lines();
+    Some((PathBuf::from(paths.next()?), PathBuf::from(paths.next()?)))
 }
 
 fn metadata_key(root: &Path) -> Option<String> {
@@ -238,10 +255,14 @@ struct FileStat {
     mtime_secs: u64,
     mtime_nanos: u32,
     len: u64,
+    #[cfg(unix)]
+    change_time: (i64, i64),
 }
 
 impl FileStat {
     fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
         let metadata = std::fs::metadata(path).ok()?;
         let modified = metadata
             .modified()
@@ -252,6 +273,8 @@ impl FileStat {
             mtime_secs: modified.as_secs(),
             mtime_nanos: modified.subsec_nanos(),
             len: metadata.len(),
+            #[cfg(unix)]
+            change_time: (metadata.ctime(), metadata.ctime_nsec()),
         })
     }
 }
@@ -260,160 +283,6 @@ impl FileStat {
 struct StatEntry {
     stat: FileStat,
     hash: String,
-}
-
-struct ModTreeCollector {
-    nodes: Vec<ModNode>,
-    parse_error: Option<syn::Error>,
-}
-
-impl<'ast> Visit<'ast> for ModTreeCollector {
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        let (direct_paths, conditional_paths) = match extract_path_attrs_raw(&node.attrs) {
-            Ok(paths) => paths,
-            Err(err) => {
-                if self.parse_error.is_none() {
-                    self.parse_error = Some(err);
-                }
-                return;
-            }
-        };
-        let test_only = has_cfg_test(&node.attrs);
-        let name = node.ident.to_string();
-        if node.content.is_none() {
-            self.nodes.push(ModNode {
-                name,
-                test_only,
-                direct_paths,
-                conditional_paths,
-                children: None,
-            });
-            return;
-        }
-        let mut child_collector = Self {
-            nodes: Vec::new(),
-            parse_error: None,
-        };
-        syn::visit::visit_item_mod(&mut child_collector, node);
-        if let Some(err) = child_collector.parse_error {
-            if self.parse_error.is_none() {
-                self.parse_error = Some(err);
-            }
-            return;
-        }
-        self.nodes.push(ModNode {
-            name,
-            test_only,
-            direct_paths,
-            conditional_paths,
-            children: Some(child_collector.nodes),
-        });
-    }
-}
-
-pub(crate) fn extract_mod_tree(file: &syn::File) -> Result<Vec<ModNode>, syn::Error> {
-    let mut collector = ModTreeCollector {
-        nodes: Vec::new(),
-        parse_error: None,
-    };
-    collector.visit_file(file);
-    if let Some(err) = collector.parse_error {
-        return Err(err);
-    }
-    Ok(collector.nodes)
-}
-
-fn push_unique(out: &mut Vec<PathBuf>, path: PathBuf) {
-    if !out.contains(&path) {
-        out.push(path);
-    }
-}
-
-fn resolve_nodes(
-    nodes: &[ModNode],
-    dir: &Path,
-    file_dir: &Path,
-    dir_stack: &mut Vec<Vec<PathBuf>>,
-    test_depth: usize,
-    out: &mut Vec<ModDecl>,
-) {
-    for node in nodes {
-        let test_only = node.test_only || test_depth > 0;
-        let current = dir_stack.last();
-        if let Some(children) = &node.children {
-            let mut next_dirs = Vec::new();
-            for explicit in node.direct_paths.iter().chain(&node.conditional_paths) {
-                if let Some(dirs) = current {
-                    for base in dirs {
-                        push_unique(&mut next_dirs, base.join(explicit));
-                    }
-                } else {
-                    push_unique(&mut next_dirs, file_dir.join(explicit));
-                }
-            }
-            if node.direct_paths.is_empty() {
-                if let Some(dirs) = current {
-                    for base in dirs {
-                        push_unique(&mut next_dirs, base.join(&node.name));
-                    }
-                } else {
-                    push_unique(&mut next_dirs, dir.join(&node.name));
-                }
-            }
-            dir_stack.push(next_dirs);
-            let next_depth = if node.test_only {
-                test_depth.saturating_add(1)
-            } else {
-                test_depth
-            };
-            resolve_nodes(children, dir, file_dir, dir_stack, next_depth, out);
-            dir_stack.pop();
-        } else {
-            let mut candidates = Vec::new();
-            for explicit in node.direct_paths.iter().chain(&node.conditional_paths) {
-                if let Some(dirs) = current {
-                    for base in dirs {
-                        push_unique(&mut candidates, base.join(explicit));
-                    }
-                } else {
-                    push_unique(&mut candidates, file_dir.join(explicit));
-                }
-            }
-            if node.direct_paths.is_empty() {
-                if let Some(dirs) = current {
-                    for base in dirs {
-                        push_unique(&mut candidates, base.join(format!("{}.rs", node.name)));
-                        push_unique(&mut candidates, base.join(&node.name).join("mod.rs"));
-                    }
-                } else {
-                    push_unique(&mut candidates, dir.join(format!("{}.rs", node.name)));
-                    push_unique(&mut candidates, dir.join(&node.name).join("mod.rs"));
-                }
-            }
-            out.push(ModDecl {
-                modules: Vec::new(),
-                candidates,
-                test_only,
-            });
-        }
-    }
-}
-
-pub(crate) fn resolve_mod_tree(path: &Path, tree: &[ModNode]) -> Vec<ModDecl> {
-    let file_dir = path.parent().unwrap_or_else(|| Path::new(""));
-    let mod_rs = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|name| matches!(name, "lib.rs" | "main.rs" | "mod.rs" | "build.rs"));
-    let dir = if mod_rs {
-        file_dir.to_path_buf()
-    } else {
-        file_dir.join(path.file_stem().unwrap_or_default())
-    };
-    let mut dir_stack = Vec::new();
-    let mut out = Vec::new();
-    resolve_nodes(tree, &dir, file_dir, &mut dir_stack, 0, &mut out);
-    out
 }
 
 fn to_ratchet_summary(
@@ -459,6 +328,8 @@ fn scan_source_summary(path: &Path, text: &str) -> Result<FileScanSummary, ScanE
         ratchets_as_test: to_ratchet_summary(as_test_counts_map, as_test_inner),
         inner_levels,
         mod_tree,
+        facts: crate::ci::facts::FileFacts::scan(path, text, &syntax)
+            .map_err(|err| ScanError::Parse(path.to_path_buf(), err))?,
     })
 }
 
@@ -505,12 +376,15 @@ impl ScanCache<'_> {
     fn load<T: DeserializeOwned + Serialize>(
         &self,
         path: &Path,
+        rel: &Path,
         previous: Option<&StatEntry>,
         summarize: &impl Fn(&Path, &str) -> Result<T, ScanError>,
         valid: &impl Fn(&T) -> bool,
+        namespace: &impl Fn(&Path) -> String,
     ) -> Result<(T, Option<StatEntry>), ScanError> {
+        let cache_dir = self.dir.map(|dir| dir.join(namespace(rel)));
         let stat = self.stat_enabled.then(|| FileStat::read(path)).flatten();
-        if let Some(dir) = self.dir
+        if let Some(dir) = cache_dir.as_deref()
             && let Some(previous) = previous
             && Some(previous.stat) == stat
             && previous.hash.len() == 64
@@ -527,8 +401,8 @@ impl ScanCache<'_> {
             let stat = stat.filter(|stat| Some(*stat) == FileStat::read(path));
             (hash, stat)
         });
-        let cache_path = self
-            .dir
+        let cache_path = cache_dir
+            .as_deref()
             .zip(entry.as_ref())
             .map(|(dir, (hash, _))| cache_entry_path(dir, hash));
         let updated = entry.and_then(|(hash, stat)| Some(StatEntry { stat: stat?, hash }));
@@ -543,7 +417,12 @@ impl ScanCache<'_> {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, err),
             )
         })?;
-        let summary = summarize(path, &text)?;
+        let summary = summarize(rel, &text).map_err(|err| match err {
+            ScanError::Parse(_, error) => ScanError::Parse(path.to_path_buf(), error),
+            other @ (ScanError::Walk(_) | ScanError::Io(..)) => other,
+        })?;
+        drop(text);
+        proc_macro2::extra::invalidate_current_thread_spans();
         self.misses.fetch_add(1, Ordering::Relaxed);
         if let Some(path) = cache_path {
             write_json(&path, &summary);
@@ -741,7 +620,7 @@ fn is_non_owner_src_file(rel: &Path) -> bool {
     matches!(parts.as_slice(), ["crates", krate, "src", ..] if *krate != RAW_JSON_BYTES_OWNER)
 }
 
-fn aggregate_metrics(
+pub(crate) fn aggregate_metrics(
     root: &Path,
     summaries: &BTreeMap<PathBuf, FileScanSummary>,
 ) -> Result<SourceMetrics, ScanError> {
@@ -856,14 +735,46 @@ pub(crate) fn scan_scoped_metrics(
     cache_dir: Option<&Path>,
     selected: Option<&dyn Fn(&Path) -> bool>,
 ) -> Result<(SourceMetrics, ScanStats), ScanError> {
-    let (summaries, stats) = scan_files(
+    let (summaries, stats) = scan_summaries(root, cache_dir, selected, None)?;
+    Ok((aggregate_metrics(root, &summaries)?, stats))
+}
+
+pub(crate) type Summaries = BTreeMap<PathBuf, FileScanSummary>;
+
+pub(crate) fn scan_summaries(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    selected: Option<&dyn Fn(&Path) -> bool>,
+    jobs: Option<usize>,
+) -> Result<(Summaries, ScanStats), ScanError> {
+    scan_files(
         root,
         cache_dir,
         scan_source_summary,
         |summary| summary.schema == CACHE_SCHEMA_VERSION,
+        &crate::ci::facts::namespace,
         selected,
-    )?;
-    Ok((aggregate_metrics(root, &summaries)?, stats))
+        jobs,
+    )
+}
+
+pub(crate) fn lint_summaries(
+    root: &Path,
+    paths: &[PathBuf],
+    cache: Option<&Path>,
+    jobs: Option<usize>,
+) -> Result<Summaries, ScanError> {
+    let paths: Vec<_> = paths.iter().map(|path| root.join(path)).collect();
+    load_files(
+        root,
+        &paths,
+        cache,
+        &scan_source_summary,
+        &|summary| summary.schema == CACHE_SCHEMA_VERSION,
+        &crate::ci::facts::namespace,
+        jobs,
+    )
+    .map(|(files, _)| files)
 }
 
 pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
@@ -872,7 +783,15 @@ pub(crate) fn scan_cached_files<T: DeserializeOwned + Serialize + Send>(
     summarize: impl Fn(&Path, &str) -> Result<T, ScanError> + Sync,
     valid: impl Fn(&T) -> bool + Sync,
 ) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
-    scan_files(root, cache_dir, summarize, valid, None)
+    scan_files(
+        root,
+        cache_dir,
+        summarize,
+        valid,
+        &|_| String::new(),
+        None,
+        None,
+    )
 }
 
 fn scan_files<T: DeserializeOwned + Serialize + Send>(
@@ -880,7 +799,9 @@ fn scan_files<T: DeserializeOwned + Serialize + Send>(
     cache_dir: Option<&Path>,
     summarize: impl Fn(&Path, &str) -> Result<T, ScanError> + Sync,
     valid: impl Fn(&T) -> bool + Sync,
+    namespace: &(impl Fn(&Path) -> String + Sync),
     selected: Option<&dyn Fn(&Path) -> bool>,
+    jobs: Option<usize>,
 ) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
     let walker = walkdir::WalkDir::new(root.join("crates"))
         .sort_by_file_name()
@@ -898,16 +819,47 @@ fn scan_files<T: DeserializeOwned + Serialize + Send>(
         }
     }
 
+    load_files(root, &files, cache_dir, &summarize, &valid, namespace, jobs)
+}
+
+fn configured_jobs(jobs: Option<usize>) -> Option<usize> {
+    jobs.or_else(|| std::env::var("NORN_GUARD_JOBS").ok()?.parse().ok())
+        .filter(|jobs| *jobs != 0)
+}
+
+pub(crate) fn available_jobs(jobs: Option<usize>) -> usize {
+    configured_jobs(jobs).unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(1, |count| count.get().clamp(1, 4))
+    })
+}
+
+/// A cold scan holds one parser heap by default. Warm scans parallelize cache reads.
+fn load_files<T: DeserializeOwned + Serialize + Send>(
+    root: &Path,
+    files: &[PathBuf],
+    cache_dir: Option<&Path>,
+    summarize: &(impl Fn(&Path, &str) -> Result<T, ScanError> + Sync),
+    valid: &(impl Fn(&T) -> bool + Sync),
+    namespace: &(impl Fn(&Path) -> String + Sync),
+    jobs: Option<usize>,
+) -> Result<(BTreeMap<PathBuf, T>, ScanStats), ScanError> {
     let total_files = files.len();
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(total_files.max(1));
     let next_index = AtomicUsize::new(0);
-    let stat_path = cache_dir
-        .and_then(|_| git_dir(root, "--git-dir"))
-        .map(|dir| dir.join("norn-guard-stat-v1.json"));
+    let stat_path = cache_dir.map(|dir| {
+        let hash = hex::encode(Sha256::digest(root.as_os_str().as_encoded_bytes()));
+        dir.join(format!("stat-{hash}.json"))
+    });
     let mut entries: BTreeMap<PathBuf, StatEntry> =
         stat_path.as_deref().and_then(read_json).unwrap_or_default();
+    let workers = configured_jobs(jobs)
+        .unwrap_or_else(|| {
+            if entries.is_empty() {
+                1
+            } else {
+                available_jobs(None)
+            }
+        })
+        .min(total_files.max(1));
     let cache = ScanCache {
         dir: cache_dir,
         stat_enabled: stat_path.is_some(),
@@ -929,8 +881,14 @@ fn scan_files<T: DeserializeOwned + Serialize + Send>(
                         .strip_prefix(root)
                         .unwrap_or(abs_path)
                         .to_path_buf();
-                    let (summary, entry) =
-                        cache.load(abs_path, entries.get(&rel), &summarize, &valid)?;
+                    let (summary, entry) = cache.load(
+                        abs_path,
+                        &rel,
+                        entries.get(&rel),
+                        summarize,
+                        valid,
+                        namespace,
+                    )?;
                     local.push((rel, summary, entry));
                 }
                 Ok(local)
@@ -962,12 +920,8 @@ fn scan_files<T: DeserializeOwned + Serialize + Send>(
             summaries.insert(rel, summary);
         }
     }
-    let old_len = entries.len();
-    if selected.is_none() {
-        entries.retain(|rel, _| summaries.contains_key(rel));
-    }
     if let Some(path) = stat_path
-        && (changed || entries.len() != old_len)
+        && changed
     {
         write_json(&path, &entries);
     }
@@ -1028,15 +982,12 @@ mod tests {
         };
         let summarize = |_: &Path, text: &str| Ok(text.to_owned());
         let valid = |_: &String| true;
-        let (_, entry) = cache.load(&source, None, &summarize, &valid)?;
-        let entry = entry.ok_or("missing stat entry")?;
+        let namespace = |_: &Path| String::new();
+        let load = |entry| cache.load(&source, &source, entry, &summarize, &valid, &namespace);
+        let entry = load(None)?.1.ok_or("missing stat entry")?;
         let path = cache_entry_path(temp.path(), &entry.hash);
         write_json(&path, &"cached");
-        let read = || {
-            cache
-                .load(&source, Some(&entry), &summarize, &valid)
-                .map(|result| result.0)
-        };
+        let read = || load(Some(&entry)).map(|result| result.0);
         assert_eq!(read()?, "cached");
         std::fs::remove_file(path)?;
         assert_eq!(read()?, "original");

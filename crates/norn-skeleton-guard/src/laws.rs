@@ -5,10 +5,10 @@ use std::{
     path::{Component, Path},
 };
 
+use crate::ci::cache::Summaries;
 use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind};
 use serde::Deserialize;
 use syn::visit::{self, Visit};
-use walkdir::WalkDir;
 
 use crate::workspace_policy::{Findings, read};
 use crate::{Violation, violation};
@@ -40,10 +40,8 @@ struct Evidence {
     symbol: String,
 }
 
-struct EvidenceSearch<'a> {
-    symbol: &'a str,
-    enabled: bool,
-}
+#[derive(Default)]
+struct EvidenceSearch(Vec<String>);
 
 fn disabled(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
@@ -60,18 +58,16 @@ fn disabled(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-impl<'ast> Visit<'ast> for EvidenceSearch<'_> {
+impl<'ast> Visit<'ast> for EvidenceSearch {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if item.sig.ident == self.symbol
-            && item.attrs.iter().any(|attr| {
-                attr.path().segments.last().is_some_and(|segment| {
-                    let ident = &segment.ident;
-                    ident == "test" || ident == "proof"
-                })
+        if item.attrs.iter().any(|attr| {
+            attr.path().segments.last().is_some_and(|segment| {
+                let ident = &segment.ident;
+                ident == "test" || ident == "proof"
             })
-            && !disabled(&item.attrs)
+        }) && !disabled(&item.attrs)
         {
-            self.enabled = true;
+            self.0.push(item.sig.ident.to_string());
         }
     }
 
@@ -82,7 +78,7 @@ impl<'ast> Visit<'ast> for EvidenceSearch<'_> {
     }
 }
 
-fn check_evidence(root: &Path, evidence: &Evidence) -> Result<(), String> {
+fn check_evidence(root: &Path, summaries: &Summaries, evidence: &Evidence) -> Result<(), String> {
     let path = Path::new(&evidence.path);
     if evidence.symbol.trim().is_empty()
         || !path
@@ -99,15 +95,16 @@ fn check_evidence(root: &Path, evidence: &Evidence) -> Result<(), String> {
     if !file.starts_with(root) {
         return Err("path resolves outside the repository".to_owned());
     }
-    let tree = syn::parse_file(&read(&file)?).map_err(|err| err.to_string())?;
-    let mut tests = EvidenceSearch {
-        symbol: &evidence.symbol,
-        enabled: false,
+    let scanned;
+    let relative = file.strip_prefix(root).map_err(|err| err.to_string())?;
+    let evidence_names = if let Some(summary) = summaries.get(relative) {
+        &summary.facts.laws.evidence
+    } else {
+        let tree = syn::parse_file(&read(&file)?).map_err(|err| err.to_string())?;
+        scanned = enabled_evidence(&tree);
+        &scanned
     };
-    if !disabled(&tree.attrs) {
-        tests.visit_file(&tree);
-    }
-    if tests.enabled {
+    if evidence_names.binary_search(&evidence.symbol).is_ok() {
         Ok(())
     } else {
         Err("enabled test or proof function not found".to_owned())
@@ -136,7 +133,52 @@ fn tokens(source: &str) -> Vec<&str> {
     }
 }
 
-fn check_escapes(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct LawFacts {
+    evidence: Vec<String>,
+    assume: usize,
+    admit: usize,
+    external: usize,
+}
+
+fn enabled_evidence(syntax: &syn::File) -> Vec<String> {
+    let mut tests = EvidenceSearch::default();
+    if !disabled(&syntax.attrs) {
+        tests.visit_file(syntax);
+    }
+    tests.0.sort_unstable();
+    tests.0.dedup();
+    tests.0
+}
+
+pub(crate) fn summarize(source: &str, syntax: &syn::File) -> LawFacts {
+    let mut facts = LawFacts {
+        evidence: enabled_evidence(syntax),
+        ..LawFacts::default()
+    };
+    if source.contains("assume") || source.contains("admit") || source.contains("external_body") {
+        let tokens = tokens(source);
+        facts.assume = tokens
+            .windows(2)
+            .filter(|pair| *pair == ["assume", "("])
+            .count();
+        facts.admit = tokens
+            .windows(2)
+            .filter(|pair| *pair == ["admit", "("])
+            .count();
+        facts.external = tokens
+            .windows(4)
+            .filter(|part| *part == ["verifier", ":", ":", "external_body"])
+            .count();
+    }
+    facts
+}
+
+fn check_escapes(
+    root: &Path,
+    summaries: &Summaries,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
     let baseline_path = root.join(ADMIT_BASELINE_PATH);
     let mut baseline: BTreeMap<String, usize> = if baseline_path.exists() {
         let text = read(&baseline_path)?;
@@ -144,34 +186,17 @@ fn check_escapes(root: &Path, findings: &mut Vec<Violation>) -> Result<(), Strin
     } else {
         BTreeMap::new()
     };
-    for entry in WalkDir::new(root.join("crates"))
-        .into_iter()
-        .filter_entry(|entry| entry.file_name() != "target" && entry.file_name() != "node_modules")
-    {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "rs") || !entry.file_type().is_file() {
+    for (path, summary) in summaries {
+        if !path.starts_with("crates") || path.iter().any(|part| part == "node_modules") {
             continue;
         }
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|err| err.to_string())?
-            .display()
-            .to_string();
-        let source = read(path)?;
-        let tokens = tokens(&source);
-        let assume = tokens
-            .windows(2)
-            .filter(|pair| *pair == ["assume", "("])
-            .count();
-        let admit = tokens
-            .windows(2)
-            .filter(|pair| *pair == ["admit", "("])
-            .count();
-        let external = tokens
-            .windows(4)
-            .filter(|part| *part == ["verifier", ":", ":", "external_body"])
-            .count();
+        let relative = path.display().to_string();
+        let LawFacts {
+            assume,
+            admit,
+            external,
+            ..
+        } = summary.facts.laws;
         let pinned = baseline.remove(&relative).unwrap_or_default();
         if assume != 0 || external != 0 || admit != pinned {
             findings.push(violation("law-proof-escape", format!(
@@ -188,7 +213,7 @@ fn check_escapes(root: &Path, findings: &mut Vec<Violation>) -> Result<(), Strin
     Ok(())
 }
 
-pub(crate) fn check(root: &Path) -> Findings {
+pub(crate) fn check(root: &Path, summaries: &Summaries) -> Findings {
     let root = root.canonicalize().map_err(|err| err.to_string())?;
     let manifest: Manifest =
         toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
@@ -208,7 +233,7 @@ pub(crate) fn check(root: &Path) -> Findings {
             )));
         }
         for evidence in &law.enforced_by {
-            if let Err(err) = check_evidence(&root, evidence) {
+            if let Err(err) = check_evidence(&root, summaries, evidence) {
                 findings.push(violation(
                     "law-evidence",
                     format!("{}: {}::{}: {err}", law.id, evidence.path, evidence.symbol),
@@ -222,6 +247,6 @@ pub(crate) fn check(root: &Path) -> Findings {
             format!("{MANIFEST}: expected ten distinct laws"),
         ));
     }
-    check_escapes(&root, &mut findings)?;
+    check_escapes(&root, summaries, &mut findings)?;
     Ok(findings)
 }

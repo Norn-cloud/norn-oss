@@ -4,19 +4,25 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use norn_skeleton_guard::ci::cache::resolve_cache_dir;
+use norn_skeleton_guard::ci::cache::{repository, resolve_cache_dir_from_common};
+
+#[path = "norn_guard/local.rs"]
+mod local;
 use norn_skeleton_guard::config::Config;
 use norn_skeleton_guard::quality::QualityReport;
 use norn_skeleton_guard::report::{Options, Report, Sections};
 use norn_skeleton_guard::workspace::{self, GuardReport};
 use serde::Serialize;
 
-const HELP: &str = "norn-guard [check [PATHS...] | report | quality] [OPTIONS]
+const HELP: &str = "norn-guard [check [PATHS...] | lint | local | report | quality] [OPTIONS]
   check   Run workspace guards (default)
+  lint    Check Rust and configuration syntax without Cargo
+  local   Run workspace checks and format changed files (alias pre-push)
   report  Audit clones, complexity, shape and tests
   --root PATH --base REF --config PATH --json --no-cache --top N (0=all)
   check: --only NAME,... --verbose --no-cargo --cache-dir PATH
-  Cargo-free AST guards: perf-antipatterns, no-float-money, dead-enum-variants
+  lint: --base REF --changed --fmt --no-fmt --jobs N
+  local: --base REF --fast --clippy --test --all --jobs N --no-fmt
   quality: [--crate NAME] [--top N] [--json]
   report: --clones --complexity --shape --tests --lcov PATH --strict
   0=ok 1=violations 2=error";
@@ -30,6 +36,8 @@ enum CliCommand {
     Check(CheckArgs),
     Report(ReportArgs),
     Quality(QualityArgs),
+    Lint(local::Args),
+    Local(local::Args),
 }
 
 #[derive(Default)]
@@ -41,6 +49,7 @@ struct CheckArgs {
     only: Option<String>,
     paths: Vec<PathBuf>,
     verbose: bool,
+    jobs: Option<usize>,
 }
 
 #[derive(Default)]
@@ -84,12 +93,22 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             "-h" | "--help" if inline.is_none() => return Ok(Err(HELP)),
             "help" if command.is_none() && inline.is_none() => {
                 return match args.next().as_deref() {
-                    None | Some("check" | "report" | "quality") => Ok(Err(HELP)),
+                    None | Some("check" | "report" | "quality" | "lint" | "local" | "pre-push") => {
+                        Ok(Err(HELP))
+                    }
                     Some(other) => Err(format!("unknown command {other}")),
                 };
             }
             "check" if command.is_none() && inline.is_none() => {
                 command = Some(CliCommand::Check(CheckArgs::default()));
+                continue;
+            }
+            "lint" if command.is_none() && inline.is_none() => {
+                command = Some(CliCommand::Lint(local::Args::default()));
+                continue;
+            }
+            "local" | "pre-push" if command.is_none() && inline.is_none() => {
+                command = Some(CliCommand::Local(local::Args::default()));
                 continue;
             }
             "report" if command.is_none() && inline.is_none() => {
@@ -130,6 +149,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             CliCommand::Check(check) => &mut check.workspace,
             CliCommand::Report(report) => &mut report.workspace,
             CliCommand::Quality(quality) => &mut quality.workspace,
+            CliCommand::Lint(args) | CliCommand::Local(args) => &mut args.workspace,
         };
         match flag {
             "--root" => workspace.root = Some(value()?.into()),
@@ -165,6 +185,9 @@ fn parse_command_flag(
         (CliCommand::Check(check), "--verbose") if bare => {
             check.verbose = true;
         }
+        (CliCommand::Lint(args), _) => args.flag(false, flag, bare, arg, value)?,
+        (CliCommand::Local(args), _) => args.flag(true, flag, bare, arg, value)?,
+        (CliCommand::Check(check), "--jobs") => check.jobs = Some(jobs(&value()?)?),
         (CliCommand::Check(check), "--only") => check.only = Some(value()?),
         (CliCommand::Check(check), "--base") => check.base = Some(value()?),
         (CliCommand::Check(check), "--cache-dir") => {
@@ -210,16 +233,29 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .map(|text| text.trim_end().to_owned())
 }
 
-fn find_workspace_root(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, String> {
+fn jobs(value: &str) -> Result<usize, String> {
+    value
+        .parse()
+        .ok()
+        .filter(|count| *count > 0)
+        .ok_or_else(|| "--jobs requires a positive integer".to_owned())
+}
+
+fn workspace_paths(
+    explicit: Option<&Path>,
+    cwd: &Path,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
     if let Some(root) = explicit {
-        return root
+        let root = root
             .canonicalize()
-            .map_err(|err| format!("resolve --root {}: {err}", root.display()));
+            .map_err(|err| format!("resolve --root {}: {err}", root.display()))?;
+        let common = repository(&root).map(|(_, common)| common);
+        return Ok((root, common));
     }
-    Ok(
-        git(cwd, &["rev-parse", "--show-toplevel"])
-            .map_or_else(|| cwd.to_path_buf(), PathBuf::from),
-    )
+    Ok(repository(cwd).map_or_else(
+        || (cwd.to_path_buf(), None),
+        |(root, common)| (root, Some(common)),
+    ))
 }
 
 fn default_base(root: &Path) -> Option<String> {
@@ -268,15 +304,33 @@ fn render_human(
     let mut prose = std::collections::BTreeSet::new();
     for check in &report.checks {
         if let Some(skipped) = check.skipped {
-            writeln!(out, "SKIP  {}: {skipped}", check.name)?;
+            if verbose {
+                writeln!(
+                    out,
+                    "SKIP  {} ({}ms): {skipped}",
+                    check.name, check.elapsed_ms
+                )?;
+            } else {
+                writeln!(out, "SKIP  {}: {skipped}", check.name)?;
+            }
         }
         if check.ok {
-            if verbose && report.ok && check.skipped.is_none() {
-                writeln!(out, "PASS  {}", check.name)?;
+            if verbose && check.skipped.is_none() {
+                writeln!(out, "PASS  {} ({}ms)", check.name, check.elapsed_ms)?;
             }
             continue;
         }
-        writeln!(out, "FAIL  {} ({})", check.name, check.violations.len())?;
+        if verbose {
+            writeln!(
+                out,
+                "FAIL  {} ({} findings, {}ms)",
+                check.name,
+                check.violations.len(),
+                check.elapsed_ms
+            )?;
+        } else {
+            writeln!(out, "FAIL  {} ({})", check.name, check.violations.len())?;
+        }
         for violation in check.violations.iter().take(remaining) {
             if rules.insert(violation.rule) {
                 writeln!(out, "  [{}]", violation.rule)?;
@@ -341,59 +395,74 @@ fn write_report<T: Serialize>(
     written.map_err(|err| format!("output error: {err}"))
 }
 
+fn run_check(
+    root: &Path,
+    cwd: &Path,
+    config: &Config,
+    cache: Option<&Path>,
+    args: CheckArgs,
+) -> Result<bool, String> {
+    let base = args
+        .base
+        .or_else(|| std::env::var("NORN_CI_BASE").ok())
+        .or_else(|| default_base(root));
+    let only: Vec<_> = args
+        .only
+        .as_deref()
+        .map_or_else(Vec::new, |names| names.split(',').map(str::trim).collect());
+    let path_base = if args.workspace.root.is_some() {
+        root
+    } else {
+        cwd
+    };
+    let paths: Vec<_> = args
+        .paths
+        .iter()
+        .map(|path| normalize_path(&path_base.join(path)))
+        .collect();
+    if let Some(path) = paths.iter().find(|path| !path.starts_with(root)) {
+        return Err(format!("path is outside the workspace: {}", path.display()));
+    }
+    let report = workspace::run(
+        root,
+        config,
+        &workspace::Options {
+            base: base.as_deref(),
+            cache,
+            no_cargo: args.no_cargo,
+            only: &only,
+            paths: &paths,
+            jobs: args.jobs,
+        },
+    )?;
+    write_report(&report, args.workspace.json, |value, out| {
+        render_human(value, args.verbose, args.workspace.top.unwrap_or(20), out)
+    })?;
+    Ok(report.ok)
+}
+
 fn run(cli: Cli) -> Result<bool, String> {
     let workspace = match &cli.command {
         CliCommand::Check(args) => &args.workspace,
         CliCommand::Report(args) => &args.workspace,
         CliCommand::Quality(args) => &args.workspace,
+        CliCommand::Lint(args) | CliCommand::Local(args) => &args.workspace,
     };
     let cwd = std::env::current_dir().map_err(|err| format!("read current directory: {err}"))?;
-    let root = find_workspace_root(workspace.root.as_deref(), &cwd)?;
+    let (root, common) = workspace_paths(workspace.root.as_deref(), &cwd)?;
+    let cache_dir = |explicit: Option<&Path>, no_cache| {
+        resolve_cache_dir_from_common(&root, common.as_deref(), explicit, no_cache)
+    };
+    let is_local = matches!(&cli.command, CliCommand::Local(_));
     match cli.command {
         CliCommand::Check(args) => {
             let config = Config::load(&root, cli.config.as_deref())?;
-            let cache =
-                resolve_cache_dir(&root, args.cache_dir.as_deref(), args.workspace.no_cache);
-            let base = args
-                .base
-                .or_else(|| std::env::var("NORN_CI_BASE").ok())
-                .or_else(|| default_base(&root));
-            let only: Vec<_> = args
-                .only
-                .as_deref()
-                .map_or_else(Vec::new, |names| names.split(',').map(str::trim).collect());
-            let path_base = if args.workspace.root.is_some() {
-                &root
-            } else {
-                &cwd
-            };
-            let paths: Vec<_> = args
-                .paths
-                .iter()
-                .map(|path| normalize_path(&path_base.join(path)))
-                .collect();
-            if let Some(path) = paths.iter().find(|path| !path.starts_with(&root)) {
-                return Err(format!("path is outside the workspace: {}", path.display()));
-            }
-            let report = workspace::run(
-                &root,
-                &config,
-                &workspace::Options {
-                    base: base.as_deref(),
-                    cache: cache.as_deref(),
-                    no_cargo: args.no_cargo,
-                    only: &only,
-                    paths: &paths,
-                },
-            )?;
-            write_report(&report, args.workspace.json, |value, out| {
-                render_human(value, args.verbose, args.workspace.top.unwrap_or(20), out)
-            })?;
-            Ok(report.ok)
+            let cache = cache_dir(args.cache_dir.as_deref(), args.workspace.no_cache);
+            run_check(&root, &cwd, &config, cache.as_deref(), args)
         }
         CliCommand::Report(args) => {
             let config = Config::load(&root, cli.config.as_deref())?;
-            let cache = resolve_cache_dir(&root, None, args.workspace.no_cache);
+            let cache = cache_dir(None, args.workspace.no_cache);
             let base = args.base.or_else(|| std::env::var("NORN_CI_BASE").ok());
             let top = args.workspace.top.unwrap_or(10);
             let report = Report::run(
@@ -412,6 +481,23 @@ fn run(cli: Cli) -> Result<bool, String> {
                 value.render(out, top)
             })?;
             Ok(report.ok())
+        }
+        CliCommand::Lint(args) | CliCommand::Local(args) => {
+            let config = Config::load(&root, cli.config.as_deref())?;
+            let base = args
+                .base
+                .clone()
+                .or_else(|| std::env::var("NORN_CI_BASE").ok())
+                .or_else(|| default_base(&root));
+            let cache = cache_dir(args.cache_dir.as_deref(), args.workspace.no_cache);
+            local::run(
+                &root,
+                &args,
+                is_local,
+                base.as_deref(),
+                cache.as_deref(),
+                &config,
+            )
         }
         CliCommand::Quality(args) => {
             if cli.config.is_some() || args.workspace.no_cache {

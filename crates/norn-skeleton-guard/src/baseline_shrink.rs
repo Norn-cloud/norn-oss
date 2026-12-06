@@ -1,8 +1,9 @@
 //! Comparisons for allowlists whose contents may only shrink.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -48,10 +49,9 @@ pub(crate) fn scripts(root: &Path, file: &Path) -> Result<BTreeSet<String>, Stri
     parse(&read(&path)?, &path.display().to_string())
 }
 
-fn script_base(root: &Path, commit: &str) -> Result<BTreeSet<String>, String> {
-    if !git(root, &["ls-tree", "--name-only", commit, "--", ALLOWLIST])?.is_empty() {
-        let object = format!("{commit}:{ALLOWLIST}");
-        return parse(&git(root, &["show", &object])?, &object);
+fn script_base(root: &Path, commit: &str, blobs: &BaseFiles) -> Result<BTreeSet<String>, String> {
+    if let Some(baseline) = previous(blobs, ALLOWLIST)? {
+        return Ok(baseline);
     }
     let tree = git(root, &["ls-tree", "-r", "-z", "--name-only", commit])?;
     Ok(tree
@@ -74,31 +74,35 @@ pub(crate) fn check(
         &["rev-parse", "--verify", "--end-of-options", &revision],
     )?;
     let commit = commit.trim_end();
+    let blobs = base_files(
+        root,
+        commit,
+        &[
+            ALLOWLIST,
+            SHELFWARE,
+            NON_CODE_LITERALS,
+            crate::perf_antipatterns::BASELINE,
+            crate::no_float_money::BASELINE,
+            crate::dead_enum_variants::BASELINE,
+        ],
+    )?;
     let mut findings = additions(
         &scripts(root, allowlist)?,
-        &script_base(root, commit)?,
+        &script_base(root, commit, &blobs)?,
         &allowlist.display().to_string(),
         base,
     );
 
-    if !git(root, &["ls-tree", "--name-only", commit, "--", SHELFWARE])?.is_empty() {
-        let object = format!("{commit}:{SHELFWARE}");
+    if let Some(old) = previous(&blobs, SHELFWARE)? {
         findings.extend(additions(
             &read_baseline(root, shelfware)?,
-            &parse(&git(root, &["show", &object])?, &object)?,
+            &old,
             &shelfware.display().to_string(),
             base,
         ));
     }
     let current: Literals = parse(&read(&root.join(NON_CODE_LITERALS))?, NON_CODE_LITERALS)?;
-    if !git(
-        root,
-        &["ls-tree", "--name-only", commit, "--", NON_CODE_LITERALS],
-    )?
-    .is_empty()
-    {
-        let object = format!("{commit}:{NON_CODE_LITERALS}");
-        let old: Literals = parse(&git(root, &["show", &object])?, &object)?;
+    if let Some(old) = previous::<Literals>(&blobs, NON_CODE_LITERALS)? {
         findings.extend(additions(
             &current.non_code_literals,
             &old.non_code_literals,
@@ -113,7 +117,7 @@ pub(crate) fn check(
         ),
         (crate::no_float_money::BASELINE, &production.money_baseline),
     ] {
-        if let Some(old) = previous::<Counts>(root, commit, canonical)? {
+        if let Some(old) = previous::<Counts>(&blobs, canonical)? {
             for (key, count) in read_counts(root, path)? {
                 let prior = old.get(&key).copied().unwrap_or_default();
                 if count > prior {
@@ -131,7 +135,7 @@ pub(crate) fn check(
         }
     }
     let path = &production.variant_baseline;
-    if let Some(old) = previous(root, commit, crate::dead_enum_variants::BASELINE)? {
+    if let Some(old) = previous(&blobs, crate::dead_enum_variants::BASELINE)? {
         findings.extend(additions(
             &read_baseline(root, path)?,
             &old,
@@ -144,16 +148,57 @@ pub(crate) fn check(
     Ok(findings)
 }
 
-fn previous<T: DeserializeOwned>(
-    root: &Path,
-    commit: &str,
-    path: &str,
-) -> Result<Option<T>, String> {
-    if git(root, &["ls-tree", "--name-only", commit, "--", path])?.is_empty() {
-        return Ok(None);
+type BaseFiles = BTreeMap<&'static str, String>;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "reads the comparison revision's baseline blobs in one Git process"
+)]
+fn base_files(root: &Path, commit: &str, paths: &[&'static str]) -> Result<BaseFiles, String> {
+    let mut child = Command::new("git")
+        .current_dir(root)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let mut input = child.stdin.take().ok_or("missing Git input pipe")?;
+    for path in paths {
+        writeln!(input, "{commit}:{path}").map_err(|err| err.to_string())?;
     }
-    let object = format!("{commit}:{path}");
-    parse(&git(root, &["show", &object])?, &object).map(Some)
+    drop(input);
+    let output = child.wait_with_output().map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(|err| err.to_string())?;
+    let mut tail = text;
+    let mut files = BaseFiles::new();
+    for &path in paths {
+        let (header, rest) = tail.split_once('\n').ok_or("missing Git object header")?;
+        if header.ends_with(" missing") {
+            tail = rest;
+            continue;
+        }
+        let (_, size) = header
+            .split_once(" blob ")
+            .ok_or_else(|| format!("{path}: expected a Git blob"))?;
+        let size = size.parse::<usize>().map_err(|err| err.to_string())?;
+        let (blob, rest) = rest.split_at_checked(size).ok_or("truncated Git blob")?;
+        tail = rest
+            .strip_prefix('\n')
+            .ok_or("missing Git blob terminator")?;
+        files.insert(path, blob.to_owned());
+    }
+    Ok(files)
+}
+
+fn previous<T: DeserializeOwned>(blobs: &BaseFiles, path: &str) -> Result<Option<T>, String> {
+    blobs.get(path).map(|blob| parse(blob, path)).transpose()
 }
 
 fn additions(

@@ -9,10 +9,10 @@ use syn::visit::Visit;
 
 use crate::config::ProductionAst;
 use crate::dead_enum_variants::{self, Variants};
-use crate::production_ast::scan_crate;
+use crate::production_ast::{ModuleGraph, source_crate};
 use crate::runtime_reachability::read_baseline;
 use crate::workspace_policy::read;
-use crate::{GUARD_CRATE, Violation, no_float_money, perf_antipatterns, violation};
+use crate::{Violation, no_float_money, perf_antipatterns, violation};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Allowance {
@@ -114,29 +114,72 @@ impl Counted {
     }
 }
 
-pub(crate) struct Occurrences<'a> {
-    file: &'a Path,
-    per_rule: bool,
-    counts: &'a mut Counted,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Rule {
+    Linear,
+    Heavy,
+    Sql,
+    Float,
 }
 
-impl Occurrences<'_> {
-    pub(crate) fn record(&mut self, span: Span, rule: &'static str, detail: &str) {
-        let file = self.file.display();
-        let key = if self.per_rule {
-            format!("{file}:{rule}")
-        } else {
-            file.to_string()
-        };
-        let start = span.start();
-        self.counts.0.entry(key).or_default().push(violation(
-            rule,
-            format!(
-                "{file}:{}:{}: {detail}",
-                start.line,
-                start.column.saturating_add(1)
-            ),
-        ));
+impl Rule {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "loop-linear-scan",
+            Self::Heavy => "loop-heavy-work",
+            Self::Sql => "loop-sql",
+            Self::Float => no_float_money::GUARD,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Occurrence(Rule, usize, usize, String);
+
+pub(crate) type Occurrences = Vec<Occurrence>;
+
+pub(crate) fn occurrence(span: Span, rule: Rule, detail: String) -> Occurrence {
+    let start = span.start();
+    Occurrence(rule, start.line, start.column.saturating_add(1), detail)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct FileOccurrences {
+    pub(crate) perf: Occurrences,
+    pub(crate) money: Occurrences,
+    pub(crate) inline_money: Occurrences,
+}
+
+pub(crate) fn summarize(text: &str, syntax: &syn::File) -> FileOccurrences {
+    let allowances = Allowances::scan(text);
+    let mut facts = FileOccurrences::default();
+    perf_antipatterns::Scan::new(&mut facts.perf, &allowances).visit_file(syntax);
+    if text.contains("f32") || text.contains("f64") {
+        no_float_money::Scan::new(&mut facts.money, &allowances, true).visit_file(syntax);
+        if !facts.money.is_empty() {
+            no_float_money::Scan::new(&mut facts.inline_money, &allowances, false)
+                .visit_file(syntax);
+        }
+    }
+    facts
+}
+
+impl Counted {
+    fn record(&mut self, path: &Path, occurrences: &[Occurrence], per_rule: bool) {
+        let path = path.display();
+        for Occurrence(rule, line, column, detail) in occurrences {
+            let rule = rule.label();
+            let key = if per_rule {
+                format!("{path}:{rule}")
+            } else {
+                path.to_string()
+            };
+            self.0
+                .entry(key)
+                .or_default()
+                .push(violation(rule, format!("{path}:{line}:{column}: {detail}")));
+        }
     }
 }
 
@@ -150,30 +193,12 @@ struct Scans {
 }
 
 impl Scans {
-    fn file(&mut self, krate: &str, file: &Path, text: &str, syntax: &syn::File, monetary: bool) {
-        let allowances = Allowances::scan(text);
-        if let Some(counts) = &mut self.perf {
-            let mut occurrences = Occurrences {
-                file,
-                per_rule: true,
-                counts,
-            };
-            perf_antipatterns::Scan::new(&mut occurrences, &allowances).visit_file(syntax);
-        }
-        if let Some(counts) = &mut self.money {
-            let mut occurrences = Occurrences {
-                file,
-                per_rule: false,
-                counts,
-            };
-            no_float_money::Scan::new(&mut occurrences, &allowances, monetary).visit_file(syntax);
-        }
-        if let Some(variants) = &mut self.variants {
-            variants.scan(krate, file, syntax);
-        }
-    }
-
-    fn finish(self, root: &Path, config: &ProductionAst) -> Result<Checks, String> {
+    fn finish<'a>(
+        self,
+        root: &Path,
+        config: &ProductionAst,
+        variants_files: impl Iterator<Item = &'a dead_enum_variants::FileVariants>,
+    ) -> Result<Checks, String> {
         let mut checks = BTreeMap::new();
         if let Some(perf) = self.perf {
             checks.insert(
@@ -190,7 +215,10 @@ impl Scans {
         if let Some(variants) = self.variants {
             checks.insert(
                 dead_enum_variants::GUARD,
-                variants.check(&read_baseline(root, &config.variant_baseline)?),
+                variants.check(
+                    &read_baseline(root, &config.variant_baseline)?,
+                    variants_files,
+                ),
             );
         }
         Ok(checks)
@@ -201,6 +229,7 @@ pub(crate) fn check(
     root: &Path,
     config: &ProductionAst,
     chosen: &[&str],
+    graph: &ModuleGraph<'_>,
 ) -> Result<Checks, String> {
     let mut scans = Scans {
         perf: chosen
@@ -216,26 +245,39 @@ pub(crate) fn check(
     if scans.perf.is_none() && scans.money.is_none() && scans.variants.is_none() {
         return Ok(BTreeMap::new());
     }
-    let dir = root.join("crates");
-    if dir.is_dir() {
-        let entries = std::fs::read_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|err| err.to_string())?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let src = entry.path().join("src");
-            if matches!(name, GUARD_CRATE | "norn-testkit") || !src.is_dir() {
-                continue;
+    let files = graph.production_files();
+    if let Some(variants) = &mut scans.variants {
+        for file in files.keys() {
+            if let Some(krate) = source_crate(file)
+                && let Some(summary) = graph.file(file)
+            {
+                variants.add_definitions(krate, file, &summary.facts.variants);
             }
-            scan_crate(
-                root,
-                &src,
-                no_float_money::monetary,
-                |file, text, syntax, scoped| {
-                    scans.file(name, file, text, syntax, scoped);
-                },
-            )?;
         }
     }
-    scans.finish(root, config)
+    for (file, &monetary) in files {
+        let Some(summary) = graph.file(file) else {
+            continue;
+        };
+        let facts = &summary.facts.occurrences;
+        if let Some(perf) = &mut scans.perf {
+            perf.record(file, &facts.perf, true);
+        }
+        if let Some(money) = &mut scans.money {
+            let hits = if monetary {
+                &facts.money
+            } else {
+                &facts.inline_money
+            };
+            money.record(file, hits, false);
+        }
+    }
+    scans.finish(
+        root,
+        config,
+        files
+            .keys()
+            .filter_map(|file| graph.file(file))
+            .map(|summary| &summary.facts.variants),
+    )
 }
