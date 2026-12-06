@@ -1,8 +1,8 @@
 //! Interaction rules over a server-driven UI document ("Verified UI").
 //!
 //! A widget's typed UX contract is lowered into base facts (relations over node, page,
-//! item and binding ids). Stratified rules then derive violations. The Datalog executor computes containment and navigation closure.
-//! The remaining rules join these relations to the presentation facts. Server and permission checks stay
+//! item and binding ids). Stratified rules then derive violations. The Datalog executor derives containment, navigation,
+//! and violations from the presentation facts. Server and permission checks stay
 //! server-side: these rules read the document only and add no client-side authority.
 //!
 //! Strata (a relation may only be negated or aggregated from a strictly lower stratum; negating a
@@ -22,6 +22,8 @@
 //! selected page of a `Composition` node is walked in the host's context, with the host's label
 //! overrides applied, so a name an override empties is found. Navigation, bindings and nullable
 //! inputs of a composed page belong to the baseline artifact and stay checked there.
+
+mod relations;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -637,76 +639,12 @@ fn pointer_of(map: &BTreeMap<String, String>, id: &str) -> String {
 
 /// Stratum 0: ancestors and reachability. Stratum 1 and 2: rules with negation. Findings last.
 fn derive(facts: &Facts) -> Vec<Finding> {
-    let parent = facts
-        .parent
-        .iter()
-        .map(|(child, parent)| (child.as_str(), parent.as_str()));
-    let ancestor = match norn_checker::formal::propagate_labels(
-        parent.clone(),
-        parent.map(|(child, parent)| (parent, child)),
-    ) {
-        Ok(labels) => labels,
-        Err(error) => return vec![evaluation_refusal(&error)],
+    let result = match relations::derive(facts) {
+        Ok(result) => result,
+        Err(error) => return vec![evaluation_refusal(&error.to_string())],
     };
-    let mut edges = BTreeSet::new();
-    for (node, item) in &facts.nav_node {
-        if facts.hidden_item.contains(item) {
-            continue;
-        }
-        if let (Some(page), Some(destination)) =
-            (facts.in_page.get(node), facts.item_page.get(item))
-        {
-            edges.insert((page.clone(), destination.clone()));
-        }
-    }
-    let mut seed = BTreeSet::new();
-    if facts.app_present {
-        seed.extend(facts.entry.iter().cloned());
-        seed.extend(facts.routed_page.iter().cloned());
-        for item in &facts.shell_item {
-            if !facts.hidden_item.contains(item)
-                && let Some(destination) = facts.item_page.get(item)
-            {
-                seed.insert(destination.clone());
-            }
-        }
-    }
-    let reach = match norn_checker::formal::propagate_labels(
-        seed.iter().map(|node| (node.as_str(), "reachable")),
-        edges.iter().map(|(from, to)| (from.as_str(), to.as_str())),
-    ) {
-        Ok(labels) => labels.into_keys().collect(),
-        Err(error) => return vec![evaluation_refusal(&error)],
-    };
-
-    let mut has_dismissal: BTreeSet<&String> = BTreeSet::new();
-    let mut keyboard_close: BTreeSet<&String> = BTreeSet::new();
-    for (node, method) in &facts.dismissal {
-        has_dismissal.insert(node);
-        if method == "visible_close" || method == "escape" {
-            keyboard_close.insert(node);
-        }
-    }
-    let dismissals = (&has_dismissal, &keyboard_close);
-
     let mut findings = Vec::new();
-    unnamed_controls(facts, &mut findings);
-    dialog_rules(facts, &ancestor, dismissals, &mut findings);
-    transition_rules(facts, &reach, &mut findings);
-    nullable_rules(facts, &mut findings);
-    keyboard_rules(facts, &ancestor, &reach, dismissals, &mut findings);
-    findings
-}
-
-fn unnamed_controls(facts: &Facts, findings: &mut Vec<Finding>) {
-    let bad: BTreeSet<&String> = facts
-        .label
-        .iter()
-        .filter(|(_, _, named)| !named)
-        .map(|(element, _, _)| element)
-        .collect();
-    for element in &facts.interactive {
-        if !facts.has_label.contains(element) || bad.contains(element) {
+    for element in result.ids("unnamed") {
             findings.push(Finding {
                 code: UNNAMED_CONTROL,
                 pointer: pointer_of(&facts.node_pointer, element),
@@ -715,27 +653,10 @@ fn unnamed_controls(facts: &Facts, findings: &mut Vec<Finding>) {
                     show(element),
                 ),
             });
-        }
-    }
-}
-
-fn dialog_rules(
-    facts: &Facts,
-    ancestor: &BTreeMap<String, BTreeSet<String>>,
-    (has_dismissal, keyboard_close): (&BTreeSet<&String>, &BTreeSet<&String>),
-    findings: &mut Vec<Finding>,
-) {
-    let mut has_invoker: BTreeSet<&String> = BTreeSet::new();
-    for action in &facts.action_node {
-        for outer in ancestor.get(action).into_iter().flatten() {
-            if facts.dialog.contains(outer) {
-                has_invoker.insert(outer);
-            }
-        }
     }
     for dialog in &facts.dialog {
         let pointer = pointer_of(&facts.node_pointer, dialog);
-        if has_dismissal.contains(dialog) && !keyboard_close.contains(dialog) {
+        if result.contains("pointer_only",dialog) {
             findings.push(Finding {
                 code: DIALOG_NO_KEYBOARD_CLOSE,
                 pointer: pointer.clone(),
@@ -745,17 +666,7 @@ fn dialog_rules(
                 ),
             });
         }
-        let empty = BTreeSet::new();
-        let above = ancestor.get(dialog).unwrap_or(&empty);
-        let named_container = above
-            .iter()
-            .any(|container| facts.named_container.contains(container));
-        let named_page = facts
-            .in_page
-            .get(dialog)
-            .is_some_and(|page| facts.page_named.contains(page))
-            || above.iter().any(|outer| facts.named_scope.contains(outer));
-        if !(has_invoker.contains(dialog) || named_container || named_page) {
+        if result.contains("no_restore",dialog) {
             findings.push(Finding {
                 code: DIALOG_NO_RESTORE_TARGET,
                 pointer: pointer.clone(),
@@ -765,11 +676,7 @@ fn dialog_rules(
                 ),
             });
         }
-        let dialog_ancestors = above
-            .iter()
-            .filter(|outer| facts.dialog.contains(*outer))
-            .count();
-        if dialog_ancestors >= VERIFIED_MODAL_DEPTH {
+        if result.nesting(dialog) >= VERIFIED_MODAL_DEPTH {
             findings.push(Finding {
                 code: DIALOG_DEPTH,
                 pointer,
@@ -780,13 +687,8 @@ fn dialog_rules(
             });
         }
     }
-}
-
-fn nullable_rules(facts: &Facts, findings: &mut Vec<Finding>) {
-    for field in &facts.nullable_field {
-        let cannot_hold_null = !facts.clear_capable.contains(field);
+    for field in result.ids("no_clear") {
         let forced = facts.always_required.contains(field);
-        if cannot_hold_null || forced {
             let why = if forced {
                 "its requiredWhen is always true, so a cleared value could never be submitted"
             } else {
@@ -800,14 +702,8 @@ fn nullable_rules(facts: &Facts, findings: &mut Vec<Finding>) {
                     show(field),
                 ),
             });
-        }
     }
-}
-
-fn transition_rules(facts: &Facts, reach: &BTreeSet<String>, findings: &mut Vec<Finding>) {
-    if facts.app_present {
-        for page in &facts.app_page {
-            if !reach.contains(page) {
+    for page in result.ids("stranded_page") {
                 findings.push(Finding {
                     code: UNREACHABLE_PAGE,
                     pointer: pointer_of(&facts.page_pointer, page),
@@ -815,18 +711,8 @@ fn transition_rules(facts: &Facts, reach: &BTreeSet<String>, findings: &mut Vec<
                         "page {page:?} has no control or route that reaches it from the app entry page"
                     ),
                 });
-            }
-        }
     }
-    let rendered: BTreeSet<&String> = facts
-        .nav_node
-        .iter()
-        .map(|(_, item)| item)
-        .chain(facts.shell_item.iter())
-        .filter(|item| !facts.hidden_item.contains(*item))
-        .collect();
-    for item in &facts.declared_item {
-        if !rendered.contains(item) {
+    for item in result.ids("missing_control") {
             findings.push(Finding {
                 code: CONTROL_MISSING,
                 pointer: pointer_of(&facts.item_pointer, item),
@@ -834,10 +720,8 @@ fn transition_rules(facts: &Facts, reach: &BTreeSet<String>, findings: &mut Vec<
                     "navigation item {item:?} is declared but no visible control renders it"
                 ),
             });
-        }
     }
-    for binding in &facts.action_binding {
-        if !facts.uses.contains(binding) {
+    for binding in result.ids("unused_binding") {
             findings.push(Finding {
                 code: CONTROL_MISSING,
                 pointer: pointer_of(&facts.binding_pointer, binding),
@@ -845,11 +729,9 @@ fn transition_rules(facts: &Facts, reach: &BTreeSet<String>, findings: &mut Vec<
                     "action binding {binding:?} is declared but no placement, form or dialog uses it"
                 ),
             });
-        }
     }
     if facts.app_present {
-        for (node, item) in &facts.nav_node {
-            if offers_page_outside_app(facts, item) {
+        for node in result.ids("illegal_control") {
                 findings.push(Finding {
                     code: CONTROL_ILLEGAL,
                     pointer: pointer_of(&facts.node_pointer, node),
@@ -858,10 +740,8 @@ fn transition_rules(facts: &Facts, reach: &BTreeSet<String>, findings: &mut Vec<
                         show(node),
                     ),
                 });
-            }
         }
-        for item in &facts.shell_item {
-            if offers_page_outside_app(facts, item) {
+        for item in result.ids("illegal_shell") {
                 findings.push(Finding {
                     code: CONTROL_ILLEGAL,
                     pointer: pointer_of(&facts.item_pointer, item),
@@ -869,36 +749,10 @@ fn transition_rules(facts: &Facts, reach: &BTreeSet<String>, findings: &mut Vec<
                         "shell navigation item {item:?} leads to a page the app does not declare"
                     ),
                 });
-            }
         }
     }
-}
-
-fn offers_page_outside_app(facts: &Facts, item: &str) -> bool {
-    facts
-        .item_page
-        .get(item)
-        .is_some_and(|page| !facts.app_page.contains(page))
-}
-
-fn keyboard_rules(
-    facts: &Facts,
-    ancestor: &BTreeMap<String, BTreeSet<String>>,
-    reach: &BTreeSet<String>,
-    (dismissable, keyboard_close): (&BTreeSet<&String>, &BTreeSet<&String>),
-    findings: &mut Vec<Finding>,
-) {
-    for element in &facts.interactive {
-        let trapped = ancestor.get(element).into_iter().flatten().any(|outer| {
-            facts.dialog.contains(outer)
-                && dismissable.contains(outer)
-                && !keyboard_close.contains(outer)
-        });
-        let stranded = facts
-            .in_page
-            .get(element)
-            .is_some_and(|page| facts.app_page.contains(page) && !reach.contains(page));
-        if trapped || stranded {
+    for element in result.ids("keyboard_unreachable") {
+        let trapped = result.contains("trapped",element);
             let cause = if trapped {
                 "sits inside a dialog with no keyboard dismissal"
             } else {
@@ -912,6 +766,6 @@ fn keyboard_rules(
                     show(element)
                 ),
             });
-        }
     }
+    findings
 }

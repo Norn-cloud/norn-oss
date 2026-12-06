@@ -86,13 +86,5 @@ fn finding(
     }
 }
 
-/// Propagate finite labels through a document's directed edges under the admission work profile.
-/// # Errors
-/// Returns the evaluator refusal if the result cannot be established within that profile.
-pub fn propagate_labels<'a>(
-    seeds: impl IntoIterator<Item = (&'a str, &'a str)>,
-    edges: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String> {
-    norn_datalog::dataflow::propagate(seeds, edges, norn_datalog::ExecBudget::default())
-        .map_err(|error| format!("{:?}", error.code))
-}
+/// Bounded relational verification primitives shared with document admission.
+pub use norn_datalog as datalog;
