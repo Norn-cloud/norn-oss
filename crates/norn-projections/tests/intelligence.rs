@@ -40,9 +40,6 @@ fn unsupported_infeasible_and_unauthorized_paths_refuse() -> Result<(), Intellig
     if let Some(execution) = domain.compliance_events.last_mut() {
         execution.actor = "reviewer".to_owned();
     }
-    if let Some(deadline) = domain.deadlines.first_mut() {
-        deadline.due_ms = 150;
-    }
     let audit = compliance::project(
         snapshot,
         &domain.compliance_policy,
@@ -55,7 +52,10 @@ fn unsupported_infeasible_and_unauthorized_paths_refuse() -> Result<(), Intellig
         [
             compliance::Finding::SegregationOfDuties { .. },
             compliance::Finding::UnapprovedAction { .. },
-            compliance::Finding::DeadlineBreach { .. }
+            compliance::Finding::DeadlineBreach {
+                completion_event_id: None,
+                ..
+            }
         ]
     ));
     Ok(())

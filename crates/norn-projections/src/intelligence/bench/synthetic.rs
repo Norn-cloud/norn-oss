@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::LawSeverity;
+use petgraph::Direction;
 
 use crate::PriorityTier;
 
@@ -45,6 +46,7 @@ pub fn synthetic_domains() -> Result<Vec<Domain>, IntelligenceError> {
 pub fn prove_synthetic() -> Result<BTreeMap<String, Receipt<Compilers>>, IntelligenceError> {
     let domains = synthetic_domains()?;
     let reports = prove_repeatable(&domains)?;
+    verify_empty_allocations(&domains)?;
     for (name, _, _, _, expected_effect) in DOMAINS {
         let report = reports.get(name).ok_or_else(|| mismatch(name, "report"))?;
         let evidence = &report.evidence;
@@ -53,6 +55,45 @@ pub fn prove_synthetic() -> Result<BTreeMap<String, Receipt<Compilers>>, Intelli
         verify_statistics(name, f64::from(expected_effect), evidence)?;
     }
     Ok(reports)
+}
+
+fn verify_empty_allocations(domains: &[Domain]) -> Result<(), IntelligenceError> {
+    let source = domains
+        .first()
+        .ok_or_else(|| mismatch("suite", "allocation source"))?;
+    let mut allocation = source.allocation.clone();
+    allocation.laws.clear();
+    allocation.tail_risk = None;
+    for commitment in &mut allocation.commitments {
+        commitment.minimum_agents = 0;
+    }
+    for goal in &mut allocation.goals {
+        goal.tier = PriorityTier::OperationalTarget;
+    }
+    if let Some(goal) = allocation
+        .goals
+        .iter_mut()
+        .find(|goal| goal.metric == GoalMetric::MinimizeCost)
+    {
+        "a-priority-cost".clone_into(&mut goal.id);
+    }
+    let same_tier = optimize_compiler::project(&source.snapshot, &allocation)?;
+    allocation.agents.clear();
+    allocation
+        .goals
+        .retain(|goal| goal.metric == GoalMetric::MinimizeCost);
+    let no_candidates = optimize_compiler::project(&source.snapshot, &allocation)?;
+    for result in [same_tier, no_candidates] {
+        let evidence = result.evidence;
+        if !evidence.selected_assignments.is_empty()
+            || evidence
+                .optimization
+                .is_none_or(|solve| solve.status != crate::SolveStatus::Optimal)
+        {
+            return Err(mismatch("suite", "optional allocation"));
+        }
+    }
+    Ok(())
 }
 
 fn mismatch(domain: &str, compiler: &str) -> IntelligenceError {
@@ -107,12 +148,14 @@ fn verify_process_and_graph(name: &str, evidence: &Compilers) -> Result<(), Inte
         return Err(mismatch(name, "process"));
     }
     let graph = &evidence.blast_radius.evidence;
-    let hops: BTreeSet<_> = graph
+    let hops: BTreeSet<_> = graph.downstream.iter().map(|step| step.hops).collect();
+    let path = graph
         .downstream
         .iter()
-        .map(|path| path.link_ids.len())
-        .collect();
+        .find(|step| step.hops == 2)
+        .and_then(|step| graph.shortest_path(&step.object, Direction::Outgoing));
     if hops != BTreeSet::from([1, 2])
+        || path.is_none_or(|path| path.link_ids != ["root-first", "first-second"])
         || graph.articulation_points.len() != 1
         || graph.cycle_components.len() != 1
     {
@@ -127,17 +170,21 @@ fn verify_statistics(
     evidence: &Compilers,
 ) -> Result<(), IntelligenceError> {
     let anomaly = &evidence.anomaly.evidence;
+    let residuals = anomaly
+        .residuals
+        .iter()
+        .map(|finding| finding.event_id.as_str());
+    let windows = anomaly.structuring.iter().map(|item| {
+        (
+            item.first_event_id.as_str(),
+            item.last_event_id.as_str(),
+            item.event_count,
+            item.amount_minor,
+        )
+    });
     if anomaly.benford.p_value.is_none_or(|value| value >= 0.01)
-        || anomaly
-            .structuring
-            .first()
-            .map(|finding| finding.amount_minor)
-            != Some(110)
-        || anomaly
-            .residuals
-            .first()
-            .map(|finding| finding.event_id.as_str())
-            != Some("txn-2")
+        || residuals.ne(["txn-2"])
+        || windows.ne([("txn-0", "txn-1", 2, 110)])
     {
         return Err(mismatch(name, "anomaly"));
     }
@@ -181,15 +228,16 @@ fn domain(
     ];
     let [root, first, second] = &objects;
     let transitions = [
-        (100, "start", "new", "active"),
-        (200, "finish", "active", "done"),
-        (300, "reopen", "done", "active"),
+        (1, 100, "start", "new", "active"),
+        (2, 200, "z-finish", "active", "done"),
+        (3, 200, "a-reopen", "done", "active"),
     ]
     .into_iter()
-    .map(|(timestamp_ms, activity, from, to)| {
+    .map(|(ledger_order, timestamp_ms, activity, from, to)| {
         Ok(ocel::Transition {
             event_id: activity.to_owned(),
             timestamp_ms,
+            ledger_order,
             activity: activity.to_owned(),
             actor: "operator".to_owned(),
             object: root.clone(),
@@ -386,6 +434,7 @@ fn compliance_fixture(
     };
     let execute = compliance::EventKind::Action {
         approval_event_id: Some("approve".to_owned()),
+        commitment_id: Some("complete".to_owned()),
     };
     let events = [
         (1, 100, "approve", "reviewer", approval),

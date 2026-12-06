@@ -46,7 +46,10 @@ pub struct Benford {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StructuringFinding {
     pub subject: String,
-    pub event_ids: Vec<String>,
+    /// Inclusive endpoints in eligible event order (timestamp, then event identity).
+    pub first_event_id: String,
+    pub last_event_id: String,
+    pub event_count: usize,
     pub amount_minor: i128,
 }
 
@@ -181,9 +184,12 @@ fn cluster(
             let window = events
                 .get(left..right)
                 .ok_or(IntelligenceError::Arithmetic)?;
+            let last = window.last().ok_or(IntelligenceError::Arithmetic)?;
             output.push(StructuringFinding {
                 subject: subject.to_owned(),
-                event_ids: window.iter().map(|event| event.id.clone()).collect(),
+                first_event_id: first.id.clone(),
+                last_event_id: last.id.clone(),
+                event_count: window.len(),
                 amount_minor: sum,
             });
             emitted_right = right;
@@ -213,7 +219,16 @@ fn robust_residuals(
     for &(id, residual) in residuals {
         let distance = residual - center;
         let z = (mad > 0.0)
-            .then(|| finite((distance / mad) * 0.674_489_750_196_081_7))
+            .then(|| {
+                const SCALE: f64 = 0.674_489_750_196_081_7;
+                let ratio = distance / mad;
+                let score = if ratio.is_finite() {
+                    ratio * SCALE
+                } else {
+                    (distance * SCALE) / mad
+                };
+                finite(score)
+            })
             .transpose()?;
         if z.map_or_else(|| distance.abs() > 0.0, |score| score.abs() > cutoff) {
             findings.push(ResidualFinding {

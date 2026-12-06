@@ -128,11 +128,16 @@ fn decompose(
         i128::from(slice.baseline_quantity),
         i128::from(slice.actual_quantity),
     );
-    let baseline_share_at_actual_volume = mul(q0, actual_total)?;
+    let total_quantity_change = sub(actual_total, baseline_total)?;
+    let slice_quantity_change = sub(q1, q0)?;
+    let proportional_change = mul(total_quantity_change, q0)?;
     let price = mul(mul(sub(p1, p0)?, q1)?, baseline_total)?;
-    let volume = mul(mul(sub(actual_total, baseline_total)?, q0)?, p0)?;
+    let volume = mul(proportional_change, p0)?;
     let mix = mul(
-        sub(mul(q1, baseline_total)?, baseline_share_at_actual_volume)?,
+        sub(
+            mul(slice_quantity_change, baseline_total)?,
+            proportional_change,
+        )?,
         p0,
     )?;
     let total_delta = mul(sub(mul(p1, q1)?, mul(p0, q0)?)?, baseline_total)?;

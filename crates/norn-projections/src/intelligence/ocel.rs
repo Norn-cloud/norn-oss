@@ -15,6 +15,8 @@ use super::{
 pub struct Transition {
     pub event_id: String,
     pub timestamp_ms: i64,
+    /// Order of the event in the ledger, used to break timestamp ties.
+    pub ledger_order: u64,
     pub activity: String,
     pub actor: String,
     pub object: ObjectRef,
@@ -77,7 +79,7 @@ struct OcelRelationship {
     qualifier: &'static str,
 }
 
-/// Object-type-specific direct-follows edge. Each participating Object counts once.
+/// Object-type-specific direct-follows edge. Each adjacency in each Object trace contributes one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DirectFollow {
     pub object_type: String,
@@ -138,9 +140,7 @@ pub fn project(
     if start_ms >= end_ms {
         return Err(invalid("empty process observation window"));
     }
-    let mut ordered: Vec<_> = transitions.iter().collect();
-    ordered.sort_by_key(|event| (event.timestamp_ms, &event.event_id));
-    unique(ordered.iter().map(|event| event.event_id.as_str()))?;
+    let ordered = ordered_transitions(transitions)?;
 
     let mut log = OcelLog {
         event_types: Vec::new(),
@@ -236,6 +236,18 @@ pub fn project(
     )
 }
 
+fn ordered_transitions(transitions: &[Transition]) -> Result<Vec<&Transition>, IntelligenceError> {
+    let mut ordered: Vec<_> = transitions.iter().collect();
+    ordered.sort_by_key(|event| (event.timestamp_ms, event.ledger_order));
+    let orders: BTreeSet<_> = ordered.iter().map(|event| event.ledger_order).collect();
+    if orders.len() != ordered.len() {
+        return Err(invalid("duplicate transition ledger order"));
+    }
+    unique(ordered.iter().map(|event| event.event_id.as_str()))?;
+
+    Ok(ordered)
+}
+
 fn object_key(object: &ObjectRef) -> String {
     format!(
         "{}:{}{}",
@@ -319,10 +331,8 @@ fn state_metrics(
                 next.reentries = next.reentries.saturating_add(1);
             }
         }
-        if entered.is_some() {
-            let last = visits.entry((&object.object_type, state)).or_default();
-            last.open = last.open.saturating_add(1);
-        }
+        let last = visits.entry((&object.object_type, state)).or_default();
+        last.open = last.open.saturating_add(1);
     }
     visits
         .into_iter()

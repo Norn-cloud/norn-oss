@@ -44,15 +44,61 @@ pub struct CausalPath {
     pub link_ids: Vec<String>,
 }
 
+/// One reached Object with the preceding Object and Link on its shortest path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reach {
+    pub object: ObjectRef,
+    pub toward_origin: ObjectRef,
+    pub link_id: String,
+    pub hops: usize,
+}
+
 /// Reachable Objects and topology hazards in the input graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BlastRadius {
-    pub upstream: Vec<CausalPath>,
-    pub downstream: Vec<CausalPath>,
+    pub upstream: Vec<Reach>,
+    pub downstream: Vec<Reach>,
     /// Removing one of these Objects increases the number of weak components.
     pub articulation_points: Vec<ObjectRef>,
     /// Strongly connected components with more than one node or a self-loop.
     pub cycle_components: Vec<Vec<ObjectRef>>,
+}
+
+impl BlastRadius {
+    /// Recover one shortest causal path on demand from the compact reachability receipt.
+    #[must_use]
+    pub fn shortest_path(&self, object: &ObjectRef, direction: Direction) -> Option<CausalPath> {
+        let reach = match direction {
+            Direction::Incoming => &self.upstream,
+            Direction::Outgoing => &self.downstream,
+        };
+        let find = |target: &ObjectRef| {
+            reach
+                .binary_search_by(|step| step.object.cmp(target))
+                .ok()
+                .and_then(|index| reach.get(index))
+        };
+        let mut step = find(object)?;
+        let mut objects = vec![step.object.clone()];
+        let mut link_ids = Vec::new();
+        loop {
+            link_ids.push(step.link_id.clone());
+            objects.push(step.toward_origin.clone());
+            if step.hops == 1 {
+                break;
+            }
+            let previous = find(&step.toward_origin)?;
+            if previous.hops.checked_add(1) != Some(step.hops) {
+                return None;
+            }
+            step = previous;
+        }
+        if direction == Direction::Outgoing {
+            objects.reverse();
+            link_ids.reverse();
+        }
+        Some(CausalPath { objects, link_ids })
+    }
 }
 
 /// Compute N-hop impact and graph-wide topology diagnostics. On ties, BFS
@@ -126,8 +172,8 @@ pub fn project(
         .collect();
     cycle_components.sort();
     let evidence = BlastRadius {
-        upstream: paths(&graph, &seeds, Direction::Incoming, max_hops),
-        downstream: paths(&graph, &seeds, Direction::Outgoing, max_hops),
+        upstream: reach(&graph, &seeds, Direction::Incoming, max_hops),
+        downstream: reach(&graph, &seeds, Direction::Outgoing, max_hops),
         articulation_points,
         cycle_components,
     };
@@ -141,12 +187,12 @@ pub fn project(
 
 type Graph<'a> = DiGraph<&'a ObjectRef, &'a str>;
 
-fn paths(
+fn reach(
     graph: &Graph<'_>,
     seeds: &[NodeIndex],
     direction: Direction,
     max_hops: usize,
-) -> Vec<CausalPath> {
+) -> Vec<Reach> {
     let mut queue: VecDeque<_> = seeds.iter().map(|&seed| (seed, 0_usize)).collect();
     let mut parents: BTreeMap<_, _> = seeds.iter().map(|&seed| (seed, None)).collect();
     while let Some((index, depth)) = queue.pop_front() {
@@ -169,32 +215,23 @@ fn paths(
         neighbors.sort_unstable();
         for (next, link) in neighbors {
             if let std::collections::btree_map::Entry::Vacant(slot) = parents.entry(next) {
-                slot.insert(Some((index, link)));
-                queue.push_back((next, depth.saturating_add(1)));
+                let hops = depth.saturating_add(1);
+                slot.insert(Some((index, link, hops)));
+                queue.push_back((next, hops));
             }
         }
     }
 
     parents
-        .iter()
-        .filter(|(_, parent)| parent.is_some())
-        .map(|(&end, _)| {
-            let mut objects = Vec::new();
-            let mut link_ids = Vec::new();
-            let mut at = end;
-            loop {
-                objects.extend(graph.node_weight(at).map(|object| (*object).clone()));
-                let Some(Some((previous, link))) = parents.get(&at) else {
-                    break;
-                };
-                link_ids.push((*link).to_owned());
-                at = *previous;
-            }
-            if direction == Direction::Outgoing {
-                objects.reverse();
-                link_ids.reverse();
-            }
-            CausalPath { objects, link_ids }
+        .into_iter()
+        .filter_map(|(end, parent)| {
+            let (previous, link, hops) = parent?;
+            Some(Reach {
+                object: (*graph.node_weight(end)?).clone(),
+                toward_origin: (*graph.node_weight(previous)?).clone(),
+                link_id: link.to_owned(),
+                hops,
+            })
         })
         .collect()
 }

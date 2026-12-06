@@ -14,8 +14,14 @@ use super::{
 /// Action classifications from the governing policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum EventKind {
-    Action { approval_event_id: Option<String> },
-    Approval { approved_action: String },
+    Action {
+        approval_event_id: Option<String>,
+        /// The specific Commitment discharged by a compliant execution.
+        commitment_id: Option<String>,
+    },
+    Approval {
+        approved_action: String,
+    },
 }
 
 /// One verified ledger event. Sequence breaks same-millisecond ordering ties.
@@ -32,6 +38,7 @@ pub struct Event {
 }
 
 /// A Commitment to complete the named Action on the Object by a deadline.
+/// Completion requires a compliant Action naming this Commitment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Deadline {
     pub commitment_id: String,
@@ -81,7 +88,7 @@ pub struct Audit {
     pub findings: Vec<Finding>,
 }
 
-type EventIndex<'a> = BTreeMap<(&'a ObjectRef, &'a str), Vec<&'a Event>>;
+type EventIndex<'a> = BTreeMap<(&'a str, &'a ObjectRef, &'a str), Vec<&'a Event>>;
 
 /// Check every supplied event as of the cutoff. Approval requires a separate
 /// actor, the identical Object and Action, and a prior unused approval event.
@@ -137,28 +144,34 @@ pub fn project(
                 }
                 approvals.insert(event.id.as_str(), (event, approved_action));
             }
-            EventKind::Action { approval_event_id } => {
-                actions
-                    .entry((&event.object, event.action.as_str()))
-                    .or_default()
-                    .push(event);
-                if let Some(required) = policy.privileged_actions.get(&event.action) {
-                    let approved = approval_event_id.as_deref().is_some_and(|id| {
-                        approvals.get(id).is_some_and(|(approval, target)| {
-                            approval.object == event.object
-                                && approval.actor != event.actor
-                                && &approval.action == required
-                                && *target == &event.action
-                                && used.insert(id)
-                        })
+            EventKind::Action {
+                approval_event_id,
+                commitment_id,
+            } => {
+                if let Some(id) = commitment_id {
+                    identifier(id)?;
+                }
+                if let Some(required) = policy.privileged_actions.get(&event.action)
+                    && !grants_approval(
+                        event,
+                        required,
+                        approval_event_id.as_deref(),
+                        &approvals,
+                        &mut used,
+                    )
+                {
+                    findings.push(Finding::UnapprovedAction {
+                        object: event.object.clone(),
+                        event_id: event.id.clone(),
+                        approval_event_id: approval_event_id.clone(),
                     });
-                    if !approved {
-                        findings.push(Finding::UnapprovedAction {
-                            object: event.object.clone(),
-                            event_id: event.id.clone(),
-                            approval_event_id: approval_event_id.clone(),
-                        });
-                    }
+                    continue;
+                }
+                if let Some(id) = commitment_id {
+                    actions
+                        .entry((id.as_str(), &event.object, event.action.as_str()))
+                        .or_default()
+                        .push(event);
                 }
             }
         }
@@ -185,6 +198,26 @@ pub fn project(
         ),
         evidence,
     )
+}
+
+type Approvals<'a> = BTreeMap<&'a str, (&'a Event, &'a String)>;
+
+fn grants_approval<'a>(
+    event: &Event,
+    required: &str,
+    approval_id: Option<&'a str>,
+    approvals: &Approvals<'_>,
+    used: &mut BTreeSet<&'a str>,
+) -> bool {
+    approval_id.is_some_and(|id| {
+        approvals.get(id).is_some_and(|(approval, target)| {
+            approval.object == event.object
+                && approval.actor != event.actor
+                && approval.action == required
+                && **target == event.action
+                && used.insert(id)
+        })
+    })
 }
 
 type ActorActions<'a> = BTreeMap<(&'a ObjectRef, &'a str, &'a str), &'a Event>;
@@ -255,7 +288,11 @@ fn audit_deadline(
         return Err(invalid("invalid Commitment deadline or opening time"));
     }
     let completion = actions
-        .get(&(&deadline.object, deadline.action.as_str()))
+        .get(&(
+            deadline.commitment_id.as_str(),
+            &deadline.object,
+            deadline.action.as_str(),
+        ))
         .and_then(|events| {
             let index = events.partition_point(|event| event.timestamp_ms < deadline.opened_ms);
             events.get(index)

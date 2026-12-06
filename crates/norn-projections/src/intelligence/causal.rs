@@ -275,7 +275,17 @@ fn mean(values: &[f64]) -> Result<Option<f64>, IntelligenceError> {
         return Ok(None);
     }
     let n = count(values.len())?;
-    finite(values.iter().map(|value| value / n).sum()).map(Some)
+    let (mut sum, mut correction) = (0.0_f64, 0.0);
+    for term in values.iter().map(|value| value / n) {
+        let next = sum + term;
+        correction += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+    }
+    finite(sum + correction).map(Some)
 }
 
 fn welch(

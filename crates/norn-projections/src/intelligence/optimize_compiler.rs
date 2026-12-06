@@ -440,7 +440,25 @@ fn solve_model(
     config: &SolverConfig,
 ) -> Result<OptimizationReceipt, IntelligenceError> {
     let certificate = |status, solution: &BTreeMap<String, f64>| {
-        let Some(risk) = cvar.filter(|_| status == SolveStatus::Optimal) else {
+        if status != SolveStatus::Optimal {
+            return Ok(Vec::new());
+        }
+        for var in problem
+            .variables
+            .iter()
+            .filter(|var| var.kind == VariableKind::Binary)
+        {
+            let integral = solution.get(&var.name).is_some_and(|value| {
+                let bits = value.to_bits();
+                bits == 0.0_f64.to_bits() || bits == 1.0_f64.to_bits()
+            });
+            if !integral {
+                return Err(solver_error(
+                    "optimal result contains an uncertified binary assignment",
+                ));
+            }
+        }
+        let Some(risk) = cvar else {
             return Ok(Vec::new());
         };
         let certificate = evaluate_cvar_certificate(risk, solution, config.feasibility_tolerance)
