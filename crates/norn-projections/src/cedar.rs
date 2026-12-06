@@ -131,6 +131,30 @@ pub fn project_cedar_schema_with_catalog_and_principal_attributes(
     actions: &[ActionRoot],
     principal_attributes: &BTreeMap<String, CedarPrincipalAttribute>,
 ) -> CedarSchemaProjection {
+    project(object_types, interfaces, property_types, actions, principal_attributes, &[])
+}
+
+/// Project the hosted action policy, including command-only actions whose
+/// resource types come from the rules narrowed to their declared policy.
+#[must_use]
+pub fn project_action_policy_schema(
+    object_types: &[ObjectTypeDef],
+    interfaces: &[norn_ir::InterfaceDef],
+    actions: &[ActionRoot],
+    principal_attributes: &BTreeMap<String, CedarPrincipalAttribute>,
+    rules: &[norn_ir::access::AccessRule],
+) -> CedarSchemaProjection {
+    project(object_types, interfaces, &[], actions, principal_attributes, rules)
+}
+
+fn project(
+    object_types: &[ObjectTypeDef],
+    interfaces: &[norn_ir::InterfaceDef],
+    property_types: &[PropertyTypeDef],
+    actions: &[ActionRoot],
+    principal_attributes: &BTreeMap<String, CedarPrincipalAttribute>,
+    rules: &[norn_ir::access::AccessRule],
+) -> CedarSchemaProjection {
     let mut losses = BTreeSet::new();
     let types = object_type_index(object_types, &mut losses);
     let (catalog, duplicate_catalog_names) = property_type_catalog(property_types);
@@ -145,6 +169,7 @@ pub fn project_cedar_schema_with_catalog_and_principal_attributes(
         &attributes,
         &principal_attributes,
         actions,
+        rules,
         &mut losses,
     );
 
@@ -439,12 +464,13 @@ fn render_schema(
     attributes: &BTreeMap<String, BTreeMap<String, CedarAttribute>>,
     principal_attributes: &BTreeMap<String, CedarPrincipalAttribute>,
     actions: &[ActionRoot],
+    rules: &[norn_ir::access::AccessRule],
     losses: &mut BTreeSet<CedarLoss>,
 ) -> String {
     let mut schema = String::new();
     render_object_types(&mut schema, &types.namespaces, attributes);
     render_actor(&mut schema, principal_attributes);
-    render_actions(&mut schema, types, actions, losses);
+    render_actions(&mut schema, types, actions, rules, losses);
     schema.push_str("}\n");
     schema
 }
@@ -547,6 +573,7 @@ fn render_actions(
     schema: &mut String,
     types: &CedarObjectTypes<'_>,
     actions: &[ActionRoot],
+    rules: &[norn_ir::access::AccessRule],
     losses: &mut BTreeSet<CedarLoss>,
 ) {
     let mut grouped_actions: BTreeMap<&str, Vec<&ActionRoot>> = BTreeMap::new();
@@ -574,38 +601,7 @@ fn render_actions(
             "ActionIR context values are not typed by the projection; only scope is declared",
         );
         report_action_losses(action, losses);
-        let Some(program) = &action.effect_program else {
-            add_loss(
-                losses,
-                action_id.to_owned(),
-                "action has no effect program, so no resource type can be projected",
-            );
-            continue;
-        };
-        let kind = program.target().object_kind;
-        let mut resource_kinds = BTreeSet::from([kind]);
-        resource_kinds.extend(writer_resource_kinds(action, program));
-        if let ActionEffectProgram::MutateParentWithRows { collections, .. } = program {
-            let lineage = types.lineages.get(kind).cloned().unwrap_or_default();
-            for collection in collections {
-                let child_type = lineage.iter().find_map(|object_type| {
-                    object_type
-                        .links
-                        .iter()
-                        .find(|link| link.id.as_str() == collection.id.as_str())
-                        .map(|link| link.target.as_str())
-                });
-                if let Some(child_type) = child_type {
-                    resource_kinds.insert(child_type);
-                } else {
-                    add_loss(
-                        losses,
-                        format!("{action_id}/{}", collection.id.as_str()),
-                        "owned collection has no projected parent link",
-                    );
-                }
-            }
-        }
+        let resource_kinds = action_resource_kinds(types, action, rules, losses);
         let resources: Vec<&str> = types
             .projected_subtypes(|ancestor| resource_kinds.contains(ancestor))
             .map(|(_, cedar_name)| cedar_name)
@@ -629,6 +625,51 @@ fn render_actions(
             resources.join(", ")
         );
     }
+}
+
+fn action_resource_kinds<'a>(
+    types: &'a CedarObjectTypes<'a>,
+    action: &'a ActionRoot,
+    rules: &'a [norn_ir::access::AccessRule],
+    losses: &mut BTreeSet<CedarLoss>,
+) -> BTreeSet<&'a str> {
+    let Some(program) = &action.effect_program else {
+        if action.writes.is_empty() && !action.commands.is_empty() {
+            return rules.iter()
+                .filter(|rule| rule.actions.contains(&action.action_id))
+                .map(|rule| rule.resource_type.as_str())
+                .collect();
+        }
+        add_loss(
+            losses,
+            action.action_id.clone(),
+            "action has no effect program, so no resource type can be projected",
+        );
+        return BTreeSet::new();
+    };
+    let kind = program.target().object_kind;
+    let mut resource_kinds = BTreeSet::from([kind]);
+    resource_kinds.extend(writer_resource_kinds(action, program));
+    if let ActionEffectProgram::MutateParentWithRows { collections, .. } = program {
+        let lineage = types.lineages.get(kind).cloned().unwrap_or_default();
+        for collection in collections {
+            let child_type = lineage.iter().find_map(|object_type| {
+                object_type.links.iter()
+                    .find(|link| link.id.as_str() == collection.id.as_str())
+                    .map(|link| link.target.as_str())
+            });
+            if let Some(child_type) = child_type {
+                resource_kinds.insert(child_type);
+            } else {
+                add_loss(
+                    losses,
+                    format!("{}/{}", action.action_id, collection.id.as_str()),
+                    "owned collection has no projected parent link",
+                );
+            }
+        }
+    }
+    resource_kinds
 }
 
 fn report_object_losses(object_type: &ObjectTypeDef, losses: &mut BTreeSet<CedarLoss>) {

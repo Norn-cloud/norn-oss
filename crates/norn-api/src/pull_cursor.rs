@@ -15,7 +15,7 @@ pub(crate) enum SourceCursor {
 /// Checkpoint for an incomplete provider cursor traversal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct CursorContinuation {
+pub(crate) struct CursorContinuation {
     pub(super) profile_id: String,
     pub(super) committed_page: u64,
     pub(super) provider_cursor: String,
